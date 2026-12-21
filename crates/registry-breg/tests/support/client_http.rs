@@ -185,6 +185,7 @@ impl ClientFixture {
                 .unwrap();
         }
         let registry = Arc::new(registry);
+        database.provision_policy_roles(&registry).await;
         let (mut migration, migration_task) = database.connect_migration().await;
         let tx = migration.transaction().await.unwrap();
         install_compiled_schema(&tx, &registry, &database.runtime_role)

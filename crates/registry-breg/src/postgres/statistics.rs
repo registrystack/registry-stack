@@ -1023,7 +1023,7 @@ impl PostgresStatisticsService {
         sql: &str,
         parameters: &[&(dyn ToSql + Sync)],
     ) -> Result<Vec<tokio_postgres::Row>, StatisticsServiceError> {
-        let transaction = begin_record_transaction(
+        let mut transaction = super::context::begin_record_read_transaction(
             client,
             self.lock_key,
             self.lock_timeout.min(remaining_budget(deadline)?),
@@ -1046,6 +1046,7 @@ impl PostgresStatisticsService {
             .query(sql, parameters)
             .await
             .map_err(map_statement_error)?;
+        transaction.reset_policy_role().await.map_err(unavailable)?;
         transaction.commit().await.map_err(unavailable)?;
         Ok(rows)
     }
@@ -2669,13 +2670,15 @@ async fn begin_release_transaction<'a>(
         .query_opt(
             "SELECT package_id, database_id, active_package_digest,
                     active_activation_id::text, schema_fingerprint, maintenance_status,
-                    coalesce(to_jsonb(registry_state) ->> 'posture', 'production')
+                    coalesce(to_jsonb(registry_state) ->> 'posture', 'production'),
+                    coalesce(to_jsonb(registry_state) ->> 'policy_layout', 'legacy')
                FROM registry_internal.registry_state WHERE singleton",
             &[],
         )
         .await
         .map_err(unavailable)?
         .ok_or(StatisticsServiceError::Unavailable)?;
+    super::PolicyLayout::parse(identity.get::<_, &str>(7)).map_err(unavailable)?;
     let matches = identity.get::<_, String>(0) == expected.package_id
         && identity.get::<_, String>(1) == expected.database_id
         && identity.get::<_, String>(2) == expected.package_digest

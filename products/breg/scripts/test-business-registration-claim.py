@@ -479,7 +479,7 @@ def check_runtime(ctl, breg, project, scratch):
         audit_key = secret("audit-key", secrets.token_hex(32))
         cursor_key = secret("cursor-key", secrets.token_hex(32))
 
-        def runtime(name, package_root):
+        def runtime(name, package_root, provision_source):
             suffix = f"127.0.0.1:{pg_port}/{name}?sslmode=disable"
             roles = {"runtime": name + "_runtime", "migration": name + "_migration"}
             auth = dict(
@@ -547,9 +547,7 @@ def check_runtime(ctl, breg, project, scratch):
             admin.write_text(
                 f"postgresql://postgres:{admin_password}@127.0.0.1:{pg_port}/postgres?sslmode=disable"
             )
-            run(
-                "provision " + name,
-                ctl,
+            provision_args = [
                 "provision",
                 "--posture",
                 "development",
@@ -557,12 +555,17 @@ def check_runtime(ctl, breg, project, scratch):
                 file,
                 "--admin-url-file",
                 admin,
-            )
+            ]
+            if provision_source[0] == "project":
+                provision_args.insert(1, provision_source[1])
+            else:
+                provision_args.extend(["--package", provision_source[1]])
+            run("provision " + name, ctl, *provision_args)
             return file
 
         empty = scratch / "empty"
         empty.mkdir()
-        rehearsal = runtime("rehearsal", empty)
+        rehearsal = runtime("rehearsal", empty, ("project", project))
         credentials = yaml_file(
             scratch / "credentials.yaml",
             dict(
@@ -606,7 +609,7 @@ def check_runtime(ctl, breg, project, scratch):
             "--output",
             build,
         )
-        serving = runtime("serving", build / "package")
+        serving = runtime("serving", build / "package", ("package", build / "package"))
         run(
             "activate candidate",
             ctl,

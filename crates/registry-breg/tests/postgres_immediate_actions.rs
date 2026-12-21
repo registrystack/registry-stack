@@ -198,6 +198,7 @@ async fn immediate_action_acquires_conditions_applies_atomically_and_replays_by_
     let database = TestDatabase::create(10).await;
     let (migration, migration_task) = database.connect_migration().await;
     let registry = Arc::new(compiled_registry());
+    database.provision_policy_roles(&registry).await;
     install_compiled_schema(&migration, &registry, &database.runtime_role)
         .await
         .expect("migration installs action RLS with compiled schema");
@@ -2553,6 +2554,7 @@ async fn install_action_registry_with_history(
     let database = TestDatabase::create(10).await;
     let (migration, migration_task) = database.connect_migration().await;
     let registry = Arc::new(registry);
+    database.provision_policy_roles(&registry).await;
     install_compiled_schema(&migration, &registry, &database.runtime_role)
         .await
         .expect("migration installs action RLS with compiled schema");
@@ -3124,6 +3126,16 @@ async fn seed_household(
     )
     .await
     .expect("seed transaction installs compiled RLS context");
+    let record_role = registry_breg::postgres::policy_role_name(
+        &database.runtime_role,
+        registry_breg::postgres::PolicyRoleKind::Record,
+        "household-seed-writer",
+    );
+    transaction
+        .transaction_for_test()
+        .batch_execute(&format!("SET LOCAL ROLE \"{}\"", record_role.as_str()))
+        .await
+        .expect("seed transaction switches to record policy role");
     transaction
         .transaction_for_test()
         .execute(

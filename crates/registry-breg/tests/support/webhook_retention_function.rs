@@ -49,6 +49,18 @@ impl RetentionFixture {
         } else {
             &database.runtime_role
         };
+        if single_role {
+            let required = registry_breg::postgres::required_policy_roles(&compiled, runtime_role);
+            registry_breg::postgres::provision_policy_roles(
+                &database.admin,
+                runtime_role,
+                &required,
+            )
+            .await
+            .expect("test administrator can provision derived policy roles");
+        } else {
+            database.provision_policy_roles(&compiled).await;
+        }
         install_compiled_schema(&migration, &compiled, runtime_role)
             .await
             .expect("migration installs delivery state with the compiled schema");

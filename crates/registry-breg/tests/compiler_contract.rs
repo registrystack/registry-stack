@@ -626,7 +626,7 @@ fn projection_public_services_keep_single_entry_manifest_and_sql_bytes() {
         ),
         (
             "generated/postgres/schema.sql",
-            "sha256:324d49bcdddbd69022884a494d2593bdb007e91434eb7799133575b96da0f8d6",
+            "sha256:3c9aa2c99fe4537c739102ba52fb67dda5e5838cd39f321859ef437b17079d6e",
         ),
     ] {
         let artifact = compiled.artifacts().get(path).expect("artifact exists");
@@ -3101,7 +3101,7 @@ fn mandate_checks_change_the_revision_only_when_granted() {
             .get("generated/postgres/schema.sql")
             .unwrap()
             .sha256,
-        "sha256:7c769d058973ed94849c792ba74a1ce2793dc0eea0d3d6386b86bb2a906f64ab"
+        "sha256:4d37976b560c6317b5bfc373ec0bfc3d087acd4e0975b3e39f0cc6bbd0a20a0b"
     );
     let previous = canonicalize_json(&json!({"entries": empty.access().entries})).unwrap();
     assert_eq!(
@@ -3192,7 +3192,13 @@ fn mandate_probe_is_shared_only_by_profiles_granted_its_source() {
         .find(|p| p.name == format!("registry_{}", probe.name))
         .unwrap();
     assert_eq!(policy.command, PolicyCommand::Select);
-    assert_eq!(policy.applies_to, DdlPolicyRole::Runtime);
+    assert_eq!(
+        policy.applies_to,
+        DdlPolicyRole::policy_roles([
+            registry_breg::generated_ddl::PolicyRoleKey::record("document-store-mandates"),
+            registry_breg::generated_ddl::PolicyRoleKey::record("second-service"),
+        ])
+    );
     let guard = format!("NULLIF(current_setting('registry.membership_probe', true), '') = '{}' AND NULLIF(current_setting('registry.access_profile', true), '') IN ('document-store-mandates', 'second-service')", probe.name);
     let using = policy.using_expression.as_ref().unwrap();
     assert!(using.contains(&guard));

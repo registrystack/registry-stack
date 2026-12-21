@@ -95,13 +95,21 @@ impl AcquisitionAuthority {
         }
     }
 
-    pub(super) async fn check(&self, transaction: &GuardedTransaction<'_>) -> Result<()> {
+    pub(super) async fn check(&self, transaction: &mut GuardedTransaction<'_>) -> Result<()> {
         self.fence.check(transaction, &self.targets).await?;
-        if !self
+        transaction
+            .switch_policy_role(
+                crate::generated_ddl::PolicyRoleKind::Record,
+                self.claims.access_profile(),
+            )
+            .await
+            .map_err(unavailable)?;
+        let current = self
             .page
             .targeted_witnesses_current(transaction, &self.keys)
-            .await?
-        {
+            .await;
+        transaction.reset_policy_role().await.map_err(unavailable)?;
+        if !current? {
             return Err(ExternalViewError::Unavailable);
         }
         Ok(())
@@ -375,13 +383,19 @@ impl PostgresExternalViewService {
         root: Uuid,
     ) -> Result<SourceChangeAdmission> {
         let mut session = self.session().await?;
-        let transaction = self
+        let mut transaction = self
             .transaction(&mut session, claims, request.deadline)
             .await?;
-        let key = RootKeys::new(plan)?
-            .for_root(&transaction, root)
-            .await?
-            .ok_or(ExternalViewError::Concealed)?;
+        transaction
+            .switch_policy_role(
+                crate::generated_ddl::PolicyRoleKind::Record,
+                claims.access_profile(),
+            )
+            .await
+            .map_err(unavailable)?;
+        let key_result = RootKeys::new(plan)?.for_root(&transaction, root).await;
+        transaction.reset_policy_role().await.map_err(unavailable)?;
+        let key = key_result?.ok_or(ExternalViewError::Concealed)?;
         transaction.commit().await.map_err(unavailable)?;
         session.disarm();
         drop(session);
@@ -817,7 +831,7 @@ impl PostgresExternalViewService {
         report: &mut StepReport,
     ) -> Result<()> {
         let mut session = self.session().await?;
-        let transaction = self
+        let mut transaction = self
             .transaction(&mut session, claims, request.deadline)
             .await?;
         fence.check(&transaction, &[]).await?;
@@ -883,7 +897,7 @@ impl PostgresExternalViewService {
         }
         let page = self
             .refresh_rows(
-                &transaction,
+                &mut transaction,
                 request,
                 plan,
                 parent.as_ref(),
@@ -1045,7 +1059,7 @@ impl PostgresExternalViewService {
         report: &mut StepReport,
     ) -> Result<()> {
         let mut session = self.session().await?;
-        let transaction = self
+        let mut transaction = self
             .transaction(&mut session, claims, request.deadline)
             .await?;
         fence.check(&transaction, &[]).await?;
@@ -1074,7 +1088,16 @@ impl PostgresExternalViewService {
             }
             match &target.target {
                 WorkTarget::LocalRecord { record_id } => {
-                    let page = targeted::exact_root(&transaction, primary, *record_id).await?;
+                    transaction
+                        .switch_policy_role(
+                            crate::generated_ddl::PolicyRoleKind::Record,
+                            claims.access_profile(),
+                        )
+                        .await
+                        .map_err(unavailable)?;
+                    let page_result = targeted::exact_root(&transaction, primary, *record_id).await;
+                    transaction.reset_policy_role().await.map_err(unavailable)?;
+                    let page = page_result?;
                     roots.push(page, target, None)?;
                 }
                 WorkTarget::SourceChange {
@@ -1084,7 +1107,17 @@ impl PostgresExternalViewService {
                 } if *projection_epoch == scopes.primary.epoch
                     && selector_scheme == primary.projection.selector_scheme.as_str() =>
                 {
-                    let page = targeted::primary_selector(&transaction, primary, selector).await?;
+                    transaction
+                        .switch_policy_role(
+                            crate::generated_ddl::PolicyRoleKind::Record,
+                            claims.access_profile(),
+                        )
+                        .await
+                        .map_err(unavailable)?;
+                    let page_result =
+                        targeted::primary_selector(&transaction, primary, selector).await;
+                    transaction.reset_policy_role().await.map_err(unavailable)?;
+                    let page = page_result?;
                     roots.push(page, target, None)?;
                 }
                 WorkTarget::SourceChange {
@@ -1101,7 +1134,14 @@ impl PostgresExternalViewService {
                 {
                     let label = labels.ok_or(ExternalViewError::Unavailable)?;
                     let parent = parent.as_ref().ok_or(ExternalViewError::Unavailable)?;
-                    let page = targeted::label_selector(
+                    transaction
+                        .switch_policy_role(
+                            crate::generated_ddl::PolicyRoleKind::Record,
+                            claims.access_profile(),
+                        )
+                        .await
+                        .map_err(unavailable)?;
+                    let page_result = targeted::label_selector(
                         &transaction,
                         &self.registry,
                         request,
@@ -1109,7 +1149,9 @@ impl PostgresExternalViewService {
                         parent,
                         selector,
                     )
-                    .await?;
+                    .await;
+                    transaction.reset_policy_role().await.map_err(unavailable)?;
+                    let page = page_result?;
                     related.push(page, target, None)?;
                 }
                 WorkTarget::ParentLabels { record_id, after } if labels.is_some() => {
@@ -1137,7 +1179,14 @@ impl PostgresExternalViewService {
                         }) if root_id == record_id => Some(member_key.as_str()),
                         _ => None,
                     };
-                    let mut page = targeted::label_page_for_root(
+                    transaction
+                        .switch_policy_role(
+                            crate::generated_ddl::PolicyRoleKind::Record,
+                            claims.access_profile(),
+                        )
+                        .await
+                        .map_err(unavailable)?;
+                    let page_result = targeted::label_page_for_root(
                         &transaction,
                         &self.registry,
                         request,
@@ -1147,7 +1196,9 @@ impl PostgresExternalViewService {
                         member,
                         limit,
                     )
-                    .await?;
+                    .await;
+                    transaction.reset_policy_role().await.map_err(unavailable)?;
+                    let mut page = page_result?;
                     let continuation = page
                         .next
                         .take()

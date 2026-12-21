@@ -1582,6 +1582,7 @@ pub(super) struct MembershipProbe<'a> {
     principal_setting: &'static str,
     pub boundary: &'a CompiledMembershipBoundary,
     pub locks: bool,
+    pub roles: BTreeSet<crate::generated_ddl::PolicyRoleKey>,
 }
 
 /// Access validation requires all grants of a profile to agree on actingFor.
@@ -1644,22 +1645,74 @@ pub(super) fn probes<'a>(
                     principal_setting: principal_setting(profile),
                     boundary,
                     locks: false,
+                    roles: BTreeSet::from([crate::generated_ddl::PolicyRoleKey::record(profile)]),
                 });
             }
         }
     }
 
-    let mut targets = BTreeSet::new();
-    for (profile, boundary, _) in target_boundaries(actions, locks) {
-        if targets.insert((profile, boundary.membership_entity.as_str())) {
-            probes.push(MembershipProbe {
-                name: target_function_name(profile, &boundary.membership_entity),
-                profile,
-                principal_setting: principal_setting(profile),
-                boundary,
-                locks: false,
-            });
+    let mut targets: BTreeMap<
+        (&str, &str),
+        (
+            &CompiledMembershipBoundary,
+            BTreeSet<crate::generated_ddl::PolicyRoleKey>,
+        ),
+    > = BTreeMap::new();
+    let mut lock_roles: BTreeMap<(&str, &str), BTreeSet<crate::generated_ddl::PolicyRoleKey>> =
+        BTreeMap::new();
+    for entity in entities.values() {
+        for (profile, boundaries) in &entity.membership_boundaries {
+            if entity.access_profiles[profile]
+                .operations
+                .iter()
+                .any(|operation| {
+                    matches!(
+                        operation,
+                        Operation::Create
+                            | Operation::Patch
+                            | Operation::Tombstone
+                            | Operation::Batch
+                    )
+                })
+            {
+                for boundary in boundaries {
+                    lock_roles
+                        .entry((profile.as_str(), boundary.membership_entity.as_str()))
+                        .or_default()
+                        .insert(crate::generated_ddl::PolicyRoleKey::record(
+                            profile.as_str(),
+                        ));
+                }
+            }
         }
+    }
+    for (profile, boundary, locks, role_key) in target_boundaries(actions, locks) {
+        let key = (profile, boundary.membership_entity.as_str());
+        targets
+            .entry(key)
+            .or_insert_with(|| (boundary, BTreeSet::new()))
+            .1
+            .insert(role_key.clone());
+        if locks {
+            lock_roles.entry(key).or_default().insert(role_key);
+        }
+    }
+    for ((profile, source), (boundary, roles)) in targets {
+        let mut roles = roles;
+        if entities
+            .values()
+            .any(|entity| entity.access_profiles.contains_key(profile))
+        {
+            roles.insert(crate::generated_ddl::PolicyRoleKey::record(profile));
+        }
+        probes.push(MembershipProbe {
+            name: target_function_name(profile, source),
+            profile,
+            principal_setting: principal_setting(profile),
+            boundary,
+            locks: false,
+            roles,
+        });
     }
     probes.extend(
         lockable_membership_tables(entities, actions, locks)
@@ -1670,6 +1723,7 @@ pub(super) fn probes<'a>(
                 principal_setting: principal_setting(profile),
                 boundary,
                 locks: true,
+                roles: lock_roles.remove(&(profile, source)).unwrap_or_default(),
             }),
     );
     probes
@@ -1678,9 +1732,17 @@ pub(super) fn probes<'a>(
 fn target_boundaries(
     actions: &CompiledActionInventory,
     version: MembershipLocks,
-) -> impl Iterator<Item = (&str, &CompiledMembershipBoundary, bool)> {
+) -> impl Iterator<
+    Item = (
+        &str,
+        &CompiledMembershipBoundary,
+        bool,
+        crate::generated_ddl::PolicyRoleKey,
+    ),
+> {
     actions.actions.iter().flat_map(move |action| {
-        let action_operation = if action.execution.is_proposal() {
+        let is_proposal = action.execution.is_proposal();
+        let action_operation = if is_proposal {
             Operation::Start
         } else {
             Operation::Invoke
@@ -1692,11 +1754,17 @@ fn target_boundaries(
             .flat_map(move |grant| {
                 grant.entity_target_locks().flat_map(move |target| {
                     target.membership_boundaries.iter().map(move |boundary| {
+                        let role_key = if is_proposal {
+                            crate::generated_ddl::PolicyRoleKey::proposal(grant.profile_id.as_str())
+                        } else {
+                            crate::generated_ddl::PolicyRoleKey::action(grant.profile_id.as_str())
+                        };
                         (
                             grant.profile_id.as_str(),
                             boundary,
                             action_operation == Operation::Invoke
                                 || version == MembershipLocks::Current,
+                            role_key,
                         )
                     })
                 })
@@ -1713,10 +1781,14 @@ fn target_boundaries(
                 grant.operations.iter().copied().any(is_proposal_write)
             };
             grant.targets.iter().flat_map(move |target| {
-                target
-                    .membership_boundaries
-                    .iter()
-                    .map(move |boundary| (grant.profile_id.as_str(), boundary, locks))
+                target.membership_boundaries.iter().map(move |boundary| {
+                    (
+                        grant.profile_id.as_str(),
+                        boundary,
+                        locks,
+                        crate::generated_ddl::PolicyRoleKey::proposal(grant.profile_id.as_str()),
+                    )
+                })
             })
         }))
     })
@@ -1757,7 +1829,7 @@ pub(crate) fn lockable_membership_tables<'a>(
             }
         }
     }
-    for (profile, boundary, locks) in target_boundaries(actions, version) {
+    for (profile, boundary, locks, _) in target_boundaries(actions, version) {
         if locks {
             tables.insert((profile, boundary.membership_entity.as_str()), boundary);
         }

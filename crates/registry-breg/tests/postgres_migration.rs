@@ -423,6 +423,9 @@ async fn real_postgres_backfill_and_destructive_recovery_are_bounded_resumable_a
         backfill,
     );
 
+    database
+        .provision_policy_roles(required_package.registry())
+        .await;
     let interrupted = apply_verified_package(
         request(
             &database,
@@ -701,6 +704,9 @@ async fn real_postgres_backfill_and_destructive_recovery_are_bounded_resumable_a
     }
 
     // The runtime identity names the database; a package names none.
+    database
+        .provision_policy_roles(destructive_package.registry())
+        .await;
     let wrong_database = apply_verified_package(
         request_for_deployment(
             &database,
@@ -752,7 +758,7 @@ async fn real_postgres_backfill_and_destructive_recovery_are_bounded_resumable_a
     );
     assert_legacy_column_absent(&database, &required).await;
 
-    restore_synthetic_backup(&database, &binding, &backup_path).await;
+    restore_synthetic_backup(&database, &required, &binding, &backup_path).await;
     assert_restored_prior_schema_and_rows(&database, &required, &required_active, 5).await;
 
     let active_noop = apply(
@@ -981,6 +987,7 @@ async fn real_postgres_reports_an_unavailable_database_before_maintenance_as_unc
 
     let unreachable =
         database.migration_config_for_database(&format!("missing_{}", Uuid::new_v4().simple()));
+    database.provision_policy_roles(initial.registry()).await;
     assert_value_free(
         apply_verified_package(ApplyVerifiedPackageRequest::new(
             &unreachable,
@@ -2123,6 +2130,7 @@ async fn real_postgres_an_operator_reference_is_recorded_only_as_its_keyed_hash(
         registry_platform_audit::operator_reason::MAXIMUM_OPERATOR_REFERENCE_CHARS
     );
     let (database, initial) = initial_package_database().await;
+    database.provision_policy_roles(initial.registry()).await;
     let active = apply_verified_package(
         request(&database, &initial, ApplyPrecondition::InitialActivation)
             .with_operator_reference(REFERENCE),
@@ -2192,6 +2200,7 @@ async fn real_postgres_a_resumed_activation_keeps_its_roles_and_records_its_oper
             rehearsed_rows: 5,
         }),
     );
+    database.provision_policy_roles(package.registry()).await;
     let interrupted = apply_verified_package(
         request(
             &database,
@@ -2205,6 +2214,7 @@ async fn real_postgres_a_resumed_activation_keeps_its_roles_and_records_its_oper
     assert_value_free(interrupted.err(), MigrationError::ApplyFailed);
     let interrupted_activation = activation_at(&database, 2).await;
 
+    provision_policy_roles_for(&database, package.registry(), &database.migration_role).await;
     let other_roles = apply_verified_package(ApplyVerifiedPackageRequest::new(
         &database.migration_config,
         &package,
@@ -2279,6 +2289,7 @@ async fn exact_catalog_initial_retry_preserves_final_activation_refusal() {
     } = PublishedInitialPackage::publish().await;
     // The fault stands in for any final activation refusal after the
     // compiled catalog committed.
+    database.provision_policy_roles(initial.registry()).await;
     let apply_refused_at_activation = || {
         apply_verified_package(
             request(&database, &initial, ApplyPrecondition::InitialActivation)
@@ -2345,6 +2356,7 @@ async fn exact_catalog_successor_retry_preserves_final_activation_refusal() {
 
     // The fault stands in for any final activation refusal after the
     // compiled catalog committed.
+    database.provision_policy_roles(successor.registry()).await;
     let apply_refused_at_activation = || {
         apply_verified_package(
             request(
@@ -2426,6 +2438,7 @@ async fn real_postgres_a_refused_operator_reference_leaves_the_database_unactiva
             .activation_audit_capture()
             .audit(AuditProfile::unkeyed_dev_only()),
     ));
+    database.provision_policy_roles(initial.registry()).await;
     for (reference, audit) in attempts {
         let refused = apply_verified_package(
             ApplyVerifiedPackageRequest::new(
@@ -2550,12 +2563,14 @@ async fn real_postgres_reconciliation_refuses_invalid_operator_reference_before_
 async fn real_postgres_each_activation_audits_its_request_and_its_applied_response() {
     const REFERENCE: &str = "CHG-AUDIT.2026_12:ops/2#activation-canary";
     let (database, package) = initial_package_database().await;
+    database.provision_policy_roles(package.registry()).await;
     let initial = apply_verified_package(
         request(&database, &package, ApplyPrecondition::InitialActivation)
             .with_operator_reference(REFERENCE),
     )
     .await
     .expect("the initial package activates with an operator reference");
+    provision_policy_roles_for(&database, package.registry(), &database.migration_role).await;
     let single = apply_verified_package(ApplyVerifiedPackageRequest::new(
         &database.migration_config,
         &package,
@@ -2731,6 +2746,7 @@ async fn real_postgres_a_refused_activation_request_entry_changes_nothing() {
         .expect("a later writer activates the same package");
     let before = durable_snapshot(&database).await;
     database.activation_audit_capture().fail_after(0);
+    provision_policy_roles_for(&database, package.registry(), &database.migration_role).await;
     let refused = apply_verified_package(ApplyVerifiedPackageRequest::new(
         &database.migration_config,
         &package,
@@ -2804,6 +2820,7 @@ async fn real_postgres_a_failed_role_change_activation_keeps_the_serving_runtime
         .await
         .expect("the administrator adds a foreign trigger");
 
+    provision_policy_roles_for(&database, package.registry(), &database.migration_role).await;
     let refused = apply_verified_package(ApplyVerifiedPackageRequest::new(
         &database.migration_config,
         &package,
@@ -2923,6 +2940,7 @@ async fn assert_split_hook_acl(database: &TestDatabase, runtime_role: &str) {
 async fn real_postgres_a_role_change_refused_before_maintenance_grants_the_new_runtime_role_nothing(
 ) {
     let (database, package) = initial_package_database().await;
+    provision_policy_roles_for(&database, package.registry(), &database.migration_role).await;
     let single = apply_verified_package(ApplyVerifiedPackageRequest::new(
         &database.migration_config,
         &package,
@@ -2993,6 +3011,7 @@ async fn real_postgres_a_role_change_activates_when_the_recorded_runtime_role_is
         .await
         .expect("administrator renames the runtime role");
 
+    provision_policy_roles_for(&database, package.registry(), &renamed).await;
     let changed = apply_verified_package(ApplyVerifiedPackageRequest::new(
         &database.migration_config,
         &package,
@@ -3056,6 +3075,7 @@ async fn real_postgres_a_successor_with_other_roles_is_refused_before_maintenanc
         local_context(),
     );
 
+    provision_policy_roles_for(&database, successor.registry(), &database.migration_role).await;
     let refused = apply_verified_package(ApplyVerifiedPackageRequest::new(
         &database.migration_config,
         &successor,
@@ -3115,6 +3135,7 @@ async fn real_postgres_a_role_change_reapply_of_the_active_package_is_its_own_ac
     assert!(matches!(unchanged, MigrationError::AlreadyActive));
     assert_eq!(ledger_roles(&database).await.len(), 1);
 
+    provision_policy_roles_for(&database, package.registry(), &database.migration_role).await;
     let single = apply_verified_package(ApplyVerifiedPackageRequest::new(
         &database.migration_config,
         &package,
@@ -4119,6 +4140,7 @@ async fn real_postgres_a_refused_migration_role_is_named_before_maintenance() {
     let (database, package) = initial_package_database().await;
     let refused = MigrationError::MigrationRoleRefused("migration connection uses the wrong role");
     let roles = ApplyRoles::new(&database.runtime_role, &database.runtime_role);
+    database.provision_policy_roles(package.registry()).await;
 
     assert_value_free(
         plan_verified_package(ApplyVerifiedPackageRequest::plan(
@@ -4487,6 +4509,7 @@ async fn real_postgres_status_reads_the_ledger_without_the_apply_lock() {
     let initial = apply(&database, &package, ApplyPrecondition::InitialActivation)
         .await
         .expect("the initial package activates");
+    provision_policy_roles_for(&database, package.registry(), &database.migration_role).await;
     let single = apply_verified_package(ApplyVerifiedPackageRequest::new(
         &database.migration_config,
         &package,
@@ -4567,6 +4590,17 @@ async fn real_postgres_status_reads_the_ledger_without_the_apply_lock() {
     database.cleanup().await;
 }
 
+async fn provision_policy_roles_for(
+    database: &TestDatabase,
+    registry: &CompiledRegistry,
+    runtime_role: &registry_breg::postgres::SqlIdentifier,
+) {
+    let required = registry_breg::postgres::required_policy_roles(registry, runtime_role);
+    registry_breg::postgres::provision_policy_roles(&database.admin, runtime_role, &required)
+        .await
+        .expect("test administrator can provision derived policy roles");
+}
+
 async fn plan(
     database: &TestDatabase,
     package: &VerifiedPackage,
@@ -4578,6 +4612,7 @@ async fn plan(
     } else {
         &database.runtime_role
     };
+    provision_policy_roles_for(database, package.registry(), runtime_role).await;
     plan_verified_package(ApplyVerifiedPackageRequest::plan(
         &database.migration_config,
         package,
@@ -4614,6 +4649,7 @@ async fn assert_initial_refused_before_maintenance(
     package: &VerifiedPackage,
     refused: MigrationError,
 ) {
+    database.provision_policy_roles(package.registry()).await;
     assert_value_free(
         plan_verified_package(ApplyVerifiedPackageRequest::plan(
             &database.migration_config,
@@ -7461,6 +7497,7 @@ async fn apply_flip(
         request =
             request.with_fault_for_test(ReviewedMigrationFaultPoint::AfterCommittedChunk(chunks));
     }
+    database.provision_policy_roles(package.registry()).await;
     apply_verified_package(request).await
 }
 
@@ -8026,6 +8063,8 @@ async fn rehearse(
     predecessor_schema_fingerprint: &str,
     candidate: &PreparedPackage,
 ) -> Result<RehearsalOutcome, MigrationRehearsalError> {
+    database.provision_policy_roles(predecessor).await;
+    database.provision_policy_roles(candidate.registry()).await;
     rehearse_successor_migration(
         &database.migration_config,
         &database.migration_role,
@@ -8057,6 +8096,7 @@ async fn assert_rehearsal_database_clean(database: &TestDatabase) {
 }
 
 async fn initial_fingerprint(database: &TestDatabase, registry: &CompiledRegistry) -> String {
+    database.provision_policy_roles(registry).await;
     let (mut migration, task) = database.connect_migration().await;
     let transaction = migration
         .transaction()
@@ -8238,32 +8278,15 @@ async fn create_candidate_views_for_fingerprint(
             .await
             .expect("fingerprint rehearsal creates the candidate compiler-owned read view");
     }
-    for view in &candidate.ddl().views {
-        let schema = quote(&view.schema);
-        let name = quote(&view.name);
-        transaction
-            .batch_execute(&format!(
-                "REVOKE ALL ON TABLE {schema}.{name} FROM PUBLIC, {};",
-                quote(runtime_role)
-            ))
-            .await
-            .expect("fingerprint rehearsal revokes candidate view privileges");
-        if !view.runtime_privileges.is_empty() {
-            let privileges = view
-                .runtime_privileges
-                .iter()
-                .map(|privilege| privilege.as_sql())
-                .collect::<Vec<_>>()
-                .join(", ");
-            transaction
-                .batch_execute(&format!(
-                    "GRANT {privileges} ON TABLE {schema}.{name} TO {};",
-                    quote(runtime_role)
-                ))
-                .await
-                .expect("fingerprint rehearsal grants candidate view privileges");
-        }
-    }
+    let role_id = registry_breg::postgres::SqlIdentifier::parse(runtime_role)
+        .expect("test runtime role identifier");
+    registry_breg::postgres::reconcile_compiled_runtime_acl_for_test(
+        transaction,
+        candidate,
+        &role_id,
+    )
+    .await
+    .expect("fingerprint rehearsal reconciles candidate ACL and views");
 }
 
 async fn seed_backfill_rows(database: &TestDatabase, registry: &CompiledRegistry, count: u64) {
@@ -8477,6 +8500,7 @@ fn write_synthetic_backup(
 
 async fn restore_synthetic_backup(
     database: &TestDatabase,
+    registry: &CompiledRegistry,
     binding: &ExternalBackupBinding,
     backup_path: &std::path::Path,
 ) {
@@ -8489,6 +8513,13 @@ async fn restore_synthetic_backup(
         .batch_execute(sql)
         .await
         .expect("operator executes the digest-verified restoration bytes");
+    registry_breg::postgres::reconcile_compiled_runtime_acl_for_test(
+        &migration,
+        registry,
+        &database.runtime_role,
+    )
+    .await
+    .expect("restored backup reconciles compiled policy-role ACLs");
     migration_task.abort();
 }
 
@@ -8553,6 +8584,7 @@ async fn apply(
     package: &VerifiedPackage,
     precondition: ApplyPrecondition<'_>,
 ) -> registry_breg::migration::Result<ExpectedRegistryIdentity> {
+    database.provision_policy_roles(package.registry()).await;
     apply_verified_package(request(database, package, precondition)).await
 }
 
@@ -8591,6 +8623,7 @@ async fn apply_with_evidence(
     current: &ExpectedRegistryIdentity,
     evidence: &[DestructiveBackupEvidence<'_>],
 ) -> registry_breg::migration::Result<ExpectedRegistryIdentity> {
+    database.provision_policy_roles(package.registry()).await;
     apply_verified_package(
         request(database, package, ApplyPrecondition::Successor { current })
             .with_destructive_backup_evidence(evidence),
@@ -8998,6 +9031,7 @@ async fn native_patterns_validate_empty_tables_existing_rows_and_exact_target_re
     // This is the installer used by pre-sign schema-test. A native syntax error
     // must fail before any fixture value exists to exercise its CHECK.
     let invalid = compile_variant(Variant::PatternInvalid);
+    database.provision_policy_roles(&invalid).await;
     let (mut migration, task) = database.connect_migration().await;
     let transaction = migration.transaction().await.unwrap();
     let error = install_compiled_schema(&transaction, &invalid, &database.runtime_role).await;
@@ -9294,6 +9328,7 @@ fn pattern_reviewed_source(
 async fn native_patterns_quote_apostrophes_and_backslashes_independent_of_session_settings() {
     let database = TestDatabase::create(1).await;
     let registry = compile_variant(Variant::PatternQuoted);
+    database.provision_policy_roles(&registry).await;
     let (mut migration, task) = database.connect_migration().await;
     let transaction = migration.transaction().await.unwrap();
     transaction
@@ -9722,6 +9757,7 @@ async fn reindex_scenario(request: ReindexScenarioRequest<'_>) -> ReindexScenari
     let fingerprint = initial_fingerprint(&database, &prior).await;
     let initial = prepare_and_load_initial_variant(request.prior_variant, &prior, &fingerprint);
     let keys = flip_key_source();
+    database.provision_policy_roles(initial.registry()).await;
     let active = apply_verified_package(
         self::request(&database, &initial, ApplyPrecondition::InitialActivation)
             .with_field_encryption_key_source(AppliedFieldEncryptionKeySource::new(
@@ -10524,6 +10560,19 @@ async fn runtime_asset_count(scenario: &ReindexScenario) -> i64 {
     .await
     .expect("the runtime opens a record transaction on the ready registry");
     let view = &scenario.prior.entities()["asset"].source_relation.sql_name;
+    let role = registry_breg::postgres::policy_role_name(
+        &scenario.database.runtime_role,
+        registry_breg::generated_ddl::PolicyRoleKind::Record,
+        "reader",
+    );
+    transaction
+        .transaction_for_test()
+        .execute(
+            "SELECT pg_catalog.set_config('role', $1, true)",
+            &[&role.as_str()],
+        )
+        .await
+        .expect("switches to reader policy role");
     let count: i64 = transaction
         .transaction_for_test()
         .query_one(

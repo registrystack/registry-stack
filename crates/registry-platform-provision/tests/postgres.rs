@@ -14,9 +14,10 @@
 //! a non-superuser holds only the attributes the test names.
 
 use registry_platform_provision::{
-    admin_config, execute, execute_recording, plan, render_script, verify_logins, AdminConfig,
-    AdminConfigError, Mode, Needs, Outcome, ProductDatabase, ProvisionError, ProvisionTarget,
-    RoleCredential, SchemaLayout, Scope, Spatial, StatementOutcome,
+    admin_config, execute, execute_recording, list_retired_policy_roles, plan,
+    plan_with_policy_roles, render_script, verify_logins, AdminConfig, AdminConfigError,
+    DerivedPolicyRole, Mode, Needs, Outcome, PolicyRolePlan, ProductDatabase, ProvisionError,
+    ProvisionTarget, RoleCredential, SchemaLayout, Scope, Spatial, StatementOutcome,
 };
 use rustls::pki_types::{pem::PemObject as _, CertificateDer};
 use tokio_postgres::{config::SslMode, Client, Config};
@@ -1927,5 +1928,181 @@ async fn error_text_never_contains_a_password_a_verifier_or_a_url() {
     texts.extend(renderings(&error));
 
     assert_clean(&texts, &secrets);
+    fixture.cleanup().await;
+}
+
+#[tokio::test]
+async fn policy_roles_provision_converge_and_refuse_inherit_as_non_superuser_owner() {
+    let _serial = SERIAL.lock().await;
+    let fixture = Fixture::new(NON_SUPERUSER_ADMIN).await;
+    let product = Fixture::owned_product();
+    let target = fixture.target();
+    let rt = fixture.runtime_name();
+    let role_a = format!("{rt}__p_0123456789abcdef");
+    let role_b = format!("{rt}__p_fedcba9876543210");
+    let retired_role = format!("{rt}__p_aaaaaaaaaaaaaaaa");
+    let prefixes = vec![format!("{rt}__p_"), "breg_p_".to_owned()];
+    let policy_v1 = PolicyRolePlan {
+        roles: vec![
+            DerivedPolicyRole {
+                kind: "record".to_owned(),
+                profile_id: "reader".to_owned(),
+                role_name: role_a.clone(),
+            },
+            DerivedPolicyRole {
+                kind: "system".to_owned(),
+                profile_id: "system-record-timer".to_owned(),
+                role_name: retired_role.clone(),
+            },
+        ],
+        derived_prefixes: prefixes.clone(),
+    };
+    let p1 = plan_with_policy_roles(&product, &target, Some(&policy_v1)).unwrap();
+    let out1 = execute(&fixture.admin(), &p1, Mode::Converge)
+        .await
+        .unwrap();
+    assert!(out1
+        .statements
+        .iter()
+        .any(|(s, o)| *s == "role.policy" && *o == StatementOutcome::Created));
+
+    // Verify non-superuser creator holds ADMIN-only and runtime is the only SET grantee.
+    let su = &fixture.server.superuser;
+    for role in [&role_a, &retired_role] {
+        let rows = su
+            .client
+            .query(
+                "SELECT m.rolname, a.admin_option, a.inherit_option, a.set_option \
+                   FROM pg_catalog.pg_auth_members a \
+                   JOIN pg_catalog.pg_roles r ON r.oid = a.roleid \
+                   JOIN pg_catalog.pg_roles m ON m.oid = a.member \
+                  WHERE r.rolname = $1 \
+                  ORDER BY m.rolname",
+                &[role],
+            )
+            .await
+            .unwrap();
+        let owner_row = rows
+            .iter()
+            .find(|row| row.get::<_, String>(0) == fixture.admin_name())
+            .unwrap();
+        assert_eq!(
+            (
+                owner_row.get::<_, bool>(1),
+                owner_row.get::<_, bool>(2),
+                owner_row.get::<_, bool>(3)
+            ),
+            (true, false, false),
+            "creator must hold ADMIN-only on {role}"
+        );
+        let rt_row = rows
+            .iter()
+            .find(|row| row.get::<_, String>(0) == rt)
+            .unwrap();
+        assert_eq!(
+            (
+                rt_row.get::<_, bool>(1),
+                rt_row.get::<_, bool>(2),
+                rt_row.get::<_, bool>(3)
+            ),
+            (false, false, true),
+            "runtime must hold SET-only on {role}"
+        );
+        assert_eq!(
+            rows.len(),
+            2,
+            "only creator ADMIN and runtime SET rows on {role}"
+        );
+    }
+
+    // Second run with role_a + role_b converges while tolerating retired_role on runtime.
+    let policy_v2 = PolicyRolePlan {
+        roles: vec![
+            DerivedPolicyRole {
+                kind: "record".to_owned(),
+                profile_id: "reader".to_owned(),
+                role_name: role_a.clone(),
+            },
+            DerivedPolicyRole {
+                kind: "action".to_owned(),
+                profile_id: "submit".to_owned(),
+                role_name: role_b.clone(),
+            },
+        ],
+        derived_prefixes: prefixes.clone(),
+    };
+    let p2 = plan_with_policy_roles(&product, &target, Some(&policy_v2)).unwrap();
+    let out2 = execute(&fixture.admin(), &p2, Mode::Converge)
+        .await
+        .unwrap();
+    assert!(out2
+        .statements
+        .iter()
+        .any(|(s, o)| *s == "role.runtime" && *o == StatementOutcome::Present));
+    let keep = std::collections::BTreeSet::from([role_a.clone(), role_b.clone()]);
+    let retired = list_retired_policy_roles(&fixture.admin(), &rt, &prefixes, &keep)
+        .await
+        .unwrap();
+    assert_eq!(retired, vec![retired_role.clone()]);
+
+    // Granting INHERIT TRUE on a derived policy role must be refused.
+    su.exec(&format!(
+        "GRANT {} TO {} WITH INHERIT TRUE, SET TRUE, ADMIN FALSE",
+        quote(&role_a),
+        quote(&rt)
+    ))
+    .await;
+    let err = execute(&fixture.admin(), &p2, Mode::Converge)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, ProvisionError::RoleMembershipDiffers { .. }),
+        "expected RoleMembershipDiffers, got {err:?}"
+    );
+
+    // Cleanup derived policy roles before dropping fixture.
+    for role in [&role_a, &role_b, &retired_role] {
+        su.exec(&format!("DROP ROLE IF EXISTS {}", quote(role)))
+            .await;
+    }
+    fixture.cleanup().await;
+}
+
+#[tokio::test]
+async fn policy_roles_single_role_mode_grants_once_to_shared_login() {
+    let _serial = SERIAL.lock().await;
+    let fixture = Fixture::new(NON_SUPERUSER_ADMIN).await;
+    let product = Fixture::owned_product();
+    let target = fixture.single_role_target();
+    let shared = fixture.migration_name();
+    let role_a = format!("{shared}__p_0123456789abcdef");
+    let policy = PolicyRolePlan {
+        roles: vec![DerivedPolicyRole {
+            kind: "record".to_owned(),
+            profile_id: "reader".to_owned(),
+            role_name: role_a.clone(),
+        }],
+        derived_prefixes: vec![format!("{shared}__p_"), "breg_p_".to_owned()],
+    };
+    let p = plan_with_policy_roles(&product, &target, Some(&policy)).unwrap();
+    let out = execute(&fixture.admin(), &p, Mode::Converge).await.unwrap();
+    assert!(out.single_role);
+    assert_eq!(
+        out.statements
+            .iter()
+            .filter(|(s, _)| *s == "role.policy")
+            .count(),
+        1
+    );
+    let again = execute(&fixture.admin(), &p, Mode::Converge).await.unwrap();
+    assert!(again
+        .statements
+        .iter()
+        .all(|(_, o)| *o != StatementOutcome::Created));
+    fixture
+        .server
+        .superuser
+        .exec(&format!("DROP ROLE IF EXISTS {}", quote(&role_a)))
+        .await;
     fixture.cleanup().await;
 }

@@ -523,6 +523,7 @@ async fn the_extract_reads_one_snapshot_of_every_live_record() {
     let package = scratch.path().join("package");
     let registry = Arc::new(publish_package(&package, &source()));
     let (mut migration, migration_task) = database.connect_migration().await;
+    database.provision_policy_roles(&registry).await;
     install_compiled_schema(&migration, &registry, &database.runtime_role)
         .await
         .unwrap();
@@ -1114,6 +1115,7 @@ async fn the_extract_projects_every_field_type_as_a_record_hook_does() {
     let package = scratch.path().join("package");
     let registry = Arc::new(publish_package(&package, &typed_source()));
     let (migration, migration_task) = database.connect_migration().await;
+    database.provision_policy_roles(&registry).await;
     install_compiled_schema(&migration, &registry, &database.runtime_role)
         .await
         .unwrap();

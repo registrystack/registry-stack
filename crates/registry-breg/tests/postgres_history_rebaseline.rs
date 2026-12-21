@@ -1265,6 +1265,7 @@ async fn install_ready_history_registry(
     migration: &mut tokio_postgres::Client,
     registry: &registry_breg::CompiledRegistry,
 ) -> ExpectedRegistryIdentity {
+    database.provision_policy_roles(registry).await;
     install_compiled_schema(migration, registry, &database.runtime_role)
         .await
         .expect("compiled schema installs");

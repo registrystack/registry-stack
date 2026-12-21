@@ -249,6 +249,8 @@ async fn action_result_target_index_reaches_an_existing_activation_at_its_next_a
     };
     let candidate = prepare_package(successor_request()).expect("successor package prepares");
     let rehearsal = TestDatabase::create(2).await;
+    rehearsal.provision_policy_roles(&registry).await;
+    rehearsal.provision_policy_roles(candidate.registry()).await;
     let outcome = rehearse_successor_migration(
         &rehearsal.migration_config,
         &rehearsal.migration_role,
@@ -798,6 +800,7 @@ async fn apply_package(
     package: &VerifiedPackage,
     precondition: ApplyPrecondition<'_>,
 ) -> ExpectedRegistryIdentity {
+    database.provision_policy_roles(package.registry()).await;
     apply_verified_package(ApplyVerifiedPackageRequest::new(
         &database.migration_config,
         package,
@@ -816,6 +819,7 @@ async fn initial_schema_fingerprint(
     database: &TestDatabase,
     registry: &CompiledRegistry,
 ) -> String {
+    database.provision_policy_roles(registry).await;
     let (mut migration, task) = database.connect_migration().await;
     let transaction = migration
         .transaction()
@@ -847,6 +851,7 @@ async fn successor_schema_fingerprint(
     database: &TestDatabase,
     package: &VerifiedPackage,
 ) -> String {
+    database.provision_policy_roles(package.registry()).await;
     let (mut migration, task) = database.connect_migration().await;
     let transaction = migration
         .transaction()

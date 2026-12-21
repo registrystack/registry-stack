@@ -850,7 +850,8 @@ async fn allocate_with_lease(
 /// Its parameters are $12::uuid[] for local roots and $6::text for the source key.
 /// Ineligibility does not invalidate values shared by other authorized roots.
 pub(crate) async fn publish_for_roots(
-    transaction: &GuardedTransaction<'_>,
+    transaction: &mut GuardedTransaction<'_>,
+    profile_id: &str,
     ticket: &RefreshTicket,
     snapshot: &AcceptedSnapshot,
     eligibility_sql: &str,
@@ -864,11 +865,33 @@ pub(crate) async fn publish_for_roots(
     let rows =
         serde_json::to_value(&snapshot.rows).map_err(|_| ProjectionError::InvalidSnapshot)?;
     let kind = snapshot.kind.as_str();
-    let sql = publication_statement(eligibility_sql);
+    let eligibility_check_sql = format!(
+        "SELECT EXISTS ({})",
+        eligibility_sql
+            .replace("$12::uuid[]", "$1::uuid[]")
+            .replace("$6::text", "$2::text")
+    );
+    transaction
+        .switch_policy_role(crate::generated_ddl::PolicyRoleKind::Record, profile_id)
+        .await
+        .map_err(|_| ProjectionError::Unavailable)?;
+    let eligible: bool = transaction
+        .transaction()
+        .query_one(&eligibility_check_sql, &[&root_ids, &ticket.subject_key])
+        .await
+        .map_err(|_| ProjectionError::Unavailable)?
+        .get(0);
+    transaction
+        .reset_policy_role()
+        .await
+        .map_err(|_| ProjectionError::Unavailable)?;
+    if !eligible {
+        return Ok(Publication::Ineligible);
+    }
     let result = transaction
         .transaction()
         .query_one(
-            &sql,
+            "SELECT registry_internal.publish_external_projection($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
             &[
                 &scope.projection_id,
                 &scope.epoch,
@@ -881,22 +904,16 @@ pub(crate) async fn publish_for_roots(
                 &expires_at,
                 &kind,
                 &rows,
-                &root_ids,
             ],
         )
         .await
         .map_err(|_| ProjectionError::Unavailable)?;
     match result.get::<_, String>(0).as_str() {
-        "ineligible" => Ok(Publication::Ineligible),
         "published" => Ok(Publication::Published),
         "replay" => Ok(Publication::Replay),
         "scope-changed" => Err(ProjectionError::ScopeChanged),
         _ => Err(ProjectionError::StaleRefresh),
     }
-}
-
-pub(super) fn publication_statement(eligibility_sql: &str) -> String {
-    format!("SELECT CASE WHEN EXISTS ({eligibility_sql}) THEN registry_internal.publish_external_projection($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ELSE 'ineligible' END")
 }
 
 /// Publishes straight through the store function, skipping the root
@@ -1685,6 +1702,7 @@ pub(crate) mod postgres_tests {
         let database = harness::TestDatabase::create(2).await;
         let (migration, migration_task) = database.connect_migration().await;
         let registry = super::super::external_view_query::tests::registry();
+        database.provision_policy_roles(&registry).await;
         super::super::install_compiled_schema(&migration, &registry, &database.runtime_role)
             .await
             .unwrap();
@@ -1719,7 +1737,7 @@ pub(crate) mod postgres_tests {
         .unwrap();
         let pool = database.runtime_config.build_pool().unwrap();
         let mut runtime = pool.get().await.unwrap();
-        let transaction = super::super::begin_registry_transaction(
+        let mut transaction = super::super::begin_registry_transaction(
             &mut runtime,
             RegistryLockKey::derive(registry.registry_id()).unwrap(),
             Duration::from_secs(2),
@@ -1771,9 +1789,16 @@ pub(crate) mod postgres_tests {
         .unwrap();
         let eligibility = "SELECT 1 WHERE $6::text='subject' AND cardinality($12::uuid[])>0";
         assert_eq!(
-            publish_for_roots(&transaction, &ticket, &accepted, eligibility, &[])
-                .await
-                .unwrap(),
+            publish_for_roots(
+                &mut transaction,
+                "reader",
+                &ticket,
+                &accepted,
+                eligibility,
+                &[]
+            )
+            .await
+            .unwrap(),
             Publication::Ineligible
         );
         assert!(
@@ -1784,7 +1809,8 @@ pub(crate) mod postgres_tests {
         );
         assert_eq!(
             publish_for_roots(
-                &transaction,
+                &mut transaction,
+                "reader",
                 &ticket,
                 &accepted,
                 eligibility,
@@ -2568,6 +2594,7 @@ pub(crate) mod postgres_tests {
         pub(crate) async fn new(registry: &crate::model::CompiledRegistry) -> Self {
             let database = harness::TestDatabase::create(2).await;
             let (migration, migration_task) = database.connect_migration().await;
+            database.provision_policy_roles(registry).await;
             super::super::install_compiled_schema(&migration, registry, &database.runtime_role)
                 .await
                 .unwrap();

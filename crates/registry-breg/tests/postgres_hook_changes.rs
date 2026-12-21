@@ -583,6 +583,7 @@ async fn setup_in(
     with_destinations: bool,
     enable_field_encryption: bool,
 ) -> Setup {
+    database.provision_policy_roles(&compiled).await;
     let (migration, migration_task) = database.connect_migration().await;
     install_compiled_schema(&migration, &compiled, &database.runtime_role)
         .await

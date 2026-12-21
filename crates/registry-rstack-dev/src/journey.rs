@@ -1042,6 +1042,7 @@ mod tests {
                 requires_postgis: false,
                 encrypts_fields: false,
                 named_clients: Default::default(),
+                access_profiles: Default::default(),
             }),
             casework_principals: BTreeMap::new(),
             binaries: BTreeMap::new(),

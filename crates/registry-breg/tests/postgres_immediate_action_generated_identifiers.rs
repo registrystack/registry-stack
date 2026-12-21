@@ -38,6 +38,7 @@ async fn immediate_action_create_reserves_generated_identifier() {
     let database = TestDatabase::create(6).await;
     let (migration, migration_task) = database.connect_migration().await;
     let registry = Arc::new(compiled_registry());
+    database.provision_policy_roles(&registry).await;
     install_compiled_schema(&migration, &registry, &database.runtime_role)
         .await
         .expect("generated identifier Action schema installs");

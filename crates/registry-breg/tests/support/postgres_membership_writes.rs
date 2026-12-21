@@ -25,6 +25,7 @@ impl MembershipFixture {
         let registry = registry.with_migration_baseline_schema(&baseline);
         let database = postgres_harness::TestDatabase::create(2).await;
         let (migration, task) = database.connect_migration().await;
+        database.provision_policy_roles(&registry).await;
         install_compiled_schema(&migration, &registry, &database.runtime_role)
             .await
             .unwrap();
@@ -120,11 +121,41 @@ fn column(entity: &CompiledEntity, field: &str) -> String {
     format!("\"{}\"", entity.fields[field].physical_name)
 }
 
-async fn select_profile(tx: &Transaction<'_>) {
-    tx.batch_execute(
+async fn select_profile(
+    tx: &Transaction<'_>,
+    runtime_role: &registry_breg::postgres::SqlIdentifier,
+) {
+    let role = registry_breg::postgres::policy_role_name(
+        runtime_role,
+        registry_breg::generated_ddl::PolicyRoleKind::Action,
+        "registrar",
+    );
+    tx.execute(
         "SELECT set_config('registry.access_profile', 'registrar', true),
                 set_config('registry.principal', 'member-a', true),
-                set_config('registry.active_package_revision', 'fixture', true)",
+                set_config('registry.active_package_revision', 'fixture', true),
+                pg_catalog.set_config('role', $1, true)",
+        &[&role.as_str()],
+    )
+    .await
+    .unwrap();
+}
+
+async fn select_action_profile(
+    tx: &Transaction<'_>,
+    runtime_role: &registry_breg::postgres::SqlIdentifier,
+) {
+    let role = registry_breg::postgres::policy_role_name(
+        runtime_role,
+        registry_breg::generated_ddl::PolicyRoleKind::Action,
+        "registrar",
+    );
+    tx.execute(
+        "SELECT set_config('registry.access_profile', 'registrar', true),
+                set_config('registry.principal', 'member-a', true),
+                set_config('registry.active_package_revision', 'fixture', true),
+                pg_catalog.set_config('role', $1, true)",
+        &[&role.as_str()],
     )
     .await
     .unwrap();
@@ -165,7 +196,7 @@ async fn the_target_load_of_a_row_outside_the_callers_memberships_returns_no_row
     let pool = fixture.database.runtime_config.build_pool().unwrap();
     let mut client = pool.get_for_test().await.unwrap();
     let tx = client.transaction().await.unwrap();
-    select_profile(&tx).await;
+    select_action_profile(&tx, &fixture.database.runtime_role).await;
     let child = relation(&fixture.registry.entities()["child"]);
     for (id, visible) in [(MEMBER_CHILD, true), (OTHER_CHILD, false)] {
         fixture.set_target(&tx, id).await;
@@ -197,12 +228,12 @@ async fn a_create_outside_the_callers_memberships_fails_row_security_with_42501(
     );
     let id = Uuid::from_u128(7);
     let tx = client.transaction().await.unwrap();
-    select_profile(&tx).await;
+    select_action_profile(&tx, &fixture.database.runtime_role).await;
     fixture.set_target(&tx, id).await;
     assert_eq!(tx.execute(&sql, &[&id, &MEMBER_KEY]).await.unwrap(), 1);
     tx.rollback().await.unwrap();
     let tx = client.transaction().await.unwrap();
-    select_profile(&tx).await;
+    select_action_profile(&tx, &fixture.database.runtime_role).await;
     fixture.set_target(&tx, id).await;
     let err = tx.execute(&sql, &[&id, &OTHER_KEY]).await.unwrap_err();
     assert_eq!(err.code(), Some(&SqlState::INSUFFICIENT_PRIVILEGE));
@@ -222,7 +253,7 @@ async fn the_lock_helper_answers_true_for_a_member_and_false_for_an_inactive_or_
     let pool = fixture.database.runtime_config.build_pool().unwrap();
     let mut client = pool.get_for_test().await.unwrap();
     let tx = client.transaction().await.unwrap();
-    select_profile(&tx).await;
+    select_profile(&tx, &fixture.database.runtime_role).await;
     let marker = "prior-marker";
     tx.query_one(
         "SELECT set_config('registry.membership_probe', $1, true)",
@@ -276,8 +307,14 @@ async fn the_membership_lock_policy_exists() {
         )
         .await
         .unwrap();
+    let registrar_role = registry_breg::postgres::policy_role_name(
+        &fixture.database.runtime_role,
+        registry_breg::generated_ddl::PolicyRoleKind::Action,
+        "registrar",
+    );
     assert!(row.get::<_, bool>(0));
-    assert_eq!(row.get::<_, String>(1), runtime);
+    assert_eq!(row.get::<_, String>(1), registrar_role.as_str());
+    assert_ne!(row.get::<_, String>(1), runtime);
     assert!(row.get::<_, bool>(2));
     assert_eq!(row.get::<_, String>(3), "w");
     let guard: String = row.get(4);
@@ -347,7 +384,7 @@ async fn the_runtime_role_can_lock_a_membership_row_it_cannot_update() {
     assert!(!row.get::<_, bool>(1));
     assert!(row.get::<_, bool>(2));
     let tx = client.transaction().await.unwrap();
-    select_profile(&tx).await;
+    select_profile(&tx, &fixture.database.runtime_role).await;
     assert!(probe_lock(&tx, fixture.lock(), Some(MEMBER_KEY))
         .await
         .unwrap()
@@ -375,7 +412,7 @@ async fn the_lock_helper_is_refused_in_a_read_only_transaction() {
         .start()
         .await
         .unwrap();
-    select_profile(&tx).await;
+    select_profile(&tx, &fixture.database.runtime_role).await;
     assert_eq!(
         probe(&tx, fixture.ordinary(), Some(MEMBER_KEY))
             .await
@@ -401,6 +438,7 @@ async fn a_membership_table_no_write_locks_gets_no_update_privilege() {
     let registry = membership_fixture::compile(&source).unwrap();
     let database = postgres_harness::TestDatabase::create(1).await;
     let (migration, task) = database.connect_migration().await;
+    database.provision_policy_roles(&registry).await;
     install_compiled_schema(&migration, &registry, &database.runtime_role)
         .await
         .unwrap();
@@ -434,7 +472,7 @@ async fn the_lock_blocks_a_removal_until_the_writer_commits() {
     let pool = fixture.database.runtime_config.build_pool().unwrap();
     let mut client = pool.get_for_test().await.unwrap();
     let tx = client.transaction().await.unwrap();
-    select_profile(&tx).await;
+    select_profile(&tx, &fixture.database.runtime_role).await;
     let writer_pid: i32 = tx
         .query_one("SELECT pg_backend_pid()", &[])
         .await
@@ -446,12 +484,19 @@ async fn the_lock_blocks_a_removal_until_the_writer_commits() {
         .is_some());
     let mut remover = pool.get_for_test().await.unwrap();
     let removal = remover.transaction().await.unwrap();
+    let steward_role = registry_breg::postgres::policy_role_name(
+        &fixture.database.runtime_role,
+        registry_breg::generated_ddl::PolicyRoleKind::Record,
+        "steward",
+    );
     removal
-        .batch_execute(
+        .execute(
             "SELECT set_config('registry.access_profile', 'steward', true),
                 set_config('registry.principal', 'steward', true),
                 set_config('registry.row_boundaries', '[]', true),
-                set_config('registry.active_package_revision', 'fixture', true)",
+                set_config('registry.active_package_revision', 'fixture', true),
+                pg_catalog.set_config('role', $1, true)",
+            &[&steward_role.as_str()],
         )
         .await
         .unwrap();
@@ -497,7 +542,7 @@ async fn the_lock_blocks_a_removal_until_the_writer_commits() {
     removal.commit().await.unwrap();
     drop(remover);
     let tx = client.transaction().await.unwrap();
-    select_profile(&tx).await;
+    select_profile(&tx, &fixture.database.runtime_role).await;
     assert_eq!(
         probe_lock(&tx, fixture.lock(), Some(MEMBER_KEY))
             .await
@@ -572,7 +617,7 @@ async fn assert_index_plan(lock: bool) {
     let pool = fixture.database.runtime_config.build_pool().unwrap();
     let mut client = pool.get_for_test().await.unwrap();
     let tx = client.transaction().await.unwrap();
-    select_profile(&tx).await;
+    select_profile(&tx, &fixture.database.runtime_role).await;
     tx.query_one(
         "SELECT set_config('registry.membership_probe', $1, true)",
         &[&helper.name],

@@ -83,6 +83,9 @@ async fn runtime_startup_preserves_retryable_submissions_when_review_authority_i
     let provisional_context = provisional.context();
     let verified_provisional = load_package(&provisional.root, &provisional_context)
         .expect("provisional package loads enough to install schema");
+    database
+        .provision_policy_roles(verified_provisional.registry())
+        .await;
     install_compiled_schema(
         &migration,
         verified_provisional.registry(),
@@ -218,6 +221,9 @@ async fn startup_refuses_an_instance_id_change_while_deliveries_are_pending() {
     let provisional_context = provisional.context();
     let verified_provisional = load_package(&provisional.root, &provisional_context)
         .expect("provisional package loads enough to install schema");
+    database
+        .provision_policy_roles(verified_provisional.registry())
+        .await;
     install_compiled_schema(
         &migration,
         verified_provisional.registry(),
@@ -467,6 +473,9 @@ async fn runtime_startup_preserves_retained_attachment_and_tombstone_backend_bin
     let provisional_context = provisional.context();
     let verified_provisional = load_package(&provisional.root, &provisional_context)
         .expect("provisional package loads enough to install schema");
+    database
+        .provision_policy_roles(verified_provisional.registry())
+        .await;
     install_compiled_schema(
         &migration,
         verified_provisional.registry(),
@@ -649,6 +658,9 @@ async fn production_startup_refuses_local_file_field_encryption_custody() {
     let provisional_context = provisional.context();
     let verified_provisional = load_package(&provisional.root, &provisional_context)
         .expect("provisional encrypted package loads enough to install schema");
+    database
+        .provision_policy_roles(verified_provisional.registry())
+        .await;
     install_compiled_schema(
         &migration,
         verified_provisional.registry(),
@@ -747,6 +759,7 @@ async fn operator_services_preserve_a_posture_mismatch() {
     let fixture = StartupFixture::new();
     let package = PackageFixture::build(&fixture.root, fingerprint(1));
     let verified = load_package(&package.root, &package.context()).unwrap();
+    database.provision_policy_roles(verified.registry()).await;
     install_compiled_schema(&migration, verified.registry(), &database.runtime_role)
         .await
         .unwrap();
@@ -833,6 +846,9 @@ async fn prepared_server_wires_services_and_static_jwks_readiness_tracks_databas
     let provisional_context = provisional.context();
     let verified_provisional = load_package(&provisional.root, &provisional_context)
         .expect("provisional package loads enough to install schema");
+    database
+        .provision_policy_roles(verified_provisional.registry())
+        .await;
     install_compiled_schema(
         &migration,
         verified_provisional.registry(),
@@ -960,6 +976,9 @@ async fn prepared_server_sessions_are_named_bounded_and_pg_stat_statements_stays
     let provisional_context = provisional.context();
     let verified_provisional = load_package(&provisional.root, &provisional_context)
         .expect("provisional package loads enough to install schema");
+    database
+        .provision_policy_roles(verified_provisional.registry())
+        .await;
     install_compiled_schema(
         &migration,
         verified_provisional.registry(),
@@ -1166,6 +1185,9 @@ async fn restored_copy_journey(withhold_system_identifier: bool) {
     let provisional_context = provisional.context();
     let verified_provisional = load_package(&provisional.root, &provisional_context)
         .expect("provisional package loads enough to install schema");
+    database
+        .provision_policy_roles(verified_provisional.registry())
+        .await;
     install_compiled_schema(
         &migration,
         verified_provisional.registry(),
@@ -1662,6 +1684,16 @@ async fn split_startup_refuses_a_runtime_role_that_can_write_the_ledger_and_writ
         .to_string()
         .contains("run `bregctl apply --package DIR`"));
     assert_eq!(managed_database_snapshot(&database.admin).await, before);
+    registry_breg::postgres::provision_policy_roles(
+        &database.admin,
+        &database.migration_role,
+        &registry_breg::postgres::required_policy_roles(
+            verified.registry(),
+            &database.migration_role,
+        ),
+    )
+    .await
+    .expect("test administrator provisions derived policy roles for one-role runtime");
     let single = apply_verified_package(ApplyVerifiedPackageRequest::new(
         &database.migration_config,
         &verified,
@@ -1779,6 +1811,16 @@ async fn startup_refuses_a_database_without_subject_access_log_storage_and_write
 
     // One role serving its own activation is refused the same way: the
     // catalog it verifies before serving is closed over the storage.
+    registry_breg::postgres::provision_policy_roles(
+        &database.admin,
+        &database.migration_role,
+        &registry_breg::postgres::required_policy_roles(
+            verified.registry(),
+            &database.migration_role,
+        ),
+    )
+    .await
+    .expect("test administrator provisions derived policy roles for one-role runtime");
     apply_verified_package(ApplyVerifiedPackageRequest::new(
         &database.migration_config,
         &verified,
@@ -1944,6 +1986,9 @@ async fn split_activated_startup_package(
     let provisional = PackageFixture::build(&fixture.root, fingerprint(1));
     let verified_provisional = load_package(&provisional.root, &provisional.context())
         .expect("provisional package verifies");
+    database
+        .provision_policy_roles(verified_provisional.registry())
+        .await;
     let transaction = migration
         .transaction()
         .await
@@ -2099,6 +2144,9 @@ async fn one_database_role_applies_the_initial_package_and_serves_reads() {
     let provisional = PackageFixture::build(&fixture.root, fingerprint(1));
     let verified_provisional = load_package(&provisional.root, &provisional.context())
         .expect("provisional package verifies");
+    database
+        .provision_policy_roles(verified_provisional.registry())
+        .await;
     let transaction = migration
         .transaction()
         .await
@@ -2126,6 +2174,16 @@ async fn one_database_role_applies_the_initial_package_and_serves_reads() {
 
     let package = PackageFixture::build(&fixture.root, schema_fingerprint);
     let verified = load_package(&package.root, &package.context()).expect("package verifies");
+    registry_breg::postgres::provision_policy_roles(
+        &database.admin,
+        &database.migration_role,
+        &registry_breg::postgres::required_policy_roles(
+            verified.registry(),
+            &database.migration_role,
+        ),
+    )
+    .await
+    .expect("test administrator provisions derived policy roles for one-role runtime");
     apply_verified_package(ApplyVerifiedPackageRequest::new(
         &database.migration_config,
         &verified,
@@ -2215,6 +2273,9 @@ async fn live_old_server_drains_apply_and_exact_successor_restart_becomes_ready(
     let provisional = PackageFixture::build(&fixture.root, fingerprint(1));
     let verified_provisional = load_package(&provisional.root, &provisional.context())
         .expect("provisional initial package verifies");
+    database
+        .provision_policy_roles(verified_provisional.registry())
+        .await;
     let transaction = migration
         .transaction()
         .await
@@ -2256,6 +2317,9 @@ async fn live_old_server_drains_apply_and_exact_successor_restart_becomes_ready(
         &provisional_successor.context(),
     )
     .expect("provisional successor verifies");
+    database
+        .provision_policy_roles(verified_provisional_successor.registry())
+        .await;
     let transaction = migration
         .transaction()
         .await
@@ -2270,45 +2334,13 @@ async fn live_old_server_drains_apply_and_exact_successor_restart_becomes_ready(
             .await
             .expect("successor statement rehearses");
     }
-    let added_table =
-        &verified_provisional_successor.registry().entities()["second-record"].physical_table;
-    transaction
-        .batch_execute(&format!(
-            "REVOKE ALL ON TABLE registry_data.{} FROM PUBLIC, \"{}\";
-             GRANT SELECT ON TABLE registry_data.{} TO \"{}\";",
-            quote(added_table),
-            database.runtime_role.as_str(),
-            quote(added_table),
-            database.runtime_role.as_str(),
-        ))
-        .await
-        .expect("successor rehearsal installs the compiled runtime ACL");
-    for view in &verified_provisional_successor.registry().ddl().views {
-        let schema = quote(&view.schema);
-        let name = quote(&view.name);
-        transaction
-            .batch_execute(&format!(
-                "REVOKE ALL ON TABLE {schema}.{name} FROM PUBLIC, \"{}\";",
-                database.runtime_role.as_str()
-            ))
-            .await
-            .expect("successor rehearsal revokes compiled view privileges");
-        if !view.runtime_privileges.is_empty() {
-            let privileges = view
-                .runtime_privileges
-                .iter()
-                .map(|privilege| privilege.as_sql())
-                .collect::<Vec<_>>()
-                .join(", ");
-            transaction
-                .batch_execute(&format!(
-                    "GRANT {privileges} ON TABLE {schema}.{name} TO \"{}\";",
-                    database.runtime_role.as_str()
-                ))
-                .await
-                .expect("successor rehearsal grants compiled view privileges");
-        }
-    }
+    registry_breg::postgres::reconcile_compiled_runtime_acl_for_test(
+        &transaction,
+        verified_provisional_successor.registry(),
+        &database.runtime_role,
+    )
+    .await
+    .expect("successor rehearsal installs the compiled runtime ACL");
     let successor_fingerprint = managed_schema_fingerprint(
         &transaction,
         &database.runtime_role,
@@ -2578,6 +2610,9 @@ async fn audit_and_oidc_failures_refuse_before_listener_bind() {
     let provisional = PackageFixture::build(&fixture.root, fingerprint(1));
     let verified_provisional =
         load_package(&provisional.root, &provisional.context()).expect("provisional package loads");
+    database
+        .provision_policy_roles(verified_provisional.registry())
+        .await;
     install_compiled_schema(
         &migration,
         verified_provisional.registry(),
@@ -2661,6 +2696,7 @@ async fn apply_startup_package_result(
     package: &VerifiedPackage,
     precondition: ApplyPrecondition<'_>,
 ) -> registry_breg::migration::Result<ExpectedRegistryIdentity> {
+    database.provision_policy_roles(package.registry()).await;
     apply_verified_package(ApplyVerifiedPackageRequest::new(
         &database.migration_config,
         package,
@@ -3559,4 +3595,106 @@ fn fingerprint(byte: u8) -> String {
 
 fn quote(value: &str) -> String {
     format!("\"{}\"", value.replace('"', "\"\""))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn startup_and_check_refuse_unknown_policy_layout() {
+    let database = TestDatabase::create(4).await;
+    let (migration, migration_task) = database.connect_migration().await;
+
+    let fixture = StartupFixture::new();
+    let provisional = PackageFixture::build(&fixture.root, fingerprint(1));
+    let provisional_context = provisional.context();
+    let verified_provisional =
+        load_package(&provisional.root, &provisional_context).expect("provisional package loads");
+    database
+        .provision_policy_roles(verified_provisional.registry())
+        .await;
+    install_compiled_schema(
+        &migration,
+        verified_provisional.registry(),
+        &database.runtime_role,
+    )
+    .await
+    .expect("compiled schema installs");
+    let expected_catalog = ExpectedManagedCatalog::compiled(verified_provisional.registry());
+    let schema_fingerprint =
+        managed_schema_fingerprint(&migration, &database.runtime_role, &expected_catalog)
+            .await
+            .expect("compiled schema fingerprints");
+    drop(provisional);
+
+    let package = PackageFixture::build(&fixture.root, schema_fingerprint);
+    let context = package.context();
+    let verified = load_package(&package.root, &context).expect("final package verifies");
+    initialize_registry_state_for_catalog_test(
+        &migration,
+        &database.runtime_role,
+        &ExpectedManagedCatalog::compiled(verified.registry()),
+        RegistryStateTestIdentity {
+            package_id: &verified.manifest().package_id,
+            database_id: DATABASE,
+            label: verified.package_digest(),
+        },
+    )
+    .await
+    .expect("Registry state initializes");
+    drop(migration);
+    migration_task.abort();
+
+    let idp = MockIdp::start().await;
+    let config_path = fixture.write_static_jwks_config(
+        &package,
+        &database.migration_role,
+        &database.runtime_role,
+        &idp,
+        Some("0123456789abcdef0123456789abcdef"),
+    );
+
+    // Baseline check succeeds before persisting an unknown policy_layout.
+    check_with_connection_config_for_test(
+        &config_path,
+        database.runtime_config.clone(),
+        PRODUCTION_POSTURE,
+    )
+    .await
+    .expect("known policy_layout passes startup check");
+
+    database
+        .admin
+        .batch_execute(
+            "ALTER TABLE registry_internal.registry_state
+               DROP CONSTRAINT IF EXISTS registry_state_policy_layout_closed;
+             UPDATE registry_internal.registry_state
+               SET policy_layout = 'future-layout'
+               WHERE singleton;",
+        )
+        .await
+        .expect("set unknown policy_layout");
+
+    assert_eq!(
+        check_with_connection_config_for_test(
+            &config_path,
+            database.runtime_config.clone(),
+            PRODUCTION_POSTURE,
+        )
+        .await
+        .err(),
+        Some(StartupError::DatabaseUnready),
+        "startup check must refuse unknown policy_layout"
+    );
+    assert_eq!(
+        prepare_with_connection_config_for_test(
+            &config_path,
+            database.runtime_config.clone(),
+            PRODUCTION_POSTURE,
+        )
+        .await
+        .err(),
+        Some(StartupError::DatabaseUnready),
+        "runtime startup must refuse unknown policy_layout"
+    );
+
+    database.cleanup().await;
+    idp.stop().await;
 }

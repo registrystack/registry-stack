@@ -4,12 +4,13 @@
 use super::*;
 use crate::contract::ProposalContextValueSource;
 use crate::idempotency::StoredMutationResult;
+use crate::postgres::GuardedTransaction;
 use crate::proposal_messages::{self, NewMessage, Side};
 
 impl MutationTransaction {
     pub(super) async fn replay_proposal_disclosure(
         &self,
-        tx: &Transaction<'_>,
+        guarded: &mut GuardedTransaction<'_>,
         registry: &CompiledRegistry,
         action: &CompiledAction,
         document: &ProposalDocument,
@@ -24,17 +25,30 @@ impl MutationTransaction {
         let disclosure = ProposalReadDisclosure::for_value(&held);
         if input.message.is_some() {
             check_receipt_side(*thread_side, Side::of(input.authority.party))?;
-            self.authorize_message_receipt(tx, registry, action, document, input, &held)
+            self.authorize_message_receipt(guarded, registry, action, document, input, &held)
                 .await?;
         } else if let Some(path) = receipt_thread_items_path(&held) {
             let claims = input.claims.ok_or(MutationError::IdempotencyConflict)?;
             let authority = self
-                .public_message_authority(tx, registry, action, document, claims, input.authority)
+                .public_message_authority(
+                    guarded,
+                    registry,
+                    action,
+                    document,
+                    claims,
+                    input.authority,
+                )
                 .await?
                 .ok_or(MutationError::IdempotencyConflict)?;
             check_receipt_side(*thread_side, Side::of(authority.party))?;
-            self.check_message_receipt_items(tx, document, &authority, &held, path)
-                .await?;
+            self.check_message_receipt_items(
+                guarded.transaction(),
+                document,
+                &authority,
+                &held,
+                path,
+            )
+            .await?;
         }
         Ok(disclosure)
     }
@@ -44,7 +58,7 @@ impl MutationTransaction {
     /// returning the held bytes.
     pub(super) async fn message_review_receipt(
         &self,
-        tx: &Transaction<'_>,
+        guarded: &mut GuardedTransaction<'_>,
         registry: &CompiledRegistry,
         action: &CompiledAction,
         document: &ProposalDocument,
@@ -71,14 +85,20 @@ impl MutationTransaction {
         };
         // Between review rounds, or after the Action changed, no review
         // context is readable: the reviewer is answered with the thread.
-        if !review_context_readable(tx, registry, action, document).await? {
+        if !review_context_readable(guarded.transaction(), registry, action, document).await? {
             return self
-                .proposal_messages_member(tx, action, document, input.authority, true)
+                .proposal_messages_member(
+                    guarded.transaction(),
+                    action,
+                    document,
+                    input.authority,
+                    true,
+                )
                 .await;
         }
         review.receives_review_answers = false;
         review.review_messages = Some((Box::new(input.authority.clone()), true));
-        self.authorize_proposal_review_read(tx, registry, document, &review)
+        self.authorize_proposal_review_read(guarded, registry, document, &review)
             .await?;
         let no_headers = axum::http::HeaderMap::new();
         let records = crate::api::proposals::review_record_authorities(
@@ -92,7 +112,7 @@ impl MutationTransaction {
         )
         .ok_or(MutationError::PreconditionFailed)?;
         self.proposal_review_value(
-            tx,
+            guarded,
             registry,
             document,
             &review,
@@ -107,7 +127,7 @@ impl MutationTransaction {
 
     async fn authorize_message_receipt(
         &self,
-        tx: &Transaction<'_>,
+        guarded: &mut GuardedTransaction<'_>,
         registry: &CompiledRegistry,
         action: &CompiledAction,
         document: &ProposalDocument,
@@ -119,17 +139,23 @@ impl MutationTransaction {
         // Reuse its current read path for the shape of the held response.
         let current = if shape == MessageReceiptShape::Thread {
             // Message authority still covers the thread when a review resumes.
-            self.proposal_messages_member(tx, action, document, input.authority, true)
-                .await?
+            self.proposal_messages_member(
+                guarded.transaction(),
+                action,
+                document,
+                input.authority,
+                true,
+            )
+            .await?
         } else {
             match self
-                .message_review_receipt(tx, registry, action, document, input)
+                .message_review_receipt(guarded, registry, action, document, input)
                 .await?
             {
                 Some(review_or_thread) => Some(review_or_thread),
                 None if shape == MessageReceiptShape::Proposal => Some(
                     self.proposal_public_value(
-                        tx,
+                        guarded,
                         registry,
                         document,
                         input.claims,
@@ -140,6 +166,7 @@ impl MutationTransaction {
                 None => None,
             }
         };
+        let tx = guarded.transaction();
         let current = current.ok_or(MutationError::IdempotencyConflict)?;
         let context_fields = match &action.execution {
             CompiledActionExecution::Proposal { proposal } => proposal
@@ -387,7 +414,7 @@ impl MutationTransaction {
     /// profile holds `message` on it.
     pub(super) async fn public_messages(
         &self,
-        tx: &Transaction<'_>,
+        guarded: &mut crate::postgres::GuardedTransaction<'_>,
         registry: &CompiledRegistry,
         action: &CompiledAction,
         document: &ProposalDocument,
@@ -395,7 +422,7 @@ impl MutationTransaction {
         current: &ProposalAuthority,
     ) -> Result<Option<(Value, Side)>, MutationError> {
         let Some(authority) = self
-            .public_message_authority(tx, registry, action, document, claims, current)
+            .public_message_authority(guarded, registry, action, document, claims, current)
             .await?
         else {
             return Ok(None);
@@ -403,14 +430,14 @@ impl MutationTransaction {
         let items =
             current.operation != ProposalAuthorityOperation::Lifecycle(ProposalOperation::List);
         let value = self
-            .proposal_messages_member(tx, action, document, &authority, items)
+            .proposal_messages_member(guarded.transaction(), action, document, &authority, items)
             .await?;
         Ok(value.map(|value| (value, Side::of(authority.party))))
     }
 
     async fn public_message_authority(
         &self,
-        tx: &Transaction<'_>,
+        guarded: &mut crate::postgres::GuardedTransaction<'_>,
         registry: &CompiledRegistry,
         action: &CompiledAction,
         document: &ProposalDocument,
@@ -433,7 +460,7 @@ impl MutationTransaction {
             return Ok(None);
         };
         if !link_readable(
-            self.check_proposal_document(tx, registry, document, &authority, false)
+            self.check_proposal_document_guarded(guarded, registry, document, &authority, false)
                 .await,
         )? {
             return Ok(None);

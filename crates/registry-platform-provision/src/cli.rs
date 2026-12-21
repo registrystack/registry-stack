@@ -13,6 +13,7 @@ mod functions;
 pub use functions::function_report_schema_document;
 pub use functions::{run_function_provision, FunctionProvisionArgs};
 
+use std::collections::BTreeSet;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -28,8 +29,9 @@ use url::Url;
 use zeroize::Zeroizing;
 
 use crate::{
-    admin_config_with_transport, execute_recording, render_script, verify_logins, AdminConfig,
-    AdminConfigError, Failure, Mode, Needs, Outcome, Plan, PlanError, ProductDatabase,
+    admin_config_with_transport, execute_recording, list_retired_policy_roles,
+    plan_with_policy_roles, render_script, sql, verify_logins, AdminConfig, AdminConfigError,
+    Failure, Mode, Needs, Outcome, Plan, PlanError, PolicyRolePlan, ProductDatabase,
     ProvisionError, ProvisionTarget, RoleCredential, Scope, Statement, StatementOutcome,
 };
 
@@ -185,6 +187,26 @@ pub struct ProvisionPosture {
     source: &'static str,
 }
 
+/// One derived policy role planned or provisioned for the target runtime role.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ReportPolicyRole {
+    pub profile_id: String,
+    pub kind: String,
+    pub role_name: String,
+}
+
+/// One retired derived policy role still granted to the runtime role, with a
+/// ready-to-review `DROP ROLE` statement. Provision never drops roles.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct RetiredPolicyRole {
+    pub role_name: String,
+    pub drop_sql: String,
+}
+
 /// Machine-readable result of `provision` for every database-backed tool.
 /// The identity members are absent when the run stopped before the product's
 /// runtime file could name them.
@@ -213,6 +235,10 @@ pub struct PlatformCliDatabaseProvisionReport {
     pub migration_role: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub runtime_role: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub policy_roles: Vec<ReportPolicyRole>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub retired_policy_roles: Vec<RetiredPolicyRole>,
     pub statements: Vec<ReportStatement>,
     pub diagnostics: Vec<Diagnostic>,
 }
@@ -777,6 +803,13 @@ impl Output<'_> {
     }
 }
 
+type RetiredLookup<'a> = &'a dyn Fn(
+    &AdminConfig,
+    &str,
+    &[String],
+    &BTreeSet<String>,
+) -> Result<Vec<String>, ProvisionError>;
+
 // The runner's inputs are independent (identity, arguments, format, loader,
 // backend, two streams) and each is a test seam, so they stay positional.
 #[allow(clippy::too_many_arguments)]
@@ -789,6 +822,35 @@ fn run_with(
     declared: DeclaredPosture,
     load: impl FnOnce(&Path) -> Result<ProvisionInput, Vec<Diagnostic>>,
     backend: Backend<'_>,
+    stdout: &mut dyn Write,
+    stderr: &mut dyn Write,
+) -> u8 {
+    run_with_policy_roles(
+        tool,
+        section,
+        version,
+        args,
+        format,
+        declared,
+        |path| load(path).map(|input| (input, None, false)),
+        backend,
+        &|_, _, _, _| Ok(Vec::new()),
+        stdout,
+        stderr,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_with_policy_roles(
+    tool: &'static str,
+    section: &'static str,
+    version: &'static str,
+    args: &ProvisionArgs,
+    format: OutputFormat,
+    declared: DeclaredPosture,
+    load: impl FnOnce(&Path) -> Result<(ProvisionInput, Option<PolicyRolePlan>, bool), Vec<Diagnostic>>,
+    backend: Backend<'_>,
+    retired_lookup: RetiredLookup<'_>,
     stdout: &mut dyn Write,
     stderr: &mut dyn Write,
 ) -> u8 {
@@ -816,6 +878,8 @@ fn run_with(
         database: None,
         migration_role: None,
         runtime_role: None,
+        policy_roles: Vec::new(),
+        retired_policy_roles: Vec::new(),
         statements: Vec::new(),
         diagnostics: Vec::new(),
     };
@@ -824,8 +888,8 @@ fn run_with(
         report.diagnostics = vec![*refusal.diagnostic];
     };
 
-    let input = match load(&args.runtime_config) {
-        Ok(input) => input,
+    let (input, policy_plan, check_retired) = match load(&args.runtime_config) {
+        Ok(loaded) => loaded,
         Err(diagnostics) => {
             report.diagnostics = diagnostics;
             return output.refusal(&report);
@@ -878,7 +942,7 @@ fn run_with(
         migration: RoleCredential::new(migration.user.as_str(), migration.password.as_str()),
         runtime: RoleCredential::new(runtime.user.as_str(), runtime.password.as_str()),
     };
-    let plan = match crate::plan(&input.product, &target) {
+    let plan = match plan_with_policy_roles(&input.product, &target, policy_plan.as_ref()) {
         Ok(plan) => plan,
         Err(error) => {
             // A refused name is not repeated in the report.
@@ -890,6 +954,18 @@ fn run_with(
             return output.refusal(&report);
         }
     };
+    if let Some(policy) = &policy_plan {
+        let mut seen = BTreeSet::new();
+        for role in &policy.roles {
+            if seen.insert(role.role_name.clone()) {
+                report.policy_roles.push(ReportPolicyRole {
+                    profile_id: role.profile_id.clone(),
+                    kind: role.kind.clone(),
+                    role_name: role.role_name.clone(),
+                });
+            }
+        }
+    }
     report.statements = report_statements(plan.statements(), &[]);
 
     if args.print_sql {
@@ -966,6 +1042,39 @@ fn run_with(
             report.ok = true;
             report.status = ReportStatus::Complete;
             report.statements = report_statements(plan.statements(), &outcome.statements);
+            if check_retired {
+                if let Some(policy) = &policy_plan {
+                    let keep: BTreeSet<String> =
+                        policy.roles.iter().map(|r| r.role_name.clone()).collect();
+                    match retired_lookup(
+                        &admin,
+                        &target.runtime.name,
+                        &policy.derived_prefixes,
+                        &keep,
+                    ) {
+                        Ok(retired) => {
+                            report.retired_policy_roles = retired
+                                .into_iter()
+                                .map(|role_name| RetiredPolicyRole {
+                                    drop_sql: format!(
+                                        "DROP ROLE {};",
+                                        sql::quote_identifier(&role_name)
+                                    ),
+                                    role_name,
+                                })
+                                .collect();
+                        }
+                        Err(error) => {
+                            report.ok = false;
+                            refused(
+                                &mut report,
+                                execution_refusal(Some(tool), input.transport, &error),
+                            );
+                            return output.refusal(&report);
+                        }
+                    }
+                }
+            }
             let written = match output.format {
                 OutputFormat::Json => output.json(&report),
                 OutputFormat::Human => write_summary(output.stdout, &report, outcome.single_role),
@@ -1011,6 +1120,23 @@ fn write_summary(
             name(&report.migration_role)
         ));
         text.push_str(&format!("runtime role: {}\n", name(&report.runtime_role)));
+    }
+    if !report.policy_roles.is_empty() {
+        text.push_str("policy roles:\n");
+        for role in &report.policy_roles {
+            text.push_str(&format!(
+                "  {}:{} -> {}\n",
+                role.kind, role.profile_id, role.role_name
+            ));
+        }
+    }
+    if !report.retired_policy_roles.is_empty() {
+        text.push_str(
+            "retired policy roles (review before dropping; provision never drops roles):\n",
+        );
+        for role in &report.retired_policy_roles {
+            text.push_str(&format!("  {}\n", role.drop_sql));
+        }
     }
     out.write_all(text.as_bytes()).is_ok()
 }
@@ -1088,6 +1214,8 @@ fn nothing_to_provision_with(
         database: None,
         migration_role: None,
         runtime_role: None,
+        policy_roles: Vec::new(),
+        retired_policy_roles: Vec::new(),
         statements: Vec::new(),
         diagnostics: Vec::new(),
     };
@@ -1143,6 +1271,52 @@ pub fn run_provision_in_section(
         declared,
         load,
         &server_backend(&runtime),
+        &mut std::io::stdout().lock(),
+        &mut std::io::stderr().lock(),
+    );
+    ExitCode::from(exit)
+}
+
+/// Runs `<tool> provision` with an optional derived policy-role plan. When
+/// `check_retired` is true, inspects and prints retired derived policy roles
+/// with ready-to-review `DROP ROLE` statements without ever dropping them.
+pub fn run_provision_with_policy_roles(
+    tool: &'static str,
+    version: &'static str,
+    args: &ProvisionArgs,
+    format: OutputFormat,
+    declared: DeclaredPosture,
+    load: impl FnOnce(&Path) -> Result<(ProvisionInput, Option<PolicyRolePlan>, bool), Vec<Diagnostic>>,
+) -> ExitCode {
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(_) => {
+            eprintln!("{tool} provision could not start its async runtime");
+            return ExitCode::from(3);
+        }
+    };
+    let retired_lookup =
+        |admin: &AdminConfig, runtime_role: &str, prefixes: &[String], keep: &BTreeSet<String>| {
+            runtime.block_on(list_retired_policy_roles(
+                admin,
+                runtime_role,
+                prefixes,
+                keep,
+            ))
+        };
+    let exit = run_with_policy_roles(
+        tool,
+        "database",
+        version,
+        args,
+        format,
+        declared,
+        load,
+        &server_backend(&runtime),
+        &retired_lookup,
         &mut std::io::stdout().lock(),
         &mut std::io::stderr().lock(),
     );
@@ -3027,6 +3201,137 @@ mod tests {
             !action.contains("tls") && !action.contains("certificate"),
             "{action}"
         );
+    }
+
+    #[test]
+    fn policy_roles_appear_in_print_sql_human_and_json_reports_with_retired_roles() {
+        let policy = PolicyRolePlan {
+            roles: vec![crate::DerivedPolicyRole {
+                kind: "record".to_owned(),
+                profile_id: "reader".to_owned(),
+                role_name: "app_runtime__p_0123456789abcdef".to_owned(),
+            }],
+            derived_prefixes: vec!["app_runtime__p_".to_owned(), "breg_p_".to_owned()],
+        };
+        let declared = DeclaredPosture {
+            posture: registry_platform_config::Posture::Production,
+            source: registry_platform_config::PostureSource::Default,
+        };
+        let directory = tempfile::tempdir().expect("tempdir");
+        let admin_path = directory.path().join("admin.url");
+        std::fs::write(&admin_path, admin_url("db.example", 5432)).expect("admin file");
+        let print_args = parse(&["--runtime-config", "runtime.yaml", "--print-sql"]).unwrap();
+        let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+        let exit = run_with_policy_roles(
+            "bregctl",
+            "database",
+            "1.2.3-test",
+            &print_args,
+            OutputFormat::Human,
+            declared,
+            |_| Ok((split_input(), Some(policy.clone()), true)),
+            &must_not_run,
+            &|_, _, _, _| panic!("must not inspect retired roles during print-sql"),
+            &mut stdout,
+            &mut stderr,
+        );
+        assert_eq!(exit, 0);
+        let script = String::from_utf8(stdout).unwrap();
+        assert!(
+            script.contains("-- policy role: record:reader -> app_runtime__p_0123456789abcdef"),
+            "{script}"
+        );
+        assert!(
+            script.contains("SET createrole_self_grant = '';"),
+            "{script}"
+        );
+
+        let exec_args = parse(&[
+            "--runtime-config",
+            "runtime.yaml",
+            "--admin-url-file",
+            admin_path.to_str().unwrap(),
+        ])
+        .unwrap();
+        let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+        let retired = |_: &AdminConfig, _: &str, _: &[String], keep: &BTreeSet<String>| {
+            assert!(keep.contains("app_runtime__p_0123456789abcdef"));
+            Ok(vec!["app_runtime__p_fedcba9876543210".to_owned()])
+        };
+        let exit = run_with_policy_roles(
+            "bregctl",
+            "database",
+            "1.2.3-test",
+            &exec_args,
+            OutputFormat::Json,
+            declared,
+            |_| Ok((split_input(), Some(policy.clone()), true)),
+            &created_everything,
+            &retired,
+            &mut stdout,
+            &mut stderr,
+        );
+        assert_eq!(exit, 0);
+        let report: Value = serde_json::from_slice(&stdout).unwrap();
+        assert_eq!(
+            report["policyRoles"],
+            serde_json::json!([{
+                "profileId": "reader",
+                "kind": "record",
+                "roleName": "app_runtime__p_0123456789abcdef"
+            }])
+        );
+        assert_eq!(
+            report["retiredPolicyRoles"],
+            serde_json::json!([{
+                "roleName": "app_runtime__p_fedcba9876543210",
+                "dropSql": "DROP ROLE \"app_runtime__p_fedcba9876543210\";"
+            }])
+        );
+
+        let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+        let exit = run_with_policy_roles(
+            "bregctl",
+            "database",
+            "1.2.3-test",
+            &exec_args,
+            OutputFormat::Human,
+            declared,
+            |_| Ok((split_input(), Some(policy.clone()), true)),
+            &created_everything,
+            &retired,
+            &mut stdout,
+            &mut stderr,
+        );
+        assert_eq!(exit, 0);
+        let human = String::from_utf8(stdout).unwrap();
+        assert!(
+            human.contains("record:reader -> app_runtime__p_0123456789abcdef"),
+            "{human}"
+        );
+        assert!(
+            human.contains("DROP ROLE \"app_runtime__p_fedcba9876543210\";"),
+            "{human}"
+        );
+
+        // Without check_retired (no --project / --package), retired lookup must not run.
+        let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+        let exit = run_with_policy_roles(
+            "bregctl",
+            "database",
+            "1.2.3-test",
+            &exec_args,
+            OutputFormat::Json,
+            declared,
+            |_| Ok((split_input(), Some(policy), false)),
+            &created_everything,
+            &|_, _, _, _| panic!("must not inspect retired roles without project/package"),
+            &mut stdout,
+            &mut stderr,
+        );
+        assert_eq!(exit, 0);
+        let report: Value = serde_json::from_slice(&stdout).unwrap();
+        assert!(report.get("retiredPolicyRoles").is_none());
     }
 }
 

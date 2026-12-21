@@ -556,6 +556,11 @@ pub async fn install_record_timer_clock_fixture_for_test(
     let revoke = RuntimeRevoke::detect(migration, runtime_role)
         .await?
         .with_public();
+    let timer_role = super::roles::policy_role_name(
+        runtime_role,
+        super::roles::PolicyRoleKind::System,
+        crate::mutation::TIMER_ACCESS_PROFILE,
+    );
     migration
         .batch_execute(&format!(
             "CREATE TABLE {table} (
@@ -573,10 +578,11 @@ pub async fn install_record_timer_clock_fixture_for_test(
                       WHERE singleton
                  $body$;
              REVOKE ALL ON FUNCTION {function} FROM {revoke};
-             GRANT EXECUTE ON FUNCTION {function} TO {role};",
+             GRANT EXECUTE ON FUNCTION {function} TO {role}, {timer_role};",
             table = TIMER_CLOCK_FIXTURE_TABLE,
             function = TIMER_CLOCK_FIXTURE_FUNCTION,
             role = runtime_role.quoted(),
+            timer_role = timer_role.quoted(),
         ))
         .await?;
     migration
@@ -623,7 +629,7 @@ pub async fn install_record_timer_clock_fixture_for_test(
                  FOR {command} TO {role}{using}{check};",
                 policy = quote_identifier(&policy),
                 table = quote_identifier(&table),
-                role = runtime_role.quoted(),
+                role = timer_role.quoted(),
                 using = using
                     .map(|expression| format!(" USING ({expression})"))
                     .unwrap_or_default(),
@@ -908,6 +914,11 @@ async fn install_timer_policies_with_clock(
             ))
             .await?;
     }
+    let timer_role = super::roles::policy_role_name(
+        runtime_role,
+        super::roles::PolicyRoleKind::System,
+        crate::mutation::TIMER_ACCESS_PROFILE,
+    );
     for (_, timer) in registry.timers() {
         let action = registry
             .actions()
@@ -931,7 +942,7 @@ async fn install_timer_policies_with_clock(
                 })
                 .collect::<Vec<_>>();
             let table = quote_identifier(&entity.physical_table);
-            let role = runtime_role.quoted();
+            let role = timer_role.quoted();
             match target.operation {
                 Operation::Get => {
                     let common = timer_policy_common(
@@ -962,15 +973,13 @@ async fn install_timer_policies_with_clock(
                         &target.entity_id,
                         "lock",
                     ));
+                    let lock_check = "(SELECT COALESCE((jsonb_typeof(_ctx.ctx)='object' AND (_ctx.ctx -> 'lockOnly')='true'::jsonb AND (_ctx.ctx ->> 'expectedRevision') IS NULL), false) FROM (SELECT NULLIF(current_setting('registry.immediate_action_target_context',true),'')::jsonb AS ctx) AS _ctx)";
                     migration
                         .batch_execute(&format!(
                             "DROP POLICY IF EXISTS {lock_name} ON registry_data.{table};
                              CREATE POLICY {lock_name} ON registry_data.{table}
                              FOR UPDATE TO {role}
-                             USING (({common} AND record_lifecycle='active'
-                                 AND (NULLIF(current_setting('registry.immediate_action_target_context',true),'')::jsonb -> 'lockOnly')='true'::jsonb
-                                 AND (NULLIF(current_setting('registry.immediate_action_target_context',true),'')::jsonb ->> 'expectedRevision') IS NULL)
-                                 {refresh_using})
+                             USING (({common} AND record_lifecycle='active' AND {lock_check}) {refresh_using})
                              WITH CHECK (false);"
                             ,
                             refresh_using = refresh_common
@@ -1007,20 +1016,19 @@ async fn install_timer_policies_with_clock(
                         &target.entity_id,
                         "update",
                     ));
+                    let lock_check = "(SELECT COALESCE((jsonb_typeof(_ctx.ctx)='object' AND (_ctx.ctx -> 'lockOnly')='true'::jsonb AND (_ctx.ctx ->> 'expectedRevision') IS NULL), false) FROM (SELECT NULLIF(current_setting('registry.immediate_action_target_context',true),'')::jsonb AS ctx) AS _ctx)";
+                    let write_check = "(SELECT COALESCE((jsonb_typeof(_ctx.ctx)='object' AND (_ctx.ctx -> 'lockOnly')='false'::jsonb), false) FROM (SELECT NULLIF(current_setting('registry.immediate_action_target_context',true),'')::jsonb AS ctx) AS _ctx)";
+                    let expected_rev = format!(
+                        "(SELECT CASE WHEN jsonb_typeof(_ctx.ctx)='object' AND {} THEN (_ctx.ctx ->> 'expectedRevision')::bigint END FROM (SELECT NULLIF(current_setting('registry.immediate_action_target_context',true),'')::jsonb AS ctx) AS _ctx)",
+                        crate::generated_ddl::bigint_range_guard("_ctx.ctx ->> 'expectedRevision'")
+                    );
                     migration
                         .batch_execute(&format!(
                             "DROP POLICY IF EXISTS {update_name} ON registry_data.{table};
                              CREATE POLICY {update_name} ON registry_data.{table}
                              FOR UPDATE TO {role}
-                             USING ({common} AND record_lifecycle='active' AND (
-                                 ((NULLIF(current_setting('registry.immediate_action_target_context',true),'')::jsonb -> 'lockOnly')='true'::jsonb
-                                  AND (NULLIF(current_setting('registry.immediate_action_target_context',true),'')::jsonb ->> 'expectedRevision') IS NULL)
-                                 OR
-                                 ((NULLIF(current_setting('registry.immediate_action_target_context',true),'')::jsonb -> 'lockOnly')='false'::jsonb
-                                  AND record_revision=(NULLIF(current_setting('registry.immediate_action_target_context',true),'')::jsonb ->> 'expectedRevision')::bigint)
-                             ))
-                             WITH CHECK ({common} AND record_lifecycle='active'
-                                 AND (NULLIF(current_setting('registry.immediate_action_target_context',true),'')::jsonb -> 'lockOnly')='false'::jsonb);"
+                             USING ({common} AND record_lifecycle='active' AND (({lock_check}) OR ({write_check} AND record_revision={expected_rev})))
+                             WITH CHECK ({common} AND record_lifecycle='active' AND {write_check});"
                         ))
                         .await?;
                 }
@@ -1052,13 +1060,13 @@ async fn install_timer_policies_with_clock(
                         &target.entity_id,
                         "insert",
                     ));
+                    let write_check = "(SELECT COALESCE((jsonb_typeof(_ctx.ctx)='object' AND (_ctx.ctx -> 'lockOnly')='false'::jsonb), false) FROM (SELECT NULLIF(current_setting('registry.immediate_action_target_context',true),'')::jsonb AS ctx) AS _ctx)";
                     migration
                         .batch_execute(&format!(
                             "DROP POLICY IF EXISTS {insert_name} ON registry_data.{table};
                              CREATE POLICY {insert_name} ON registry_data.{table}
                              FOR INSERT TO {role}
-                             WITH CHECK ({common} AND record_lifecycle='active'
-                                 AND (NULLIF(current_setting('registry.immediate_action_target_context',true),'')::jsonb -> 'lockOnly')='false'::jsonb);"
+                             WITH CHECK ({common} AND record_lifecycle='active' AND {write_check});"
                         ))
                         .await?;
                 }
@@ -1091,7 +1099,7 @@ async fn install_timer_policies_with_clock(
                      CREATE POLICY {select_name} ON registry_data.{table}
                      FOR SELECT TO {}
                      USING (({common}) AND record_lifecycle='active');",
-                    runtime_role.quoted()
+                    timer_role.quoted()
                 ))
                 .await?;
         }
@@ -1103,8 +1111,10 @@ fn timer_refresh_policy_common(
     timer: &crate::model::CompiledTimer,
     database_clock: &str,
 ) -> String {
-    let context = "NULLIF(current_setting('registry.record_timer_refresh_context',true),'')::jsonb";
-    [
+    let ctx_from =
+        "SELECT NULLIF(current_setting('registry.record_timer_refresh_context',true),'')::jsonb AS ctx";
+    let context = "_ctx.ctx";
+    let scalar_checks = [
         format!("jsonb_typeof({context})='object'"),
         format!("{context} ->> 'version'='1'"),
         format!("{context} ->> 'actorKind'='system'"),
@@ -1128,11 +1138,21 @@ fn timer_refresh_policy_common(
         format!(
             "{context} ->> 'activePackageRevision'=NULLIF(current_setting('registry.active_package_revision',true),'')"
         ),
-        format!("{context} ->> 'anchorRecordId'=record_id::text"),
-        format!(
-            "EXISTS (
+    ]
+    .join(" AND ");
+    let anchor_eq = crate::generated_ddl::uuid_equality_scalar(
+        "record_id",
+        ctx_from,
+        "_ctx.ctx ->> 'anchorRecordId'",
+        Some("jsonb_typeof(_ctx.ctx)='object'"),
+    );
+    format!(
+        "(SELECT COALESCE(({scalar_checks}), false) FROM ({ctx_from}) AS _ctx) AND {anchor_eq} AND EXISTS (
                 SELECT 1
-                  FROM registry_internal.registry_record_timer_generations AS generation
+                  FROM ({ctx_from}) AS _ctx
+                  JOIN registry_internal.registry_record_timer_generations AS generation
+                    ON generation.record_type={record_type}
+                   AND generation.timer_id={timer_id}
                   JOIN registry_internal.registry_record_timer_current AS current
                     ON current.occurrence_id=generation.occurrence_id
                    AND current.record_type=generation.record_type
@@ -1160,9 +1180,7 @@ fn timer_refresh_policy_common(
                    AND state.active_activation_id=({context} ->> 'activationId')::uuid
                    AND state.schema_fingerprint=({context} ->> 'schemaFingerprint')
                    AND state.epoch=control.bound_instance_epoch
-                 WHERE generation.record_type={record_type}
-                   AND generation.record_id=({context} ->> 'anchorRecordId')::uuid
-                   AND generation.timer_id={timer_id}
+                 WHERE generation.record_id=({context} ->> 'anchorRecordId')::uuid
                    AND generation.occurrence_id=({context} ->> 'occurrenceId')::uuid
                    AND generation.binding_incarnation=({context} ->> 'bindingIncarnation')::bigint
                    AND generation.material_signature={context} ->> 'materialSignature'
@@ -1191,15 +1209,13 @@ fn timer_refresh_policy_common(
                    AND control.control_epoch=({context} ->> 'controlEpoch')::bigint
                    AND control.bound_instance_epoch=({context} ->> 'instanceEpoch')::bigint
             )",
-            definition_revision = quote_literal(&timer.definition_revision),
-            action_revision = quote_literal(&timer.action_revision),
-            grant_revision = quote_literal(&timer.system_grant.revision),
-            record_type = quote_literal(&timer.record_type),
-            timer_id = quote_literal(&timer.id),
-            database_clock = database_clock,
-        ),
-    ]
-    .join(" AND ")
+        definition_revision = quote_literal(&timer.definition_revision),
+        action_revision = quote_literal(&timer.action_revision),
+        grant_revision = quote_literal(&timer.system_grant.revision),
+        record_type = quote_literal(&timer.record_type),
+        timer_id = quote_literal(&timer.id),
+        database_clock = database_clock,
+    )
 }
 
 // Policy generation keeps the independently reviewed operation, effect, field,
@@ -1215,8 +1231,9 @@ fn timer_policy_common(
     generated_fields: &BTreeSet<String>,
     database_clock: &str,
 ) -> String {
-    let context =
-        "NULLIF(current_setting('registry.immediate_action_target_context',true),'')::jsonb";
+    let ctx_from =
+        "SELECT NULLIF(current_setting('registry.immediate_action_target_context',true),'')::jsonb AS ctx";
+    let context = "_ctx.ctx";
     let target_binding = if operation == Operation::Get {
         let mut bindings = Vec::new();
         if target_entity == timer.record_type {
@@ -1354,7 +1371,7 @@ fn timer_policy_common(
         Operation::Patch => "patch",
         _ => "unsupported",
     };
-    [
+    let scalar_checks = [
         format!("jsonb_typeof({context})='object'"),
         format!("{context} ->> 'version'='1'"),
         format!("{context} ->> 'actorKind'='system'"),
@@ -1392,12 +1409,22 @@ fn timer_policy_common(
         format!(
             "{context} ->> 'activePackageRevision'=NULLIF(current_setting('registry.active_package_revision',true),'')"
         ),
-        format!("{context} ->> 'targetRecordId'=record_id::text"),
         format!("({effect_shapes})"),
-        format!(
-            "EXISTS (
+    ]
+    .join(" AND ");
+    let target_eq = crate::generated_ddl::uuid_equality_scalar(
+        "record_id",
+        ctx_from,
+        "_ctx.ctx ->> 'targetRecordId'",
+        Some("jsonb_typeof(_ctx.ctx)='object'"),
+    );
+    format!(
+        "(SELECT COALESCE(({scalar_checks}), false) FROM ({ctx_from}) AS _ctx) AND {target_eq} AND EXISTS (
                 SELECT 1
-                  FROM registry_internal.registry_record_timer_generations AS generation
+                  FROM ({ctx_from}) AS _ctx
+                  JOIN registry_internal.registry_record_timer_generations AS generation
+                    ON generation.record_type={record_type}
+                   AND generation.timer_id={timer_id}
                   JOIN registry_internal.registry_record_timer_current AS current
                     ON current.occurrence_id=generation.occurrence_id
                    AND current.record_type=generation.record_type
@@ -1415,9 +1442,7 @@ fn timer_policy_common(
                    AND binding.system_grant_revision=generation.system_grant_revision
                   JOIN registry_internal.registry_record_timer_control AS control ON control.singleton
                   JOIN registry_internal.registry_state AS state ON state.singleton
-                 WHERE generation.record_type={record_type}
-                   AND generation.record_id=({context} ->> 'anchorRecordId')::uuid
-                   AND generation.timer_id={timer_id}
+                 WHERE generation.record_id=({context} ->> 'anchorRecordId')::uuid
                    AND generation.occurrence_id=({context} ->> 'occurrenceId')::uuid
                    AND generation.claim_token=({context} ->> 'claimToken')::uuid
                    AND generation.claim_owner_id=({context} ->> 'claimOwnerId')::uuid
@@ -1442,16 +1467,14 @@ fn timer_policy_common(
                    AND state.active_activation_id=generation.claimed_activation_id
                    AND binding.current_policy_activation_id=state.active_activation_id
             )",
-            record_type = quote_literal(&timer.record_type),
-            timer_id = quote_literal(&timer.id),
-            definition_revision = quote_literal(&timer.definition_revision),
-            action_revision = quote_literal(&timer.action_revision),
-            grant_revision = quote_literal(&timer.system_grant.revision),
-            target_binding = target_binding,
-            database_clock = database_clock,
-        ),
-    ]
-    .join(" AND ")
+        record_type = quote_literal(&timer.record_type),
+        timer_id = quote_literal(&timer.id),
+        definition_revision = quote_literal(&timer.definition_revision),
+        action_revision = quote_literal(&timer.action_revision),
+        grant_revision = quote_literal(&timer.system_grant.revision),
+        target_binding = target_binding,
+        database_clock = database_clock,
+    )
 }
 
 fn timer_patch_effect_group_expression(
@@ -2571,7 +2594,7 @@ impl RecordTimerWorker {
             .begin_timer_maintenance_audit(&candidate, &correlation)
             .await?;
         let result = async {
-            let transaction = begin_registry_transaction(
+            let mut transaction = begin_registry_transaction(
                 client,
                 self.lock_key,
                 self.lock_timeout,
@@ -2664,7 +2687,14 @@ impl RecordTimerWorker {
                     .ok_or(crate::mutation::MutationError::Unavailable)?;
                 projections.push(crate::mutation::field_json_projection(field));
             }
-            let Some(row) = transaction
+            transaction
+                .switch_policy_role(
+                    crate::generated_ddl::PolicyRoleKind::System,
+                    crate::mutation::TIMER_ACCESS_PROFILE,
+                )
+                .await
+                .map_err(|_| crate::mutation::MutationError::Unavailable)?;
+            let row_result = transaction
                 .transaction()
                 .query_opt(
                     &format!(
@@ -2674,8 +2704,12 @@ impl RecordTimerWorker {
                     ),
                     &[&candidate.record_id],
                 )
+                .await;
+            transaction
+                .reset_policy_role()
                 .await
-                .map_err(|_| crate::mutation::MutationError::Unavailable)?
+                .map_err(|_| crate::mutation::MutationError::Unavailable)?;
+            let Some(row) = row_result.map_err(|_| crate::mutation::MutationError::Unavailable)?
             else {
                 transaction
                     .commit()

@@ -411,7 +411,7 @@ pub(super) fn replayed_record_ids(body: &[u8]) -> Result<Vec<Uuid>, MutationErro
 /// its key there. A revision whose snapshot was erased cannot be rechecked,
 /// so its replay is refused.
 pub(super) async fn recheck_replayed_membership(
-    transaction: &Transaction<'_>,
+    guarded: &mut crate::postgres::GuardedTransaction<'_>,
     entity: &CompiledEntity,
     profile: &str,
     record_ids: &[Uuid],
@@ -420,8 +420,10 @@ pub(super) async fn recheck_replayed_membership(
     if boundaries.is_empty() {
         return Ok(());
     }
+    let mut snapshots = Vec::with_capacity(record_ids.len());
     for record_id in record_ids {
-        let snapshot: Option<String> = transaction
+        let snapshot: Option<String> = guarded
+            .transaction()
             .query_opt(
                 "SELECT convert_from(snapshot, 'UTF8')
                    FROM registry_internal.registry_revisions
@@ -440,18 +442,33 @@ pub(super) async fn recheck_replayed_membership(
             .as_deref()
             .and_then(|text| serde_json::from_str(text).ok())
             .ok_or(MutationError::MembershipPreconditionFailed)?;
-        for (index, key) in keys_for_row(boundaries, Some(*record_id), &snapshot)
-            .into_iter()
-            .enumerate()
-        {
-            let Some(key) = key else {
-                return Err(MutationError::MembershipPreconditionFailed);
-            };
-            let helper = crate::membership::function_name(&entity.id, profile, index);
-            if !probe(transaction, &helper, key).await? {
-                return Err(MutationError::MembershipPreconditionFailed);
+        snapshots.push((*record_id, snapshot));
+    }
+    guarded
+        .switch_policy_role(crate::generated_ddl::PolicyRoleKind::Record, profile)
+        .await
+        .map_err(|_| MutationError::Unavailable)?;
+    let probe_result = async {
+        for (record_id, snapshot) in &snapshots {
+            for (index, key) in keys_for_row(boundaries, Some(*record_id), snapshot)
+                .into_iter()
+                .enumerate()
+            {
+                let Some(key) = key else {
+                    return Err(MutationError::MembershipPreconditionFailed);
+                };
+                let helper = crate::membership::function_name(&entity.id, profile, index);
+                if !probe(guarded.transaction(), &helper, key).await? {
+                    return Err(MutationError::MembershipPreconditionFailed);
+                }
             }
         }
+        Ok(())
     }
-    Ok(())
+    .await;
+    guarded
+        .reset_policy_role()
+        .await
+        .map_err(|_| MutationError::Unavailable)?;
+    probe_result
 }

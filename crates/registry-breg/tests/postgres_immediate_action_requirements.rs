@@ -78,6 +78,7 @@ async fn setup_in(
         .unwrap(),
     );
     let (migration, task) = database.connect_migration().await;
+    database.provision_policy_roles(&registry).await;
     install_compiled_schema(&migration, &registry, &database.runtime_role)
         .await
         .unwrap();

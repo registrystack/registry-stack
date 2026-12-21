@@ -613,7 +613,7 @@ impl PostgresExternalViewService {
         claims: &ClaimContext,
         deadline: Instant,
     ) -> Result<GuardedTransaction<'a>> {
-        let transaction = begin_record_transaction(
+        let mut transaction = begin_record_transaction(
             session.client(),
             self.lock_key,
             self.lock_timeout,
@@ -638,6 +638,13 @@ impl PostgresExternalViewService {
                 .entities()
                 .get(claims.entity_id())
                 .ok_or(ExternalViewError::Unavailable)?;
+            transaction
+                .switch_policy_role(
+                    crate::generated_ddl::PolicyRoleKind::Record,
+                    claims.access_profile(),
+                )
+                .await
+                .map_err(|_| ExternalViewError::Unavailable)?;
             let held = super::verify_record_acting_for_held(
                 transaction.transaction(),
                 entity,
@@ -646,6 +653,10 @@ impl PostgresExternalViewService {
             )
             .await
             .map_err(|_| ExternalViewError::Unavailable)?;
+            transaction
+                .reset_policy_role()
+                .await
+                .map_err(|_| ExternalViewError::Unavailable)?;
             if !held {
                 return Err(ExternalViewError::ActingForNotHeld);
             }
@@ -674,14 +685,25 @@ impl PostgresExternalViewService {
             return Err(ExternalViewError::InvalidCursor);
         }
         let mut session = self.session().await?;
-        let transaction = self
+        let mut transaction = self
             .transaction(&mut session, claims, request.deadline)
             .await?;
         // A root without a usable link key has no outside subject to fetch.
+        transaction
+            .switch_policy_role(
+                crate::generated_ddl::PolicyRoleKind::Record,
+                claims.access_profile(),
+            )
+            .await
+            .map_err(|_| ExternalViewError::Unavailable)?;
         let stored = RootKeys::new(plan)?
             .for_root(&transaction, root)
             .await?
             .ok_or(ExternalViewError::Concealed)?;
+        transaction
+            .reset_policy_role()
+            .await
+            .map_err(|_| ExternalViewError::Unavailable)?;
         if stored
             .as_deref()
             .is_some_and(|key| !key.is_empty() && !crate::external_views::link_key_acceptable(key))
@@ -724,15 +746,26 @@ impl PostgresExternalViewService {
             None
         };
         let mut session = self.session().await?;
-        let transaction = self
+        let mut transaction = self
             .transaction(&mut session, claims, request.deadline)
             .await?;
         // Re-evaluate RLS and the association after the network round trip.
+        transaction
+            .switch_policy_role(
+                crate::generated_ddl::PolicyRoleKind::Record,
+                claims.access_profile(),
+            )
+            .await
+            .map_err(|_| ExternalViewError::Unavailable)?;
         let current = RootKeys::new(plan)?
             .for_root(&transaction, root)
             .await?
             .ok_or(ExternalViewError::Concealed)?
             .filter(|key| !key.is_empty() && crate::external_views::link_key_acceptable(key));
+        transaction
+            .reset_policy_role()
+            .await
+            .map_err(|_| ExternalViewError::Unavailable)?;
         let (status, records) = if current != key {
             ("unavailable", Vec::new())
         } else if key.is_none() {
@@ -772,7 +805,7 @@ impl PostgresExternalViewService {
         operation: &str,
     ) -> Result<HeldResponse> {
         let mut session = self.session().await?;
-        let transaction = self
+        let mut transaction = self
             .transaction(&mut session, claims, request.deadline)
             .await?;
         let (scope, generation) = match self
@@ -790,10 +823,21 @@ impl PostgresExternalViewService {
                     && query.order.is_none() && !query.include_count) =>
             {
                 let root = request.root.ok_or(ExternalViewError::Concealed)?;
+                transaction
+                    .switch_policy_role(
+                        crate::generated_ddl::PolicyRoleKind::Record,
+                        claims.access_profile(),
+                    )
+                    .await
+                    .map_err(|_| ExternalViewError::Unavailable)?;
                 RootKeys::new(plan)?
                     .for_root(&transaction, root)
                     .await?
                     .ok_or(ExternalViewError::Concealed)?;
+                transaction
+                    .reset_policy_role()
+                    .await
+                    .map_err(|_| ExternalViewError::Unavailable)?;
                 self.log_roots(&transaction, request, plan, &[root.to_string()], operation)
                     .await?;
                 self.terminal(request, plan, operation, HttpMethod::Get, true)
@@ -863,6 +907,13 @@ impl PostgresExternalViewService {
         if let Some((_, _, label_expiry)) = &label {
             expires_at = expires_at.min(*label_expiry);
         }
+        transaction
+            .switch_policy_role(
+                crate::generated_ddl::PolicyRoleKind::Record,
+                claims.access_profile(),
+            )
+            .await
+            .map_err(|_| ExternalViewError::Unavailable)?;
         let page = indexed::query(
             &transaction,
             &self.registry,
@@ -906,6 +957,10 @@ impl PostgresExternalViewService {
             indexed::ExternalQueryError::NotPermitted => ExternalViewError::Concealed,
             _ => ExternalViewError::Unavailable,
         })?;
+        transaction
+            .reset_policy_role()
+            .await
+            .map_err(|_| ExternalViewError::Unavailable)?;
         if request.root.is_some() && !page.root_found {
             return Err(ExternalViewError::Concealed);
         }
@@ -1378,7 +1433,7 @@ impl RefreshAuthority {
             .await
             .map_err(|_| EvidenceHookError::Authority)?;
         let mut session = QueryCancellationGuard::new(self.pool.clone(), client);
-        let transaction = if let Some(managed) = &self.managed {
+        let mut transaction = if let Some(managed) = &self.managed {
             begin_record_transaction(
                 session.client(),
                 self.lock_key,
@@ -1420,7 +1475,7 @@ impl RefreshAuthority {
         }
         if let Some(managed) = &self.managed {
             managed
-                .check(&transaction)
+                .check(&mut transaction)
                 .await
                 .map_err(|_| EvidenceHookError::Authority)?;
         }
@@ -1716,13 +1771,14 @@ enum RefreshResult {
 impl PostgresExternalViewService {
     async fn refresh_rows(
         &self,
-        transaction: &GuardedTransaction<'_>,
+        transaction: &mut GuardedTransaction<'_>,
         request: &ExternalViewRequest,
         plan: &Plan<'_>,
         parent: Option<&(ProjectionScope, ProjectionGeneration)>,
         after: Option<RefreshAfter>,
         page_size: u16,
     ) -> Result<RefreshRows> {
+        let profile = request.context.selected_profile();
         if let Some((parent_scope, parent_generation)) = parent {
             let after = match after {
                 Some(RefreshAfter::Label {
@@ -1737,7 +1793,7 @@ impl PostgresExternalViewService {
             };
             let selectors = LabelAcquisition::new(
                 &self.registry,
-                request.context.selected_profile(),
+                profile,
                 request
                     .context
                     .purpose()
@@ -1748,10 +1804,16 @@ impl PostgresExternalViewService {
                 *parent_generation,
             )
             .map_err(|_| ExternalViewError::Concealed)?;
-            let page = selectors
-                .page(transaction, after.as_ref(), page_size)
+            transaction
+                .switch_policy_role(crate::generated_ddl::PolicyRoleKind::Record, profile)
                 .await
                 .map_err(|_| ExternalViewError::Unavailable)?;
+            let page_result = selectors.page(transaction, after.as_ref(), page_size).await;
+            transaction
+                .reset_policy_role()
+                .await
+                .map_err(|_| ExternalViewError::Unavailable)?;
+            let page = page_result.map_err(|_| ExternalViewError::Unavailable)?;
             return Ok(RefreshRows {
                 rows: page
                     .rows
@@ -1779,7 +1841,16 @@ impl PostgresExternalViewService {
             page_size
         };
         let keys = RootKeys::new(plan)?;
-        let mut rows = keys.page(transaction, after, size + 1).await?;
+        transaction
+            .switch_policy_role(crate::generated_ddl::PolicyRoleKind::Record, profile)
+            .await
+            .map_err(|_| ExternalViewError::Unavailable)?;
+        let rows_result = keys.page(transaction, after, size + 1).await;
+        transaction
+            .reset_policy_role()
+            .await
+            .map_err(|_| ExternalViewError::Unavailable)?;
+        let mut rows = rows_result?;
         let has_more = rows.len() > usize::from(size);
         rows.truncate(usize::from(size));
         let next = rows
@@ -2010,7 +2081,7 @@ impl PostgresExternalViewService {
         let mut session = self.session().await?;
         let mut results = results.into_iter();
         while let Some((work, result)) = results.next() {
-            let transaction = self
+            let mut transaction = self
                 .transaction(&mut session, claims, request.deadline)
                 .await?;
             if let Some(lease) = managed {
@@ -2061,18 +2132,16 @@ impl PostgresExternalViewService {
             let outcome = match result {
                 RefreshResult::Accepted(snapshot) => {
                     let root_ids = work.roots.into_iter().collect::<Vec<_>>();
-                    // The RLS recheck and publication share a statement
-                    // snapshot. A detached association does not erase a
-                    // shared fact still used by another root.
-                    match store::publish_for_roots(
-                        &transaction,
+                    let published = store::publish_for_roots(
+                        &mut transaction,
+                        claims.access_profile(),
                         &work.ticket,
                         &snapshot,
                         &page.eligibility,
                         &root_ids,
                     )
-                    .await
-                    {
+                    .await;
+                    match published {
                         Ok(store::Publication::Published | store::Publication::Replay) => {
                             RefreshOutcome::Published(if snapshot.is_authorised_absence() {
                                 queue::Settlement::AuthorizedAbsence
@@ -3835,7 +3904,7 @@ mod postgres_tests {
         let middle = Uuid::parse_str("80000000-0000-4000-8000-000000000000").unwrap();
         for after in [None, Some(middle)] {
             let mut session = served.service.session().await.ok().unwrap();
-            let transaction = served
+            let mut transaction = served
                 .service
                 .transaction(
                     &mut session,
@@ -3844,6 +3913,10 @@ mod postgres_tests {
                 )
                 .await
                 .ok()
+                .unwrap();
+            transaction
+                .switch_policy_role(crate::generated_ddl::PolicyRoleKind::Record, "reader")
+                .await
                 .unwrap();
             let page = keys.page(&transaction, after, 101).await.ok().unwrap();
             assert_eq!(page.len(), 101);
@@ -3859,6 +3932,7 @@ mod postgres_tests {
                 .await
                 .unwrap()
                 .get(0);
+            transaction.reset_policy_role().await.unwrap();
             let mut nodes = Vec::new();
             plan_nodes(&explained[0]["Plan"], &mut nodes);
             assert!(
@@ -3945,7 +4019,7 @@ mod postgres_tests {
         let mut read = Vec::new();
         loop {
             let mut session = served.service.session().await.ok().unwrap();
-            let transaction = served
+            let mut transaction = served
                 .service
                 .transaction(
                     &mut session,
@@ -3955,7 +4029,12 @@ mod postgres_tests {
                 .await
                 .ok()
                 .unwrap();
+            transaction
+                .switch_policy_role(crate::generated_ddl::PolicyRoleKind::Record, "reader")
+                .await
+                .unwrap();
             let page = keys.page(&transaction, after, 2).await.ok().unwrap();
+            transaction.reset_policy_role().await.unwrap();
             drop(transaction);
             if after.is_none() {
                 // Another session commits one root behind the boundary and
@@ -5556,7 +5635,7 @@ mod postgres_tests {
         .unwrap();
         let scope = bound_scope(&served.fixture, "people").await;
         let mut session = served.service.session().await.ok().unwrap();
-        let transaction = served
+        let mut transaction = served
             .service
             .transaction(&mut session, &claims, refresh.deadline)
             .await
@@ -5564,7 +5643,7 @@ mod postgres_tests {
             .unwrap();
         let mut page = served
             .service
-            .refresh_rows(&transaction, &refresh, &plan, None, None, 70)
+            .refresh_rows(&mut transaction, &refresh, &plan, None, None, 70)
             .await
             .ok()
             .unwrap();

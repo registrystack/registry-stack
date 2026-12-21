@@ -51,6 +51,7 @@ async fn real_postgres_partial_unique_index_enforces_only_the_closed_predicate()
     let registry = compile_project(&project, &[], CompileProfile::Authoring)
         .expect("partial unique source compiles");
     let database = TestDatabase::create(1).await;
+    database.provision_policy_roles(&registry).await;
     let (migration, migration_task) = database.connect_migration().await;
     install_compiled_schema(&migration, &registry, &database.runtime_role)
         .await

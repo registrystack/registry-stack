@@ -37,7 +37,8 @@ pub use baseline::{
 };
 pub use catalog::{
     catalog_drift_objects, managed_schema_fingerprint, verify_catalog_identity_for_catalog,
-    CatalogIdentity, ExpectedManagedCatalog, ExpectedRegistryIdentity, MANAGED_SCHEMAS,
+    CatalogIdentity, ExpectedManagedCatalog, ExpectedRegistryIdentity, PolicyLayout,
+    MANAGED_SCHEMAS,
 };
 #[cfg(feature = "postgres-test")]
 #[doc(hidden)]
@@ -263,9 +264,12 @@ pub fn strong_record_etag_for_test(
 }
 
 pub use roles::{
-    provision_managed_schemas, provision_postgis_prerequisites, provision_spatial_bbox_role,
-    spatial_bbox_role, verify_btree_gist, verify_migration_role, verify_postgis,
-    RuntimeWriteAuthority, SqlIdentifier, MIN_POSTGIS_MAJOR, MIN_POSTGIS_MINOR,
+    is_derived_policy_role_name, list_derived_policy_roles, policy_role_name,
+    provision_managed_schemas, provision_policy_roles, provision_postgis_prerequisites,
+    provision_spatial_bbox_role, required_policy_roles, revoke_retired_policy_roles,
+    spatial_bbox_role, verify_btree_gist, verify_migration_role, verify_policy_roles,
+    verify_postgis, PolicyRoleKey, PolicyRoleKind, RuntimeWriteAuthority, SqlIdentifier,
+    MIN_POSTGIS_MAJOR, MIN_POSTGIS_MINOR,
 };
 pub use schema::install_compiled_schema;
 #[cfg(feature = "postgres-test")]

@@ -72,6 +72,28 @@ pub fn create_nologin_role_sql(role: &str) -> String {
     )
 }
 
+/// Create a derived policy role without granting the CREATEROLE creator
+/// `SET` or `INHERIT` on it, then grant `SET`-only membership to
+/// `set_grantee`. Restores `createrole_self_grant` immediately after role
+/// creation.
+pub fn create_policy_role_sql(
+    kind: &str,
+    profile_id: &str,
+    role: &str,
+    set_grantee: &str,
+) -> String {
+    let role_quoted = quote_identifier(role);
+    let grantee_quoted = quote_identifier(set_grantee);
+    format!(
+        "-- policy role: {kind}:{profile_id} -> {role}\n\
+         SET createrole_self_grant = '';\n\
+         CREATE ROLE {role_quoted} NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS;\n\
+         SET createrole_self_grant = {};\n\
+         GRANT {role_quoted} TO {grantee_quoted} WITH INHERIT FALSE, SET TRUE, ADMIN FALSE",
+        quote_literal(CREATEROLE_SELF_GRANT),
+    )
+}
+
 pub fn create_database_sql(database: &str) -> String {
     format!(
         "CREATE DATABASE {} WITH ALLOW_CONNECTIONS false",
@@ -202,9 +224,10 @@ pub fn postgis_prerequisites_sql(
     migration: &str,
     runtime: &str,
     bbox_role: &str,
+    policy_roles: &[&str],
 ) -> String {
     let revoke = revoke_schema_public_sql(schema);
-    let grants = postgis_grants_sql(schema, migration, runtime, bbox_role);
+    let grants = postgis_grants_sql(schema, migration, runtime, bbox_role, policy_roles);
     format!(
         "CREATE SCHEMA IF NOT EXISTS {schema};\n\
          {revoke};\n\
@@ -220,6 +243,7 @@ pub(crate) fn postgis_grants_sql(
     migration: &str,
     runtime: &str,
     bbox_role: &str,
+    policy_roles: &[&str],
 ) -> String {
     let roles = distinct_roles(migration, runtime)
         .iter()
@@ -228,11 +252,22 @@ pub(crate) fn postgis_grants_sql(
         .join(", ");
     let migration = quote_identifier(migration);
     let bbox = quote_identifier(bbox_role);
-    format!(
+    let mut sql = format!(
         "GRANT USAGE ON SCHEMA {schema} TO {roles};\n\
          GRANT {bbox} TO {migration} WITH INHERIT FALSE, SET TRUE, ADMIN FALSE;\n\
          GRANT USAGE ON SCHEMA {schema} TO {bbox};"
-    )
+    );
+    if !policy_roles.is_empty() {
+        let quoted_policy_roles = policy_roles
+            .iter()
+            .map(|role| quote_identifier(role))
+            .collect::<Vec<_>>()
+            .join(", ");
+        sql.push_str(&format!(
+            "\nGRANT USAGE ON SCHEMA {schema} TO {quoted_policy_roles};"
+        ));
+    }
+    sql
 }
 
 /// Single-role mode names one role once.

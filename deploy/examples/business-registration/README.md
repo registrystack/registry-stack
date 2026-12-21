@@ -1121,7 +1121,7 @@ rehearse() {
   "${compose[@]}" run -T --rm --volume "$REFERENCE_CONFIG/breg/rehearsal:/run/breg:ro" \
     --volume "$rehearsal:/run/rehearsal" --volume "$PREVIEW/project:/run/project:ro" breg-admin "$@"
 }
-rehearse provision --posture production --runtime-config /run/breg/runtime.yaml \
+rehearse provision /run/project --posture production --runtime-config /run/breg/runtime.yaml \
   --admin-url-file /run/breg/secrets/admin-database-url
 rehearse test /run/project --posture production --runtime-config /run/breg/runtime.yaml \
   --credentials /run/breg/credentials.yaml --output /run/rehearsal/receipt.json
@@ -1247,7 +1247,8 @@ sudo chmod -R u=rwX,go= "${thunderid_inputs[@]}"
 "${compose[@]}" run -T --rm thunderid-setup
 
 "${compose[@]}" run -T --rm breg-admin provision --posture production \
-  --runtime-config /run/breg/runtime.yaml --admin-url-file /run/breg/secrets/admin-database-url
+  --runtime-config /run/breg/runtime.yaml --admin-url-file /run/breg/secrets/admin-database-url \
+  --package /run/breg/package
 "${compose[@]}" run -T --rm breg-admin apply --posture production --initial \
   --runtime-config /run/breg/runtime.yaml --package /run/breg/package \
   --expected-digest "$BREG_PACKAGE_DIGEST"

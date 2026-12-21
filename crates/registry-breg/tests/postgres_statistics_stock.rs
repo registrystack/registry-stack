@@ -224,6 +224,7 @@ async fn partial_vocabulary_population_matches_the_authorized_list_count() {
     let database = postgres_harness::TestDatabase::create(3).await;
     let (migration, migration_task) = database.connect_migration().await;
     let compiled = Arc::new(partial_text_registry());
+    database.provision_policy_roles(&compiled).await;
     install_compiled_schema(&migration, &compiled, &database.runtime_role)
         .await
         .expect("compiled schema installs");
@@ -303,6 +304,7 @@ async fn two_dimension_totals_and_unknown_cells_match_hand_computed_counts() {
     let database = postgres_harness::TestDatabase::create(3).await;
     let (migration, migration_task) = database.connect_migration().await;
     let compiled = Arc::new(cube_registry());
+    database.provision_policy_roles(&compiled).await;
     install_compiled_schema(&migration, &compiled, &database.runtime_role)
         .await
         .expect("compiled schema installs");
@@ -436,6 +438,7 @@ async fn twelve_dimensions_run_as_one_cube_and_every_total_is_served() {
     let database = postgres_harness::TestDatabase::create(3).await;
     let (migration, migration_task) = database.connect_migration().await;
     let compiled = Arc::new(twelve_dimension_registry());
+    database.provision_policy_roles(&compiled).await;
     install_compiled_schema(&migration, &compiled, &database.runtime_role)
         .await
         .expect("compiled schema installs");
@@ -513,6 +516,7 @@ async fn a_stock_counts_a_record_on_its_last_day_whichever_way_the_validity_is_n
     let database = postgres_harness::TestDatabase::create(3).await;
     let (migration, migration_task) = database.connect_migration().await;
     let compiled = Arc::new(last_day_registry());
+    database.provision_policy_roles(&compiled).await;
     install_compiled_schema(&migration, &compiled, &database.runtime_role)
         .await
         .expect("compiled schema installs");

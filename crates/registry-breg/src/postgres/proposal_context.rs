@@ -363,6 +363,19 @@ impl ProposalAuthority {
     pub(crate) fn is_system(&self) -> bool {
         self.system.is_some()
     }
+    pub(crate) fn policy_role(&self) -> (crate::generated_ddl::PolicyRoleKind, &str) {
+        if self.is_system() {
+            (
+                crate::generated_ddl::PolicyRoleKind::System,
+                self.common.access_profile(),
+            )
+        } else {
+            (
+                crate::generated_ddl::PolicyRoleKind::Proposal,
+                self.common.access_profile(),
+            )
+        }
+    }
     pub(crate) fn system_grant_revision(&self) -> Option<&str> {
         self.system
             .as_ref()

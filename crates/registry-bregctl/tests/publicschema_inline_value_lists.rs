@@ -57,6 +57,7 @@ fn derived_publicschema_inline_value_lists_roundtrip_through_the_runtime() {
         .expect("bregctl init starts");
     assert_command_succeeded("bregctl init", &init);
     assert_generated_inline_value_schemas(&project.project_root);
+    runtime.block_on(database.provision_policy_roles_for_project(&project.project_root));
 
     fs::write(
         project.project_root.join("tests/journeys.yaml"),
@@ -750,6 +751,25 @@ impl TestDatabase {
         }
     }
 
+    async fn provision_policy_roles_for_project(&self, project_root: &Path) {
+        let yaml = fs::read(project_root.join("registry.yaml"))
+            .expect("derived registry.yaml reads for policy-role provisioning");
+        let parsed = registry_breg::contract::parse_project_yaml(&yaml)
+            .expect("derived registry.yaml parses");
+        let compiled = registry_breg::compiler::compile_project(
+            &parsed,
+            &[],
+            registry_breg::compiler::CompileProfile::Authoring,
+        )
+        .expect("derived project compiles");
+        let required =
+            registry_breg::postgres::required_policy_roles(&compiled, &self.runtime_role);
+        let (root, _root_connection) = connect(&self.admin_url).await;
+        registry_breg::postgres::provision_policy_roles(&root, &self.runtime_role, &required)
+            .await
+            .expect("test administrator provisions derived policy roles");
+    }
+
     async fn cleanup(&mut self) {
         if self.cleaned {
             return;
@@ -761,6 +781,14 @@ impl TestDatabase {
         ))
         .await
         .expect("isolated schema-test database drops");
+        let derived = registry_breg::postgres::list_derived_policy_roles(&root, &self.runtime_role)
+            .await
+            .expect("derived policy roles list for cleanup");
+        for role in derived {
+            root.batch_execute(&format!("DROP ROLE IF EXISTS \"{role}\";"))
+                .await
+                .expect("derived policy role drops");
+        }
         root.batch_execute(&format!(
             "DROP ROLE \"{}\"; DROP ROLE \"{}\";",
             self.runtime_role.as_str(),

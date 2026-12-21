@@ -69,6 +69,13 @@ cleanup() {
       -c "DROP DATABASE IF EXISTS \"$database\" WITH (FORCE);" >/dev/null 2>&1 || true
   done
   if [[ -n "$restore_migration_role" && -n "$restore_runtime_role" ]]; then
+    derived_roles=$(psql "$restore_admin_url" -v ON_ERROR_STOP=1 -tAq \
+      -c "SELECT g.rolname::text FROM pg_catalog.pg_auth_members m JOIN pg_catalog.pg_roles member ON member.oid = m.member JOIN pg_catalog.pg_roles g ON g.oid = m.roleid WHERE member.rolname = '$restore_runtime_role' AND (g.rolname ~ ('^${restore_runtime_role}__p_[0-9a-f]{16}$') OR g.rolname ~ '^breg_p_[0-9a-f]{16}$') ORDER BY g.rolname;" 2>/dev/null || true)
+    while IFS= read -r derived_role; do
+      [[ -n "$derived_role" ]] || continue
+      psql "$restore_admin_url" -v ON_ERROR_STOP=1 -q \
+        -c "DROP ROLE IF EXISTS \"$derived_role\";" >/dev/null 2>&1 || true
+    done <<<"$derived_roles"
     psql "$restore_admin_url" -v ON_ERROR_STOP=1 -q \
       -c "DROP ROLE IF EXISTS \"$restore_runtime_role\"; DROP ROLE IF EXISTS \"$restore_migration_role\";" >/dev/null 2>&1 || true
   fi
@@ -770,11 +777,44 @@ PY
 run_json "$temporary_root/check.json" check "$project" --production
 assert_json_ok "$temporary_root/check.json" check
 
+provision_policy_roles() {
+  local project_dir=$1
+  local runtime_config=$2
+  local plan_file="$temporary_root/policy-roles-plan.json"
+  local sql_file="$temporary_root/policy-roles.sql"
+  "$bregctl" --format json provision "$project_dir" --runtime-config "$runtime_config" --print-sql >"$plan_file"
+  python3 - "$plan_file" "$sql_file" <<'PY'
+import json
+import sys
+
+report = json.load(open(sys.argv[1], encoding="utf-8"))
+statements = [item for item in report.get("statements", []) if item.get("step") == "role.policy"]
+lines = []
+for item in statements:
+    sql = item["sql"]
+    # Provision each role idempotently while always enforcing its membership grant.
+    parts = [part.strip() for part in sql.split(";") if part.strip()]
+    for part in parts:
+        if part.startswith("CREATE ROLE "):
+            escaped = part.replace("'", "''")
+            lines.append(
+                f"DO $$ BEGIN EXECUTE '{escaped}'; EXCEPTION WHEN duplicate_object THEN NULL; END $$;"
+            )
+        else:
+            lines.append(part + ";")
+open(sys.argv[2], "w", encoding="utf-8").write("\n".join(lines) + "\n")
+PY
+  if [[ -s "$sql_file" ]]; then
+    psql "$restore_admin_url" -v ON_ERROR_STOP=1 -q -f "$sql_file"
+  fi
+}
+
 checkpoint "testing and packaging the project"
 listener=127.0.0.1:0
 audit_path="$temporary_root/audit-test/breg.jsonl"
 package_root="$temporary_root/empty-package"
 render_runtime_config "$temporary_root/runtime-test.yaml" test generic-registry-test
+provision_policy_roles "$project" "$temporary_root/runtime-test.yaml"
 run_json "$temporary_root/test.json" test "$project" \
   --runtime-config "$temporary_root/runtime-test.yaml" --credentials "$temporary_root/credentials.yaml" \
   --output "$temporary_root/test-receipt.json"

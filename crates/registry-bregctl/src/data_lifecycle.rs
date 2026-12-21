@@ -2033,8 +2033,22 @@ mod tests {
     }
 
     fn large_manifest_package_source() -> Vec<u8> {
+        let review_codes = (0..250)
+            .map(|index| format!("review-capacity-code-{index:03}"))
+            .collect::<Vec<_>>();
         let record_types = (0..3)
             .map(|target| {
+                let mut fields = vec![json!({
+                    "id": "label", "type": "string", "required": true,
+                    "maximumLength": 80, "classification": "internal"
+                })];
+                fields.extend((0..80).map(|field| {
+                    json!({
+                        "id": format!("code-{field:02}"), "type": "vocabulary-code",
+                        "vocabulary": "review-code", "required": false,
+                        "classification": "internal"
+                    })
+                }));
                 (
                     format!("case-{target}"),
                     json!({
@@ -2043,10 +2057,7 @@ mod tests {
                         "mutationMode": "mutable",
                         "mutationPolicy": {"patch": "proposal-required"},
                         "batch": {"maximumItems": 2, "maximumBytes": 400},
-                        "fields": [{
-                            "id": "label", "type": "string", "required": true,
-                            "maximumLength": 80, "classification": "internal"
-                        }]
+                        "fields": fields
                     }),
                 )
             })
@@ -2181,6 +2192,7 @@ mod tests {
                 "distributions": []
             },
             "datasets": {"cases": {}},
+            "vocabularies": {"review-code": {"values": review_codes}},
             "recordTypes": record_types,
             "actions": actions,
             "accessProfiles": access_profiles

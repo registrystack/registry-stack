@@ -346,6 +346,9 @@ pub(crate) async fn install_migration_ledger(
                  posture text NOT NULL DEFAULT 'production'
                      CONSTRAINT registry_migrations_posture_closed
                      CHECK (posture IN ('development', 'production')),
+                 policy_layout text NOT NULL DEFAULT 'legacy'
+                     CONSTRAINT registry_migrations_policy_layout_closed
+                     CHECK (policy_layout IN ('legacy', 'role-scoped')),
                  runtime_role text NOT NULL
                      CONSTRAINT registry_migrations_runtime_role_nonempty
                      CHECK (runtime_role <> ''),

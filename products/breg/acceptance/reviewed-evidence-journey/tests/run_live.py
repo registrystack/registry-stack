@@ -288,7 +288,33 @@ def activate_source(h, origin, casework):
             "bindings": bindings,
         },
     )
+    def provision_policy_roles(label, runtime_path, project_or_package, is_package=False):
+        args = ["provision", "--runtime-config", runtime_path, "--print-sql"]
+        if is_package:
+            args.extend(["--package", project_or_package])
+        else:
+            args.insert(1, project_or_package)
+        plan = h.ctl("bregctl", label, *args)
+        statements = []
+        for item in plan.get("statements", []):
+            if item.get("step") != "role.policy":
+                continue
+            for part in (p.strip() for p in item["sql"].split(";") if p.strip()):
+                if part.startswith("CREATE ROLE "):
+                    role_name = part.split()[2].strip('"')
+                    if role_name not in h.resources["roles"]:
+                        h.resources["roles"].append(role_name)
+                    escaped = part.replace("'", "''")
+                    statements.append(
+                        f"DO $$ BEGIN EXECUTE '{escaped}'; EXCEPTION WHEN duplicate_object THEN NULL; END $$;"
+                    )
+                else:
+                    statements.append(part + ";")
+        if statements:
+            h.sql("postgres", "\n".join(statements))
+
     h.ctl("bregctl", "source-check", "check", project)
+    provision_policy_roles("source-schema-provision", schema_runtime, project)
     receipt = h.output / "schema-test-receipt.json"
     test = h.ctl(
         "bregctl",
@@ -324,6 +350,7 @@ def activate_source(h, origin, casework):
     )
     runtime = h.output / "source-runtime.yaml"
     yaml_write(runtime, breg_runtime(h, "source", package, origin, casework))
+    provision_policy_roles("source-provision", runtime, package, is_package=True)
     h.ctl("bregctl", "source-apply", "apply", "--runtime-config", runtime, "--package", package, "--initial")
     h.ctl("bregctl", "source-verify", "verify", "--runtime-config", runtime)
     return project, package, runtime

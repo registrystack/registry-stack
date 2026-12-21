@@ -72,7 +72,7 @@ impl PostgresRecordReadService {
         // the session rather than leaving the backend running.
         let mut session = QueryCancellationGuard::new(self.pool.clone(), client);
         let read = async {
-            let transaction = begin_record_transaction(
+            let mut transaction = begin_record_transaction(
                 session.client(),
                 self.lock_key,
                 self.lock_timeout,
@@ -84,6 +84,13 @@ impl PostgresRecordReadService {
             #[cfg(feature = "postgres-test")]
             self.outrun_request_deadline_for_test(transaction.transaction())
                 .await?;
+            transaction
+                .switch_policy_role(
+                    crate::generated_ddl::PolicyRoleKind::Record,
+                    claims.access_profile(),
+                )
+                .await
+                .map_err(|_| ReadServiceError::Unavailable)?;
             if let Some(party) = claims.acting_for() {
                 let held = super::super::verify_record_acting_for_held(
                     transaction.transaction(),
@@ -100,7 +107,13 @@ impl PostgresRecordReadService {
             install_evaluation_date(transaction.transaction(), &self.registry, None).await?;
             // The record's own GET source relation answers visibility, so row
             // boundaries, consent and lifecycle apply exactly as on GET.
-            let relations = ReadRelations::collection(&plan.entity, None, &[])?;
+            let relations = ReadRelations::collection(
+                &plan.entity,
+                None,
+                &[],
+                transaction.source_view_has_revision(),
+                &[],
+            )?;
             let visible = transaction
                 .transaction()
                 .query_typed(
@@ -110,6 +123,10 @@ impl PostgresRecordReadService {
                     ),
                     &[(&record_id, Type::TEXT)],
                 )
+                .await
+                .map_err(|_| ReadServiceError::Unavailable)?;
+            transaction
+                .reset_policy_role()
                 .await
                 .map_err(|_| ReadServiceError::Unavailable)?;
             if visible.is_empty() {

@@ -46,6 +46,7 @@ async fn predecessor_catalog_refuses_statistics_until_the_next_normal_schema_app
     let database = TestDatabase::create(2).await;
     let (migration, migration_task) = database.connect_migration().await;
     let compiled = Arc::new(compiled_registry());
+    database.provision_policy_roles(&compiled).await;
     install_compiled_schema(&migration, &compiled, &database.runtime_role)
         .await
         .expect("compiled schema installs");
@@ -136,6 +137,7 @@ async fn statistical_http_full_journey_preserves_visibility_release_and_withdraw
     let database = TestDatabase::create(4).await;
     let (migration, migration_task) = database.connect_migration().await;
     let compiled = Arc::new(compiled_registry());
+    database.provision_policy_roles(&compiled).await;
     install_compiled_schema(&migration, &compiled, &database.runtime_role)
         .await
         .expect("compiled schema installs");
@@ -1436,6 +1438,7 @@ async fn head_on_statistical_reads_is_refused_and_journaled_as_head() {
     let database = TestDatabase::create(2).await;
     let (migration, migration_task) = database.connect_migration().await;
     let compiled = Arc::new(compiled_registry());
+    database.provision_policy_roles(&compiled).await;
     install_compiled_schema(&migration, &compiled, &database.runtime_role)
         .await
         .expect("compiled schema installs");
@@ -1553,6 +1556,7 @@ async fn publication_rejects_a_snapshot_older_than_the_locked_release_head() {
     let database = TestDatabase::create(3).await;
     let (migration, migration_task) = database.connect_migration().await;
     let compiled = Arc::new(compiled_registry());
+    database.provision_policy_roles(&compiled).await;
     install_compiled_schema(&migration, &compiled, &database.runtime_role)
         .await
         .expect("compiled schema installs");
@@ -1662,6 +1666,7 @@ async fn provisional_persisting_after_final_is_refused() {
     let database = TestDatabase::create(4).await;
     let (migration, migration_task) = database.connect_migration().await;
     let compiled = Arc::new(compiled_registry());
+    database.provision_policy_roles(&compiled).await;
     install_compiled_schema(&migration, &compiled, &database.runtime_role)
         .await
         .expect("compiled schema installs");
@@ -1808,6 +1813,7 @@ async fn publication_replay_is_bound_to_the_active_package() {
     let database = TestDatabase::create(3).await;
     let (migration, migration_task) = database.connect_migration().await;
     let compiled = Arc::new(compiled_registry());
+    database.provision_policy_roles(&compiled).await;
     install_compiled_schema(&migration, &compiled, &database.runtime_role)
         .await
         .expect("compiled schema installs");
@@ -1898,6 +1904,7 @@ async fn activation_between_compute_and_persist_is_a_version_conflict_without_wr
     let database = TestDatabase::create(3).await;
     let (migration, migration_task) = database.connect_migration().await;
     let compiled = Arc::new(compiled_registry());
+    database.provision_policy_roles(&compiled).await;
     install_compiled_schema(&migration, &compiled, &database.runtime_role)
         .await
         .expect("compiled schema installs");
@@ -2038,6 +2045,7 @@ async fn publication_statement_timeout_reserves_the_terminal_audit_before_outer_
     let database = TestDatabase::create(4).await;
     let (migration, migration_task) = database.connect_migration().await;
     let compiled = Arc::new(compiled_registry());
+    database.provision_policy_roles(&compiled).await;
     install_compiled_schema(&migration, &compiled, &database.runtime_role)
         .await
         .expect("compiled schema installs");
@@ -2133,6 +2141,7 @@ async fn idempotency_lock_cancellation_is_a_timeout_for_publish_and_withdrawal()
     let database = TestDatabase::create(4).await;
     let (migration, migration_task) = database.connect_migration().await;
     let compiled = Arc::new(compiled_registry());
+    database.provision_policy_roles(&compiled).await;
     install_compiled_schema(&migration, &compiled, &database.runtime_role)
         .await
         .expect("compiled schema installs");
@@ -2268,6 +2277,7 @@ async fn second_withdrawal_commits_while_the_first_is_paused_before_the_period_l
     let database = TestDatabase::create(4).await;
     let (migration, migration_task) = database.connect_migration().await;
     let compiled = Arc::new(compiled_registry());
+    database.provision_policy_roles(&compiled).await;
     install_compiled_schema(&migration, &compiled, &database.runtime_role)
         .await
         .expect("compiled schema installs");
@@ -2373,6 +2383,7 @@ async fn withdrawal_reaches_a_release_stored_under_an_earlier_definition() {
     let database = TestDatabase::create(4).await;
     let (migration, migration_task) = database.connect_migration().await;
     let compiled = Arc::new(compiled_registry());
+    database.provision_policy_roles(&compiled).await;
     install_compiled_schema(&migration, &compiled, &database.runtime_role)
         .await
         .expect("compiled schema installs");
@@ -2562,6 +2573,7 @@ async fn release_commit_failure_is_answered_unfinished_not_refused() {
     let database = TestDatabase::create(4).await;
     let (migration, migration_task) = database.connect_migration().await;
     let compiled = Arc::new(compiled_registry());
+    database.provision_policy_roles(&compiled).await;
     install_compiled_schema(&migration, &compiled, &database.runtime_role)
         .await
         .expect("compiled schema installs");
@@ -2667,6 +2679,7 @@ async fn release_deadline_during_commit_is_answered_unfinished_not_refused() {
     let database = TestDatabase::create(4).await;
     let (migration, migration_task) = database.connect_migration().await;
     let compiled = Arc::new(compiled_registry());
+    database.provision_policy_roles(&compiled).await;
     install_compiled_schema(&migration, &compiled, &database.runtime_role)
         .await
         .expect("compiled schema installs");
@@ -2883,6 +2896,7 @@ async fn computation_statement_obeys_the_request_deadline_and_persists_nothing()
     let database = TestDatabase::create(3).await;
     let (migration, migration_task) = database.connect_migration().await;
     let compiled = Arc::new(compiled_registry());
+    database.provision_policy_roles(&compiled).await;
     install_compiled_schema(&migration, &compiled, &database.runtime_role)
         .await
         .expect("compiled schema installs");
@@ -3019,6 +3033,7 @@ async fn domain_violation_is_value_free_and_persists_no_release() {
     let database = TestDatabase::create(3).await;
     let (migration, migration_task) = database.connect_migration().await;
     let compiled = Arc::new(compiled_registry());
+    database.provision_policy_roles(&compiled).await;
     install_compiled_schema(&migration, &compiled, &database.runtime_role)
         .await
         .expect("compiled schema installs");
@@ -3142,6 +3157,7 @@ async fn live_and_series_refuse_period_and_response_cell_caps() {
     let database = TestDatabase::create(2).await;
     let (migration, migration_task) = database.connect_migration().await;
     let compiled = Arc::new(cap_registry());
+    database.provision_policy_roles(&compiled).await;
     install_compiled_schema(&migration, &compiled, &database.runtime_role)
         .await
         .expect("compiled schema installs");
@@ -3344,6 +3360,7 @@ async fn generated_openapi_validates_the_actual_statistical_http_wire_contract()
     let database = TestDatabase::create(4).await;
     let (migration, migration_task) = database.connect_migration().await;
     let compiled = Arc::new(compiled_registry());
+    database.provision_policy_roles(&compiled).await;
     install_compiled_schema(&migration, &compiled, &database.runtime_role)
         .await
         .expect("compiled schema installs");
@@ -3974,6 +3991,7 @@ async fn caller_filtered_openapi_hides_an_inaccessible_statistical_default() {
     let mut source = statistics_registry_source();
     source["accessProfiles"]["analyst"]["requiredScopes"] = json!(["statistics.narrow"]);
     let compiled = Arc::new(compile_statistics_registry(source));
+    database.provision_policy_roles(&compiled).await;
     install_compiled_schema(&migration, &compiled, &database.runtime_role)
         .await
         .expect("compiled schema installs");
@@ -4119,6 +4137,7 @@ async fn quarterly_ranges_reject_multibyte_malformed_periods_without_panicking()
     let database = TestDatabase::create(2).await;
     let (migration, migration_task) = database.connect_migration().await;
     let compiled = Arc::new(quarterly_registry());
+    database.provision_policy_roles(&compiled).await;
     install_compiled_schema(&migration, &compiled, &database.runtime_role)
         .await
         .expect("compiled schema installs");
@@ -4834,6 +4853,7 @@ async fn statistical_successor_release_impact(scenario: StatisticalSuccessor) {
     let schema = compile_statistics_registry(source.clone());
     let (mut migration, task) = database.connect_migration().await;
     let transaction = migration.transaction().await.unwrap();
+    database.provision_policy_roles(&schema).await;
     install_compiled_schema(&transaction, &schema, &database.runtime_role)
         .await
         .unwrap();
@@ -4927,6 +4947,7 @@ journeys:
         package: &registry_breg::package::VerifiedPackage,
         precondition: ApplyPrecondition<'_>,
     ) -> registry_breg::postgres::ExpectedRegistryIdentity {
+        database.provision_policy_roles(package.registry()).await;
         apply_verified_package(ApplyVerifiedPackageRequest::new(
             &database.migration_config,
             package,
@@ -5278,6 +5299,7 @@ async fn dry_run_fixture_with(
     let database = TestDatabase::create(4).await;
     let (migration, migration_task) = database.connect_migration().await;
     let compiled = Arc::new(compile_statistics_registry(source));
+    database.provision_policy_roles(&compiled).await;
     install_compiled_schema(&migration, &compiled, &database.runtime_role)
         .await
         .expect("compiled schema installs");
@@ -6192,6 +6214,7 @@ async fn exercise_statistical_profile_admission(releases: bool) {
         }
     }
     let compiled = Arc::new(compile_statistics_registry(source));
+    database.provision_policy_roles(&compiled).await;
     install_compiled_schema(&migration, &compiled, &database.runtime_role)
         .await
         .expect("compiled schema installs");
@@ -7035,6 +7058,7 @@ async fn a_batch_predicted_over_the_cell_cap_is_refused_before_any_read() {
     let database = TestDatabase::create(2).await;
     let (migration, migration_task) = database.connect_migration().await;
     let compiled = Arc::new(cap_registry());
+    database.provision_policy_roles(&compiled).await;
     install_compiled_schema(&migration, &compiled, &database.runtime_role)
         .await
         .expect("compiled schema installs");
@@ -7175,6 +7199,7 @@ async fn release_hook_fixture(label: &str, port: u16) -> ReleaseHookFixture {
     let database = TestDatabase::create(4).await;
     let (migration, migration_task) = database.connect_migration().await;
     let compiled = Arc::new(release_hook_registry());
+    database.provision_policy_roles(&compiled).await;
     install_compiled_schema(&migration, &compiled, &database.runtime_role)
         .await
         .expect("compiled schema installs");
@@ -7495,6 +7520,7 @@ async fn an_unbound_release_hook_refuses_the_publication_and_captures_nothing() 
     let database = TestDatabase::create(4).await;
     let (migration, migration_task) = database.connect_migration().await;
     let compiled = Arc::new(release_hook_registry());
+    database.provision_policy_roles(&compiled).await;
     install_compiled_schema(&migration, &compiled, &database.runtime_role)
         .await
         .expect("compiled schema installs");
@@ -7757,6 +7783,7 @@ async fn tabled_release_bijection_with_zeros_nulls_suppression_rounded_totals_an
     let compiled = Arc::new(compile_statistics_registry(source));
     let database = TestDatabase::create(4).await;
     let (migration, migration_task) = database.connect_migration().await;
+    database.provision_policy_roles(&compiled).await;
     install_compiled_schema(&migration, &compiled, &database.runtime_role)
         .await
         .expect("compiled schema installs");
@@ -8234,6 +8261,7 @@ async fn two_publications_of_identical_data_produce_the_same_content_digest() {
     for (index, rows) in [forward, reversed].into_iter().enumerate() {
         let database = TestDatabase::create(4).await;
         let (migration, migration_task) = database.connect_migration().await;
+        database.provision_policy_roles(&compiled).await;
         install_compiled_schema(&migration, &compiled, &database.runtime_role)
             .await
             .expect("compiled schema installs");
@@ -8518,6 +8546,7 @@ async fn table_not_published_404_metadata_disclosure_cell_cap_and_denied_access(
     let cap_db = TestDatabase::create(2).await;
     let (migration, migration_task) = cap_db.connect_migration().await;
     let compiled = Arc::new(cap_registry());
+    cap_db.provision_policy_roles(&compiled).await;
     install_compiled_schema(&migration, &compiled, &cap_db.runtime_role)
         .await
         .expect("cap schema installs");
@@ -8736,6 +8765,7 @@ async fn a_busy_engine_refuses_the_next_computation_and_still_reads_releases() {
     let database = TestDatabase::create(4).await;
     let (migration, migration_task) = database.connect_migration().await;
     let compiled = Arc::new(compiled_registry());
+    database.provision_policy_roles(&compiled).await;
     install_compiled_schema(&migration, &compiled, &database.runtime_role)
         .await
         .expect("compiled schema installs");

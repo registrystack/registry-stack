@@ -173,6 +173,27 @@
       ],
       "type": "string"
     },
+    "ReportPolicyRole": {
+      "additionalProperties": false,
+      "description": "One derived policy role planned or provisioned for the target runtime role.",
+      "properties": {
+        "kind": {
+          "type": "string"
+        },
+        "profileId": {
+          "type": "string"
+        },
+        "roleName": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "profileId",
+        "kind",
+        "roleName"
+      ],
+      "type": "object"
+    },
     "ReportScope": {
       "enum": [
         "server",
@@ -219,6 +240,23 @@
         "operational-failure"
       ],
       "type": "string"
+    },
+    "RetiredPolicyRole": {
+      "additionalProperties": false,
+      "description": "One retired derived policy role still granted to the runtime role, with a\nready-to-review `DROP ROLE` statement. Provision never drops roles.",
+      "properties": {
+        "dropSql": {
+          "type": "string"
+        },
+        "roleName": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "roleName",
+        "dropSql"
+      ],
+      "type": "object"
     },
     "RoleMode": {
       "enum": [
@@ -306,6 +344,12 @@
     "ok": {
       "type": "boolean"
     },
+    "policyRoles": {
+      "items": {
+        "$ref": "#/$defs/ReportPolicyRole"
+      },
+      "type": "array"
+    },
     "posture": {
       "$ref": "#/$defs/ProvisionPosture"
     },
@@ -314,6 +358,12 @@
         "string",
         "null"
       ]
+    },
+    "retiredPolicyRoles": {
+      "items": {
+        "$ref": "#/$defs/RetiredPolicyRole"
+      },
+      "type": "array"
     },
     "roleMode": {
       "anyOf": [

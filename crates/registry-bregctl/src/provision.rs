@@ -2,15 +2,18 @@
 
 //! `bregctl provision`: the shared command over the Registry runtime file.
 //! The file's two database URLs name the roles, the database and both
-//! passwords, so nothing is written twice. With `--package` the command also
-//! plans the PostGIS steps a spatial package needs.
+//! passwords, so nothing is written twice. With `--package` or a positional
+//! `PROJECT` the command also plans the PostGIS steps a spatial schema needs
+//! and the derived per-profile policy roles.
 
 use std::path::Path;
 
 use registry_breg::generated_ddl::POSTGIS_EXTENSION_SCHEMA;
+use registry_breg::model::CompiledRegistry;
 use registry_breg::package::load_package;
 use registry_breg::postgres::{
-    spatial_bbox_role, MANAGED_SCHEMAS, MIN_POSTGIS_MAJOR, MIN_POSTGIS_MINOR,
+    required_policy_roles, spatial_bbox_role, SqlIdentifier, MANAGED_SCHEMAS, MIN_POSTGIS_MAJOR,
+    MIN_POSTGIS_MINOR,
 };
 use registry_breg::runtime_config::{
     load_runtime_config_without_package_root, RuntimeConfig, RuntimeConfigError,
@@ -18,11 +21,16 @@ use registry_breg::runtime_config::{
 };
 use registry_platform_config::{DatabaseMember, SecretError};
 use registry_platform_provision::{
-    provision_transport, read_ca_bundle, secret_refusal, url_not_text_refusal, ProductDatabase,
-    ProvisionInput, SchemaLayout, Spatial,
+    provision_transport, read_ca_bundle, secret_refusal, url_not_text_refusal, DerivedPolicyRole,
+    PolicyRolePlan, ProductDatabase, ProvisionInput, SchemaLayout, Spatial,
 };
 use registry_platform_yaml::Diagnostic;
 use zeroize::Zeroizing;
+
+pub(crate) enum ProvisionSource<'a> {
+    Package(&'a Path),
+    Project(&'a Path),
+}
 
 fn refused(code: &str, path: &str, message: String, action: &str) -> Vec<Diagnostic> {
     let mut diagnostic = Diagnostic::error(code, path, message, action);
@@ -55,36 +63,101 @@ fn runtime_file_refused(file: &Path, error: &RuntimeConfigError) -> Vec<Diagnost
     }
 }
 
-/// The database a package needs from the server beyond the managed schemas:
-/// PostGIS and the bounding-box role when the package stores polygons or
-/// answers bounding-box queries. The role is named after the runtime role, as
-/// the Registry runtime and `rstack dev` name it.
-fn spatial(config: &RuntimeConfig, package: &Path) -> Result<Option<Spatial>, Vec<Diagnostic>> {
-    let verified = load_package(package, &config.package_load_context()).map_err(|error| {
-        refused(
-            "config.refused",
-            "arguments",
-            format!("the --package directory could not be loaded: {error}"),
-            "Pass --package as a package that bregctl package built, or run provision without it.",
-        )
-    })?;
-    Ok(verified.registry().ddl().requires_postgis.then(|| Spatial {
+fn derived_prefixes(runtime_role: &SqlIdentifier) -> Vec<String> {
+    let mut prefixes = Vec::new();
+    // `<runtime>__p_<16 hex>` only fits PostgreSQL's 63-byte identifier limit
+    // when the runtime role is at most 43 bytes; longer names use `breg_p_`.
+    if runtime_role.as_str().len() + 20 <= 63 {
+        prefixes.push(format!("{}__p_", runtime_role.as_str()));
+    }
+    prefixes.push("breg_p_".to_owned());
+    prefixes
+}
+
+fn policy_roles_from_registry(
+    registry: &CompiledRegistry,
+    runtime_role: &SqlIdentifier,
+) -> Vec<DerivedPolicyRole> {
+    required_policy_roles(registry, runtime_role)
+        .into_iter()
+        .map(|(key, role)| DerivedPolicyRole {
+            kind: key.kind.as_str().to_owned(),
+            profile_id: key.profile_id,
+            role_name: role.as_str().to_owned(),
+        })
+        .collect()
+}
+
+fn spatial_from_registry(config: &RuntimeConfig, registry: &CompiledRegistry) -> Option<Spatial> {
+    registry.ddl().requires_postgis.then(|| Spatial {
         schema: POSTGIS_EXTENSION_SCHEMA.to_owned(),
         bbox_role: spatial_bbox_role(config.database().roles().runtime())
             .as_str()
             .to_owned(),
         minimum_postgis: (MIN_POSTGIS_MAJOR, MIN_POSTGIS_MINOR),
-    }))
+    })
+}
+
+fn load_source(
+    config: &RuntimeConfig,
+    source: ProvisionSource<'_>,
+) -> Result<(Option<Spatial>, Vec<DerivedPolicyRole>), Vec<Diagnostic>> {
+    let runtime_role = config.database().roles().runtime();
+    match source {
+        ProvisionSource::Package(package) => {
+            let verified = load_package(package, &config.package_load_context()).map_err(|error| {
+                refused(
+                    "config.refused",
+                    "arguments",
+                    format!("the --package directory could not be loaded: {error}"),
+                    "Pass --package as a package that bregctl package built, or run provision without it.",
+                )
+            })?;
+            Ok((
+                spatial_from_registry(config, verified.registry()),
+                policy_roles_from_registry(verified.registry(), runtime_role),
+            ))
+        }
+        ProvisionSource::Project(project) => {
+            let captured =
+                crate::capture_project_source(project).map_err(|error| {
+                    refused(
+                    "config.refused",
+                    "arguments",
+                    format!("the PROJECT directory could not be loaded: {}", error.message),
+                    "Pass PROJECT as a valid BReg project directory, or run provision without it.",
+                )
+                })?;
+            let compiled = crate::compile_captured_registry(&captured, crate::ProfileArg::Authoring)
+                .map_err(|error| {
+                    refused(
+                        "config.refused",
+                        "arguments",
+                        format!("the PROJECT directory could not be compiled: {error}"),
+                        "Run bregctl check on the project, fix the reported errors, then run provision again.",
+                    )
+                })?;
+            Ok((
+                spatial_from_registry(config, &compiled),
+                policy_roles_from_registry(&compiled, runtime_role),
+            ))
+        }
+    }
 }
 
 /// Reads the runtime file as `apply` does, without requiring `package.root`
 /// to exist yet, and resolves the two database URLs and the CA behind
 /// `database.caBundleRef`.
+///
+/// Returns the shared `ProvisionInput`, the derived policy-role plan (always
+/// carrying `derived_prefixes` so converging never trips over another
+/// package's policy roles), and whether retired roles should be inspected
+/// (only when `--package` or `PROJECT` was supplied).
 pub(crate) fn load(
     posture: registry_platform_config::DeclaredPosture,
     path: &Path,
-    package: Option<&Path>,
-) -> Result<ProvisionInput, Vec<Diagnostic>> {
+    source: Option<ProvisionSource<'_>>,
+) -> Result<(ProvisionInput, Option<PolicyRolePlan>, bool), Vec<Diagnostic>> {
     let absolute = std::path::absolute(path).map_err(|_| {
         refused(
             "config.unresolvable",
@@ -128,21 +201,32 @@ pub(crate) fn load(
         .migration_database_connection_config()
         .and_then(|_| config.runtime_database_connection_config())
         .map_err(|error| runtime_file_refused(&absolute, &error))?;
-    let spatial = package
-        .map(|package| spatial(&config, package))
-        .transpose()?
-        .flatten();
-    Ok(ProvisionInput {
-        product: ProductDatabase {
-            product: "breg",
-            layout: SchemaLayout::Owned(MANAGED_SCHEMAS.iter().map(|s| (*s).to_owned()).collect()),
-            btree_gist: true,
-            spatial,
+    let check_retired = source.is_some();
+    let (spatial, roles) = match source {
+        Some(source) => load_source(&config, source)?,
+        None => (None, Vec::new()),
+    };
+    let policy_plan = PolicyRolePlan {
+        roles,
+        derived_prefixes: derived_prefixes(database.roles().runtime()),
+    };
+    Ok((
+        ProvisionInput {
+            product: ProductDatabase {
+                product: "breg",
+                layout: SchemaLayout::Owned(
+                    MANAGED_SCHEMAS.iter().map(|s| (*s).to_owned()).collect(),
+                ),
+                btree_gist: true,
+                spatial,
+            },
+            migration_url,
+            runtime_url,
+            ca_pem,
+            transport: provision_transport(database.transport_config()),
+            explicit_settings: config.posture_report().explicit_setting_notices(),
         },
-        migration_url,
-        runtime_url,
-        ca_pem,
-        transport: provision_transport(database.transport_config()),
-        explicit_settings: config.posture_report().explicit_setting_notices(),
-    })
+        Some(policy_plan),
+        check_retired,
+    ))
 }

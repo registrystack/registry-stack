@@ -119,6 +119,7 @@ async fn exercise_production_hook_replay(operator: Option<(&Path, url::Url)>) {
     let database = TestDatabase::create(12).await;
     let (migration, migration_task) = database.connect_migration().await;
     let compiled = compiled_registry();
+    database.provision_policy_roles(&compiled).await;
     install_compiled_schema(&migration, &compiled, &database.runtime_role)
         .await
         .expect("migration installs delivery state with the compiled schema");
@@ -336,6 +337,7 @@ async fn real_postgres_webhook_delivery_retry_dead_letter_replay_is_package_boun
     let database = TestDatabase::create(12).await;
     let (migration, migration_task) = database.connect_migration().await;
     let compiled = compiled_registry();
+    database.provision_policy_roles(&compiled).await;
     install_compiled_schema(&migration, &compiled, &database.runtime_role)
         .await
         .expect("migration installs delivery state with the compiled schema");
@@ -1856,6 +1858,7 @@ async fn real_postgres_webhook_delivery_finishes_prior_package_work_after_compat
     let database = TestDatabase::create(6).await;
     let (migration, migration_task) = database.connect_migration().await;
     let compiled = compiled_registry();
+    database.provision_policy_roles(&compiled).await;
     install_compiled_schema(&migration, &compiled, &database.runtime_role)
         .await
         .expect("migration installs hook delivery state");
@@ -2000,6 +2003,7 @@ async fn real_postgres_adding_a_previous_key_keeps_retained_delivery_deliverable
     let database = TestDatabase::create(6).await;
     let (migration, migration_task) = database.connect_migration().await;
     let compiled = compiled_registry();
+    database.provision_policy_roles(&compiled).await;
     install_compiled_schema(&migration, &compiled, &database.runtime_role)
         .await
         .unwrap();
@@ -2103,6 +2107,7 @@ async fn real_postgres_webhook_worker_records_its_last_success_on_an_idle_iterat
     let database = TestDatabase::create(4).await;
     let (migration, migration_task) = database.connect_migration().await;
     let compiled = compiled_registry();
+    database.provision_policy_roles(&compiled).await;
     install_compiled_schema(&migration, &compiled, &database.runtime_role)
         .await
         .expect("migration installs hook delivery state");
@@ -2164,6 +2169,7 @@ async fn real_postgres_webhook_delivery_reap_refuses_an_out_of_bounds_captured_a
     let database = TestDatabase::create(6).await;
     let (migration, migration_task) = database.connect_migration().await;
     let compiled = compiled_registry();
+    database.provision_policy_roles(&compiled).await;
     install_compiled_schema(&migration, &compiled, &database.runtime_role)
         .await
         .expect("migration installs hook delivery state");
@@ -2371,6 +2377,7 @@ async fn real_postgres_local_hook_delivery_runs_in_process_and_records_its_answe
     let database = TestDatabase::create(6).await;
     let (migration, migration_task) = database.connect_migration().await;
     let compiled = local_hook_compiled_registry();
+    database.provision_policy_roles(&compiled).await;
     install_compiled_schema(&migration, &compiled, &database.runtime_role)
         .await
         .expect("migration installs delivery state with the compiled schema");
@@ -2534,6 +2541,7 @@ async fn real_postgres_url_hook_delivery_records_its_answer_and_refuses_one_over
     let database = TestDatabase::create(6).await;
     let (migration, migration_task) = database.connect_migration().await;
     let compiled = compiled_registry();
+    database.provision_policy_roles(&compiled).await;
     install_compiled_schema(&migration, &compiled, &database.runtime_role)
         .await
         .expect("migration installs delivery state with the compiled schema");
@@ -4007,6 +4015,7 @@ async fn runtime_prunes_old_terminal_hooks_and_keeps_recent_and_pending_work() {
     let database = TestDatabase::create(12).await;
     let (migration, migration_task) = database.connect_migration().await;
     let compiled = compiled_registry();
+    database.provision_policy_roles(&compiled).await;
     install_compiled_schema(&migration, &compiled, &database.runtime_role)
         .await
         .expect("migration installs delivery state with the compiled schema");
@@ -4242,6 +4251,7 @@ async fn exercise_terminal_metadata_horizons(check_dead_letter: bool) {
     let database = TestDatabase::create(12).await;
     let (mut migration, migration_task) = database.connect_migration().await;
     let compiled = compiled_registry();
+    database.provision_policy_roles(&compiled).await;
     install_compiled_schema(&migration, &compiled, &database.runtime_role)
         .await
         .expect("migration installs delivery state with the compiled schema");

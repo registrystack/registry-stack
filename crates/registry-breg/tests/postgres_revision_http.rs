@@ -59,6 +59,7 @@ async fn real_postgres_revision_http_is_bounded_authorized_atomic_and_audit_gate
     let database = TestDatabase::create(8).await;
     let (migration, migration_task) = database.connect_migration().await;
     let registry = Arc::new(compiled_registry());
+    database.provision_policy_roles(&registry).await;
     install_compiled_schema(&migration, &registry, &database.runtime_role)
         .await
         .expect("migration installs the complete compiled PostgreSQL schema");
@@ -324,6 +325,7 @@ async fn real_postgres_revision_http_lists_internal_migration_revisions() {
     let database = TestDatabase::create(2).await;
     let (migration, migration_task) = database.connect_migration().await;
     let registry = Arc::new(compiled_registry());
+    database.provision_policy_roles(&registry).await;
     install_compiled_schema(&migration, &registry, &database.runtime_role)
         .await
         .expect("migration installs the complete compiled PostgreSQL schema");
@@ -404,6 +406,7 @@ async fn event_record_history_is_caller_bounded() {
     let database = TestDatabase::create(4).await;
     let (migration, migration_task) = database.connect_migration().await;
     let registry = Arc::new(event_record_registry());
+    database.provision_policy_roles(&registry).await;
     install_compiled_schema(&migration, &registry, &database.runtime_role)
         .await
         .expect("migration installs the complete compiled PostgreSQL schema");

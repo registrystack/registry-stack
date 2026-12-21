@@ -60,6 +60,7 @@ async fn exercise_read_dependencies(case: &str, invalid_population: bool, active
         case == "combined",
     ));
     let database = TestDatabase::create(2).await;
+    database.provision_policy_roles(&registry).await;
     let (migration, migration_task) = database.connect_migration().await;
     install_compiled_schema(&migration, &registry, &database.runtime_role)
         .await

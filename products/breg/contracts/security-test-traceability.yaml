@@ -397,3 +397,8 @@ traceability:
   - {id: BREG-SEC-316, state: enforced, negativeId: BREG-NEG-316, negativeTest: {path: crates/registry-breg/tests/postgres_proposal_recovery_permissions.rs, name: without_a_verified_predecessor_a_moved_revision_still_blocks}}
   - {"id": "BREG-SEC-320", "state": "enforced", "negativeId": "BREG-NEG-320", "negativeTest": {"path": "crates/registry-breg/tests/support/review_go_live.rs", "name": "operator_cancel_refuses_an_unblocked_or_draft_proposal_and_changes_nothing"}}
   # Operator cancellation proofs: crates/registry-breg/tests/support/review_go_live.rs::operator_cancels_a_package_blocked_proposal_from_stored_state and operator_cancels_a_blocked_proposal_whose_action_left_the_active_package
+  - {id: BREG-SEC-321, state: enforced, negativeId: BREG-NEG-321, negativeTest: {path: crates/registry-breg/tests/postgres_list_page_plans.rs, name: runtime_login_sees_zero_rows_and_profile_role_sees_only_its_policies}}
+  - {id: BREG-SEC-322, state: enforced, negativeId: BREG-NEG-322, negativeTest: {path: crates/registry-bregctl/tests/provision_postgres.rs, name: provision_project_and_package_manage_policy_roles_and_report_retired_roles}}
+  - {id: BREG-SEC-323, state: enforced, negativeId: BREG-NEG-323, negativeTest: {path: products/breg/scripts/test_check_postgres_session_isolation.py, name: test_session_level_set_role_in_rust_string_is_rejected}}
+  - {id: BREG-SEC-324, state: enforced, negativeId: BREG-NEG-324, negativeTest: {path: crates/registry-breg/tests/postgres_list_page_plans.rs, name: pool_recycle_rejects_connection_with_mismatched_current_user}}
+  - {id: BREG-SEC-325, state: enforced, negativeId: BREG-NEG-325, negativeTest: {path: crates/registry-breg/tests/postgres_startup.rs, name: startup_and_check_refuse_unknown_policy_layout}}

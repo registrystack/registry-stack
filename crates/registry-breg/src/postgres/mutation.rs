@@ -476,7 +476,7 @@ impl PostgresRecordMutationService {
             .await
             .map_err(|_| MutationError::Unavailable)?;
         let mut guard = QueryCancellationGuard::new(self.pool.clone(), client);
-        let guarded = super::begin_action_transaction(
+        let mut guarded = super::begin_action_transaction(
             guard.client(),
             self.lock_key,
             self.lock_timeout,
@@ -485,6 +485,13 @@ impl PostgresRecordMutationService {
         )
         .await
         .map_err(|_| MutationError::Unavailable)?;
+        guarded
+            .switch_policy_role(
+                crate::generated_ddl::PolicyRoleKind::Action,
+                claims.access_profile(),
+            )
+            .await
+            .map_err(|_| MutationError::Unavailable)?;
         let held = super::verify_target_acting_for_held(
             guarded.transaction(),
             claims.access_profile(),
@@ -493,6 +500,10 @@ impl PostgresRecordMutationService {
         )
         .await
         .map_err(|_| MutationError::Unavailable)?;
+        guarded
+            .reset_policy_role()
+            .await
+            .map_err(|_| MutationError::Unavailable)?;
         guarded
             .commit()
             .await
@@ -520,7 +531,7 @@ impl PostgresRecordMutationService {
             .await
             .map_err(|_| MutationError::Unavailable)?;
         let mut guard = QueryCancellationGuard::new(self.pool.clone(), client);
-        let guarded = super::begin_record_transaction(
+        let mut guarded = super::begin_record_transaction(
             guard.client(),
             self.lock_key,
             self.lock_timeout,
@@ -529,6 +540,16 @@ impl PostgresRecordMutationService {
         )
         .await
         .map_err(|_| MutationError::Unavailable)?;
+        // Switch to the Record policy role for row visibility; note that
+        // target_function_name probes inside this query also need membership
+        // source read authority under the same role.
+        guarded
+            .switch_policy_role(
+                crate::generated_ddl::PolicyRoleKind::Record,
+                claims.access_profile(),
+            )
+            .await
+            .map_err(|_| MutationError::Unavailable)?;
         if let Some(party) = claims.acting_for() {
             let held = super::verify_boundaries_acting_for_held(
                 guarded.transaction(),
@@ -593,6 +614,10 @@ impl PostgresRecordMutationService {
         let row = guarded
             .transaction()
             .query_opt(&sql, &[&record, &revision])
+            .await
+            .map_err(|_| MutationError::Unavailable)?;
+        guarded
+            .reset_policy_role()
             .await
             .map_err(|_| MutationError::Unavailable)?;
         drop(guarded);
@@ -969,7 +994,7 @@ impl PostgresRecordMutationService {
 
     async fn verify_ingestion_acting_for_in_tx(
         &self,
-        tx: &tokio_postgres::Transaction<'_>,
+        guarded: &mut super::GuardedTransaction<'_>,
         entity_id: &str,
         claims: &ClaimContext,
     ) -> Result<(), IngestionServiceError> {
@@ -981,7 +1006,23 @@ impl PostgresRecordMutationService {
             .entities()
             .get(entity_id)
             .ok_or(IngestionServiceError::RequestInvalid)?;
-        let held = super::verify_record_acting_for_held(tx, entity, claims.access_profile(), party)
+        guarded
+            .switch_policy_role(
+                crate::generated_ddl::PolicyRoleKind::Record,
+                claims.access_profile(),
+            )
+            .await
+            .map_err(|_| IngestionServiceError::Unavailable)?;
+        let held = super::verify_record_acting_for_held(
+            guarded.transaction(),
+            entity,
+            claims.access_profile(),
+            party,
+        )
+        .await
+        .map_err(|_| IngestionServiceError::Unavailable)?;
+        guarded
+            .reset_policy_role()
             .await
             .map_err(|_| IngestionServiceError::Unavailable)?;
         if !held {
@@ -999,7 +1040,7 @@ impl PostgresRecordMutationService {
             return Ok(());
         }
         let mut client = self.client().await?;
-        let transaction = begin_record_transaction(
+        let mut transaction = begin_record_transaction(
             &mut client,
             self.lock_key,
             self.lock_timeout,
@@ -1008,7 +1049,7 @@ impl PostgresRecordMutationService {
         )
         .await
         .map_err(|_| IngestionServiceError::Unavailable)?;
-        self.verify_ingestion_acting_for_in_tx(transaction.transaction(), entity_id, claims)
+        self.verify_ingestion_acting_for_in_tx(&mut transaction, entity_id, claims)
             .await?;
         transaction
             .commit()
@@ -1301,7 +1342,7 @@ impl PostgresRecordMutationService {
         // active, so creation takes the same guarded transaction ordinary
         // mutations take: a stale process cannot open runs under a retired
         // revision while activation is racing it.
-        let transaction = begin_record_transaction(
+        let mut transaction = begin_record_transaction(
             &mut client,
             self.lock_key,
             self.lock_timeout,
@@ -1310,9 +1351,9 @@ impl PostgresRecordMutationService {
         )
         .await
         .map_err(|_| IngestionServiceError::Unavailable)?;
-        let tx: &tokio_postgres::Transaction<'_> = transaction.transaction();
-        self.verify_ingestion_acting_for_in_tx(tx, &run.entity_id, &claims)
+        self.verify_ingestion_acting_for_in_tx(&mut transaction, &run.entity_id, &claims)
             .await?;
+        let tx: &tokio_postgres::Transaction<'_> = transaction.transaction();
         let mut run = run;
         let mut authority_records = Vec::new();
         if through_import {
@@ -1498,7 +1539,7 @@ impl PostgresRecordMutationService {
         let claims = strict_claim_context(&self.registry, context, entity_id)
             .map_err(|_| IngestionServiceError::RequestInvalid)?;
         let mut client = self.client().await?;
-        let transaction = begin_record_transaction(
+        let mut transaction = begin_record_transaction(
             &mut client,
             self.lock_key,
             self.lock_timeout,
@@ -1507,9 +1548,9 @@ impl PostgresRecordMutationService {
         )
         .await
         .map_err(|_| IngestionServiceError::Unavailable)?;
-        let tx: &tokio_postgres::Transaction<'_> = transaction.transaction();
-        self.verify_ingestion_acting_for_in_tx(tx, entity_id, &claims)
+        self.verify_ingestion_acting_for_in_tx(&mut transaction, entity_id, &claims)
             .await?;
+        let tx: &tokio_postgres::Transaction<'_> = transaction.transaction();
         let run = self.visible_run(tx, context, entity_id, run_id).await?;
         if run.profile_id != claims.access_profile() {
             return Err(IngestionServiceError::ProfileMismatch);
@@ -1595,7 +1636,7 @@ impl PostgresRecordMutationService {
         // registry lock plus the durable identity check inside it leave a
         // stale instance no window to cancel under an identity its successor
         // already retired.
-        let transaction = begin_record_transaction(
+        let mut transaction = begin_record_transaction(
             &mut client,
             self.lock_key,
             self.lock_timeout,
@@ -1604,9 +1645,9 @@ impl PostgresRecordMutationService {
         )
         .await
         .map_err(|_| IngestionServiceError::Unavailable)?;
-        let tx: &tokio_postgres::Transaction<'_> = transaction.transaction();
-        self.verify_ingestion_acting_for_in_tx(tx, entity_id, &claims)
+        self.verify_ingestion_acting_for_in_tx(&mut transaction, entity_id, &claims)
             .await?;
+        let tx: &tokio_postgres::Transaction<'_> = transaction.transaction();
         let cancelled =
             ingestion_store::cancel_run(tx, run.run_id, IngestionAttemptOutcome::Refused)
                 .await
@@ -1768,7 +1809,7 @@ impl PostgresRecordMutationService {
                 .map_err(|_| IngestionServiceError::Unavailable)?,
             );
             let mut disclosure_writer = self.client().await?;
-            let disclosure_transaction = begin_record_transaction(
+            let mut disclosure_transaction = begin_record_transaction(
                 &mut disclosure_writer,
                 self.lock_key,
                 self.lock_timeout,
@@ -1777,9 +1818,13 @@ impl PostgresRecordMutationService {
             )
             .await
             .map_err(|_| IngestionServiceError::Unavailable)?;
+            self.verify_ingestion_acting_for_in_tx(
+                &mut disclosure_transaction,
+                &run.entity_id,
+                &claims,
+            )
+            .await?;
             let tx: &tokio_postgres::Transaction<'_> = disclosure_transaction.transaction();
-            self.verify_ingestion_acting_for_in_tx(tx, &run.entity_id, &claims)
-                .await?;
             let stored = ingestion_store::load_chunk(tx, run.run_id, input.chunk_index)
                 .await
                 .map_err(|_| IngestionServiceError::Unavailable)?
@@ -2430,7 +2475,7 @@ impl PostgresRecordMutationService {
         // answers receipt_erased instead of serving the erased values, and
         // writes no disclosure record for them.
         let mut writer = self.client().await?;
-        let transaction = begin_record_transaction(
+        let mut transaction = begin_record_transaction(
             &mut writer,
             self.lock_key,
             self.lock_timeout,
@@ -2439,9 +2484,9 @@ impl PostgresRecordMutationService {
         )
         .await
         .map_err(|_| IngestionServiceError::Unavailable)?;
-        let tx: &tokio_postgres::Transaction<'_> = transaction.transaction();
-        self.verify_ingestion_acting_for_in_tx(tx, entity_id, &claims)
+        self.verify_ingestion_acting_for_in_tx(&mut transaction, entity_id, &claims)
             .await?;
+        let tx: &tokio_postgres::Transaction<'_> = transaction.transaction();
         let stored = ingestion_store::load_chunk(tx, run.run_id, chunk_index)
             .await
             .map_err(|_| IngestionServiceError::Unavailable)?

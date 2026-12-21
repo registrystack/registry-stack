@@ -68,6 +68,7 @@ async fn real_postgres_membership_reads_recheck_live_membership_and_hide_process
         let registry =
             Arc::new(membership_fixture::compile(&membership_fixture::source(root)).unwrap());
         let database = postgres_harness::TestDatabase::create(4).await;
+        database.provision_policy_roles(&registry).await;
         let (migration, migration_task) = database.connect_migration().await;
         install_compiled_schema(&migration, &registry, &database.runtime_role)
             .await
@@ -288,6 +289,19 @@ async fn real_postgres_membership_reads_recheck_live_membership_and_hide_process
         )
         .await
         .unwrap();
+        let role = registry_breg::postgres::policy_role_name(
+            &database.runtime_role,
+            registry_breg::generated_ddl::PolicyRoleKind::Record,
+            context.access_profile(),
+        );
+        transaction
+            .transaction_for_test()
+            .execute(
+                "SELECT pg_catalog.set_config('role', $1, true)",
+                &[&role.as_str()],
+            )
+            .await
+            .unwrap();
         let root_table = &registry.entities()[root].physical_table;
         let visible: i64 = transaction
             .transaction_for_test()
@@ -303,18 +317,37 @@ async fn real_postgres_membership_reads_recheck_live_membership_and_hide_process
             "root RLS executes the membership helper in this transaction"
         );
         let source_view = &registry.entities()["membership"].source_relation.sql_name;
-        let rows = transaction
-            .transaction_for_test()
+        let sql = transaction.transaction_for_test();
+        sql.batch_execute("SAVEPOINT membership_source_blind")
+            .await
+            .unwrap();
+        match sql
             .query(
                 &format!("SELECT * FROM registry_source.\"{source_view}\""),
                 &[],
             )
             .await
-            .unwrap();
-        assert!(
-            rows.is_empty(),
-            "processing authorization must not disclose membership source records"
-        );
+        {
+            Ok(rows) => {
+                sql.batch_execute("RELEASE SAVEPOINT membership_source_blind")
+                    .await
+                    .unwrap();
+                assert!(
+                    rows.is_empty(),
+                    "processing authorization must not disclose membership source records"
+                );
+            }
+            Err(error) => {
+                sql.batch_execute("ROLLBACK TO SAVEPOINT membership_source_blind; RELEASE SAVEPOINT membership_source_blind")
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    error.code(),
+                    Some(&tokio_postgres::error::SqlState::INSUFFICIENT_PRIVILEGE),
+                    "unexpected error reading membership source view: {error}"
+                );
+            }
+        }
         let marker: Option<String> = transaction
             .transaction_for_test()
             .query_one(
@@ -527,6 +560,7 @@ async fn real_postgres_membership_successors_match_fresh_install_when_added_chan
         .remove("membership");
     let mut previous = membership_fixture::compile(&base).unwrap();
     let upgraded = postgres_harness::TestDatabase::create(1).await;
+    upgraded.provision_policy_roles(&previous).await;
     let (migration, task) = upgraded.connect_migration().await;
     install_compiled_schema(&migration, &previous, &upgraded.runtime_role)
         .await
@@ -564,6 +598,7 @@ async fn real_postgres_membership_successors_match_fresh_install_when_added_chan
                     )
                 });
         }
+        upgraded.provision_policy_roles(&candidate).await;
         reconcile_compiled_runtime_acl_for_test(&migration, &candidate, &upgraded.runtime_role)
             .await
             .expect("successor policies and helper ACL reconcile");
@@ -572,6 +607,7 @@ async fn real_postgres_membership_successors_match_fresh_install_when_added_chan
             .await
             .expect("upgraded exact catalog");
         let fresh = postgres_harness::TestDatabase::create(1).await;
+        fresh.provision_policy_roles(&candidate).await;
         let (fresh_migration, fresh_task) = fresh.connect_migration().await;
         install_compiled_schema(&fresh_migration, &candidate, &fresh.runtime_role)
             .await
@@ -608,6 +644,7 @@ async fn real_postgres_pre_index_membership_successor_matches_fresh_catalog() {
     assert!(changes.changes.is_empty());
     let plan = change_set_to_applicable_migration_plan(&changes).unwrap();
     let upgraded = postgres_harness::TestDatabase::create(1).await;
+    upgraded.provision_policy_roles(&candidate).await;
     let (migration, task) = upgraded.connect_migration().await;
     install_compiled_schema(&migration, &candidate, &upgraded.runtime_role)
         .await
@@ -635,6 +672,7 @@ async fn real_postgres_pre_index_membership_successor_matches_fresh_catalog() {
             .await
             .unwrap();
     let fresh = postgres_harness::TestDatabase::create(1).await;
+    fresh.provision_policy_roles(&candidate).await;
     let (fresh_migration, fresh_task) = fresh.connect_migration().await;
     install_compiled_schema(&fresh_migration, &candidate, &fresh.runtime_role)
         .await
@@ -674,6 +712,7 @@ async fn real_postgres_non_unique_membership_index_upgrades_to_the_unique_one() 
     let changes = compiled_registry_change_set_from_baseline(&baseline, &candidate, "prior");
     let plan = change_set_to_applicable_migration_plan(&changes).unwrap();
     let upgraded = postgres_harness::TestDatabase::create(1).await;
+    upgraded.provision_policy_roles(&candidate).await;
     let (migration, task) = upgraded.connect_migration().await;
     install_compiled_schema(&migration, &candidate, &upgraded.runtime_role)
         .await
@@ -712,6 +751,7 @@ async fn real_postgres_non_unique_membership_index_upgrades_to_the_unique_one() 
             .await
             .unwrap();
     let fresh = postgres_harness::TestDatabase::create(1).await;
+    fresh.provision_policy_roles(&candidate).await;
     let (fresh_migration, fresh_task) = fresh.connect_migration().await;
     install_compiled_schema(&fresh_migration, &candidate, &fresh.runtime_role)
         .await

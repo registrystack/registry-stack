@@ -52,6 +52,8 @@ async fn an_optional_field_insert_preserves_a_retained_source_and_derived_view()
         )),
     };
     let successor = prepare_package(request).expect("additive successor prepares");
+    database.provision_policy_roles(initial.registry()).await;
+    database.provision_policy_roles(successor.registry()).await;
     rehearse_successor_migration(
         &database.migration_config,
         &database.migration_role,
@@ -116,7 +118,7 @@ async fn an_optional_field_insert_preserves_a_retained_source_and_derived_view()
             .iter()
             .map(|column| column.name())
             .collect::<Vec<_>>(),
-        ["id", "color", "code"]
+        ["id", "__registry$record_revision", "color", "code"]
     );
     assert_eq!(row.get::<_, Uuid>("id"), record);
     assert_eq!(row.get::<_, Option<String>>("color"), None);
@@ -154,6 +156,9 @@ async fn an_unchanged_successor_replaces_an_older_derived_wrapper() {
     let provisional = load_package(legacy_root.path(), &local_context())
         .expect("provisional package loads before exact fingerprinting");
 
+    database
+        .provision_policy_roles(provisional.registry())
+        .await;
     let (mut migration, migration_task) = database.connect_migration().await;
     let fingerprint_transaction = migration
         .transaction()
@@ -302,15 +307,21 @@ async fn an_unchanged_successor_replaces_an_older_derived_wrapper() {
             .map(|statement| statement.id.as_str())
             .collect::<Vec<_>>(),
         [
+            "registry.read-views.drop",
             "entity.neutral-record.source-view",
             "entity.neutral-record.derived.summary.view"
         ],
         "the successor replaces the retained derived view and, because another \
          compiler generated the predecessor's script, the entity source view"
     );
-    assert!(statements
-        .iter()
-        .all(|statement| statement.sql.starts_with("CREATE OR REPLACE VIEW ")));
+    assert!(statements.iter().all(|statement| {
+        if statement.id == "registry.read-views.drop" {
+            statement.sql.starts_with("DROP VIEW IF EXISTS ")
+        } else {
+            statement.sql.starts_with("CREATE VIEW ")
+                || statement.sql.starts_with("CREATE OR REPLACE VIEW ")
+        }
+    }));
     let successor_root = TempRoot::create();
     successor
         .publish_to_directory(successor_root.path())
@@ -453,6 +464,9 @@ async fn publish_with_exact_fingerprint(
         .expect("package publishes");
     let provisional = load_package(root.path(), &local_context())
         .expect("provisional package loads before exact fingerprinting");
+    database
+        .provision_policy_roles(provisional.registry())
+        .await;
     let transaction = migration
         .transaction()
         .await

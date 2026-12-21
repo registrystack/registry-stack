@@ -407,6 +407,10 @@ async fn shape_journey(change: Change) {
         .expect("shape successor plans without changing waiting work");
     let before: i64 = fixture.database.admin.query_one("SELECT count(*) FROM registry_internal.registry_proposal_state WHERE blocked_reason IS NOT NULL", &[]).await.unwrap().get(0);
     assert_eq!(before, 0, "planning does not block requests");
+    fixture
+        .database
+        .provision_policy_roles(candidate.registry())
+        .await;
     let applied = apply_verified_package_with_report(
         ApplyVerifiedPackageRequest::new(
             &fixture.database.migration_config,

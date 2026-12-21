@@ -1155,6 +1155,10 @@ async fn refused_split_recovery_successor_preserves_activation_and_pending_work(
     else {
         unreachable!()
     };
+    fixture
+        .database
+        .provision_policy_roles(package.registry())
+        .await;
     assert_eq!(
         apply_verified_package(request).await,
         Err(MigrationError::ActiveProposalRecoveryUnavailable(expected))

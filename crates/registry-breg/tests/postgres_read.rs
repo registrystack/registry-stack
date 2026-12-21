@@ -94,6 +94,7 @@ async fn benchmark_audited_record_read(workload: ReadBenchmark) {
         .expect("benchmark prerequisite installs");
     let (migration, migration_task) = database.connect_migration().await;
     let compiled = Arc::new(compiled_registry());
+    database.provision_policy_roles(&compiled).await;
     install_compiled_schema(&migration, &compiled, &database.runtime_role)
         .await
         .expect("benchmark schema installs");
@@ -223,6 +224,7 @@ async fn real_postgres_read_is_authorized_bounded_minimized_and_audit_gated() {
         .expect("administrator installs btree_gist for temporal exclusion constraints");
     let (migration, migration_task) = database.connect_migration().await;
     let compiled = Arc::new(compiled_registry_with_composite_lookup());
+    database.provision_policy_roles(&compiled).await;
     install_compiled_schema(&migration, &compiled, &database.runtime_role)
         .await
         .expect("migration installs the complete compiled PostgreSQL schema");
@@ -693,6 +695,7 @@ async fn real_postgres_temporal_keyset_and_cursor_binding_edges_are_enforced() {
         .expect("administrator installs btree_gist for temporal exclusion constraints");
     let (migration, migration_task) = database.connect_migration().await;
     let compiled = Arc::new(compiled_registry());
+    database.provision_policy_roles(&compiled).await;
     install_compiled_schema(&migration, &compiled, &database.runtime_role)
         .await
         .expect("migration installs the complete compiled PostgreSQL schema");
@@ -1083,6 +1086,7 @@ async fn real_postgres_reads_do_not_depend_on_the_database_time_zone() {
         .expect("administrator installs btree_gist for temporal exclusion constraints");
     let (migration, migration_task) = database.connect_migration().await;
     let compiled = Arc::new(compiled_registry());
+    database.provision_policy_roles(&compiled).await;
     install_compiled_schema(&migration, &compiled, &database.runtime_role)
         .await
         .expect("migration installs the complete compiled PostgreSQL schema");
@@ -1412,6 +1416,19 @@ async fn seed_records(
         )
         .await
         .expect("seed transaction installs RLS-safe context");
+        let seed_role = registry_breg::postgres::policy_role_name(
+            &database.runtime_role,
+            registry_breg::generated_ddl::PolicyRoleKind::Record,
+            "operator",
+        );
+        transaction
+            .transaction_for_test()
+            .execute(
+                "SELECT pg_catalog.set_config('role',$1,true)",
+                &[&seed_role.as_str()],
+            )
+            .await
+            .expect("seed transaction switches to Record policy role");
         if jurisdiction == "zone-a" {
             for index in (0..101).rev() {
                 insert_seed_row(
@@ -1553,6 +1570,14 @@ async fn seed_records(
             )
             .await
             .expect("assignment seed transaction installs RLS-safe context");
+            transaction
+                .transaction_for_test()
+                .execute(
+                    "SELECT pg_catalog.set_config('role',$1,true)",
+                    &[&seed_role.as_str()],
+                )
+                .await
+                .expect("assignment seed transaction switches to Record policy role");
             if jurisdiction == "zone-a" {
                 for row in [
                     AssignmentRow {
@@ -2082,6 +2107,7 @@ async fn seeded_read_router(
         .await
         .expect("administrator installs btree_gist for temporal exclusion constraints");
     let (migration, migration_task) = database.connect_migration().await;
+    database.provision_policy_roles(&compiled).await;
     install_compiled_schema(&migration, &compiled, &database.runtime_role)
         .await
         .expect("migration installs the complete compiled PostgreSQL schema");

@@ -1470,6 +1470,7 @@ BREG_EXAMPLE = ROOT / "products/breg/examples/minimal"
 # The compiler's row-boundary indexes of the example, which a release-only
 # successor from before v0.61.0 adds.
 BREG_ROW_BOUNDARY_INDEX_FIRST_RELEASE = (0, 61, 0)
+BREG_ROLE_SCOPED_FIRST_RELEASE = (0, 61, 0)
 BREG_EXAMPLE_ROW_BOUNDARY_INDEXES = (("contact", "row-boundary:jurisdiction"),)
 BREG_KID = "upgrade-rehearsal-breg-issuer"
 BREG_HOOK_RETENTION_FIRST_RELEASE = (0, 60, 0)
@@ -1483,9 +1484,162 @@ BREG_HOOK_RETENTION_FUNCTION = (
     "registry_internal.prune_terminal_hook_deliveries(integer, integer)"
 )
 BREG_PROPOSAL_ACTION = "register-contact"
+BREG_AUTO_PROPOSAL_ACTION = "auto-register-contact"
 # Proposal effects create contacts in their own jurisdiction so they leave the
 # scoped sequences the Record checks allocate from untouched.
 BREG_PROPOSAL_JURISDICTION = "zone-p"
+
+
+def prepare_breg_auto_proposal_action(model: dict[str, Any]) -> None:
+    """Add an automatic Proposal Action beside the manual Proposal Action."""
+    if BREG_AUTO_PROPOSAL_ACTION in model["actions"]:
+        return
+    base = model["actions"][BREG_PROPOSAL_ACTION]
+    auto_action = json.loads(json.dumps(base))
+    auto_action["label"] = "Auto-register contact"
+    auto_action["execution"]["proposal"]["application"] = {"mode": "automatic"}
+    auto_action["execution"]["proposal"]["review"] = {"type": "none"}
+    model["actions"][BREG_AUTO_PROPOSAL_ACTION] = auto_action
+    permissions = model["accessProfiles"]["directory-editor"]["permissions"]
+    for section in ("actions", "proposals"):
+        if any(grant["action"] == BREG_AUTO_PROPOSAL_ACTION for grant in permissions[section]):
+            continue
+        source_grants = [grant for grant in permissions[section] if grant["action"] == BREG_PROPOSAL_ACTION]
+        if len(source_grants) != 1:
+            raise RehearsalError(
+                f"BReg example must grant {BREG_PROPOSAL_ACTION} {section} to one editor rule"
+            )
+        cloned = json.loads(json.dumps(source_grants[0]))
+        cloned["action"] = BREG_AUTO_PROPOSAL_ACTION
+        if section == "proposals":
+            cloned["operations"] = [op for op in cloned["operations"] if op != "apply"]
+        permissions[section].append(cloned)
+
+
+def prepare_breg_carried_action_project(source_project: Path, target_project: Path) -> None:
+    """Copy a project and add an optional unused input to change actionRevision compatibly."""
+    shutil.copytree(source_project, target_project)
+    manifest = target_project / "registry.yaml"
+    model = load_yaml(manifest)
+    inputs = model["actions"][BREG_PROPOSAL_ACTION]["inputs"]
+    if not any(item["id"] == "note" for item in inputs):
+        inputs.append({
+            "id": "note",
+            "type": "string",
+            "required": False,
+            "maximumLength": 80,
+            "classification": "internal",
+        })
+    for profile in model.get("accessProfiles", {}).values():
+        for grant in profile.get("permissions", {}).get("proposals", []):
+            if grant.get("action") == BREG_PROPOSAL_ACTION and "readableInputs" in grant:
+                if "note" not in grant["readableInputs"]:
+                    grant["readableInputs"].append("note")
+    dump_yaml(manifest, model)
+
+
+def prepare_breg_blocked_action_project(source_project: Path, target_project: Path) -> None:
+    """Copy a project and add an optional contact field so open submissions block."""
+    shutil.copytree(source_project, target_project)
+    manifest = target_project / "registry.yaml"
+    model = load_yaml(manifest)
+    fields = model["recordTypes"]["contact"]["fields"]
+    if not any(field["id"] == "notes" for field in fields):
+        fields.append({
+            "id": "notes",
+            "type": "string",
+            "maximumLength": 120,
+            "classification": "internal",
+        })
+    dump_yaml(manifest, model)
+
+
+def breg_requires_role_scoped_policies(candidate_tool: str) -> bool:
+    """Whether a candidate release uses role-scoped PostgreSQL RLS policies."""
+    return tool_version(candidate_tool) >= BREG_ROLE_SCOPED_FIRST_RELEASE
+
+
+def breg_crosses_to_role_scoped(previous_tool: str, candidate_tool: str) -> bool:
+    """Whether an upgrade crosses from legacy unscoped policies to role-scoped policies."""
+    return (
+        tool_version(previous_tool) < BREG_ROLE_SCOPED_FIRST_RELEASE
+        <= tool_version(candidate_tool)
+    )
+
+
+def breg_contact_table(package: Path) -> str:
+    """Return the compiled physical table name for the contact Record type."""
+    inventory = json.loads((package / "inventories/physical-names.json").read_text(encoding="utf-8"))
+    table = inventory.get("entities", {}).get("contact", {}).get("table")
+    if not isinstance(table, str) or not re.fullmatch(r"[a-z_][a-z0-9_]*", table):
+        raise RehearsalError("BReg package physical-names inventory has an invalid contact table identifier")
+    return table
+
+
+def breg_role_isolation_query(contact_table: str) -> str:
+    """Return a transaction-local query proving breg_runtime sees zero rows directly."""
+    if not re.fullmatch(r"[a-z_][a-z0-9_]*", contact_table):
+        raise RehearsalError(f"BReg role isolation check received an invalid table identifier: {contact_table!r}")
+    return (
+        "BEGIN READ ONLY;\n"
+        f"SET LOCAL ROLE {BREG_RUNTIME_ROLE};\n"
+        f'SELECT count(*) FROM registry_data."{contact_table}";\n'
+        "ROLLBACK;\n"
+    )
+
+
+def check_breg_role_isolation(output: str) -> None:
+    """Verify breg_runtime sees zero rows directly on the governed record table."""
+    if not isinstance(output, str):
+        raise RehearsalError("BReg role isolation check returned a non-text result")
+    value = output.strip()
+    if value != "0":
+        raise RehearsalError(
+            f"BReg role isolation check expected zero rows visible directly to {BREG_RUNTIME_ROLE}, got {value!r}"
+        )
+
+
+def verify_breg_automatic_proposal(origin: str, headers: dict[str, str], *, timeout_seconds: int = 15) -> str:
+    """Create and submit an automatic Proposal and wait for the system apply worker."""
+    status, _, body = http(
+        "POST", f"{origin}/v1/actions/{BREG_AUTO_PROPOSAL_ACTION}/proposals",
+        headers={**headers, "Idempotency-Key": "rehearsal-auto-proposal-create"},
+        body={"input": {"name": "Proposal automatic", "email": "proposal-auto@example.test",
+                        "jurisdiction": BREG_PROPOSAL_JURISDICTION}},
+    )
+    expect_status("BReg start automatic Proposal", status, body, 201)
+    proposal_id = body.get("id") if isinstance(body, dict) else None
+    if not isinstance(proposal_id, str):
+        raise RehearsalError("BReg start automatic Proposal did not return a Proposal ID")
+    submitted = breg_proposal_transition(
+        origin, headers, proposal_id, "submit", "rehearsal-auto-proposal-submit", {}
+    )
+    deadline = time.monotonic() + timeout_seconds
+    current = submitted
+    while current.get("state") != "applied":
+        if time.monotonic() >= deadline:
+            raise RehearsalError(
+                f"BReg automatic Proposal remained {current.get('state')!r} after {timeout_seconds}s"
+            )
+        time.sleep(0.25)
+        current, _ = breg_proposal(origin, headers, proposal_id)
+    return check_breg_applied_proposal(submitted, current)
+
+
+def check_breg_blocked_apply_refused(origin: str, headers: dict[str, str], proposal_id: str,
+                                     submission_version: int, effect_digest: str) -> None:
+    """Verify Apply refuses a blocked Proposal with 412 precondition.failed."""
+    _, etag = breg_proposal(origin, headers, proposal_id)
+    status, _, body = http(
+        "POST", f"{origin}/v1/proposals/{proposal_id}/apply",
+        headers={**headers, "Idempotency-Key": f"rehearsal-blocked-apply-{proposal_id}", "If-Match": etag},
+        body={"submissionVersion": submission_version, "effectDigest": effect_digest},
+    )
+    expect_status("BReg Apply blocked Proposal", status, body, 412)
+    if not isinstance(body, dict) or body.get("code") != "precondition.failed":
+        raise RehearsalError(
+            f"BReg Apply blocked Proposal returned unexpected code: {body!r}"
+        )
 
 
 def prepare_breg_proposal_action(model: dict[str, Any]) -> None:
@@ -1672,7 +1826,9 @@ def check_breg_release_only_plan(previous_tool: str, candidate_tool: str,
                                  changes: list[dict[str, Any]], migration_statements: int) -> None:
     # From v0.61.0 the compiler indexes the row-boundary fields of each Record
     # type a profile lists, and the next activation adds those indexes to a
-    # registry a predecessor built without them. Nothing else may change.
+    # registry a predecessor built without them. From v0.61.0 role-scoped
+    # policies replace policies, grants, and source views without adding
+    # model changes. Nothing else may change.
     adds_row_boundary_indexes = (
         tool_version(previous_tool) < BREG_ROW_BOUNDARY_INDEX_FIRST_RELEASE
         <= tool_version(candidate_tool)
@@ -1817,6 +1973,10 @@ def rehearse_breg(work: Path, keys: Keys, postgres: Postgres, old: Side, new: Si
     editor = model["accessProfiles"]["directory-editor"]
     editor["permissions"]["records"][0]["readableFields"].extend(["code", "number"])
     prepare_breg_proposal_action(model)
+    candidate_tool = report["toVersions"]["bregctl"]
+    requires_role_scoped = breg_requires_role_scoped_policies(candidate_tool)
+    if requires_role_scoped:
+        prepare_breg_auto_proposal_action(model)
     dump_yaml(project_path, model)
     journey_path = predecessor_project / "tests/journeys.yaml"
     journeys = load_yaml(journey_path)
@@ -1852,18 +2012,47 @@ def rehearse_breg(work: Path, keys: Keys, postgres: Postgres, old: Side, new: Si
         ],
     })
 
-    def build(side: Side, name: str, project: Path, baseline: Path | None = None) -> tuple[Path, str]:
+    def build(
+        side: Side,
+        name: str,
+        project: Path,
+        baseline: Path | None = None,
+        *,
+        draft_migration_id: str | None = None,
+    ) -> tuple[Path, str]:
         runtime = runtime_config(name, f"breg_{name}", empty_package)
+        project_args = [str(project)] if (side is new and requires_role_scoped) else []
         side.run("bregctl", "provision", "--runtime-config", str(runtime),
-                 "--admin-url-file", str(admin_url))
+                 *project_args, "--admin-url-file", str(admin_url))
+        reviewed_args: list[str] = []
+        if draft_migration_id is not None:
+            if baseline is None:
+                raise RehearsalError("BReg migration draft requires a baseline package")
+            draft_runtime = runtime_config(f"{name}-draft", f"breg_{name}_draft", empty_package)
+            side.run("bregctl", "provision", "--runtime-config", str(draft_runtime),
+                     *project_args, "--admin-url-file", str(admin_url))
+            reviewed_dir = work / f"{name}-reviewed-migrations"
+            side.run("bregctl", "migration", "draft", str(project),
+                     "--baseline-package", str(baseline),
+                     "--runtime-config", str(draft_runtime),
+                     "--output", str(reviewed_dir),
+                     "--id", draft_migration_id)
+            for descriptor in reviewed_dir.rglob("descriptor.json"):
+                text = descriptor.read_text(encoding="utf-8")
+                if "choose-continue-or-resubmit" in text:
+                    descriptor.write_text(
+                        text.replace("choose-continue-or-resubmit", "continue"),
+                        encoding="utf-8",
+                    )
+            reviewed_args = ["--reviewed-migrations", str(reviewed_dir)]
         write_secret(secret_dir / "schema-test-token", token(retained_jurisdiction))
         baseline_args = ["--baseline-package", str(baseline)] if baseline else []
         receipt = work / f"{name}-receipt.json"
         output = work / name
-        side.run("bregctl", "test", str(project), *baseline_args,
+        side.run("bregctl", "test", str(project), *baseline_args, *reviewed_args,
                  "--runtime-config", str(runtime), "--credentials", str(credentials),
                  "--output", str(receipt))
-        built = side.run_json("bregctl", "package", str(project), *baseline_args,
+        built = side.run_json("bregctl", "package", str(project), *baseline_args, *reviewed_args,
                               "--test-receipt", str(receipt), "--output", str(output),
                               "--format", "json")
         return output / "package", built["packageDigest"]
@@ -1905,7 +2094,7 @@ def rehearse_breg(work: Path, keys: Keys, postgres: Postgres, old: Side, new: Si
     audit_before = audit_record_count(work, "breg_rehearsal-audit.jsonl")
 
     previous_tool = report["fromVersions"]["bregctl"]
-    candidate_tool = report["toVersions"]["bregctl"]
+    crosses_role_scoped = breg_crosses_to_role_scoped(previous_tool, candidate_tool)
     successor_project = work / "successor-project"
     shutil.copytree(predecessor_project, successor_project)
     release_only = prepare_breg_successor(successor_project, previous_tool, candidate_tool)
@@ -1921,6 +2110,23 @@ def rehearse_breg(work: Path, keys: Keys, postgres: Postgres, old: Side, new: Si
     new_runtime = ["--runtime-config",
                    str(runtime_config("runtime-to", "breg_rehearsal", successor, digest))]
     new.run("bregctl", "verify", *new_runtime)
+    if requires_role_scoped:
+        new.run("bregctl", "provision", *old_runtime, "--package", str(successor),
+                "--admin-url-file", str(admin_url))
+    predecessor_served_after_provision = False
+    if crosses_role_scoped:
+        predecessor_service = Service(
+            old, "breg", old_runtime, work / "breg-from-after-provision.log", origin + "/ready")
+        try:
+            predecessor_read = record(
+                "GET", contact, 200,
+                headers={"Authorization": f"Bearer {token(retained_jurisdiction)}"})
+            if predecessor_read != before:
+                raise RehearsalError(
+                    "BReg predecessor did not serve the legacy activation accurately after candidate provision")
+            predecessor_served_after_provision = True
+        finally:
+            predecessor_service.stop()
     target = ["--package", str(successor), "--expected-digest", digest]
     plan = new.run_json("bregctl", "plan", *old_runtime, *target, "--format", "json")
     if (plan["activePackageDigest"] != old_digest or plan["packageDigest"] != digest
@@ -1933,9 +2139,17 @@ def rehearse_breg(work: Path, keys: Keys, postgres: Postgres, old: Side, new: Si
     hook_retention_privileges_verified = breg_requires_hook_retention_privileges(candidate_tool)
     if hook_retention_privileges_verified:
         check_breg_hook_privileges(postgres.sql("breg_rehearsal", breg_hook_privilege_query()))
+    role_isolation_verified = False
+    if requires_role_scoped:
+        contact_table = breg_contact_table(successor)
+        check_breg_role_isolation(postgres.sql("breg_rehearsal", breg_role_isolation_query(contact_table)))
+        role_isolation_verified = True
     # The retained jurisdiction continues its sequence while the new jurisdiction starts independently.
     expected_allocations = (("zone-b", first_number), (retained_jurisdiction, "SEQ-0002"),
                             ("zone-b", "SEQ-0002"))
+    automatic_proposal_applied = False
+    carried_proposal_applied = False
+    blocked_proposal_apply_refused = False
     service = Service(new, "breg", new_runtime, work / "breg-to.log", origin + "/ready")
     try:
         status = new.run_json("bregctl", "status", *new_runtime, "--format", "json")
@@ -1956,8 +2170,93 @@ def rehearse_breg(work: Path, keys: Keys, postgres: Postgres, old: Side, new: Si
                 raise RehearsalError(f"BReg successor did not allocate {number} in {jurisdiction}")
         proposals = finish_breg_proposals(origin, proposal_headers, opened,
                                           action_changed=not release_only)
+        if requires_role_scoped:
+            verify_breg_automatic_proposal(origin, proposal_headers)
+            automatic_proposal_applied = True
     finally:
         service.stop()
+    if requires_role_scoped:
+        # Exercise a carried Proposal across an intermediate compatible actionRevision change.
+        service = Service(new, "breg", new_runtime, work / "breg-to-carry-open.log", origin + "/ready")
+        try:
+            status, _, carry_body = http(
+                "POST", f"{origin}/v1/actions/{BREG_PROPOSAL_ACTION}/proposals",
+                headers={**proposal_headers, "Idempotency-Key": "rehearsal-carry-open"},
+                body={"input": {"name": "Proposal carried", "email": "proposal-carried@example.test",
+                                "jurisdiction": BREG_PROPOSAL_JURISDICTION}})
+            expect_status("BReg start carried Proposal", status, carry_body, 201)
+            carry_id = carry_body["id"]
+            carry_submitted = breg_proposal_transition(
+                origin, proposal_headers, carry_id, "submit", "rehearsal-carry-submit", {})
+        finally:
+            service.stop()
+        carried_project = work / "carried-project"
+        prepare_breg_carried_action_project(successor_project, carried_project)
+        carried_pkg, carried_digest = build(
+            new, "carried", carried_project, successor,
+            draft_migration_id="carry-proposal-input",
+        )
+        new.run("bregctl", "provision", *new_runtime, "--package", str(carried_pkg),
+                "--admin-url-file", str(admin_url))
+        carried_runtime = ["--runtime-config",
+                           str(runtime_config("runtime-carried", "breg_rehearsal", carried_pkg, carried_digest))]
+        new.run("bregctl", "verify", *carried_runtime)
+        carried_target = ["--package", str(carried_pkg), "--expected-digest", carried_digest]
+        new.run_json("bregctl", "plan", *new_runtime, *carried_target, "--format", "json")
+        new.run("bregctl", "apply", *new_runtime, *carried_target)
+        service = Service(new, "breg", carried_runtime, work / "breg-to-carried.log", origin + "/ready")
+        try:
+            carried_after_read, _ = breg_proposal(origin, proposal_headers, carry_id)
+            if "blockedReason" in carried_after_read:
+                raise RehearsalError(
+                    f"BReg compatible actionRevision change blocked Proposal: {carried_after_read['blockedReason']}"
+                )
+            if carried_after_read.get("actionRevision") == carry_submitted.get("actionRevision"):
+                raise RehearsalError("BReg carried step did not advance actionRevision")
+            carried_applied = breg_proposal_transition(
+                origin, proposal_headers, carry_id, "apply", "rehearsal-carry-apply",
+                {"submissionVersion": carry_submitted["submissionVersion"],
+                 "effectDigest": carry_submitted["effectDigest"]})
+            check_breg_applied_proposal(carry_submitted, carried_applied)
+            carried_proposal_applied = True
+            # Open one more submission to prove an incompatible change blocks it and refuses Apply.
+            status, _, block_body = http(
+                "POST", f"{origin}/v1/actions/{BREG_PROPOSAL_ACTION}/proposals",
+                headers={**proposal_headers, "Idempotency-Key": "rehearsal-block-open"},
+                body={"input": {"name": "Proposal blocked", "email": "proposal-blocked@example.test",
+                                "jurisdiction": BREG_PROPOSAL_JURISDICTION}})
+            expect_status("BReg start blocked Proposal", status, block_body, 201)
+            block_id = block_body["id"]
+            block_submitted = breg_proposal_transition(
+                origin, proposal_headers, block_id, "submit", "rehearsal-block-submit", {})
+        finally:
+            service.stop()
+        blocked_project = work / "blocked-project"
+        prepare_breg_blocked_action_project(carried_project, blocked_project)
+        blocked_pkg, blocked_digest = build(new, "blocked", blocked_project, carried_pkg)
+        new.run("bregctl", "provision", *carried_runtime, "--package", str(blocked_pkg),
+                "--admin-url-file", str(admin_url))
+        blocked_runtime = ["--runtime-config",
+                           str(runtime_config("runtime-blocked", "breg_rehearsal", blocked_pkg, blocked_digest))]
+        new.run("bregctl", "verify", *blocked_runtime)
+        blocked_target = ["--package", str(blocked_pkg), "--expected-digest", blocked_digest]
+        new.run_json("bregctl", "plan", *carried_runtime, *blocked_target, "--format", "json")
+        new.run("bregctl", "apply", *carried_runtime, *blocked_target)
+        service = Service(new, "breg", blocked_runtime, work / "breg-to-blocked.log", origin + "/ready")
+        try:
+            blocked_after, _ = breg_proposal(origin, proposal_headers, block_id)
+            if blocked_after.get("blockedReason") != "package-changed":
+                raise RehearsalError("BReg incompatible change did not block the open submission")
+            check_breg_blocked_apply_refused(
+                origin, proposal_headers, block_id,
+                block_submitted["submissionVersion"], block_submitted["effectDigest"])
+            blocked_proposal_apply_refused = True
+            cancelled = breg_proposal_transition(
+                origin, proposal_headers, block_id, "cancel", "rehearsal-block-cancel", {})
+            if cancelled.get("state") != "cancelled":
+                raise RehearsalError("BReg did not cancel the blocked Proposal after refusing Apply")
+        finally:
+            service.stop()
     # Each candidate request writes a request and a response record: the Record
     # read, the allocations, two Proposal reads and three transitions (each
     # a read, write and read). Only Apply adds a read of the created Record.
@@ -1978,6 +2277,13 @@ def rehearse_breg(work: Path, keys: Keys, postgres: Postgres, old: Side, new: Si
     }
     if hook_retention_privileges_verified:
         breg_report["hookRetentionPrivilegesVerified"] = True
+    if requires_role_scoped:
+        breg_report["roleScopedPoliciesVerified"] = True
+        breg_report["roleIsolationVerified"] = role_isolation_verified
+        breg_report["predecessorServedAfterProvision"] = predecessor_served_after_provision
+        breg_report["automaticProposalApplied"] = automatic_proposal_applied
+        breg_report["carriedProposalApplied"] = carried_proposal_applied
+        breg_report["blockedProposalApplyRefused"] = blocked_proposal_apply_refused
     report["breg"] = breg_report
 
 

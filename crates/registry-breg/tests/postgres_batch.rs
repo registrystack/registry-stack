@@ -43,6 +43,7 @@ async fn real_postgres_batch_is_bounded_authorized_atomic_and_exactly_replayable
     let database = TestDatabase::create(8).await;
     let (migration, migration_task) = database.connect_migration().await;
     let registry = Arc::new(compiled_registry());
+    database.provision_policy_roles(&registry).await;
     install_compiled_schema(&migration, &registry, &database.runtime_role)
         .await
         .expect("migration installs the compiler-owned schema");
@@ -711,6 +712,7 @@ async fn real_postgres_batch_canceled_during_commit_is_answered_by_its_committed
     let database = TestDatabase::create(8).await;
     let (migration, migration_task) = database.connect_migration().await;
     let registry = Arc::new(compiled_registry());
+    database.provision_policy_roles(&registry).await;
     install_compiled_schema(&migration, &registry, &database.runtime_role)
         .await
         .expect("migration installs the compiler-owned schema");
@@ -805,6 +807,7 @@ async fn timer_batch_stages_once_in_canonical_order_and_rolls_back_after_staging
     let database = TestDatabase::create(8).await;
     let (migration, migration_task) = database.connect_migration().await;
     let registry = Arc::new(compiled_timer_batch_registry());
+    database.provision_policy_roles(&registry).await;
     install_compiled_schema(&migration, &registry, &database.runtime_role)
         .await
         .expect("migration installs the timer-bearing batch schema");
@@ -985,6 +988,7 @@ async fn a_batch_grant_cannot_bypass_proposal_required_create_policy() {
     let database = TestDatabase::create(4).await;
     let (migration, migration_task) = database.connect_migration().await;
     let registry = Arc::new(compiled_registry_with_create_policy(true));
+    database.provision_policy_roles(&registry).await;
     install_compiled_schema(&migration, &registry, &database.runtime_role)
         .await
         .expect("native controlled schema installs");

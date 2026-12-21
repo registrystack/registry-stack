@@ -2797,6 +2797,47 @@ fn additive_migration_plan(
         .map(|statement| statement.id.clone())
         .collect::<BTreeSet<_>>();
     let mut removed_dependency_statements = policy_drops;
+    if refresh_compiler_owned_ddl {
+        let candidate_tables_by_entity = candidate
+            .ddl()
+            .tables
+            .iter()
+            .map(|table| (table.entity_id.as_str(), table))
+            .collect::<BTreeMap<_, _>>();
+        for previous_table in &previous_ddl.tables {
+            let Some(previous_entity) = previous.entities.get(previous_table.entity_id.as_str())
+            else {
+                continue;
+            };
+            let Some(candidate_table) =
+                candidate_tables_by_entity.get(previous_table.entity_id.as_str())
+            else {
+                continue;
+            };
+            if previous_table.physical_name != candidate_table.physical_name {
+                continue;
+            }
+            let candidate_policy_names: BTreeSet<&str> = candidate_table
+                .policies
+                .iter()
+                .map(|policy| policy.name.as_str())
+                .collect();
+            for legacy_policy in
+                crate::generated_ddl::legacy_proposal_policies(previous_entity, &previous.actions)
+            {
+                if !candidate_policy_names.contains(legacy_policy.name.as_str()) {
+                    let stmt = drop_policy_statement(
+                        &previous_table.entity_id,
+                        previous_table,
+                        &legacy_policy.name,
+                    );
+                    if dropped_policy_statement_ids.insert(stmt.id.clone()) {
+                        removed_dependency_statements.push(stmt);
+                    }
+                }
+            }
+        }
+    }
     let (active_reference_drops, active_reference_additions) =
         active_reference_support_delta(previous, candidate, &previous_ddl);
     removed_dependency_statements.extend(active_reference_drops);
@@ -3291,16 +3332,20 @@ fn additive_migration_plan(
     }
 
     // PostgreSQL can replace a view only when its existing columns keep their
-    // positions. An insertion or reordering needs the candidate's exact
-    // projection, including in the derived views that read the source views.
-    if previous.entities.iter().any(|(id, prior)| {
-        candidate.entities().get(id).is_some_and(|current| {
-            !current
-                .source_relation
-                .stored_fields
-                .starts_with(&prior.source_relation.stored_fields)
+    // positions. An insertion or reordering, or an upgrade from an earlier
+    // compiler whose source views lacked SOURCE_VIEW_REVISION_COLUMN, needs
+    // the candidate's exact projection, including in the derived views that
+    // read the source views.
+    if refresh_compiler_owned_ddl
+        || previous.entities.iter().any(|(id, prior)| {
+            candidate.entities().get(id).is_some_and(|current| {
+                !current
+                    .source_relation
+                    .stored_fields
+                    .starts_with(&prior.source_relation.stored_fields)
+            })
         })
-    }) {
+    {
         let prior_views = previous_ddl
             .views
             .iter()
@@ -3310,11 +3355,13 @@ fn additive_migration_plan(
         // One RESTRICT drop includes dependencies within the managed set and
         // refuses any dependents outside it. The candidate DDL below installs
         // source views before derived views.
-        removed_dependency_statements.push(DdlStatement {
-            id: "registry.read-views.drop".to_owned(),
-            kind: DdlStatementKind::View,
-            sql: format!("DROP VIEW IF EXISTS {} RESTRICT", prior_views.join(", ")),
-        });
+        if !prior_views.is_empty() {
+            removed_dependency_statements.push(DdlStatement {
+                id: "registry.read-views.drop".to_owned(),
+                kind: DdlStatementKind::View,
+                sql: format!("DROP VIEW IF EXISTS {} RESTRICT", prior_views.join(", ")),
+            });
+        }
         for statement in &candidate.ddl().statements {
             if statement.kind == DdlStatementKind::View
                 && !is_spatial_candidate_view_statement(statement)

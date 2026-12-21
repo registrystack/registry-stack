@@ -1070,9 +1070,13 @@ struct ProvisionCommand {
     #[command(flatten)]
     shared: registry_platform_provision::ProvisionArgs,
 
-    /// Absolute target package directory; a package that needs PostGIS adds the PostGIS steps.
-    #[arg(long, value_name = "ABSOLUTE_DIRECTORY")]
+    /// Absolute target package directory; plans PostGIS steps if spatial and derived policy roles.
+    #[arg(long, value_name = "ABSOLUTE_DIRECTORY", conflicts_with = "project")]
     package: Option<PathBuf>,
+
+    /// Optional authoring project directory; compiles in-memory to plan PostGIS steps if spatial and derived policy roles.
+    #[arg(value_name = "PROJECT", conflicts_with = "package")]
+    project: Option<PathBuf>,
 }
 
 #[derive(Debug, Args)]
@@ -7720,13 +7724,18 @@ fn provision(posture: DeclaredPosture, args: &ProvisionCommand, format: OutputFo
     } else {
         registry_platform_provision::cli::OutputFormat::Human
     };
-    registry_platform_provision::run_provision(
+    let source = match (args.package.as_deref(), args.project.as_deref()) {
+        (Some(package), None) => Some(provision::ProvisionSource::Package(package)),
+        (None, Some(project)) => Some(provision::ProvisionSource::Project(project)),
+        _ => None,
+    };
+    registry_platform_provision::run_provision_with_policy_roles(
         "bregctl",
         registry_platform_buildinfo::DISPLAY_VERSION,
         &args.shared,
         shared,
         posture,
-        |runtime_config| provision::load(posture, runtime_config, args.package.as_deref()),
+        |runtime_config| provision::load(posture, runtime_config, source),
     )
 }
 

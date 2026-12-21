@@ -198,6 +198,7 @@ async fn real_postgres_mutation_is_audited_atomic_typed_and_exactly_replayable()
     let database = TestDatabase::create(10).await;
     let (migration, migration_task) = database.connect_migration().await;
     let compiled = compiled_registry();
+    database.provision_policy_roles(&compiled).await;
     install_compiled_schema(&migration, &compiled, &database.runtime_role)
         .await
         .expect("migration installs the complete compiler-owned PostgreSQL schema");
@@ -965,6 +966,7 @@ async fn prepared_mutation_registry(
 ) {
     let (migration, migration_task) = database.connect_migration().await;
     let compiled = compiled_registry();
+    database.provision_policy_roles(&compiled).await;
     install_compiled_schema(&migration, &compiled, &database.runtime_role)
         .await
         .expect("migration installs the complete compiler-owned PostgreSQL schema");
@@ -1358,6 +1360,7 @@ async fn real_postgres_row_boundary_write_refusals_are_safe_audited_and_atomic()
     let database = TestDatabase::create(8).await;
     let (migration, migration_task) = database.connect_migration().await;
     let compiled = Arc::new(compiled_registry());
+    database.provision_policy_roles(&compiled).await;
     install_compiled_schema(&migration, &compiled, &database.runtime_role)
         .await
         .expect("migration installs schema");
@@ -1550,11 +1553,20 @@ async fn real_postgres_row_boundary_write_refusals_are_safe_audited_and_atomic()
         }
     );
 
+    let mut revoke_roles = vec![format!("\"{}\"", database.runtime_role.as_str())];
+    for profile_id in compiled.entities()["widget"].access_profiles.keys() {
+        let role = registry_breg::postgres::policy_role_name(
+            &database.runtime_role,
+            registry_breg::postgres::PolicyRoleKind::Record,
+            profile_id,
+        );
+        revoke_roles.push(format!("\"{}\"", role.as_str()));
+    }
     database
         .admin
         .batch_execute(&format!(
-            "REVOKE UPDATE ON TABLE registry_data.\"{table}\" FROM \"{}\";",
-            database.runtime_role.as_str()
+            "REVOKE UPDATE ON TABLE registry_data.\"{table}\" FROM {};",
+            revoke_roles.join(", "),
         ))
         .await
         .expect("isolated runtime role loses only this table privilege");
@@ -1597,6 +1609,7 @@ async fn real_postgres_row_boundary_refusals_reveal_no_hidden_row_and_batches_wr
     let database = TestDatabase::create(8).await;
     let (migration, migration_task) = database.connect_migration().await;
     let compiled = Arc::new(row_boundary_batch_registry());
+    database.provision_policy_roles(&compiled).await;
     install_compiled_schema(&migration, &compiled, &database.runtime_role)
         .await
         .expect("migration installs schema");
@@ -2074,6 +2087,7 @@ async fn real_postgres_row_local_constraint_problems_name_only_readable_declarat
         .batch_execute("CREATE EXTENSION btree_gist")
         .await
         .expect("administrator installs btree_gist for temporal exclusion constraints");
+    database.provision_policy_roles(&compiled).await;
     install_compiled_schema(&migration, &compiled, &database.runtime_role)
         .await
         .expect("migration installs schema");
@@ -2407,6 +2421,7 @@ async fn real_postgres_http_mutations_are_guarded_and_exactly_replayable() {
     let database = TestDatabase::create(12).await;
     let (migration, migration_task) = database.connect_migration().await;
     let compiled = Arc::new(compiled_registry());
+    database.provision_policy_roles(&compiled).await;
     install_compiled_schema(&migration, &compiled, &database.runtime_role)
         .await
         .expect("migration installs schema");
@@ -3567,6 +3582,7 @@ async fn record_and_query_refusals_name_only_fixed_members_and_admitted_fields()
     let database = TestDatabase::create(8).await;
     let (migration, migration_task) = database.connect_migration().await;
     let compiled = Arc::new(located_refusal_registry());
+    database.provision_policy_roles(&compiled).await;
     install_compiled_schema(&migration, &compiled, &database.runtime_role)
         .await
         .expect("migration installs schema");
@@ -4217,6 +4233,7 @@ async fn refusal_audit_records_only_compiled_access_profiles() {
     let database = TestDatabase::create(6).await;
     let (migration, migration_task) = database.connect_migration().await;
     let compiled = Arc::new(compiled_registry());
+    database.provision_policy_roles(&compiled).await;
     install_compiled_schema(&migration, &compiled, &database.runtime_role)
         .await
         .expect("migration installs schema");
@@ -4619,6 +4636,7 @@ async fn prepared_timer_write_registry(
     RegistryLockKey,
 ) {
     let compiled = Arc::new(timer_write_registry());
+    database.provision_policy_roles(&compiled).await;
     let (migration, migration_task) = database.connect_migration().await;
     install_compiled_schema(&migration, &compiled, &database.runtime_role)
         .await
@@ -6508,6 +6526,7 @@ async fn a_malformed_external_link_key_is_refused_on_write_to_the_linked_field_o
     let database = TestDatabase::create(10).await;
     let (migration, migration_task) = database.connect_migration().await;
     let compiled = linked_registry();
+    database.provision_policy_roles(&compiled).await;
     install_compiled_schema(&migration, &compiled, &database.runtime_role)
         .await
         .expect("migration installs the compiler-owned schema");

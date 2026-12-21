@@ -41,7 +41,9 @@ impl FunctionPlan {
             Some(Probe::Role {
                 name: role.clone(),
                 login: true,
-                member_of: None,
+                member_of: BTreeSet::new(),
+                derived_policy_role_prefixes: None,
+                policy_role: None,
             }),
         );
         login.password_for = Some(role.clone());

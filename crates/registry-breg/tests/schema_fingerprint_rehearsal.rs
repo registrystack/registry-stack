@@ -68,9 +68,11 @@ const SOURCE_REVISION: &str = "rehearsal-source-revision";
 // Even without configured hooks, the fingerprint includes the definition of
 // prune_terminal_hook_deliveries and its owner's EXECUTE privilege.
 // The statistical release header carries the code lists column and its
-// object check.
+// object check. Role-scoped PostgreSQL row policies add the `policy_layout`
+// column and check on active package state, scope non-restrictive policies to
+// per-profile derived roles, and wrap row-boundary checks in InitPlan subqueries.
 const PORTABLE_SCHEMA_FINGERPRINT: &str =
-    "sha256:75159e4214f2de0a5f97c26b2c9639bad1c8c3fd3e7f0272b849669ad2e6e0e1";
+    "sha256:b2c7510998a7c4de45576df576ab4ccc8a25552267265963b5359b5871fe3b0e";
 const FIXTURE_JOURNEYS: &[u8] = br#"apiVersion: id.registrystack.org/formats/breg/journeys/v1
 kind: BRegJourneys
 journeys: []
@@ -80,6 +82,7 @@ journeys: []
 async fn rehearsal_rolls_back_and_matches_committed_schema_test_preparation() {
     let registry = compiled_registry(SOURCE_REVISION);
     let database = TestDatabase::create(1).await;
+    database.provision_policy_roles(&registry).await;
     let config = runtime_config(&database, ENVIRONMENT, INSTANCE);
 
     let fingerprint = rehearse_schema_fingerprint_with_connection_config_for_test(
@@ -208,6 +211,7 @@ async fn successor_rehearses_over_an_archived_writable_reference() {
     let registry = compile_project(&project, &[], CompileProfile::Production)
         .expect("the successor declares explicit target authority");
     let database = TestDatabase::create(1).await;
+    database.provision_policy_roles(&registry).await;
     let fingerprint = rehearse_schema_fingerprint_with_connection_config_for_test(
         &runtime_config(&database, ENVIRONMENT, INSTANCE),
         &registry,
@@ -259,6 +263,7 @@ async fn successor_rehearses_over_an_archived_writable_reference() {
 async fn fresh_schema_matches_install_over_v051_review_ask_files() {
     let registry = compiled_registry(SOURCE_REVISION);
     let database = TestDatabase::create(1).await;
+    database.provision_policy_roles(&registry).await;
     let config = runtime_config(&database, ENVIRONMENT, INSTANCE);
     let fresh = rehearse_schema_fingerprint_with_connection_config_for_test(
         &config,
@@ -314,6 +319,7 @@ async fn fresh_schema_matches_install_over_v051_review_ask_files() {
 async fn catalog_verification_refuses_non_portable_text_collation() {
     let registry = compiled_registry(SOURCE_REVISION);
     let database = TestDatabase::create(1).await;
+    database.provision_policy_roles(&registry).await;
     let config = runtime_config(&database, ENVIRONMENT, INSTANCE);
     let fingerprint = rehearse_schema_fingerprint_with_connection_config_for_test(
         &config,
@@ -382,6 +388,7 @@ async fn activation_refuses_a_non_utf8_database_with_fresh_install_recovery() {
     let registry = compiled_registry(SOURCE_REVISION);
     let database = TestDatabase::create_with_encoding(1, "SQL_ASCII").await;
     let (migration, migration_task) = database.connect_migration().await;
+    database.provision_policy_roles(&registry).await;
     let refusal = install_compiled_schema(&migration, &registry, &database.runtime_role)
         .await
         .expect_err("a non-UTF8 database is not an activation target");
@@ -417,6 +424,7 @@ async fn fingerprint_refuses_an_unvalidated_not_null_constraint() {
         database.cleanup().await;
         return;
     }
+    database.provision_policy_roles(&registry).await;
     install_compiled_schema(&migration, &registry, &database.runtime_role)
         .await
         .expect("the compiled schema installs before the catalog is tampered");
@@ -654,6 +662,7 @@ async fn rehearsal_and_prepare_refuse_a_migration_role_with_database_create() {
 async fn prepare_refuses_a_single_role_runtime_connection_naming_the_role_invariant() {
     let registry = compiled_registry(SOURCE_REVISION);
     let database = TestDatabase::create(1).await;
+    database.provision_policy_roles(&registry).await;
     let config = runtime_config(&database, ENVIRONMENT, INSTANCE);
     let fingerprint = rehearse_schema_fingerprint_with_connection_config_for_test(
         &config,
@@ -688,6 +697,7 @@ async fn prepare_refuses_a_single_role_runtime_connection_naming_the_role_invari
 async fn injected_rehearsal_seam_does_not_read_runtime_database_secret() {
     let registry = compiled_registry(SOURCE_REVISION);
     let database = TestDatabase::create(1).await;
+    database.provision_policy_roles(&registry).await;
     let config = runtime_config(&database, ENVIRONMENT, INSTANCE);
 
     rehearse_schema_fingerprint_with_connection_config_for_test(
@@ -964,6 +974,7 @@ async fn invalid_native_pattern_reports_authored_field_and_rolls_back_empty_sche
     project.entities[0].fields[0].pattern = Some("[private-expression-canary".to_owned());
     let registry = compile_project(&project, &[], CompileProfile::Production)
         .expect("offline authoring does not emulate PostgreSQL regex syntax");
+    database.provision_policy_roles(&registry).await;
     let error = rehearse_schema_fingerprint_with_connection_config_for_test(
         &config,
         &registry,
@@ -999,6 +1010,7 @@ async fn fresh_schema_test_installs_exactly_one_validated_native_pattern_constra
         CompileProfile::Production,
     )
     .unwrap();
+    database.provision_policy_roles(&registry).await;
     let fingerprint = rehearse_schema_fingerprint_with_connection_config_for_test(
         &config,
         &registry,

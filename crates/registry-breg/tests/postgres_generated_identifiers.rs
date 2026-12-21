@@ -195,6 +195,7 @@ async fn maximum_utf8_scope_fits_reservation_and_record_unique_indexes() {
     install_generated_identifier_schema_for_test(&migration, &database.runtime_role)
         .await
         .expect("allocation schema installs");
+    database.provision_policy_roles(&registry).await;
     install_compiled_schema(&migration, &registry, &database.runtime_role)
         .await
         .expect("compiled schema installs");
@@ -256,6 +257,7 @@ async fn maximum_retained_identifier_fits_migration_reservation_index() {
     install_generated_identifier_schema_for_test(&migration, &database.runtime_role)
         .await
         .expect("allocation schema installs");
+    database.provision_policy_roles(&registry).await;
     install_compiled_schema(&migration, &registry, &database.runtime_role)
         .await
         .expect("compiled schema installs");
@@ -333,6 +335,7 @@ async fn supplied_values_are_refused_and_migration_seed_advances_sequence_state(
     install_generated_identifier_schema_for_test(&migration, &database.runtime_role)
         .await
         .expect("allocation schema installs");
+    database.provision_policy_roles(&registry).await;
     install_compiled_schema(&migration, &registry, &database.runtime_role)
         .await
         .expect("compiled schema installs");

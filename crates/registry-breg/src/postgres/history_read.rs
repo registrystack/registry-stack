@@ -271,7 +271,7 @@ impl PostgresSnapshotReadService {
         claims: &ClaimContext,
         plan: &SnapshotReadPlan,
     ) -> Result<MaterializedSnapshotRead, ReadServiceError> {
-        let guarded = begin_record_transaction(
+        let mut guarded = begin_record_transaction(
             client,
             self.lock_key,
             self.lock_timeout,
@@ -284,20 +284,31 @@ impl PostgresSnapshotReadService {
             .set_statement_budget(HISTORY_STATEMENT_TIMEOUT)
             .await
             .map_err(|_| ReadServiceError::Unavailable)?;
-        let transaction = guarded.transaction();
         if let Some(party) = claims.acting_for() {
+            guarded
+                .switch_policy_role(
+                    crate::generated_ddl::PolicyRoleKind::Record,
+                    claims.access_profile(),
+                )
+                .await
+                .map_err(|_| ReadServiceError::Unavailable)?;
             let held = super::verify_record_acting_for_held(
-                transaction,
+                guarded.transaction(),
                 &plan.entity,
                 claims.access_profile(),
                 party,
             )
             .await
             .map_err(|_| ReadServiceError::Unavailable)?;
+            guarded
+                .reset_policy_role()
+                .await
+                .map_err(|_| ReadServiceError::Unavailable)?;
             if !held {
                 return Err(ReadServiceError::ActingForNotHeld);
             }
         }
+        let transaction = guarded.transaction();
         #[cfg(feature = "postgres-test")]
         if matches!(
             self.fault,
@@ -391,6 +402,17 @@ impl PostgresSnapshotReadService {
             .iter()
             .map(|field| field.field_id.clone())
             .collect::<Vec<_>>();
+        let has_row_probes =
+            !crate::membership::row_probes(&plan.entity, claims.access_profile()).is_empty();
+        if has_row_probes {
+            guarded
+                .switch_policy_role(
+                    crate::generated_ddl::PolicyRoleKind::Record,
+                    claims.access_profile(),
+                )
+                .await
+                .map_err(|_| ReadServiceError::Unavailable)?;
+        }
         let mut total_count = None;
         let (count_sql, count_parameters) = snapshot_count_sql(
             &request.entity_id,
@@ -406,7 +428,8 @@ impl PostgresSnapshotReadService {
                 .map(|value| &**value as &(dyn ToSql + Sync))
                 .collect::<Vec<_>>();
             total_count = Some(
-                transaction
+                guarded
+                    .transaction()
                     .query_one(&count_sql, &refs)
                     .await
                     .map_err(|error| {
@@ -428,10 +451,17 @@ impl PostgresSnapshotReadService {
             .iter()
             .map(|value| &**value as &(dyn ToSql + Sync))
             .collect::<Vec<_>>();
-        let rows = transaction
+        let rows = guarded
+            .transaction()
             .query(&page_sql, &refs)
             .await
             .map_err(|error| snapshot_read_error(&error, stored_bytes::Reader::HistoryRead))?;
+        if has_row_probes {
+            guarded
+                .reset_policy_role()
+                .await
+                .map_err(|_| ReadServiceError::Unavailable)?;
+        }
         let page_size = usize::from(request.plan.page_size);
         let has_more = rows.len() > page_size;
         let rows = if has_more {
@@ -461,7 +491,7 @@ impl PostgresSnapshotReadService {
             })
             .collect::<Result<Vec<_>, _>>()?;
         crate::subject_access_log::record_reads(
-            transaction,
+            guarded.transaction(),
             &self.registry,
             self.read_alerts.as_ref(),
             &plan.entity,

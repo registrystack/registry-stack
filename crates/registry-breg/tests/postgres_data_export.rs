@@ -49,6 +49,7 @@ const SECRET_CANARY: &str = "data-export-hidden-value-must-not-leak";
 async fn real_postgres_export_is_authenticated_projected_audited_and_resumable() {
     let database = TestDatabase::create(8).await;
     let registry = Arc::new(compiled_registry());
+    database.provision_policy_roles(&registry).await;
     let (migration, migration_task) = database.connect_migration().await;
     install_compiled_schema(&migration, &registry, &database.runtime_role)
         .await

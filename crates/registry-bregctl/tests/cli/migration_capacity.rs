@@ -6,16 +6,37 @@ use registry_breg::package::MAX_MIGRATION_STATEMENTS;
 fn capacity_project(profile_count: usize) -> Vec<u8> {
     let record_types = (0..3)
         .map(|target| {
+            let mut fields = vec![json!({
+                "id": "label", "type": "string", "required": true,
+                "maximumLength": 80, "classification": "internal"
+            })];
+            fields.extend((0..54).map(|field| {
+                json!({
+                    "id": format!("tag-{field:02}"), "type": "string",
+                    "required": false, "maximumLength": 16,
+                    "classification": "internal"
+                })
+            }));
+            let mut indexes = Vec::with_capacity(1400);
+            'pairs: for i in 0..54 {
+                for j in (i + 1)..54 {
+                    if indexes.len() == 1400 {
+                        break 'pairs;
+                    }
+                    indexes.push(json!({
+                        "id": format!("idx-{:04}", indexes.len()),
+                        "fields": [format!("tag-{i:02}"), format!("tag-{j:02}")]
+                    }));
+                }
+            }
             (
                 format!("case-{target}"),
                 json!({
                     "primaryDataset": "cases",
                     "route": format!("cases-{target}"), "mutationMode": "mutable",
                     "mutationPolicy": {"patch": "proposal-required"},
-                    "fields": [{
-                        "id": "label", "type": "string", "required": true,
-                        "maximumLength": 80, "classification": "internal"
-                    }]
+                    "fields": fields,
+                    "indexes": indexes
                 }),
             )
         })

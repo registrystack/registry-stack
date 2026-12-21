@@ -74,6 +74,7 @@ impl ExampleHarness {
             .batch_execute("CREATE EXTENSION btree_gist")
             .await
             .expect("admin installs btree_gist");
+        database.provision_policy_roles(&compiled).await;
         let (migration, task) = database.connect_migration().await;
         install_compiled_schema(&migration, &compiled, &database.runtime_role)
             .await

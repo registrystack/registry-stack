@@ -133,6 +133,7 @@ async fn one_64_byte_entity_and_field_install_with_exact_canonical_catalog_names
     );
 
     let database = postgres_harness::TestDatabase::create(2).await;
+    database.provision_policy_roles(&compiled).await;
     let (migration, migration_task) = database.connect_migration().await;
     install_compiled_schema(&migration, &compiled, &database.runtime_role)
         .await

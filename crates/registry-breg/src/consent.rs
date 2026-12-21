@@ -1412,8 +1412,8 @@ mod tests {
             |_| "record_id".to_owned(),
         )
         .is_empty());
-        // After the one scan, the probe is a hash lookup per row, cheaper
-        // than parsing the row-boundary context, so it is tested first.
+        // With role-scoped policies, the row-boundary context check runs once
+        // as an InitPlan subquery before the consent probe scan.
         let policy = registry
             .ddl()
             .tables
@@ -1432,7 +1432,8 @@ mod tests {
             .find(&format!("registry_context.\"{name}\"()"))
             .expect("probe in policy");
         let boundaries_at = using.find("jsonb_typeof(").expect("row boundaries");
-        assert!(probe_at < boundaries_at, "{using}");
+        assert!(boundaries_at < probe_at, "{using}");
+        assert!(using.contains("FROM (SELECT NULLIF(current_setting('registry.row_boundaries', true), '')::jsonb AS rb) AS _ctx"), "{using}");
     }
 
     #[test]

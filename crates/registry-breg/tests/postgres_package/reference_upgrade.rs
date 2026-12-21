@@ -1113,6 +1113,7 @@ async fn apply_reviewed_package(
     let evidence = [DestructiveBackupEvidence::new(binding_path, &binding_file)];
     let timeouts = ApplyTimeouts::new(Duration::from_secs(1), Duration::from_secs(5))
         .expect("reviewed apply timeouts are bounded");
+    database.provision_policy_roles(package.registry()).await;
     apply_verified_package(
         ApplyVerifiedPackageRequest::new(
             &database.migration_config,

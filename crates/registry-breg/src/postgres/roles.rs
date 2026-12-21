@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use sha2::{Digest, Sha256};
 use tokio_postgres::GenericClient;
 
-use crate::generated_ddl::POSTGIS_EXTENSION_SCHEMA;
+use crate::generated_ddl::{DdlInventory, DdlPolicyRole, POSTGIS_EXTENSION_SCHEMA};
+use crate::model::CompiledRegistry;
 use crate::physical_names::hex_prefix;
 
 use super::catalog::MANAGED_SCHEMAS;
@@ -116,6 +118,8 @@ pub async fn provision_managed_schemas(
     Ok(())
 }
 
+pub use crate::generated_ddl::{PolicyRoleKey, PolicyRoleKind};
+
 pub fn spatial_bbox_role(runtime_role: &SqlIdentifier) -> SqlIdentifier {
     let candidate = format!("{}__spatial_bbox", runtime_role.as_str());
     if candidate.len() <= 63 {
@@ -126,6 +130,378 @@ pub fn spatial_bbox_role(runtime_role: &SqlIdentifier) -> SqlIdentifier {
         Sha256::digest(format!("breg/spatial-bbox-role/v1:{}", runtime_role.as_str()).as_bytes());
     SqlIdentifier::parse(&format!("breg_bbox_{}", hex_prefix(&digest, 8)))
         .expect("hashed bbox role follows identifier grammar")
+}
+
+/// Derive the PostgreSQL role identifier for one `(runtime_role, kind, profile_id)`.
+pub fn policy_role_name(
+    runtime_role: &SqlIdentifier,
+    kind: PolicyRoleKind,
+    profile_id: &str,
+) -> SqlIdentifier {
+    let name = crate::generated_ddl::policy_role_name_str(runtime_role.as_str(), kind, profile_id);
+    SqlIdentifier::parse(&name).expect("derived policy role follows identifier grammar")
+}
+
+/// Whether `candidate` matches the derived policy-role naming shape for `runtime_role`.
+pub fn is_derived_policy_role_name(runtime_role: &SqlIdentifier, candidate: &str) -> bool {
+    crate::generated_ddl::is_derived_policy_role_name_str(runtime_role.as_str(), candidate)
+}
+
+/// Compute the exact set of derived policy roles referenced by `registry`.
+pub fn required_policy_roles(
+    registry: &CompiledRegistry,
+    runtime_role: &SqlIdentifier,
+) -> BTreeMap<PolicyRoleKey, SqlIdentifier> {
+    required_policy_roles_from_ddl(
+        registry.ddl(),
+        registry.timers().next().is_some(),
+        runtime_role,
+    )
+}
+
+fn required_policy_roles_from_ddl(
+    ddl: &DdlInventory,
+    has_timers: bool,
+    runtime_role: &SqlIdentifier,
+) -> BTreeMap<PolicyRoleKey, SqlIdentifier> {
+    let mut required = BTreeMap::new();
+    for table in &ddl.tables {
+        for policy in &table.policies {
+            if let DdlPolicyRole::PolicyRoles(keys) = &policy.applies_to {
+                for key in keys {
+                    required.entry(key.clone()).or_insert_with(|| {
+                        policy_role_name(runtime_role, key.kind, &key.profile_id)
+                    });
+                }
+            }
+        }
+    }
+    if has_timers {
+        let key = PolicyRoleKey::system("system-record-timer");
+        required
+            .entry(key.clone())
+            .or_insert_with(|| policy_role_name(runtime_role, key.kind, &key.profile_id));
+    }
+    required
+}
+
+/// Verify that every required derived policy role exists with safe flags, no
+/// session redirect settings, no outgoing memberships, exact `SET`-only
+/// membership for `runtime_role`, only creator `ADMIN`-only entries for other
+/// roles, and no `INHERIT` path from `runtime_role`.
+pub async fn verify_policy_roles(
+    client: &impl GenericClient,
+    migration_role: &SqlIdentifier,
+    runtime_role: &SqlIdentifier,
+    required: &BTreeMap<PolicyRoleKey, SqlIdentifier>,
+) -> Result<()> {
+    if required.is_empty() {
+        return Ok(());
+    }
+    let _single_role = migration_role == runtime_role;
+    for role in required.values() {
+        let row = client
+            .query_opt(
+                "SELECT r.rolcanlogin,
+                        r.rolsuper,
+                        r.rolbypassrls,
+                        r.rolcreatedb,
+                        r.rolcreaterole,
+                        r.rolinherit,
+                        r.rolreplication,
+                        EXISTS (
+                            SELECT 1
+                              FROM pg_catalog.pg_db_role_setting s,
+                                   unnest(s.setconfig) AS c
+                             WHERE s.setrole = r.oid
+                               AND (s.setdatabase = 0
+                                    OR s.setdatabase = (
+                                        SELECT d.oid
+                                          FROM pg_catalog.pg_database d
+                                         WHERE d.datname = pg_catalog.current_database()
+                                    ))
+                               AND lower(split_part(c, '=', 1))
+                                   IN ('role', 'search_path', 'session_authorization')
+                        ),
+                        EXISTS (
+                            SELECT 1
+                              FROM pg_catalog.pg_auth_members m
+                             WHERE m.member = r.oid
+                        ),
+                        EXISTS (
+                            SELECT 1
+                              FROM pg_catalog.pg_auth_members m
+                              JOIN pg_catalog.pg_roles grantee ON grantee.oid = m.member
+                             WHERE m.roleid = r.oid
+                               AND grantee.rolname = $2::text
+                               AND NOT m.inherit_option
+                               AND m.set_option
+                               AND NOT m.admin_option
+                        ),
+                        EXISTS (
+                            SELECT 1
+                              FROM pg_catalog.pg_auth_members m
+                              JOIN pg_catalog.pg_roles grantee ON grantee.oid = m.member
+                             WHERE m.roleid = r.oid
+                               AND NOT (
+                                   (grantee.rolname = $2::text
+                                    AND NOT m.inherit_option
+                                    AND m.set_option
+                                    AND NOT m.admin_option)
+                                   OR
+                                   (grantee.rolname <> $2::text
+                                    AND NOT m.inherit_option
+                                    AND NOT m.set_option
+                                    AND m.admin_option)
+                               )
+                        ),
+                        EXISTS (
+                            SELECT 1
+                              FROM pg_catalog.pg_auth_members m
+                             WHERE m.roleid = r.oid
+                               AND m.inherit_option
+                        ),
+                        (EXISTS (SELECT 1 FROM pg_catalog.pg_roles grantee WHERE grantee.rolname = $2::text)
+                         AND pg_catalog.pg_has_role($2::text, r.oid, 'USAGE'))
+                   FROM pg_catalog.pg_roles r
+                  WHERE r.rolname = $1",
+                &[&role.as_str(), &runtime_role.as_str()],
+            )
+            .await?;
+        let Some(row) = row else {
+            return Err(PostgresKernelError::RoleInvariant(
+                "required policy role is missing; run bregctl provision",
+            ));
+        };
+        if (0..=6).any(|index| row.get::<_, bool>(index)) {
+            return Err(PostgresKernelError::RoleInvariant(
+                "required policy role attributes are invalid; run bregctl provision",
+            ));
+        }
+        if row.get::<_, bool>(7) {
+            return Err(PostgresKernelError::RoleInvariant(
+                "required policy role has a session redirect setting; run bregctl provision",
+            ));
+        }
+        if row.get::<_, bool>(8) || !row.get::<_, bool>(9) || row.get::<_, bool>(10) {
+            return Err(PostgresKernelError::RoleInvariant(
+                "required policy role membership is invalid; run bregctl provision",
+            ));
+        }
+        if row.get::<_, bool>(11) || row.get::<_, bool>(12) {
+            return Err(PostgresKernelError::RoleInvariant(
+                "required policy role is inheritable by the runtime role; run bregctl provision",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Provision missing derived policy roles for test harnesses and `rstack dev`,
+/// temporarily clearing `createrole_self_grant` and restoring its previous
+/// value on both success and failure.
+pub async fn provision_policy_roles(
+    admin: &impl GenericClient,
+    runtime_role: &SqlIdentifier,
+    required: &BTreeMap<PolicyRoleKey, SqlIdentifier>,
+) -> Result<()> {
+    if required.is_empty() {
+        return Ok(());
+    }
+    let previous: String = admin
+        .query_one(
+            "SELECT coalesce(pg_catalog.current_setting('createrole_self_grant', true), '')",
+            &[],
+        )
+        .await?
+        .get(0);
+    admin
+        .execute(
+            "SELECT pg_catalog.set_config('createrole_self_grant', '', false)",
+            &[],
+        )
+        .await
+        .map_err(|error| PostgresKernelError::from_statement_error(&error))?;
+    let result = async {
+        let has_postgis_schema: bool = admin
+            .query_one(
+                "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname = $1)",
+                &[&POSTGIS_EXTENSION_SCHEMA],
+            )
+            .await?
+            .get(0);
+        for role in required.values() {
+            let exists: bool = admin
+                .query_one(
+                    "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = $1)",
+                    &[&role.as_str()],
+                )
+                .await?
+                .get(0);
+            if !exists {
+                admin
+                    .batch_execute(&format!(
+                        "CREATE ROLE {} NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS;",
+                        role.quoted()
+                    ))
+                    .await
+                    .map_err(|error| PostgresKernelError::from_statement_error(&error))?;
+            }
+            admin
+                .batch_execute(&format!(
+                    "GRANT {} TO {} WITH INHERIT FALSE, SET TRUE, ADMIN FALSE;",
+                    role.quoted(),
+                    runtime_role.quoted()
+                ))
+                .await
+                .map_err(|error| PostgresKernelError::from_statement_error(&error))?;
+            if has_postgis_schema {
+                admin
+                    .batch_execute(&format!(
+                        "GRANT USAGE ON SCHEMA {POSTGIS_EXTENSION_SCHEMA} TO {};",
+                        role.quoted()
+                    ))
+                    .await
+                    .map_err(|error| PostgresKernelError::from_statement_error(&error))?;
+            }
+        }
+        Ok::<(), PostgresKernelError>(())
+    }
+    .await;
+    let restore = admin
+        .execute(
+            "SELECT pg_catalog.set_config('createrole_self_grant', $1, false)",
+            &[&previous],
+        )
+        .await
+        .map_err(|error| PostgresKernelError::from_statement_error(&error));
+    match (result, restore) {
+        (Err(error), _) => Err(error),
+        (Ok(()), Err(error)) => Err(error),
+        (Ok(()), Ok(_)) => Ok(()),
+    }
+}
+
+/// List all derived policy roles currently granted to `runtime_role`.
+pub async fn list_derived_policy_roles(
+    client: &impl GenericClient,
+    runtime_role: &SqlIdentifier,
+) -> Result<Vec<String>> {
+    let rows = client
+        .query(
+            "SELECT DISTINCT g.rolname::text
+               FROM pg_catalog.pg_auth_members m
+               JOIN pg_catalog.pg_roles member ON member.oid = m.member
+               JOIN pg_catalog.pg_roles g ON g.oid = m.roleid
+              WHERE member.rolname = $1
+              ORDER BY g.rolname::text",
+            &[&runtime_role.as_str()],
+        )
+        .await?;
+    let mut roles = Vec::new();
+    for row in rows {
+        let name: String = row.get(0);
+        if is_derived_policy_role_name(runtime_role, &name) {
+            roles.push(name);
+        }
+    }
+    Ok(roles)
+}
+
+/// Revoke all privileges on `schemas` and their objects from derived policy
+/// roles for `runtime_role` that are not in `keep` and currently hold any ACL
+/// there. Never drops any role.
+pub async fn revoke_retired_policy_roles(
+    client: &impl GenericClient,
+    runtime_role: &SqlIdentifier,
+    keep: &BTreeSet<String>,
+    schemas: &[&str],
+) -> Result<Vec<String>> {
+    if schemas.is_empty() {
+        return Ok(Vec::new());
+    }
+    let derived = list_derived_policy_roles(client, runtime_role).await?;
+    let mut retired = Vec::new();
+    for role_name in derived {
+        if keep.contains(&role_name) {
+            continue;
+        }
+        let has_acl: bool = client
+            .query_one(
+                "WITH role_oid AS (
+                     SELECT oid FROM pg_catalog.pg_roles WHERE rolname = $1
+                 )
+                 SELECT EXISTS (
+                     SELECT 1
+                       FROM pg_catalog.pg_namespace n
+                      CROSS JOIN role_oid r
+                      CROSS JOIN LATERAL pg_catalog.aclexplode(
+                            COALESCE(n.nspacl, pg_catalog.acldefault('n', n.nspowner))) x
+                      WHERE n.nspname = ANY($2::text[])
+                        AND x.grantee = r.oid
+                 ) OR EXISTS (
+                     SELECT 1
+                       FROM pg_catalog.pg_class c
+                       JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                      CROSS JOIN role_oid r
+                      CROSS JOIN LATERAL pg_catalog.aclexplode(
+                            COALESCE(c.relacl, pg_catalog.acldefault('r', c.relowner))) x
+                      WHERE n.nspname = ANY($2::text[])
+                        AND x.grantee = r.oid
+                 ) OR EXISTS (
+                     SELECT 1
+                       FROM pg_catalog.pg_attribute a
+                       JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
+                       JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                      CROSS JOIN role_oid r
+                      CROSS JOIN LATERAL pg_catalog.aclexplode(a.attacl) x
+                      WHERE n.nspname = ANY($2::text[])
+                        AND a.attnum > 0
+                        AND NOT a.attisdropped
+                        AND x.grantee = r.oid
+                 ) OR EXISTS (
+                     SELECT 1
+                       FROM pg_catalog.pg_proc p
+                       JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+                      CROSS JOIN role_oid r
+                      CROSS JOIN LATERAL pg_catalog.aclexplode(
+                            COALESCE(p.proacl, pg_catalog.acldefault('f', p.proowner))) x
+                      WHERE n.nspname = ANY($2::text[])
+                        AND x.grantee = r.oid
+                 )",
+                &[&role_name, &schemas],
+            )
+            .await?
+            .get(0);
+        if !has_acl {
+            continue;
+        }
+        let role = SqlIdentifier::parse(&role_name)?;
+        let mut statements = String::new();
+        for schema in schemas {
+            let schema_ident = SqlIdentifier::parse(schema)?;
+            statements.push_str(&format!(
+                "REVOKE ALL ON ALL TABLES IN SCHEMA {} FROM {};\n\
+                 REVOKE ALL ON ALL SEQUENCES IN SCHEMA {} FROM {};\n\
+                 REVOKE ALL ON ALL ROUTINES IN SCHEMA {} FROM {};\n\
+                 REVOKE ALL ON SCHEMA {} FROM {};\n",
+                schema_ident.quoted(),
+                role.quoted(),
+                schema_ident.quoted(),
+                role.quoted(),
+                schema_ident.quoted(),
+                role.quoted(),
+                schema_ident.quoted(),
+                role.quoted(),
+            ));
+        }
+        client
+            .batch_execute(&statements)
+            .await
+            .map_err(|error| PostgresKernelError::from_statement_error(&error))?;
+        retired.push(role_name);
+    }
+    Ok(retired)
 }
 
 /// Admin-only provisioning for one spatial runtime role. The migration role must
@@ -149,6 +525,21 @@ pub async fn provision_postgis_prerequisites(
         .await
         .map_err(|error| PostgresKernelError::from_statement_error(&error))?;
     let bbox_role = provision_spatial_bbox_role(admin, migration_role, runtime_role).await?;
+    let derived_roles = list_derived_policy_roles(admin, runtime_role).await?;
+    if !derived_roles.is_empty() {
+        let mut grants = String::new();
+        for name in derived_roles {
+            let role = SqlIdentifier::parse(&name)?;
+            grants.push_str(&format!(
+                "GRANT USAGE ON SCHEMA {POSTGIS_EXTENSION_SCHEMA} TO {};\n",
+                role.quoted()
+            ));
+        }
+        admin
+            .batch_execute(&grants)
+            .await
+            .map_err(|error| PostgresKernelError::from_statement_error(&error))?;
+    }
     Ok(bbox_role)
 }
 
@@ -949,6 +1340,93 @@ mod tests {
              registry_migration; ALTER TABLE registry_data.person OWNER TO \
              registry_migration` as a database administrator, then `bregctl apply --package \
              DIR` to reissue the runtime grants"
+        );
+    }
+
+    #[test]
+    fn required_policy_roles_collects_policy_role_keys_and_timer_system_role() {
+        let project: serde_json::Value = serde_json::json!({
+            "apiVersion": "id.registrystack.org/formats/breg/project/v1",
+            "kind": "BRegProject",
+            "project": {
+                "id": "policy-roles-unit",
+                "canonicalBaseIri": "https://synthetic.example.test/policy-roles-unit",
+                "version": "1",
+                "defaultLanguage": "en"
+            },
+            "package": {"sourceRevision": "policy-roles-unit"},
+            "datasets": {"notes": {}},
+            "recordTypes": {"note": {
+                "primaryDataset": "notes",
+                "route": "notes",
+                "mutationMode": "mutable",
+                "classification": "internal",
+                "fields": [{
+                    "id": "title",
+                    "type": "string",
+                    "required": true,
+                    "maximumLength": 80,
+                    "classification": "internal"
+                }]
+            }},
+            "accessProfiles": {"reader": {
+                "default": true,
+                "principalClaim": "sub",
+                "requiredScopes": ["notes:read"],
+                "actorKind": "service",
+                "requesterClients": ["reader-client"],
+                "permissions": {"records": [{
+                    "recordType": "note",
+                    "operations": ["list"],
+                    "readableFields": ["title"],
+                    "rowBoundaries": "unrestricted"
+                }]}
+            }}
+        });
+        let project_bytes = serde_json::to_vec(&project).expect("serialize project");
+        let project = crate::contract::parse_project_json(&project_bytes).expect("valid project");
+        let compiled = crate::compiler::compile_project(
+            &project,
+            &[],
+            crate::compiler::CompileProfile::Authoring,
+        )
+        .expect("project compiles");
+        let runtime = SqlIdentifier::parse("breg_runtime").unwrap();
+        let reader_key = PolicyRoleKey::record("reader");
+        let mut ddl = compiled.ddl().clone();
+        ddl.tables[0]
+            .policies
+            .push(crate::generated_ddl::DdlPolicy {
+                name: "synthetic_policy".to_owned(),
+                permissive: true,
+                command: crate::generated_ddl::PolicyCommand::Select,
+                access_profile: "reader".to_owned(),
+                applies_to: crate::generated_ddl::DdlPolicyRole::policy_role(reader_key.clone()),
+                using_expression: Some("true".to_owned()),
+                check_expression: None,
+            });
+        let required = required_policy_roles_from_ddl(&ddl, false, &runtime);
+        assert_eq!(
+            required.get(&reader_key),
+            Some(&policy_role_name(
+                &runtime,
+                PolicyRoleKind::Record,
+                "reader"
+            ))
+        );
+        assert!(is_derived_policy_role_name(
+            &runtime,
+            required.get(&reader_key).unwrap().as_str()
+        ));
+        let with_timer = required_policy_roles_from_ddl(&ddl, true, &runtime);
+        let timer_key = PolicyRoleKey::system("system-record-timer");
+        assert_eq!(
+            with_timer.get(&timer_key),
+            Some(&policy_role_name(
+                &runtime,
+                PolicyRoleKind::System,
+                "system-record-timer"
+            ))
         );
     }
 }

@@ -147,6 +147,7 @@ impl Fixture {
             CompileProfile::Production,
         )
         .expect("Production admits membership-bound Records and immediate Actions");
+        database.provision_policy_roles(&compiled).await;
         let (mut migration, connection) = database.connect_migration().await;
         let tx = migration.transaction().await.unwrap();
         install_compiled_schema(&tx, &compiled, &database.runtime_role)
@@ -205,6 +206,7 @@ impl Fixture {
         let package = slot
             .get_or_init(|| Self::verify_package(&database, bytes, assets))
             .await;
+        database.provision_policy_roles(package.registry()).await;
         let identity = apply_verified_package(ApplyVerifiedPackageRequest::new(
             &database.migration_config,
             package,
@@ -4528,40 +4530,66 @@ async fn every_membership_helper_restores_the_probe_marker_beside_the_steward_po
     let allowed = Uuid::parse_str(&fixture.keys.allowed).unwrap();
     for (profile, principal) in [(MEMBER, MEMBER), (ORGANISATION_STEWARD, STEWARD_OF_ALLOWED)] {
         let tx = client.transaction().await.unwrap();
+        let role = registry_breg::postgres::policy_role_name(
+            &fixture.database.runtime_role,
+            registry_breg::generated_ddl::PolicyRoleKind::Record,
+            profile,
+        );
         tx.query_one(
             "SELECT set_config('registry.access_profile', $1, true),
                     set_config('registry.principal', $2, true),
-                    set_config('registry.membership_probe', 'prior-marker', true)",
-            &[&profile, &principal],
+                    set_config('registry.membership_probe', 'prior-marker', true),
+                    pg_catalog.set_config('role', $3, true)",
+            &[&profile, &principal, &role.as_str()],
         )
         .await
         .unwrap();
         let mut granted = 0;
         for helper in &helpers {
-            let answer: bool = if helper.starts_with("membership_parties_") {
-                !tx.query(
-                    &format!("SELECT party FROM registry_context.\"{helper}\"()"),
-                    &[],
-                )
+            tx.batch_execute("SAVEPOINT membership_helper_call")
                 .await
-                .unwrap()
-                .is_empty()
-            } else if helper.starts_with("membership_lock_") {
-                tx.query_opt(
-                    &format!("SELECT record_id FROM registry_context.\"{helper}\"($1) LIMIT 1"),
-                    &[&allowed],
-                )
-                .await
-                .unwrap()
-                .is_some()
-            } else {
-                tx.query_one(
-                    &format!("SELECT registry_context.\"{helper}\"($1)"),
-                    &[&allowed],
-                )
-                .await
-                .unwrap()
-                .get(0)
+                .unwrap();
+            let result: Result<bool, tokio_postgres::Error> =
+                if helper.starts_with("membership_parties_") {
+                    tx.query(
+                        &format!("SELECT party FROM registry_context.\"{helper}\"()"),
+                        &[],
+                    )
+                    .await
+                    .map(|rows| !rows.is_empty())
+                } else if helper.starts_with("membership_lock_") {
+                    tx.query_opt(
+                        &format!("SELECT record_id FROM registry_context.\"{helper}\"($1) LIMIT 1"),
+                        &[&allowed],
+                    )
+                    .await
+                    .map(|row| row.is_some())
+                } else {
+                    tx.query_one(
+                        &format!("SELECT registry_context.\"{helper}\"($1)"),
+                        &[&allowed],
+                    )
+                    .await
+                    .map(|row| row.get(0))
+                };
+            let answer = match result {
+                Ok(value) => {
+                    tx.batch_execute("RELEASE SAVEPOINT membership_helper_call")
+                        .await
+                        .unwrap();
+                    value
+                }
+                Err(error) => {
+                    tx.batch_execute("ROLLBACK TO SAVEPOINT membership_helper_call; RELEASE SAVEPOINT membership_helper_call")
+                        .await
+                        .unwrap();
+                    assert_eq!(
+                        error.code(),
+                        Some(&tokio_postgres::error::SqlState::INSUFFICIENT_PRIVILEGE),
+                        "{helper} under {profile}: {error}"
+                    );
+                    false
+                }
             };
             granted += usize::from(answer);
             let marker: String = tx

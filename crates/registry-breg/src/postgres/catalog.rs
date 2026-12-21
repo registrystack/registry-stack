@@ -11,7 +11,8 @@ use tokio_postgres::GenericClient;
 use registry_platform_crypto::field_encryption::FIELD_ENCRYPTION_ALGORITHM;
 
 use crate::generated_ddl::{
-    DdlObjectOwner, DdlPolicyRole, DdlStatementKind, PolicyCommand, TablePrivilege,
+    DdlObjectOwner, DdlPolicyRole, DdlStatementKind, PolicyCommand, PolicyRoleKey, PolicyRoleKind,
+    TablePrivilege,
 };
 use crate::membership::MembershipLocks;
 use crate::model::CompiledRegistry;
@@ -19,8 +20,8 @@ use crate::model::CompiledRegistry;
 #[cfg(feature = "postgres-test")]
 use super::schema::install_empty_history_baseline_for_compiled_registry;
 use super::{
-    migration_ledger::install_migration_ledger, spatial_bbox_role, PostgresKernelError, Result,
-    RuntimeRevoke, SqlIdentifier,
+    migration_ledger::install_migration_ledger, roles::policy_role_name, spatial_bbox_role,
+    PostgresKernelError, Result, RuntimeRevoke, SqlIdentifier,
 };
 
 /// The schemas a package creates its tables, functions and policies in. The
@@ -89,7 +90,553 @@ struct ManagedObject {
     owner: DdlObjectOwner,
     runtime_privileges: BTreeSet<String>,
     spatial_bbox_privileges: BTreeSet<String>,
+    policy_role_privileges: BTreeMap<PolicyRoleKey, BTreeSet<String>>,
     row_security: Option<(bool, bool)>,
+}
+
+/// Minimal privilege plan granted to derived per-profile PostgreSQL roles.
+///
+/// Shared by ACL reconciliation (`schema.rs`) and closed-catalog verification
+/// (`catalog.rs`) so both enforce the exact same least-privilege set.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub(super) struct PolicyRoleGrantPlan {
+    pub(super) schemas: BTreeMap<String, BTreeSet<PolicyRoleKey>>,
+    pub(super) tables: BTreeMap<String, BTreeMap<PolicyRoleKey, BTreeSet<String>>>,
+    pub(super) columns:
+        BTreeMap<String, BTreeMap<String, BTreeMap<PolicyRoleKey, BTreeSet<String>>>>,
+    pub(super) views: BTreeMap<String, BTreeMap<PolicyRoleKey, BTreeSet<String>>>,
+    pub(super) functions: BTreeMap<String, BTreeSet<PolicyRoleKey>>,
+}
+
+impl PolicyRoleGrantPlan {
+    pub(super) fn grant_schema(&mut self, schema: &str, role: PolicyRoleKey) {
+        self.schemas
+            .entry(schema.to_owned())
+            .or_default()
+            .insert(role);
+    }
+
+    pub(super) fn grant_table(
+        &mut self,
+        schema: &str,
+        table: &str,
+        role: PolicyRoleKey,
+        priv_sql: &str,
+    ) {
+        self.grant_schema(schema, role.clone());
+        self.tables
+            .entry(format!("{schema}.{table}"))
+            .or_default()
+            .entry(role)
+            .or_default()
+            .insert(priv_sql.to_owned());
+    }
+
+    pub(super) fn grant_column(
+        &mut self,
+        schema: &str,
+        table: &str,
+        column: &str,
+        role: PolicyRoleKey,
+        priv_sql: &str,
+    ) {
+        self.grant_schema(schema, role.clone());
+        self.columns
+            .entry(format!("{schema}.{table}"))
+            .or_default()
+            .entry(column.to_owned())
+            .or_default()
+            .entry(role)
+            .or_default()
+            .insert(priv_sql.to_owned());
+    }
+
+    pub(super) fn grant_view(
+        &mut self,
+        schema: &str,
+        view: &str,
+        role: PolicyRoleKey,
+        priv_sql: &str,
+    ) {
+        self.grant_schema(schema, role.clone());
+        self.views
+            .entry(format!("{schema}.{view}"))
+            .or_default()
+            .entry(role)
+            .or_default()
+            .insert(priv_sql.to_owned());
+    }
+
+    pub(super) fn grant_function(&mut self, signature: &str, schema: &str, role: PolicyRoleKey) {
+        self.grant_schema(schema, role.clone());
+        self.functions
+            .entry(signature.to_owned())
+            .or_default()
+            .insert(role);
+    }
+
+    pub(super) fn roles(&self) -> BTreeSet<PolicyRoleKey> {
+        let mut roles = BTreeSet::new();
+        for set in self.schemas.values() {
+            roles.extend(set.iter().cloned());
+        }
+        for map in self.tables.values() {
+            roles.extend(map.keys().cloned());
+        }
+        for cols in self.columns.values() {
+            for map in cols.values() {
+                roles.extend(map.keys().cloned());
+            }
+        }
+        for map in self.views.values() {
+            roles.extend(map.keys().cloned());
+        }
+        for set in self.functions.values() {
+            roles.extend(set.iter().cloned());
+        }
+        roles
+    }
+}
+
+const PROPOSAL_INTERNAL_SELECT_TABLES: &[&str] = &[
+    "registry_proposal_state",
+    "registry_proposal_submissions",
+    "registry_proposal_targets",
+    "registry_proposal_activation_compatibility",
+    "registry_state",
+];
+const TIMER_INTERNAL_SELECT_TABLES: &[&str] = &[
+    "registry_record_timer_generations",
+    "registry_record_timer_current",
+    "registry_record_timer_bindings",
+    "registry_record_timer_control",
+    "registry_state",
+];
+const STATISTICAL_INTERNAL_SELECT_TABLES: &[&str] =
+    &["registry_commit_head", "registry_revision_commits"];
+const HISTORY_PROBE_INTERNAL_SELECT_TABLES: &[&str] = &[
+    "registry_revisions",
+    "registry_revision_commit_members",
+    "registry_revision_commits",
+];
+const EXTERNAL_VIEW_INTERNAL_SELECT_TABLES: &[&str] = &[
+    "registry_external_projection_scopes",
+    "registry_external_projection_snapshots",
+    "registry_external_projection_values",
+];
+
+pub(super) fn policy_role_grants(registry: &CompiledRegistry) -> PolicyRoleGrantPlan {
+    use crate::contract::Operation;
+
+    let mut plan = PolicyRoleGrantPlan::default();
+    let ddl = registry.ddl();
+    let entities = registry.entities();
+    let mut proposal_apply_roles = BTreeSet::new();
+
+    // 1. Table privileges driven directly by generated role-scoped policies.
+    for table in &ddl.tables {
+        for policy in &table.policies {
+            let DdlPolicyRole::PolicyRoles(keys) = &policy.applies_to else {
+                continue;
+            };
+            let references_proposal_state = policy
+                .using_expression
+                .as_deref()
+                .is_some_and(|expr| expr.contains("registry_internal.registry_proposal_state"))
+                || policy
+                    .check_expression
+                    .as_deref()
+                    .is_some_and(|expr| expr.contains("registry_internal.registry_proposal_state"));
+            for key in keys {
+                plan.grant_table("registry_data", &table.physical_name, key.clone(), "SELECT");
+                match policy.command {
+                    PolicyCommand::Insert => {
+                        plan.grant_table(
+                            "registry_data",
+                            &table.physical_name,
+                            key.clone(),
+                            "INSERT",
+                        );
+                    }
+                    PolicyCommand::Update => {
+                        if policy.check_expression.as_deref() == Some("false") {
+                            plan.grant_column(
+                                "registry_data",
+                                &table.physical_name,
+                                "record_id",
+                                key.clone(),
+                                "UPDATE",
+                            );
+                        } else {
+                            plan.grant_table(
+                                "registry_data",
+                                &table.physical_name,
+                                key.clone(),
+                                "UPDATE",
+                            );
+                        }
+                    }
+                    PolicyCommand::Select | PolicyCommand::All => {}
+                }
+                if references_proposal_state {
+                    proposal_apply_roles.insert(key.clone());
+                }
+            }
+        }
+    }
+
+    // Remove redundant UPDATE (record_id) column grants where full table UPDATE is held.
+    for (table_name, role_privs) in &plan.tables {
+        if let Some(cols) = plan.columns.get_mut(table_name) {
+            if let Some(col_roles) = cols.get_mut("record_id") {
+                for (role, privs) in role_privs {
+                    if privs.contains("UPDATE") {
+                        col_roles.remove(role);
+                    }
+                }
+                if col_roles.is_empty() {
+                    cols.remove("record_id");
+                }
+            }
+            if cols.is_empty() {
+                plan.columns.remove(table_name);
+            }
+        }
+    }
+
+    // 2. Minimal SELECT-only registry_internal grants for Proposal Apply roles.
+    for role in proposal_apply_roles {
+        for table in PROPOSAL_INTERNAL_SELECT_TABLES {
+            plan.grant_table("registry_internal", table, role.clone(), "SELECT");
+        }
+    }
+
+    // 3. Record role view, read-path, derived-relation, probe, and internal SELECT grants.
+    let statistical_entities: BTreeSet<&str> = registry
+        .statistical_datasets()
+        .values()
+        .map(|dataset| dataset.unit_entity_id.as_str())
+        .collect();
+    for entity in entities.values() {
+        for profile in entity.access_profiles.values() {
+            let role = PolicyRoleKey::record(&profile.id);
+            plan.grant_view(
+                "registry_source",
+                &entity.source_relation.sql_name,
+                role.clone(),
+                "SELECT",
+            );
+            plan.grant_table(
+                "registry_data",
+                &entity.physical_table,
+                role.clone(),
+                "SELECT",
+            );
+            if profile
+                .operations
+                .iter()
+                .any(|op| matches!(op, Operation::Create | Operation::Batch))
+            {
+                plan.grant_table(
+                    "registry_data",
+                    &entity.physical_table,
+                    role.clone(),
+                    "INSERT",
+                );
+            }
+            if profile
+                .operations
+                .iter()
+                .any(|op| matches!(op, Operation::Patch | Operation::Tombstone))
+            {
+                plan.grant_table(
+                    "registry_data",
+                    &entity.physical_table,
+                    role.clone(),
+                    "UPDATE",
+                );
+            }
+            for relation in entity.derived_relations.values() {
+                let derived_view = crate::generated_ddl::derived_view_name(
+                    &entity.source_relation.sql_name,
+                    &relation.id,
+                );
+                plan.grant_view("registry_derived", &derived_view, role.clone(), "SELECT");
+                for src_id in &relation.source_entities {
+                    if let Some(src) = entities.get(src_id) {
+                        plan.grant_view(
+                            "registry_source",
+                            &src.source_relation.sql_name,
+                            role.clone(),
+                            "SELECT",
+                        );
+                        plan.grant_table(
+                            "registry_data",
+                            &src.physical_table,
+                            role.clone(),
+                            "SELECT",
+                        );
+                    }
+                }
+                if relation.uses_evaluation_date {
+                    plan.grant_function(
+                        "registry_context.evaluation_date()",
+                        "registry_context",
+                        role.clone(),
+                    );
+                }
+            }
+            if profile.operations.contains(&Operation::List)
+                && profile
+                    .spatial_queries
+                    .as_ref()
+                    .and_then(|s| s.bbox.as_ref())
+                    .is_some()
+            {
+                let view_name = crate::physical_names::spatial_candidate_view_name(&entity.id);
+                plan.grant_view("registry_context", &view_name, role.clone(), "SELECT");
+                plan.grant_function(
+                    &format!(
+                        "registry_context.{}()",
+                        crate::generated_ddl::SPATIAL_BBOX_FUNCTION_NAME
+                    ),
+                    "registry_context",
+                    role.clone(),
+                );
+            }
+            if statistical_entities.contains(entity.id.as_str()) {
+                for table in STATISTICAL_INTERNAL_SELECT_TABLES {
+                    plan.grant_table("registry_internal", table, role.clone(), "SELECT");
+                }
+            }
+            if profile
+                .operations
+                .iter()
+                .any(|op| matches!(op, Operation::Snapshot | Operation::Revisions))
+                && !crate::membership::row_probes(entity, &profile.id).is_empty()
+            {
+                for table in HISTORY_PROBE_INTERNAL_SELECT_TABLES {
+                    plan.grant_table("registry_internal", table, role.clone(), "SELECT");
+                }
+            }
+            for grant in &profile.read_paths {
+                let Some(path) = entity.read_paths.get(&grant.path) else {
+                    continue;
+                };
+                if let Some(through) = entities.get(&path.through) {
+                    plan.grant_view(
+                        "registry_source",
+                        &through.source_relation.sql_name,
+                        role.clone(),
+                        "SELECT",
+                    );
+                    plan.grant_table(
+                        "registry_data",
+                        &through.physical_table,
+                        role.clone(),
+                        "SELECT",
+                    );
+                }
+                if let Some(target) = entities.get(&path.to) {
+                    plan.grant_view(
+                        "registry_source",
+                        &target.source_relation.sql_name,
+                        role.clone(),
+                        "SELECT",
+                    );
+                    plan.grant_table(
+                        "registry_data",
+                        &target.physical_table,
+                        role.clone(),
+                        "SELECT",
+                    );
+                    for relation in target.derived_relations.values() {
+                        let derived_view = crate::generated_ddl::derived_view_name(
+                            &target.source_relation.sql_name,
+                            &relation.id,
+                        );
+                        plan.grant_view("registry_derived", &derived_view, role.clone(), "SELECT");
+                        for src_id in &relation.source_entities {
+                            if let Some(src) = entities.get(src_id) {
+                                plan.grant_view(
+                                    "registry_source",
+                                    &src.source_relation.sql_name,
+                                    role.clone(),
+                                    "SELECT",
+                                );
+                                plan.grant_table(
+                                    "registry_data",
+                                    &src.physical_table,
+                                    role.clone(),
+                                    "SELECT",
+                                );
+                            }
+                        }
+                        if relation.uses_evaluation_date {
+                            plan.grant_function(
+                                "registry_context.evaluation_date()",
+                                "registry_context",
+                                role.clone(),
+                            );
+                        }
+                    }
+                }
+            }
+            for index in 0..entity
+                .consent_requirements
+                .get(&profile.id)
+                .map_or(0, Vec::len)
+            {
+                let name = crate::consent::function_name(&entity.id, &profile.id, index);
+                plan.grant_function(
+                    &format!("registry_context.{name}()"),
+                    "registry_context",
+                    role.clone(),
+                );
+            }
+        }
+        if let Some(declaration) = entity.membership.as_ref() {
+            if !declaration.profiles.is_empty()
+                && crate::membership::parties_source_predicate(entity, "membership").is_some()
+            {
+                let name = crate::membership::parties_function_name(&entity.id);
+                let id = format!("registry_context.{name}");
+                let sig = format!("{id}()");
+                if ddl.functions.iter().any(|f| f.id == id) {
+                    for profile in &declaration.profiles {
+                        plan.grant_function(
+                            &sig,
+                            "registry_context",
+                            PolicyRoleKey::record(profile),
+                        );
+                    }
+                }
+            }
+        }
+        let mandate_profiles: BTreeSet<&str> = registry
+            .access()
+            .mandate_checks
+            .iter()
+            .filter(|grant| grant.sources.contains(&entity.id))
+            .map(|grant| grant.profile.id.as_str())
+            .collect();
+        if !mandate_profiles.is_empty() {
+            let name = crate::membership::mandate_function_name(&entity.id);
+            for profile in mandate_profiles {
+                plan.grant_function(
+                    &format!("registry_context.{name}(text, uuid)"),
+                    "registry_context",
+                    PolicyRoleKey::record(profile),
+                );
+            }
+        }
+    }
+
+    // 4. External-view internal SELECT grants (both read-grant and refresh profiles).
+    for profile_id in registry
+        .external_views()
+        .grants
+        .keys()
+        .chain(registry.external_views().refresh.keys())
+    {
+        let role = PolicyRoleKey::record(profile_id);
+        for table in EXTERNAL_VIEW_INTERNAL_SELECT_TABLES {
+            plan.grant_table("registry_internal", table, role.clone(), "SELECT");
+        }
+    }
+
+    // 5. Membership probe EXECUTE grants matched to the exact invoking roles.
+    for probe in crate::membership::probes(entities, registry.actions(), MembershipLocks::Current) {
+        let sig = format!("registry_context.{}(uuid)", probe.name);
+        for role in probe.roles {
+            plan.grant_function(&sig, "registry_context", role);
+        }
+    }
+
+    // 6. Timer system role grants.
+    if registry.timers().next().is_some() {
+        let timer_role = PolicyRoleKey::system(crate::mutation::TIMER_ACCESS_PROFILE);
+        for descriptor in super::timer::timer_policy_descriptors(registry) {
+            let table = descriptor
+                .table
+                .strip_prefix("registry_data.")
+                .unwrap_or(&descriptor.table);
+            plan.grant_table("registry_data", table, timer_role.clone(), "SELECT");
+            match descriptor.command {
+                "a" => plan.grant_table("registry_data", table, timer_role.clone(), "INSERT"),
+                "w" if descriptor.name.ends_with("_update") => {
+                    plan.grant_table("registry_data", table, timer_role.clone(), "UPDATE");
+                }
+                "w" if descriptor.name.ends_with("_lock") => {
+                    plan.grant_column(
+                        "registry_data",
+                        table,
+                        "record_id",
+                        timer_role.clone(),
+                        "UPDATE",
+                    );
+                }
+                _ => {}
+            }
+        }
+        // Remove redundant UPDATE (record_id) on timer tables with full UPDATE.
+        for (table_name, role_privs) in &plan.tables {
+            if role_privs
+                .get(&timer_role)
+                .is_some_and(|privs| privs.contains("UPDATE"))
+            {
+                if let Some(cols) = plan.columns.get_mut(table_name) {
+                    if let Some(col_roles) = cols.get_mut("record_id") {
+                        col_roles.remove(&timer_role);
+                        if col_roles.is_empty() {
+                            cols.remove("record_id");
+                        }
+                    }
+                    if cols.is_empty() {
+                        plan.columns.remove(table_name);
+                    }
+                }
+            }
+        }
+        for table in TIMER_INTERNAL_SELECT_TABLES {
+            plan.grant_table("registry_internal", table, timer_role.clone(), "SELECT");
+        }
+    }
+
+    // 7. Derived roles writing tables with CRS84 polygon CHECK constraints need
+    // EXECUTE on the SECURITY INVOKER validator function.
+    if let Some(polygon_fn) = ddl.functions.iter().find(|function| {
+        function.name == crate::generated_ddl::SPATIAL_POLYGON_CONTRACT_FUNCTION_NAME
+    }) {
+        let sig = format!(
+            "{}.{}({})",
+            polygon_fn.schema, polygon_fn.name, polygon_fn.arguments
+        );
+        let polygon_roles: BTreeSet<PolicyRoleKey> = entities
+            .values()
+            .filter(|entity| {
+                entity.fields.values().any(|field| {
+                    matches!(
+                        field.field_type,
+                        crate::contract::FieldTypeSource::Crs84Polygon { .. }
+                    )
+                })
+            })
+            .flat_map(|entity| {
+                plan.tables
+                    .get(&format!("registry_data.{}", entity.physical_table))
+                    .into_iter()
+                    .flat_map(|role_privs| role_privs.iter())
+                    .filter(|(_, privs)| privs.contains("INSERT") || privs.contains("UPDATE"))
+                    .map(|(role, _)| role.clone())
+            })
+            .collect();
+        for role in polygon_roles {
+            plan.grant_function(&sig, &polygon_fn.schema, role);
+        }
+    }
+
+    plan
 }
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -112,12 +659,45 @@ struct ManagedPolicy {
     has_check: bool,
 }
 
+/// The active package's PostgreSQL row-policy layout.
+///
+/// Legacy databases omit role-scoped policies and join `registry_source` views
+/// back to `registry_data` for `record_revision`. Role-scoped databases bind
+/// every non-restrictive policy to derived per-profile roles and expose
+/// `record_revision` on the source view. Unknown values are refused.
 #[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
+pub enum PolicyLayout {
+    #[default]
+    Legacy,
+    RoleScoped,
+}
+
+impl PolicyLayout {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Legacy => "legacy",
+            Self::RoleScoped => "role-scoped",
+        }
+    }
+
+    pub fn parse(value: &str) -> Result<Self> {
+        match value {
+            "legacy" => Ok(Self::Legacy),
+            "role-scoped" => Ok(Self::RoleScoped),
+            _ => Err(PostgresKernelError::CatalogInvariant(
+                "the activation policy layout is unrecognized",
+            )),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
 enum ManagedPolicyRole {
     #[default]
     Public,
     Runtime,
     SpatialBbox,
+    PolicyRoles(BTreeSet<crate::generated_ddl::PolicyRoleKey>),
 }
 
 /// Subject access-log table and expiry function, created by every apply.
@@ -184,6 +764,8 @@ pub struct ExpectedManagedCatalog {
     column_privileges: BTreeSet<ManagedColumnPrivilege>,
     policies: BTreeSet<ManagedPolicy>,
     membership_locks: MembershipLocks,
+    policy_layout: PolicyLayout,
+    policy_roles: BTreeSet<PolicyRoleKey>,
 }
 
 const MAX_DIAGNOSTIC_CATALOG_OBJECTS: usize = 64;
@@ -513,13 +1095,20 @@ impl ExpectedManagedCatalog {
                 Some((false, false)),
             );
         }
+        let timer_role = if membership_locks == MembershipLocks::Current {
+            ManagedPolicyRole::PolicyRoles(BTreeSet::from([PolicyRoleKey::system(
+                crate::mutation::TIMER_ACCESS_PROFILE,
+            )]))
+        } else {
+            ManagedPolicyRole::Runtime
+        };
         for policy in super::timer::timer_policy_descriptors(registry) {
             catalog.policies.insert(ManagedPolicy {
                 table: policy.table,
                 name: policy.name,
                 command: policy.command.to_owned(),
                 permissive: true,
-                role: ManagedPolicyRole::Runtime,
+                role: timer_role.clone(),
                 has_using: policy.has_using,
                 has_check: policy.has_check,
             });
@@ -732,7 +1321,7 @@ impl ExpectedManagedCatalog {
                     name: policy.name.clone(),
                     command: policy_command_code(policy.command).to_owned(),
                     permissive: policy.permissive,
-                    role: managed_policy_role(policy.applies_to),
+                    role: managed_policy_role(policy.applies_to.clone()),
                     has_using: policy.using_expression.is_some(),
                     has_check: policy.check_expression.is_some(),
                 });
@@ -759,7 +1348,143 @@ impl ExpectedManagedCatalog {
                 function.spatial_bbox_execute.then_some("EXECUTE"),
             );
         }
+        if membership_locks == MembershipLocks::Current {
+            let grants = policy_role_grants(registry);
+            catalog.apply_policy_role_grants(&grants);
+        }
         catalog
+    }
+
+    fn apply_policy_role_grants(&mut self, grants: &PolicyRoleGrantPlan) {
+        self.policy_layout = PolicyLayout::RoleScoped;
+        self.policy_roles.extend(grants.roles());
+        for policy in &self.policies {
+            if let ManagedPolicyRole::PolicyRoles(keys) = &policy.role {
+                self.policy_roles.extend(keys.iter().cloned());
+            }
+        }
+        let objects: Vec<ManagedObject> = self.objects.iter().cloned().collect();
+        self.objects.clear();
+        for mut object in objects {
+            match object.kind {
+                ManagedObjectKind::Schema => {
+                    if let Some(roles) = grants.schemas.get(&object.name) {
+                        for role in roles {
+                            object
+                                .policy_role_privileges
+                                .entry(role.clone())
+                                .or_default()
+                                .insert("USAGE".to_owned());
+                        }
+                    }
+                }
+                ManagedObjectKind::Table => {
+                    if let Some(role_privs) = grants.tables.get(&object.name) {
+                        for (role, privs) in role_privs {
+                            object
+                                .policy_role_privileges
+                                .entry(role.clone())
+                                .or_default()
+                                .extend(privs.iter().cloned());
+                        }
+                    }
+                }
+                ManagedObjectKind::View => {
+                    if let Some(role_privs) = grants.views.get(&object.name) {
+                        for (role, privs) in role_privs {
+                            object
+                                .policy_role_privileges
+                                .entry(role.clone())
+                                .or_default()
+                                .extend(privs.iter().cloned());
+                        }
+                    }
+                }
+                ManagedObjectKind::Function => {
+                    if let Some(roles) = grants.functions.get(&object.name) {
+                        for role in roles {
+                            object
+                                .policy_role_privileges
+                                .entry(role.clone())
+                                .or_default()
+                                .insert("EXECUTE".to_owned());
+                        }
+                    }
+                }
+                ManagedObjectKind::Sequence => {}
+            }
+            self.objects.insert(object);
+        }
+        for (table, cols) in &grants.columns {
+            for (column, role_privs) in cols {
+                for (role, privs) in role_privs {
+                    for privilege in privs {
+                        self.column_privileges.insert(ManagedColumnPrivilege {
+                            table: table.clone(),
+                            column: column.clone(),
+                            grantee: role.canonical_label(),
+                            privilege: privilege.clone(),
+                            grantable: false,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    fn legacy_policy_layout(mut self, registry: &CompiledRegistry) -> Self {
+        let bbox_tables: BTreeSet<String> = registry
+            .ddl()
+            .tables
+            .iter()
+            .filter(|table| !table.spatial_bbox_privileges.is_empty())
+            .map(|table| format!("registry_data.{}", table.physical_name))
+            .collect();
+        self.policy_layout = PolicyLayout::Legacy;
+        self.policy_roles.clear();
+        let objects: Vec<ManagedObject> = self.objects.iter().cloned().collect();
+        self.objects.clear();
+        for mut object in objects {
+            object.policy_role_privileges.clear();
+            self.objects.insert(object);
+        }
+        self.column_privileges
+            .retain(|priv_| !priv_.grantee.contains(':'));
+        self.policies
+            .retain(|policy| !policy.name.starts_with("registry_proposal_"));
+        let policies: Vec<ManagedPolicy> = self.policies.iter().cloned().collect();
+        self.policies.clear();
+        for mut policy in policies {
+            if matches!(policy.role, ManagedPolicyRole::PolicyRoles(_)) {
+                policy.role = if policy.name.starts_with("registry_membership_")
+                    || policy.name.starts_with("registry_consent_")
+                    || policy.name.starts_with("record_timer_")
+                    || (!policy.name.starts_with("registry_path_rls_")
+                        && bbox_tables.contains(&policy.table))
+                {
+                    ManagedPolicyRole::Runtime
+                } else {
+                    ManagedPolicyRole::Public
+                };
+            }
+            self.policies.insert(policy);
+        }
+        for entity in registry.entities().values() {
+            let table = format!("registry_data.{}", entity.physical_table);
+            for policy in crate::generated_ddl::legacy_proposal_policies(entity, registry.actions())
+            {
+                self.policies.insert(ManagedPolicy {
+                    table: table.clone(),
+                    name: policy.name,
+                    command: policy_command_code(policy.command).to_owned(),
+                    permissive: policy.permissive,
+                    role: managed_policy_role(policy.applies_to),
+                    has_using: policy.using_expression.is_some(),
+                    has_check: policy.check_expression.is_some(),
+                });
+            }
+        }
+        self
     }
 
     /// The seal dates the compiler. A current engine can also install a
@@ -782,11 +1507,14 @@ impl ExpectedManagedCatalog {
                     );
                     Self::from_ddl(&registry, &ddl, MembershipLocks::V058)
                 }
-                MembershipLocks::Current => compiled.clone(),
+                MembershipLocks::Current => compiled.clone().legacy_policy_layout(&registry),
             };
             (historical.v059_predecessor(), Some(compiled))
         } else {
-            (compiled, None)
+            (
+                compiled.clone().legacy_policy_layout(&registry),
+                Some(compiled),
+            )
         }
     }
 
@@ -834,11 +1562,18 @@ impl ExpectedManagedCatalog {
     }
 
     fn base(membership_locks: MembershipLocks) -> Self {
+        let policy_layout = if membership_locks == MembershipLocks::Current {
+            PolicyLayout::RoleScoped
+        } else {
+            PolicyLayout::Legacy
+        };
         let mut catalog = Self {
             objects: BTreeSet::new(),
             column_privileges: BTreeSet::new(),
             policies: BTreeSet::new(),
             membership_locks,
+            policy_layout,
+            policy_roles: BTreeSet::new(),
         };
         for schema in MANAGED_SCHEMAS {
             catalog.schema(schema);
@@ -883,6 +1618,7 @@ impl ExpectedManagedCatalog {
             owner: DdlObjectOwner::Migration,
             runtime_privileges: BTreeSet::from(["USAGE".to_owned()]),
             spatial_bbox_privileges: BTreeSet::new(),
+            policy_role_privileges: BTreeMap::new(),
             row_security: None,
         });
     }
@@ -920,6 +1656,7 @@ impl ExpectedManagedCatalog {
                 .into_iter()
                 .map(Into::into)
                 .collect(),
+            policy_role_privileges: BTreeMap::new(),
             row_security,
         });
     }
@@ -935,6 +1672,7 @@ impl ExpectedManagedCatalog {
             owner: DdlObjectOwner::Migration,
             runtime_privileges: runtime_privileges.into_iter().map(Into::into).collect(),
             spatial_bbox_privileges: BTreeSet::new(),
+            policy_role_privileges: BTreeMap::new(),
             row_security: None,
         });
     }
@@ -955,6 +1693,7 @@ impl ExpectedManagedCatalog {
                 .into_iter()
                 .map(Into::into)
                 .collect(),
+            policy_role_privileges: BTreeMap::new(),
             row_security: None,
         });
     }
@@ -974,6 +1713,7 @@ impl ExpectedManagedCatalog {
                 .into_iter()
                 .map(str::to_owned)
                 .collect(),
+            policy_role_privileges: BTreeMap::new(),
             row_security: None,
         });
     }
@@ -1008,6 +1748,7 @@ fn managed_policy_role(role: DdlPolicyRole) -> ManagedPolicyRole {
         DdlPolicyRole::Public => ManagedPolicyRole::Public,
         DdlPolicyRole::Runtime => ManagedPolicyRole::Runtime,
         DdlPolicyRole::SpatialBbox => ManagedPolicyRole::SpatialBbox,
+        DdlPolicyRole::PolicyRoles(keys) => ManagedPolicyRole::PolicyRoles(keys),
     }
 }
 
@@ -1254,6 +1995,9 @@ pub(crate) async fn install_registry_state_schema(
                  posture text NOT NULL DEFAULT 'production'
                      CONSTRAINT registry_state_posture_closed
                      CHECK (posture IN ('development', 'production')),
+                 policy_layout text NOT NULL DEFAULT 'legacy'
+                     CONSTRAINT registry_state_policy_layout_closed
+                     CHECK (policy_layout IN ('legacy', 'role-scoped')),
                  schema_fingerprint text NOT NULL
                      CONSTRAINT registry_state_schema_fingerprint_nonempty CHECK (schema_fingerprint <> ''),
                  maintenance_status text NOT NULL
@@ -1423,6 +2167,45 @@ pub(crate) async fn ensure_activation_posture_columns(client: &impl GenericClien
     Ok(())
 }
 
+/// An activation adds both policy_layout columns in the same transaction as
+/// its ledger write. Legacy rows acquire the legacy default.
+pub(crate) async fn ensure_activation_policy_layout_columns(
+    client: &impl GenericClient,
+) -> Result<()> {
+    let columns = client
+        .query(
+            "SELECT table_name FROM information_schema.columns
+             WHERE table_schema = 'registry_internal' AND column_name = 'policy_layout'
+             AND table_name IN ('registry_state', 'registry_migrations')",
+            &[],
+        )
+        .await?;
+    for (table, upgrade) in [
+        (
+            "registry_state",
+            "ALTER TABLE registry_internal.registry_state
+             ADD COLUMN IF NOT EXISTS policy_layout text NOT NULL DEFAULT 'legacy'
+                 CONSTRAINT registry_state_policy_layout_closed
+                 CHECK (policy_layout IN ('legacy', 'role-scoped'))",
+        ),
+        (
+            "registry_migrations",
+            "ALTER TABLE registry_internal.registry_migrations
+             ADD COLUMN IF NOT EXISTS policy_layout text NOT NULL DEFAULT 'legacy'
+                 CONSTRAINT registry_migrations_policy_layout_closed
+                 CHECK (policy_layout IN ('legacy', 'role-scoped'))",
+        ),
+    ] {
+        if !columns
+            .iter()
+            .any(|column| column.get::<_, &str>(0) == table)
+        {
+            client.batch_execute(upgrade).await?;
+        }
+    }
+    Ok(())
+}
+
 /// Initializes a Registry state row against an explicit closed catalog,
 /// records the applied initial activation in the ledger the way an initial
 /// apply would, and records the physical claim of the database it runs in.
@@ -1436,6 +2219,7 @@ async fn initialize_registry_state_for_catalog(
 ) -> Result<ExpectedRegistryIdentity> {
     initial.validate()?;
     ensure_activation_posture_columns(migration).await?;
+    ensure_activation_policy_layout_columns(migration).await?;
     let schema_fingerprint =
         managed_schema_fingerprint(migration, runtime_role, expected_catalog).await?;
     let expected = ExpectedRegistryIdentity {
@@ -1449,8 +2233,9 @@ async fn initialize_registry_state_for_catalog(
         .execute(
             "INSERT INTO registry_internal.registry_state (
                  singleton, package_id, database_id, active_package_digest,
-                 active_activation_id, schema_fingerprint, maintenance_status, posture
-             ) VALUES (true, $1, $2, $3, $4, $5, 'ready', $6)
+                 active_activation_id, schema_fingerprint, maintenance_status, posture,
+                 policy_layout
+             ) VALUES (true, $1, $2, $3, $4, $5, 'ready', $6, $7)
              ON CONFLICT (singleton) DO NOTHING",
             &[
                 &expected.package_id,
@@ -1459,6 +2244,7 @@ async fn initialize_registry_state_for_catalog(
                 &expected.activation_uuid()?,
                 &expected.schema_fingerprint,
                 &posture.as_str(),
+                &expected_catalog.policy_layout.as_str(),
             ],
         )
         .await?;
@@ -1473,12 +2259,12 @@ async fn initialize_registry_state_for_catalog(
                  activation_id, apply_order, package_digest, predecessor_package_digest,
                  registry_revision, plan_kind, migration_kind, statement_checksums,
                  artifact_paths, artifact_checksums, outcome, completed_at, applied_at,
-                 role_mode, runtime_role, posture
+                 role_mode, runtime_role, posture, policy_layout
              ) VALUES (
                  $1, 1, $2, NULL, $3, 'initial', 'compiled-additive', ARRAY[$2]::text[],
                  ARRAY[]::text[], ARRAY[]::text[], 'applied', transaction_timestamp(),
                  transaction_timestamp(),
-                 CASE WHEN $4 = current_user THEN 'single' ELSE 'split' END, $4, $5
+                 CASE WHEN $4 = current_user THEN 'single' ELSE 'split' END, $4, $5, $6
              )",
             &[
                 &expected.activation_uuid()?,
@@ -1486,6 +2272,7 @@ async fn initialize_registry_state_for_catalog(
                 &initial.label,
                 &runtime_role.as_str(),
                 &posture.as_str(),
+                &expected_catalog.policy_layout.as_str(),
             ],
         )
         .await?;
@@ -1628,14 +2415,63 @@ pub(super) async fn verify_active_catalog<'a>(
     let Err(original) = verify(catalog).await else {
         return Ok(catalog);
     };
-    let (CatalogInvariant(MANAGED_OWNERSHIP_FINDING), Some(current)) =
-        (&original, current_installation)
-    else {
+    let Some(current) = current_installation else {
         return Err(original);
     };
+    let may_try_current = matches!(&original, CatalogInvariant(MANAGED_OWNERSHIP_FINDING))
+        || (catalog.policy_layout == PolicyLayout::Legacy
+            && current.policy_layout == PolicyLayout::RoleScoped
+            && matches!(
+                &original,
+                CatalogInvariant(
+                    "managed object privileges differ from the closed catalog"
+                        | "managed column privileges differ from the closed catalog"
+                        | "managed policy role differs from the closed catalog"
+                        | "managed policy inventory differs from the closed catalog"
+                )
+            ));
+    if !may_try_current {
+        return Err(original);
+    }
+    let current_role_names: Vec<String> = current
+        .policy_roles
+        .iter()
+        .map(|key| {
+            policy_role_name(runtime_role, key.kind, &key.profile_id)
+                .as_str()
+                .to_owned()
+        })
+        .collect();
+    let db_uses_role_scoped = !matches!(&original, CatalogInvariant(MANAGED_OWNERSHIP_FINDING))
+        && !current_role_names.is_empty()
+        && client
+            .query_one(
+                "SELECT EXISTS (
+                     SELECT 1
+                       FROM pg_catalog.pg_policy p
+                       JOIN pg_catalog.pg_class c ON c.oid = p.polrelid
+                       JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                      WHERE n.nspname = 'registry_data'
+                        AND EXISTS (
+                            SELECT 1
+                              FROM pg_catalog.unnest(p.polroles) AS role_oid
+                              JOIN pg_catalog.pg_roles r ON r.oid = role_oid
+                             WHERE r.rolname = ANY($1::text[])
+                        )
+                 )",
+                &[&current_role_names],
+            )
+            .await?
+            .get::<_, bool>(0);
     match verify(current).await {
         Ok(()) => Ok(current),
-        Err(CatalogInvariant(_) | SchemaFingerprintMismatch { .. }) => Err(original),
+        Err(error @ SchemaFingerprintMismatch { .. })
+            if !matches!(&original, CatalogInvariant(MANAGED_OWNERSHIP_FINDING)) =>
+        {
+            Err(error)
+        }
+        Err(error @ CatalogInvariant(_)) if db_uses_role_scoped => Err(error),
+        Err(SchemaFingerprintMismatch { .. } | CatalogInvariant(_)) => Err(original),
         Err(error) => Err(error),
     }
 }
@@ -1659,7 +2495,7 @@ pub(crate) async fn verify_managed_catalog(
     .await?;
     verify_row_security(client, expected_catalog).await?;
     verify_policies(client, expected_catalog, runtime_role).await?;
-    let measured = fingerprint_catalog(client, runtime_role).await?;
+    let measured = fingerprint_catalog(client, runtime_role, expected_catalog).await?;
     if measured != expected.schema_fingerprint {
         return Err(PostgresKernelError::SchemaFingerprintMismatch {
             declared: expected.schema_fingerprint.clone(),
@@ -1990,22 +2826,59 @@ async fn verify_row_security(
     Ok(())
 }
 
+fn policy_role_arrays(
+    runtime_role: &SqlIdentifier,
+    roles: &BTreeSet<PolicyRoleKey>,
+) -> (Vec<String>, Vec<String>) {
+    let mut names = Vec::with_capacity(roles.len());
+    let mut labels = Vec::with_capacity(roles.len());
+    for key in roles {
+        names.push(
+            policy_role_name(runtime_role, key.kind, &key.profile_id)
+                .as_str()
+                .to_owned(),
+        );
+        labels.push(key.canonical_label());
+    }
+    (names, labels)
+}
+
+fn parse_policy_role_label(label: &str) -> Option<PolicyRoleKey> {
+    let (kind, profile_id) = label.split_once(':')?;
+    Some(PolicyRoleKey {
+        kind: PolicyRoleKind::parse(kind)?,
+        profile_id: profile_id.to_owned(),
+    })
+}
+
 async fn verify_policies(
     client: &impl GenericClient,
     expected_catalog: &ExpectedManagedCatalog,
     runtime_role: &SqlIdentifier,
 ) -> Result<()> {
+    let (role_names, role_labels) =
+        policy_role_arrays(runtime_role, &expected_catalog.policy_roles);
     let rows = client
         .query(
-            "SELECT n.nspname || '.' || c.relname,
+            "WITH policy_roles(role_oid, role_label) AS (
+                 SELECT r.oid, u.role_label
+                   FROM unnest($4::text[], $5::text[]) AS u(role_name, role_label)
+                   JOIN pg_catalog.pg_roles r ON r.rolname = u.role_name
+             )
+             SELECT n.nspname || '.' || c.relname,
                     p.polname,
                     p.polcmd::text,
                     p.polpermissive,
                     CASE
-                        WHEN p.polroles = ARRAY[0::oid] THEN 'public'
-                        WHEN p.polroles = ARRAY[runtime.oid] THEN 'runtime'
-                        WHEN p.polroles = ARRAY[bbox.oid] THEN 'spatial_bbox'
-                        ELSE 'other'
+                        WHEN p.polroles = ARRAY[0::oid] THEN ARRAY['public']::text[]
+                        WHEN p.polroles = ARRAY[runtime.oid] THEN ARRAY['runtime']::text[]
+                        WHEN p.polroles = ARRAY[bbox.oid] THEN ARRAY['spatial_bbox']::text[]
+                        ELSE ARRAY(
+                            SELECT COALESCE(pr.role_label, 'other')
+                              FROM unnest(p.polroles) AS pol(role_oid)
+                              LEFT JOIN policy_roles pr ON pr.role_oid = pol.role_oid
+                             ORDER BY 1
+                        )
                     END,
                     p.polqual IS NOT NULL,
                     p.polwithcheck IS NOT NULL
@@ -2019,16 +2892,31 @@ async fn verify_policies(
                 &MANAGED_SCHEMAS,
                 &runtime_role.as_str(),
                 &spatial_bbox_role(runtime_role).as_str(),
+                &role_names,
+                &role_labels,
             ],
         )
         .await?;
     let actual: BTreeSet<ManagedPolicy> = rows
         .into_iter()
         .map(|row| {
-            let role = match row.get::<_, String>(4).as_str() {
-                "public" => ManagedPolicyRole::Public,
-                "runtime" => ManagedPolicyRole::Runtime,
-                "spatial_bbox" => ManagedPolicyRole::SpatialBbox,
+            let labels: Vec<String> = row.get(4);
+            let role = match labels.as_slice() {
+                [single] if single == "public" => ManagedPolicyRole::Public,
+                [single] if single == "runtime" => ManagedPolicyRole::Runtime,
+                [single] if single == "spatial_bbox" => ManagedPolicyRole::SpatialBbox,
+                many if !many.is_empty() => {
+                    let mut keys = BTreeSet::new();
+                    for label in many {
+                        let Some(key) = parse_policy_role_label(label) else {
+                            return Err(PostgresKernelError::CatalogInvariant(
+                                "managed policy role differs from the closed catalog",
+                            ));
+                        };
+                        keys.insert(key);
+                    }
+                    ManagedPolicyRole::PolicyRoles(keys)
+                }
                 _ => {
                     return Err(PostgresKernelError::CatalogInvariant(
                         "managed policy role differs from the closed catalog",
@@ -2057,7 +2945,9 @@ async fn verify_policies(
 async fn query_categorized_acl(
     client: &impl GenericClient,
     runtime_role: &SqlIdentifier,
+    policy_roles: &BTreeSet<PolicyRoleKey>,
 ) -> Result<Vec<tokio_postgres::Row>> {
+    let (role_names, role_labels) = policy_role_arrays(runtime_role, policy_roles);
     Ok(client
         .query(
             "WITH managed_objects(object_kind, object_name, owner_oid, acl) AS (
@@ -2095,6 +2985,10 @@ async fn query_categorized_acl(
                  SELECT oid FROM pg_catalog.pg_roles WHERE rolname = $1
              ), spatial_bbox AS (
                  SELECT oid FROM pg_catalog.pg_roles WHERE rolname = $3
+             ), policy_roles(role_oid, role_label) AS (
+                 SELECT r.oid, u.role_label
+                   FROM unnest($4::text[], $5::text[]) AS u(role_name, role_label)
+                   JOIN pg_catalog.pg_roles r ON r.rolname = u.role_name
              )
              SELECT o.object_kind,
                     o.object_name,
@@ -2103,6 +2997,7 @@ async fn query_categorized_acl(
                         WHEN a.grantee = o.owner_oid THEN 'owner'
                         WHEN a.grantee = runtime.oid THEN 'runtime'
                         WHEN a.grantee = spatial_bbox.oid THEN 'spatial_bbox'
+                        WHEN pr.role_label IS NOT NULL THEN pr.role_label
                         ELSE 'other'
                     END,
                     a.privilege_type,
@@ -2111,11 +3006,14 @@ async fn query_categorized_acl(
              CROSS JOIN runtime
              LEFT JOIN spatial_bbox ON true
              CROSS JOIN LATERAL pg_catalog.aclexplode(o.acl) a
+             LEFT JOIN policy_roles pr ON pr.role_oid = a.grantee
              ORDER BY 1, 2, 3, 4, 5",
             &[
                 &runtime_role.as_str(),
                 &MANAGED_SCHEMAS,
                 &spatial_bbox_role(runtime_role).as_str(),
+                &role_names,
+                &role_labels,
             ],
         )
         .await?)
@@ -2131,7 +3029,7 @@ async fn verify_exact_acl(
     expected_catalog: &ExpectedManagedCatalog,
 ) -> Result<()> {
     let actual: BTreeSet<(String, String, String, String, bool)> =
-        query_categorized_acl(client, runtime_role)
+        query_categorized_acl(client, runtime_role, &expected_catalog.policy_roles)
             .await?
             .into_iter()
             .map(|row| (row.get(0), row.get(1), row.get(2), row.get(3), row.get(4)))
@@ -2177,6 +3075,18 @@ async fn verify_exact_acl(
                 false,
             ));
         }
+        for (role, privileges) in &object.policy_role_privileges {
+            let label = role.canonical_label();
+            for privilege in privileges {
+                expected.insert((
+                    object.kind.as_str().to_owned(),
+                    object.name.clone(),
+                    label.clone(),
+                    privilege.clone(),
+                    false,
+                ));
+            }
+        }
     }
     if actual != expected {
         return Err(PostgresKernelError::CatalogInvariant(
@@ -2187,52 +3097,67 @@ async fn verify_exact_acl(
     Ok(())
 }
 
-/// Whether a split-role runtime role lacks a grant the closed catalog gives
-/// it. Reassigning an object's ownership back to the migration role strips
-/// the grants the runtime role held on it, so an apply of the active package
-/// treats missing grants as pending and reissues them.
+/// Whether a split-role runtime role or any derived policy role lacks a grant
+/// the closed catalog gives it. Reassigning an object's ownership back to the
+/// migration role strips the grants held on it, so an apply of the active
+/// package treats missing grants as pending and reissues them.
 pub(crate) async fn runtime_grants_missing(
     client: &impl GenericClient,
     runtime_role: &SqlIdentifier,
     expected_catalog: &ExpectedManagedCatalog,
 ) -> Result<bool> {
-    let held: BTreeSet<(String, String, String)> = query_categorized_acl(client, runtime_role)
-        .await?
-        .into_iter()
-        .filter(|row| row.get::<_, String>(2) == "runtime")
-        .map(|row| (row.get(0), row.get(1), row.get(3)))
-        .collect();
+    let held: BTreeSet<(String, String, String, String)> =
+        query_categorized_acl(client, runtime_role, &expected_catalog.policy_roles)
+            .await?
+            .into_iter()
+            .map(|row| (row.get(0), row.get(1), row.get(2), row.get(3)))
+            .collect();
     let object_grant_missing = expected_catalog.objects.iter().any(|object| {
         object.runtime_privileges.iter().any(|privilege| {
             !held.contains(&(
                 object.kind.as_str().to_owned(),
                 object.name.clone(),
+                "runtime".to_owned(),
                 privilege.clone(),
             ))
-        })
+        }) || object
+            .policy_role_privileges
+            .iter()
+            .any(|(role, privileges)| {
+                let label = role.canonical_label();
+                privileges.iter().any(|privilege| {
+                    !held.contains(&(
+                        object.kind.as_str().to_owned(),
+                        object.name.clone(),
+                        label.clone(),
+                        privilege.clone(),
+                    ))
+                })
+            })
     });
     if object_grant_missing {
         return Ok(true);
     }
     let checked_tables = expected_column_acl_tables(expected_catalog);
-    let held_columns: BTreeSet<(String, String, String)> =
-        query_categorized_column_acl(client, runtime_role, &checked_tables)
-            .await?
-            .into_iter()
-            .filter(|row| row.get::<_, String>(2) == "runtime")
-            .map(|row| (row.get(0), row.get(1), row.get(3)))
-            .collect();
-    Ok(expected_catalog
-        .column_privileges
-        .iter()
-        .filter(|privilege| privilege.grantee == "runtime")
-        .any(|privilege| {
-            !held_columns.contains(&(
+    let held_columns: BTreeSet<(String, String, String, String)> = query_categorized_column_acl(
+        client,
+        runtime_role,
+        &checked_tables,
+        &expected_catalog.policy_roles,
+    )
+    .await?
+    .into_iter()
+    .map(|row| (row.get(0), row.get(1), row.get(2), row.get(3)))
+    .collect();
+    Ok(expected_catalog.column_privileges.iter().any(|privilege| {
+        (privilege.grantee == "runtime" || privilege.grantee.contains(':'))
+            && !held_columns.contains(&(
                 privilege.table.clone(),
                 privilege.column.clone(),
+                privilege.grantee.clone(),
                 privilege.privilege.clone(),
             ))
-        }))
+    }))
 }
 
 /// Compares every managed column ACL with the closed catalog. In single-role
@@ -2244,7 +3169,13 @@ async fn verify_exact_column_acl(
     expected_catalog: &ExpectedManagedCatalog,
 ) -> Result<()> {
     let checked_tables = expected_column_acl_tables(expected_catalog);
-    let rows = query_categorized_column_acl(client, runtime_role, &checked_tables).await?;
+    let rows = query_categorized_column_acl(
+        client,
+        runtime_role,
+        &checked_tables,
+        &expected_catalog.policy_roles,
+    )
+    .await?;
     let actual: BTreeSet<ManagedColumnPrivilege> = rows
         .into_iter()
         .map(|row| ManagedColumnPrivilege {
@@ -2297,10 +3228,12 @@ async fn query_categorized_column_acl(
     client: &impl GenericClient,
     runtime_role: &SqlIdentifier,
     checked_tables: &[String],
+    policy_roles: &BTreeSet<PolicyRoleKey>,
 ) -> Result<Vec<tokio_postgres::Row>> {
     if checked_tables.is_empty() {
         return Ok(Vec::new());
     }
+    let (role_names, role_labels) = policy_role_arrays(runtime_role, policy_roles);
     Ok(client
         .query(
             "WITH managed_column_acl AS (
@@ -2320,6 +3253,10 @@ async fn query_categorized_column_acl(
                     AND a.attacl IS NOT NULL
              ), runtime AS (
                  SELECT oid FROM pg_catalog.pg_roles WHERE rolname = $1
+             ), policy_roles(role_oid, role_label) AS (
+                 SELECT r.oid, u.role_label
+                   FROM unnest($4::text[], $5::text[]) AS u(role_name, role_label)
+                   JOIN pg_catalog.pg_roles r ON r.rolname = u.role_name
              )
              SELECT a.table_name,
                     a.column_name,
@@ -2327,6 +3264,7 @@ async fn query_categorized_column_acl(
                         WHEN x.grantee = 0 THEN 'public'
                         WHEN x.grantee = a.owner_oid THEN 'owner'
                         WHEN x.grantee = runtime.oid THEN 'runtime'
+                        WHEN pr.role_label IS NOT NULL THEN pr.role_label
                         ELSE 'other'
                     END,
                     x.privilege_type,
@@ -2336,8 +3274,15 @@ async fn query_categorized_column_acl(
                FROM managed_column_acl a
                CROSS JOIN runtime
                CROSS JOIN LATERAL pg_catalog.aclexplode(a.acl) x
+               LEFT JOIN policy_roles pr ON pr.role_oid = x.grantee
               ORDER BY 1, 2, 3, 4, 5",
-            &[&runtime_role.as_str(), &MANAGED_SCHEMAS, &checked_tables],
+            &[
+                &runtime_role.as_str(),
+                &MANAGED_SCHEMAS,
+                &checked_tables,
+                &role_names,
+                &role_labels,
+            ],
         )
         .await?)
 }
@@ -2363,13 +3308,16 @@ pub async fn managed_schema_fingerprint(
     .await?;
     verify_row_security(client, expected_catalog).await?;
     verify_policies(client, expected_catalog, runtime_role).await?;
-    fingerprint_catalog(client, runtime_role).await
+    fingerprint_catalog(client, runtime_role, expected_catalog).await
 }
 
 pub(super) async fn fingerprint_catalog(
     client: &impl GenericClient,
     runtime_role: &SqlIdentifier,
+    expected_catalog: &ExpectedManagedCatalog,
 ) -> Result<String> {
+    let (role_names, role_labels) =
+        policy_role_arrays(runtime_role, &expected_catalog.policy_roles);
     let prior_search_path: String = client
         .query_one("SELECT pg_catalog.current_setting('search_path')", &[])
         .await?
@@ -2453,6 +3401,10 @@ pub(super) async fn fingerprint_catalog(
         .query(
             "WITH deparse_context AS MATERIALIZED (
                  SELECT pg_catalog.set_config('search_path', 'pg_catalog', true)
+             ), policy_roles(role_oid, role_label) AS (
+                 SELECT r.oid, u.role_label
+                   FROM unnest($2::text[], $3::text[]) AS u(role_name, role_label)
+                   JOIN pg_catalog.pg_roles r ON r.rolname = u.role_name
              )
              SELECT n.nspname,
                     c.relname,
@@ -2461,14 +3413,33 @@ pub(super) async fn fingerprint_catalog(
                     p.polpermissive,
                     p.polroles = ARRAY[0::oid],
                     COALESCE(pg_catalog.pg_get_expr(p.polqual, p.polrelid), ''),
-                    COALESCE(pg_catalog.pg_get_expr(p.polwithcheck, p.polrelid), '')
+                    COALESCE(pg_catalog.pg_get_expr(p.polwithcheck, p.polrelid), ''),
+                    CASE
+                        WHEN p.polroles = ARRAY[0::oid] THEN ARRAY['public']::text[]
+                        WHEN p.polroles = ARRAY[runtime.oid] THEN ARRAY['runtime']::text[]
+                        WHEN p.polroles = ARRAY[bbox.oid] THEN ARRAY['spatial_bbox']::text[]
+                        ELSE ARRAY(
+                            SELECT COALESCE(pr.role_label, 'other')
+                              FROM unnest(p.polroles) AS pol(role_oid)
+                              LEFT JOIN policy_roles pr ON pr.role_oid = pol.role_oid
+                             ORDER BY 1
+                        )
+                    END
              FROM deparse_context
              CROSS JOIN pg_catalog.pg_policy p
              JOIN pg_catalog.pg_class c ON c.oid = p.polrelid
              JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+             LEFT JOIN pg_catalog.pg_roles runtime ON runtime.rolname = $4
+             LEFT JOIN pg_catalog.pg_roles bbox ON bbox.rolname = $5
              WHERE n.nspname = ANY($1::text[])
              ORDER BY n.nspname, c.relname, p.polname",
-            &[&MANAGED_SCHEMAS],
+            &[
+                &MANAGED_SCHEMAS,
+                &role_names,
+                &role_labels,
+                &runtime_role.as_str(),
+                &spatial_bbox_role(runtime_role).as_str(),
+            ],
         )
         .await?;
     let view_rows = client
@@ -2510,7 +3481,8 @@ pub(super) async fn fingerprint_catalog(
             &[&MANAGED_SCHEMAS],
         )
         .await?;
-    let acl_rows = query_categorized_acl(client, runtime_role).await?;
+    let acl_rows =
+        query_categorized_acl(client, runtime_role, &expected_catalog.policy_roles).await?;
     client
         .query_one(
             "SELECT pg_catalog.set_config('search_path', $1, true)",
@@ -2530,6 +3502,8 @@ pub(super) async fn fingerprint_catalog(
     // the package's existing managed catalog in either case.
     let mut posture_columns = 0;
     let mut posture_checks = 0;
+    let mut policy_layout_columns = 0;
+    let mut policy_layout_checks = 0;
     for row in column_rows {
         if row.get::<_, &str>(0) == "registry_internal"
             && matches!(
@@ -2547,6 +3521,24 @@ pub(super) async fn fingerprint_catalog(
                 ));
             }
             posture_columns += 1;
+            continue;
+        }
+        if row.get::<_, &str>(0) == "registry_internal"
+            && matches!(
+                row.get::<_, &str>(1),
+                "registry_state" | "registry_migrations"
+            )
+            && row.get::<_, &str>(7) == "policy_layout"
+        {
+            if row.get::<_, &str>(8) != "text"
+                || !row.get::<_, bool>(9)
+                || row.get::<_, &str>(10) != "'legacy'::text"
+            {
+                return Err(PostgresKernelError::CatalogInvariant(
+                    "the activation policy layout column has drifted",
+                ));
+            }
+            policy_layout_columns += 1;
             continue;
         }
         for index in [0, 1, 2, 7, 8, 10, 11, 12] {
@@ -2586,6 +3578,28 @@ pub(super) async fn fingerprint_catalog(
             posture_checks += 1;
             continue;
         }
+        if row.get::<_, &str>(0) == "registry_internal"
+            && matches!(
+                (row.get::<_, &str>(1), row.get::<_, &str>(2)),
+                ("registry_state", "registry_state_policy_layout_closed")
+                    | (
+                        "registry_migrations",
+                        "registry_migrations_policy_layout_closed"
+                    )
+            )
+        {
+            if kind != "c"
+                || !row.get::<_, bool>(5)
+                || row.get::<_, &str>(4)
+                    != "CHECK ((policy_layout = ANY (ARRAY['legacy'::text, 'role-scoped'::text])))"
+            {
+                return Err(PostgresKernelError::CatalogInvariant(
+                    "the activation policy layout constraint has drifted",
+                ));
+            }
+            policy_layout_checks += 1;
+            continue;
+        }
         if !constraint_belongs_in_fingerprint(&kind) {
             continue;
         }
@@ -2598,19 +3612,46 @@ pub(super) async fn fingerprint_catalog(
             "the activation posture catalog is incomplete",
         ));
     }
+    if !matches!(
+        (policy_layout_columns, policy_layout_checks),
+        (0, 0) | (2, 2)
+    ) {
+        return Err(PostgresKernelError::CatalogInvariant(
+            "the activation policy layout catalog is incomplete",
+        ));
+    }
     hasher.update(b"breg/catalog/v3/indexes");
     for row in index_rows {
         for index in 0..4 {
             hash_text(&mut hasher, &row.get::<_, String>(index));
         }
     }
-    hasher.update(b"breg/catalog/v3/policies");
-    for row in policy_rows {
-        for index in [0, 1, 2, 3, 6, 7] {
-            hash_text(&mut hasher, &row.get::<_, String>(index));
+    let has_derived_roles = policy_rows.iter().any(|row| {
+        let labels: Vec<String> = row.get(8);
+        labels.iter().any(|label| label.contains(':'))
+    });
+    if expected_catalog.policy_layout == PolicyLayout::RoleScoped || has_derived_roles {
+        hasher.update(b"breg/catalog/v4/policies");
+        for row in policy_rows {
+            for index in [0, 1, 2, 3, 6, 7] {
+                hash_text(&mut hasher, &row.get::<_, String>(index));
+            }
+            hash_bool(&mut hasher, row.get(4));
+            let labels: Vec<String> = row.get(8);
+            hasher.update((labels.len() as u64).to_be_bytes());
+            for label in labels {
+                hash_text(&mut hasher, &label);
+            }
         }
-        hash_bool(&mut hasher, row.get(4));
-        hash_bool(&mut hasher, row.get(5));
+    } else {
+        hasher.update(b"breg/catalog/v3/policies");
+        for row in policy_rows {
+            for index in [0, 1, 2, 3, 6, 7] {
+                hash_text(&mut hasher, &row.get::<_, String>(index));
+            }
+            hash_bool(&mut hasher, row.get(4));
+            hash_bool(&mut hasher, row.get(5));
+        }
     }
     hasher.update(b"breg/catalog/v4/views");
     for row in view_rows {
@@ -2625,13 +3666,14 @@ pub(super) async fn fingerprint_catalog(
         }
         hash_bool(&mut hasher, row.get(5));
     }
-    // The fingerprint leaves runtime grants out of the hash, so one
-    // package fingerprint holds in single-role and split-role mode, where the
-    // owner holds the runtime grants itself. Every runtime grant is still
-    // compared exactly with the closed catalog before a fingerprint is taken.
+    // The fingerprint leaves runtime and derived policy-role grants out of the
+    // hash, so one package fingerprint holds across login names and across
+    // single-role and split-role mode. Every grant is still compared exactly
+    // with the closed catalog before a fingerprint is taken.
     hasher.update(b"breg/catalog/v6/acl");
     for row in acl_rows {
-        if row.get::<_, &str>(2) == "runtime" {
+        let grantee = row.get::<_, &str>(2);
+        if grantee == "runtime" || grantee.contains(':') {
             continue;
         }
         for index in 0..4 {
@@ -2835,6 +3877,143 @@ mod tests {
     }
 
     #[test]
+    fn legacy_policy_layout_restores_ungrouped_proposal_policy_names() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../products/breg/examples/minimal/registry.yaml");
+        let bytes = std::fs::read(&path).expect("minimal example registry.yaml reads");
+        let project = crate::contract::parse_project_yaml(&bytes)
+            .expect("minimal example registry.yaml parses");
+        let registry = crate::compiler::compile_project(
+            &project,
+            &[],
+            crate::compiler::CompileProfile::Authoring,
+        )
+        .expect("minimal example compiles");
+        let compiled = ExpectedManagedCatalog::compiled(&registry);
+        let legacy = compiled.clone().legacy_policy_layout(&registry);
+        assert_eq!(compiled.policy_layout, PolicyLayout::RoleScoped);
+        assert_eq!(legacy.policy_layout, PolicyLayout::Legacy);
+        assert!(legacy.policy_roles.is_empty());
+
+        let expected_legacy_proposal: BTreeSet<String> = registry
+            .entities()
+            .values()
+            .flat_map(|entity| {
+                crate::generated_ddl::legacy_proposal_policies(entity, registry.actions())
+            })
+            .map(|policy| policy.name)
+            .collect();
+        let actual_legacy_proposal: BTreeSet<String> = legacy
+            .policies
+            .iter()
+            .filter(|policy| policy.name.starts_with("registry_proposal_"))
+            .map(|policy| policy.name.clone())
+            .collect();
+        let compiled_proposal: BTreeSet<String> = compiled
+            .policies
+            .iter()
+            .filter(|policy| policy.name.starts_with("registry_proposal_"))
+            .map(|policy| policy.name.clone())
+            .collect();
+        assert!(!expected_legacy_proposal.is_empty());
+        assert_eq!(actual_legacy_proposal, expected_legacy_proposal);
+        assert_ne!(compiled_proposal, actual_legacy_proposal);
+    }
+
+    #[test]
+    fn legacy_policy_layout_keeps_path_policies_public_on_spatial_bbox_tables() {
+        let project = crate::contract::parse_project_json(
+            br#"{
+              "apiVersion":"id.registrystack.org/formats/breg/project/v1",
+              "kind":"BRegProject",
+              "project":{"id":"catalog-bbox-path","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
+              "datasets":{"geo": {}},
+              "recordTypes":{
+                "site": {
+                  "primaryDataset":"geo",
+                  "route":"sites",
+                  "mutationMode":"mutable",
+                  "readPaths":[{"id":"links","through":"site-link","to":"target","route":"targets"}],
+                  "fields":[
+                    {"id":"label","type":"string","maximumLength":64,"required":true,"classification":"internal"},
+                    {"id":"location","type":"crs84-point","precision":6,"required":true,"classification":"internal"}
+                  ],
+                  "geojson":{"geometryField":"location"}
+                },
+                "target": {
+                  "primaryDataset":"geo",
+                  "route":"targets",
+                  "mutationMode":"create-only",
+                  "fields":[{"id":"label","type":"string","maximumLength":64,"required":true,"classification":"internal"}]
+                },
+                "site-link": {
+                  "primaryDataset":"geo",
+                  "route":"site-links",
+                  "mutationMode":"create-only",
+                  "fields":[
+                    {"id":"site","type":"reference","target":"site","required":true,"classification":"internal"},
+                    {"id":"target","type":"reference","target":"target","required":true,"classification":"internal"}
+                  ]
+                }
+              },
+              "accessProfiles":{
+                "reader": {
+                  "default":true,
+                  "principalClaim":"principal",
+                  "requiredScopes":"unrestricted",
+                  "permissions":{
+                    "records":[
+                      {
+                        "recordType":"site",
+                        "operations":["get","list"],
+                        "readableFields":["label","location"],
+                        "readPaths":[{"path":"links","readableFields":["label"]}],
+                        "spatialQueries":{"bbox":{"maximumLongitudeSpanDegrees":0.25,"maximumLatitudeSpanDegrees":1.5}},
+                        "rowBoundaries":"unrestricted"
+                      },
+                      {"recordType":"target","operations":["get","list"],"readableFields":["label"],"rowBoundaries":"unrestricted"},
+                      {"recordType":"site-link","operations":["get","list"],"readableFields":["site","target"],"rowBoundaries":"unrestricted"}
+                    ]
+                  }
+                }
+              }
+            }"#,
+        )
+        .expect("bbox path fixture parses");
+        let registry = crate::compiler::compile_project(
+            &project,
+            &[],
+            crate::compiler::CompileProfile::Authoring,
+        )
+        .expect("bbox path fixture compiles");
+        let site_table = format!(
+            "registry_data.{}",
+            registry.entities()["site"].physical_table
+        );
+        let legacy = ExpectedManagedCatalog::compiled(&registry).legacy_policy_layout(&registry);
+        let site_path_policies: Vec<_> = legacy
+            .policies
+            .iter()
+            .filter(|policy| {
+                policy.table == site_table && policy.name.starts_with("registry_path_rls_")
+            })
+            .collect();
+        assert!(!site_path_policies.is_empty());
+        for policy in site_path_policies {
+            assert_eq!(policy.role, ManagedPolicyRole::Public, "{}", policy.name);
+        }
+        let site_record_policies: Vec<_> = legacy
+            .policies
+            .iter()
+            .filter(|policy| policy.table == site_table && policy.name.starts_with("registry_rls_"))
+            .collect();
+        assert!(!site_record_policies.is_empty());
+        for policy in site_record_policies {
+            assert_eq!(policy.role, ManagedPolicyRole::Runtime, "{}", policy.name);
+        }
+    }
+
+    #[test]
     fn v059_predecessor_inventory_differs_only_by_hook_function_and_delivery_deletes() {
         let registry = minimal_compiled_registry();
         let compiled = ExpectedManagedCatalog::compiled(&registry);
@@ -2905,6 +4084,8 @@ mod tests {
             column_privileges: compiled.column_privileges.clone(),
             policies: compiled.policies.clone(),
             membership_locks: MembershipLocks::Current,
+            policy_layout: compiled.policy_layout,
+            policy_roles: compiled.policy_roles.clone(),
         };
         assert_eq!(predecessor, expected_predecessor);
 

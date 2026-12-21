@@ -90,6 +90,7 @@ async fn catalog_column_acl_closure_rejects_extra_history_head_column_update() {
     let database = TestDatabase::create(4).await;
     let (migration, migration_task) = database.connect_migration().await;
     let registry = compiled_registry();
+    database.provision_policy_roles(&registry).await;
     install_compiled_schema(&migration, &registry, &database.runtime_role)
         .await
         .expect("compiled schema installs with history foundation");

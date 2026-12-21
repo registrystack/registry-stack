@@ -166,6 +166,7 @@ impl SeriesFixture {
     async fn start(districts: &[&str], rounding_base: u64) -> Self {
         let compiled = compile_source(&registry_source(districts, rounding_base));
         let database = TestDatabase::create(4).await;
+        database.provision_policy_roles(&compiled).await;
         let (migration, migration_task) = database.connect_migration().await;
         install_compiled_schema(&migration, &compiled, &database.runtime_role)
             .await
@@ -1491,6 +1492,7 @@ fn source_with_owner_and_measures(
 async fn start_rich_fixture(source: Value) -> SeriesFixture {
     let compiled = compile_source(&source);
     let database = TestDatabase::create(4).await;
+    database.provision_policy_roles(&compiled).await;
     let (migration, migration_task) = database.connect_migration().await;
     install_compiled_schema(&migration, &compiled, &database.runtime_role)
         .await

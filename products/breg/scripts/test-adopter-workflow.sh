@@ -40,6 +40,13 @@ cleanup() {
       -c "DROP DATABASE IF EXISTS \"$adopter_database_to_drop\" WITH (FORCE);" >/dev/null 2>&1 || true
   done
   if [[ -n "${adopter_migration_role:-}" && -n "${adopter_runtime_role:-}" && -n "${adopter_author_role:-}" ]]; then
+    derived_roles=$(psql "$adopter_admin_url" -v ON_ERROR_STOP=1 -tAq \
+      -c "SELECT g.rolname::text FROM pg_catalog.pg_auth_members m JOIN pg_catalog.pg_roles member ON member.oid = m.member JOIN pg_catalog.pg_roles g ON g.oid = m.roleid WHERE member.rolname = '$adopter_runtime_role' AND (g.rolname ~ ('^${adopter_runtime_role}__p_[0-9a-f]{16}$') OR g.rolname ~ '^breg_p_[0-9a-f]{16}$') ORDER BY g.rolname;" 2>/dev/null || true)
+    while IFS= read -r derived_role; do
+      [[ -n "$derived_role" ]] || continue
+      psql "$adopter_admin_url" -v ON_ERROR_STOP=1 -q \
+        -c "DROP ROLE IF EXISTS \"$derived_role\";" >/dev/null 2>&1 || true
+    done <<<"$derived_roles"
     psql "$adopter_admin_url" -v ON_ERROR_STOP=1 -q \
       -c "DROP ROLE IF EXISTS \"$adopter_author_role\"; DROP ROLE IF EXISTS \"$adopter_runtime_role\"; DROP ROLE IF EXISTS \"$adopter_migration_role\";" >/dev/null 2>&1 || true
   fi
@@ -417,6 +424,38 @@ write_database_url_secrets() {
   printf '%s' "$migration_url" >"$temporary_root/secrets/$migration_secret"
 }
 
+provision_policy_roles() {
+  local project_dir=$1
+  local runtime_config=$2
+  local plan_file="$temporary_root/policy-roles-plan.json"
+  local sql_file="$temporary_root/policy-roles.sql"
+  "$bregctl" --format json provision "$project_dir" --runtime-config "$runtime_config" --print-sql >"$plan_file"
+  python3 - "$plan_file" "$sql_file" <<'PY'
+import json
+import sys
+
+report = json.load(open(sys.argv[1], encoding="utf-8"))
+statements = [item for item in report.get("statements", []) if item.get("step") == "role.policy"]
+lines = []
+for item in statements:
+    sql = item["sql"]
+    # Provision each role idempotently while always enforcing its membership grant.
+    parts = [part.strip() for part in sql.split(";") if part.strip()]
+    for part in parts:
+        if part.startswith("CREATE ROLE "):
+            escaped = part.replace("'", "''")
+            lines.append(
+                f"DO $$ BEGIN EXECUTE '{escaped}'; EXCEPTION WHEN duplicate_object THEN NULL; END $$;"
+            )
+        else:
+            lines.append(part + ";")
+open(sys.argv[2], "w", encoding="utf-8").write("\n".join(lines) + "\n")
+PY
+  if [[ -s "$sql_file" ]]; then
+    psql "$adopter_admin_url" -v ON_ERROR_STOP=1 -q -f "$sql_file"
+  fi
+}
+
 provision_adopter_database() {
   local database=$1
   local admin_database_url
@@ -663,6 +702,7 @@ PY
   done
 )
 
+provision_policy_roles "$fixture" "$temporary_root/runtime-test-v1.yaml"
 run_json "$temporary_root/schema-test-v1.json" test "$fixture" \
   --runtime-config "$temporary_root/runtime-test-v1.yaml" \
   --credentials "$temporary_root/schema-test-credentials.yaml" \
@@ -786,6 +826,7 @@ if (
 ):
     raise SystemExit(f"successor was not the expected additive field change: {changes}")
 PY
+provision_policy_roles "$temporary_root/project-v2" "$temporary_root/runtime-test-v2.yaml"
 run_json "$temporary_root/schema-test-v2.json" test "$temporary_root/project-v2" \
   --runtime-config "$temporary_root/runtime-test-v2.yaml" \
   --credentials "$temporary_root/schema-test-credentials.yaml" \
@@ -1056,6 +1097,7 @@ PY
 render_runtime_config "$temporary_root/runtime-test-v3.yaml" "$temporary_root/empty-package-root" 60000 \
   "secret:file/schema-test-v3-runtime-url" "secret:file/schema-test-v3-migration-url" "127.0.0.1:0"
 reviewed_candidate_args=("$temporary_root/project-v3" --baseline-package "$temporary_root/build-v2/package")
+provision_policy_roles "$temporary_root/project-v3" "$temporary_root/runtime-test-v3.yaml"
 if run_json "$temporary_root/missing-review-v3.json" test "${reviewed_candidate_args[@]}" \
   --runtime-config "$temporary_root/runtime-test-v3.yaml" --credentials "$temporary_root/schema-test-credentials.yaml" \
   --output "$temporary_root/schema-test-receipt-v3.json"; then

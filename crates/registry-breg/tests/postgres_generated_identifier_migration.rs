@@ -54,6 +54,7 @@ async fn reviewed_activation_preserves_and_reserves_an_empty_retained_identifier
     let candidate = successor.registry();
     seed_retained_rows(&database, initial.registry(), &active).await;
 
+    database.provision_policy_roles(candidate).await;
     let interrupted = apply_verified_package(
         apply_request(
             &database,
@@ -583,6 +584,7 @@ fn publish_and_load(prepared: registry_breg::package::PreparedPackage) -> Verifi
 }
 
 async fn schema_fingerprint(database: &TestDatabase, registry: &CompiledRegistry) -> String {
+    database.provision_policy_roles(registry).await;
     let (mut migration, task) = database.connect_migration().await;
     let transaction = migration
         .transaction()
@@ -611,6 +613,7 @@ async fn apply(
     package: &VerifiedPackage,
     precondition: ApplyPrecondition<'_>,
 ) -> registry_breg::migration::Result<ExpectedRegistryIdentity> {
+    database.provision_policy_roles(package.registry()).await;
     apply_verified_package(apply_request(database, package, precondition)).await
 }
 

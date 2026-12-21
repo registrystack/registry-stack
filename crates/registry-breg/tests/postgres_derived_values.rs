@@ -36,6 +36,7 @@ const SECRET_CANARY: &str = "derived-secret-canary-must-not-escape";
 async fn real_postgres_derived_values_enforce_declared_contracts() {
     let registry = Arc::new(compiled_registry());
     let database = TestDatabase::create(4).await;
+    database.provision_policy_roles(&registry).await;
     let (migration, migration_task) = database.connect_migration().await;
     install_compiled_schema(&migration, &registry, &database.runtime_role)
         .await

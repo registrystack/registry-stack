@@ -47,7 +47,9 @@ use crate::query_binding::{CursorBindingQuery, CursorBindingReferences};
 use crate::record_profile::{self, RecordRepresentation};
 
 use super::cancellation::QueryCancellationGuard;
-use super::context::{begin_registry_transaction, install_record_claims};
+use super::context::{
+    begin_record_read_transaction, begin_registry_transaction, install_record_claims,
+};
 use super::{
     begin_record_transaction, install_spatial_bbox_context, validate_field_value, ClaimContext,
     ExpectedRegistryIdentity, RegistryLockKey, RowBoundaryContext, RuntimePool, SpatialBboxContext,
@@ -344,7 +346,7 @@ impl PostgresRecordReadService {
         let mut session = QueryCancellationGuard::new(self.pool.clone(), client);
         // Keep the package lock and the ordinary read transaction semantics
         // until all retained projections have been access logged.
-        let transaction = begin_registry_transaction(
+        let mut transaction = begin_registry_transaction(
             session.client(),
             self.lock_key,
             self.lock_timeout,
@@ -352,6 +354,7 @@ impl PostgresRecordReadService {
         )
         .await
         .map_err(|_| ReadServiceError::Unavailable)?;
+        let source_view_has_revision = transaction.source_view_has_revision();
         let mut reads = Vec::new();
         let mut retained = true;
         for (index, request) in requests.iter().enumerate() {
@@ -362,11 +365,18 @@ impl PostgresRecordReadService {
                 }
                 continue;
             };
-            install_record_claims(transaction.transaction(), &self.expected, &claims)
+            transaction
+                .install_record_claims_as_role(&self.expected, &claims)
                 .await
                 .map_err(|_| ReadServiceError::Unavailable)?;
             let materialized = match self
-                .read_rows_in(transaction.transaction(), request, &claims, &plan)
+                .read_rows_in(
+                    transaction.transaction(),
+                    source_view_has_revision,
+                    request,
+                    &claims,
+                    &plan,
+                )
                 .await
             {
                 Ok(value) => value,
@@ -384,6 +394,10 @@ impl PostgresRecordReadService {
             }
         }
         if retained {
+            transaction
+                .reset_policy_role()
+                .await
+                .map_err(|_| ReadServiceError::Unavailable)?;
             for (request, claims, plan, _, read) in &reads {
                 if read.result_count != 0 {
                     let id = target_record(&request.kind).ok_or(ReadServiceError::Unavailable)?;
@@ -547,7 +561,7 @@ impl PostgresRecordReadService {
         claims: &ClaimContext,
         plan: &ReadPlan,
     ) -> Result<MaterializedRead, ReadServiceError> {
-        let transaction = begin_record_transaction(
+        let mut transaction = begin_record_read_transaction(
             client,
             self.lock_key,
             self.lock_timeout,
@@ -556,14 +570,25 @@ impl PostgresRecordReadService {
         )
         .await
         .map_err(|_| ReadServiceError::Unavailable)?;
+        let source_view_has_revision = transaction.source_view_has_revision();
         let materialized = self
-            .read_rows_in(transaction.transaction(), request, claims, plan)
+            .read_rows_in(
+                transaction.transaction(),
+                source_view_has_revision,
+                request,
+                claims,
+                plan,
+            )
             .await?;
         let ids = materialized
             .rows
             .iter()
             .map(|row| row.id.clone())
             .collect::<Vec<_>>();
+        transaction
+            .reset_policy_role()
+            .await
+            .map_err(|_| ReadServiceError::Unavailable)?;
         self.log_reads(transaction.transaction(), request, plan, &ids)
             .await?;
         transaction
@@ -576,6 +601,7 @@ impl PostgresRecordReadService {
     async fn read_rows_in(
         &self,
         transaction: &tokio_postgres::Transaction<'_>,
+        source_view_has_revision: bool,
         request: &RecordReadRequest,
         claims: &ClaimContext,
         plan: &ReadPlan,
@@ -614,6 +640,16 @@ impl PostgresRecordReadService {
         } else {
             request.selected_fields.iter().cloned().collect::<Vec<_>>()
         };
+        let lookup_fields: Vec<&str> = match &request.kind {
+            RecordReadKind::Lookup { selector } => selector
+                .values
+                .iter()
+                .map(|value| value.field_id.as_str())
+                .collect(),
+            _ => Vec::new(),
+        };
+        let disclosure = crate::disclosure::plan(&plan.entity, claims.access_profile());
+        let field_conditions = field_withholding_conditions(&disclosure);
         let relations = if let Some(path) = &plan.read_path {
             let root_id = match &request.kind {
                 RecordReadKind::Relationship {
@@ -633,13 +669,19 @@ impl PostgresRecordReadService {
                 root_id,
                 query,
                 &selected_fields,
+                source_view_has_revision,
+                &lookup_fields,
             )?
         } else {
-            ReadRelations::collection(&plan.entity, query, &selected_fields)?
+            ReadRelations::collection(
+                &plan.entity,
+                query,
+                &selected_fields,
+                source_view_has_revision,
+                &lookup_fields,
+            )?
         };
         let mut projection = projection(&plan.entity, &relations, &selected_fields, query)?;
-        let disclosure = crate::disclosure::plan(&plan.entity, claims.access_profile());
-        let field_conditions = field_withholding_conditions(&disclosure);
         for (index, condition) in field_conditions.iter().enumerate() {
             let when = disclosure_when_sql(&plan.entity, &relations, condition)?;
             let column = disclosure_flag_column(index);
@@ -650,13 +692,13 @@ impl PostgresRecordReadService {
         let mut total_count = None;
         let rows = match plan.operation {
             Operation::Get => {
-                let sql = format!(
+                let sql = relations.with_cte(format!(
                     "SELECT {projection}
                      FROM {}
                      WHERE {} = $1::text::uuid
                      LIMIT 1",
                     relations.from_sql, relations.id_expression,
-                );
+                ));
                 let record_id =
                     target_record(&request.kind).ok_or(ReadServiceError::Unavailable)?;
                 #[cfg(feature = "postgres-test")]
@@ -891,7 +933,7 @@ impl PostgresRecordReadService {
             .ok_or(super::PostgresKernelError::RegistryUnavailable)?;
         let client = self.pool.get().await?;
         let mut session = QueryCancellationGuard::new(self.pool.clone(), client);
-        let guarded = begin_registry_transaction(
+        let mut guarded = begin_registry_transaction(
             session.client(),
             self.lock_key,
             self.lock_timeout,
@@ -902,7 +944,11 @@ impl PostgresRecordReadService {
             .set_statement_budget(MEMBERSHIP_STATEMENT_TIMEOUT)
             .await?;
         guarded
-            .install_membership_context(principal, &check.profile, &self.expected.activation_id)
+            .install_membership_context_as_role(
+                principal,
+                &check.profile,
+                &self.expected.activation_id,
+            )
             .await?;
         let request = &check.request;
         let helper = crate::membership::mandate_function_name(request.mandate_source.as_str());
@@ -916,6 +962,7 @@ impl PostgresRecordReadService {
                 &[&request.actor.subject, &request.party],
             )
             .await?;
+        guarded.reset_policy_role().await?;
         guarded.commit().await?;
         session.disarm();
 
@@ -1018,7 +1065,7 @@ impl PostgresRecordReadService {
                 .await
                 .map_err(|_| ReadServiceError::Unavailable)?;
             let mut session = QueryCancellationGuard::new(self.pool.clone(), client);
-            let guarded = begin_registry_transaction(
+            let mut guarded = begin_registry_transaction(
                 session.client(),
                 self.lock_key,
                 self.lock_timeout,
@@ -1030,7 +1077,6 @@ impl PostgresRecordReadService {
                 .set_statement_budget(MEMBERSHIP_STATEMENT_TIMEOUT)
                 .await
                 .map_err(|_| ReadServiceError::Unavailable)?;
-            let transaction = guarded.transaction();
             for (key_record_type, group_sources) in sources_by_key_type {
                 if let Some((after_type, _)) = &after {
                     if key_record_type < after_type.as_str() {
@@ -1050,7 +1096,7 @@ impl PostgresRecordReadService {
                         continue;
                     };
                     guarded
-                        .install_membership_context(
+                        .install_membership_context_as_role(
                             principal,
                             first_profile,
                             &self.expected.activation_id,
@@ -1059,7 +1105,8 @@ impl PostgresRecordReadService {
                         .map_err(|_| ReadServiceError::Unavailable)?;
                     let helper =
                         crate::membership::parties_function_name(&source.source_record_type);
-                    let rows = transaction
+                    let rows = guarded
+                        .transaction()
                         .query(
                             &format!(
                                 "SELECT party,
@@ -1129,6 +1176,10 @@ impl PostgresRecordReadService {
                     break;
                 }
             }
+            guarded
+                .reset_policy_role()
+                .await
+                .map_err(|_| ReadServiceError::Unavailable)?;
             guarded
                 .commit()
                 .await
@@ -2685,17 +2736,90 @@ fn join_derived_relations(
 pub(crate) struct ReadRelations {
     pub(crate) base_alias: &'static str,
     pub(crate) source_alias: &'static str,
+    pub(crate) source_view_has_revision: bool,
+    pub(crate) has_base_table: bool,
+    pub(crate) cte_sql: Option<String>,
     pub(crate) id_expression: String,
     pub(crate) from_sql: String,
     pub(crate) base_predicates: Vec<String>,
     derived_aliases: BTreeMap<String, String>,
 }
 
+fn is_encrypted_field(entity: &CompiledEntity, field_id: &str) -> bool {
+    entity
+        .stored_fields
+        .iter()
+        .find(|field| field.logical.id == field_id)
+        .is_some_and(|field| field.logical.encryption.is_some())
+}
+
+fn filter_uses_encrypted_field(entity: &CompiledEntity, filter: &ReadFilterExpr) -> bool {
+    match filter {
+        ReadFilterExpr::Binary { left, right, .. } => {
+            filter_uses_encrypted_field(entity, left) || filter_uses_encrypted_field(entity, right)
+        }
+        ReadFilterExpr::Not(expr) | ReadFilterExpr::Group(expr) => {
+            filter_uses_encrypted_field(entity, expr)
+        }
+        ReadFilterExpr::Predicate(predicate) => is_encrypted_field(entity, &predicate.field_id),
+    }
+}
+
+fn needs_base_table(
+    entity: &CompiledEntity,
+    source_view_has_revision: bool,
+    query: Option<&crate::api::CompiledReadQuery>,
+    selected_fields: &[String],
+    lookup_fields: &[&str],
+) -> bool {
+    if !source_view_has_revision {
+        return true;
+    }
+    if selected_fields
+        .iter()
+        .any(|field| is_encrypted_field(entity, field))
+    {
+        return true;
+    }
+    if lookup_fields
+        .iter()
+        .any(|field| is_encrypted_field(entity, field))
+    {
+        return true;
+    }
+    if let Some(query) = query {
+        if query
+            .order
+            .as_ref()
+            .is_some_and(|order| is_encrypted_field(entity, &order.field_id))
+        {
+            return true;
+        }
+        if query
+            .filter
+            .as_ref()
+            .is_some_and(|filter| filter_uses_encrypted_field(entity, filter))
+        {
+            return true;
+        }
+    }
+    false
+}
+
 impl ReadRelations {
-    fn collection(
+    pub(crate) fn with_cte(&self, sql: String) -> String {
+        match &self.cte_sql {
+            Some(cte) => format!("{cte}\n{sql}"),
+            None => sql,
+        }
+    }
+
+    pub(crate) fn collection(
         entity: &CompiledEntity,
         query: Option<&crate::api::CompiledReadQuery>,
         selected_fields: &[String],
+        source_view_has_revision: bool,
+        lookup_fields: &[&str],
     ) -> Result<Self, ReadServiceError> {
         let spatial_query = query.is_some_and(|query| query.spatial.is_some());
         let base_alias = "base_record";
@@ -2705,17 +2829,27 @@ impl ReadRelations {
         {
             return Err(ReadServiceError::Unavailable);
         }
+        let has_base_table = needs_base_table(
+            entity,
+            source_view_has_revision,
+            query,
+            selected_fields,
+            lookup_fields,
+        );
         let id_expression = format!(
             "{source_alias}.{}",
             quote_identifier(&entity.canonical_id.sql_name)
         );
         let mut from_sql = format!(
-            "registry_source.{} AS {source_alias}
-             JOIN registry_data.{} AS {base_alias}
-               ON {base_alias}.record_id = {source_alias}.id",
+            "registry_source.{} AS {source_alias}",
             quote_identifier(&entity.source_relation.sql_name),
-            quote_identifier(&entity.physical_table),
         );
+        if has_base_table {
+            from_sql.push_str(&format!(
+                "\n             JOIN registry_data.{} AS {base_alias}\n               ON {base_alias}.record_id = {source_alias}.id",
+                quote_identifier(&entity.physical_table),
+            ));
+        }
         if spatial_query {
             let candidate_view = crate::physical_names::spatial_candidate_view_name(&entity.id);
             if !valid_physical_identifier(&candidate_view) {
@@ -2737,6 +2871,9 @@ impl ReadRelations {
         Ok(Self {
             base_alias,
             source_alias,
+            source_view_has_revision,
+            has_base_table,
+            cte_sql: None,
             id_expression,
             from_sql,
             base_predicates: Vec::new(),
@@ -2748,9 +2885,10 @@ impl ReadRelations {
         entity: &CompiledEntity,
         required_fields: &[String],
     ) -> Result<Self, ReadServiceError> {
-        Self::collection(entity, None, required_fields)
+        Self::collection(entity, None, required_fields, false, &[])
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn relationship(
         source: &CompiledEntity,
         through: &CompiledEntity,
@@ -2759,6 +2897,8 @@ impl ReadRelations {
         root_id: &str,
         query: Option<&crate::api::CompiledReadQuery>,
         selected_fields: &[String],
+        source_view_has_revision: bool,
+        lookup_fields: &[&str],
     ) -> Result<Self, ReadServiceError> {
         if !valid_canonical_uuid(root_id) {
             return Err(ReadServiceError::Unavailable);
@@ -2770,14 +2910,19 @@ impl ReadRelations {
                 return Err(ReadServiceError::Unavailable);
             }
         }
+        let has_base_table = needs_base_table(
+            target,
+            source_view_has_revision,
+            query,
+            selected_fields,
+            lookup_fields,
+        );
         let base_alias = "base_record";
         let source_alias = "target_source_record";
         let path_source_alias = "path_source_record";
         let path_through_alias = "path_through_record";
-        let source_id = format!(
-            "{path_source_alias}.{}",
-            quote_identifier(&source.canonical_id.sql_name)
-        );
+        let source_id_column = quote_identifier(&source.canonical_id.sql_name);
+        let source_id = format!("{path_source_alias}.{source_id_column}");
         let target_id = format!(
             "{source_alias}.{}",
             quote_identifier(&target.canonical_id.sql_name)
@@ -2786,35 +2931,39 @@ impl ReadRelations {
             source_view_field_expression(through, path_through_alias, &path.source_ref)?;
         let through_target_ref =
             source_view_field_expression(through, path_through_alias, &path.target_ref)?;
+        let cte_sql = format!(
+            "WITH authorized_path_root AS MATERIALIZED (\n    SELECT {source_id_column}\n      FROM registry_source.{}\n     WHERE {source_id_column} = NULLIF(current_setting('registry.read_path_root_id', true), '')::uuid\n)",
+            quote_identifier(&source.source_relation.sql_name),
+        );
         let mut from_sql = format!(
-            "registry_source.{} AS {path_source_alias}
+            "authorized_path_root AS {path_source_alias}
              JOIN registry_source.{} AS {path_through_alias}
                ON {through_source_ref} = {source_id}
              JOIN registry_source.{} AS {source_alias}
-               ON {target_id} = {through_target_ref}
-             JOIN registry_data.{} AS {base_alias}
-               ON {base_alias}.record_id = {target_id}",
-            quote_identifier(&source.source_relation.sql_name),
+               ON {target_id} = {through_target_ref}",
             quote_identifier(&through.source_relation.sql_name),
             quote_identifier(&target.source_relation.sql_name),
-            quote_identifier(&target.physical_table),
         );
+        if has_base_table {
+            from_sql.push_str(&format!(
+                "\n             JOIN registry_data.{} AS {base_alias}\n               ON {base_alias}.record_id = {target_id}",
+                quote_identifier(&target.physical_table),
+            ));
+        }
         let derived_aliases =
             join_derived_relations(&mut from_sql, target, &target_id, query, selected_fields)?;
         Ok(Self {
             base_alias,
             source_alias,
+            source_view_has_revision,
+            has_base_table,
+            cte_sql: Some(cte_sql),
             id_expression: target_id,
             from_sql,
-            base_predicates: vec![
-                format!(
-                    "{source_id} = NULLIF(current_setting('registry.read_path_root_id', true), '')::uuid"
-                ),
-                format!(
-                    "NULLIF(current_setting('registry.read_path_id', true), '') = {}",
-                    sql_quote_literal(&path.id)
-                ),
-            ],
+            base_predicates: vec![format!(
+                "NULLIF(current_setting('registry.read_path_id', true), '') = {}",
+                sql_quote_literal(&path.id)
+            )],
             derived_aliases,
         })
     }
@@ -3104,9 +3253,18 @@ fn projection(
     selected_fields: &[String],
     query: Option<&crate::api::CompiledReadQuery>,
 ) -> Result<String, ReadServiceError> {
+    let revision_expression = if relations.source_view_has_revision {
+        format!(
+            "{}.\"{}\"",
+            relations.source_alias,
+            crate::generated_ddl::SOURCE_VIEW_REVISION_COLUMN
+        )
+    } else {
+        format!("{}.record_revision", relations.base_alias)
+    };
     let mut expressions = vec![
         format!("{}::text", relations.id_expression),
-        format!("{}.record_revision", relations.base_alias),
+        revision_expression,
     ];
     for field in selected_fields {
         let expression = relations.field_expression(entity, field)?;
@@ -3243,19 +3401,21 @@ fn list_sql(
                 )),
             }
         } else {
-            // The base table joins the source view on the record id, and
-            // PostgreSQL does not carry an inequality across that equality.
-            // Repeating the bound on the base table lets a merge join start
-            // its primary key scan at the continuation instead of at the
-            // first record.
             predicates.push(format!(
                 "{} > ${record_parameter}::text::uuid",
                 relations.id_expression
             ));
-            predicates.push(format!(
-                "{}.record_id > ${record_parameter}::text::uuid",
-                relations.base_alias
-            ));
+            if relations.has_base_table {
+                // The base table joins the source view on the record id, and
+                // PostgreSQL does not carry an inequality across that equality.
+                // Repeating the bound on the base table lets a merge join start
+                // its primary key scan at the continuation instead of at the
+                // first record.
+                predicates.push(format!(
+                    "{}.record_id > ${record_parameter}::text::uuid",
+                    relations.base_alias
+                ));
+            }
         }
     }
     let where_sql = where_clause(&predicates);
@@ -3270,20 +3430,20 @@ fn list_sql(
     };
     let limit_parameter = values.len() + 1;
     Ok(ListStatements {
-        page_sql: format!(
+        page_sql: relations.with_cte(format!(
             "SELECT {projection}
              FROM {}
              WHERE {where_sql}
              ORDER BY {order}
              LIMIT ${limit_parameter}::bigint",
             relations.from_sql,
-        ),
-        count_sql: format!(
+        )),
+        count_sql: relations.with_cte(format!(
             "SELECT count(*)::bigint
              FROM {}
              WHERE {count_where_sql}",
             relations.from_sql
-        ),
+        )),
         count_parameters,
         values,
     })
@@ -3355,14 +3515,14 @@ fn lookup_sql(
     let where_sql = predicates.join(" AND ");
     let limit_parameter = values.len() + 1;
     Ok((
-        format!(
+        relations.with_cte(format!(
             "SELECT {projection}
              FROM {}
              WHERE {where_sql}
              ORDER BY {}
              LIMIT ${limit_parameter}::bigint",
             relations.from_sql, relations.id_expression,
-        ),
+        )),
         values,
     ))
 }
@@ -4538,8 +4698,8 @@ mod tests {
             .get("site")
             .expect("compiled entity exists");
         let selected_fields = ["code".to_owned(), "location".to_owned()];
-        let relations =
-            ReadRelations::collection(entity, None, &selected_fields).expect("collection builds");
+        let relations = ReadRelations::collection(entity, None, &selected_fields, false, &[])
+            .expect("collection builds");
         assert!(relations.from_sql.contains("registry_source."));
         assert!(!relations.from_sql.contains("registry_context."));
 
@@ -4615,6 +4775,8 @@ mod tests {
                 continuation: None,
             }),
             &selected_fields,
+            false,
+            &[],
         )
         .expect("spatial collection builds");
         let candidate_view = crate::physical_names::spatial_candidate_view_name("site");
@@ -4850,5 +5012,227 @@ mod evaluation_date_tests {
                 .as_deref(),
             Some("2026-06-05")
         );
+    }
+
+    #[test]
+    fn collection_omits_base_table_self_join_when_source_view_has_revision_and_no_encrypted_fields()
+    {
+        use super::{projection, ReadRelations};
+        let project = parse_project_json(
+            br#"{
+              "apiVersion":"id.registrystack.org/formats/breg/project/v1",
+              "kind":"BRegProject",
+              "project":{"id":"self-join-test","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
+              "datasets":{"test-dataset": {}},
+              "recordTypes":{"person":{"primaryDataset":"test-dataset","route":"persons","mutationMode":"mutable",
+                "fields":[
+                  {"id":"name","type":"string","required":true,"maximumLength":64,"classification":"internal"},
+                  {"id":"national-id","type":"string","required":false,"maximumLength":64,"classification":"restricted","encrypted":true,"lookup":{}}
+                ],
+                "lookups":[{"id":"by-nid","fields":["national-id"]}]
+              }},
+              "accessProfiles":{"reader":{"default":true,"principalClaim":"principal","requiredScopes":"unrestricted",
+                "permissions":{"records":[{"recordType":"person","operations":["get","list","lookup"],"readableFields":["name","national-id"],"lookups":[{"selector":"by-nid","valueOrigin":"request"}],"rowBoundaries":"unrestricted"}]}}}
+            }"#,
+        )
+        .expect("fixture parses");
+        let registry =
+            compile_project(&project, &[], CompileProfile::Authoring).expect("fixture compiles");
+        let entity = registry.entities().get("person").expect("person compiles");
+        let plain = vec!["name".to_owned()];
+
+        let legacy = ReadRelations::collection(entity, None, &plain, false, &[])
+            .expect("legacy collection builds");
+        assert!(legacy.has_base_table);
+        assert!(legacy.from_sql.contains("JOIN registry_data."));
+        let legacy_proj = projection(entity, &legacy, &plain, None).expect("legacy projection");
+        assert!(legacy_proj.contains("base_record.record_revision"));
+
+        let role_scoped = ReadRelations::collection(entity, None, &plain, true, &[])
+            .expect("role-scoped collection builds");
+        assert!(!role_scoped.has_base_table);
+        assert!(!role_scoped.from_sql.contains("JOIN registry_data."));
+        let role_scoped_proj =
+            projection(entity, &role_scoped, &plain, None).expect("role-scoped projection");
+        assert!(role_scoped_proj.contains(&format!(
+            "source_record.\"{}\"",
+            crate::generated_ddl::SOURCE_VIEW_REVISION_COLUMN
+        )));
+
+        let with_encrypted_select = ReadRelations::collection(
+            entity,
+            None,
+            &["name".to_owned(), "national-id".to_owned()],
+            true,
+            &[],
+        )
+        .expect("encrypted select builds");
+        assert!(with_encrypted_select.has_base_table);
+        assert!(with_encrypted_select
+            .from_sql
+            .contains("JOIN registry_data."));
+        let encrypted_proj = projection(
+            entity,
+            &with_encrypted_select,
+            &["name".to_owned(), "national-id".to_owned()],
+            None,
+        )
+        .expect("encrypted projection");
+        assert!(encrypted_proj.contains(&format!(
+            "source_record.\"{}\"",
+            crate::generated_ddl::SOURCE_VIEW_REVISION_COLUMN
+        )));
+
+        let with_encrypted_lookup =
+            ReadRelations::collection(entity, None, &plain, true, &["national-id"])
+                .expect("encrypted lookup builds");
+        assert!(with_encrypted_lookup.has_base_table);
+        assert!(with_encrypted_lookup
+            .from_sql
+            .contains("JOIN registry_data."));
+    }
+
+    #[test]
+    fn list_sql_omits_redundant_base_record_continuation_when_no_base_table() {
+        use super::{list_sql, projection, CompiledQueryKind, ReadRelations};
+        use crate::api::CompiledReadQuery;
+        use crate::cursor::{
+            CursorAdapter, CursorBinding, CursorContinuation, CursorQuery, CursorQueryScope,
+            CursorRepresentation,
+        };
+        let digest = || format!("sha256:{}", "a".repeat(64));
+        let registry = registry("");
+        let entity = registry.entities().get("site").expect("site compiles");
+        let selected = vec!["code".to_owned()];
+        let query = CompiledReadQuery {
+            route_id: "unused".to_owned(),
+            query_operation_id: "unused".to_owned(),
+            kind: CompiledQueryKind::List,
+            cursor_binding: CursorBinding {
+                package_revision: "unused".to_owned(),
+                schema_fingerprint: "unused".to_owned(),
+                registry_revision: "unused".to_owned(),
+                route_id: "unused".to_owned(),
+                query_operation_id: "unused".to_owned(),
+                query_kind: CompiledQueryKind::List,
+                selected_profile: "reader".to_owned(),
+                principal_reference: None,
+                purpose_reference: None,
+                acting_for_reference: None,
+                row_boundary_reference: digest(),
+                projection_reference: digest(),
+                query_reference: digest(),
+                sort_reference: digest(),
+                scope_reference: digest(),
+                page_size: 10,
+                include_count: false,
+                temporal_instant: None,
+                selected_fields: selected.clone(),
+                spatial_reference: None,
+                representation: CursorRepresentation::Json,
+                adapter: CursorAdapter::Native,
+            },
+            cursor_query: CursorQuery {
+                projection: Vec::new(),
+                filter: None,
+                spatial: None,
+                order: None,
+                include_count: false,
+                page_size: 10,
+                temporal_instant: None,
+                scope: CursorQueryScope::Collection {},
+            },
+            projection: Vec::new(),
+            filter: None,
+            spatial: None,
+            order: None,
+            include_count: false,
+            page_size: 10,
+            temporal_instant: None,
+            adapter: CursorAdapter::Native,
+            adapter_origin: None,
+            continuation: Some(CursorContinuation {
+                last_record_id: "00000000-0000-4000-8000-000000000001".to_owned(),
+                sort_value: None,
+            }),
+        };
+
+        let legacy = ReadRelations::collection(entity, Some(&query), &selected, false, &[])
+            .expect("legacy collection");
+        let legacy_sql = list_sql(
+            entity,
+            &legacy,
+            &query,
+            &projection(entity, &legacy, &selected, Some(&query)).unwrap(),
+        )
+        .expect("legacy list sql");
+        assert!(legacy_sql.page_sql.contains("base_record.record_id >"));
+
+        let role_scoped = ReadRelations::collection(entity, Some(&query), &selected, true, &[])
+            .expect("role-scoped collection");
+        let role_scoped_sql = list_sql(
+            entity,
+            &role_scoped,
+            &query,
+            &projection(entity, &role_scoped, &selected, Some(&query)).unwrap(),
+        )
+        .expect("role-scoped list sql");
+        assert!(!role_scoped_sql.page_sql.contains("base_record.record_id >"));
+        assert!(role_scoped_sql.page_sql.contains("source_record.\"id\" >"));
+    }
+
+    #[test]
+    fn relationship_materializes_authorized_path_root_cte() {
+        use super::ReadRelations;
+        let facility_yaml = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../products/breg/examples/facility/registry.yaml"
+        ));
+        let facility_plan = include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../products/breg/examples/facility/plans/correct-address.rhai"
+        ));
+        let asset = crate::contract::ModuleAssetSource {
+            module: None,
+            path: "plans/correct-address.rhai".to_owned(),
+            bytes: facility_plan.to_vec(),
+        };
+        let registry = crate::compiler::compile_project_with_assets(
+            &crate::contract::parse_project_yaml(facility_yaml.as_bytes())
+                .expect("facility parses"),
+            &[],
+            &[asset],
+            CompileProfile::Authoring,
+        )
+        .expect("facility compiles");
+        let source = registry.entities().get("facility").unwrap();
+        let through = registry.entities().get("facility-assignment").unwrap();
+        let target = registry.entities().get("operator").unwrap();
+        let path = source.read_paths.get("operators").unwrap();
+        let root_id = "00000000-0000-4000-8000-000000000001";
+        let selected = vec!["operator-code".to_owned()];
+
+        let rel = ReadRelations::relationship(
+            source,
+            through,
+            target,
+            path,
+            root_id,
+            None,
+            &selected,
+            true,
+            &[],
+        )
+        .expect("relationship builds");
+        let cte = rel.cte_sql.as_deref().expect("cte present");
+        assert!(cte.starts_with("WITH authorized_path_root AS MATERIALIZED ("));
+        assert!(cte.contains("registry.read_path_root_id"));
+        assert!(rel
+            .from_sql
+            .starts_with("authorized_path_root AS path_source_record"));
+        assert!(!rel.from_sql.contains("JOIN registry_data."));
+        assert!(rel
+            .with_cte("SELECT 1".to_owned())
+            .starts_with("WITH authorized_path_root AS MATERIALIZED ("));
     }
 }

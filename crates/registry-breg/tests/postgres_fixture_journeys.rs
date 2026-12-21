@@ -187,6 +187,7 @@ async fn fixture_import_uses_real_ingestion_and_leaves_no_open_authority() {
     let config_path = package.write_runtime_config(&database, &idp);
     let config =
         load_runtime_config(&config_path, DEVELOPMENT_POSTURE).expect("runtime config loads");
+    database.provision_policy_roles(&compiled).await;
     let prepared_database = prepare_schema_test_database_with_connection_configs_for_test(
         &config,
         &package.prepared,
@@ -293,6 +294,7 @@ async fn run_automatic_application_journeys(
     let config_path = package.write_runtime_config(&database, &idp);
     let config =
         load_runtime_config(&config_path, DEVELOPMENT_POSTURE).expect("runtime config loads");
+    database.provision_policy_roles(&compiled).await;
     let prepared_database = prepare_schema_test_database_with_connection_configs_for_test(
         &config,
         &package.prepared,
@@ -522,6 +524,7 @@ async fn fixture_message_journey_writes_reads_and_moves_the_turn() {
     let config_path = package.write_runtime_config_for_actor_kind(&database, &idp, "human");
     let config =
         load_runtime_config(&config_path, DEVELOPMENT_POSTURE).expect("runtime config loads");
+    database.provision_policy_roles(&compiled).await;
     let prepared_database = prepare_schema_test_database_with_connection_configs_for_test(
         &config,
         &package.prepared,
@@ -575,6 +578,7 @@ async fn fixture_test_runs_strict_journeys_through_the_real_postgres_router() {
     let (migration, migration_task) = database.connect_migration().await;
     let (compiled, project_source) = compiled_fixture();
     let registry = Arc::new(compiled);
+    database.provision_policy_roles(&registry).await;
     let expected_catalog = ExpectedManagedCatalog::compiled(&registry);
     install_compiled_schema(&migration, &registry, &database.runtime_role)
         .await
@@ -671,6 +675,7 @@ async fn fixture_test_accepts_the_real_runtime_row_local_constraint_refusal() {
     let (migration, migration_task) = database.connect_migration().await;
     let (compiled, project_source) = compiled_compare_constraint_fixture();
     let registry = Arc::new(compiled);
+    database.provision_policy_roles(&registry).await;
     let expected_catalog = ExpectedManagedCatalog::compiled(&registry);
     install_compiled_schema(&migration, &registry, &database.runtime_role)
         .await
@@ -788,6 +793,7 @@ async fn production_schema_test_setup_failures_identify_configuration_without_se
         }
         let config = load_runtime_config(&config_path, DEVELOPMENT_POSTURE)
             .expect("runtime config shape is valid");
+        database.provision_policy_roles(&compiled).await;
         let prepared_database = prepare_schema_test_database_with_connection_configs_for_test(
             &config,
             &package.prepared,
@@ -883,6 +889,7 @@ reviewAuthorities:
         };
         append_bindings(&path);
         let config = load_runtime_config(&path, DEVELOPMENT_POSTURE).unwrap();
+        database.provision_policy_roles(&compiled).await;
         let database_for_test = prepare_schema_test_database_with_connection_configs_for_test(
             &config,
             &package.prepared,
@@ -893,6 +900,7 @@ reviewAuthorities:
         .unwrap();
         if expected == repeated {
             let serving = TestDatabase::create(8).await;
+            serving.provision_policy_roles(&compiled).await;
             let (migration, task) = serving.connect_migration().await;
             install_compiled_schema(&migration, &compiled, &serving.runtime_role)
                 .await
@@ -964,6 +972,7 @@ async fn production_schema_test_executor_uses_only_prepared_database_and_private
     let first_config_path = package.write_runtime_config(&first, &idp);
     let first_config = load_runtime_config(&first_config_path, DEVELOPMENT_POSTURE)
         .expect("strict runtime config loads");
+    first.provision_policy_roles(&compiled).await;
     let first_database = prepare_schema_test_database_with_connection_configs_for_test(
         &first_config,
         &package.prepared,
@@ -1000,6 +1009,7 @@ async fn production_schema_test_executor_uses_only_prepared_database_and_private
     let second_config_path = package.write_runtime_config(&second, &idp);
     let second_config = load_runtime_config(&second_config_path, DEVELOPMENT_POSTURE)
         .expect("second strict runtime config loads");
+    second.provision_policy_roles(&compiled).await;
     let second_database = prepare_schema_test_database_with_connection_configs_for_test(
         &second_config,
         &package.prepared,
@@ -1034,6 +1044,7 @@ async fn production_schema_test_executor_uses_only_prepared_database_and_private
     let dirty_config_path = package.write_runtime_config(&dirty, &idp);
     let dirty_config = load_runtime_config(&dirty_config_path, DEVELOPMENT_POSTURE)
         .expect("dirty runtime config loads");
+    dirty.provision_policy_roles(&compiled).await;
     assert!(
         prepare_schema_test_database_with_connection_configs_for_test(
             &dirty_config,
@@ -1050,6 +1061,7 @@ async fn production_schema_test_executor_uses_only_prepared_database_and_private
     let wrong_role_config_path = package.write_runtime_config(&wrong_role, &idp);
     let wrong_role_config = load_runtime_config(&wrong_role_config_path, DEVELOPMENT_POSTURE)
         .expect("wrong-role runtime config loads");
+    wrong_role.provision_policy_roles(&compiled).await;
     assert!(
         prepare_schema_test_database_with_connection_configs_for_test(
             &wrong_role_config,
@@ -1067,6 +1079,7 @@ async fn production_schema_test_executor_uses_only_prepared_database_and_private
     let claim_mismatch_config =
         load_runtime_config(&claim_mismatch_config_path, DEVELOPMENT_POSTURE)
             .expect("claim-mismatch runtime config loads");
+    claim_mismatch.provision_policy_roles(&compiled).await;
     let claim_mismatch_database = prepare_schema_test_database_with_connection_configs_for_test(
         &claim_mismatch_config,
         &package.prepared,
@@ -1096,6 +1109,7 @@ async fn production_schema_test_executor_uses_only_prepared_database_and_private
     let substituted_config_path = package.write_runtime_config(&substituted, &idp);
     let substituted_config = load_runtime_config(&substituted_config_path, DEVELOPMENT_POSTURE)
         .expect("substituted runtime config loads");
+    substituted.provision_policy_roles(&compiled).await;
     let substituted_database = prepare_schema_test_database_with_connection_configs_for_test(
         &substituted_config,
         &package.prepared,
@@ -1129,6 +1143,7 @@ async fn production_schema_test_executor_uses_only_prepared_database_and_private
     let terminal_config_path = terminal_package.write_runtime_config(&terminal, &idp);
     let terminal_config = load_runtime_config(&terminal_config_path, DEVELOPMENT_POSTURE)
         .expect("terminal runtime config loads");
+    terminal.provision_policy_roles(&compiled).await;
     let terminal_database = prepare_schema_test_database_with_connection_configs_for_test(
         &terminal_config,
         &terminal_package.prepared,
@@ -1189,6 +1204,7 @@ async fn public_spatial_fixture_schema_test_runs_through_the_production_executor
     let config_path = package.write_spatial_runtime_config(&database, &idp);
     let config = load_runtime_config(&config_path, DEVELOPMENT_POSTURE)
         .expect("spatial runtime config loads");
+    database.provision_policy_roles(&compiled).await;
     let schema_test_database = prepare_schema_test_database_with_connection_configs_for_test(
         &config,
         &package.prepared,
@@ -2055,6 +2071,7 @@ async fn measure_compiled_schema_fingerprint(registry: &registry_breg::CompiledR
             .await
             .expect("administrator provisions temporal exclusion prerequisites");
     }
+    database.provision_policy_roles(registry).await;
     let (migration, migration_task) = database.connect_migration().await;
     let expected_catalog = ExpectedManagedCatalog::compiled(registry);
     install_compiled_schema(&migration, registry, &database.runtime_role)
@@ -2081,6 +2098,7 @@ async fn measure_spatial_compiled_schema_fingerprint(
     )
     .await
     .expect("administrator provisions PostGIS prerequisites");
+    database.provision_policy_roles(registry).await;
     let (migration, migration_task) = database.connect_migration().await;
     let expected_catalog = ExpectedManagedCatalog::compiled(registry);
     install_compiled_schema(&migration, registry, &database.runtime_role)

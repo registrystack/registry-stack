@@ -1279,6 +1279,9 @@ async fn policy_only_snapshot_grant_add_and_remove_apply_without_ddl() {
     );
     let provisional_first = load_package(first.path(), &local_context())
         .expect("initial temporal policy package verifies before fingerprinting");
+    database
+        .provision_policy_roles(provisional_first.registry())
+        .await;
     let transaction = migration
         .transaction()
         .await
@@ -2051,6 +2054,7 @@ async fn reviewed_timer_successor_plan_reports_bounded_activation_preview() {
     let successor = load_package(successor_root.path(), &local_context())
         .expect("reviewed timer successor verifies");
     let audit_before = database.activation_audit_entries().len();
+    database.provision_policy_roles(successor.registry()).await;
     let planned = plan_verified_package(ApplyVerifiedPackageRequest::plan(
         &database.migration_config,
         &successor,
@@ -2477,6 +2481,7 @@ async fn wrong_migration_role_is_refused_before_initial_control_plane_or_ddl() {
     let fixture = PackageFixture::build(None, fingerprint(1), PlanChoice::Schema);
     let package = load_package(fixture.root.path(), &local_context())
         .expect("initial package verifies before role enforcement");
+    database.provision_policy_roles(package.registry()).await;
     let refused = apply_verified_package(ApplyVerifiedPackageRequest::new(
         &database.runtime_config,
         &package,
@@ -2527,6 +2532,7 @@ async fn a_missing_prerequisite_is_named_by_plan_and_apply_before_maintenance() 
     let timeouts = ApplyTimeouts::new(Duration::from_secs(1), Duration::from_secs(1))
         .expect("test apply timeouts are bounded");
 
+    database.provision_policy_roles(package.registry()).await;
     let planned = plan_verified_package(ApplyVerifiedPackageRequest::plan(
         &database.migration_config,
         &package,
@@ -2576,6 +2582,7 @@ async fn signed_schema_fingerprint_mismatch_is_refused_before_maintenance_and_ne
     let initial_context = fixture.context();
     let package = load_package(fixture.root.path(), &initial_context)
         .expect("production-shaped package verifies before catalog apply");
+    database.provision_policy_roles(package.registry()).await;
     let planned = plan_verified_package(ApplyVerifiedPackageRequest::plan(
         &database.migration_config,
         &package,
@@ -2651,6 +2658,9 @@ async fn a_failed_initial_activation_is_recorded_unapplied_and_plans_as_its_resu
     let fixture = PackageFixture::build(None, fingerprint(7), PlanChoice::Schema);
     let provisional = load_package(fixture.root.path(), &local_context())
         .expect("initial package verifies before its fingerprint is measured");
+    database
+        .provision_policy_roles(provisional.registry())
+        .await;
     let (mut migration, migration_task) = database.connect_migration().await;
     let transaction = migration
         .transaction()
@@ -2806,6 +2816,7 @@ async fn a_failed_initial_activation_is_recorded_unapplied_and_plans_as_its_resu
         .expect("rebuilt package verifies independently");
     assert_ne!(rebuilt.package_digest(), package.package_digest());
     let audit_before = database.activation_audit_entries().len();
+    database.provision_policy_roles(rebuilt.registry()).await;
     let refused = MigrationError::CatalogRefused(
         "recorded initial activation does not match this target; inspect bregctl status and retry the exact pinned package, or preserve this database and provision a separate empty database for a rebuilt initial package",
     );
@@ -2979,6 +2990,7 @@ async fn measure_fresh_compiled_schema(
     database: &TestDatabase,
     registry: &registry_breg::CompiledRegistry,
 ) -> String {
+    database.provision_policy_roles(registry).await;
     let (mut migration, task) = database.connect_migration().await;
     let transaction = migration
         .transaction()
@@ -3016,6 +3028,9 @@ async fn real_postgres_package_startup_apply_failure_and_old_process_are_closed(
     let first = PackageFixture::build(None, fingerprint(1), PlanChoice::Schema);
     let first_for_install = load_package(first.root.path(), &local_context())
         .expect("initial package verifies before database installation");
+    database
+        .provision_policy_roles(first_for_install.registry())
+        .await;
     let initial_fingerprint_transaction = migration
         .transaction()
         .await
@@ -3178,6 +3193,9 @@ async fn real_postgres_package_startup_apply_failure_and_old_process_are_closed(
     let activation_context = local_context();
     let provisional_second = load_package(second.root.path(), &activation_context)
         .expect("successor package verifies before apply");
+    database
+        .provision_policy_roles(provisional_second.registry())
+        .await;
     let transaction = migration
         .transaction()
         .await
@@ -3190,23 +3208,13 @@ async fn real_postgres_package_startup_apply_failure_and_old_process_are_closed(
     }
     let provisional_second_table =
         &provisional_second.registry().entities()["second-record"].physical_table;
-    transaction
-        .batch_execute(&format!(
-            "REVOKE ALL ON TABLE registry_data.{} FROM PUBLIC, \"{}\";
-             GRANT SELECT, INSERT ON TABLE registry_data.{} TO \"{}\";",
-            quote_identifier(provisional_second_table),
-            database.runtime_role.as_str(),
-            quote_identifier(provisional_second_table),
-            database.runtime_role.as_str(),
-        ))
-        .await
-        .expect("target fingerprint transaction installs the exact compiled runtime ACL");
-    reconcile_view_acl_for_fingerprint(
+    registry_breg::postgres::reconcile_compiled_runtime_acl_for_test(
         &transaction,
         provisional_second.registry(),
-        database.runtime_role.as_str(),
+        &database.runtime_role,
     )
-    .await;
+    .await
+    .expect("target fingerprint transaction installs the exact compiled runtime ACL");
     let second_catalog = ExpectedManagedCatalog::compiled(provisional_second.registry());
     let target_schema =
         managed_schema_fingerprint(&transaction, &database.runtime_role, &second_catalog)
@@ -3748,6 +3756,9 @@ async fn successor_apply_refuses_to_strand_retained_webhook_work() {
     let first = PackageFixture::build(None, fingerprint(1), PlanChoice::HookSchema);
     let provisional_first = load_package(first.root.path(), &local_context())
         .expect("initial hook package verifies before fingerprinting");
+    database
+        .provision_policy_roles(provisional_first.registry())
+        .await;
     let transaction = migration
         .transaction()
         .await
@@ -3894,24 +3905,16 @@ async fn successor_apply_refuses_to_strand_retained_webhook_work() {
             .await
             .expect("successor additive DDL applies for fingerprinting");
     }
-    let second_table = &provisional_second.registry().entities()["second-record"].physical_table;
-    transaction
-        .batch_execute(&format!(
-            "REVOKE ALL ON TABLE registry_data.{} FROM PUBLIC, \"{}\";
-             GRANT SELECT, INSERT ON TABLE registry_data.{} TO \"{}\";",
-            quote_identifier(second_table),
-            database.runtime_role.as_str(),
-            quote_identifier(second_table),
-            database.runtime_role.as_str(),
-        ))
-        .await
-        .expect("successor fingerprint transaction installs target runtime ACL");
-    reconcile_view_acl_for_fingerprint(
+    database
+        .provision_policy_roles(provisional_second.registry())
+        .await;
+    registry_breg::postgres::reconcile_compiled_runtime_acl_for_test(
         &transaction,
         provisional_second.registry(),
-        database.runtime_role.as_str(),
+        &database.runtime_role,
     )
-    .await;
+    .await
+    .expect("successor fingerprint transaction installs target runtime ACL");
     let second_catalog = ExpectedManagedCatalog::compiled(provisional_second.registry());
     let second_fingerprint =
         managed_schema_fingerprint(&transaction, &database.runtime_role, &second_catalog)
@@ -4580,6 +4583,7 @@ async fn apply_package(
 ) -> registry_breg::migration::Result<ExpectedRegistryIdentity> {
     let timeouts = ApplyTimeouts::new(lock_timeout, statement_timeout)
         .expect("test apply timeouts are bounded");
+    database.provision_policy_roles(package.registry()).await;
     apply_verified_package(ApplyVerifiedPackageRequest::new(
         &database.migration_config,
         package,
@@ -4600,6 +4604,7 @@ async fn apply_package_with_event_destination_compatibility(
 ) -> registry_breg::migration::Result<ExpectedRegistryIdentity> {
     let timeouts = ApplyTimeouts::new(Duration::from_secs(1), Duration::from_secs(1))
         .expect("test apply timeouts are bounded");
+    database.provision_policy_roles(package.registry()).await;
     apply_verified_package(
         ApplyVerifiedPackageRequest::new(
             &database.migration_config,
@@ -4967,7 +4972,7 @@ async fn wait_for_blocked_apply_backend(
     migration_role: &str,
     blocker_pid: i32,
 ) -> i32 {
-    tokio::time::timeout(Duration::from_secs(2), async {
+    tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             let rows = client
                 .query(
@@ -5217,6 +5222,129 @@ fn predecessor_load_error(root: &Path, context: &PackageLoadContext) -> PackageE
     load_predecessor_package(root, context)
         .err()
         .expect("predecessor package is refused")
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reconcile_rebinds_policy_role_even_when_comment_marker_matches() {
+    let database = TestDatabase::create(1).await;
+    database
+        .admin
+        .batch_execute("CREATE EXTENSION btree_gist")
+        .await
+        .expect("administrator installs prerequisite");
+    let first = publish_temporal_policy_package(
+        None,
+        fingerprint(1),
+        temporal_policy_module_bytes_with(true, "", ""),
+        PackageMigrationPlanInput::InitialCompiledDdl,
+    );
+    let provisional = load_package(first.path(), &local_context())
+        .expect("initial package verifies before fingerprinting");
+    let first_fingerprint = measure_fresh_compiled_schema(&database, provisional.registry()).await;
+    rewrite_unsigned(first.path(), |manifest| {
+        manifest.schema_fingerprint.clone_from(&first_fingerprint);
+    });
+    let verified = load_package(first.path(), &local_context())
+        .expect("initial package reloads with exact fingerprint");
+    apply_package(
+        &database,
+        &verified,
+        ApplyPrecondition::InitialActivation,
+        Duration::from_secs(1),
+        Duration::from_secs(5),
+    )
+    .await
+    .expect("initial package activates");
+    let (migration, migration_task) = database.connect_migration().await;
+
+    let row = migration
+        .query_one(
+            "SELECT c.relname,
+                    p.polname,
+                    pg_catalog.obj_description(p.oid, 'pg_policy'),
+                    ARRAY(
+                        SELECT r.rolname::text
+                          FROM pg_catalog.unnest(p.polroles) AS role_oid
+                          JOIN pg_catalog.pg_roles r ON r.oid = role_oid
+                         ORDER BY r.rolname
+                    )
+               FROM pg_catalog.pg_policy p
+               JOIN pg_catalog.pg_class c ON c.oid = p.polrelid
+               JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+              WHERE n.nspname = 'registry_data'
+                AND p.polroles <> ARRAY[0::oid]
+              ORDER BY c.relname, p.polname
+              LIMIT 1",
+            &[],
+        )
+        .await
+        .expect("at least one role-scoped policy exists");
+    let table_name: String = row.get(0);
+    let policy_name: String = row.get(1);
+    let marker: Option<String> = row.get(2);
+    let expected_roles: Vec<String> = row.get(3);
+    assert!(marker.is_some());
+    assert!(!expected_roles.is_empty());
+
+    migration
+        .batch_execute(&format!(
+            "ALTER POLICY {} ON registry_data.{} TO PUBLIC;",
+            quote_identifier(&policy_name),
+            quote_identifier(&table_name),
+        ))
+        .await
+        .expect("test alters policy role to PUBLIC without changing comment marker");
+
+    let drifted_marker: Option<String> = migration
+        .query_one(
+            "SELECT pg_catalog.obj_description(p.oid, 'pg_policy')
+               FROM pg_catalog.pg_policy p
+               JOIN pg_catalog.pg_class c ON c.oid = p.polrelid
+               JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+              WHERE n.nspname = 'registry_data'
+                AND c.relname = $1
+                AND p.polname = $2",
+            &[&table_name, &policy_name],
+        )
+        .await
+        .expect("drifted policy remains inspectable")
+        .get(0);
+    assert_eq!(drifted_marker, marker);
+
+    registry_breg::postgres::reconcile_compiled_runtime_acl_for_test(
+        &migration,
+        verified.registry(),
+        &database.runtime_role,
+    )
+    .await
+    .expect("ACL reconciliation rebinds drifted policy role");
+
+    let rebound_roles: Vec<String> = migration
+        .query_one(
+            "SELECT CASE
+                        WHEN p.polroles = ARRAY[0::oid] THEN ARRAY[]::text[]
+                        ELSE ARRAY(
+                            SELECT r.rolname::text
+                              FROM pg_catalog.unnest(p.polroles) AS role_oid
+                              JOIN pg_catalog.pg_roles r ON r.oid = role_oid
+                             ORDER BY r.rolname
+                        )
+                    END
+               FROM pg_catalog.pg_policy p
+               JOIN pg_catalog.pg_class c ON c.oid = p.polrelid
+               JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+              WHERE n.nspname = 'registry_data'
+                AND c.relname = $1
+                AND p.polname = $2",
+            &[&table_name, &policy_name],
+        )
+        .await
+        .expect("rebound policy remains inspectable")
+        .get(0);
+    assert_eq!(rebound_roles, expected_roles);
+
+    migration_task.abort();
+    database.cleanup().await;
 }
 
 fn fingerprint(byte: u8) -> String {

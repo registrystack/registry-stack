@@ -10,7 +10,7 @@ pub(super) type ReleasedRecords = BTreeMap<String, BTreeSet<Uuid>>;
 
 /// The projected fields and the Records whose current row they read.
 pub(super) async fn fields(
-    tx: &Transaction<'_>,
+    guarded: &mut crate::postgres::GuardedTransaction<'_>,
     registry: &CompiledRegistry,
     document: &ProposalDocument,
     authority: &ProposalAuthority,
@@ -85,7 +85,7 @@ pub(super) async fn fields(
             ))
             .map_err(workflow_error)?;
         let targets = proposal_store::load_targets(
-            tx,
+            guarded.transaction(),
             &document.action_id,
             document.proposal_id,
             i64::from(frozen.version().get()),
@@ -120,11 +120,17 @@ pub(super) async fn fields(
                     return Err(MutationError::PreconditionFailed);
                 }
                 Value::Array(
-                    super::forms::items(tx, document, Some(form), None, &proposal.additional_forms)
-                        .await?
-                        .into_iter()
-                        .filter(|item| item.get("input").is_some())
-                        .collect(),
+                    super::forms::items(
+                        guarded.transaction(),
+                        document,
+                        Some(form),
+                        None,
+                        &proposal.additional_forms,
+                    )
+                    .await?
+                    .into_iter()
+                    .filter(|item| item.get("input").is_some())
+                    .collect(),
                 )
             }
 
@@ -134,7 +140,7 @@ pub(super) async fn fields(
                     .ok_or(MutationError::PreconditionFailed)?;
                 let mut items = Vec::new();
                 for addition in crate::attachment_store::additions::metadata(
-                    tx,
+                    guarded.transaction(),
                     &document.action_id,
                     document.proposal_id,
                     i64::from(frozen.version().get()),
@@ -163,7 +169,7 @@ pub(super) async fn fields(
                     .ok_or(MutationError::PreconditionFailed)?;
                 if let Some(manifest) = frozen.attachments().get(slot) {
                     crate::attachment_store::require_frozen_reference(
-                        tx,
+                        guarded.transaction(),
                         &document.action_id,
                         document.proposal_id,
                         document.header.submission_version,
@@ -210,7 +216,7 @@ pub(super) async fn fields(
                     .get(target)
                     .ok_or(MutationError::PreconditionFailed)?;
                 require_fields(record, std::slice::from_ref(field))?;
-                install_disclosure(tx, record).await?;
+                install_disclosure(guarded.transaction(), record).await?;
                 match frozen.inputs().get(input) {
                     // An omitted optional reference names no Record, and the
                     // compiler declares this context field nullable for it.
@@ -221,8 +227,20 @@ pub(super) async fn fields(
                             .as_str()
                             .and_then(|id| Uuid::parse_str(id).ok())
                             .ok_or(MutationError::PreconditionFailed)?;
-                        let row = load_proposal_row(tx, entity, id, false).await?;
-                        require_snapshot(tx, entity, record, authority, id, &row.data).await?;
+                        guarded
+                            .switch_policy_role(
+                                crate::generated_ddl::PolicyRoleKind::Record,
+                                record.context.access_profile(),
+                            )
+                            .await
+                            .map_err(|_| MutationError::Unavailable)?;
+                        let row =
+                            load_proposal_row(guarded.transaction(), entity, id, false).await?;
+                        require_snapshot(guarded, entity, record, authority, id, &row.data).await?;
+                        guarded
+                            .reset_policy_role()
+                            .await
+                            .map_err(|_| MutationError::Unavailable)?;
                         released.entry(target.clone()).or_default().insert(id);
                         let optional = !entity
                             .fields
@@ -252,7 +270,7 @@ pub(super) async fn fields(
                     .get(record_type)
                     .ok_or(MutationError::PreconditionFailed)?;
                 require_fields(record, fields)?;
-                install_disclosure(tx, record).await?;
+                install_disclosure(guarded.transaction(), record).await?;
                 let mut changes = Vec::new();
                 for target in targets
                     .iter()
@@ -267,9 +285,22 @@ pub(super) async fn fields(
                     // visibility. A moved or erased row cannot disclose its
                     // formerly visible values through a retained Proposal.
                     if target.operation == Operation::Patch || document.header.state == "applied" {
-                        row = load_proposal_row(tx, entity, target.record_id, false).await?;
+                        guarded
+                            .switch_policy_role(
+                                crate::generated_ddl::PolicyRoleKind::Record,
+                                record.context.access_profile(),
+                            )
+                            .await
+                            .map_err(|_| MutationError::Unavailable)?;
+                        row = load_proposal_row(
+                            guarded.transaction(),
+                            entity,
+                            target.record_id,
+                            false,
+                        )
+                        .await?;
                         require_snapshot(
-                            tx,
+                            guarded,
                             entity,
                             record,
                             authority,
@@ -277,6 +308,10 @@ pub(super) async fn fields(
                             &row.data,
                         )
                         .await?;
+                        guarded
+                            .reset_policy_role()
+                            .await
+                            .map_err(|_| MutationError::Unavailable)?;
                         current = &row.data;
                         released
                             .entry(record_type.clone())
@@ -300,11 +335,18 @@ pub(super) async fn fields(
                         )
                     };
                     if let Some(before) = &target.before {
-                        require_snapshot(tx, entity, record, authority, target.record_id, before)
-                            .await?;
+                        require_snapshot(
+                            guarded,
+                            entity,
+                            record,
+                            authority,
+                            target.record_id,
+                            before,
+                        )
+                        .await?;
                     }
                     require_snapshot(
-                        tx,
+                        guarded,
                         entity,
                         record,
                         authority,
@@ -312,6 +354,10 @@ pub(super) async fn fields(
                         &target.after,
                     )
                     .await?;
+                    guarded
+                        .reset_policy_role()
+                        .await
+                        .map_err(|_| MutationError::Unavailable)?;
                     changes.push(json!({
                         "recordId":target.record_id,"operation":target.operation,
                         "before":target.before.as_ref().map(&visible),
@@ -333,14 +379,19 @@ pub(super) async fn fields(
 /// only existing Records are released. A submission without frozen targets,
 /// or any target the rule refuses, refuses the read whole.
 pub(super) async fn target_reads(
-    tx: &Transaction<'_>,
+    guarded: &mut crate::postgres::GuardedTransaction<'_>,
     registry: &CompiledRegistry,
     document: &ProposalDocument,
     authority: &ProposalAuthority,
     records: &BTreeMap<String, ProposalRecordReadAuthority>,
 ) -> Result<ReleasedRecords, MutationError> {
-    let workflow =
-        proposal_store::load(tx, &document.action_id, document.proposal_id, false).await?;
+    let workflow = proposal_store::load(
+        guarded.transaction(),
+        &document.action_id,
+        document.proposal_id,
+        false,
+    )
+    .await?;
     let frozen = workflow
         .current_proposal()
         .ok_or(MutationError::PreconditionFailed)?;
@@ -354,7 +405,7 @@ pub(super) async fn target_reads(
         return Err(MutationError::PreconditionFailed);
     }
     let targets = proposal_store::load_targets(
-        tx,
+        guarded.transaction(),
         &document.action_id,
         document.proposal_id,
         i64::from(frozen.version().get()),
@@ -400,18 +451,37 @@ pub(super) async fn target_reads(
         let record = records
             .get(&target.entity_id)
             .ok_or(MutationError::PreconditionFailed)?;
-        install_disclosure(tx, record).await?;
+        install_disclosure(guarded.transaction(), record).await?;
         let row;
         let mut current = &target.after;
         if target.operation == Operation::Patch || document.header.state == "applied" {
-            row = load_proposal_row(tx, entity, target.record_id, false).await?;
+            guarded
+                .switch_policy_role(
+                    crate::generated_ddl::PolicyRoleKind::Record,
+                    record.context.access_profile(),
+                )
+                .await
+                .map_err(|_| MutationError::Unavailable)?;
+            row = load_proposal_row(guarded.transaction(), entity, target.record_id, false).await?;
             current = &row.data;
             released
                 .entry(target.entity_id.clone())
                 .or_default()
                 .insert(target.record_id);
         }
-        require_snapshot(tx, entity, record, authority, target.record_id, current).await?;
+        require_snapshot(
+            guarded,
+            entity,
+            record,
+            authority,
+            target.record_id,
+            current,
+        )
+        .await?;
+        guarded
+            .reset_policy_role()
+            .await
+            .map_err(|_| MutationError::Unavailable)?;
         withheld_members(entity, record, current)?;
     }
     Ok(released)
@@ -459,7 +529,7 @@ async fn install_disclosure(
 }
 
 async fn require_snapshot(
-    tx: &Transaction<'_>,
+    guarded: &mut crate::postgres::GuardedTransaction<'_>,
     entity: &CompiledEntity,
     record: &ProposalRecordReadAuthority,
     authority: &ProposalAuthority,
@@ -476,7 +546,17 @@ async fn require_snapshot(
     // Reuse the same generated invoker probes as ordinary reads. Prospective
     // creates have no current table row; their selected values still require
     // today's membership and consent for the snapshot's exact subjects.
-    for probe in crate::membership::row_probes(entity, record.context.access_profile()) {
+    let probes = crate::membership::row_probes(entity, record.context.access_profile());
+    if !probes.is_empty() {
+        guarded
+            .switch_policy_role(
+                crate::generated_ddl::PolicyRoleKind::Record,
+                record.context.access_profile(),
+            )
+            .await
+            .map_err(|_| MutationError::Unavailable)?;
+    }
+    for probe in probes {
         let key = if probe.field == "id" {
             id
         } else {
@@ -487,7 +567,8 @@ async fn require_snapshot(
                 .ok_or(MutationError::PreconditionFailed)?
         };
         let sql = format!("SELECT {}", probe.sql("$1::uuid"));
-        if tx
+        if guarded
+            .transaction()
             .query_one(&sql, &[&key])
             .await
             .map_err(map_database_error)?
@@ -497,7 +578,18 @@ async fn require_snapshot(
             return Err(MutationError::PreconditionFailed);
         }
     }
-    require_proposal_target_snapshot(tx, authority, entity, id, snapshot).await
+    let (kind, profile) = authority.policy_role();
+    guarded
+        .switch_policy_role(kind, profile)
+        .await
+        .map_err(|_| MutationError::Unavailable)?;
+    require_proposal_target_snapshot(guarded.transaction(), authority, entity, id, snapshot)
+        .await?;
+    guarded
+        .reset_policy_role()
+        .await
+        .map_err(|_| MutationError::Unavailable)?;
+    Ok(())
 }
 
 /// The members the profile may not see on `state`. A record the profile

@@ -128,6 +128,9 @@ impl PilotHarness {
         let verified_provisional = load_package(&provisional.root, &provisional_context)
             .expect("exact committed pilot sources prepare a closed Production package");
         assert_eq!(verified_provisional.registry(), &sources.compiled);
+        database
+            .provision_policy_roles(verified_provisional.registry())
+            .await;
         install_compiled_schema(
             &migration,
             verified_provisional.registry(),

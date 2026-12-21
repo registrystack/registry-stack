@@ -646,6 +646,7 @@ async fn setup_lock_order_action_registry() -> (
     let database = TestDatabase::create(10).await;
     let (migration, migration_task) = database.connect_migration().await;
     let registry = Arc::new(compiled_lock_order_action_registry());
+    database.provision_policy_roles(&registry).await;
     install_compiled_schema(&migration, &registry, &database.runtime_role)
         .await
         .expect("migration installs lock-order action schema");
@@ -996,6 +997,7 @@ async fn setup_wide_action_registry() -> (
     let database = TestDatabase::create(10).await;
     let (migration, migration_task) = database.connect_migration().await;
     let registry = Arc::new(compiled_wide_action_registry());
+    database.provision_policy_roles(&registry).await;
     install_compiled_schema(&migration, &registry, &database.runtime_role)
         .await
         .expect("migration installs wide action schema");

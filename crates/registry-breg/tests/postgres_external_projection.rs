@@ -377,6 +377,7 @@ async fn external_projection_purge_previews_then_applies_through_configured_breg
         .expect("external-views example compiles for production");
     let cli = MaintenanceCliFixture::new("external-projection-cli", configured, &database);
     let (migration, migration_task) = database.connect_migration().await;
+    database.provision_policy_roles(&compiled).await;
     let expected = cli
         .activate_package(
             &migration,

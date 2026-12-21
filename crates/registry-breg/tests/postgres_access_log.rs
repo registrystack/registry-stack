@@ -168,6 +168,7 @@ fn compiled_relationships() -> CompiledRegistry {
 async fn setup_relationships() -> (TestDatabase, Router, MockIdp) {
     let database = TestDatabase::create(2).await;
     let registry = Arc::new(compiled_relationships());
+    database.provision_policy_roles(&registry).await;
     let (migration, task) = database.connect_migration().await;
     install_compiled_schema(&migration, &registry, &database.runtime_role)
         .await
@@ -290,6 +291,7 @@ async fn setup_registry_with_verifier(
 ) -> (TestDatabase, Router, MockIdp) {
     let database = TestDatabase::create(2).await;
     let registry = Arc::new(registry);
+    database.provision_policy_roles(&registry).await;
     let (migration, task) = database.connect_migration().await;
     install_compiled_schema(&migration, &registry, &database.runtime_role)
         .await
@@ -1845,6 +1847,7 @@ async fn setup_with_mutations(
 ) -> (TestDatabase, Router, MockIdp, Arc<CompiledRegistry>) {
     let database = TestDatabase::create(4).await;
     let registry = Arc::new(registry);
+    database.provision_policy_roles(&registry).await;
     let (migration, task) = database.connect_migration().await;
     install_compiled_schema(&migration, &registry, &database.runtime_role)
         .await

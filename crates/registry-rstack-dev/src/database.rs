@@ -12,10 +12,11 @@ use anyhow::{anyhow, bail, ensure, Context, Result};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use registry_platform_config::{DatabaseTransport, HostResolver};
 use registry_platform_provision::{
-    admin_config as shared_admin_config, execute_recording_on, plan,
+    admin_config as shared_admin_config, execute_recording_on, plan_with_policy_roles,
     sql::{owned_schema_sql, quote_identifier, quote_literal},
-    verify_logins, AdminConfig, Mode, Plan, Probe, ProductDatabase, ProvisionError,
-    ProvisionTarget, RoleCredential, SchemaLayout, Scope, Spatial, StatementOutcome,
+    verify_logins, AdminConfig, DerivedPolicyRole, Mode, Plan, PolicyRolePlan, Probe,
+    ProductDatabase, ProvisionError, ProvisionTarget, RoleCredential, SchemaLayout, Scope, Spatial,
+    StatementOutcome,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
@@ -625,9 +626,53 @@ impl Database {
         breg: bool,
         requires_postgis: bool,
     ) -> Result<DatabaseUrls> {
+        self.provision_with_policy_roles(label, breg, requires_postgis, &[])
+    }
+
+    pub(super) fn provision_breg(
+        &mut self,
+        label: &str,
+        requires_postgis: bool,
+        access_profiles: &std::collections::BTreeSet<String>,
+    ) -> Result<DatabaseUrls> {
+        let project_key = self
+            .project_key
+            .as_deref()
+            .filter(|_| !is_rehearsal_label(label));
+        let names = Names::new(project_key.unwrap_or(&self.run_id), label);
+        let mut policy_roles = Vec::new();
+        for profile in access_profiles {
+            for kind in ["record", "action", "proposal"] {
+                policy_roles.push(DerivedPolicyRole {
+                    kind: kind.to_owned(),
+                    profile_id: profile.clone(),
+                    role_name: policy_role_name_for(&names.runtime_role, kind, profile),
+                });
+            }
+        }
+        for system_profile in ["system-proposal-apply", "system-record-timer"] {
+            policy_roles.push(DerivedPolicyRole {
+                kind: "system".to_owned(),
+                profile_id: system_profile.to_owned(),
+                role_name: policy_role_name_for(&names.runtime_role, "system", system_profile),
+            });
+        }
+        self.provision_with_policy_roles(label, true, requires_postgis, &policy_roles)
+    }
+
+    pub(super) fn provision_with_policy_roles(
+        &mut self,
+        label: &str,
+        breg: bool,
+        requires_postgis: bool,
+        policy_roles: &[DerivedPolicyRole],
+    ) -> Result<DatabaseUrls> {
         validate_label(label)?;
         if requires_postgis && !breg {
             bail!("PostGIS prerequisites may be provisioned only for a BReg database");
+        }
+        if !policy_roles.is_empty() && !breg {
+            bail!("derived policy roles may be provisioned only for a BReg database");
         }
         let project_key = self
             .project_key
@@ -655,9 +700,14 @@ impl Database {
             migration: RoleCredential::new(&names.migration_role, migration_password.as_str()),
             runtime: RoleCredential::new(&names.runtime_role, runtime_password.as_str()),
         };
-        let plan = plan(
+        let policy_plan = breg.then(|| PolicyRolePlan {
+            roles: policy_roles.to_vec(),
+            derived_prefixes: derived_policy_role_prefixes(&names.runtime_role),
+        });
+        let plan = plan_with_policy_roles(
             &product_database(&names, label, breg, requires_postgis),
             &target,
+            policy_plan.as_ref(),
         )
         .context("cannot plan the PostgreSQL provisioning")?;
         if let Some(admin) = self.provision_admin.clone() {
@@ -676,6 +726,9 @@ impl Database {
                 if let Some(statement) = &batches.bbox_role {
                     self.create_spatial_bbox_role(&spatial_bbox_role(&names), statement)?;
                 }
+                for (name, statement) in &batches.policy_roles {
+                    self.create_policy_role(name, statement)?;
+                }
                 self.create_database(&names, &batches)?;
             }
             self.configure_database(&names, &batches, retained)?;
@@ -690,6 +743,22 @@ impl Database {
             )?,
             transport: self.endpoint.transport,
         })
+    }
+
+    fn create_policy_role(&mut self, name: &str, statement: &str) -> Result<()> {
+        let created = self.execute_admin_operation(
+            statement,
+            "development policy role creation",
+            OPERATION_TIMEOUT,
+        );
+        retain_create_acquisition(
+            &mut self.acquisitions,
+            Acquisition::Role(name.to_owned()),
+            &created,
+        );
+        created
+            .map_err(anyhow::Error::new)
+            .context("cannot create the PostgreSQL derived policy role")
     }
 
     fn provision_verified(
@@ -797,6 +866,9 @@ impl Database {
             self.execute_admin(&alter)?;
         }
         if let Some(statement) = &batches.bbox_role {
+            self.create_if_missing(statement, &SqlState::DUPLICATE_OBJECT)?;
+        }
+        for (_, statement) in &batches.policy_roles {
             self.create_if_missing(statement, &SqlState::DUPLICATE_OBJECT)?;
         }
         self.create_if_missing(&batches.create_database, &SqlState::DUPLICATE_DATABASE)?;
@@ -1257,6 +1329,7 @@ fn product_database(
 /// private.
 struct Batches {
     bbox_role: Option<String>,
+    policy_roles: Vec<(String, String)>,
     create_database: String,
     access: String,
     setup: String,
@@ -1280,7 +1353,8 @@ impl Batches {
             migration: RoleCredential::new(&names.migration_role, migration_password),
             runtime: RoleCredential::new(&names.runtime_role, runtime_password),
         };
-        let plan = plan(&product, &target).context("cannot plan the PostgreSQL provisioning")?;
+        let plan = plan_with_policy_roles(&product, &target, None)
+            .context("cannot plan the PostgreSQL provisioning")?;
         Self::from_plan(&plan)
     }
 
@@ -1301,6 +1375,21 @@ impl Batches {
                 )),
             }
         };
+        let policy_roles = plan
+            .statements()
+            .iter()
+            .filter_map(|statement| {
+                if statement.step != "role.policy" {
+                    return None;
+                }
+                match &statement.probe {
+                    Some(Probe::Role { name, .. }) => {
+                        Some((name.clone(), statement.printable.clone()))
+                    }
+                    _ => None,
+                }
+            })
+            .collect::<Vec<_>>();
         let postgis = printable(&|step, _| step == "extension.postgis");
         let retained_setup = plan
             .statements()
@@ -1319,6 +1408,7 @@ impl Batches {
             .join("; ");
         Ok(Self {
             bbox_role: printable(&|step, _| step == "role.spatial-bbox").pop(),
+            policy_roles,
             create_database: one("database.create")?,
             access: printable(&|step, _| {
                 step.starts_with("database.") && step != "database.create"
@@ -1378,6 +1468,38 @@ fn spatial_bbox_role_for(runtime_role: &str) -> String {
         .map(|byte| format!("{byte:02x}"))
         .collect();
     format!("breg_bbox_{prefix}")
+}
+
+/// Mirrors `registry_breg::generated_ddl::policy_role_name_str`.
+pub(super) fn policy_role_name_for(runtime_role: &str, kind: &str, profile_id: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"breg/policy-role/v1");
+    for part in [runtime_role, kind, profile_id] {
+        hasher.update((part.len() as u64).to_be_bytes());
+        hasher.update(part.as_bytes());
+    }
+    let digest = hasher.finalize();
+    let hex16: String = digest[..8]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let candidate = format!("{runtime_role}__p_{hex16}");
+    if candidate.len() <= 63 {
+        candidate
+    } else {
+        format!("breg_p_{hex16}")
+    }
+}
+
+fn derived_policy_role_prefixes(runtime_role: &str) -> Vec<String> {
+    let mut prefixes = Vec::new();
+    // `<runtime>__p_<16 hex>` fits PostgreSQL's 63-byte identifier limit only
+    // when the runtime role is at most 43 bytes; longer names use `breg_p_`.
+    if runtime_role.len() + 20 <= 63 {
+        prefixes.push(format!("{runtime_role}__p_"));
+    }
+    prefixes.push("breg_p_".to_owned());
+    prefixes
 }
 
 /// The schema BReg's generated spatial SQL reads PostGIS from.
@@ -2439,6 +2561,59 @@ mod tests {
     }
 
     #[test]
+    fn long_runtime_role_plans_with_valid_policy_role_prefix() {
+        let runtime_role = format!("rstack_{}_extra_project_runtime", "0".repeat(32));
+        assert!(runtime_role.len() > 43);
+        let target = ProvisionTarget {
+            database: "rstack_test".to_owned(),
+            migration: RoleCredential::new("rstack_migration", "secret"),
+            runtime: RoleCredential::new(&runtime_role, "secret"),
+        };
+        let policy = PolicyRolePlan {
+            roles: vec![DerivedPolicyRole {
+                kind: "record".to_owned(),
+                profile_id: "reader".to_owned(),
+                role_name: policy_role_name_for(&runtime_role, "record", "reader"),
+            }],
+            derived_prefixes: derived_policy_role_prefixes(&runtime_role),
+        };
+        let product = ProductDatabase {
+            product: "rstack-dev",
+            layout: SchemaLayout::Owned(BREG_SCHEMAS.map(str::to_owned).to_vec()),
+            btree_gist: true,
+            spatial: None,
+        };
+        let planned = plan_with_policy_roles(&product, &target, Some(&policy))
+            .expect("long runtime role must produce a valid derived prefix plan");
+        assert_eq!(policy.derived_prefixes, vec!["breg_p_".to_owned()]);
+        assert!(planned.statements().iter().any(|s| s.step == "role.policy"));
+    }
+
+    #[test]
+    fn policy_role_name_matches_breg() {
+        assert_eq!(
+            policy_role_name_for("abc_runtime", "record", "reader"),
+            "abc_runtime__p_bf6586b2068b1cfd"
+        );
+        assert_eq!(
+            policy_role_name_for(&"r".repeat(44), "record", "reader"),
+            "breg_p_96f4b8948175ce65"
+        );
+        assert_eq!(
+            policy_role_name_for(&"r".repeat(45), "record", "reader"),
+            "breg_p_16fd9c769d1b0d91"
+        );
+        assert_eq!(
+            policy_role_name_for(
+                "rstack_9e563cecd9554dcca89e0615844796bd_breg_test_runtime",
+                "system",
+                "system-record-timer"
+            ),
+            "breg_p_fc0d404addab9c7a"
+        );
+    }
+
+    #[test]
     fn run_object_names_list_every_name_provision_creates() {
         for (label, spatial) in [
             ("breg", true),
@@ -3180,7 +3355,7 @@ pub(crate) mod postgres_tests {
             .runtime
             .block_on(execute(
                 &admin,
-                &plan(&product, &target).unwrap(),
+                &registry_platform_provision::plan(&product, &target).unwrap(),
                 Mode::Converge,
             ))
             .expect("provision the reference BReg database");

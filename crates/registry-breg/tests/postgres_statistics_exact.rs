@@ -517,6 +517,7 @@ async fn fixture_for(
             .expect("compiles"),
     );
     let database = TestDatabase::create(4).await;
+    database.provision_policy_roles(&compiled).await;
     let (migration, migration_task) = database.connect_migration().await;
     install_compiled_schema(&migration, &compiled, &database.runtime_role)
         .await

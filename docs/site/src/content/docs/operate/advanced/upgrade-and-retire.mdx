@@ -307,6 +307,36 @@ Handle `409 booking.duplicate-active` when confirming an arrival-window hold. Th
 
 ## Upgrade a retained BReg database
 
+When upgrading to role-scoped row-level security policies and source-view `record_revision`
+(`__registry$record_revision`), follow this exact order so the existing deployment keeps serving
+throughout preparation:
+
+1. Run `bregctl provision --runtime-config FILE --admin-url-file ADMIN_URL --package SUCCESSOR_PACKAGE`
+   with the new release's `bregctl` to create derived per-profile policy roles
+   (`<runtime>__p_<16 hex>` or `breg_p_<16 hex>`) granted to the runtime login with
+   `INHERIT FALSE, SET TRUE, ADMIN FALSE`. The existing deployment keeps serving unchanged.
+2. Pause callers, keep `FILE` on the original package, and apply the successor package atomically
+   with `bregctl plan` and `bregctl apply` from the new release. Activation replaces policies,
+   grants, and source views (exposing `__registry$record_revision` on `registry_source` views) and
+   records `role-scoped` as the database `policy_layout`. When `actionRevision` is unchanged, open
+   Proposals need no carry row and no resubmission.
+3. Switch `FILE` to the successor package path and digest, run `bregctl verify --runtime-config FILE`,
+   and start the new `breg` binary or container image.
+4. Verify `GET /ready`, confirm the active digest with `bregctl status --runtime-config FILE`,
+   check Record reads, and verify open Proposals.
+5. Review any `DROP ROLE` statements printed by `bregctl provision` for retired policy roles (shown
+   in step 1 when passing `--package SUCCESSOR_PACKAGE`, or when re-running `provision` after step
+   4) and run them manually only after the successor is verified. `provision` never drops roles
+   automatically.
+
+To roll back after activating a role-scoped successor, follow [Roll back](#roll-back) to restore
+the pre-upgrade backup with the previous release's binary and package. Never point an older `breg`
+runtime binary at a database whose `policy_layout` is `role-scoped`.
+
+{/* Evidence: crates/registry-breg/src/generated_ddl.rs, SOURCE_VIEW_REVISION_COLUMN, PolicyRoleKey,
+    policy_role_name_str; crates/registry-breg/src/postgres/catalog.rs, PolicyLayout;
+    release/scripts/rehearse-upgrade.py, rehearse_breg. */}
+
 Before upgrading to v0.60.0, finish or cancel any ingestion run that names a party,
 because its creator cannot read, resume or cancel it after the upgrade.
 

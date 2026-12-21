@@ -29,7 +29,12 @@ use crate::physical_names::{
     spatial_geometry_index_name, PhysicalNameInventory,
 };
 
-const RECORD_ID_COLUMN: &str = "record_id";
+pub(crate) const RECORD_ID_COLUMN: &str = "record_id";
+/// Wrapper-only source-view column exposing `record_revision` so list reads do
+/// not join `registry_source` views back to their `registry_data` base table.
+/// `$` is outside the closed logical identifier grammar so authored fields
+/// cannot collide with it.
+pub const SOURCE_VIEW_REVISION_COLUMN: &str = "__registry$record_revision";
 const GENERATED_TEXT_COLLATION: &str = "pg_catalog.pg_c_utf8";
 pub(crate) const REFERENCE_PROBE_ENTITY_SETTING: &str = "registry.reference_probe_entity";
 pub(crate) const REFERENCE_LIFECYCLE_COLUMN: &str = "record_reference_lifecycle";
@@ -94,18 +99,140 @@ impl PolicyCommand {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
+/// The operation class of a derived per-profile PostgreSQL role.
+///
+/// Each access profile receives one `NOLOGIN` role per operation kind it uses
+/// so PostgreSQL evaluates only that role's row policies on each statement.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PolicyRoleKind {
+    Record,
+    Action,
+    Proposal,
+    System,
+}
+
+impl PolicyRoleKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Record => "record",
+            Self::Action => "action",
+            Self::Proposal => "proposal",
+            Self::System => "system",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "record" => Some(Self::Record),
+            "action" => Some(Self::Action),
+            "proposal" => Some(Self::Proposal),
+            "system" => Some(Self::System),
+            _ => None,
+        }
+    }
+}
+
+/// Logical identity of one derived PostgreSQL policy role, portable across
+/// login role names and single-role vs split-role deployments.
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct PolicyRoleKey {
+    pub kind: PolicyRoleKind,
+    pub profile_id: String,
+}
+
+impl PolicyRoleKey {
+    pub fn record(profile_id: impl Into<String>) -> Self {
+        Self {
+            kind: PolicyRoleKind::Record,
+            profile_id: profile_id.into(),
+        }
+    }
+
+    pub fn action(profile_id: impl Into<String>) -> Self {
+        Self {
+            kind: PolicyRoleKind::Action,
+            profile_id: profile_id.into(),
+        }
+    }
+
+    pub fn proposal(profile_id: impl Into<String>) -> Self {
+        Self {
+            kind: PolicyRoleKind::Proposal,
+            profile_id: profile_id.into(),
+        }
+    }
+
+    pub fn system(profile_id: impl Into<String>) -> Self {
+        Self {
+            kind: PolicyRoleKind::System,
+            profile_id: profile_id.into(),
+        }
+    }
+
+    pub fn canonical_label(&self) -> String {
+        format!("{}:{}", self.kind.as_str(), self.profile_id)
+    }
+}
+
+/// Derive the PostgreSQL role identifier for one `(runtime_role, kind, profile_id)`.
+///
+/// Follows the `spatial_bbox_role` naming rule: `<runtime>__p_<16 hex>` when
+/// it fits inside PostgreSQL's 63-byte identifier limit, else `breg_p_<16 hex>`.
+pub fn policy_role_name_str(runtime_role: &str, kind: PolicyRoleKind, profile_id: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"breg/policy-role/v1");
+    for part in [runtime_role, kind.as_str(), profile_id] {
+        hasher.update((part.len() as u64).to_be_bytes());
+        hasher.update(part.as_bytes());
+    }
+    let hex16 = hex_prefix(&hasher.finalize(), 8);
+    let candidate = format!("{runtime_role}__p_{hex16}");
+    if candidate.len() <= 63 {
+        candidate
+    } else {
+        format!("breg_p_{hex16}")
+    }
+}
+
+/// Whether `candidate` matches the derived policy-role naming shape for `runtime_role`.
+pub fn is_derived_policy_role_name_str(runtime_role: &str, candidate: &str) -> bool {
+    let prefix = format!("{runtime_role}__p_");
+    let suffix = if let Some(rest) = candidate.strip_prefix(&prefix) {
+        rest
+    } else if let Some(rest) = candidate.strip_prefix("breg_p_") {
+        rest
+    } else {
+        return false;
+    };
+    suffix.len() == 16
+        && suffix
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+#[derive(Clone, Debug, Default, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DdlPolicyRole {
     #[default]
     Public,
     Runtime,
     SpatialBbox,
+    PolicyRoles(BTreeSet<PolicyRoleKey>),
 }
 
 impl DdlPolicyRole {
     pub(crate) fn is_public(value: &Self) -> bool {
         *value == Self::Public
+    }
+
+    pub fn policy_role(key: PolicyRoleKey) -> Self {
+        Self::PolicyRoles(BTreeSet::from([key]))
+    }
+
+    pub fn policy_roles(keys: impl IntoIterator<Item = PolicyRoleKey>) -> Self {
+        Self::PolicyRoles(keys.into_iter().collect())
     }
 }
 
@@ -731,7 +858,11 @@ pub(crate) fn generate_ddl_with_locks(
                 name: format!("registry_{name}"),
                 command: PolicyCommand::Select,
                 access_profile: profile.clone(),
-                applies_to: DdlPolicyRole::Runtime,
+                applies_to: if locks == MembershipLocks::Current {
+                    DdlPolicyRole::policy_roles(profiles.iter().map(PolicyRoleKey::record))
+                } else {
+                    DdlPolicyRole::Runtime
+                },
                 using_expression: Some(format!("({guard}) AND ({current})")),
                 check_expression: None,
             },
@@ -793,7 +924,7 @@ pub(crate) fn generate_ddl_with_locks(
                         target.entity_id == entity.id
                             && matches!(target.operation, Operation::Get | Operation::Invoke)
                     }));
-        let mut policies = policies(entity, entities, actions, &membership_probes);
+        let mut policies = policies(entity, entities, actions, &membership_probes, locks);
         policies.extend(mandate_policies.remove(&entity.id));
         let table = quote_identifier(&entity.physical_table);
         statements.push(DdlStatement {
@@ -843,6 +974,12 @@ pub(crate) fn generate_ddl_with_locks(
             "{RECORD_ID_COLUMN} AS {}",
             quote_identifier(&entity.canonical_id.sql_name)
         )];
+        if locks == MembershipLocks::Current {
+            source_columns.push(format!(
+                "record_revision AS {}",
+                quote_identifier(SOURCE_VIEW_REVISION_COLUMN)
+            ));
+        }
         for field_id in &entity.source_relation.stored_fields {
             let field = entity
                 .stored_fields
@@ -1107,6 +1244,54 @@ fn ordinary_policy_role(entity: &CompiledEntity) -> DdlPolicyRole {
         DdlPolicyRole::Public
     } else {
         DdlPolicyRole::Runtime
+    }
+}
+
+fn record_policy_role(
+    entity: &CompiledEntity,
+    profile_id: &str,
+    locks: MembershipLocks,
+) -> DdlPolicyRole {
+    if locks == MembershipLocks::Current {
+        DdlPolicyRole::policy_role(PolicyRoleKey::record(profile_id))
+    } else {
+        ordinary_policy_role(entity)
+    }
+}
+
+fn action_policy_role(
+    entity: &CompiledEntity,
+    profile_id: &str,
+    locks: MembershipLocks,
+) -> DdlPolicyRole {
+    if locks == MembershipLocks::Current {
+        DdlPolicyRole::policy_role(PolicyRoleKey::action(profile_id))
+    } else {
+        ordinary_policy_role(entity)
+    }
+}
+
+pub(super) fn proposal_policy_role(
+    entity: &CompiledEntity,
+    profile_id: &str,
+    locks: MembershipLocks,
+) -> DdlPolicyRole {
+    if locks == MembershipLocks::Current {
+        DdlPolicyRole::policy_role(PolicyRoleKey::proposal(profile_id))
+    } else {
+        ordinary_policy_role(entity)
+    }
+}
+
+pub(super) fn system_policy_role(
+    entity: &CompiledEntity,
+    profile_id: &str,
+    locks: MembershipLocks,
+) -> DdlPolicyRole {
+    if locks == MembershipLocks::Current {
+        DdlPolicyRole::policy_role(PolicyRoleKey::system(profile_id))
+    } else {
+        ordinary_policy_role(entity)
     }
 }
 
@@ -1760,6 +1945,7 @@ fn policies(
     entities: &BTreeMap<String, CompiledEntity>,
     actions: &CompiledActionInventory,
     membership_probes: &[crate::membership::MembershipProbe<'_>],
+    locks: MembershipLocks,
 ) -> Vec<DdlPolicy> {
     let mut policies = Vec::new();
     for profile in entity.access_profiles.values() {
@@ -1776,7 +1962,7 @@ fn policies(
                 && profile.operations.contains(&Operation::Reference)
             {
                 authority = format!(
-                    "({authority}) AND current_setting('{REFERENCE_PROBE_ENTITY_SETTING}', true) = {}",
+                    "({authority}) AND (SELECT current_setting('{REFERENCE_PROBE_ENTITY_SETTING}', true) = {})",
                     quote_literal(&entity.id),
                 );
             }
@@ -1807,7 +1993,7 @@ fn policies(
                 name: policy_name(&entity.id, &profile.id, command),
                 command,
                 access_profile: profile.id.clone(),
-                applies_to: ordinary_policy_role(entity),
+                applies_to: record_policy_role(entity, &profile.id, locks),
                 using_expression,
                 check_expression,
             });
@@ -1821,23 +2007,40 @@ fn policies(
                 name: create_returning_policy_name(&entity.id, &profile.id),
                 command: PolicyCommand::Select,
                 access_profile: profile.id.clone(),
-                applies_to: ordinary_policy_role(entity),
+                applies_to: record_policy_role(entity, &profile.id, locks),
                 using_expression: Some(format!(
-                    "({authority}) AND record_lifecycle = 'active' AND {} = NULLIF(current_setting('registry.created_entity_id', true), '') AND record_id = NULLIF(current_setting('registry.created_record_id', true), '')::uuid",
-                    quote_literal(&entity.id)
+                    "({authority}) AND record_lifecycle = 'active' AND (SELECT COALESCE(NULLIF(current_setting('registry.created_entity_id', true), '') = {}, false)) AND {}",
+                    quote_literal(&entity.id),
+                    uuid_equality_scalar(
+                        RECORD_ID_COLUMN,
+                        "SELECT NULLIF(current_setting('registry.created_record_id', true), '') AS v",
+                        "_ctx.v",
+                        None,
+                    ),
                 )),
                 check_expression: None,
             });
         }
     }
-    policies.extend(membership_source_policies(entity, membership_probes));
-    policies.extend(consent_source_policies(entity, entities));
-    policies.extend(read_path_policies_for_table(entity, entities));
-    policies.extend(immediate_action_target_policies_for_table(entity, actions));
-    policies.extend(proposal::target_policies(entity, actions));
+    policies.extend(membership_source_policies(entity, membership_probes, locks));
+    policies.extend(consent_source_policies(entity, entities, locks));
+    policies.extend(read_path_policies_for_table(entity, entities, locks));
+    policies.extend(immediate_action_target_policies_for_table(
+        entity, actions, locks,
+    ));
+    policies.extend(proposal::target_policies(entity, actions, locks));
     policies.extend(spatial_bbox_select_policies(entity));
     policies.extend(disclosure_record_policies(entity));
     policies
+}
+
+/// Return the ungrouped legacy Proposal target policies emitted by v0.58-v0.60.
+#[doc(hidden)]
+pub fn legacy_proposal_policies(
+    entity: &CompiledEntity,
+    actions: &CompiledActionInventory,
+) -> Vec<DdlPolicy> {
+    proposal::legacy_target_policies(entity, actions)
 }
 
 /// One restrictive policy per `record` disclosure condition. It names no role,
@@ -1872,18 +2075,24 @@ pub(crate) fn disclosure_policy_name(entity_id: &str, condition_id: &str) -> Str
 fn membership_source_policies(
     entity: &CompiledEntity,
     probes: &[crate::membership::MembershipProbe<'_>],
+    locks: MembershipLocks,
 ) -> Vec<DdlPolicy> {
     let mut policies = Vec::new();
     for probe in probes
         .iter()
         .filter(|probe| probe.boundary.membership_entity == entity.id)
     {
+        let applies_to = if locks == MembershipLocks::Current {
+            DdlPolicyRole::PolicyRoles(probe.roles.clone())
+        } else {
+            DdlPolicyRole::Runtime
+        };
         let select = DdlPolicy {
             permissive: true,
             name: format!("registry_{}", probe.name),
             command: PolicyCommand::Select,
             access_profile: probe.profile.to_owned(),
-            applies_to: DdlPolicyRole::Runtime,
+            applies_to,
             using_expression: Some(format!(
                 "({}) AND ({})",
                 crate::membership::source_guard(&probe.name, probe.profile),
@@ -1911,6 +2120,13 @@ fn membership_source_policies(
                 &quote_identifier(&entity.physical_table),
             ) {
                 let name = crate::membership::parties_function_name(&entity.id);
+                let applies_to = if locks == MembershipLocks::Current {
+                    DdlPolicyRole::policy_roles(
+                        declaration.profiles.iter().map(PolicyRoleKey::record),
+                    )
+                } else {
+                    DdlPolicyRole::Runtime
+                };
                 policies.push(DdlPolicy {
                     permissive: true,
                     name: format!("registry_{name}"),
@@ -1921,7 +2137,7 @@ fn membership_source_policies(
                         .next()
                         .cloned()
                         .unwrap_or_default(),
-                    applies_to: DdlPolicyRole::Runtime,
+                    applies_to,
                     using_expression: Some(format!(
                         "({}) AND ({predicate})",
                         crate::membership::source_profiles_guard(&name, &declaration.profiles),
@@ -1940,6 +2156,7 @@ fn membership_source_policies(
 fn consent_source_policies(
     entity: &CompiledEntity,
     entities: &BTreeMap<String, CompiledEntity>,
+    locks: MembershipLocks,
 ) -> Vec<DdlPolicy> {
     let mut policies = Vec::new();
     for root in entities.values() {
@@ -1948,6 +2165,11 @@ fn consent_source_policies(
                 if requirement.record != entity.id {
                     continue;
                 }
+                let applies_to = if locks == MembershipLocks::Current {
+                    DdlPolicyRole::policy_role(PolicyRoleKey::record(profile))
+                } else {
+                    DdlPolicyRole::Runtime
+                };
                 policies.push(DdlPolicy {
                     permissive: true,
                     name: format!(
@@ -1956,7 +2178,7 @@ fn consent_source_policies(
                     ),
                     command: PolicyCommand::Select,
                     access_profile: profile.clone(),
-                    applies_to: DdlPolicyRole::Runtime,
+                    applies_to,
                     using_expression: Some(format!(
                         "({}) AND ({})",
                         crate::consent::source_guard(&root.id, profile, index),
@@ -2160,6 +2382,7 @@ fn path_select_entities(entities: &BTreeMap<String, CompiledEntity>) -> BTreeSet
 fn read_path_policies_for_table(
     table_entity: &CompiledEntity,
     entities: &BTreeMap<String, CompiledEntity>,
+    locks: MembershipLocks,
 ) -> Vec<DdlPolicy> {
     let mut policies = Vec::new();
     for source in entities.values() {
@@ -2169,13 +2392,14 @@ fn read_path_policies_for_table(
                     continue;
                 };
                 if table_entity.id == source.id {
-                    policies.push(read_path_source_policy(table_entity, profile, path));
+                    policies.push(read_path_source_policy(table_entity, profile, path, locks));
                 } else if table_entity.id == path.through {
                     policies.push(read_path_through_policy(
                         table_entity,
                         source,
                         profile,
                         path,
+                        locks,
                     ));
                 } else if table_entity.id == path.to {
                     let Some(through) = entities.get(&path.through) else {
@@ -2187,6 +2411,7 @@ fn read_path_policies_for_table(
                         source,
                         profile,
                         path,
+                        locks,
                     ));
                 }
             }
@@ -2199,8 +2424,14 @@ fn read_path_source_policy(
     source: &CompiledEntity,
     profile: &crate::contract::AccessProfileSource,
     path: &crate::model::CompiledReadPath,
+    locks: MembershipLocks,
 ) -> DdlPolicy {
-    let root_id = "NULLIF(current_setting('registry.read_path_root_id', true), '')::uuid";
+    let root_id_eq = uuid_equality_scalar(
+        RECORD_ID_COLUMN,
+        "SELECT NULLIF(current_setting('registry.read_path_root_id', true), '') AS v",
+        "_ctx.v",
+        None,
+    );
     let authority = policy_authority_expression(source, profile);
     let setting = read_path_setting_expression(path);
     // A consent probe scans the consent table once per query that reaches
@@ -2209,12 +2440,10 @@ fn read_path_source_policy(
     // this path never runs that scan. Without a consent probe the order is
     // left as it was, so the DDL of registries without consent is unchanged.
     let using_expression = if crate::consent::requirements(source, &profile.id).is_empty() {
-        format!(
-            "({authority}) AND {setting} AND record_id = {root_id} AND record_lifecycle = 'active'"
-        )
+        format!("({authority}) AND {setting} AND {root_id_eq} AND record_lifecycle = 'active'")
     } else {
         format!(
-            "({setting}) IS TRUE AND ({authority}) AND record_id = {root_id} AND record_lifecycle = 'active'"
+            "({setting}) IS TRUE AND ({authority}) AND {root_id_eq} AND record_lifecycle = 'active'"
         )
     };
     DdlPolicy {
@@ -2222,7 +2451,11 @@ fn read_path_source_policy(
         name: read_path_policy_name(&source.id, &source.id, &profile.id, &path.id, "source"),
         command: PolicyCommand::Select,
         access_profile: profile.id.clone(),
-        applies_to: DdlPolicyRole::Public,
+        applies_to: if locks == MembershipLocks::Current {
+            DdlPolicyRole::policy_role(PolicyRoleKey::record(&profile.id))
+        } else {
+            DdlPolicyRole::Public
+        },
         using_expression: Some(using_expression),
         check_expression: None,
     }
@@ -2233,9 +2466,15 @@ fn read_path_through_policy(
     source: &CompiledEntity,
     profile: &crate::contract::AccessProfileSource,
     path: &crate::model::CompiledReadPath,
+    locks: MembershipLocks,
 ) -> DdlPolicy {
     let source_ref = field_name(through, &path.source_ref);
-    let root_id = "NULLIF(current_setting('registry.read_path_root_id', true), '')::uuid";
+    let root_id_eq = uuid_equality_scalar(
+        &source_ref,
+        "SELECT NULLIF(current_setting('registry.read_path_root_id', true), '') AS v",
+        "_ctx.v",
+        None,
+    );
     let source_authority =
         policy_authority_expression_for_alias(source, profile, Some("path_source"));
     DdlPolicy {
@@ -2243,9 +2482,13 @@ fn read_path_through_policy(
         name: read_path_policy_name(&through.id, &source.id, &profile.id, &path.id, "through"),
         command: PolicyCommand::Select,
         access_profile: profile.id.clone(),
-        applies_to: DdlPolicyRole::Public,
+        applies_to: if locks == MembershipLocks::Current {
+            DdlPolicyRole::policy_role(PolicyRoleKey::record(&profile.id))
+        } else {
+            DdlPolicyRole::Public
+        },
         using_expression: Some(format!(
-            "({}) AND {} AND record_lifecycle = 'active' AND {source_ref} = {root_id}
+            "({}) AND {} AND record_lifecycle = 'active' AND {root_id_eq}
              AND EXISTS (
                  SELECT 1
                    FROM registry_data.{} AS path_source
@@ -2267,13 +2510,19 @@ fn read_path_target_policy(
     source: &CompiledEntity,
     profile: &crate::contract::AccessProfileSource,
     path: &crate::model::CompiledReadPath,
+    locks: MembershipLocks,
 ) -> DdlPolicy {
     let through_source_ref = format!("path_edge.{}", field_name(through, &path.source_ref));
     let through_target_ref = format!("path_edge.{}", field_name(through, &path.target_ref));
     let target_table = quote_identifier(&target.physical_table);
     let target_record_id =
         field_name_with_alias(target, &target.canonical_id.id, Some(target_table.as_str()));
-    let root_id = "NULLIF(current_setting('registry.read_path_root_id', true), '')::uuid";
+    let root_id_eq = uuid_equality_scalar(
+        &through_source_ref,
+        "SELECT NULLIF(current_setting('registry.read_path_root_id', true), '') AS v",
+        "_ctx.v",
+        None,
+    );
     let source_authority =
         policy_authority_expression_for_alias(source, profile, Some("path_source"));
     DdlPolicy {
@@ -2281,7 +2530,11 @@ fn read_path_target_policy(
         name: read_path_policy_name(&target.id, &source.id, &profile.id, &path.id, "target"),
         command: PolicyCommand::Select,
         access_profile: profile.id.clone(),
-        applies_to: DdlPolicyRole::Public,
+        applies_to: if locks == MembershipLocks::Current {
+            DdlPolicyRole::policy_role(PolicyRoleKey::record(&profile.id))
+        } else {
+            DdlPolicyRole::Public
+        },
         using_expression: Some(format!(
             "({}) AND {} AND record_lifecycle = 'active'
              AND EXISTS (
@@ -2290,7 +2543,7 @@ fn read_path_target_policy(
                    JOIN registry_data.{} AS path_source
                      ON path_source.record_id = {through_source_ref}
                   WHERE {through_target_ref} = {target_record_id}
-                    AND {through_source_ref} = {root_id}
+                    AND {root_id_eq}
                     AND path_edge.record_lifecycle = 'active'
                     AND path_source.record_lifecycle = 'active'
                     AND ({source_authority})
@@ -2306,7 +2559,7 @@ fn read_path_target_policy(
 
 fn read_path_setting_expression(path: &crate::model::CompiledReadPath) -> String {
     format!(
-        "NULLIF(current_setting('registry.read_path_id', true), '') = {}",
+        "(SELECT COALESCE(NULLIF(current_setting('registry.read_path_id', true), '') = {}, false))",
         quote_literal(&path.id)
     )
 }
@@ -2314,6 +2567,7 @@ fn read_path_setting_expression(path: &crate::model::CompiledReadPath) -> String
 fn immediate_action_target_policies_for_table(
     target_entity: &CompiledEntity,
     actions: &CompiledActionInventory,
+    locks: MembershipLocks,
 ) -> Vec<DdlPolicy> {
     let mut policies = Vec::new();
     for action in &actions.actions {
@@ -2358,15 +2612,18 @@ fn immediate_action_target_policies_for_table(
                 ),
                 command: PolicyCommand::Select,
                 access_profile: grant.profile_id.clone(),
-                applies_to: ordinary_policy_role(target_entity),
+                applies_to: action_policy_role(target_entity, &grant.profile_id, locks),
                 using_expression: Some(select_expression),
                 check_expression: None,
             });
 
-            let write_context =
-                immediate_action_write_context_expression(immediate_action_context_expression());
-            let lock_context =
-                immediate_action_lock_context_expression(immediate_action_context_expression());
+            let write_context = immediate_action_write_context_scalar();
+            let lock_context = immediate_action_lock_context_scalar();
+            let expected_revision = bigint_value_scalar(
+                IMMEDIATE_ACTION_CTX_FROM,
+                "_ctx.ctx ->> 'expectedRevision'",
+                Some("jsonb_typeof(_ctx.ctx) = 'object'"),
+            );
             let create_expressions = expressions
                 .iter()
                 .filter(|(operation, _)| *operation == Operation::Create)
@@ -2385,7 +2642,7 @@ fn immediate_action_target_policies_for_table(
                     ),
                     command: PolicyCommand::Insert,
                     access_profile: grant.profile_id.clone(),
-                    applies_to: ordinary_policy_role(target_entity),
+                    applies_to: action_policy_role(target_entity, &grant.profile_id, locks),
                     using_expression: None,
                     check_expression: Some(create_expressions.join(" OR ")),
                 });
@@ -2407,10 +2664,11 @@ fn immediate_action_target_policies_for_table(
                     .join(" OR ");
                 let current = patch_expressions
                     .iter()
-                    .map(|expression| format!(
-                        "({expression} AND record_lifecycle = 'active' AND {write_context} AND record_revision = ({} ->> 'expectedRevision')::bigint)",
-                        immediate_action_context_expression()
-                    ))
+                    .map(|expression| {
+                        format!(
+                            "({expression} AND record_lifecycle = 'active' AND {write_context} AND record_revision = {expected_revision})"
+                        )
+                    })
                     .collect::<Vec<_>>()
                     .join(" OR ");
                 let lockable = patch_expressions
@@ -2430,7 +2688,7 @@ fn immediate_action_target_policies_for_table(
                     ),
                     command: PolicyCommand::Update,
                     access_profile: grant.profile_id.clone(),
-                    applies_to: ordinary_policy_role(target_entity),
+                    applies_to: action_policy_role(target_entity, &grant.profile_id, locks),
                     using_expression: Some(format!("({current}) OR ({lockable})")),
                     check_expression: Some(writable),
                 });
@@ -2475,7 +2733,7 @@ fn immediate_action_target_policies_for_table(
                     ),
                     command: PolicyCommand::Select,
                     access_profile: grant.profile_id.clone(),
-                    applies_to: ordinary_policy_role(target_entity),
+                    applies_to: action_policy_role(target_entity, &grant.profile_id, locks),
                     using_expression: Some(format!("{expression} AND record_lifecycle = 'active'")),
                     check_expression: None,
                 });
@@ -2489,7 +2747,7 @@ fn immediate_action_target_policies_for_table(
                     ),
                     command: PolicyCommand::Update,
                     access_profile: grant.profile_id.clone(),
-                    applies_to: ordinary_policy_role(target_entity),
+                    applies_to: action_policy_role(target_entity, &grant.profile_id, locks),
                     using_expression: Some(format!("{expression} AND record_lifecycle = 'active'")),
                     check_expression: Some("false".to_owned()),
                 });
@@ -2518,29 +2776,71 @@ fn append_action_target_probes(
     }
 }
 
+const UUID_REGEX: &str = "'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'";
+
+/// Guard a text expression before casting to `bigint`, rejecting values above
+/// PostgreSQL `i64::MAX` (`9223372036854775807`) so malformed inputs yield
+/// `NULL` instead of raising SQLSTATE `22003`.
+pub(crate) fn bigint_range_guard(expr: &str) -> String {
+    format!(
+        "(({expr}) ~ '^[0-9]{{1,18}}$' OR (({expr}) ~ '^[0-9]{{19}}$' AND ({expr}) <= '9223372036854775807'))"
+    )
+}
+const ROW_BOUNDARIES_CTX_FROM: &str =
+    "SELECT NULLIF(current_setting('registry.row_boundaries', true), '')::jsonb AS rb";
+const IMMEDIATE_ACTION_CTX_FROM: &str =
+    "SELECT NULLIF(current_setting('registry.immediate_action_target_context', true), '')::jsonb AS ctx";
+const IMMEDIATE_ACTION_LINK_CTX_FROM: &str =
+    "SELECT NULLIF(current_setting('registry.immediate_action_link_context', true), '')::jsonb AS ctx";
+
+pub(super) fn uuid_equality_scalar(
+    column: &str,
+    from_select: &str,
+    json_expr: &str,
+    extra_guard: Option<&str>,
+) -> String {
+    let guard = match extra_guard {
+        Some(extra) => format!("({extra}) AND ({json_expr}) ~* {UUID_REGEX}"),
+        None => format!("({json_expr}) ~* {UUID_REGEX}"),
+    };
+    format!(
+        "{column} = (SELECT CASE WHEN {guard} THEN ({json_expr})::uuid END FROM ({from_select}) AS _ctx)"
+    )
+}
+
+pub(super) fn bigint_value_scalar(
+    from_select: &str,
+    json_expr: &str,
+    extra_guard: Option<&str>,
+) -> String {
+    let range_guard = bigint_range_guard(json_expr);
+    let guard = match extra_guard {
+        Some(extra) => format!("({extra}) AND {range_guard}"),
+        None => range_guard,
+    };
+    format!(
+        "(SELECT CASE WHEN {guard} THEN ({json_expr})::bigint END FROM ({from_select}) AS _ctx)"
+    )
+}
+
 fn immediate_action_application_expressions(
     target_entity: &CompiledEntity,
     action: &CompiledAction,
     effects: &[&CompiledPlanEffect],
     profile_id: &str,
 ) -> Vec<(Operation, String)> {
-    let boundary = target_boundary_expression(
-        immediate_action_context_expression(),
-        "targetRowBoundaries",
-        target_entity,
-        action
-            .permissions
-            .iter()
-            .find(|grant| grant.profile_id == profile_id)
-            .and_then(|grant| {
-                grant
-                    .targets
-                    .iter()
-                    .find(|target| target.entity_id == target_entity.id)
-            })
-            .map(|target| target.row_boundaries.as_slice())
-            .unwrap_or(&[]),
-    );
+    let boundaries = action
+        .permissions
+        .iter()
+        .find(|grant| grant.profile_id == profile_id)
+        .and_then(|grant| {
+            grant
+                .targets
+                .iter()
+                .find(|target| target.entity_id == target_entity.id)
+        })
+        .map(|target| target.row_boundaries.as_slice())
+        .unwrap_or(&[]);
     let mut remaining = effects.to_vec();
     let mut expressions = Vec::new();
     while let Some(representative) = remaining.first().copied() {
@@ -2550,20 +2850,38 @@ fn immediate_action_application_expressions(
             .filter(|candidate| action_effects_can_share_target(representative, candidate))
             .collect::<Vec<_>>();
         remaining.retain(|candidate| !action_effects_can_share_target(representative, candidate));
-        expressions.push((
-            representative.operation,
-            [
-                immediate_action_common_expression(
-                    target_entity,
-                    action,
-                    representative,
-                    &compatible,
-                    profile_id,
-                ),
-                boundary.clone(),
-            ]
-            .join(" AND "),
+        let mut checks = immediate_action_common_checks(
+            target_entity,
+            action,
+            representative,
+            &compatible,
+            profile_id,
+        );
+        checks.extend(row_boundary_context_checks(
+            "(_ctx.ctx -> 'targetRowBoundaries')",
+            boundaries,
         ));
+        let mut parts = vec![
+            format!(
+                "(SELECT COALESCE(({}), false) FROM ({IMMEDIATE_ACTION_CTX_FROM}) AS _ctx)",
+                checks.join(" AND ")
+            ),
+            uuid_equality_scalar(
+                &field_name(target_entity, "id"),
+                IMMEDIATE_ACTION_CTX_FROM,
+                "_ctx.ctx ->> 'targetRecordId'",
+                Some("jsonb_typeof(_ctx.ctx) = 'object'"),
+            ),
+        ];
+        parts.extend(row_boundary_value_predicates(
+            IMMEDIATE_ACTION_CTX_FROM,
+            "(_ctx.ctx -> 'targetRowBoundaries')",
+            target_entity,
+            boundaries,
+            None,
+            Some("jsonb_typeof(_ctx.ctx) = 'object'"),
+        ));
+        expressions.push((representative.operation, parts.join(" AND ")));
     }
     expressions
 }
@@ -2575,43 +2893,53 @@ fn immediate_action_link_expression(
     input_id: &str,
     profile_id: &str,
 ) -> String {
-    [
-        immediate_action_link_common_expression(
-            target_entity,
-            action,
-            target_use,
-            input_id,
-            profile_id,
-        ),
-        target_boundary_expression(
-            immediate_action_link_context_expression(),
-            "targetRowBoundaries",
-            target_entity,
-            action
-                .permissions
+    let boundaries = action
+        .permissions
+        .iter()
+        .find(|grant| grant.profile_id == profile_id)
+        .and_then(|grant| {
+            grant
+                .targets
                 .iter()
-                .find(|grant| grant.profile_id == profile_id)
-                .and_then(|grant| {
-                    grant
-                        .targets
-                        .iter()
-                        .find(|target| target.entity_id == target_entity.id)
-                })
-                .map(|target| target.row_boundaries.as_slice())
-                .unwrap_or(&[]),
+                .find(|target| target.entity_id == target_entity.id)
+        })
+        .map(|target| target.row_boundaries.as_slice())
+        .unwrap_or(&[]);
+    let mut checks = immediate_action_link_common_checks(action, target_use, input_id, profile_id);
+    checks.extend(row_boundary_context_checks(
+        "(_ctx.ctx -> 'targetRowBoundaries')",
+        boundaries,
+    ));
+    let mut parts = vec![
+        format!(
+            "(SELECT COALESCE(({}), false) FROM ({IMMEDIATE_ACTION_LINK_CTX_FROM}) AS _ctx)",
+            checks.join(" AND ")
         ),
-    ]
-    .join(" AND ")
+        uuid_equality_scalar(
+            &field_name(target_entity, "id"),
+            IMMEDIATE_ACTION_LINK_CTX_FROM,
+            "_ctx.ctx ->> 'targetRecordId'",
+            Some("jsonb_typeof(_ctx.ctx) = 'object'"),
+        ),
+    ];
+    parts.extend(row_boundary_value_predicates(
+        IMMEDIATE_ACTION_LINK_CTX_FROM,
+        "(_ctx.ctx -> 'targetRowBoundaries')",
+        target_entity,
+        boundaries,
+        None,
+        Some("jsonb_typeof(_ctx.ctx) = 'object'"),
+    ));
+    parts.join(" AND ")
 }
 
-fn immediate_action_link_common_expression(
-    target_entity: &CompiledEntity,
+fn immediate_action_link_common_checks(
     action: &CompiledAction,
     target_use: &CompiledActionTargetUse,
     input_id: &str,
     profile_id: &str,
-) -> String {
-    let context = immediate_action_link_context_expression();
+) -> Vec<String> {
+    let context = "_ctx.ctx";
     vec![
         format!("jsonb_typeof({context}) = 'object'"),
         format!("{context} ->> 'version' = '1'"),
@@ -2645,22 +2973,17 @@ fn immediate_action_link_common_expression(
         format!(
             "{context} ->> 'activePackageRevision' = NULLIF(current_setting('registry.active_package_revision', true), '')"
         ),
-        format!(
-            "{context} ->> 'targetRecordId' = {}::text",
-            field_name(target_entity, "id")
-        ),
     ]
-    .join(" AND ")
 }
 
-fn immediate_action_common_expression(
+fn immediate_action_common_checks(
     target_entity: &CompiledEntity,
     action: &CompiledAction,
     effect: &CompiledPlanEffect,
     compatible: &[&CompiledPlanEffect],
     profile_id: &str,
-) -> String {
-    let context = immediate_action_context_expression();
+) -> Vec<String> {
+    let context = "_ctx.ctx";
     vec![
         format!("jsonb_typeof({context}) = 'object'"),
         format!("{context} ->> 'version' = '1'"),
@@ -2694,12 +3017,7 @@ fn immediate_action_common_expression(
         format!(
             "{context} ->> 'activePackageRevision' = NULLIF(current_setting('registry.active_package_revision', true), '')"
         ),
-        format!(
-            "{context} ->> 'targetRecordId' = {}::text",
-            field_name(target_entity, "id")
-        ),
     ]
-    .join(" AND ")
 }
 
 fn immediate_action_effect_group_expression(
@@ -2785,24 +3103,9 @@ fn action_effects_can_share_target(left: &CompiledPlanEffect, right: &CompiledPl
     }
 }
 
-fn target_boundary_expression(
-    context_expression: &str,
-    boundary_member: &str,
-    entity: &CompiledEntity,
-    boundaries: &[crate::contract::RowBoundarySource],
-) -> String {
-    let context = format!(
-        "({context_expression} -> {})",
-        quote_literal(boundary_member)
-    );
-    row_boundary_predicates(&context, entity, boundaries, None).join(" AND ")
-}
-
-fn row_boundary_predicates(
+pub(super) fn row_boundary_context_checks(
     context: &str,
-    entity: &CompiledEntity,
     boundaries: &[crate::contract::RowBoundarySource],
-    alias: Option<&str>,
 ) -> Vec<String> {
     let mut predicates = vec![
         format!("jsonb_typeof({context}) = 'array'"),
@@ -2827,6 +3130,38 @@ fn row_boundary_predicates(
             })
         ));
         predicates.push(format!("jsonb_typeof({values}) = 'array'"));
+        if let RowBoundaryOperand::Fixed { value } = &boundary.operand {
+            let literal = format!(
+                "E{}",
+                quote_literal(&value.as_wire_value().replace('\\', "\\\\"))
+            );
+            predicates.push(format!("{values} = jsonb_build_array({literal}::text)"));
+            continue;
+        }
+        match boundary.operator {
+            BoundaryOperator::Equals => {
+                predicates.push(format!("jsonb_array_length({values}) = 1"));
+            }
+            BoundaryOperator::In => {
+                predicates.push(format!("jsonb_array_length({values}) BETWEEN 1 AND 64"));
+            }
+        }
+    }
+    predicates
+}
+
+pub(super) fn row_boundary_value_predicates(
+    from_select: &str,
+    context: &str,
+    entity: &CompiledEntity,
+    boundaries: &[crate::contract::RowBoundarySource],
+    alias: Option<&str>,
+    extra_guard: Option<&str>,
+) -> Vec<String> {
+    let mut predicates = Vec::new();
+    for (index, boundary) in boundaries.iter().enumerate() {
+        let entry = format!("({context} -> {index})");
+        let values = format!("({entry} -> 'values')");
         let column = field_name_with_alias(entity, &boundary.field, alias);
         let value_type = policy_value_type(&logical_field_type(entity, &boundary.field));
         if let RowBoundaryOperand::Fixed { value } = &boundary.operand {
@@ -2834,19 +3169,47 @@ fn row_boundary_predicates(
                 "E{}",
                 quote_literal(&value.as_wire_value().replace('\\', "\\\\"))
             );
-            predicates.push(format!("{values} = jsonb_build_array({literal}::text)"));
             predicates.push(format!("{column} = {literal}::{value_type}"));
             continue;
         }
+        let mut shape_checks = Vec::new();
+        if let Some(extra) = extra_guard {
+            shape_checks.push(extra.to_owned());
+        }
+        shape_checks.push(format!("jsonb_typeof({context}) = 'array'"));
+        shape_checks.push(format!(
+            "jsonb_array_length({context}) = {}",
+            boundaries.len()
+        ));
+        shape_checks.push(format!("jsonb_typeof({entry}) = 'object'"));
+        shape_checks.push(format!(
+            "({entry} - 'field' - 'operator' - 'values') = '{{}}'::jsonb"
+        ));
+        shape_checks.push(format!(
+            "{entry} ->> 'field' = {}",
+            quote_literal(&boundary.field)
+        ));
+        shape_checks.push(format!(
+            "{entry} ->> 'operator' = {}",
+            quote_literal(match boundary.operator {
+                BoundaryOperator::Equals => "equals",
+                BoundaryOperator::In => "in",
+            })
+        ));
+        shape_checks.push(format!("jsonb_typeof({values}) = 'array'"));
         match boundary.operator {
             BoundaryOperator::Equals => {
-                predicates.push(format!("jsonb_array_length({values}) = 1"));
-                predicates.push(format!("{column} = ({values} ->> 0)::{value_type}"));
+                shape_checks.push(format!("jsonb_array_length({values}) = 1"));
+                predicates.push(format!(
+                    "{column} = (SELECT CASE WHEN {} THEN ({values} ->> 0)::{value_type} END FROM ({from_select}) AS _ctx)",
+                    shape_checks.join(" AND ")
+                ));
             }
             BoundaryOperator::In => {
-                predicates.push(format!("jsonb_array_length({values}) BETWEEN 1 AND 64"));
+                shape_checks.push(format!("jsonb_array_length({values}) BETWEEN 1 AND 64"));
                 predicates.push(format!(
-                    "{column} = ANY (ARRAY(SELECT boundary_value::{value_type} FROM jsonb_array_elements_text({values}) AS boundary_values(boundary_value)))"
+                    "{column} = ANY (ARRAY(SELECT boundary_value::{value_type} FROM ({from_select}) AS _ctx CROSS JOIN LATERAL jsonb_array_elements_text(CASE WHEN {} THEN {values} ELSE '[]'::jsonb END) AS boundary_values(boundary_value)))",
+                    shape_checks.join(" AND ")
                 ));
             }
         }
@@ -2854,32 +3217,22 @@ fn row_boundary_predicates(
     predicates
 }
 
-fn immediate_action_context_expression() -> &'static str {
-    "NULLIF(current_setting('registry.immediate_action_target_context', true), '')::jsonb"
-}
-
-fn immediate_action_link_context_expression() -> &'static str {
-    "NULLIF(current_setting('registry.immediate_action_link_context', true), '')::jsonb"
-}
-
-fn immediate_action_write_context_expression(context: &str) -> String {
+fn immediate_action_write_context_scalar() -> String {
     format!(
-        "{context} -> 'lockOnly' = 'false'::jsonb AND {}",
-        immediate_action_application_id_context_expression(context)
+        "(SELECT COALESCE((jsonb_typeof(_ctx.ctx) = 'object' AND _ctx.ctx -> 'lockOnly' = 'false'::jsonb AND {}), false) FROM ({IMMEDIATE_ACTION_CTX_FROM}) AS _ctx)",
+        immediate_action_application_id_context_expression("_ctx.ctx")
     )
 }
 
-fn immediate_action_lock_context_expression(context: &str) -> String {
+fn immediate_action_lock_context_scalar() -> String {
     format!(
-        "{context} -> 'lockOnly' = 'true'::jsonb AND ({context} ->> 'expectedRevision') IS NULL AND {}",
-        immediate_action_application_id_context_expression(context)
+        "(SELECT COALESCE((jsonb_typeof(_ctx.ctx) = 'object' AND _ctx.ctx -> 'lockOnly' = 'true'::jsonb AND (_ctx.ctx ->> 'expectedRevision') IS NULL AND {}), false) FROM ({IMMEDIATE_ACTION_CTX_FROM}) AS _ctx)",
+        immediate_action_application_id_context_expression("_ctx.ctx")
     )
 }
 
 fn immediate_action_application_id_context_expression(context: &str) -> String {
-    format!(
-        "({context} ->> 'applicationId') ~* '^[0-9a-f]{{8}}-[0-9a-f]{{4}}-[0-9a-f]{{4}}-[0-9a-f]{{4}}-[0-9a-f]{{12}}$'"
-    )
+    format!("({context} ->> 'applicationId') ~* {UUID_REGEX}")
 }
 
 fn operation_name(operation: Operation) -> &'static str {
@@ -2968,11 +3321,11 @@ fn policy_authority_expression_for_alias(
     profile: &crate::contract::AccessProfileSource,
     alias: Option<&str>,
 ) -> String {
-    let mut predicates = vec![format!(
+    let mut context_checks = vec![format!(
         "NULLIF(current_setting('registry.access_profile', true), '') = {}",
         quote_literal(&profile.id)
     )];
-    predicates
+    context_checks
         .push("NULLIF(current_setting('registry.principal', true), '') IS NOT NULL".to_owned());
     if !profile.required_purposes.is_empty() {
         let purposes = profile
@@ -2981,14 +3334,30 @@ fn policy_authority_expression_for_alias(
             .map(|purpose| quote_literal(purpose))
             .collect::<Vec<_>>()
             .join(", ");
-        predicates.push(format!(
+        context_checks.push(format!(
             "NULLIF(current_setting('registry.purpose', true), '') IN ({purposes})"
         ));
     }
+    context_checks.extend(row_boundary_context_checks(
+        "_ctx.rb",
+        &profile.row_boundaries,
+    ));
+    let mut predicates = vec![format!(
+        "(SELECT COALESCE(({}), false) FROM ({ROW_BOUNDARIES_CTX_FROM}) AS _ctx)",
+        context_checks.join(" AND ")
+    )];
+    predicates.extend(row_boundary_value_predicates(
+        ROW_BOUNDARIES_CTX_FROM,
+        "_ctx.rb",
+        entity,
+        &profile.row_boundaries,
+        alias,
+        None,
+    ));
 
-    // A consent probe costs one consent scan per query and then a hash
-    // lookup per row, cheaper than parsing the row-boundary context, so it
-    // precedes those checks. A membership probe runs per row and stays last.
+    // Consent (one scan per query, hash lookup per row) and membership
+    // (per row) remain outside the scalar context check so PostgreSQL never
+    // hoists table reads into an InitPlan.
     let consent = crate::membership::predicate(
         entity,
         &profile.id,
@@ -2998,14 +3367,6 @@ fn policy_authority_expression_for_alias(
     if !consent.is_empty() {
         predicates.push(consent);
     }
-
-    let context = "NULLIF(current_setting('registry.row_boundaries', true), '')::jsonb";
-    predicates.extend(row_boundary_predicates(
-        context,
-        entity,
-        &profile.row_boundaries,
-        alias,
-    ));
     let membership = crate::membership::predicate(
         entity,
         &profile.id,
@@ -3036,7 +3397,7 @@ fn session_authority_expression(profile: &crate::contract::AccessProfileSource) 
             "NULLIF(current_setting('registry.purpose', true), '') IN ({purposes})"
         ));
     }
-    predicates.join(" AND ")
+    format!("(SELECT COALESCE(({}), false))", predicates.join(" AND "))
 }
 
 fn policy_value_type(field_type: &FieldTypeSource) -> &'static str {
@@ -3124,7 +3485,14 @@ fn read_path_policy_name(
 }
 
 pub(crate) fn policy_sql(table: &str, policy: &DdlPolicy, role: Option<&str>) -> String {
-    let definition = policy_definition_sql(table, policy, role);
+    match role {
+        Some(role) => policy_sql_for_roles(table, policy, &[role]),
+        None => policy_sql_for_roles(table, policy, &[]),
+    }
+}
+
+pub(crate) fn policy_sql_for_roles(table: &str, policy: &DdlPolicy, roles: &[&str]) -> String {
+    let definition = policy_definition_sql_for_roles(table, policy, roles);
     format!(
         "{definition};\nCOMMENT ON POLICY {} ON registry_data.{table} IS {}",
         quote_identifier(&policy.name),
@@ -3132,7 +3500,11 @@ pub(crate) fn policy_sql(table: &str, policy: &DdlPolicy, role: Option<&str>) ->
     )
 }
 
-pub(crate) fn policy_definition_sql(table: &str, policy: &DdlPolicy, role: Option<&str>) -> String {
+pub(crate) fn policy_definition_sql_for_roles(
+    table: &str,
+    policy: &DdlPolicy,
+    roles: &[&str],
+) -> String {
     let mut sql = format!(
         "CREATE POLICY {} ON registry_data.{table}{} FOR {}",
         quote_identifier(&policy.name),
@@ -3145,9 +3517,15 @@ pub(crate) fn policy_definition_sql(table: &str, policy: &DdlPolicy, role: Optio
         },
         policy.command.as_sql()
     );
-    if let Some(role) = role {
+    if !roles.is_empty() {
         sql.push_str(" TO ");
-        sql.push_str(&quote_identifier(role));
+        sql.push_str(
+            &roles
+                .iter()
+                .map(|role| quote_identifier(role))
+                .collect::<Vec<_>>()
+                .join(", "),
+        );
     }
     if let Some(expression) = &policy.using_expression {
         sql.push_str(" USING (");
@@ -3805,8 +4183,13 @@ mod tests {
             let before = super::proposal::target_policies(
                 &registry.entities()["target"],
                 registry.actions(),
+                super::MembershipLocks::Current,
             );
-            let after = super::proposal::target_policies(&registry.entities()["target"], &actions);
+            let after = super::proposal::target_policies(
+                &registry.entities()["target"],
+                &actions,
+                super::MembershipLocks::Current,
+            );
             assert_eq!(before.len(), after.len());
             let mut caller_checks = 0;
             let mut system_checks = 0;

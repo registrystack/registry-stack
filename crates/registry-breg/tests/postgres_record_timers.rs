@@ -74,6 +74,7 @@ async fn future_activation_is_not_early_is_atomic_and_survives_restart_and_concu
     let initial = chrono::DateTime::parse_from_rfc3339("2040-02-03T04:05:06.000000Z")
         .expect("fixed timer instant parses")
         .with_timezone(&Utc);
+    database.provision_policy_roles(&registry).await;
     install_compiled_schema(&migration, &registry, &database.runtime_role)
         .await
         .expect("migration installs the timer ledger with the compiled registry");
@@ -265,6 +266,7 @@ async fn material_rearm_retains_history_and_never_reuses_an_occurrence() {
     let database = TestDatabase::create(6).await;
     let (migration, migration_task) = database.connect_migration().await;
     let registry = Arc::new(compiled_registry());
+    database.provision_policy_roles(&registry).await;
     install_compiled_schema(&migration, &registry, &database.runtime_role)
         .await
         .expect("migration installs the timer ledger");
@@ -427,6 +429,7 @@ async fn forged_system_context_without_a_live_claim_is_denied_by_rls() {
     let database = TestDatabase::create(6).await;
     let (migration, migration_task) = database.connect_migration().await;
     let registry = Arc::new(compiled_registry());
+    database.provision_policy_roles(&registry).await;
     install_compiled_schema(&migration, &registry, &database.runtime_role)
         .await
         .expect("migration installs timer RLS");
@@ -724,17 +727,24 @@ async fn live_timer_patch_authority_is_bound_to_its_exact_anchor() {
             .await
             .expect("runtime connection");
         let transaction = client.transaction().await.unwrap();
+        let timer_role = registry_breg::postgres::policy_role_name(
+            &harness.database.runtime_role,
+            registry_breg::generated_ddl::PolicyRoleKind::System,
+            "system-record-timer",
+        );
         transaction
             .execute(
                 "SELECT set_config('registry.principal',$1,true),
                         set_config('registry.access_profile',$2,true),
                         set_config('registry.active_package_revision',$3,true),
-                        set_config('registry.immediate_action_target_context',$4,true)",
+                        set_config('registry.immediate_action_target_context',$4,true),
+                        pg_catalog.set_config('role',$5,true)",
                 &[
                     &"urn:registrystack:breg:system:record-timer",
                     &"system-record-timer",
                     &harness.identity.activation_id,
                     &context,
+                    &timer_role.as_str(),
                 ],
             )
             .await
@@ -778,6 +788,7 @@ async fn create_only_action_locks_its_exact_anchor_and_commits_once() {
     let database = TestDatabase::create(8).await;
     let (migration, migration_task) = database.connect_migration().await;
     let registry = Arc::new(compiled_create_only_registry());
+    database.provision_policy_roles(&registry).await;
     install_compiled_schema(&migration, &registry, &database.runtime_role)
         .await
         .expect("migration installs timer and create-target policies");
@@ -901,17 +912,24 @@ async fn create_only_action_locks_its_exact_anchor_and_commits_once() {
     );
     let mut derived_client = pool.get_for_test().await.expect("runtime connection");
     let derived_insert = derived_client.transaction().await.unwrap();
+    let timer_role = registry_breg::postgres::policy_role_name(
+        &database.runtime_role,
+        registry_breg::generated_ddl::PolicyRoleKind::System,
+        "system-record-timer",
+    );
     derived_insert
         .execute(
             "SELECT set_config('registry.principal',$1,true),
                     set_config('registry.access_profile',$2,true),
                     set_config('registry.active_package_revision',$3,true),
-                    set_config('registry.immediate_action_target_context',$4,true)",
+                    set_config('registry.immediate_action_target_context',$4,true),
+                    pg_catalog.set_config('role',$5,true)",
             &[
                 &"urn:registrystack:breg:system:record-timer",
                 &"system-record-timer",
                 &identity.activation_id,
                 &derived_context,
+                &timer_role.as_str(),
             ],
         )
         .await
@@ -1104,12 +1122,14 @@ async fn create_only_action_locks_its_exact_anchor_and_commits_once() {
             "SELECT set_config('registry.principal',$1,true),
                     set_config('registry.access_profile',$2,true),
                     set_config('registry.active_package_revision',$3,true),
-                    set_config('registry.immediate_action_target_context',$4,true)",
+                    set_config('registry.immediate_action_target_context',$4,true),
+                    pg_catalog.set_config('role',$5,true)",
             &[
                 &"urn:registrystack:breg:system:record-timer",
                 &"system-record-timer",
                 &identity.activation_id,
                 &context,
+                &timer_role.as_str(),
             ],
         )
         .await
@@ -2630,6 +2650,7 @@ async fn same_entity_timer_bindings_keep_distinct_managed_policies() {
     let database = TestDatabase::create(4).await;
     let (migration, migration_task) = database.connect_migration().await;
     let registry = compiled_same_entity_timer_registry();
+    database.provision_policy_roles(&registry).await;
     install_compiled_schema(&migration, &registry, &database.runtime_role)
         .await
         .expect("every timer binding remains present in the managed catalog");
@@ -2661,6 +2682,7 @@ async fn false_gate_from_start_is_not_claimed_until_an_ordinary_write_opens_it()
     let database = TestDatabase::create(8).await;
     let (migration, migration_task) = database.connect_migration().await;
     let registry = Arc::new(compiled_registry());
+    database.provision_policy_roles(&registry).await;
     install_compiled_schema(&migration, &registry, &database.runtime_role)
         .await
         .expect("migration installs timer state");
@@ -2828,6 +2850,7 @@ async fn gate_closing_after_claim_holds_the_same_occurrence_with_paired_audit() 
     let database = TestDatabase::create(8).await;
     let (migration, migration_task) = database.connect_migration().await;
     let registry = Arc::new(compiled_registry());
+    database.provision_policy_roles(&registry).await;
     install_compiled_schema(&migration, &registry, &database.runtime_role)
         .await
         .expect("migration installs timer state");
@@ -3032,6 +3055,7 @@ async fn unsupported_timer_protocol_refuses_a_timer_free_record_mutation() {
     let database = TestDatabase::create(4).await;
     let (migration, migration_task) = database.connect_migration().await;
     let registry = Arc::new(compiled_timer_and_timer_free_registry());
+    database.provision_policy_roles(&registry).await;
     install_compiled_schema(&migration, &registry, &database.runtime_role)
         .await
         .expect("migration installs timer state");
@@ -3133,6 +3157,7 @@ async fn technical_fault_rolls_back_effects_and_exhausts_five_bounded_attempts()
     let database = TestDatabase::create(6).await;
     let (migration, migration_task) = database.connect_migration().await;
     let registry = Arc::new(compiled_registry());
+    database.provision_policy_roles(&registry).await;
     install_compiled_schema(&migration, &registry, &database.runtime_role)
         .await
         .expect("migration installs timer state");
@@ -6291,6 +6316,7 @@ async fn claim_crash_consumes_no_attempt_and_reclaim_commits_one_attempt() {
     let database = TestDatabase::create(6).await;
     let (migration, migration_task) = database.connect_migration().await;
     let registry = Arc::new(compiled_registry());
+    database.provision_policy_roles(&registry).await;
     install_compiled_schema(&migration, &registry, &database.runtime_role)
         .await
         .expect("migration installs timer state");
@@ -6508,6 +6534,7 @@ async fn timer_outcome_harness(
     let database = TestDatabase::create(8).await;
     let (migration, migration_task) = database.connect_migration().await;
     let registry = Arc::new(registry);
+    database.provision_policy_roles(&registry).await;
     install_compiled_schema(&migration, &registry, &database.runtime_role)
         .await
         .expect("migration installs timer state");
@@ -6602,6 +6629,10 @@ async fn activate_timer_successor_from(
     successor_registry: &Arc<registry_breg::CompiledRegistry>,
     label: &str,
 ) -> ExpectedRegistryIdentity {
+    harness
+        .database
+        .provision_policy_roles(successor_registry)
+        .await;
     let successor_catalog = ExpectedManagedCatalog::compiled(successor_registry);
     let (mut fingerprint_client, fingerprint_task) = harness.database.connect_migration().await;
     let fingerprint_transaction = fingerprint_client.transaction().await.unwrap();
@@ -6847,6 +6878,7 @@ async fn encrypted_timer_harness(label: &'static str, audit_seed: u8) -> TimerOu
     let database = TestDatabase::create(8).await;
     let (migration, migration_task) = database.connect_migration().await;
     let registry = Arc::new(compiled_encrypted_current_registry());
+    database.provision_policy_roles(&registry).await;
     install_compiled_schema(&migration, &registry, &database.runtime_role)
         .await
         .expect("migration installs encrypted timer state");

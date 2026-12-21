@@ -190,7 +190,7 @@ impl MutationTransaction {
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn append_forms(
         &self,
-        tx: &Transaction<'_>,
+        guarded: &mut crate::postgres::GuardedTransaction<'_>,
         registry: &CompiledRegistry,
         action: &CompiledAction,
         document: &ProposalDocument,
@@ -219,12 +219,15 @@ impl MutationTransaction {
         .map(|authority| super::for_same_request(authority, current));
         let write = match write {
             Some(authority) if !permission.writable_forms.is_empty() => link_readable(
-                self.check_proposal_document(tx, registry, document, &authority, false)
-                    .await,
+                self.check_proposal_document_guarded(
+                    guarded, registry, document, &authority, false,
+                )
+                .await,
             )?
             .then_some(authority),
             _ => None,
         };
+        let tx = guarded.transaction();
         let refusal = if write.is_none() {
             None
         } else if document.header.state == "applied" {

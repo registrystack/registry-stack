@@ -74,6 +74,7 @@ impl Harness {
     async fn start_with(source: &Value) -> Self {
         let registry = Arc::new(consent_fixture::compile(source).unwrap());
         let database = postgres_harness::TestDatabase::create(4).await;
+        database.provision_policy_roles(&registry).await;
         let (migration, migration_task) = database.connect_migration().await;
         install_compiled_schema(&migration, &registry, &database.runtime_role)
             .await
@@ -932,6 +933,19 @@ async fn real_postgres_consent_matches_recipient_sets_purpose_and_scope_exactly(
         )
         .await
         .unwrap();
+        let role = registry_breg::postgres::policy_role_name(
+            &h.database.runtime_role,
+            registry_breg::generated_ddl::PolicyRoleKind::Record,
+            SCOPE,
+        );
+        transaction
+            .transaction_for_test()
+            .execute(
+                "SELECT pg_catalog.set_config('role',$1,true)",
+                &[&role.as_str()],
+            )
+            .await
+            .unwrap();
         let visible: i64 = transaction
             .transaction_for_test()
             .query_one(&format!("SELECT count(*) FROM {persons}"), &[])
@@ -1168,7 +1182,18 @@ async fn real_postgres_consent_probe_is_blind_and_recipients_parse_strictly() {
         )
         .await
         .unwrap();
+        let role = registry_breg::postgres::policy_role_name(
+            &h.database.runtime_role,
+            registry_breg::generated_ddl::PolicyRoleKind::Record,
+            SCOPE,
+        );
         let sql = transaction.transaction_for_test();
+        sql.execute(
+            "SELECT pg_catalog.set_config('role',$1,true)",
+            &[&role.as_str()],
+        )
+        .await
+        .unwrap();
         let rows: i64 = sql
             .query_one(&format!("SELECT count(*) FROM {}", h.table(entity)), &[])
             .await
@@ -1176,14 +1201,30 @@ async fn real_postgres_consent_probe_is_blind_and_recipients_parse_strictly() {
             .get(0);
         assert_eq!(rows, 1, "{entity}: only the consented subject is visible");
         for relation in [&consent_table, &consent_view] {
-            let rows = sql
-                .query(&format!("SELECT * FROM {relation}"), &[])
+            sql.batch_execute("SAVEPOINT consent_blind_check")
                 .await
                 .unwrap();
-            assert!(
-                rows.is_empty(),
-                "{entity}: the probe must not disclose consent rows via {relation}"
-            );
+            match sql.query(&format!("SELECT * FROM {relation}"), &[]).await {
+                Ok(rows) => {
+                    sql.batch_execute("RELEASE SAVEPOINT consent_blind_check")
+                        .await
+                        .unwrap();
+                    assert!(
+                        rows.is_empty(),
+                        "{entity}: the probe must not disclose consent rows via {relation}"
+                    );
+                }
+                Err(error) => {
+                    sql.batch_execute("ROLLBACK TO SAVEPOINT consent_blind_check; RELEASE SAVEPOINT consent_blind_check")
+                        .await
+                        .unwrap();
+                    assert_eq!(
+                        error.code(),
+                        Some(&tokio_postgres::error::SqlState::INSUFFICIENT_PRIVILEGE),
+                        "{entity}: unexpected error reading {relation}: {error}"
+                    );
+                }
+            }
         }
         let marker: Option<String> = sql
             .query_one(
@@ -1221,10 +1262,16 @@ async fn real_postgres_consent_probe_is_blind_and_recipients_parse_strictly() {
         )
         .await
         .unwrap();
+        let role = registry_breg::postgres::policy_role_name(
+            &h.database.runtime_role,
+            registry_breg::generated_ddl::PolicyRoleKind::Record,
+            SCOPE,
+        );
         let sql = transaction.transaction_for_test();
         sql.execute(
-            "SELECT set_config('registry.recipients', $1, true)",
-            &[&value],
+            "SELECT set_config('registry.recipients', $1, true),
+                    pg_catalog.set_config('role', $2, true)",
+            &[&value, &role.as_str()],
         )
         .await
         .unwrap();
@@ -1385,7 +1432,18 @@ async fn real_postgres_consent_probe_runs_once_per_list_and_count() {
         )
         .await
         .unwrap();
+        let role = registry_breg::postgres::policy_role_name(
+            &h.database.runtime_role,
+            registry_breg::generated_ddl::PolicyRoleKind::Record,
+            SCOPE,
+        );
         let sql = transaction.transaction_for_test();
+        sql.execute(
+            "SELECT pg_catalog.set_config('role',$1,true)",
+            &[&role.as_str()],
+        )
+        .await
+        .unwrap();
         for relation in [h.table(entity), source] {
             for query in [
                 format!("SELECT count(*) FROM {relation}"),
@@ -1479,6 +1537,7 @@ async fn real_postgres_consent_successors_match_fresh_install_when_added_changed
     record["consentRecord"]["decision"]["revokes"] = json!(["refused", "withdrawn"]);
     let mut previous = consent_fixture::compile(&base).unwrap();
     let upgraded = postgres_harness::TestDatabase::create(1).await;
+    upgraded.provision_policy_roles(&previous).await;
     let (migration, task) = upgraded.connect_migration().await;
     install_compiled_schema(&migration, &previous, &upgraded.runtime_role)
         .await
@@ -1508,6 +1567,7 @@ async fn real_postgres_consent_successors_match_fresh_install_when_added_changed
                     )
                 });
         }
+        upgraded.provision_policy_roles(&candidate).await;
         reconcile_compiled_runtime_acl_for_test(&migration, &candidate, &upgraded.runtime_role)
             .await
             .expect("successor policies and probe ACL reconcile");
@@ -1516,6 +1576,7 @@ async fn real_postgres_consent_successors_match_fresh_install_when_added_changed
             .await
             .unwrap_or_else(|error| panic!("{stage} upgraded exact catalog: {error:?}"));
         let fresh = postgres_harness::TestDatabase::create(1).await;
+        fresh.provision_policy_roles(&candidate).await;
         let (fresh_migration, fresh_task) = fresh.connect_migration().await;
         install_compiled_schema(&fresh_migration, &candidate, &fresh.runtime_role)
             .await

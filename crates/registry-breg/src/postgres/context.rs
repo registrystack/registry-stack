@@ -20,7 +20,10 @@ use crate::model::{
     CompiledPlanTargetBinding, CompiledRegistry,
 };
 
-use super::{ExpectedRegistryIdentity, PostgresKernelError, RegistryLockKey, Result};
+use super::{
+    policy_role_name, ExpectedRegistryIdentity, PolicyLayout, PolicyRoleKind, PostgresKernelError,
+    RegistryLockKey, Result, SqlIdentifier,
+};
 
 #[path = "proposal_context.rs"]
 mod proposal;
@@ -2104,6 +2107,9 @@ fn invalid_context() -> PostgresKernelError {
 /// A record transaction that has passed maintenance, package, and claim gates.
 pub struct GuardedTransaction<'a> {
     transaction: Transaction<'a>,
+    policy_layout: PolicyLayout,
+    runtime_role: SqlIdentifier,
+    active_policy_role: Option<String>,
 }
 
 impl GuardedTransaction<'_> {
@@ -2113,6 +2119,59 @@ impl GuardedTransaction<'_> {
     )]
     pub(crate) fn transaction(&self) -> &tokio_postgres::Transaction<'_> {
         &self.transaction
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn policy_layout(&self) -> PolicyLayout {
+        self.policy_layout
+    }
+
+    pub(crate) fn source_view_has_revision(&self) -> bool {
+        self.policy_layout == PolicyLayout::RoleScoped
+    }
+
+    /// Switch the transaction-local PostgreSQL role to the derived policy role
+    /// for `(kind, profile_id)`. A no-op on legacy databases or when that role
+    /// is already active in this transaction.
+    pub(crate) async fn switch_policy_role(
+        &mut self,
+        kind: PolicyRoleKind,
+        profile_id: &str,
+    ) -> Result<()> {
+        if self.policy_layout != PolicyLayout::RoleScoped {
+            return Ok(());
+        }
+        let role = policy_role_name(&self.runtime_role, kind, profile_id);
+        if self.active_policy_role.as_deref() == Some(role.as_str()) {
+            return Ok(());
+        }
+        self.transaction
+            .execute_typed(
+                "SELECT pg_catalog.set_config('role', $1, true)",
+                &[(&role.as_str(), Type::TEXT)],
+            )
+            .await?;
+        self.active_policy_role = Some(role.as_str().to_owned());
+        Ok(())
+    }
+
+    /// Reset the transaction-local PostgreSQL role back to `NONE`. A no-op on
+    /// legacy databases or when no policy role is active.
+    pub(crate) async fn reset_policy_role(&mut self) -> Result<()> {
+        if self.policy_layout != PolicyLayout::RoleScoped || self.active_policy_role.is_none() {
+            return Ok(());
+        }
+        self.transaction
+            .batch_execute("SET LOCAL ROLE NONE")
+            .await?;
+        self.active_policy_role = None;
+        Ok(())
+    }
+
+    /// Clear the tracked active policy role after rolling back to a savepoint
+    /// that was entered at `SET LOCAL ROLE NONE`.
+    pub(crate) fn clear_tracked_policy_role_after_savepoint_rollback(&mut self) {
+        self.active_policy_role = None;
     }
 
     #[cfg(feature = "postgres-test")]
@@ -2160,6 +2219,80 @@ impl GuardedTransaction<'_> {
                 ],
             )
             .await?;
+        Ok(())
+    }
+
+    /// Install the authenticated caller for a membership probe and switch to
+    /// the profile's derived `Record` policy role in the same statement when
+    /// running on a role-scoped database.
+    pub(super) async fn install_membership_context_as_role(
+        &mut self,
+        principal: &str,
+        profile: &str,
+        activation_id: &str,
+    ) -> Result<()> {
+        if self.policy_layout != PolicyLayout::RoleScoped {
+            return self
+                .install_membership_context(principal, profile, activation_id)
+                .await;
+        }
+        let role = policy_role_name(&self.runtime_role, PolicyRoleKind::Record, profile);
+        self.transaction
+            .execute_typed(
+                "SELECT set_config('registry.principal', $1, true),
+                        set_config('registry.access_profile', $2, true),
+                        set_config('registry.active_package_revision', $3, true),
+                        set_config('registry.acting_for', '', true),
+                        set_config('registry.stated_actor', '', true),
+                        pg_catalog.set_config('role', $4, true)",
+                &[
+                    (&principal, Type::TEXT),
+                    (&profile, Type::TEXT),
+                    (&activation_id, Type::TEXT),
+                    (&role.as_str(), Type::TEXT),
+                ],
+            )
+            .await?;
+        self.active_policy_role = Some(role.as_str().to_owned());
+        Ok(())
+    }
+
+    /// Install record claims and switch to the profile's derived `Record`
+    /// policy role in the same statement when running on a role-scoped database.
+    pub(crate) async fn install_record_claims_as_role(
+        &mut self,
+        expected: &ExpectedRegistryIdentity,
+        claims: &ClaimContext,
+    ) -> Result<()> {
+        if self.policy_layout != PolicyLayout::RoleScoped {
+            return install_record_claims(&self.transaction, expected, claims).await;
+        }
+        claims.validate()?;
+        let role = policy_role_name(
+            &self.runtime_role,
+            PolicyRoleKind::Record,
+            claims.access_profile(),
+        );
+        let recipients =
+            serde_json::to_string(&claims.recipients).map_err(|_| invalid_context())?;
+        let (acting_for, stated_actor) = party_settings(claims.party_binding());
+        self.transaction
+            .execute_typed(
+                INSTALL_CLAIMS_AND_ROLE,
+                &[
+                    (&claims.principal.as_deref().unwrap_or(""), Type::TEXT),
+                    (&claims.access_profile, Type::TEXT),
+                    (&claims.purpose.as_deref().unwrap_or(""), Type::TEXT),
+                    (&claims.canonical_row_boundaries, Type::TEXT),
+                    (&expected.activation_id, Type::TEXT),
+                    (&recipients, Type::TEXT),
+                    (&acting_for, Type::TEXT),
+                    (&stated_actor, Type::TEXT),
+                    (&role.as_str(), Type::TEXT),
+                ],
+            )
+            .await?;
+        self.active_policy_role = Some(role.as_str().to_owned());
         Ok(())
     }
 
@@ -2289,7 +2422,9 @@ const VERIFY_REGISTRY_IDENTITY: &str = "SELECT state.package_id, state.database_
                 state.active_package_digest, state.active_activation_id::text,
                 state.schema_fingerprint, state.maintenance_status,
                 coalesce(to_jsonb(state) ->> 'posture', 'production'),
-                control.protocol_version
+                control.protocol_version,
+                coalesce(to_jsonb(state) ->> 'policy_layout', 'legacy'),
+                session_user::text
            FROM registry_internal.registry_state AS state
            LEFT JOIN registry_internal.registry_record_timer_control AS control
              ON control.singleton
@@ -2345,8 +2480,14 @@ async fn begin_registry_transaction_inner<'a>(
                 _ => RegistryLockFailure::Database,
             })
         })?;
-    verify_registry_transaction_identity(&transaction, lock_key, expected).await?;
-    Ok(GuardedTransaction { transaction })
+    let (policy_layout, runtime_role) =
+        verify_registry_transaction_identity_and_layout(&transaction, lock_key, expected).await?;
+    Ok(GuardedTransaction {
+        transaction,
+        policy_layout,
+        runtime_role,
+        active_policy_role: None,
+    })
 }
 
 pub(crate) async fn verify_registry_transaction_identity(
@@ -2354,6 +2495,16 @@ pub(crate) async fn verify_registry_transaction_identity(
     lock_key: RegistryLockKey,
     expected: &ExpectedRegistryIdentity,
 ) -> std::result::Result<(), RegistryTransactionError> {
+    verify_registry_transaction_identity_and_layout(transaction, lock_key, expected)
+        .await
+        .map(|_| ())
+}
+
+async fn verify_registry_transaction_identity_and_layout(
+    transaction: &tokio_postgres::Transaction<'_>,
+    lock_key: RegistryLockKey,
+    expected: &ExpectedRegistryIdentity,
+) -> std::result::Result<(PolicyLayout, SqlIdentifier), RegistryTransactionError> {
     let state = transaction
         .query_typed_opt(VERIFY_REGISTRY_IDENTITY, &[])
         .await?
@@ -2374,7 +2525,26 @@ pub(crate) async fn verify_registry_transaction_identity(
     if protocol_version != super::timer::SUPPORTED_TIMER_PROTOCOL_VERSION {
         return Err(RegistryTransactionError::TimerProtocolUnsupported);
     }
-    Ok(())
+    let policy_layout = PolicyLayout::parse(state.get::<_, &str>(8))?;
+    let runtime_role = SqlIdentifier::parse(state.get::<_, &str>(9))?;
+    Ok((policy_layout, runtime_role))
+}
+
+/// Starts a record read transaction and installs claims plus the derived
+/// `Record` policy role in a single `SELECT` on role-scoped databases.
+pub(crate) async fn begin_record_read_transaction<'a>(
+    client: &'a mut Client,
+    lock_key: RegistryLockKey,
+    lock_timeout: Duration,
+    expected: &ExpectedRegistryIdentity,
+    claims: &ClaimContext,
+) -> Result<GuardedTransaction<'a>> {
+    claims.validate()?;
+    let mut guarded = begin_registry_transaction(client, lock_key, lock_timeout, expected).await?;
+    guarded
+        .install_record_claims_as_role(expected, claims)
+        .await?;
+    Ok(guarded)
 }
 
 /// Starts a record transaction and installs authority only after the shared
@@ -2412,6 +2582,16 @@ const INSTALL_CLAIMS: &str = "SELECT set_config('registry.principal', $1, true),
                                     set_config('registry.recipients', $6, true),
                                     set_config('registry.acting_for', $7, true),
                                     set_config('registry.stated_actor', $8, true)";
+
+const INSTALL_CLAIMS_AND_ROLE: &str = "SELECT set_config('registry.principal', $1, true),
+                                             set_config('registry.access_profile', $2, true),
+                                             set_config('registry.purpose', $3, true),
+                                             set_config('registry.row_boundaries', $4, true),
+                                             set_config('registry.active_package_revision', $5, true),
+                                             set_config('registry.recipients', $6, true),
+                                             set_config('registry.acting_for', $7, true),
+                                             set_config('registry.stated_actor', $8, true),
+                                             pg_catalog.set_config('role', $9, true)";
 
 // Reinstall both settings even when a transaction switches to an unstated
 // party or no party. Only membership probes may use the stated actor.
@@ -2748,6 +2928,9 @@ mod tests {
         let party = record.acting_for().unwrap().to_string();
         let guarded = GuardedTransaction {
             transaction: client.transaction().await.unwrap(),
+            policy_layout: PolicyLayout::Legacy,
+            runtime_role: SqlIdentifier::parse("breg_runtime").unwrap(),
+            active_policy_role: None,
         };
         let tx = guarded.transaction();
         install_record_claims(tx, &expected, &record).await.unwrap();

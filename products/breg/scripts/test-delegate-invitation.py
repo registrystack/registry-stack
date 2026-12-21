@@ -165,7 +165,7 @@ def activate(ctl, root, address, admin, port):
                         raise SystemExit(f"test.step.failed {step_id}")
         raise SystemExit(f"bregctl {name} failed")
 
-    def provision(name, package):
+    def provision(name, package, provision_source):
         roles = {"runtime": name + "_runtime", "migration": name + "_migration"}
         database = dict(roles=roles, transport="loopback-plaintext", pool=dict(maximumConnections=4))
         for kind, role in roles.items():
@@ -191,12 +191,17 @@ def activate(ctl, root, address, admin, port):
                 cursor=dict(secretRef=secret(name + "-cursor", secrets.token_hex(32))),
             ),
         )
-        command("provision", "--runtime-config", config, "--admin-url-file", admin)
+        provision_args = ["provision", "--runtime-config", config, "--admin-url-file", admin]
+        if provision_source[0] == "project":
+            provision_args.insert(1, provision_source[1])
+        else:
+            provision_args.extend(["--package", provision_source[1]])
+        command(*provision_args)
         return config
 
     empty = root / "empty"
     empty.mkdir()
-    rehearsal = provision("rehearsal", empty)
+    rehearsal = provision("rehearsal", empty, ("project", PROJECT))
     receipt = root / "receipt.json"
     command(
         "test", PROJECT, "--runtime-config", rehearsal,
@@ -206,7 +211,7 @@ def activate(ctl, root, address, admin, port):
     build = root / "build"
     command("package", PROJECT, "--test-receipt", receipt, "--output", build)
     package = build / "package"
-    serving = provision("serving", package)
+    serving = provision("serving", package, ("package", package))
     command("apply", "--runtime-config", serving, "--package", package, "--initial")
     entities = json.loads((package / "inventories/physical-names.json").read_text())["entities"]
     return serving, actors, entities

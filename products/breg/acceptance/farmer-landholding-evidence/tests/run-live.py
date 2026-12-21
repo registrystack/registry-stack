@@ -127,6 +127,39 @@ def main() -> None:
             }
             (root / f"runtime-{index}.yaml").write_text(yaml.safe_dump(runtime, sort_keys=False))
         (root / "empty-package").mkdir()
+        provision_report = json.loads(
+            subprocess.check_output(
+                [
+                    str(args.bregctl.resolve()),
+                    "--format",
+                    "json",
+                    "provision",
+                    str(project),
+                    "--runtime-config",
+                    str(root / "runtime-0.yaml"),
+                    "--print-sql",
+                ],
+                env=child_env,
+                text=True,
+            )
+        )
+        policy_sql = []
+        for item in provision_report.get("statements", []):
+            if item.get("step") != "role.policy":
+                continue
+            for part in (p.strip() for p in item["sql"].split(";") if p.strip()):
+                if part.startswith("CREATE ROLE "):
+                    role_name = part.split()[2].strip('"')
+                    if role_name not in created_roles:
+                        created_roles.append(role_name)
+                    escaped = part.replace("'", "''")
+                    policy_sql.append(
+                        f"DO $$ BEGIN EXECUTE '{escaped}'; EXCEPTION WHEN duplicate_object THEN NULL; END $$;"
+                    )
+                else:
+                    policy_sql.append(part + ";")
+        if policy_sql:
+            sql(admin.path.lstrip("/") or "postgres", "\n".join(policy_sql))
         journeys = yaml.safe_load((project / "tests/journeys.yaml").read_text())
         bindings = [{"journeyId": journey["id"], "stepId": step["id"], "credential": {"type": "bearer", "tokenRef": f'secret:file/{step["accessProfile"]}-token'}} for journey in journeys["journeys"] for step in journey["steps"]]
         credentials = root / "credentials.json"

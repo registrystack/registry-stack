@@ -65,6 +65,7 @@ async fn every_same_type_reference_target_must_match_the_array_claim() {
     );
 
     let database = TestDatabase::create(6).await;
+    database.provision_policy_roles(&registry).await;
     let (migration, migration_task) = database.connect_migration().await;
     install_compiled_schema(&migration, &registry, &database.runtime_role)
         .await

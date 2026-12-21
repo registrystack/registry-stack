@@ -2,6 +2,7 @@
 //! The provisioning plan: which statements a product needs, in order, and the
 //! rules that make running them again safe.
 
+use std::collections::BTreeSet;
 use std::fmt;
 
 use zeroize::Zeroizing;
@@ -35,6 +36,34 @@ pub struct Spatial {
     pub schema: String,
     pub bbox_role: String,
     pub minimum_postgis: (u32, u32),
+}
+
+/// One derived per-profile PostgreSQL policy role to provision and grant
+/// `SET`-only to the runtime role (or shared login in single-role mode).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DerivedPolicyRole {
+    pub kind: String,
+    pub profile_id: String,
+    pub role_name: String,
+}
+
+/// Optional derived policy-role specification passed alongside a product
+/// database plan.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PolicyRolePlan {
+    /// Required roles to create (if absent) and verify.
+    pub roles: Vec<DerivedPolicyRole>,
+    /// Allowed derived policy-role prefixes (each followed by 16 lowercase hex
+    /// digits) tolerated on the runtime/shared login role so provisioning a
+    /// predecessor or successor never trips over another package's policy roles.
+    pub derived_prefixes: Vec<String>,
+}
+
+/// Extra constraints enforced when probing a derived policy role.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PolicyRoleConstraint {
+    /// The only role allowed to hold direct `SET` on this derived policy role.
+    pub set_grantee: String,
 }
 
 /// A role name and its password. `Debug` prints the name only.
@@ -94,10 +123,18 @@ pub enum Probe {
     Role {
         name: String,
         login: bool,
-        /// The one role this plan itself grants to the role, with
+        /// Roles this plan itself grants to the role, with
         /// `INHERIT FALSE, SET TRUE, ADMIN FALSE`. Membership of any other
-        /// role is refused: it would carry privileges the plan did not grant.
-        member_of: Option<String>,
+        /// role is refused unless matched by `derived_policy_role_prefixes`.
+        member_of: BTreeSet<String>,
+        /// Allowed prefixes for already-provisioned, staged, or retired
+        /// derived policy roles (each followed by 16 lowercase hex digits)
+        /// granted with exact `INHERIT FALSE, SET TRUE, ADMIN FALSE`.
+        derived_policy_role_prefixes: Option<Vec<String>>,
+        /// When `Some`, verifies derived policy-role invariants: creator
+        /// `ADMIN`-only entries allowed, `set_grantee` is the only direct `SET`
+        /// grantee, no `INHERIT` grantee, and no outgoing memberships.
+        policy_role: Option<PolicyRoleConstraint>,
     },
     Database {
         name: String,
@@ -123,6 +160,9 @@ pub struct ExtensionSetup {
     /// `member` must be able to `SET ROLE` to `role`.
     pub member: String,
     pub role: String,
+    /// Derived policy roles that also need `USAGE` on `schema` because SQL
+    /// PostGIS helpers are inlined under `current_user`.
+    pub policy_roles: Vec<String>,
 }
 
 pub struct Statement {
@@ -299,7 +339,8 @@ pub(crate) fn statement(
 fn login_role(
     step: &'static str,
     credential: &RoleCredential,
-    member_of: Option<&str>,
+    member_of: BTreeSet<String>,
+    derived_policy_role_prefixes: Option<Vec<String>>,
 ) -> Statement {
     let verifier = Zeroizing::new(postgres_protocol::password::scram_sha_256(
         credential.password.as_bytes(),
@@ -312,7 +353,9 @@ fn login_role(
         Some(Probe::Role {
             name: credential.name.clone(),
             login: true,
-            member_of: member_of.map(str::to_owned),
+            member_of,
+            derived_policy_role_prefixes,
+            policy_role: None,
         }),
     );
     statement.executable = Zeroizing::new(sql::create_role_sql(&credential.name, &verifier));
@@ -327,6 +370,16 @@ fn login_role(
 /// already holds, so it runs every time. Passwords reach only the private
 /// executable text, as SCRAM verifiers.
 pub fn plan(product: &ProductDatabase, target: &ProvisionTarget) -> Result<Plan, PlanError> {
+    plan_with_policy_roles(product, target, None)
+}
+
+/// Builds the ordered statements for a product database with optional derived
+/// policy roles.
+pub fn plan_with_policy_roles(
+    product: &ProductDatabase,
+    target: &ProvisionTarget,
+    policy_roles: Option<&PolicyRolePlan>,
+) -> Result<Plan, PlanError> {
     check_database_name("database name", &target.database)?;
     check_role_name("migration role name", &target.migration.name)?;
     check_role_name("runtime role name", &target.runtime.name)?;
@@ -347,17 +400,52 @@ pub fn plan(product: &ProductDatabase, target: &ProvisionTarget) -> Result<Plan,
         check_role_name("PostGIS bbox role name", &spatial.bbox_role)?;
     }
 
+    let mut deduped_policy_roles: Vec<&DerivedPolicyRole> = Vec::new();
+    let mut seen_policy_role_names: BTreeSet<String> = BTreeSet::new();
+    let derived_prefixes = if let Some(policy) = policy_roles {
+        for role in &policy.roles {
+            check_name("policy role kind", &role.kind)?;
+            check_name("policy role profile id", &role.profile_id)?;
+            check_role_name("policy role name", &role.role_name)?;
+            if seen_policy_role_names.insert(role.role_name.clone()) {
+                deduped_policy_roles.push(role);
+            }
+        }
+        for prefix in &policy.derived_prefixes {
+            check_name("policy role prefix", prefix)?;
+        }
+        Some(policy.derived_prefixes.clone())
+    } else {
+        None
+    };
+
     let database = target.database.as_str();
     let migration = target.migration.name.as_str();
     let runtime = target.runtime.name.as_str();
+    let mut migration_members = BTreeSet::new();
     // The migration role is the one the plan makes a member of the bbox role.
-    let bbox = product
-        .spatial
-        .as_ref()
-        .map(|spatial| spatial.bbox_role.as_str());
-    let mut statements = vec![login_role("role.migration", &target.migration, bbox)];
+    if let Some(spatial) = &product.spatial {
+        migration_members.insert(spatial.bbox_role.clone());
+    }
+    let mut runtime_members = BTreeSet::new();
+    if single_role {
+        migration_members.extend(seen_policy_role_names.iter().cloned());
+    } else {
+        runtime_members.extend(seen_policy_role_names.iter().cloned());
+    }
+    let mut statements = vec![login_role(
+        "role.migration",
+        &target.migration,
+        migration_members,
+        single_role.then_some(derived_prefixes.clone()).flatten(),
+    )];
     if !single_role {
-        statements.push(login_role("role.runtime", &target.runtime, None));
+        statements.push(login_role(
+            "role.runtime",
+            &target.runtime,
+            runtime_members,
+            derived_prefixes,
+        ));
     }
     if let Some(spatial) = &product.spatial {
         statements.push(statement(
@@ -368,7 +456,30 @@ pub fn plan(product: &ProductDatabase, target: &ProvisionTarget) -> Result<Plan,
             Some(Probe::Role {
                 name: spatial.bbox_role.clone(),
                 login: false,
-                member_of: None,
+                member_of: BTreeSet::new(),
+                derived_policy_role_prefixes: None,
+                policy_role: None,
+            }),
+        ));
+    }
+    let policy_role_names: Vec<&str> = deduped_policy_roles
+        .iter()
+        .map(|role| role.role_name.as_str())
+        .collect();
+    for role in deduped_policy_roles {
+        statements.push(statement(
+            "role.policy",
+            Scope::Server,
+            Needs::CreateRole,
+            sql::create_policy_role_sql(&role.kind, &role.profile_id, &role.role_name, runtime),
+            Some(Probe::Role {
+                name: role.role_name.clone(),
+                login: false,
+                member_of: BTreeSet::new(),
+                derived_policy_role_prefixes: None,
+                policy_role: Some(PolicyRoleConstraint {
+                    set_grantee: runtime.to_owned(),
+                }),
             }),
         ));
     }
@@ -435,7 +546,13 @@ pub fn plan(product: &ProductDatabase, target: &ProvisionTarget) -> Result<Plan,
     if let Some(spatial) = &product.spatial {
         let mut postgis = in_database(
             "extension.postgis",
-            sql::postgis_prerequisites_sql(&spatial.schema, migration, runtime, &spatial.bbox_role),
+            sql::postgis_prerequisites_sql(
+                &spatial.schema,
+                migration,
+                runtime,
+                &spatial.bbox_role,
+                &policy_role_names,
+            ),
             Some(Probe::Extension {
                 name: "postgis".to_owned(),
                 minimum_version: Some(spatial.minimum_postgis),
@@ -443,6 +560,10 @@ pub fn plan(product: &ProductDatabase, target: &ProvisionTarget) -> Result<Plan,
                     schema: spatial.schema.clone(),
                     member: migration.to_owned(),
                     role: spatial.bbox_role.clone(),
+                    policy_roles: policy_role_names
+                        .iter()
+                        .map(|name| (*name).to_owned())
+                        .collect(),
                 }),
             }),
         );
@@ -452,7 +573,13 @@ pub fn plan(product: &ProductDatabase, target: &ProvisionTarget) -> Result<Plan,
             format!(
                 "{}; {}",
                 sql::revoke_schema_public_sql(&spatial.schema),
-                sql::postgis_grants_sql(&spatial.schema, migration, runtime, &spatial.bbox_role),
+                sql::postgis_grants_sql(
+                    &spatial.schema,
+                    migration,
+                    runtime,
+                    &spatial.bbox_role,
+                    &policy_role_names,
+                ),
             ),
         ));
         statements.push(postgis);
@@ -682,7 +809,9 @@ mod tests {
             Some(Probe::Role {
                 name: "casework_migration".to_owned(),
                 login: true,
-                member_of: None,
+                member_of: BTreeSet::new(),
+                derived_policy_role_prefixes: None,
+                policy_role: None,
             })
         );
         let create = by_step("database.create");
@@ -1202,7 +1331,7 @@ mod tests {
 
     #[test]
     fn postgis_prerequisites_name_the_schema_and_both_roles() {
-        let sql = postgis_prerequisites_sql("registry_spatial_ext", "m", "r", "bbox");
+        let sql = postgis_prerequisites_sql("registry_spatial_ext", "m", "r", "bbox", &[]);
         assert_eq!(
             sql,
             "CREATE SCHEMA IF NOT EXISTS registry_spatial_ext;\n\
@@ -1211,6 +1340,232 @@ mod tests {
              GRANT USAGE ON SCHEMA registry_spatial_ext TO \"m\", \"r\";\n\
              GRANT \"bbox\" TO \"m\" WITH INHERIT FALSE, SET TRUE, ADMIN FALSE;\n\
              GRANT USAGE ON SCHEMA registry_spatial_ext TO \"bbox\";"
+        );
+    }
+
+    fn policy_role(kind: &str, profile_id: &str, role_name: &str) -> DerivedPolicyRole {
+        DerivedPolicyRole {
+            kind: kind.to_owned(),
+            profile_id: profile_id.to_owned(),
+            role_name: role_name.to_owned(),
+        }
+    }
+
+    #[test]
+    fn plan_with_policy_roles_split_mode_grants_to_runtime_and_wraps_self_grant() {
+        let roles = vec![
+            policy_role("record", "reader", "casework_runtime__p_0123456789abcdef"),
+            policy_role(
+                "system",
+                "system-record-timer",
+                "casework_runtime__p_fedcba9876543210",
+            ),
+        ];
+        let prefixes = vec!["casework_runtime__p_".to_owned(), "breg_p_".to_owned()];
+        let policy = PolicyRolePlan {
+            roles: roles.clone(),
+            derived_prefixes: prefixes.clone(),
+        };
+        let planned =
+            plan_with_policy_roles(&breg_spatial(), &target(), Some(&policy)).expect("valid plan");
+        assert_eq!(
+            steps(&planned),
+            [
+                "role.migration",
+                "role.runtime",
+                "role.spatial-bbox",
+                "role.policy",
+                "role.policy",
+                "database.create",
+                "database.revoke-public",
+                "database.grant-connect",
+                "database.allow-connections",
+                "extension.btree-gist",
+                "schema.owned",
+                "schema.owned",
+                "schema.owned",
+                "schema.owned",
+                "schema.owned",
+                "extension.postgis",
+            ]
+        );
+        let runtime_stmt = planned
+            .statements()
+            .iter()
+            .find(|s| s.step == "role.runtime")
+            .unwrap();
+        assert_eq!(
+            runtime_stmt.probe,
+            Some(Probe::Role {
+                name: "casework_runtime".to_owned(),
+                login: true,
+                member_of: roles.iter().map(|r| r.role_name.clone()).collect(),
+                derived_policy_role_prefixes: Some(prefixes),
+                policy_role: None,
+            })
+        );
+        let migration_stmt = planned
+            .statements()
+            .iter()
+            .find(|s| s.step == "role.migration")
+            .unwrap();
+        assert_eq!(
+            migration_stmt.probe,
+            Some(Probe::Role {
+                name: "casework_migration".to_owned(),
+                login: true,
+                member_of: BTreeSet::from(["casework_runtime__spatial_bbox".to_owned()]),
+                derived_policy_role_prefixes: None,
+                policy_role: None,
+            })
+        );
+        let policy_stmt = planned
+            .statements()
+            .iter()
+            .find(|s| s.step == "role.policy")
+            .unwrap();
+        assert_eq!(
+            policy_stmt.probe,
+            Some(Probe::Role {
+                name: "casework_runtime__p_0123456789abcdef".to_owned(),
+                login: false,
+                member_of: BTreeSet::new(),
+                derived_policy_role_prefixes: None,
+                policy_role: Some(PolicyRoleConstraint {
+                    set_grantee: "casework_runtime".to_owned(),
+                }),
+            })
+        );
+        let script = render_script(&planned);
+        assert!(
+            script
+                .contains("-- policy role: record:reader -> casework_runtime__p_0123456789abcdef"),
+            "{script}"
+        );
+        assert!(
+            script.contains("SET createrole_self_grant = '';"),
+            "{script}"
+        );
+        assert!(
+            script.contains(
+                "CREATE ROLE \"casework_runtime__p_0123456789abcdef\" NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS;"
+            ),
+            "{script}"
+        );
+        assert!(
+            script.contains(
+                "GRANT \"casework_runtime__p_0123456789abcdef\" TO \"casework_runtime\" WITH INHERIT FALSE, SET TRUE, ADMIN FALSE;"
+            ),
+            "{script}"
+        );
+        let empty = script.find("SET createrole_self_grant = '';").unwrap();
+        let create = script
+            .find("CREATE ROLE \"casework_runtime__p_0123456789abcdef\"")
+            .unwrap();
+        let restore = script[create..]
+            .find("SET createrole_self_grant = 'set,inherit';")
+            .unwrap()
+            + create;
+        assert!(empty < create && create < restore, "{script}");
+        assert!(
+            script.contains(
+                "GRANT USAGE ON SCHEMA registry_spatial_ext TO \"casework_runtime__p_0123456789abcdef\", \"casework_runtime__p_fedcba9876543210\";"
+            ),
+            "{script}"
+        );
+    }
+
+    #[test]
+    fn plan_with_policy_roles_single_role_mode_grants_once_to_shared_login() {
+        let single_target = ProvisionTarget {
+            database: "breg".to_owned(),
+            migration: RoleCredential::new("shared_login", PASSWORD_M),
+            runtime: RoleCredential::new("shared_login", PASSWORD_M),
+        };
+        let roles = vec![policy_role(
+            "record",
+            "reader",
+            "shared_login__p_0123456789abcdef",
+        )];
+        let prefixes = vec!["shared_login__p_".to_owned(), "breg_p_".to_owned()];
+        let policy = PolicyRolePlan {
+            roles,
+            derived_prefixes: prefixes.clone(),
+        };
+        let planned =
+            plan_with_policy_roles(&breg_spatial(), &single_target, Some(&policy)).unwrap();
+        assert!(planned.single_role());
+        let policy_stmts: Vec<_> = planned
+            .statements()
+            .iter()
+            .filter(|s| s.step == "role.policy")
+            .collect();
+        assert_eq!(policy_stmts.len(), 1);
+        assert!(policy_stmts[0]
+            .printable
+            .contains("TO \"shared_login\" WITH INHERIT FALSE, SET TRUE, ADMIN FALSE"));
+        let login_stmt = planned
+            .statements()
+            .iter()
+            .find(|s| s.step == "role.migration")
+            .unwrap();
+        assert_eq!(
+            login_stmt.probe,
+            Some(Probe::Role {
+                name: "shared_login".to_owned(),
+                login: true,
+                member_of: BTreeSet::from([
+                    "casework_runtime__spatial_bbox".to_owned(),
+                    "shared_login__p_0123456789abcdef".to_owned(),
+                ]),
+                derived_policy_role_prefixes: Some(prefixes),
+                policy_role: None,
+            })
+        );
+    }
+
+    #[test]
+    fn plan_with_policy_roles_deduplicates_duplicate_role_entries() {
+        let roles = vec![
+            policy_role("record", "reader", "casework_runtime__p_0123456789abcdef"),
+            policy_role("record", "reader", "casework_runtime__p_0123456789abcdef"),
+        ];
+        let policy = PolicyRolePlan {
+            roles,
+            derived_prefixes: vec!["casework_runtime__p_".to_owned()],
+        };
+        let planned = plan_with_policy_roles(
+            &product(SchemaLayout::PublicForMigration),
+            &target(),
+            Some(&policy),
+        )
+        .unwrap();
+        assert_eq!(
+            planned
+                .statements()
+                .iter()
+                .filter(|s| s.step == "role.policy")
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn plan_with_policy_roles_rejects_invalid_role_name() {
+        let policy = PolicyRolePlan {
+            roles: vec![policy_role("record", "reader", "pg_bad")],
+            derived_prefixes: vec!["casework_runtime__p_".to_owned()],
+        };
+        assert_eq!(
+            plan_with_policy_roles(
+                &product(SchemaLayout::PublicForMigration),
+                &target(),
+                Some(&policy)
+            )
+            .unwrap_err(),
+            PlanError::InvalidName {
+                what: "policy role name"
+            }
         );
     }
 }

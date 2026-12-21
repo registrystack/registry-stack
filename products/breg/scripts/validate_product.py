@@ -32,7 +32,9 @@ CONTRACT_STATES = {"enforced", "partial", "planned"}
 V1_REQUIREMENT_IDS = tuple(f"BREG-V1-{index:02d}" for index in range(1, 45))
 ACCEPTANCE_JOURNEY_IDS = tuple(f"BREG-J{index:02d}" for index in range(1, 25))
 SECURITY_INVARIANT_IDS = tuple(
-    f"BREG-SEC-{index:02d}" for index in (*range(1, 317), 320) if index not in {61, 62}
+    f"BREG-SEC-{index:02d}"
+    for index in (*range(1, 317), 320, 321, 322, 323, 324, 325)
+    if index not in {61, 62}
 )
 ACCEPTANCE_FIXTURES = {
     "BREG-J01": ("asset-site-placement", "acceptance/asset-site-placement"),

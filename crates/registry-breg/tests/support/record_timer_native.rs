@@ -491,6 +491,7 @@ impl NativeTimerHarness {
         assert_eq!(provisional.registry(), registry.as_ref());
 
         let (migration, migration_task) = database.connect_migration().await;
+        database.provision_policy_roles(&registry).await;
         install_compiled_schema(&migration, &registry, &database.runtime_role)
             .await
             .expect("record-timer native schema installs");
@@ -913,6 +914,9 @@ impl NativeTimerHarness {
         );
         let timeouts = ApplyTimeouts::new(Duration::from_secs(2), Duration::from_secs(5))
             .map_err(|_| "native timer successor timeouts were invalid".to_owned())?;
+        self.database()
+            .provision_policy_roles(successor.registry())
+            .await;
         let planned = plan_verified_package(ApplyVerifiedPackageRequest::plan(
             &self.database().migration_config,
             &successor,
@@ -4838,6 +4842,7 @@ async fn measure_compiled_schema(registry: &CompiledRegistry) -> Result<String, 
     let database = TestDatabase::create(2).await;
     let (migration, task) = database.connect_migration().await;
     let result = async {
+        database.provision_policy_roles(registry).await;
         install_compiled_schema(&migration, registry, &database.runtime_role)
             .await
             .map_err(|_| "native timer successor measurement schema did not install".to_owned())?;

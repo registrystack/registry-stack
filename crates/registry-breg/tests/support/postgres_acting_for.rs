@@ -371,6 +371,7 @@ impl ActingForFixture {
             .batch_execute("CREATE EXTENSION btree_gist")
             .await
             .expect("admin installs btree_gist");
+        database.provision_policy_roles(compiled).await;
         let (mut migration, task) = database.connect_migration().await;
         let tx = migration.transaction().await.unwrap();
         install_compiled_schema(&tx, compiled, &database.runtime_role)
@@ -2269,6 +2270,7 @@ async fn real_postgres_acting_for_pool_isolation_across_aborted_transaction() {
         .await
         .unwrap();
     let (migration, task) = database.connect_migration().await;
+    database.provision_policy_roles(&compiled).await;
     install_compiled_schema(&migration, &compiled, &database.runtime_role)
         .await
         .unwrap();
@@ -2355,6 +2357,11 @@ async fn real_postgres_acting_for_pool_isolation_across_aborted_transaction() {
             .await
             .unwrap()
             .get(0);
+        let member_role = registry_breg::postgres::policy_role_name(
+            &database.runtime_role,
+            registry_breg::generated_ddl::PolicyRoleKind::Record,
+            "member",
+        );
         tx.execute(
             "SELECT set_config('registry.principal', 'member-iso', true),
                     set_config('registry.access_profile', 'member', true),
@@ -2362,8 +2369,13 @@ async fn real_postgres_acting_for_pool_isolation_across_aborted_transaction() {
                     set_config('registry.row_boundaries', '[]', true),
                     set_config('registry.active_package_revision', $1, true),
                     set_config('registry.recipients', '', true),
-                    set_config('registry.acting_for', $2, true)",
-            &[&expected.activation_id, &org_a.to_string()],
+                    set_config('registry.acting_for', $2, true),
+                    pg_catalog.set_config('role', $3, true)",
+            &[
+                &expected.activation_id,
+                &org_a.to_string(),
+                &member_role.as_str(),
+            ],
         )
         .await
         .unwrap();
@@ -2408,14 +2420,20 @@ async fn real_postgres_acting_for_pool_isolation_across_aborted_transaction() {
             leaked.is_none(),
             "registry.acting_for must not leak across an aborted transaction on a pooled connection: {leaked:?}"
         );
+        let member_role = registry_breg::postgres::policy_role_name(
+            &database.runtime_role,
+            registry_breg::generated_ddl::PolicyRoleKind::Record,
+            "member",
+        );
         tx.execute(
             "SELECT set_config('registry.principal', 'member-iso', true),
                     set_config('registry.access_profile', 'member', true),
                     set_config('registry.purpose', '', true),
                     set_config('registry.row_boundaries', '[]', true),
                     set_config('registry.active_package_revision', $1, true),
-                    set_config('registry.recipients', '', true)",
-            &[&expected.activation_id],
+                    set_config('registry.recipients', '', true),
+                    pg_catalog.set_config('role', $2, true)",
+            &[&expected.activation_id, &member_role.as_str()],
         )
         .await
         .unwrap();
@@ -10079,8 +10097,16 @@ impl ScopedLink {
         } = self.fixture;
         expected.activation_id = registry_breg::postgres::test_activation_id(name);
         expected.package_digest = format!("sha256:{}", "a".repeat(64));
+        database.provision_policy_roles(&compiled).await;
         let (mut client, task) = database.connect_migration().await;
         let tx = client.transaction().await.unwrap();
+        registry_breg::postgres::reconcile_compiled_runtime_acl_for_test(
+            &tx,
+            &compiled,
+            &database.runtime_role,
+        )
+        .await
+        .unwrap();
         registry_breg::proposal_retention::mark_incompatible_proposals_for_test(
             &tx,
             &compiled,

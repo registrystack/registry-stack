@@ -39,6 +39,7 @@ async fn compiled_postgres_schema_enforces_context_rls_and_exact_catalog() {
         .batch_execute("CREATE EXTENSION btree_gist")
         .await
         .expect("administrator installs the declared prerequisite");
+    database.provision_policy_roles(&registry).await;
     let (migration, migration_task) = database.connect_migration().await;
     install_compiled_schema(&migration, &registry, &database.runtime_role)
         .await
@@ -324,6 +325,7 @@ async fn compiled_postgres_schema_enforces_context_rls_and_exact_catalog() {
 async fn immediate_action_catalog_localizes_its_conditional_internal_index() {
     let registry = compiled_action_registry();
     let database = TestDatabase::create(1).await;
+    database.provision_policy_roles(&registry).await;
     let (migration, migration_task) = database.connect_migration().await;
     install_compiled_schema(&migration, &registry, &database.runtime_role)
         .await
@@ -393,6 +395,7 @@ async fn immediate_action_catalog_localizes_its_conditional_internal_index() {
 async fn proposal_results_catalog_localizes_its_target_revision_index() {
     let registry = compiled_action_registry();
     let database = TestDatabase::create(1).await;
+    database.provision_policy_roles(&registry).await;
     let (migration, migration_task) = database.connect_migration().await;
     install_compiled_schema(&migration, &registry, &database.runtime_role)
         .await
@@ -467,6 +470,7 @@ async fn a_source_view_never_shows_a_predicate_a_record_that_row_security_hides(
         .batch_execute("CREATE EXTENSION btree_gist")
         .await
         .expect("administrator installs the declared prerequisite");
+    database.provision_policy_roles(&registry).await;
     let (migration, migration_task) = database.connect_migration().await;
     install_compiled_schema(&migration, &registry, &database.runtime_role)
         .await
@@ -647,6 +651,7 @@ async fn optional_field_additive_upgrade_matches_fresh_catalog_fingerprint_despi
 
     let candidate_catalog = ExpectedManagedCatalog::compiled(&candidate);
     let upgraded = TestDatabase::create(1).await;
+    upgraded.provision_policy_roles(&previous).await;
     let (upgraded_migration, upgraded_task) = upgraded.connect_migration().await;
     install_compiled_schema(&upgraded_migration, &previous, &upgraded.runtime_role)
         .await
@@ -668,6 +673,7 @@ async fn optional_field_additive_upgrade_matches_fresh_catalog_fingerprint_despi
     upgraded_task.abort();
 
     let fresh = TestDatabase::create(1).await;
+    fresh.provision_policy_roles(&candidate).await;
     let (fresh_migration, fresh_task) = fresh.connect_migration().await;
     install_compiled_schema(&fresh_migration, &candidate, &fresh.runtime_role)
         .await
@@ -743,6 +749,7 @@ async fn text_length_widening_replaces_the_length_check_and_keeps_existing_rows(
     );
 
     let upgraded = TestDatabase::create(1).await;
+    upgraded.provision_policy_roles(&previous).await;
     let (upgraded_migration, upgraded_task) = upgraded.connect_migration().await;
     install_compiled_schema(&upgraded_migration, &previous, &upgraded.runtime_role)
         .await
@@ -825,6 +832,7 @@ async fn text_length_widening_replaces_the_length_check_and_keeps_existing_rows(
     upgraded_task.abort();
 
     let fresh = TestDatabase::create(1).await;
+    fresh.provision_policy_roles(&candidate).await;
     let (fresh_migration, fresh_task) = fresh.connect_migration().await;
     install_compiled_schema(&fresh_migration, &candidate, &fresh.runtime_role)
         .await
@@ -872,6 +880,7 @@ async fn string_minimum_lowering_replaces_or_drops_the_length_check_and_keeps_ex
         );
 
         let upgraded = TestDatabase::create(1).await;
+        upgraded.provision_policy_roles(&previous).await;
         let (upgraded_migration, upgraded_task) = upgraded.connect_migration().await;
         install_compiled_schema(&upgraded_migration, &previous, &upgraded.runtime_role)
             .await
@@ -962,6 +971,7 @@ async fn string_minimum_lowering_replaces_or_drops_the_length_check_and_keeps_ex
         upgraded_task.abort();
 
         let fresh = TestDatabase::create(1).await;
+        fresh.provision_policy_roles(&candidate).await;
         let (fresh_migration, fresh_task) = fresh.connect_migration().await;
         install_compiled_schema(&fresh_migration, &candidate, &fresh.runtime_role)
             .await
@@ -1006,6 +1016,7 @@ async fn vocabulary_code_addition_replaces_the_check_and_keeps_existing_rows() {
     );
 
     let upgraded = TestDatabase::create(1).await;
+    upgraded.provision_policy_roles(&previous).await;
     let (upgraded_migration, upgraded_task) = upgraded.connect_migration().await;
     install_compiled_schema(&upgraded_migration, &previous, &upgraded.runtime_role)
         .await
@@ -1090,6 +1101,7 @@ async fn vocabulary_code_addition_replaces_the_check_and_keeps_existing_rows() {
     upgraded_task.abort();
 
     let fresh = TestDatabase::create(1).await;
+    fresh.provision_policy_roles(&candidate).await;
     let (fresh_migration, fresh_task) = fresh.connect_migration().await;
     install_compiled_schema(&fresh_migration, &candidate, &fresh.runtime_role)
         .await
@@ -1146,6 +1158,7 @@ async fn vocabulary_code_addition_beside_an_authored_vocabulary_constraint() {
     );
 
     let upgraded = TestDatabase::create(1).await;
+    upgraded.provision_policy_roles(&previous).await;
     let (upgraded_migration, upgraded_task) = upgraded.connect_migration().await;
     install_compiled_schema(&upgraded_migration, &previous, &upgraded.runtime_role)
         .await
@@ -1205,6 +1218,7 @@ async fn vocabulary_code_addition_beside_an_authored_vocabulary_constraint() {
     upgraded_task.abort();
 
     let fresh = TestDatabase::create(1).await;
+    fresh.provision_policy_roles(&candidate).await;
     let (fresh_migration, fresh_task) = fresh.connect_migration().await;
     install_compiled_schema(&fresh_migration, &candidate, &fresh.runtime_role)
         .await
@@ -1226,6 +1240,7 @@ async fn vocabulary_code_addition_beside_an_authored_vocabulary_constraint() {
 async fn install_derived_view_fixture() {
     let registry = derived_registry();
     let database = TestDatabase::create(1).await;
+    database.provision_policy_roles(&registry).await;
     let (migration, migration_task) = database.connect_migration().await;
     install_compiled_schema(&migration, &registry, &database.runtime_role)
         .await
@@ -2054,6 +2069,7 @@ async fn install_asset_fixture() {
         .batch_execute("CREATE EXTENSION btree_gist")
         .await
         .expect("asset database receives btree_gist");
+    database.provision_policy_roles(&registry).await;
     let (migration, task) = database.connect_migration().await;
     install_compiled_schema(&migration, &registry, &database.runtime_role)
         .await

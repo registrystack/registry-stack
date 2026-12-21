@@ -29,7 +29,7 @@ impl PostgresRecordMutationService {
             .await?;
         let mut guard = QueryCancellationGuard::new(self.pool.clone(), client);
         let result = tokio::time::timeout_at(deadline, async {
-            let guarded = self
+            let mut guarded = self
                 .coordinator
                 .begin_proposal_transaction(guard.client(), authority)
                 .await?;
@@ -39,12 +39,21 @@ impl PostgresRecordMutationService {
                 )
                 .await
                 .map_err(|_| MutationError::Unavailable)?;
-            let tx = guarded.transaction();
-            let document =
-                proposal_store::load_document(tx, id, proposal_store::DocumentLock::Share).await?;
+            let document = proposal_store::load_document(
+                guarded.transaction(),
+                id,
+                proposal_store::DocumentLock::Share,
+            )
+            .await?;
             self.coordinator
-                .authorize_proposal_document(tx, &self.registry, &document, authority)
+                .authorize_proposal_document_guarded(
+                    &mut guarded,
+                    &self.registry,
+                    &document,
+                    authority,
+                )
                 .await?;
+            let tx = guarded.transaction();
             let reader = self.coordinator.proposal_actor_of(&authority.common)?;
             let mut page =
                 proposal_messages::page(tx, &document.action_id, id, before, limit + 1, &reader)
@@ -109,7 +118,7 @@ impl PostgresRecordMutationService {
             .await?;
         let mut guard = QueryCancellationGuard::new(self.pool.clone(), client);
         let result = tokio::time::timeout_at(deadline, async {
-            let guarded = self
+            let mut guarded = self
                 .coordinator
                 .begin_proposal_transaction(guard.client(), authority)
                 .await?;
@@ -119,12 +128,21 @@ impl PostgresRecordMutationService {
                 )
                 .await
                 .map_err(|_| MutationError::Unavailable)?;
-            let tx = guarded.transaction();
-            let document =
-                proposal_store::load_document(tx, id, proposal_store::DocumentLock::Update).await?;
+            let document = proposal_store::load_document(
+                guarded.transaction(),
+                id,
+                proposal_store::DocumentLock::Update,
+            )
+            .await?;
             self.coordinator
-                .authorize_proposal_document(tx, &self.registry, &document, authority)
+                .authorize_proposal_document_guarded(
+                    &mut guarded,
+                    &self.registry,
+                    &document,
+                    authority,
+                )
                 .await?;
+            let tx = guarded.transaction();
             let moved = self
                 .coordinator
                 .record_messages_read(tx, &document, authority, through)

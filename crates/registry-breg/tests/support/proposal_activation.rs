@@ -468,6 +468,7 @@ pub async fn start_over_published_package(
     let served: registry_breg::CompiledRegistry = serde_json::from_str(&served).unwrap();
     let database = TestDatabase::create(8).await;
     let (migration, task) = database.connect_migration().await;
+    database.provision_policy_roles(&served).await;
     install_compiled_schema(&migration, &served, &database.runtime_role)
         .await
         .unwrap();
@@ -656,6 +657,10 @@ pub async fn reactivate_for_role_change(
         ))
         .await
         .unwrap();
+    fixture
+        .database
+        .provision_policy_roles(package.registry())
+        .await;
     apply_verified_package(ApplyVerifiedPackageRequest::new(
         &fixture.database.migration_config,
         package,
@@ -733,6 +738,10 @@ async fn activate(
         Predecessor::Verified(archive) => request.with_verified_predecessor(archive),
         Predecessor::Builder(baseline) => request.with_predecessor_migration_baseline(baseline),
     };
+    fixture
+        .database
+        .provision_policy_roles(package.registry())
+        .await;
     let active = apply_verified_package(request)
         .await
         .expect("verified successor activates through the real ledger/catalog gate");
@@ -765,6 +774,10 @@ pub async fn publish_successor(
     // Rehearse only compiler-owned successor SQL in a transaction that rolls
     // back. The actual activation below uses a published, rederived package.
     let candidate = prepare(baseline, current, source, &current.schema_fingerprint);
+    fixture
+        .database
+        .provision_policy_roles(candidate.registry())
+        .await;
     let (mut migration, task) = fixture.database.connect_migration().await;
     let tx = migration.transaction().await.unwrap();
     // The activation executor rebuilds compiler-owned views around successor

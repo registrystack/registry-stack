@@ -42,6 +42,7 @@ async fn moving_first_period_forward_hides_old_releases_without_changing_the_def
     let project = parse_project_json(&serde_json::to_vec(&source).unwrap()).unwrap();
     let compiled = Arc::new(compile_project(&project, &[], CompileProfile::Authoring).unwrap());
     let database = postgres_harness::TestDatabase::create(4).await;
+    database.provision_policy_roles(&compiled).await;
     let (migration, migration_task) = database.connect_migration().await;
     install_compiled_schema(&migration, &compiled, &database.runtime_role)
         .await

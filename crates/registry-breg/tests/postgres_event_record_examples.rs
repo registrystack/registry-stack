@@ -54,6 +54,7 @@ impl Fixture {
         let database = TestDatabase::create(10).await;
         let (migration, migration_task) = database.connect_migration().await;
         let registry = Arc::new(event_record_registry::compiled());
+        database.provision_policy_roles(&registry).await;
         install_compiled_schema(&migration, &registry, &database.runtime_role)
             .await
             .expect("migration installs the event record registry schema");

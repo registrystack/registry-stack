@@ -631,6 +631,22 @@ impl Breg {
         };
         let rehearsal = service.root.join("rehearsal.yaml");
         document(&rehearsal, runtime(0, &service.root.join("empty-package")));
+        let admin_url_file = service.root.join("admin-url");
+        private_file(&admin_url_file, service.admin_url.as_bytes());
+        operator(
+            &ctl,
+            &[
+                "provision".as_ref(),
+                project.as_os_str(),
+                "--posture".as_ref(),
+                "development".as_ref(),
+                "--runtime-config".as_ref(),
+                rehearsal.as_os_str(),
+                "--admin-url-file".as_ref(),
+                admin_url_file.as_os_str(),
+            ],
+            &service.root.join("provision-rehearsal.log"),
+        );
         let receipt = service.root.join("receipt.json");
         operator(
             &ctl,
@@ -676,6 +692,21 @@ impl Breg {
             .expect("built package carries its schema fingerprint")
             .to_owned();
         document(&live, runtime(1, &package));
+        operator(
+            &ctl,
+            &[
+                "provision".as_ref(),
+                "--posture".as_ref(),
+                "development".as_ref(),
+                "--runtime-config".as_ref(),
+                live.as_os_str(),
+                "--admin-url-file".as_ref(),
+                admin_url_file.as_os_str(),
+                "--package".as_ref(),
+                package.as_os_str(),
+            ],
+            &service.root.join("provision-live.log"),
+        );
         drop(listener);
         operator(
             &ctl,
@@ -868,9 +899,30 @@ impl Drop for Breg {
                             ))
                             .await?;
                     }
+                    let derived_policy_roles: Vec<String> = admin
+                        .query(
+                            "SELECT g.rolname::text
+                               FROM pg_catalog.pg_auth_members m
+                               JOIN pg_catalog.pg_roles member ON member.oid = m.member
+                               JOIN pg_catalog.pg_roles g ON g.oid = m.roleid
+                              WHERE member.rolname = $1
+                                AND (g.rolname ~ ('^' || $1 || '__p_[0-9a-f]{16}$')
+                                     OR g.rolname ~ '^breg_p_[0-9a-f]{16}$')
+                              ORDER BY g.rolname",
+                            &[&roles[1]],
+                        )
+                        .await?
+                        .into_iter()
+                        .map(|row| row.get(0))
+                        .collect();
                     if let Some(role) = spatial_role.as_deref() {
                         admin
                             .batch_execute(&format!("REVOKE {role} FROM {}", roles[0]))
+                            .await?;
+                    }
+                    for role in derived_policy_roles {
+                        admin
+                            .batch_execute(&format!("DROP ROLE IF EXISTS \"{role}\""))
                             .await?;
                     }
                     for role in roles {

@@ -2424,13 +2424,15 @@ async fn verify_attachment_storage(
     )
     .await
     .map_err(|_| StartupError::AttachmentStorage)?;
-    let ready: bool = tx
+    let row = tx
         .query_one(
             "SELECT EXISTS (SELECT 1 FROM registry_internal.registry_state WHERE singleton
          AND package_id=$1 AND database_id=$2 AND active_package_digest=$3
          AND active_activation_id::text=$4 AND schema_fingerprint=$5
          AND maintenance_status='ready'
-         AND coalesce(to_jsonb(registry_state) ->> 'posture', 'production')=$6)",
+         AND coalesce(to_jsonb(registry_state) ->> 'posture', 'production')=$6),
+         coalesce((SELECT coalesce(to_jsonb(registry_state) ->> 'policy_layout', 'legacy')
+           FROM registry_internal.registry_state WHERE singleton), 'legacy')",
             &[
                 &expected.package_id,
                 &expected.database_id,
@@ -2441,8 +2443,11 @@ async fn verify_attachment_storage(
             ],
         )
         .await
-        .map_err(|_| StartupError::AttachmentStorage)?
-        .get(0);
+        .map_err(|_| StartupError::AttachmentStorage)?;
+    let ready: bool = row.get(0);
+    let policy_layout: String = row.get(1);
+    crate::postgres::PolicyLayout::parse(&policy_layout)
+        .map_err(|_| StartupError::AttachmentStorage)?;
     if !ready {
         return Err(StartupError::AttachmentStorage);
     }
@@ -3124,13 +3129,19 @@ async fn verify_opened_startup(
         StartupPurpose::ObservePosture(observer) => observer.as_deref_mut(),
         _ => None,
     };
-    let (expected, recorded) =
+    let (expected, recorded, policy_layout) =
         recorded_startup_identity(&transaction, &package, database_id, observer).await?;
     let declared = package.posture();
     if !matches!(purpose, StartupPurpose::ObservePosture(_)) && recorded != declared {
         return Err(StartupError::PostureMismatch { recorded, declared });
     }
     verify_single_role_activation(&transaction, &expected, migration_role, runtime_role).await?;
+    if policy_layout == crate::postgres::PolicyLayout::RoleScoped {
+        let required = crate::postgres::required_policy_roles(package.registry(), runtime_role);
+        crate::postgres::verify_policy_roles(&transaction, migration_role, runtime_role, &required)
+            .await
+            .map_err(|_| StartupError::DatabaseUnready)?;
+    }
     if verify_catalog_identity_for_catalog(
         &transaction,
         &expected,
@@ -3177,12 +3188,17 @@ async fn recorded_startup_identity(
     package: &VerifiedPackage,
     database_id: &str,
     observer: Option<&mut Option<registry_platform_config::Posture>>,
-) -> Result<(ExpectedRegistryIdentity, registry_platform_config::Posture)> {
+) -> Result<(
+    ExpectedRegistryIdentity,
+    registry_platform_config::Posture,
+    crate::postgres::PolicyLayout,
+)> {
     let row = client
         .query_opt(
             "SELECT package_id, database_id, active_package_digest,
                     active_activation_id::text, maintenance_status,
-                    coalesce(to_jsonb(state) ->> 'posture', 'production')
+                    coalesce(to_jsonb(state) ->> 'posture', 'production'),
+                    coalesce(to_jsonb(state) ->> 'policy_layout', 'legacy')
              FROM registry_internal.registry_state state
              WHERE singleton",
             &[],
@@ -3208,6 +3224,8 @@ async fn recorded_startup_identity(
         return Err(StartupError::DatabaseUnready);
     }
     let recorded = recorded.map_err(|_| StartupError::DatabaseUnready)?;
+    let policy_layout = crate::postgres::PolicyLayout::parse(row.get::<_, &str>(6))
+        .map_err(|_| StartupError::DatabaseUnready)?;
     Ok((
         ExpectedRegistryIdentity {
             package_id: manifest.package_id.clone(),
@@ -3217,6 +3235,7 @@ async fn recorded_startup_identity(
             schema_fingerprint: manifest.schema_fingerprint.clone(),
         },
         recorded,
+        policy_layout,
     ))
 }
 
@@ -3272,20 +3291,23 @@ impl DynamicRuntimeReadiness {
             .await
             .map_err(|_| StartupError::DatabaseUnready)?;
         }
-        let maintenance = transaction
+        let state_row = transaction
             .query_opt(
-                "SELECT maintenance_status
+                "SELECT maintenance_status,
+                        coalesce(to_jsonb(registry_state) ->> 'policy_layout', 'legacy')
                  FROM registry_internal.registry_state
                  WHERE singleton",
                 &[],
             )
             .await
             .map_err(|_| StartupError::DatabaseUnready)?
-            .ok_or(StartupError::DatabaseUnready)?
-            .get::<_, String>(0);
+            .ok_or(StartupError::DatabaseUnready)?;
+        let maintenance: String = state_row.get(0);
         if maintenance != "ready" {
             return Err(StartupError::DatabaseUnready);
         }
+        crate::postgres::PolicyLayout::parse(state_row.get::<_, &str>(1))
+            .map_err(|_| StartupError::DatabaseUnready)?;
         verify_catalog_identity_for_catalog(
             &*transaction,
             &self.expected,

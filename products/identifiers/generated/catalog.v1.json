@@ -8079,11 +8079,11 @@
       "description": "Report of the shared `provision` command that creates a product's PostgreSQL roles, database, schemas and extensions.",
       "source": {
         "path": "crates/registry-platform-provision/src/cli.rs",
-        "sha256": "441973cd94915098c33277ed6cd223dba459a3a47cd331fe18a08ab35e2b69e0"
+        "sha256": "338dfab77557df244de28a2e7c0fd09e87ad7b4cb16b5237f6dff9b94f7ec891"
       },
       "artifact": {
         "path": "crates/registry-platform-provision/schema/provision-report.schema.json",
-        "sha256": "45e4716d1ffffd3f749678db54a36c2a82be817c19e8b8271c0e460f896e7064",
+        "sha256": "5506dd1dd2e5a54207f8633b016e7f0bfe32722e1f8a52859abc806295d58480",
         "mediaType": "application/schema+json"
       }
     },

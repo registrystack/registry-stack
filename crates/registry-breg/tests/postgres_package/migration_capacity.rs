@@ -11,8 +11,13 @@ const OLD_MIGRATION_STATEMENT_LIMIT: usize = 1_024;
 
 const PROPOSAL_OPERATIONS: &[&str] = &["get", "list", "edit", "submit", "cancel", "apply"];
 
-fn reviewed_flow_project(profile_count: usize, proposal_operations: &[&str]) -> Value {
-    let record_types = (0..3)
+fn reviewed_flow_project(
+    record_type_count: usize,
+    action_count: usize,
+    profile_count: usize,
+    proposal_operations: &[&str],
+) -> Value {
+    let record_types = (0..record_type_count)
         .map(|ordinal| {
             (
                 format!("case-{ordinal}"),
@@ -29,9 +34,9 @@ fn reviewed_flow_project(profile_count: usize, proposal_operations: &[&str]) -> 
             )
         })
         .collect::<serde_json::Map<_, _>>();
-    let actions = (0..4)
+    let actions = (0..action_count)
         .map(|flow| {
-            let inputs = (0..3)
+            let inputs = (0..record_type_count)
                 .flat_map(|target| {
                     [
                         json!({
@@ -47,7 +52,7 @@ fn reviewed_flow_project(profile_count: usize, proposal_operations: &[&str]) -> 
                     ]
                 })
                 .collect::<Vec<_>>();
-            let effects = (0..3)
+            let effects = (0..record_type_count)
                 .map(|target| {
                     json!({
                         "id": format!("update-{target}"),
@@ -71,17 +76,17 @@ fn reviewed_flow_project(profile_count: usize, proposal_operations: &[&str]) -> 
             )
         })
         .collect::<serde_json::Map<_, _>>();
-    let targets = (0..3)
+    let targets = (0..record_type_count)
         .map(|target| {
             json!({"recordType": format!("case-{target}"), "rowBoundaries": "unrestricted"})
         })
         .collect::<Vec<_>>();
-    let readable_inputs = (0..3)
+    let readable_inputs = (0..record_type_count)
         .flat_map(|target| [format!("case-{target}"), format!("case-{target}-label")])
         .collect::<Vec<_>>();
     let access_profiles = (0..profile_count)
         .map(|profile| {
-            let action_permissions = (0..4)
+            let action_permissions = (0..action_count)
                 .map(|flow| {
                     json!({
                         "action": format!("review-flow-{flow}"),
@@ -93,7 +98,7 @@ fn reviewed_flow_project(profile_count: usize, proposal_operations: &[&str]) -> 
             let proposal_permissions = if proposal_operations.is_empty() {
                 Vec::new()
             } else {
-                (0..4)
+                (0..action_count)
                     .map(|flow| {
                         json!({
                             "action": format!("review-flow-{flow}"),
@@ -322,15 +327,50 @@ async fn ledger_statement_constraints(database: &TestDatabase) -> (bool, bool) {
     (row.get(0), row.get(1))
 }
 
+fn add_indexed_record_types(project: &mut Value, count: usize, index_count: usize) {
+    let record_types = project["recordTypes"]
+        .as_object_mut()
+        .expect("recordTypes object");
+    for ordinal in 0..count {
+        let mut fields = vec![json!({
+            "id": "label", "type": "string", "required": true,
+            "maximumLength": 80, "classification": "internal"
+        })];
+        let mut indexes = Vec::with_capacity(index_count);
+        for idx in 0..index_count {
+            fields.push(json!({
+                "id": format!("k{idx}"), "type": "string", "required": false,
+                "maximumLength": 80, "classification": "internal"
+            }));
+            indexes.push(json!({"id": format!("idx-{idx}"), "fields": [format!("k{idx}")]}));
+        }
+        record_types.insert(
+            format!("extra-{ordinal}"),
+            json!({
+                "primaryDataset": "cases",
+                "route": format!("extra-{ordinal}"),
+                "mutationMode": "mutable",
+                "mutationPolicy": {"patch": "proposal-required"},
+                "fields": fields,
+                "indexes": indexes
+            }),
+        );
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn reviewed_flow_package_beyond_the_old_statement_limit_prepares_and_activates() {
-    let source = serde_json::to_vec(&reviewed_flow_project(4, PROPOSAL_OPERATIONS))
-        .expect("fixture serializes");
+    let mut project_value = reviewed_flow_project(3, 1, 1, PROPOSAL_OPERATIONS);
+    add_indexed_record_types(&mut project_value, 60, 14);
+    let source = serde_json::to_vec(&project_value).expect("fixture serializes");
     let project = parse_project_json(&source).expect("fixture project parses");
     let compiled = compile_project(&project, &[], CompileProfile::Production)
         .expect("reviewed-flow fixture compiles in production");
     let statement_count = compiled.ddl().statements.len();
-    assert!(statement_count > OLD_MIGRATION_STATEMENT_LIMIT);
+    assert!(
+        statement_count > OLD_MIGRATION_STATEMENT_LIMIT,
+        "expected > {OLD_MIGRATION_STATEMENT_LIMIT} statements, got {statement_count}"
+    );
     assert!(statement_count <= MAX_MIGRATION_STATEMENTS);
 
     let database = TestDatabase::create(1).await;
@@ -379,9 +419,11 @@ async fn reviewed_flow_package_beyond_the_old_statement_limit_prepares_and_activ
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn reviewed_successor_upgrades_the_legacy_ledger_and_applies_more_than_1024_statements() {
     let prior_source =
-        serde_json::to_vec(&reviewed_flow_project(5, &[])).expect("prior fixture serializes");
-    let candidate_source = serde_json::to_vec(&reviewed_flow_project(5, PROPOSAL_OPERATIONS))
-        .expect("candidate fixture serializes");
+        serde_json::to_vec(&reviewed_flow_project(3, 4, 2, &[])).expect("prior fixture serializes");
+    let mut candidate_value = reviewed_flow_project(3, 4, 2, PROPOSAL_OPERATIONS);
+    add_indexed_record_types(&mut candidate_value, 60, 14);
+    let candidate_source =
+        serde_json::to_vec(&candidate_value).expect("candidate fixture serializes");
     let prior_project = parse_project_json(&prior_source).expect("prior fixture parses");
     let candidate_project =
         parse_project_json(&candidate_source).expect("candidate fixture parses");
@@ -457,7 +499,10 @@ async fn reviewed_successor_upgrades_the_legacy_ledger_and_applies_more_than_102
         .migration_plan
         .statements
         .len();
-    assert!(statement_count > OLD_MIGRATION_STATEMENT_LIMIT);
+    assert!(
+        statement_count > OLD_MIGRATION_STATEMENT_LIMIT,
+        "expected > {OLD_MIGRATION_STATEMENT_LIMIT} statements, got {statement_count}"
+    );
     assert!(statement_count <= MAX_MIGRATION_STATEMENTS);
     let ledger_statement_count = statement_count + 1;
     assert!(ledger_statement_count <= MAX_MIGRATION_STATEMENTS);
@@ -467,6 +512,9 @@ async fn reviewed_successor_upgrades_the_legacy_ledger_and_applies_more_than_102
         .expect("reviewed successor publishes");
     let candidate_package =
         load_package(candidate_root.path(), &local_context()).expect("reviewed successor verifies");
+    database
+        .provision_policy_roles(candidate_package.registry())
+        .await;
     for _ in 0..2 {
         plan_verified_package(ApplyVerifiedPackageRequest::plan(
             &database.migration_config,
@@ -592,7 +640,8 @@ async fn reviewed_successor_upgrades_the_legacy_ledger_and_applies_more_than_102
 /// fingerprint of that package covers. Only a successor widens the ledger.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn role_change_keeps_the_legacy_ledger_constraint_its_active_package_declares() {
-    let source = serde_json::to_vec(&reviewed_flow_project(1, &[])).expect("fixture serializes");
+    let source =
+        serde_json::to_vec(&reviewed_flow_project(3, 4, 1, &[])).expect("fixture serializes");
     let project = parse_project_json(&source).expect("fixture project parses");
     let compiled = compile_project(&project, &[], CompileProfile::Production)
         .expect("fixture compiles in production");
@@ -660,6 +709,17 @@ async fn role_change_keeps_the_legacy_ledger_constraint_its_active_package_decla
 
     // The re-apply serves with the migration role alone, so it is a role
     // change rather than a re-apply that leaves nothing to activate.
+    let required_single = registry_breg::postgres::required_policy_roles(
+        legacy_package.registry(),
+        &database.migration_role,
+    );
+    registry_breg::postgres::provision_policy_roles(
+        &database.admin,
+        &database.migration_role,
+        &required_single,
+    )
+    .await
+    .expect("test administrator can provision single-role derived policy roles");
     let reapplied = apply_verified_package(ApplyVerifiedPackageRequest::new(
         &database.migration_config,
         &legacy_package,

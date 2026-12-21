@@ -519,6 +519,7 @@ impl Fixture {
         let database = TestDatabase::create(pool_size).await;
         let (migration, migration_task) = database.connect_migration().await;
         let compiled = compiled_registry(true);
+        database.provision_policy_roles(&compiled).await;
         install_compiled_schema(&migration, &compiled, &database.runtime_role)
             .await
             .expect("migration installs schema");

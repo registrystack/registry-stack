@@ -1667,6 +1667,7 @@ async fn proposal_retention_erase_previews_then_applies_through_configured_bregc
     let (source_bytes, compiled) = production_retention_registry();
     let cli = MaintenanceCliFixture::new("proposal-retention-cli", configured, &database);
     let (migration, migration_task) = database.connect_migration().await;
+    database.provision_policy_roles(&compiled).await;
     let expected = cli
         .activate_package(
             &migration,

@@ -300,6 +300,8 @@ struct BregAuthority {
     /// own development data key.
     encrypts_fields: bool,
     named_clients: BTreeSet<String>,
+    #[serde(default)]
+    access_profiles: BTreeSet<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -6762,6 +6764,7 @@ EOF
                 requires_postgis: false,
                 encrypts_fields: false,
                 named_clients: std::collections::BTreeSet::new(),
+                access_profiles: std::collections::BTreeSet::new(),
             }),
             casework_principals: BTreeMap::from([("staff".to_owned(), "sub".to_owned())]),
             binaries: BTreeMap::new(),

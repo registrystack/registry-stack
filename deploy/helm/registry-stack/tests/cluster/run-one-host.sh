@@ -206,7 +206,7 @@ rehearse() {
     --volume "$preview/project:/run/project:ro" breg-admin "$@"
 }
 install -d "$scratch/rehearsal"
-rehearse provision --posture production --runtime-config /run/breg/runtime.yaml --admin-url-file /run/breg/secrets/admin-database-url
+rehearse provision /run/project --posture production --runtime-config /run/breg/runtime.yaml --admin-url-file /run/breg/secrets/admin-database-url
 rehearse test /run/project --posture production --runtime-config /run/breg/runtime.yaml \
   --credentials /run/breg/credentials.yaml --output /run/rehearsal/receipt.json
 rehearse package /run/project --posture production --test-receipt /run/rehearsal/receipt.json \
@@ -329,7 +329,7 @@ done
 
 phase 'provision the BReg database and roles'
 "${run[@]}" breg-admin provision --posture production --runtime-config /run/breg/runtime.yaml \
-  --admin-url-file /run/breg/secrets/admin-database-url
+  --admin-url-file /run/breg/secrets/admin-database-url --package /run/breg/package
 
 phase 'provision and activate Casework'
 casework_admin=(docker run --rm --user "$REFERENCE_UID:$REFERENCE_GID" --read-only --cap-drop ALL

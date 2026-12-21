@@ -2627,6 +2627,7 @@ async fn install_ready_history_registry(
     migration: &mut tokio_postgres::Client,
     registry: &registry_breg::CompiledRegistry,
 ) -> ExpectedRegistryIdentity {
+    database.provision_policy_roles(registry).await;
     install_compiled_schema(migration, registry, &database.runtime_role)
         .await
         .expect("compiled schema installs");
@@ -3277,6 +3278,7 @@ async fn history_erase_previews_then_applies_through_configured_bregctl() {
     let (mut migration, migration_task) = database.connect_migration().await;
     let compiled = compiled_registry_for(CompileProfile::Production);
     let fixture = MaintenanceCliFixture::new("history-erasure-cli", configured, &database);
+    database.provision_policy_roles(&compiled).await;
     let expected = fixture
         .activate_package(
             &migration,

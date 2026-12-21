@@ -189,6 +189,13 @@
 //! input's `pattern` joins the Action definition fingerprint only when it is
 //! declared, and no fixture here declares one, so DDL digests and Action
 //! definition fingerprints stay fixed.
+//! Role-scoped PostgreSQL row policies remove role-dependent `CREATE POLICY`
+//! statements from the role-independent `statements` list, record
+//! `appliesTo.policy_roles` in `tables[].policies[]`, and wrap row-boundary
+//! context checks in InitPlan subqueries. Those changes move every fixture's
+//! DDL digest, artifact revision, and the membership pre-index script digest
+//! while preserving every Action definition fingerprint and membership access
+//! inventory byte.
 
 use registry_breg::compiler::{compile_project, compile_project_with_assets, CompileProfile};
 use registry_breg::contract::{parse_module_yaml, parse_project_yaml};
@@ -221,8 +228,8 @@ const FIXTURES: &[Fixture] = &[
         module: Some(include_bytes!(
             "../../../products/breg/fixtures/asset-registration-actions/modules/asset-registration-actions-core/module.yaml"
         )),
-        ddl_sha256: "1686684e16ddb9356d96eb1c423198c12b86a62a7aad2a77aeca52c87721f777",
-        revision: "sha256:623c9a04b4e0c724af7a5e3024226285b4441504890a2133a85019518d7feee4",
+        ddl_sha256: "27e14fd494f04f3be67087657d73ffce484e198f8ad326947e6e62a3373dff7a",
+        revision: "sha256:dbcd4078b0d6ef8c490f040542253bc51948b1e9b2d06a3c040034160a55eee0",
     },
     Fixture {
         name: "facility-registry-actions",
@@ -232,8 +239,8 @@ const FIXTURES: &[Fixture] = &[
         module: Some(include_bytes!(
             "../../../products/breg/fixtures/facility-registry-actions/modules/facility-registry-actions-core/module.yaml"
         )),
-        ddl_sha256: "17ef9a0e4055b18060957ba9bc285251dda8b62192ee7c508aaa6b84bca8445d",
-        revision: "sha256:51c4a0aaf2d9f3d70cf60e275901027d55377296f5b51183d5d7c2c79de76047",
+        ddl_sha256: "d20751d4e0f8097d949ba7c58fdccd0ab57bf0c342e7e95ac52de233c986362b",
+        revision: "sha256:7ce89e98b8b4978a793d0b24c711a5efe8a7becf50d26ff5a1f949324dc0cc66",
     },
     Fixture {
         name: "household-contact-actions",
@@ -243,8 +250,8 @@ const FIXTURES: &[Fixture] = &[
         module: Some(include_bytes!(
             "../../../products/breg/fixtures/household-contact-actions/modules/household-contact-actions-core/module.yaml"
         )),
-        ddl_sha256: "b26399ef0490f27519a5779d4f0be202474978cd0d041fb53b73992498e8822d",
-        revision: "sha256:848f7ad456275f92ceb5f82ff7d5697b0c799ee987efa7cc01f1abe986eaba3c",
+        ddl_sha256: "86c5f334c1235a8ec4223e5e892a3f075f324975374e9ae171db5ede37fa74d7",
+        revision: "sha256:9326533e8cf07964cd55a46c410add300cca48b3397a7c8a4232c8f23a7608c7",
     },
 ];
 
@@ -479,7 +486,7 @@ fn an_unchanged_membership_declaration_acquires_its_index_over_a_pre_index_basel
     let old_digest = format!("sha256:{}", sha256(old_ddl.script().as_bytes()));
     assert_eq!(
         old_digest,
-        "sha256:7f1187b42fd40a2ca7227ccda168c2e63c470f5a613127baca56f2e35ad14220"
+        "sha256:5837d14fa5045f740d58adb8945d6b084857b85cdd8349398941fe09f9be7cdc"
     );
     baseline.generated_ddl_sha256 = Some(old_digest);
     let changes = compiled_registry_change_set_from_baseline(&baseline, &registry, "prior");

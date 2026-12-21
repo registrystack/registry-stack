@@ -2972,6 +2972,7 @@ async fn activate_verified_package_in(
         .await
         .map_err(|_| PostgresKernelError::RegistryUnavailable)?;
     super::catalog::ensure_activation_posture_columns(transaction).await?;
+    super::catalog::ensure_activation_policy_layout_columns(transaction).await?;
     record_applied(transaction, ledger).await?;
     // A registry that has never recorded a claim, as one upgraded from a
     // release before the claim, is claimed by the activation that runs in
@@ -2987,6 +2988,7 @@ async fn activate_verified_package_in(
                      active_activation_id = $2,
                      schema_fingerprint = $3,
                      posture = $9,
+                     policy_layout = 'role-scoped',
                      maintenance_status = 'ready',
                      maintenance_target_package_digest = NULL,
                      updated_at = transaction_timestamp()
@@ -3015,7 +3017,8 @@ async fn activate_verified_package_in(
         transaction
             .execute(
                 "UPDATE registry_internal.registry_state
-                 SET maintenance_status = 'ready',
+                 SET policy_layout = 'role-scoped',
+                     maintenance_status = 'ready',
                      maintenance_target_package_digest = NULL,
                      updated_at = transaction_timestamp()
                  WHERE singleton
@@ -3134,6 +3137,13 @@ async fn retire_runtime_role_in(
         }
     }
     retire_spatial_bbox_role(transaction, retired, super::catalog::MANAGED_SCHEMAS).await?;
+    super::roles::revoke_retired_policy_roles(
+        transaction,
+        retired,
+        &BTreeSet::new(),
+        super::catalog::MANAGED_SCHEMAS,
+    )
+    .await?;
     Ok(())
 }
 
@@ -3178,13 +3188,14 @@ async fn begin_initial_in(
 ) -> Result<()> {
     install_registry_state_schema(transaction, runtime_role).await?;
     super::catalog::ensure_activation_posture_columns(transaction).await?;
+    super::catalog::ensure_activation_policy_layout_columns(transaction).await?;
     let changed = transaction
         .execute(
             "INSERT INTO registry_internal.registry_state (
                  singleton, package_id, database_id, active_package_digest,
                  active_activation_id, schema_fingerprint,
-                 maintenance_status, maintenance_target_package_digest, posture
-             ) VALUES (true, $1, $2, $3, $4, $5, 'applying', $3, $6)
+                 maintenance_status, maintenance_target_package_digest, posture, policy_layout
+             ) VALUES (true, $1, $2, $3, $4, $5, 'applying', $3, $6, 'role-scoped')
              ON CONFLICT (singleton) DO NOTHING",
             &[
                 &target.package_id,
@@ -3329,6 +3340,7 @@ async fn begin_successor_in(
     verify_retained_hook_delivery_bindings(transaction, event_destination_compatibility_inventory)
         .await?;
     super::catalog::ensure_activation_posture_columns(transaction).await?;
+    super::catalog::ensure_activation_policy_layout_columns(transaction).await?;
     let fresh = transaction
         .query_opt(
             "SELECT 1
@@ -3416,7 +3428,12 @@ async fn begin_successor_in(
         // On resume the live fingerprint selects the predecessor check.
         // Both catalogs still require full verification, including runtime grants.
         if changed == 1
-            || fingerprint_catalog(transaction, upgrade.runtime_role).await?
+            || fingerprint_catalog(
+                transaction,
+                upgrade.runtime_role,
+                &upgrade.expected_catalog.clone().v051_predecessor(),
+            )
+            .await?
                 == current.schema_fingerprint
         {
             verify_managed_catalog(
@@ -3761,6 +3778,9 @@ async fn verify_compiled_prerequisites_for_client(
     migration_role: &SqlIdentifier,
     runtime_role: &SqlIdentifier,
 ) -> Result<()> {
+    let required_policy_roles = super::roles::required_policy_roles(registry, runtime_role);
+    super::roles::verify_policy_roles(client, migration_role, runtime_role, &required_policy_roles)
+        .await?;
     if registry.ddl().requires_btree_gist {
         verify_btree_gist(client).await?;
     }

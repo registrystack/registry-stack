@@ -7,6 +7,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import shutil
 import socket
 import tarfile
 import tempfile
@@ -892,6 +893,10 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
     ) -> Iterator[dict[str, Any]]:
         predecessor_digest = "sha256:" + "a" * 64
         successor_digest = "sha256:" + "b" * 64
+        carried_digest = "sha256:" + "c" * 64
+        blocked_digest = "sha256:" + "d" * 64
+        contact_table = "breg_e_contact_67133dce65a54144"
+        requires_role_scoped = MODULE.breg_requires_role_scoped_policies(f"bregctl {candidate_version}")
         models: dict[str, Any] = {}
         records: dict[str, dict[str, Any]] = {}
         allocations: list[tuple[str, str, str | None]] = []
@@ -899,6 +904,9 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
         lookups: list[str] = []
         events: list[tuple[Any, ...]] = []
         released_list = ["0.58.0", from_version]
+        to_package_count = {"n": 0}
+        next_proposal = {"n": 0}
+        auto_polls = {"count": 0}
 
         def binaries(side, expected_version, names):
             version = from_version if side.label == "from" else candidate_version
@@ -906,26 +914,49 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
                 self.assertEqual(expected_version, version)
             return {name: f"{name} {version}" for name in names}
 
+        def write_pkg(output: Path, base_digest: str, changes: list[dict[str, Any]]) -> None:
+            dump_json(output / "package.json", {"manifest": {"migrationPlan": {
+                "fromPackageDigest": base_digest, "changes": changes,
+                "statements": [{}] * len(changes),
+            }}})
+            inv = output / "inventories"
+            inv.mkdir(parents=True, exist_ok=True)
+            dump_json(inv / "physical-names.json", {"entities": {"contact": {"table": contact_table}}})
+
         def bregctl_json(side, binary, command, *args):
             self.assertEqual(binary, "bregctl")
             events.append(("cli_json", side.label, command))
             if command == "package":
-                models[side.label] = MODULE.load_yaml(Path(args[0]) / "registry.yaml")
+                model = MODULE.load_yaml(Path(args[0]) / "registry.yaml")
                 output = Path(args[args.index("--output") + 1]) / "package"
                 output.mkdir(parents=True)
                 if side.label == "from":
+                    models["from"] = model
                     return {"packageDigest": predecessor_digest}
-                # A predecessor before v0.61.0 lacks the compiler's row-boundary index.
-                changes = ([breg_change("index-added", "index", "contact", "row-boundary:jurisdiction")]
-                           if MODULE.parse_version(from_version) < (0, 61, 0)
-                           <= MODULE.parse_version(candidate_version.removesuffix("-dev")) else [])
-                dump_json(output / "package.json", {"manifest": {"migrationPlan": {
-                    "fromPackageDigest": predecessor_digest, "changes": changes,
-                    "statements": [{}] * len(changes),
-                }}})
-                return {"packageDigest": successor_digest}
+                to_package_count["n"] += 1
+                if to_package_count["n"] == 1:
+                    models["to"] = model
+                    # A predecessor before v0.61.0 lacks the compiler's row-boundary index.
+                    changes = ([breg_change("index-added", "index", "contact", "row-boundary:jurisdiction")]
+                               if MODULE.parse_version(from_version) < (0, 61, 0)
+                               <= MODULE.parse_version(candidate_version.removesuffix("-dev")) else [])
+                    write_pkg(output, predecessor_digest, changes)
+                    return {"packageDigest": successor_digest}
+                if to_package_count["n"] == 2:
+                    write_pkg(output, successor_digest,
+                              [breg_change("action-changed", "action", "register-contact", "register-contact")])
+                    return {"packageDigest": carried_digest}
+                write_pkg(output, carried_digest,
+                          [breg_change("field-added-optional", "field", "contact", "notes")])
+                return {"packageDigest": blocked_digest}
             if command == "plan":
-                return {"activePackageDigest": predecessor_digest, "packageDigest": successor_digest,
+                target_digest = args[args.index("--expected-digest") + 1]
+                active = {
+                    successor_digest: predecessor_digest,
+                    carried_digest: successor_digest,
+                    blocked_digest: carried_digest,
+                }.get(target_digest, predecessor_digest)
+                return {"activePackageDigest": active, "packageDigest": target_digest,
                         "activation": "successor", "pending": True}
             self.assertEqual(command, "status")
             return {"activePackageDigest": successor_digest, "maintenanceStatus": "ready"}
@@ -933,6 +964,16 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
         def bregctl(side, binary, command, *args, **kwargs):
             self.assertEqual(binary, "bregctl")
             events.append(("cli", side.label, command))
+            if side.label == "to" and command == "apply":
+                digest = args[args.index("--expected-digest") + 1]
+                if digest == carried_digest:
+                    for proposal in proposals.values():
+                        if proposal.get("state") == "submitted":
+                            proposal["actionRevision"] = self.CHANGED_REVISION
+                elif digest == blocked_digest:
+                    for proposal in proposals.values():
+                        if proposal.get("state") == "submitted":
+                            proposal["blockedReason"] = "package-changed"
             stderr_text = ""
             if side.label == "to" and command == "test" and "--baseline-package" in args:
                 stderr_text = "advisory: migration.rehearsal.baseline-fingerprint-drift\n"
@@ -949,6 +990,21 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
         proposal_calls = []
 
         def http(method, url, *, headers, body=None):
+            if url.endswith(f"/v1/actions/{MODULE.BREG_AUTO_PROPOSAL_ACTION}/proposals"):
+                pid = "auto-1"
+                proposals[pid] = {
+                    "id": pid, "state": "draft", "actionRevision": self.ORIGINAL_REVISION,
+                    "submissionVersion": 0, "input": body["input"],
+                }
+                return 201, {}, dict(proposals[pid])
+            if url.endswith(f"/v1/actions/{MODULE.BREG_PROPOSAL_ACTION}/proposals"):
+                next_proposal["n"] += 1
+                pid = f"prop-{next_proposal['n']}"
+                proposals[pid] = {
+                    "id": pid, "state": "draft", "actionRevision": self.ORIGINAL_REVISION,
+                    "submissionVersion": 0, "input": body["input"],
+                }
+                return 201, {}, dict(proposals[pid])
             if "/v1/proposals/" in url:
                 if not proposals:
                     fields = models["to"]["recordTypes"]["contact"]["fields"]
@@ -959,10 +1015,17 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
                         proposals["draft"]["actionRevision"] = self.CHANGED_REVISION
                         proposals["submitted"]["blockedReason"] = "package-changed"
                 path = url.split("/v1/proposals/")[1]
-                proposal_calls.append((method, path))
                 identifier, _, operation = path.partition("/")
+                if identifier in ("draft", "submitted"):
+                    proposal_calls.append((method, path))
                 current = proposals[identifier]
                 if method == "GET":
+                    if identifier == "auto-1" and current["state"] == "submitted":
+                        auto_polls["count"] += 1
+                        current.update(state="applied", application={
+                            "submissionVersion": 1, "effectDigest": current["effectDigest"],
+                            "resultLinks": [{"recordType": "contact", "recordId": "auto-contact-1"}],
+                        })
                     return 200, {"etag": "current"}, dict(current)
                 self.assertEqual(method, "POST")
                 self.assertEqual(headers["If-Match"], "current")
@@ -970,16 +1033,27 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
                     self.assertNotEqual(body["input"], current["input"])
                     current["input"] = body["input"]
                 elif operation == "apply":
-                    links = [{"recordType": "contact", "recordId": "applied-contact"}]
+                    if "blockedReason" in current:
+                        return 412, {}, {"code": "precondition.failed"}
+                    links = [{"recordType": "contact", "recordId": (
+                        "applied-contact" if identifier == "submitted" else f"applied-{identifier}")}]
                     current.update(state="applied", application={**body, "resultLinks": links})
                 else:
                     current["state"] = {"submit": "submitted", "cancel": "cancelled"}[operation]
-                    if operation == "submit" and final_draft_revision is not None:
-                        current["actionRevision"] = final_draft_revision
+                    if operation == "submit":
+                        if identifier not in ("draft", "submitted"):
+                            current["submissionVersion"] = 1
+                            current["effectDigest"] = "sha256:" + "c" * 64
+                            current["submittedActionRevision"] = current["actionRevision"]
+                        if final_draft_revision is not None:
+                            current["actionRevision"] = final_draft_revision
                 return 200, {}, dict(current)
             if url.endswith("/v1/records/contacts/applied-contact"):
                 self.assertEqual(method, "GET")
                 proposal_calls.append((method, "applied-contact"))
+                return 200, {}, {"data": {"domainData": opened["submitted"]["input"]}}
+            if "/v1/records/contacts/applied-prop-" in url or url.endswith("/v1/records/contacts/auto-contact-1"):
+                self.assertEqual(method, "GET")
                 return 200, {}, {"data": {"domainData": opened["submitted"]["input"]}}
             if method == "GET":
                 identifier = urlsplit(url).path.rsplit("/", 1)[-1]
@@ -1006,6 +1080,8 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
 
         def sql(database, statements):
             events.append(("postgres.sql", database))
+            if requires_role_scoped and "SET LOCAL ROLE breg_runtime" in statements:
+                return "0\n"
             if isinstance(sql_side_effect, Exception):
                 raise sql_side_effect
             if sql_side_effect is not None:
@@ -1243,7 +1319,7 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
             ("audit", "breg_rehearsal-audit.jsonl"),
         ]
         for workspace_version, candidate_version in (
-            ("0.60.0", "0.60.0-dev"), ("0.60.0", "0.60.0"), ("0.61.0", "0.61.0-dev"),
+            ("0.60.0", "0.60.0-dev"), ("0.60.0", "0.60.0"), ("0.60.1", "0.60.1-dev"),
         ):
             with self.subTest(workspace_version=workspace_version, candidate_version=candidate_version), \
                     self.mocked_breg_rehearsal(
@@ -1467,6 +1543,285 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
                 self.assertNotIn(("service_start", "to", "breg", True), run["events"])
                 run["postgres"].sql.assert_called_once_with("breg_rehearsal", MODULE.breg_hook_privilege_query())
                 run["postgres"].remove.assert_called_once()
+
+    def test_role_scoped_first_release_and_release_only_plan_checks(self) -> None:
+        self.assertEqual(MODULE.BREG_ROLE_SCOPED_FIRST_RELEASE, (0, 61, 0))
+        self.assertFalse(MODULE.breg_requires_role_scoped_policies("bregctl 0.60.0-dev"))
+        self.assertTrue(MODULE.breg_requires_role_scoped_policies("bregctl 0.61.0-dev"))
+        self.assertTrue(MODULE.breg_requires_role_scoped_policies("bregctl 0.61.0"))
+        self.assertTrue(MODULE.breg_crosses_to_role_scoped("bregctl 0.60.0", "bregctl 0.61.0-dev"))
+        self.assertFalse(MODULE.breg_crosses_to_role_scoped("bregctl 0.61.0", "bregctl 0.61.1-dev"))
+        self.assertFalse(MODULE.breg_crosses_to_role_scoped("bregctl 0.59.0", "bregctl 0.60.0-dev"))
+        check = MODULE.check_breg_release_only_plan
+        # Within role-scoped releases, a release-only successor permits DDL statements
+        # while still refusing any unexpected model change.
+        check("bregctl 0.61.0", "bregctl 0.62.0-dev", [], 12)
+        with self.assertRaisesRegex(Error, "changed the registry model"):
+            check("bregctl 0.61.0", "bregctl 0.62.0-dev",
+                  [breg_change("field-added-optional", "field", "contact", "notes")], 12)
+        # Crossing from v0.60.0 into role-scoped v0.61.0+ requires the exact row-boundary index.
+        row_boundary = breg_change("index-added", "index", "contact", "row-boundary:jurisdiction")
+        check("bregctl 0.60.0", "bregctl 0.61.0-dev", [row_boundary], 15)
+
+    def test_role_isolation_query_and_check_refuse_visible_rows_and_bad_identifiers(self) -> None:
+        query = MODULE.breg_role_isolation_query("breg_e_contact_67133dce65a54144")
+        self.assertIn("SET LOCAL ROLE breg_runtime", query)
+        self.assertIn('registry_data."breg_e_contact_67133dce65a54144"', query)
+        self.assertNotIn("SET ROLE breg_runtime", query)
+        with self.assertRaisesRegex(Error, "invalid.*table identifier"):
+            MODULE.breg_role_isolation_query("contact; DROP TABLE x")
+        MODULE.check_breg_role_isolation("0\n")
+        MODULE.check_breg_role_isolation("0")
+        for bad in ("", "1\n", "42\n", "unexpected\n"):
+            with self.subTest(bad=bad), self.assertRaisesRegex(Error, "zero rows|role isolation"):
+                MODULE.check_breg_role_isolation(bad)
+
+    def test_prepare_breg_auto_carried_and_blocked_project_helpers(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "source"
+            shutil.copytree(MODULE.BREG_EXAMPLE, source)
+            model = MODULE.load_yaml(source / "registry.yaml")
+            MODULE.prepare_breg_proposal_action(model)
+            MODULE.prepare_breg_auto_proposal_action(model)
+            MODULE.prepare_breg_auto_proposal_action(model)
+            self.assertEqual(model["actions"]["register-contact"]["execution"]["proposal"]["application"],
+                             {"mode": "manual"})
+            auto_action = model["actions"][MODULE.BREG_AUTO_PROPOSAL_ACTION]
+            self.assertEqual(auto_action["execution"]["proposal"]["application"], {"mode": "automatic"})
+            self.assertEqual(auto_action["execution"]["proposal"]["review"], {"type": "none"})
+            editor_actions = {g["action"] for g in model["accessProfiles"]["directory-editor"]["permissions"]["actions"]}
+            editor_proposals = {g["action"] for g in model["accessProfiles"]["directory-editor"]["permissions"]["proposals"]}
+            self.assertIn(MODULE.BREG_AUTO_PROPOSAL_ACTION, editor_actions)
+            self.assertIn(MODULE.BREG_AUTO_PROPOSAL_ACTION, editor_proposals)
+            MODULE.dump_yaml(source / "registry.yaml", model)
+
+            carried = root / "carried"
+            MODULE.prepare_breg_carried_action_project(source, carried)
+            carried_model = MODULE.load_yaml(carried / "registry.yaml")
+            carried_inputs = [i["id"] for i in carried_model["actions"]["register-contact"]["inputs"]]
+            self.assertIn("note", carried_inputs)
+            carried_note = next(i for i in carried_model["actions"]["register-contact"]["inputs"] if i["id"] == "note")
+            self.assertFalse(carried_note["required"])
+            self.assertEqual(carried_model["recordTypes"]["contact"]["fields"],
+                             model["recordTypes"]["contact"]["fields"])
+
+            blocked = root / "blocked"
+            MODULE.prepare_breg_blocked_action_project(carried, blocked)
+            blocked_model = MODULE.load_yaml(blocked / "registry.yaml")
+            blocked_fields = [f["id"] for f in blocked_model["recordTypes"]["contact"]["fields"]]
+            self.assertIn("notes", blocked_fields)
+
+    def test_v061_role_scoped_rehearsal_provisions_before_apply_and_covers_all_proposal_modes(self) -> None:
+        contact_table = "breg_e_contact_67133dce65a54144"
+        predecessor_digest = "sha256:" + "a" * 64
+        successor_digest = "sha256:" + "b" * 64
+        carried_digest = "sha256:" + "c" * 64
+        blocked_digest = "sha256:" + "d" * 64
+        row_boundary = breg_change("index-added", "index", "contact", "row-boundary:jurisdiction")
+        events: list[tuple[Any, ...]] = []
+        cli_calls: list[tuple[str, str, tuple[str, ...]]] = []
+        proposals: dict[str, dict[str, Any]] = {}
+        auto_polls = {"count": 0}
+        models: dict[str, Any] = {}
+        records: dict[str, dict[str, Any]] = {}
+        counters: dict[str, int] = {}
+        next_proposal = {"n": 0}
+
+        def binaries(side, expected_version, names):
+            version = "0.60.0" if side.label == "from" else "0.61.0-dev"
+            return {name: f"{name} {version}" for name in names}
+
+        def write_pkg(output: Path, from_digest: str, digest: str, changes: list[dict[str, Any]]):
+            output.mkdir(parents=True, exist_ok=True)
+            dump_json(output / "package.json", {"manifest": {"migrationPlan": {
+                "fromPackageDigest": from_digest, "changes": changes,
+                "statements": [{}] * max(1, len(changes)),
+            }}})
+            inv = output / "inventories"
+            inv.mkdir(parents=True, exist_ok=True)
+            dump_json(inv / "physical-names.json", {"entities": {"contact": {"table": contact_table}}})
+            return {"packageDigest": digest}
+
+        package_seq = {"n": 0}
+
+        def bregctl_json(side, binary, command, *args):
+            events.append(("cli_json", side.label, command))
+            if command == "package":
+                package_seq["n"] += 1
+                output = Path(args[args.index("--output") + 1]) / "package"
+                model = MODULE.load_yaml(Path(args[0]) / "registry.yaml")
+                if package_seq["n"] == 1:
+                    models["from"] = model
+                    return write_pkg(output, predecessor_digest, predecessor_digest, [])
+                if package_seq["n"] == 2:
+                    models["to"] = model
+                    return write_pkg(output, predecessor_digest, successor_digest, [row_boundary])
+                if package_seq["n"] == 3:
+                    return write_pkg(output, successor_digest, carried_digest,
+                                     [breg_change("action-changed", "action", "register-contact", "register-contact")])
+                return write_pkg(output, carried_digest, blocked_digest,
+                                 [breg_change("field-added-optional", "field", "contact", "notes")])
+            if command == "plan":
+                target_digest = args[args.index("--expected-digest") + 1]
+                active = {
+                    successor_digest: predecessor_digest,
+                    carried_digest: successor_digest,
+                    blocked_digest: carried_digest,
+                }[target_digest]
+                return {"activePackageDigest": active, "packageDigest": target_digest,
+                        "activation": "successor", "pending": True}
+            # status
+            return {"activePackageDigest": successor_digest, "maintenanceStatus": "ready"}
+
+        def bregctl(side, binary, command, *args, **kwargs):
+            cli_calls.append((side.label, command, args))
+            events.append(("cli", side.label, command, "--package" in args))
+            return MODULE.subprocess.CompletedProcess([binary, command], 0, stdout="", stderr="")
+
+        def serve(side, name, _args, _log, ready_url):
+            events.append(("service_start", side.label, name))
+            handle = unittest.mock.Mock()
+            handle.stop.side_effect = lambda: events.append(("service_stop", side.label, name))
+            return handle
+
+        def http(method, url, *, headers, body=None):
+            if url.endswith(f"/v1/actions/{MODULE.BREG_AUTO_PROPOSAL_ACTION}/proposals"):
+                pid = "auto-1"
+                proposals[pid] = {
+                    "id": pid, "state": "draft", "actionRevision": self.ORIGINAL_REVISION,
+                    "submissionVersion": 0, "input": body["input"],
+                }
+                return 201, {}, dict(proposals[pid])
+            if url.endswith(f"/v1/actions/{MODULE.BREG_PROPOSAL_ACTION}/proposals"):
+                next_proposal["n"] += 1
+                pid = f"prop-{next_proposal['n']}"
+                proposals[pid] = {
+                    "id": pid, "state": "draft", "actionRevision": self.ORIGINAL_REVISION,
+                    "submissionVersion": 0, "input": body["input"],
+                }
+                return 201, {}, dict(proposals[pid])
+            if "/v1/proposals/" in url:
+                path = url.split("/v1/proposals/")[1]
+                pid, _, op = path.partition("/")
+                current = proposals[pid]
+                if method == "GET":
+                    if pid == "auto-1" and current["state"] == "submitted":
+                        auto_polls["count"] += 1
+                        current.update(state="applied", application={
+                            "submissionVersion": 1, "effectDigest": current["effectDigest"],
+                            "resultLinks": [{"recordType": "contact", "recordId": "auto-contact-1"}],
+                        })
+                    return 200, {"etag": "current"}, dict(current)
+                if op == "edit":
+                    current["input"] = body["input"]
+                elif op == "submit":
+                    current.update(state="submitted", submissionVersion=1,
+                                   effectDigest="sha256:" + "c" * 64,
+                                   submittedActionRevision=current["actionRevision"])
+                elif op == "apply":
+                    if "blockedReason" in current:
+                        return 412, {}, {"code": "precondition.failed"}
+                    current.update(state="applied", application={
+                        **body, "resultLinks": [{"recordType": "contact", "recordId": f"applied-{pid}"}],
+                    })
+                elif op == "cancel":
+                    current["state"] = "cancelled"
+                return 200, {}, dict(current)
+            if "/v1/records/contacts/applied-" in url or url.endswith("/v1/records/contacts/auto-contact-1"):
+                return 200, {}, {"data": {"domainData": {
+                    "name": "Proposal submitted", "email": "proposal-submitted@example.test",
+                    "jurisdiction": MODULE.BREG_PROPOSAL_JURISDICTION,
+                }}}
+            if method == "GET":
+                rid = urlsplit(url).path.rsplit("/", 1)[-1]
+                return 200, {}, {"data": records[rid]}
+            domain = {**body["data"], "code": "REF-FIXTURE1"}
+            j = domain["jurisdiction"]
+            counters[j] = counters.get(j, 0) + 1
+            domain["number"] = f"SEQ-{counters[j]:04d}"
+            rid = f"contact-{len(records) + 1}"
+            rec = {"recordId": rid, "revisionId": "rev-1", "domainData": domain}
+            records[rid] = rec
+            return 201, {}, {"data": rec}
+
+        def sql(database, statements):
+            events.append(("postgres.sql", database, "SET LOCAL ROLE" in statements))
+            if "SET LOCAL ROLE breg_runtime" in statements:
+                return "0\n"
+            return self.HOOK_PRIVILEGES_OK
+
+        opened = self.open_proposal_documents()
+        proposals.update({k: dict(v) for k, v in opened.items()})
+        proposals["submitted"]["submittedActionRevision"] = self.ORIGINAL_REVISION
+
+        # Intercept activation of carried/blocked successors to update proposal states as BReg would.
+        orig_bregctl = bregctl
+
+        def bregctl_with_transitions(side, binary, command, *args, **kwargs):
+            result = orig_bregctl(side, binary, command, *args, **kwargs)
+            if side.label == "to" and command == "apply":
+                digest = args[args.index("--expected-digest") + 1]
+                if digest == carried_digest:
+                    for p in proposals.values():
+                        if p.get("state") == "submitted":
+                            p["actionRevision"] = self.CHANGED_REVISION
+                elif digest == blocked_digest:
+                    for p in proposals.values():
+                        if p.get("state") == "submitted":
+                            p["blockedReason"] = "package-changed"
+            return result
+
+        row_snapshots = iter(({"public.contact": 3}, {"public.contact": 3}))
+        audit_counts = iter((5, 200))
+        patch = unittest.mock.patch.object
+        stderr = io.StringIO()
+        with tempfile.TemporaryDirectory() as temporary, \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(stderr), \
+                patch(MODULE, "workspace_version", return_value="0.61.0"), \
+                patch(MODULE, "FORWARD_PATH_FLOOR", MODULE.parse_version("0.60.0")), \
+                patch(MODULE, "released_versions", return_value=["0.60.0"]), \
+                patch(MODULE, "published_tags", return_value=["v0.60.0"]), \
+                patch(MODULE, "fetch_release"), patch(MODULE, "check_binaries", side_effect=binaries), \
+                patch(MODULE, "Keys") as keys, patch(MODULE, "Postgres") as postgres, \
+                patch(MODULE, "Service", side_effect=serve), patch(MODULE, "http", side_effect=http), \
+                patch(MODULE, "open_breg_proposals", return_value=opened), \
+                patch(MODULE, "audit_record_count", side_effect=lambda *_: next(audit_counts)), \
+                patch(MODULE.Side, "run", autospec=True, side_effect=bregctl_with_transitions), \
+                patch(MODULE.Side, "run_json", autospec=True, side_effect=bregctl_json):
+            root = Path(temporary).resolve()
+            report = root / "report.json"
+            keys.return_value.ed25519_jwk.return_value = {}
+            keys.return_value.mint.side_effect = lambda _alg, _kid, claims, **_: claims["jurisdiction"]
+            postgres.return_value.ca_file.read_bytes.return_value = b"fixture CA"
+            postgres.return_value.admin_url.return_value = "synthetic admin URL"
+            postgres.return_value.url.return_value = "synthetic database URL"
+            postgres.return_value.sql.side_effect = sql
+            postgres.return_value.row_counts.side_effect = lambda _: next(row_snapshots)
+            status = MODULE.main([
+                "--product", "breg", "--platform", "linux-amd64",
+                "--to-bin-dir", str(root / "bin"), "--work-dir", str(root / "work"), "--report", str(report),
+            ])
+            self.assertEqual(status, 0, stderr.getvalue())
+            # 1. new bregctl provision --package runs before predecessor check and successor apply.
+            provision_with_pkg = events.index(("cli", "to", "provision", True))
+            successor_apply = events.index(("cli", "to", "apply", True))
+            self.assertLess(provision_with_pkg, successor_apply)
+            # 2. old breg still serves the legacy activation after candidate provision and before apply.
+            predecessor_after_provision = events.index(("service_start", "from", "breg"), provision_with_pkg)
+            self.assertLess(predecessor_after_provision, successor_apply)
+            # 3. Both hook privilege and role isolation SQL checks ran after apply.
+            self.assertTrue(any(e[0] == "postgres.sql" and e[2] is False for e in events), events)
+            self.assertTrue(any(e[0] == "postgres.sql" and e[2] is True for e in events), events)
+            # 4. Report captures all role-scoped checks.
+            breg = MODULE.load_yaml(report)["breg"]
+            self.assertTrue(breg["roleScopedPoliciesVerified"])
+            self.assertTrue(breg["roleIsolationVerified"])
+            self.assertTrue(breg["predecessorServedAfterProvision"])
+            self.assertTrue(breg["automaticProposalApplied"])
+            self.assertTrue(breg["carriedProposalApplied"])
+            self.assertTrue(breg["blockedProposalApplyRefused"])
+
 
 
 class CaseworkUpgradeTest(unittest.TestCase):

@@ -53,6 +53,7 @@ async fn real_postgres_temporal_correction_batches_validate_only_completed_inter
         .expect("administrator installs the compiled temporal prerequisite");
     let (migration, migration_task) = database.connect_migration().await;
     let registry = Arc::new(compiled_registry());
+    database.provision_policy_roles(&registry).await;
     install_compiled_schema(&migration, &registry, &database.runtime_role)
         .await
         .expect("migration installs the compiler-owned temporal schema");
@@ -801,6 +802,7 @@ async fn real_postgres_last_day_interval_is_in_force_through_its_last_day() {
         .expect("administrator installs the compiled temporal prerequisite");
     let (migration, migration_task) = database.connect_migration().await;
     let registry = Arc::new(last_day_registry());
+    database.provision_policy_roles(&registry).await;
     install_compiled_schema(&migration, &registry, &database.runtime_role)
         .await
         .expect("migration installs the last-day schema");

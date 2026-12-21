@@ -261,7 +261,7 @@ impl PostgresRevisionReadService {
         claims: &ClaimContext,
         plan: &RevisionReadPlan,
     ) -> Result<Vec<RevisionEnvelope>, ReadServiceError> {
-        let transaction = begin_record_transaction(
+        let mut transaction = begin_record_transaction(
             client,
             self.lock_key,
             self.lock_timeout,
@@ -275,6 +275,13 @@ impl PostgresRevisionReadService {
             .await
             .map_err(|_| ReadServiceError::Unavailable)?;
         if let Some(party) = claims.acting_for() {
+            transaction
+                .switch_policy_role(
+                    crate::generated_ddl::PolicyRoleKind::Record,
+                    claims.access_profile(),
+                )
+                .await
+                .map_err(|_| ReadServiceError::Unavailable)?;
             let held = super::verify_record_acting_for_held(
                 transaction.transaction(),
                 &plan.entity,
@@ -283,6 +290,10 @@ impl PostgresRevisionReadService {
             )
             .await
             .map_err(|_| ReadServiceError::Unavailable)?;
+            transaction
+                .reset_policy_role()
+                .await
+                .map_err(|_| ReadServiceError::Unavailable)?;
             if !held {
                 return Err(ReadServiceError::ActingForNotHeld);
             }
@@ -339,6 +350,11 @@ impl PostgresRevisionReadService {
                     plan: disclosure_plan,
                     withheld_fields,
                 };
+                let has_row_probes = !crate::membership::row_probes(
+                    &plan.entity,
+                    request.context.selected_profile(),
+                )
+                .is_empty();
                 let (sql, parameters) = revision_sql(
                     request,
                     &plan.entity,
@@ -349,6 +365,15 @@ impl PostgresRevisionReadService {
                     .iter()
                     .map(|value| &**value as &(dyn ToSql + Sync))
                     .collect::<Vec<_>>();
+                if has_row_probes {
+                    transaction
+                        .switch_policy_role(
+                            crate::generated_ddl::PolicyRoleKind::Record,
+                            request.context.selected_profile(),
+                        )
+                        .await
+                        .map_err(|_| ReadServiceError::Unavailable)?;
+                }
                 let rows = transaction
                     .transaction()
                     .query(&sql, &parameter_refs)
@@ -356,9 +381,15 @@ impl PostgresRevisionReadService {
                     .map_err(|error| {
                         snapshot_read_error(&error, stored_bytes::Reader::RevisionRead)
                     })?;
+                if has_row_probes {
+                    transaction
+                        .reset_policy_role()
+                        .await
+                        .map_err(|_| ReadServiceError::Unavailable)?;
+                }
                 let mut context_visibility = BTreeMap::new();
                 revision_rows_from_rows(
-                    transaction.transaction(),
+                    &mut transaction,
                     &rows,
                     &plan.entity,
                     &request.context,
@@ -892,7 +923,7 @@ async fn resolve_proposal_links(
 
 #[allow(clippy::too_many_arguments)] // Authority, projection and retained-schema caches stay separate.
 async fn revision_rows_from_rows(
-    transaction: &tokio_postgres::Transaction<'_>,
+    guarded: &mut super::GuardedTransaction<'_>,
     rows: &[tokio_postgres::Row],
     entity: &CompiledEntity,
     context: &AuthorizedRequestContext,
@@ -907,7 +938,7 @@ async fn revision_rows_from_rows(
     let mut materialized = Vec::with_capacity(rows.len());
     for row in rows {
         if let Some(revision) = revision_from_row(
-            transaction,
+            guarded,
             row,
             entity,
             context,
@@ -929,7 +960,7 @@ async fn revision_rows_from_rows(
 
 #[allow(clippy::too_many_arguments)]
 async fn revision_from_row(
-    transaction: &tokio_postgres::Transaction<'_>,
+    guarded: &mut super::GuardedTransaction<'_>,
     row: &tokio_postgres::Row,
     entity: &CompiledEntity,
     context: &AuthorizedRequestContext,
@@ -977,7 +1008,7 @@ async fn revision_from_row(
     {
         return Err(ReadServiceError::Unavailable);
     }
-    let descriptor = descriptor_for_package(transaction, descriptors, &package_revision)
+    let descriptor = descriptor_for_package(guarded.transaction(), descriptors, &package_revision)
         .await?
         .clone();
     let mut row_authorization_fields = context
@@ -1007,7 +1038,7 @@ async fn revision_from_row(
         .decode_snapshot_for_fields(&compatibility, &snapshot, Some(&record_id.to_string()))
         .map_err(history_schema_error)?;
     if !row_authorized(&decoded, context, entity)?
-        || !row_probes_authorized(transaction, &decoded, context, entity).await?
+        || !row_probes_authorized(guarded, &decoded, context, entity).await?
     {
         return Ok(None);
     }
@@ -1048,7 +1079,7 @@ async fn revision_from_row(
         data.insert(field.active_api_name.clone(), Value::Null);
     }
     let change_context = revision_change_context(
-        transaction,
+        guarded,
         row,
         entity,
         context,
@@ -1085,29 +1116,48 @@ async fn revision_from_row(
 }
 
 async fn row_probes_authorized(
-    transaction: &tokio_postgres::Transaction<'_>,
+    guarded: &mut super::GuardedTransaction<'_>,
     decoded: &DecodedHistorySnapshot,
     context: &AuthorizedRequestContext,
     entity: &CompiledEntity,
 ) -> Result<bool, ReadServiceError> {
-    for probe in crate::membership::row_probes(entity, context.selected_profile()) {
+    let probes = crate::membership::row_probes(entity, context.selected_profile());
+    if probes.is_empty() {
+        return Ok(true);
+    }
+    guarded
+        .switch_policy_role(
+            crate::generated_ddl::PolicyRoleKind::Record,
+            context.selected_profile(),
+        )
+        .await
+        .map_err(|_| ReadServiceError::Unavailable)?;
+    let mut authorized = true;
+    for probe in probes {
         let Some(value) = decoded
             .by_field_id
             .get(&probe.field)
             .and_then(Value::as_str)
         else {
-            return Ok(false);
+            authorized = false;
+            break;
         };
         let key = Uuid::parse_str(value).map_err(|_| ReadServiceError::Unavailable)?;
-        let row = transaction
+        let row = guarded
+            .transaction()
             .query_one(&format!("SELECT {}", probe.sql("$1::uuid")), &[&key])
             .await
             .map_err(|_| ReadServiceError::Unavailable)?;
         if !row.get::<_, bool>(0) {
-            return Ok(false);
+            authorized = false;
+            break;
         }
     }
-    Ok(true)
+    guarded
+        .reset_policy_role()
+        .await
+        .map_err(|_| ReadServiceError::Unavailable)?;
+    Ok(authorized)
 }
 
 fn row_authorized(
@@ -1153,7 +1203,7 @@ fn row_authorized(
 
 #[allow(clippy::too_many_arguments)] // The row, its schema descriptors, and the flip boundary travel together.
 async fn revision_change_context(
-    transaction: &tokio_postgres::Transaction<'_>,
+    guarded: &mut super::GuardedTransaction<'_>,
     row: &tokio_postgres::Row,
     entity: &CompiledEntity,
     context: &AuthorizedRequestContext,
@@ -1185,7 +1235,7 @@ async fn revision_change_context(
         *visible
     } else {
         let visible = commit_context_visible(
-            transaction,
+            guarded,
             entity,
             context,
             &disclosure.plan,
@@ -1204,7 +1254,7 @@ async fn revision_change_context(
 }
 
 async fn commit_context_visible(
-    transaction: &tokio_postgres::Transaction<'_>,
+    guarded: &mut super::GuardedTransaction<'_>,
     entity: &CompiledEntity,
     context: &AuthorizedRequestContext,
     disclosure: &DisclosurePlan<'_>,
@@ -1212,7 +1262,8 @@ async fn commit_context_visible(
     retained_plaintext_fields: &BTreeSet<String>,
     descriptors: &mut BTreeMap<String, HistorySchemaDescriptor>,
 ) -> Result<bool, ReadServiceError> {
-    let rows = transaction
+    let rows = guarded
+        .transaction()
         .query(
             "SELECT revisions.entity_id, revisions.record_id, revisions.package_revision,
                     revisions.snapshot
@@ -1243,7 +1294,7 @@ async fn commit_context_visible(
         // record it can.
         if !disclosure.is_empty() {
             let withheld = match latest_disclosure_state(
-                transaction,
+                guarded.transaction(),
                 entity,
                 disclosure,
                 member_record_id,
@@ -1266,7 +1317,9 @@ async fn commit_context_visible(
             .try_get::<_, Vec<u8>>(3)
             .map_err(|_| ReadServiceError::Unavailable)?;
         let descriptor =
-            match descriptor_for_package(transaction, descriptors, &package_revision).await {
+            match descriptor_for_package(guarded.transaction(), descriptors, &package_revision)
+                .await
+            {
                 Ok(descriptor) => descriptor.clone(),
                 Err(_) => return Ok(false),
             };
@@ -1303,7 +1356,7 @@ async fn commit_context_visible(
             Err(_) => return Ok(false),
         };
         if !row_authorized(&decoded, context, entity)?
-            || !row_probes_authorized(transaction, &decoded, context, entity).await?
+            || !row_probes_authorized(guarded, &decoded, context, entity).await?
         {
             return Ok(false);
         }

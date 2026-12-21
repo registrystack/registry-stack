@@ -78,6 +78,7 @@ async fn v051_proposal_store_only_successor_plans_and_applies() {
     let (mut migration, task) = database.connect_migration().await;
     let fixture = prepare_proposal_store_package(fingerprint(1), None, |_| {});
     let registry = fixture.registry().clone();
+    database.provision_policy_roles(&registry).await;
     install_compiled_schema(&migration, &registry, &database.runtime_role)
         .await
         .unwrap();
@@ -109,6 +110,7 @@ async fn v051_proposal_store_only_successor_plans_and_applies() {
     let timeouts = ApplyTimeouts::new(Duration::from_secs(1), Duration::from_secs(5)).unwrap();
     let history = predecessor.history_schema_descriptor();
     let plan = async |package: &VerifiedPackage, archive: &VerifiedPredecessorPackage| {
+        database.provision_policy_roles(package.registry()).await;
         plan_verified_package(
             ApplyVerifiedPackageRequest::plan(
                 &database.migration_config,
@@ -124,6 +126,7 @@ async fn v051_proposal_store_only_successor_plans_and_applies() {
         .await
     };
     let apply = async |package: &VerifiedPackage| {
+        database.provision_policy_roles(package.registry()).await;
         apply_verified_package(
             ApplyVerifiedPackageRequest::new(
                 &database.migration_config,
@@ -328,6 +331,7 @@ async fn reconciliation_requires_the_sealed_v051_predecessor_catalog() {
     let (mut migration, task) = database.connect_migration().await;
     let fixture = prepare_proposal_store_package(fingerprint(1), None, |_| {});
     let registry = fixture.registry().clone();
+    database.provision_policy_roles(&registry).await;
     install_compiled_schema(&migration, &registry, &database.runtime_role)
         .await
         .unwrap();
@@ -509,6 +513,7 @@ async fn v051_proposal_store_successor_resumes_before_storage_install() {
     let (mut migration, task) = database.connect_migration().await;
     let fixture = prepare_proposal_store_package(fingerprint(1), None, |_| {});
     let registry = fixture.registry().clone();
+    database.provision_policy_roles(&registry).await;
     install_compiled_schema(&migration, &registry, &database.runtime_role)
         .await
         .unwrap();
@@ -596,6 +601,7 @@ async fn v051_proposal_store_successor_resumes_before_storage_install() {
         current.schema_fingerprint,
     );
 
+    database.provision_policy_roles(target.registry()).await;
     let activated = apply_verified_package(
         ApplyVerifiedPackageRequest::new(
             &database.migration_config,
@@ -638,6 +644,7 @@ async fn reconciliation_completes_the_exact_target_of_a_v051_predecessor() {
     let (mut migration, task) = database.connect_migration().await;
     let fixture = prepare_proposal_store_package(fingerprint(1), None, |_| {});
     let registry = fixture.registry().clone();
+    database.provision_policy_roles(&registry).await;
     install_compiled_schema(&migration, &registry, &database.runtime_role)
         .await
         .unwrap();
@@ -1473,6 +1480,7 @@ impl V059PredecessorFixture {
         let (migration, migration_task) = database.connect_migration().await;
         let predecessor_prepared = prepare_proposal_store_package(fingerprint(1), None, |_| {});
         let predecessor_registry = predecessor_prepared.registry().clone();
+        database.provision_policy_roles(&predecessor_registry).await;
         install_compiled_schema(&migration, &predecessor_registry, &database.runtime_role)
             .await
             .unwrap();
@@ -1502,6 +1510,12 @@ impl V059PredecessorFixture {
         .unwrap();
 
         restore_v059_hook_privileges(&migration, database.runtime_role.as_str()).await;
+        downgrade_to_legacy_policy_layout(
+            &migration,
+            &predecessor_registry,
+            &database.runtime_role,
+        )
+        .await;
         assert!(matches!(
             managed_schema_fingerprint(
                 &migration,
@@ -1521,6 +1535,9 @@ impl V059PredecessorFixture {
         let (_provisional_target_archive, provisional_target) =
             proposal_store_only_successor(&provisional_predecessor, target_fingerprint.clone());
         let provisional_history = provisional_predecessor.history_schema_descriptor();
+        database
+            .provision_policy_roles(provisional_target.registry())
+            .await;
         let s0_fingerprint = match plan_verified_package(
             ApplyVerifiedPackageRequest::plan(
                 &database.migration_config,
@@ -1881,6 +1898,9 @@ impl V059PredecessorFixture {
 
     async fn plan(&self) -> Result<ActivationPlan, MigrationError> {
         let history = self.predecessor.history_schema_descriptor();
+        self.database
+            .provision_policy_roles(self.target.registry())
+            .await;
         plan_verified_package(
             ApplyVerifiedPackageRequest::plan(
                 &self.database.migration_config,
@@ -1907,6 +1927,9 @@ impl V059PredecessorFixture {
         timeouts: ApplyTimeouts,
     ) -> Result<ExpectedRegistryIdentity, MigrationError> {
         let history = self.predecessor.history_schema_descriptor();
+        self.database
+            .provision_policy_roles(self.target.registry())
+            .await;
         apply_verified_package(
             ApplyVerifiedPackageRequest::new(
                 &self.database.migration_config,
@@ -1946,10 +1969,18 @@ impl V059PredecessorFixture {
     }
 
     async fn commit_target_catalog_in_transaction(&mut self) {
+        self.database.provision_policy_roles(&self.registry).await;
         let transaction = self.migration.transaction().await.unwrap();
         install_mutation_schema(&transaction, &self.database.runtime_role)
             .await
             .unwrap();
+        registry_breg::postgres::reconcile_compiled_runtime_acl_for_test(
+            &transaction,
+            &self.registry,
+            &self.database.runtime_role,
+        )
+        .await
+        .unwrap();
         transaction.commit().await.unwrap();
         self.assert_target_catalog_and_privileges(
             "committed target catalog must revoke runtime DELETE and grant EXECUTE on the hook function",
@@ -2168,6 +2199,174 @@ async fn restore_v059_hook_privileges(migration: &impl GenericClient, runtime_ro
         .await
         .unwrap();
     grant_runtime_hook_delete(migration, runtime_role).await;
+}
+
+async fn downgrade_to_legacy_policy_layout(
+    migration: &impl GenericClient,
+    registry: &registry_breg::CompiledRegistry,
+    runtime_role: &registry_breg::postgres::SqlIdentifier,
+) {
+    let runtime = quote_identifier(runtime_role.as_str());
+    let bbox_tables: std::collections::BTreeSet<&str> = registry
+        .ddl()
+        .tables
+        .iter()
+        .filter(|table| !table.spatial_bbox_privileges.is_empty())
+        .map(|table| table.physical_name.as_str())
+        .collect();
+    let policies = migration
+        .query(
+            "SELECT tablename, policyname
+               FROM pg_catalog.pg_policies
+              WHERE schemaname = 'registry_data'
+              ORDER BY tablename, policyname",
+            &[],
+        )
+        .await
+        .unwrap();
+    for row in policies {
+        let table: String = row.get(0);
+        let policy: String = row.get(1);
+        if policy.starts_with("registry_proposal_") {
+            migration
+                .batch_execute(&format!(
+                    "DROP POLICY {} ON registry_data.{};",
+                    quote_identifier(&policy),
+                    quote_identifier(&table),
+                ))
+                .await
+                .unwrap();
+            continue;
+        }
+        let target = if policy.starts_with("registry_membership_")
+            || policy.starts_with("registry_consent_")
+            || policy.starts_with("record_timer_")
+            || bbox_tables.contains(table.as_str())
+        {
+            runtime.as_str()
+        } else {
+            "PUBLIC"
+        };
+        migration
+            .batch_execute(&format!(
+                "ALTER POLICY {} ON registry_data.{} TO {target};
+                 COMMENT ON POLICY {} ON registry_data.{} IS NULL;",
+                quote_identifier(&policy),
+                quote_identifier(&table),
+                quote_identifier(&policy),
+                quote_identifier(&table),
+            ))
+            .await
+            .unwrap();
+    }
+    for entity in registry.entities().values() {
+        let physical = entity.physical_table.as_str();
+        let target = if bbox_tables.contains(physical) {
+            runtime.as_str()
+        } else {
+            "PUBLIC"
+        };
+        for policy in
+            registry_breg::generated_ddl::legacy_proposal_policies(entity, registry.actions())
+        {
+            let using_clause = if policy.using_expression.is_some() {
+                " USING (false)"
+            } else {
+                ""
+            };
+            let check_clause = if policy.check_expression.is_some() {
+                " WITH CHECK (false)"
+            } else {
+                ""
+            };
+            migration
+                .batch_execute(&format!(
+                    "CREATE POLICY {} ON registry_data.{} FOR {} TO {target}{using_clause}{check_clause};",
+                    quote_identifier(&policy.name),
+                    quote_identifier(physical),
+                    policy.command.as_sql(),
+                ))
+                .await
+                .unwrap();
+        }
+    }
+    let derived = registry_breg::postgres::list_derived_policy_roles(migration, runtime_role)
+        .await
+        .unwrap();
+    for role in derived {
+        let role = quote_identifier(&role);
+        migration
+            .batch_execute(&format!(
+                "REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA registry_data, registry_source, registry_derived, registry_context, registry_internal FROM {role};
+                 REVOKE ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA registry_data, registry_source, registry_derived, registry_context, registry_internal FROM {role};
+                 REVOKE ALL PRIVILEGES ON ALL FUNCTIONS IN SCHEMA registry_data, registry_source, registry_derived, registry_context, registry_internal FROM {role};
+                 REVOKE USAGE ON SCHEMA registry_data, registry_source, registry_derived, registry_context, registry_internal FROM {role};"
+            ))
+            .await
+            .unwrap();
+    }
+    for table in &registry.ddl().tables {
+        let physical = quote_identifier(&table.physical_name);
+        if !table.runtime_privileges.is_empty() {
+            let privileges = table
+                .runtime_privileges
+                .iter()
+                .map(|p| p.as_sql())
+                .collect::<Vec<_>>()
+                .join(", ");
+            migration
+                .batch_execute(&format!(
+                    "GRANT {privileges} ON TABLE registry_data.{physical} TO {runtime};"
+                ))
+                .await
+                .unwrap();
+        }
+        if table.runtime_lock_column {
+            migration
+                .batch_execute(&format!(
+                    "GRANT UPDATE (record_id) ON TABLE registry_data.{physical} TO {runtime};"
+                ))
+                .await
+                .unwrap();
+        }
+    }
+    for view in &registry.ddl().views {
+        if !view.runtime_privileges.is_empty() {
+            let privileges = view
+                .runtime_privileges
+                .iter()
+                .map(|p| p.as_sql())
+                .collect::<Vec<_>>()
+                .join(", ");
+            migration
+                .batch_execute(&format!(
+                    "GRANT {privileges} ON TABLE {}.{} TO {runtime};",
+                    quote_identifier(&view.schema),
+                    quote_identifier(&view.name),
+                ))
+                .await
+                .unwrap();
+        }
+    }
+    for function in &registry.ddl().functions {
+        if function.runtime_execute {
+            migration
+                .batch_execute(&format!(
+                    "GRANT EXECUTE ON FUNCTION {}.{}( {} ) TO {runtime};",
+                    quote_identifier(&function.schema),
+                    quote_identifier(&function.name),
+                    function.arguments,
+                ))
+                .await
+                .unwrap();
+        }
+    }
+    migration
+        .batch_execute(
+            "UPDATE registry_internal.registry_state SET policy_layout = 'legacy' WHERE singleton;",
+        )
+        .await
+        .unwrap();
 }
 
 async fn grant_runtime_hook_delete(migration: &impl GenericClient, runtime_role: &str) {

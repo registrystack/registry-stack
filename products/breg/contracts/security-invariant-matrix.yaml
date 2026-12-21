@@ -529,3 +529,43 @@ invariants:
     negativeId: BREG-NEG-316
     negativeTest: {path: crates/registry-breg/tests/postgres_proposal_recovery_permissions.rs, name: without_a_verified_predecessor_a_moved_revision_still_blocks}
   - {"id": "BREG-SEC-320", "state": "enforced", "targetWave": "W5", "threat": "An operator cancellation of a blocked Proposal ends work its requester can still act on, reads target Records or borrows caller authority, writes without the Registry lock or an answered audit request, or records the operator's free text.", "enforcementPoint": "ReviewRecoveryOperatorService::cancel_proposal under the migration role in one begin_verified_transaction (Registry lock, verified package and database), working from the stored Proposal row only; the audit request entry is accepted before the transaction opens and the response written after it, with only the keyed hash of the required operator reference.", "refusal": "Refuse with a named reason and change nothing unless the current state is submitted with a block: not found, not blocked, a draft, or already ended. Never load the target Records or install a caller authority, so the Action or a target Record type may be gone from the active package. In one transaction cancel through the workflow, withdraw the open Review, close the application jobs and capture a cancelled event with authority kind operator.", "negativeId": "BREG-NEG-320", "negativeTest": {"path": "crates/registry-breg/tests/support/review_go_live.rs", "name": "operator_cancel_refuses_an_unblocked_or_draft_proposal_and_changes_nothing"}}
+  - id: BREG-SEC-321
+    state: enforced
+    targetWave: W5
+    threat: The runtime login role evaluates every access profile's row policies or reads governed Record rows directly without assuming the selected profile's derived policy role.
+    enforcementPoint: Role-scoped RLS policy generation binds non-restrictive Record, Action, Proposal, and system policies to derived per-profile NOLOGIN roles (`<runtime>__p_<16 hex>` or `breg_p_<16 hex>`), leaving the runtime login role with zero direct row policies.
+    refusal: Direct queries as the runtime login role see zero rows on governed Record tables, and each derived policy role evaluates only its own profile and operation class policies.
+    negativeId: BREG-NEG-321
+    negativeTest: {path: crates/registry-breg/tests/postgres_list_page_plans.rs, name: runtime_login_sees_zero_rows_and_profile_role_sees_only_its_policies}
+  - id: BREG-SEC-322
+    state: enforced
+    targetWave: W5
+    threat: Derived policy roles carry excess privileges, inherit rights into the runtime login, or allow unauthorized role grantees to assume profile authority.
+    enforcementPoint: Provisioning creates derived policy roles with NOLOGIN, NOSUPERUSER, NOCREATEDB, NOCREATEROLE, NOINHERIT, and NOBYPASSRLS, grants membership to the runtime login with `INHERIT FALSE, SET TRUE, ADMIN FALSE` (once in single-role mode), and startup and apply verify attributes and exact membership grants while accepting the non-superuser creator's ADMIN-only entry.
+    refusal: Refuse provisioning drift, unexpected role attributes, missing or extra direct SET grantees, or inherited membership on any derived policy role before activation or serving.
+    negativeId: BREG-NEG-322
+    negativeTest: {path: crates/registry-bregctl/tests/provision_postgres.rs, name: provision_project_and_package_manage_policy_roles_and_report_retired_roles}
+  - id: BREG-SEC-323
+    state: enforced
+    targetWave: W5
+    threat: A session-level role switch (`SET ROLE` or `set_config('role', ..., false)`) persists across pooled database connections and leaks one profile's row-security boundary into a later request or internal write.
+    enforcementPoint: Internal write separation uses transaction-local `SET LOCAL ROLE` and `SET LOCAL ROLE NONE`, enforced by the static source check `products/breg/scripts/check_postgres_session_isolation.py` in `check-contracts.sh`.
+    refusal: Fail contract checks on any session-level `SET ROLE` (including `SET SESSION ROLE` and `SET ROLE NONE`) or `set_config('role', ..., false)` in shipped BReg Rust source or SQL resources.
+    negativeId: BREG-NEG-323
+    negativeTest: {path: products/breg/scripts/test_check_postgres_session_isolation.py, name: test_session_level_set_role_in_rust_string_is_rejected}
+  - id: BREG-SEC-324
+    state: enforced
+    targetWave: W5
+    threat: A pooled PostgreSQL connection returns with an active non-login role (`current_user != session_user`) from an aborted or misbehaving operation and carries stale row-security authority into the next checkout.
+    enforcementPoint: Pool recycle verification compares `current_user` and `session_user` before returning a connection to callers.
+    refusal: Reject and discard any pooled connection where `current_user` differs from `session_user`.
+    negativeId: BREG-NEG-324
+    negativeTest: {path: crates/registry-breg/tests/postgres_list_page_plans.rs, name: pool_recycle_rejects_connection_with_mismatched_current_user}
+  - id: BREG-SEC-325
+    state: enforced
+    targetWave: W5
+    threat: A database recording an unknown or future `policy_layout` value is silently treated as legacy unscoped RLS, disabling role-scoped policy verification or failing open.
+    enforcementPoint: "`PolicyLayout::parse` accepts only `legacy` and `role-scoped`, checked at startup and on transaction open."
+    refusal: Fail closed and refuse startup and transaction open whenever `policy_layout` is unrecognized.
+    negativeId: BREG-NEG-325
+    negativeTest: {path: crates/registry-breg/tests/postgres_startup.rs, name: startup_and_check_refuse_unknown_policy_layout}

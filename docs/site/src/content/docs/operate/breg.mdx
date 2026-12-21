@@ -300,6 +300,40 @@ other than `registry_spatial_ext`, run the `extension.postgis` statements from `
 rerun `provision`. Once serving, tune PostgreSQL via
 [Set a PostgreSQL baseline](../breg-monitor/#set-a-postgresql-baseline).
 
+### Provision policy roles
+
+Role-scoped row-level security binds every non-restrictive policy on Record tables to a derived
+`NOLOGIN` PostgreSQL role per access profile and operation kind (`record`, `action`, `proposal`,
+and `system`). The `migration` role stays `NOCREATEROLE`, so an administrator running
+`bregctl provision` creates and grants those roles before activation:
+
+- For a deployment package, run `bregctl provision --runtime-config /etc/breg/runtime.yaml
+  --admin-url-file /etc/breg/admin-url --package /var/lib/breg/build-1/package` before initial
+  activation and before applying any successor that adds an access profile or operation kind.
+- Before `bregctl test`, pass the project directory positionally (`/path/to/facility`, instead of `--package`) against the schema-test
+  database so policy roles exist for the project before a package is built.
+
+Each role name is derived deterministically from the runtime login role, operation kind, and
+profile identifier: `<runtime>__p_<16 hex>` when it fits within PostgreSQL's 63-byte identifier
+limit, otherwise `breg_p_<16 hex>`. Every role is created `NOLOGIN NOSUPERUSER NOCREATEDB
+NOCREATEROLE NOINHERIT NOBYPASSRLS`.
+
+The runtime login is the sole direct grantee with `INHERIT FALSE, SET TRUE, ADMIN FALSE` (in
+single-role mode, where `database.roles.migration` equals `database.roles.runtime`, the grant is
+applied once to that shared login). When a non-superuser `CREATEROLE` administrator runs
+`provision` on PostgreSQL 16 or newer with `createrole_self_grant = ''`, PostgreSQL records an
+`ADMIN`-only creator entry on each created role, which BReg accepts during verification.
+
+`bregctl provision` never drops retired policy roles automatically. When a successor removes a
+profile or operation kind, review the `DROP ROLE` statements that `provision` prints and run them
+only after the successor is active and no older package needs those roles.
+
+{/* Evidence: crates/registry-breg/src/generated_ddl.rs, PolicyRoleKind, PolicyRoleKey,
+    policy_role_name_str, is_derived_policy_role_name_str;
+    crates/registry-breg/src/postgres/roles.rs, policy_role_name, is_derived_policy_role_name;
+    crates/registry-bregctl/src/provision.rs;
+    crates/registry-bregctl/tests/provision_postgres.rs. */}
+
 {/* Evidence: crates/registry-bregctl/src/provision.rs;
     crates/registry-bregctl/tests/provision_cli.rs; crates/registry-platform-provision/src/plan.rs;
     crates/registry-platform-provision/src/admin.rs; crates/registry-breg/src/postgres/roles.rs;

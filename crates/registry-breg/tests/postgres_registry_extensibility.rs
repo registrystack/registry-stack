@@ -59,6 +59,7 @@ async fn facility_registration_transfer_and_events_use_governed_actions() {
     )
     .expect("authored journey preflights against the exact compiled contract");
     let database = TestDatabase::create(8).await;
+    database.provision_policy_roles(&registry).await;
     let (migration, migration_task) = database.connect_migration().await;
     install_compiled_schema(&migration, &registry, &database.runtime_role)
         .await

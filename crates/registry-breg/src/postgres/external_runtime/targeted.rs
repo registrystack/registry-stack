@@ -417,7 +417,12 @@ mod postgres_tests {
             tenant = column("tenant"),
         )).await.unwrap();
         let runtime = fixture.pool.get().await.unwrap();
-        runtime.batch_execute("SET registry.access_profile='refresh'; SET registry.principal='worker'; SET registry.purpose='consultation'; SET registry.row_boundaries='[{\"field\":\"tenant\",\"operator\":\"equals\",\"values\":[\"zzz\"]}]';").await.unwrap();
+        let refresh_role = crate::postgres::roles::policy_role_name(
+            &fixture.database.runtime_role,
+            crate::generated_ddl::PolicyRoleKind::Record,
+            "refresh",
+        );
+        runtime.batch_execute(&format!("SET registry.access_profile='refresh'; SET registry.principal='worker'; SET registry.purpose='consultation'; SET registry.row_boundaries='[{{\"field\":\"tenant\",\"operator\":\"equals\",\"values\":[\"zzz\"]}}]'; SET ROLE {};", refresh_role.quoted())).await.unwrap();
         let sql = primary_selector_sql(&keys(&registry));
         let expected = Uuid::parse_str("00000000-0000-4000-8000-000000000001").unwrap();
         assert_eq!(

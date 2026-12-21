@@ -6346,8 +6346,18 @@
           "invocation": "bregctl provision",
           "about": "Create the PostgreSQL roles, database and schemas a Registry needs, from its runtime file",
           "long_about": "Create the PostgreSQL roles, database and schemas a Registry needs, from its runtime file. The runtime file's two database URLs name both roles, the database and both passwords. The administrator URL comes from a file or an environment variable, never from the command line. The command grants the runtime role CONNECT on the database: apply grants the rest. With --package, a package that needs PostGIS also gets its schema, extension and bounding-box role, which CREATE EXTENSION postgis needs a superuser for, and both roles get USAGE on the PostGIS schema.",
-          "usage": "bregctl provision [OPTIONS] --runtime-config <FILE>",
-          "arguments": [],
+          "usage": "bregctl provision [OPTIONS] --runtime-config <FILE> [PROJECT]",
+          "arguments": [
+            {
+              "display": "[PROJECT]",
+              "description": "Optional authoring project directory; compiles in-memory to plan PostGIS steps if spatial and derived policy roles. A symbolic link at any component of this path is refused.",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            }
+          ],
           "options": [
             {
               "display": "--runtime-config <FILE>",
@@ -6396,7 +6406,7 @@
             },
             {
               "display": "--package <ABSOLUTE_DIRECTORY>",
-              "description": "Absolute target package directory; a package that needs PostGIS adds the PostGIS steps. A symbolic link at any component of this path is refused.",
+              "description": "Absolute target package directory; plans PostGIS steps if spatial and derived policy roles. A symbolic link at any component of this path is refused.",
               "always_required": false,
               "repeatable": false,
               "default_values": [],
@@ -6451,6 +6461,14 @@
               "arguments": [
                 "--admin-url-file <ADMIN_URL_FILE>",
                 "--print-sql"
+              ]
+            },
+            {
+              "kind": "mutually-exclusive",
+              "when": null,
+              "arguments": [
+                "--package <ABSOLUTE_DIRECTORY>",
+                "[PROJECT]"
               ]
             }
           ],

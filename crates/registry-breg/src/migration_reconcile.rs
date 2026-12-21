@@ -525,17 +525,23 @@ async fn reconcile_under_lock(
     // already proved the current ownership inventory, so the v0.51 variant
     // cannot match it.
     let v051;
+    let v051_current;
     if verify_v051 && report.active_catalog_finding == Some(MANAGED_OWNERSHIP_FINDING) {
         v051 = catalog.v051_predecessor();
-        active_catalog = &v051;
-        report.active_catalog_finding = connection
-            .managed_catalog_finding(
+        v051_current = current_installation
+            .as_ref()
+            .map(|current| current.clone().v051_predecessor());
+        let (matched_catalog, finding) = connection
+            .active_catalog_finding(
                 request.current,
-                active_catalog,
+                &v051,
+                v051_current.as_ref(),
                 request.migration_role,
                 request.runtime_role,
             )
             .await?;
+        active_catalog = matched_catalog;
+        report.active_catalog_finding = finding;
     }
 
     let progress = if ledger.migration_kind == MigrationKind::Reviewed {

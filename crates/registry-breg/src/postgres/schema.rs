@@ -10,8 +10,8 @@ use tokio_postgres::NoTls;
 use tokio_postgres::{Client, GenericClient};
 
 use crate::generated_ddl::{
-    policy_definition_sql, policy_marker, policy_sql, DdlObjectOwner, DdlPolicyRole,
-    DdlStatementKind,
+    policy_definition_sql_for_roles, policy_marker, policy_sql_for_roles, DdlObjectOwner,
+    DdlPolicyRole, DdlStatementKind,
 };
 #[cfg(any(feature = "tooling", feature = "postgres-test"))]
 use crate::history_commit::install_empty_history_baseline;
@@ -48,8 +48,16 @@ pub async fn install_compiled_schema(
     if registry.ddl().requires_btree_gist {
         verify_btree_gist(migration).await?;
     }
+    let migration_role = current_role_identifier(migration).await?;
+    let required_policy_roles = super::roles::required_policy_roles(registry, runtime_role);
+    super::roles::verify_policy_roles(
+        migration,
+        &migration_role,
+        runtime_role,
+        &required_policy_roles,
+    )
+    .await?;
     if registry.ddl().requires_postgis {
-        let migration_role = current_role_identifier(migration).await?;
         verify_postgis_prerequisites(
             migration,
             &migration_role,
@@ -128,12 +136,29 @@ pub(crate) async fn reconcile_compiled_runtime_acl(
         .as_ref()
         .map(|role| format!(", {}", role.quoted()))
         .unwrap_or_default();
+    let required_policy_roles = super::roles::required_policy_roles(registry, runtime_role);
+    let keep_policy_roles: std::collections::BTreeSet<String> = required_policy_roles
+        .values()
+        .map(|role| role.as_str().to_owned())
+        .collect();
+    super::roles::revoke_retired_policy_roles(
+        client,
+        runtime_role,
+        &keep_policy_roles,
+        super::catalog::MANAGED_SCHEMAS,
+    )
+    .await?;
+    let policy_role_revoke = required_policy_roles
+        .values()
+        .map(|role| format!(", {}", role.quoted()))
+        .collect::<String>();
+    let policy_grants = super::catalog::policy_role_grants(registry);
     let revoke_grantees = RuntimeRevoke::detect(client, runtime_role)
         .await?
         .with_public();
     client
         .batch_execute(&format!(
-            "REVOKE ALL ON SCHEMA registry_data, registry_source, registry_derived, registry_context FROM {revoke_grantees}{bbox_revoke};
+            "REVOKE ALL ON SCHEMA registry_data, registry_source, registry_derived, registry_context FROM {revoke_grantees}{bbox_revoke}{policy_role_revoke};
              GRANT USAGE ON SCHEMA registry_data, registry_source, registry_derived, registry_context TO {};",
             runtime_role.quoted(),
         ))
@@ -146,12 +171,35 @@ pub(crate) async fn reconcile_compiled_runtime_acl(
             ))
             .await?;
     }
+    if !policy_role_revoke.is_empty() {
+        let revoke = policy_role_revoke.trim_start_matches(", ");
+        client
+            .batch_execute(&format!(
+                "REVOKE ALL ON SCHEMA registry_internal FROM {revoke};
+                 REVOKE ALL ON ALL TABLES IN SCHEMA registry_internal FROM {revoke};
+                 REVOKE ALL ON ALL SEQUENCES IN SCHEMA registry_internal FROM {revoke};
+                 REVOKE ALL ON ALL ROUTINES IN SCHEMA registry_internal FROM {revoke};"
+            ))
+            .await?;
+    }
+    for (schema, roles) in &policy_grants.schemas {
+        let schema_ident = quote_compiled_identifier(schema);
+        for key in roles {
+            let role = &required_policy_roles[key];
+            client
+                .batch_execute(&format!(
+                    "GRANT USAGE ON SCHEMA {schema_ident} TO {};",
+                    role.quoted(),
+                ))
+                .await?;
+        }
+    }
 
     for table in &registry.ddl().tables {
         let table_name = quote_compiled_identifier(&table.physical_name);
         client
             .batch_execute(&format!(
-                "REVOKE ALL ON TABLE registry_data.{table_name} FROM {revoke_grantees}{bbox_revoke}; REVOKE UPDATE (record_id) ON TABLE registry_data.{table_name} FROM {revoke_grantees}{bbox_revoke};",
+                "REVOKE ALL ON TABLE registry_data.{table_name} FROM {revoke_grantees}{bbox_revoke}{policy_role_revoke}; REVOKE UPDATE (record_id) ON TABLE registry_data.{table_name} FROM {revoke_grantees}{bbox_revoke}{policy_role_revoke};",
             ))
             .await?;
         if !table.runtime_privileges.is_empty() {
@@ -192,23 +240,62 @@ pub(crate) async fn reconcile_compiled_runtime_acl(
                     .await?;
             }
         }
-        for policy in &table.policies {
-            let role = match policy.applies_to {
-                DdlPolicyRole::Public => None,
-                DdlPolicyRole::Runtime => Some(runtime_role.as_str()),
-                DdlPolicyRole::SpatialBbox => bbox_role.as_ref().map(SqlIdentifier::as_str),
-            };
-            if policy.applies_to == DdlPolicyRole::SpatialBbox && role.is_none() {
-                return Err(PostgresKernelError::Configuration(
-                    "spatial bbox role membership is incomplete or invalid",
-                ));
+        let candidate_policy_names: std::collections::BTreeSet<&str> = table
+            .policies
+            .iter()
+            .map(|policy| policy.name.as_str())
+            .collect();
+        if let Some(entity) = registry.entities().get(table.entity_id.as_str()) {
+            for legacy_policy in
+                crate::generated_ddl::legacy_proposal_policies(entity, registry.actions())
+            {
+                if !candidate_policy_names.contains(legacy_policy.name.as_str()) {
+                    client
+                        .batch_execute(&format!(
+                            "DROP POLICY IF EXISTS {} ON registry_data.{table_name};",
+                            crate::generated_ddl::quote_identifier(&legacy_policy.name),
+                        ))
+                        .await?;
+                }
             }
-            let sql = policy_sql(&table_name, policy, role);
-            let definition = policy_definition_sql(&table_name, policy, role);
+        }
+        for policy in &table.policies {
+            let role_names: Vec<&str> = match &policy.applies_to {
+                DdlPolicyRole::Public => Vec::new(),
+                DdlPolicyRole::Runtime => vec![runtime_role.as_str()],
+                DdlPolicyRole::SpatialBbox => match bbox_role.as_ref() {
+                    Some(role) => vec![role.as_str()],
+                    None => {
+                        return Err(PostgresKernelError::Configuration(
+                            "spatial bbox role membership is incomplete or invalid",
+                        ));
+                    }
+                },
+                DdlPolicyRole::PolicyRoles(keys) => {
+                    let mut names: Vec<&str> = keys
+                        .iter()
+                        .map(|key| required_policy_roles[key].as_str())
+                        .collect();
+                    names.sort_unstable();
+                    names.dedup();
+                    names
+                }
+            };
+            let sql = policy_sql_for_roles(&table_name, policy, &role_names);
+            let definition = policy_definition_sql_for_roles(&table_name, policy, &role_names);
             let expected_marker = policy_marker(&definition);
-            let current_marker = client
+            let current = client
                 .query_opt(
-                    "SELECT pg_catalog.obj_description(p.oid, 'pg_policy')
+                    "SELECT pg_catalog.obj_description(p.oid, 'pg_policy'),
+                            CASE
+                                WHEN p.polroles = ARRAY[0::oid] THEN ARRAY[]::text[]
+                                ELSE ARRAY(
+                                    SELECT r.rolname::text
+                                      FROM pg_catalog.unnest(p.polroles) AS role_oid
+                                      JOIN pg_catalog.pg_roles r ON r.oid = role_oid
+                                     ORDER BY r.rolname
+                                )
+                            END
                        FROM pg_catalog.pg_policy p
                        JOIN pg_catalog.pg_class c ON c.oid = p.polrelid
                        JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
@@ -217,10 +304,18 @@ pub(crate) async fn reconcile_compiled_runtime_acl(
                         AND p.polname = $2",
                     &[&table.physical_name, &policy.name],
                 )
-                .await?
-                .and_then(|row| row.get::<_, Option<String>>(0));
-            if current_marker.as_deref() == Some(expected_marker.as_str()) {
-                continue;
+                .await?;
+            if let Some(row) = current {
+                let current_marker: Option<String> = row.get(0);
+                let current_roles: Vec<String> = row.get(1);
+                if current_marker.as_deref() == Some(expected_marker.as_str())
+                    && current_roles
+                        .iter()
+                        .map(String::as_str)
+                        .eq(role_names.iter().copied())
+                {
+                    continue;
+                }
             }
             client
                 .batch_execute(&format!(
@@ -231,9 +326,64 @@ pub(crate) async fn reconcile_compiled_runtime_acl(
                 .await?;
         }
     }
+    // Grant minimal policy-role table and column privileges (including
+    // SELECT-only registry_internal grants for Proposal Apply, Timer,
+    // Statistics, and External View roles).
+    for (qualified_table, role_privs) in &policy_grants.tables {
+        let Some((schema, table)) = qualified_table.split_once('.') else {
+            continue;
+        };
+        let target = format!(
+            "{}.{}",
+            quote_compiled_identifier(schema),
+            quote_compiled_identifier(table)
+        );
+        for (key, privileges) in role_privs {
+            let role = &required_policy_roles[key];
+            let priv_list = privileges
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .join(", ");
+            client
+                .batch_execute(&format!(
+                    "GRANT {priv_list} ON TABLE {target} TO {};",
+                    role.quoted(),
+                ))
+                .await?;
+        }
+    }
+    for (qualified_table, columns) in &policy_grants.columns {
+        let Some((schema, table)) = qualified_table.split_once('.') else {
+            continue;
+        };
+        let target = format!(
+            "{}.{}",
+            quote_compiled_identifier(schema),
+            quote_compiled_identifier(table)
+        );
+        for (column, role_privs) in columns {
+            let col = quote_compiled_identifier(column);
+            for (key, privileges) in role_privs {
+                let role = &required_policy_roles[key];
+                let priv_list = privileges
+                    .iter()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                client
+                    .batch_execute(&format!(
+                        "GRANT {priv_list} ({col}) ON TABLE {target} TO {};",
+                        role.quoted(),
+                    ))
+                    .await?;
+            }
+        }
+    }
     for view in &registry.ddl().views {
         let schema = quote_compiled_identifier(&view.schema);
         let view_name = quote_compiled_identifier(&view.name);
+        let qualified = format!("{}.{}", view.schema, view.name);
         if view.owner == DdlObjectOwner::SpatialBbox {
             let Some(role) = &bbox_role else {
                 return Err(PostgresKernelError::Configuration(
@@ -251,11 +401,34 @@ pub(crate) async fn reconcile_compiled_runtime_acl(
                     .collect::<Vec<_>>(),
             )
             .await?;
+            if let Some(role_privs) = policy_grants.views.get(&qualified) {
+                let mut grants = String::new();
+                for (key, privileges) in role_privs {
+                    let policy_role = &required_policy_roles[key];
+                    let priv_list = privileges
+                        .iter()
+                        .map(String::as_str)
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    grants.push_str(&format!(
+                        "GRANT {priv_list} ON TABLE {schema}.{view_name} TO {};\n",
+                        policy_role.quoted(),
+                    ));
+                }
+                if !grants.is_empty() {
+                    client
+                        .batch_execute(&format!(
+                            "SET LOCAL ROLE {};\n{grants}RESET ROLE;",
+                            role.quoted(),
+                        ))
+                        .await?;
+                }
+            }
             continue;
         }
         client
             .batch_execute(&format!(
-                "REVOKE ALL ON TABLE {schema}.{view_name} FROM {revoke_grantees}{bbox_revoke};",
+                "REVOKE ALL ON TABLE {schema}.{view_name} FROM {revoke_grantees}{bbox_revoke}{policy_role_revoke};",
             ))
             .await?;
         if !view.runtime_privileges.is_empty() {
@@ -272,13 +445,33 @@ pub(crate) async fn reconcile_compiled_runtime_acl(
                 ))
                 .await?;
         }
+        if let Some(role_privs) = policy_grants.views.get(&qualified) {
+            for (key, privileges) in role_privs {
+                let policy_role = &required_policy_roles[key];
+                let priv_list = privileges
+                    .iter()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                client
+                    .batch_execute(&format!(
+                        "GRANT {priv_list} ON TABLE {schema}.{view_name} TO {};",
+                        policy_role.quoted(),
+                    ))
+                    .await?;
+            }
+        }
     }
     for function in &registry.ddl().functions {
         let schema = quote_compiled_identifier(&function.schema);
         let name = quote_compiled_identifier(&function.name);
+        let sig = format!(
+            "{}.{}({})",
+            function.schema, function.name, function.arguments
+        );
         client
             .batch_execute(&format!(
-                "REVOKE ALL ON FUNCTION {schema}.{name}({}) FROM {revoke_grantees}{bbox_revoke};",
+                "REVOKE ALL ON FUNCTION {schema}.{name}({}) FROM {revoke_grantees}{bbox_revoke}{policy_role_revoke};",
                 function.arguments,
             ))
             .await?;
@@ -304,6 +497,18 @@ pub(crate) async fn reconcile_compiled_runtime_acl(
                     role.quoted(),
                 ))
                 .await?;
+        }
+        if let Some(roles) = policy_grants.functions.get(&sig) {
+            for key in roles {
+                let policy_role = &required_policy_roles[key];
+                client
+                    .batch_execute(&format!(
+                        "GRANT EXECUTE ON FUNCTION {schema}.{name}({}) TO {};",
+                        function.arguments,
+                        policy_role.quoted(),
+                    ))
+                    .await?;
+            }
         }
     }
     Ok(())
@@ -925,12 +1130,13 @@ pub async fn prepare_schema_test_database_with_connections(
         schema_fingerprint,
     };
     expected.validate()?;
+    super::catalog::ensure_activation_policy_layout_columns(&transaction).await?;
     let inserted = transaction
         .execute(
             "INSERT INTO registry_internal.registry_state (
                  singleton, package_id, database_id, active_package_digest,
-                 active_activation_id, schema_fingerprint, maintenance_status
-             ) VALUES (true, $1, $2, $3, $4, $5, 'ready')",
+                 active_activation_id, schema_fingerprint, maintenance_status, policy_layout
+             ) VALUES (true, $1, $2, $3, $4, $5, 'ready', 'role-scoped')",
             &[
                 &expected.package_id,
                 &expected.database_id,

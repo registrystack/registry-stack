@@ -303,7 +303,7 @@ rehearse() (
   fi
   "${command[@]}" --volume "$scratch/rehearsal:/run/rehearsal" --volume "$service/breg:/run/project:ro" breg-admin "$@"
 )
-rehearse provision --posture production --runtime-config /run/breg/runtime.yaml \
+rehearse provision /run/project --posture production --runtime-config /run/breg/runtime.yaml \
   --admin-url-file /run/breg/secrets/admin-database-url >"$scratch/breg-rehearsal.log"
 rehearse test /run/project --posture production --runtime-config /run/breg/runtime.yaml \
   --credentials /run/breg/credentials.yaml --output /run/rehearsal/receipt.json >>"$scratch/breg-rehearsal.log"
@@ -449,7 +449,7 @@ admin coordinator-admin --posture production --runtime-config /run/coordinator/r
   --admin-url-file /run/coordinator/secrets/admin-database-url
 admin coordinator-admin --posture production --runtime-config /run/coordinator/runtime.yaml apply
 admin breg-admin provision --posture production --runtime-config /run/breg/runtime.yaml \
-  --admin-url-file /run/breg/secrets/admin-database-url
+  --admin-url-file /run/breg/secrets/admin-database-url --package /run/breg/package
 admin breg-admin apply --posture production --initial --runtime-config /run/breg/runtime.yaml \
   --package /run/breg/package --expected-digest "$breg_digest"
 
