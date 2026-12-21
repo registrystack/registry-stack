@@ -261,10 +261,7 @@ impl BRegProposal {
                     || !(1..=MAX_BREG_ATTACHMENT_BYTES).contains(&item.byte_size)
                     || !crate::attachment::valid_attachment_content_type(&item.content_type)
                     || proposal_instant(&item.added_at).is_none()
-                    || !matches!(
-                        item.verification_status.as_str(),
-                        "notRequired" | "pending" | "approved" | "rejected"
-                    )
+                    || !super::valid_verification_status(item.verification_status.as_str())
                 {
                     return Err(refusal());
                 }
