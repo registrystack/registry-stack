@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- BREAKING: `audit.retentionDays` (1 to 36500) is now required whenever
+  `audit.destination` is `file` (or omitted).
+
 - BREAKING: Omitting `authentication.oidc.issuers.<id>.assertionIssuers` now
   refuses exchanged access tokens carrying `registry_assertion_issuer` instead
   of accepting any authority. List each exchange client and its permitted

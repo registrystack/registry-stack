@@ -32,7 +32,7 @@ pub struct Endpoint {
     /// explicit value within their ten-second policy. The profile compiler
     /// owns that policy rather than the shared wire shape.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub attempt_timeout_milliseconds: Option<BoundedU64<1, { u64::MAX }>>,
+    pub attempt_timeout_milliseconds: Option<BoundedU64<1, 300_000>>,
     /// The largest response body one send to this endpoint may take in, in
     /// bytes. Required, no default; a value above the platform cap is
     /// refused, never shortened. The runtime binding may lower it, never

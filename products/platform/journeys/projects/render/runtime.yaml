@@ -20,3 +20,4 @@ authentication:
         allowedClients: [portal]
 audit:
   path: @WORK@/audit.jsonl
+  retentionDays: 90

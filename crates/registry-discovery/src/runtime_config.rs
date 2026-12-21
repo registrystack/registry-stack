@@ -6,8 +6,9 @@ use std::path::Path;
 use std::time::Duration;
 
 use registry_platform_config::{
-    ConfigBlockError, ConfigBlockErrorKind, DeclaredPosture, ListenerBind, LoadedRuntimeConfig,
-    PackageConfig, PackageErrorKind, RemovedKey, RuntimeConfigLoader, RuntimeEnvelope,
+    ConfigBlockError, ConfigBlockErrorKind, DeclaredPosture, ListenerBind, ListenerNetworkExposure,
+    LoadedRuntimeConfig, PackageConfig, PackageErrorKind, PrivateListenerConfig, RemovedKey,
+    RuntimeConfigLoader, RuntimeEnvelope, TlsTermination,
 };
 use registry_platform_yaml::{escape_pointer_segment, BoundedU64, Diagnostic, RetiredApiVersion};
 use serde::Deserialize;
@@ -73,18 +74,32 @@ const MAXIMUM_ALTERNATIVES: u64 = MAXIMUM_RESULT_ALTERNATIVES as u64;
 const MINIMUM_TIMEOUT_MILLISECONDS: u64 = 1_000;
 const MAXIMUM_TIMEOUT_MILLISECONDS: u64 = 300_000;
 
-/// The address the service listens on and the time it gives one request.
+/// The address the service listens on, its TLS termination posture, and the
+/// time it gives one request.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct RuntimeListener {
     pub bind: ListenerBind,
+    pub tls_termination: TlsTermination,
+    #[serde(default)]
+    pub network_exposure: ListenerNetworkExposure,
     /// Time allowed to handle one inbound request, in milliseconds.
     pub request_timeout_milliseconds:
         BoundedU64<MINIMUM_TIMEOUT_MILLISECONDS, MAXIMUM_TIMEOUT_MILLISECONDS>,
 }
 
 impl RuntimeListener {
+    /// The shared private-listener posture view validated on load.
+    #[must_use]
+    pub fn private_listener(&self) -> PrivateListenerConfig {
+        PrivateListenerConfig {
+            bind: self.bind,
+            tls_termination: self.tls_termination,
+            network_exposure: self.network_exposure,
+        }
+    }
+
     /// `requestTimeoutMilliseconds` as a duration.
     #[must_use]
     pub fn request_timeout(&self) -> Duration {
@@ -239,6 +254,19 @@ fn read_runtime(
         runtime_loader(declared).check_offline::<RuntimeConfig>(path, substitute, stand_in_for);
     let mut diagnostics = check.diagnostics.clone();
     if let Some(loaded) = &check.loaded {
+        let listener_resolved = !check.defers("/listener/bind")
+            && !check.defers("/listener/tlsTermination")
+            && !check.defers("/listener/networkExposure");
+        if listener_resolved && !loaded.config.listener.private_listener().is_valid() {
+            diagnostics.push(check.error_at(
+                RUNTIME_KIND,
+                "discovery.runtime.public-bind",
+                "/listener/bind",
+                "listener.bind is not allowed for its tlsTermination and networkExposure",
+                "Bind a loopback address for loopback-plaintext or development-loopback, or a \
+                 private address behind operator-controlled-upstream.",
+            ));
+        }
         if let Err(error) = loaded.config.package.check() {
             let pointer = pointer_of(error.field());
             if !check.defers(&pointer) {
@@ -338,6 +366,8 @@ fn read_runtime(
 fn stand_in_for(pointer: &str) -> &'static str {
     match pointer {
         "/listener/bind" => "127.0.0.1:8080",
+        "/listener/tlsTermination" => "loopback-plaintext",
+        "/listener/networkExposure" => "private-address",
         "/package/root" => "/",
         "/package/expectedDigest" => {
             "sha256:0000000000000000000000000000000000000000000000000000000000000000"
@@ -404,7 +434,7 @@ mod tests {
     const RUNTIME: &str = "\
 apiVersion: id.registrystack.org/formats/discovery/runtime/v1
 kind: DiscoveryRuntimeConfig
-listener: { bind: 127.0.0.1:8080, requestTimeoutMilliseconds: 10000 }
+listener: { bind: 127.0.0.1:8080, tlsTermination: loopback-plaintext, requestTimeoutMilliseconds: 10000 }
 package:
   root: /tmp/registry-discovery-package
 limits:
@@ -429,6 +459,44 @@ logLevel: info
             .iter()
             .map(|diagnostic| (diagnostic.code.as_str(), diagnostic.path.as_str()))
             .collect()
+    }
+
+    #[test]
+    fn listener_enforces_private_listener_tls_posture() {
+        let valid_loopback = check(RUNTIME, true);
+        assert!(
+            valid_loopback.diagnostics.is_empty(),
+            "{:?}",
+            valid_loopback.diagnostics
+        );
+        let valid_upstream = check(
+            &RUNTIME.replace(
+                "bind: 127.0.0.1:8080, tlsTermination: loopback-plaintext",
+                "bind: 10.0.0.10:8080, tlsTermination: operator-controlled-upstream",
+            ),
+            true,
+        );
+        assert!(
+            valid_upstream.diagnostics.is_empty(),
+            "{:?}",
+            valid_upstream.diagnostics
+        );
+        let non_loopback_plaintext = check(
+            &RUNTIME.replace("bind: 127.0.0.1:8080", "bind: 10.0.0.10:8080"),
+            true,
+        );
+        assert_eq!(
+            codes(&non_loopback_plaintext),
+            [("discovery.runtime.public-bind", "/listener/bind")]
+        );
+        let missing_tls = check(
+            &RUNTIME.replace("tlsTermination: loopback-plaintext, ", ""),
+            true,
+        );
+        assert!(
+            !missing_tls.diagnostics.is_empty(),
+            "omitting listener.tlsTermination must be refused"
+        );
     }
 
     #[cfg(unix)]

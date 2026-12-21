@@ -2783,6 +2783,8 @@ impl Default for SourceAcquisitionConfig {
 /// Upper bound on the configured acquisition deadline, equal to the authored
 /// target's ceiling.
 const MAX_ACQUISITION_DEADLINE_MILLISECONDS: u64 = 300_000;
+const MAX_SOURCE_DATA_OPERATIONS: u64 = 100;
+const MAX_SOURCE_RESPONSE_BYTES: u64 = 16_777_216;
 
 impl SourceAcquisitionConfig {
     fn is_default(&self) -> bool {
@@ -2790,11 +2792,21 @@ impl SourceAcquisitionConfig {
     }
 
     pub fn limits(self) -> Result<registry_adapter_engine::evidence::EvidenceLimits, ConfigError> {
+        if self.maximum_data_operations > MAX_SOURCE_DATA_OPERATIONS {
+            return Err(ConfigError::Invalid(
+                "sourceAcquisition.maximumDataOperations is above the maximum of 100",
+            ));
+        }
         if self.deadline_milliseconds > MAX_ACQUISITION_DEADLINE_MILLISECONDS {
             // The number below is `MAX_ACQUISITION_DEADLINE_MILLISECONDS`; a
             // test pins it to the authoring ceiling too.
             return Err(ConfigError::Invalid(
                 "sourceAcquisition.acquisitionDeadlineMilliseconds is above the maximum of 300000",
+            ));
+        }
+        if self.maximum_response_bytes > MAX_SOURCE_RESPONSE_BYTES {
+            return Err(ConfigError::Invalid(
+                "sourceAcquisition.maximumResponseBytes is above the maximum of 16777216",
             ));
         }
         let maximum_response_bytes = usize::try_from(self.maximum_response_bytes)
@@ -3871,6 +3883,12 @@ fn audit_refusal(error: &AuditDestinationError) -> AuditRefusal {
             true,
             "Add audit.path, the absolute path of the audit file, or write destination: stdout.",
         ),
+        AuditDestinationError::MissingRetainDays => refusal(
+            "audit retentionDays is required when audit destination is file",
+            "/audit/retentionDays",
+            true,
+            "Add audit.retentionDays (1 to 36500), or write destination: stdout.",
+        ),
         AuditDestinationError::RelativePath => refusal(
             "audit path must be absolute",
             "/audit/path",
@@ -4584,7 +4602,7 @@ pub use registry_platform_oidc::AccessTokenAlgorithm;
 
 /// The members of the shared roster Evidence admits on its resource-server
 /// profile.
-const ADMITTED_ALGORITHM_NAMES: [&str; 3] = ["EdDSA", "ES256", "RS256"];
+const ADMITTED_ALGORITHM_NAMES: [&str; 5] = ["EdDSA", "ES256", "ES384", "RS256", "RS384"];
 
 /// One roster member, read only when Evidence admits it.
 #[derive(Eq, Hash, PartialEq)]
@@ -9991,16 +10009,32 @@ mod tests {
 
         for (field, valid) in [
             ("maximumDataOperations: 5", "maximumDataOperations: 0"),
+            ("maximumDataOperations: 5", "maximumDataOperations: 101"),
             (
                 "acquisitionDeadlineMilliseconds: 45000",
                 "acquisitionDeadlineMilliseconds: 0",
             ),
+            (
+                "acquisitionDeadlineMilliseconds: 45000",
+                "acquisitionDeadlineMilliseconds: 300001",
+            ),
             ("maximumResponseBytes: 1048576", "maximumResponseBytes: 0"),
+            (
+                "maximumResponseBytes: 1048576",
+                "maximumResponseBytes: 16777217",
+            ),
         ] {
             let invalid = edited(&current, field, valid);
             assert!(RuntimeConfig::parse_yaml(invalid.as_bytes()).is_err());
             assert!(!validator.is_valid(&bundle_contract_instance(invalid.as_bytes())));
         }
+        let over_attempt_timeout = edited(
+            &current,
+            "        attemptTimeoutMilliseconds: 3000\n",
+            "        attemptTimeoutMilliseconds: 300001\n",
+        );
+        assert!(RuntimeConfig::parse_yaml(over_attempt_timeout.as_bytes()).is_err());
+        assert!(!validator.is_valid(&bundle_contract_instance(over_attempt_timeout.as_bytes())));
 
         let at_concurrency_limit = edited(
             &current,
@@ -11399,6 +11433,7 @@ signer:
   attemptTimeoutMilliseconds: 2000
 audit:
   path: /var/lib/registry-evidence/audit/evidence.jsonl
+  retentionDays: 90
 outboundTls:
   systemRoots: true
   trustProfiles:
@@ -11585,7 +11620,7 @@ outboundTls:
         ));
         assert!(validator.is_valid(&bundle_contract_instance(file.as_bytes())));
 
-        let defaulted = with_audit("audit:\n  path: /var/lib/evidence/audit.jsonl\n");
+        let defaulted = with_audit("audit:\n  path: /var/lib/evidence/audit.jsonl\n  retentionDays: 90\n");
         let parsed =
             RuntimeConfig::parse_yaml(defaulted.as_bytes()).expect("defaulted destination parses");
         assert_eq!(parsed.audit.destination, AuditDestinationKind::File);
@@ -11601,7 +11636,11 @@ outboundTls:
 
         for (name, block) in [
             ("file-without-path", "audit:\n  destination: file\n"),
-            ("relative-path", "audit:\n  path: audit.jsonl\n"),
+            (
+                "file-without-retention-days",
+                "audit:\n  path: /var/lib/evidence/audit.jsonl\n",
+            ),
+            ("relative-path", "audit:\n  path: audit.jsonl\n  retentionDays: 90\n"),
             (
                 "stdout-with-path",
                 "audit:\n  destination: stdout\n  path: /var/lib/evidence/audit.jsonl\n",
@@ -11644,6 +11683,10 @@ outboundTls:
         }
         for (name, block) in [
             ("file-without-path", "audit:\n  destination: file\n"),
+            (
+                "file-without-retention-days",
+                "audit:\n  path: /var/lib/evidence/audit.jsonl\n",
+            ),
             (
                 "stdout-with-path",
                 "audit:\n  destination: stdout\n  path: /var/lib/evidence/audit.jsonl\n",
@@ -11714,6 +11757,7 @@ signer:
   attemptTimeoutMilliseconds: 2000
 audit:
   path: /var/lib/registry-evidence/audit/evidence.jsonl
+  retentionDays: 90
 outboundTls:
   systemRoots: true
   trustProfiles: {}
@@ -11861,6 +11905,7 @@ signer:
   attemptTimeoutMilliseconds: 2000
 audit:
   path: /var/lib/registry-evidence/audit/evidence.jsonl
+  retentionDays: 90
 outboundTls:
   systemRoots: true
   trustProfiles: {}
@@ -12036,6 +12081,7 @@ signer:
   attemptTimeoutMilliseconds: 2000
 audit:
   path: /var/lib/registry-evidence/audit/evidence.jsonl
+  retentionDays: 90
 outboundTls:
   systemRoots: true
   trustProfiles: {}
@@ -12167,6 +12213,7 @@ signer:
   privateKeyRef: secret:file/signing-key
 audit:
   path: /var/lib/registry-evidence/audit/evidence.jsonl
+  retentionDays: 90
 outboundTls:
   systemRoots: true
   trustProfiles: {}
@@ -12462,10 +12509,13 @@ outboundTls:
     #[test]
     fn the_respelled_runtime_keys_are_read_and_the_old_spellings_refused() {
         let local_signer = "signer:\n  type: local-jwk\n  privateKeyRef: secret:file/signing-key\n";
-        let audit = "audit:\n  path: /var/lib/registry-evidence/audit/evidence.jsonl\n";
+        let audit = "audit:\n  path: /var/lib/registry-evidence/audit/evidence.jsonl\n  retentionDays: 90\n";
         let respelled = LOADER_RUNTIME_DOCUMENT
             .replace(local_signer, TRANSIT_SIGNER_BLOCK)
-            .replace(audit, &format!("{audit}  retentionDays: 30\n"));
+            .replace(
+                audit,
+                "audit:\n  path: /var/lib/registry-evidence/audit/evidence.jsonl\n  retentionDays: 30\n",
+            );
         assert!(respelled.contains("attemptTimeoutMilliseconds: 2000\naudit:"));
         let config =
             RuntimeConfig::parse_yaml(respelled.as_bytes()).expect("the respelled keys load");
@@ -12567,7 +12617,7 @@ outboundTls:
 
     #[test]
     fn a_file_only_audit_member_under_stdout_is_refused_at_its_written_key() {
-        let audit = "audit:\n  path: /var/lib/registry-evidence/audit/evidence.jsonl\n";
+        let audit = "audit:\n  path: /var/lib/registry-evidence/audit/evidence.jsonl\n  retentionDays: 90\n";
         let document = LOADER_RUNTIME_DOCUMENT.replace(
             audit,
             "audit:\n  destination: stdout\n  retentionDays: 30\n",
@@ -12677,7 +12727,7 @@ outboundTls:
             (
                 "missing key",
                 replaced(
-                    "audit:\n  path: /var/lib/registry-evidence/audit/evidence.jsonl\n",
+                    "audit:\n  path: /var/lib/registry-evidence/audit/evidence.jsonl\n  retentionDays: 90\n",
                     "",
                 ),
                 "config.missing-key",
@@ -15428,10 +15478,20 @@ outboundTls:
             assert!(text.contains(&format!("        algorithms:\n          - {algorithm}\n")));
             EvidenceConfig::parse_yaml(text.as_bytes())
         };
-        for accepted in ["EdDSA", "ES256", "RS256"] {
+        for accepted in ["EdDSA", "ES256", "ES384", "RS256", "RS384"] {
             with(accepted).unwrap_or_else(|error| panic!("{accepted} is accepted: {error}"));
         }
-        for rejected in ["ES384", "RS384", "HS256", "PS256", "none", "es256", "EDDSA"] {
+        assert_eq!(
+            ADMITTED_ALGORITHM_NAMES
+                .iter()
+                .copied()
+                .collect::<std::collections::BTreeSet<_>>(),
+            AccessTokenAlgorithm::ALL
+                .iter()
+                .map(|alg| alg.jwa_name())
+                .collect::<std::collections::BTreeSet<_>>(),
+        );
+        for rejected in ["HS256", "PS256", "none", "es256", "EDDSA"] {
             let error = with(rejected).expect_err("an algorithm outside the profile is refused");
             let ConfigError::Refused(report) = error else {
                 panic!("{rejected} is refused by the reader, got {error:?}");

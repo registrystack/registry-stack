@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- BREAKING: `audit.retentionDays` (1 to 36500) is now required whenever
+  `audit.destination` is `file` (or omitted).
+
 - BREAKING: `Idempotency-Key` now accepts 1 to 256 visible ASCII bytes
   (`0x21..=0x7e`), rejects duplicate headers, and answers `400
   idempotency.key-invalid`.

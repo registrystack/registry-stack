@@ -57,6 +57,8 @@ fn configured_algorithm(case: &FixtureCase) -> AccessTokenAlgorithm {
         .map(|header| header.alg.as_str())
     {
         Some("RS256") => AccessTokenAlgorithm::RS256,
+        Some("RS384") => AccessTokenAlgorithm::RS384,
+        Some("ES384") => AccessTokenAlgorithm::ES384,
         Some("EdDSA") => AccessTokenAlgorithm::EdDSA,
         _ => AccessTokenAlgorithm::ES256,
     }

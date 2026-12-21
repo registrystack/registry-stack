@@ -727,17 +727,21 @@ pub struct AuditDocument {
     #[serde(rename(deserialize = "registry-platform-yaml/shared-block/audit-key"))]
     #[cfg_attr(feature = "schema", schemars(flatten))]
     pub key: AuditKeyConfig,
+    /// The destination kind: `file` (default) or `stdout`.
     #[serde(default)]
     pub destination: AuditDestinationKind,
+    /// Absolute path of the active audit file; required for `destination: file`.
     #[serde(default)]
     #[cfg_attr(feature = "schema", schemars(extend("pattern" = "^/")))]
     pub path: Option<PathBuf>,
+    /// Size at which the active file rotates, in bytes, for `destination: file`.
     #[serde(default)]
     #[cfg_attr(
         feature = "schema",
         schemars(range(min = registry_platform_audit::MIN_AUDIT_ROTATE_BYTES, max = u32::MAX))
     )]
     pub rotate_bytes: Option<u64>,
+    /// Days a rotated audit file is kept; required for `destination: file`.
     #[serde(default)]
     #[cfg_attr(
         feature = "schema",
@@ -1547,7 +1551,8 @@ impl VerifierDocument {
                     field: "rotateBytes",
                 }
                 | AuditDestinationError::RotateBytesOutOfRange { .. } => "/audit/rotateBytes",
-                AuditDestinationError::FileOnlyField {
+                AuditDestinationError::MissingRetainDays
+                | AuditDestinationError::FileOnlyField {
                     field: "retainDays",
                 }
                 | AuditDestinationError::RetainDaysOutOfRange { .. } => "/audit/retentionDays",
