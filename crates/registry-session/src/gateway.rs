@@ -9,7 +9,7 @@
 //! The output is deterministic: a stable order and no timestamps. Generating
 //! reads no environment variable and no secret.
 
-use std::{fmt, fs, io, path::Path};
+use std::{borrow::Cow, fmt, fs, io, path::Path};
 
 use registry_platform_config::session_functions::{FunctionStream, PageMatch};
 use registry_platform_config::{LoadedRuntimeConfig, PostureReport};
@@ -1145,7 +1145,7 @@ struct GuardedRoute<'a> {
     kind: Guarded,
     public: bool,
     cluster: &'a str,
-    prefix_rewrite: Option<&'a str>,
+    prefix_rewrite: Option<Cow<'a, str>>,
     timeout_seconds: u32,
     /// The limits of a function that streams its answer.
     stream: Option<FunctionStream>,
@@ -1153,6 +1153,8 @@ struct GuardedRoute<'a> {
     /// On the internal listener, the module a product route reaches, which
     /// the access log names.
     log_module: Option<&'a str>,
+    /// A signed-in page's content-hashed assets, which the browser may keep.
+    hashed_assets: bool,
 }
 
 impl<'a> GuardedRoute<'a> {
@@ -1167,7 +1169,7 @@ impl<'a> GuardedRoute<'a> {
             prefix_rewrite: upstream
                 .prefix_rewrite
                 .as_ref()
-                .map(|rewrite| rewrite.as_str()),
+                .map(|rewrite| Cow::Borrowed(rewrite.as_str())),
             timeout_seconds: upstream.timeout_seconds.get(),
             stream: None,
             keep_host_filters: upstream
@@ -1176,6 +1178,7 @@ impl<'a> GuardedRoute<'a> {
                 .map(|filter| filter.as_str())
                 .collect(),
             log_module: None,
+            hashed_assets: false,
         }
     }
 
@@ -1201,16 +1204,45 @@ fn guarded_routes(config: &RuntimeConfig) -> Result<Vec<GuardedRoute<'_>>, Gatew
             module.upstream.as_ref()?,
         ))
     });
-    let pages = config.pages.iter().filter_map(|page| {
+    let pages = config.pages.iter().flat_map(|page| {
+        let Some(upstream) = page.upstream.as_ref() else {
+            return Vec::new();
+        };
         let mut route = GuardedRoute::upstream(
             gateway_route_name(Route::Page(page)),
             page.prefix.clone(),
             Guarded::Page,
-            page.upstream.as_ref()?,
+            upstream,
         );
         route.public = page.public;
         route.match_mode = page.match_mode;
-        Some(route)
+        // The page's hashed assets take the page's own route, checked as the
+        // page is, under a longer prefix that resolves first.
+        let assets = page
+            .hashed_asset_prefix
+            .as_ref()
+            .filter(|_| !page.public)
+            .map(|prefix| {
+                let mut assets = GuardedRoute::upstream(
+                    crate::config::hashed_asset_route_name(prefix),
+                    prefix.clone(),
+                    Guarded::Page,
+                    upstream,
+                );
+                // The gateway swaps the matched prefix for the rewrite, so
+                // the asset route keeps the asset prefix's place below the
+                // page: /apply/ to /app/ sends /apply/assets/x to /app/assets/x.
+                if let Some(rewrite) = upstream.prefix_rewrite.as_ref() {
+                    let below = prefix
+                        .strip_prefix(page.prefix.as_str())
+                        .unwrap_or_default();
+                    assets.prefix_rewrite =
+                        Some(Cow::Owned(format!("{}{below}", rewrite.as_str())));
+                }
+                assets.hashed_assets = true;
+                assets
+            });
+        std::iter::once(route).chain(assets).collect()
     });
     // Every function reaches the one function host at its public path, with
     // every host filter off.
@@ -1226,6 +1258,7 @@ fn guarded_routes(config: &RuntimeConfig) -> Result<Vec<GuardedRoute<'_>>, Gatew
         stream: function.stream,
         keep_host_filters: Vec::new(),
         log_module: None,
+        hashed_assets: false,
     });
     // With a function, nothing else may hold the functions' prefix, so the
     // rest of it goes to the check, after every longer function route. A
@@ -1242,6 +1275,7 @@ fn guarded_routes(config: &RuntimeConfig) -> Result<Vec<GuardedRoute<'_>>, Gatew
         stream: None,
         keep_host_filters: Vec::new(),
         log_module: None,
+        hashed_assets: false,
     });
     let machine = config
         .functions()
@@ -1254,11 +1288,12 @@ fn guarded_routes(config: &RuntimeConfig) -> Result<Vec<GuardedRoute<'_>>, Gatew
             kind: Guarded::Machine,
             public: false,
             cluster: FUNCTIONS_CLUSTER,
-            prefix_rewrite: Some(function.prefix.as_str()),
+            prefix_rewrite: Some(Cow::Borrowed(function.prefix.as_str())),
             timeout_seconds: function.timeout_seconds.get(),
             stream: function.stream,
             keep_host_filters: Vec::new(),
             log_module: None,
+            hashed_assets: false,
         });
     let unknown_machine = config.has_machine_door().then(|| GuardedRoute {
         name: "registry-session.unknown-machine-function".to_owned(),
@@ -1272,6 +1307,7 @@ fn guarded_routes(config: &RuntimeConfig) -> Result<Vec<GuardedRoute<'_>>, Gatew
         stream: None,
         keep_host_filters: Vec::new(),
         log_module: None,
+        hashed_assets: false,
     });
     let webhook = config
         .functions()
@@ -1284,11 +1320,12 @@ fn guarded_routes(config: &RuntimeConfig) -> Result<Vec<GuardedRoute<'_>>, Gatew
             kind: Guarded::Webhook,
             public: false,
             cluster: FUNCTIONS_CLUSTER,
-            prefix_rewrite: Some(function.prefix.as_str()),
+            prefix_rewrite: Some(Cow::Borrowed(function.prefix.as_str())),
             timeout_seconds: function.timeout_seconds.get(),
             stream: function.stream,
             keep_host_filters: Vec::new(),
             log_module: None,
+            hashed_assets: false,
         });
     // Without its closing /, so the bare prefix is the check's 404 too.
     let unknown_webhook = config.has_webhook_door().then(|| GuardedRoute {
@@ -1303,6 +1340,7 @@ fn guarded_routes(config: &RuntimeConfig) -> Result<Vec<GuardedRoute<'_>>, Gatew
         stream: None,
         keep_host_filters: Vec::new(),
         log_module: None,
+        hashed_assets: false,
     });
     let mut routes: Vec<GuardedRoute<'_>> = modules
         .chain(pages)
@@ -1489,7 +1527,7 @@ fn routes(config: &RuntimeConfig, guarded: &[GuardedRoute<'_>]) -> String {
                     "  route:\n    cluster: {}\n",
                     quoted(route.cluster)
                 ));
-                match (route.prefix_rewrite, kind) {
+                match (route.prefix_rewrite.as_deref(), kind) {
                     // The whole path becomes the function's own, so a path
                     // token below it never reaches the host.
                     (Some(rewrite), Guarded::Webhook) => out.push_str(&format!(
@@ -1555,6 +1593,13 @@ fn routes(config: &RuntimeConfig, guarded: &[GuardedRoute<'_>]) -> String {
                     "    - header:\n        key: \"x-content-type-options\"\n        value: \"nosniff\"\n      append_action: OVERWRITE_IF_EXISTS_OR_ADD\n",
                 );
             }
+            // The same bytes for every person, never changed under a name:
+            // the browser keeps them, a shared cache never does.
+            (Guarded::Page, false) if route.hashed_assets => response_header_lines(
+                &mut out,
+                "cache-control",
+                "private, max-age=31536000, immutable",
+            ),
             (Guarded::Page, false) => response_header_lines(&mut out, "cache-control", "no-cache"),
             // A function's host answers with what it computed for the person:
             // a browser never reads it as another type.
@@ -2053,7 +2098,12 @@ fn product_route<'a>(
         Guarded::Module,
         upstream,
     );
-    route.prefix_rewrite = Some(route.prefix_rewrite.unwrap_or(module.prefix.as_str()));
+    route.prefix_rewrite = Some(
+        route
+            .prefix_rewrite
+            .take()
+            .unwrap_or(Cow::Borrowed(module.prefix.as_str())),
+    );
     route.log_module = Some(module.id.as_str());
     route
 }
@@ -2100,7 +2150,7 @@ fn internal_listener(
             "  route:\n    cluster: {}\n",
             quoted(route.cluster)
         ));
-        if let Some(rewrite) = route.prefix_rewrite {
+        if let Some(rewrite) = route.prefix_rewrite.as_deref() {
             routes.push_str(&format!("    prefix_rewrite: {}\n", quoted(rewrite)));
         }
         routes.push_str(&format!(
@@ -2953,6 +3003,112 @@ mod tests {
             .position(|name| name == "module-registry")
             .expect("the module route");
         assert!(page < module, "{names:?}");
+    }
+
+    pub(super) fn with_hashed_assets(text: &str, page: &str, assets: &str) -> String {
+        let declared = format!("  - prefix: {page}\n");
+        assert!(text.contains(&declared), "the fixture has the page {page}");
+        text.replacen(
+            &declared,
+            &format!("{declared}    hashedAssetPrefix: {assets}\n"),
+            1,
+        )
+    }
+
+    fn route_named<'a>(routes: &'a [Value], name: &str) -> &'a Value {
+        routes
+            .iter()
+            .find(|route| route["name"] == name)
+            .unwrap_or_else(|| panic!("the route {name}"))
+    }
+
+    #[test]
+    fn a_declared_hashed_asset_prefix_lets_the_browser_keep_its_files() {
+        let config =
+            crate::config::tests::load(&with_hashed_assets(FIXTURE, "/apply/", "/apply/assets/"))
+                .expect("a signed-in page declares its hashed assets");
+        let generated = files(&config);
+        let routes = sequence(fragment_of(&generated, "routes.yaml"));
+        let assets = route_named(&routes, "hashed-assets-apply-assets");
+        assert_eq!(assets["match"], json!({"prefix": "/apply/assets/"}));
+        assert_eq!(
+            assets["response_headers_to_add"],
+            json!([{"header": {"key": "cache-control", "value": "private, max-age=31536000, immutable"},
+                    "append_action": "OVERWRITE_IF_EXISTS_OR_ADD"}])
+        );
+        // In every other respect the asset route is its page's route: the
+        // same cluster, sign-in check, filters and removed credentials.
+        let page = route_named(&routes, "page-apply");
+        let mut as_page = assets.clone();
+        for member in ["name", "match", "response_headers_to_add"] {
+            as_page[member] = page[member].clone();
+        }
+        assert_eq!(&as_page, page);
+        let names = route_names(file(&generated, "routes.yaml"));
+        let position = |name: &str| names.iter().position(|each| each == name).unwrap();
+        assert!(position("hashed-assets-apply-assets") < position("page-apply"));
+        // Every other route, the page that serves the rest of /apply/ and
+        // the page without a declaration included, is unchanged.
+        let others: Vec<Value> = routes
+            .iter()
+            .filter(|route| route["name"] != "hashed-assets-apply-assets")
+            .cloned()
+            .collect();
+        assert_eq!(
+            others,
+            sequence(fragment_of(&files(&fixture()), "routes.yaml"))
+        );
+        assert_eq!(
+            page["response_headers_to_add"],
+            json!([{"header": {"key": "cache-control", "value": "no-cache"},
+                    "append_action": "OVERWRITE_IF_EXISTS_OR_ADD"}])
+        );
+    }
+
+    /// The gateway replaces the matched prefix, so the asset route rewrites
+    /// to the page's rewrite followed by the asset prefix's place below the
+    /// page: the host sees the same path either route would send.
+    #[test]
+    fn a_hashed_asset_route_rewrites_to_the_same_upstream_path_as_its_page() {
+        for (page, rewrite, assets, expected) in [
+            ("/apply/", "/app/", "/apply/assets/", "/app/assets/"),
+            ("/apply/", "/", "/apply/static/js/", "/static/js/"),
+            ("/apply", "/app", "/apply/assets/", "/app/assets/"),
+        ] {
+            let text = with_hashed_assets(FIXTURE, "/apply/", assets)
+                .replacen("  - prefix: /apply/\n", &format!("  - prefix: {page}\n"), 1)
+                .replacen(
+                    "      cluster: pages\n",
+                    &format!("      cluster: pages\n      prefixRewrite: {rewrite}\n"),
+                    1,
+                );
+            let config = crate::config::tests::load(&text).expect("a page with a rewrite");
+            let routes = sequence(fragment_of(&files(&config), "routes.yaml"));
+            let name = crate::config::hashed_asset_route_name(assets);
+            assert_eq!(
+                route_named(&routes, &name)["route"]["prefix_rewrite"],
+                json!(expected),
+                "{page} rewritten to {rewrite}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_public_page_route_keeps_no_store_and_declares_no_hashed_assets() {
+        let text = public_fixture_text();
+        let before = sequence(fragment_of(
+            &files(&crate::config::tests::load(&text).expect("public routes")),
+            "routes.yaml",
+        ));
+        assert_eq!(
+            route_named(&before, "page-find")["response_headers_to_add"][0]["header"],
+            json!({"key": "cache-control", "value": "no-store"})
+        );
+        crate::config::tests::refused(
+            &with_hashed_assets(&text, "/find/", "/find/assets/"),
+            &crate::config::tests::code("hashed-assets-on-public-page"),
+            "/pages/0/hashedAssetPrefix",
+        );
     }
 
     #[test]

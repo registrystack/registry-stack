@@ -251,6 +251,26 @@ refuses prefixes such as `/a/b/` and `/a-b/`, which both become `page-a-b`.
 | --- | --- |
 | `platform.session-runtime.route-name-collision` | Two prefixes derive the same gateway route name. The finding points at the second prefix and names both. Change one prefix so the names differ. |
 
+A signed-in page answers `Cache-Control: no-cache`, so the browser asks again
+before it reuses any file. A page whose build names its scripts and styles
+after a hash of their content can declare where they live with
+`hashedAssetPrefix`, for example `/apply/assets/` on the page `/apply/`. The
+gateway then sends `Cache-Control: private, max-age=31536000, immutable` on
+answers under that prefix only, so the browser keeps those files and a shared
+cache never does. The prefix gets its own route, named `hashed-assets-` and
+the prefix with each inner slash a hyphen, with the page's cluster, sign-in
+check and stripped credentials. Every other answer on the page keeps
+`no-cache`. Declare only files that never change under their name and are the
+same bytes for every person. Public pages answer `no-store` and take no
+declaration.
+
+| Finding | Meaning and recovery |
+| --- | --- |
+| `platform.session-runtime.hashed-assets-outside-page` | The prefix is not a clean path strictly below the page's prefix that ends with `/`, or the page matches `exact`. Write a prefix below the page, such as `/apply/assets/`. |
+| `platform.session-runtime.hashed-assets-take-another-route` | A module, another page, a function or a Session route serves the prefix, so the asset route would send its paths to this page's host. Choose a prefix only this page serves. A route below the prefix is fine: it keeps its own paths. |
+| `platform.session-runtime.hashed-assets-on-public-page` | A public page declares `hashedAssetPrefix`. Remove it. |
+| `platform.session-runtime.route-name-collision` | Two hashed asset prefixes derive the same route name. Change one prefix. |
+
 ## Acting for a party
 
 A signed-in person can select a party on their live session when the runtime
