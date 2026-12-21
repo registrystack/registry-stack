@@ -5854,6 +5854,7 @@ dependencies = [
  "registry-platform-objectstore",
  "registry-platform-oidc",
  "registry-platform-postgres",
+ "registry-platform-predicate",
  "registry-platform-script",
  "registry-platform-testing",
  "registry-platform-text",
@@ -7818,6 +7819,20 @@ dependencies = [
 [[package]]
 name = "registry-platform-posture"
 version = "0.61.0"
+
+[[package]]
+name = "registry-platform-predicate"
+version = "0.61.0"
+dependencies = [
+ "chrono",
+ "jsonschema",
+ "registry-platform-yaml",
+ "schemars",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "time",
+]
 
 [[package]]
 name = "registry-platform-provision"
