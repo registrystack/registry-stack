@@ -14,6 +14,10 @@
   with `409 retry.refused`. Before, it could report `retry-scheduled` for a
   cancelled run, whose completion time and failure code could then change when
   its deadline passed.
+- BREAKING: `Idempotency-Key` now accepts 1 to 256 visible ASCII bytes
+  (`0x21..=0x7e`), rejecting space characters and control bytes with `400
+  idempotency.key-invalid`.
+
 - Set `checkoutBaseUrl` on a payment connection to let the exact run owner
   reopen a pending simulator checkout through
   `POST /v1/runs/{runId}/collection-checkout`. The origin is pinned for the

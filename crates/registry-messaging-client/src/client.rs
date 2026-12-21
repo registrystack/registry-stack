@@ -518,7 +518,7 @@ fn validate_submission(
 ) -> Result<(), MessagingClientError> {
     if !is_idempotency_key(idempotency_key) {
         return Err(MessagingClientError::invalid_request(
-            "the idempotency key is not 1 to 128 visible ASCII characters",
+            "the idempotency key is not 1 to 256 visible ASCII characters",
         ));
     }
     if let Some(template) = &request.template {

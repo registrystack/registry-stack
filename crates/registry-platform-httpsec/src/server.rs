@@ -23,6 +23,67 @@ use ulid::Ulid;
 use crate::{TraceContext, TraceId};
 
 pub const DEFAULT_REQUEST_BODY_LIMIT_BYTES: usize = 1024 * 1024;
+pub const IDEMPOTENCY_KEY_HEADER: &str = "idempotency-key";
+pub const MAXIMUM_IDEMPOTENCY_KEY_BYTES: usize = 256;
+pub const IDEMPOTENCY_KEY_INVALID_CODE: &str = "idempotency.key-invalid";
+
+/// Why a header that may appear at most once could not be read as text.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SingleHeaderError {
+    Duplicate,
+    InvalidUtf8,
+}
+
+/// Read a header that may appear at most once, refusing duplicates even when
+/// both occurrences carry the same bytes.
+pub fn single_header<'a>(
+    headers: &'a HeaderMap,
+    name: &str,
+) -> Result<Option<&'a str>, SingleHeaderError> {
+    let mut values = headers.get_all(name).iter();
+    let Some(first) = values.next() else {
+        return Ok(None);
+    };
+    if values.next().is_some() {
+        return Err(SingleHeaderError::Duplicate);
+    }
+    first.to_str().map(Some).map_err(|_| SingleHeaderError::InvalidUtf8)
+}
+
+/// Why an `Idempotency-Key` header was refused.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum IdempotencyKeyError {
+    Missing,
+    Duplicate,
+    Invalid,
+}
+
+/// Whether `value` is a valid `Idempotency-Key`: 1 to 256 visible ASCII bytes
+/// (`0x21..=0x7e`), allowing punctuation such as `,` and `;` and refusing
+/// spaces, control bytes, and non-ASCII bytes.
+#[must_use]
+pub fn is_valid_idempotency_key(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= MAXIMUM_IDEMPOTENCY_KEY_BYTES
+        && value.bytes().all(|byte| byte.is_ascii_graphic())
+}
+
+/// Read an optional `Idempotency-Key`, refusing duplicate or malformed headers.
+pub fn optional_idempotency_key(headers: &HeaderMap) -> Result<Option<&str>, IdempotencyKeyError> {
+    match single_header(headers, IDEMPOTENCY_KEY_HEADER) {
+        Ok(None) => Ok(None),
+        Ok(Some(value)) if is_valid_idempotency_key(value) => Ok(Some(value)),
+        Ok(Some(_)) => Err(IdempotencyKeyError::Invalid),
+        Err(SingleHeaderError::Duplicate) => Err(IdempotencyKeyError::Duplicate),
+        Err(SingleHeaderError::InvalidUtf8) => Err(IdempotencyKeyError::Invalid),
+    }
+}
+
+/// Read a required `Idempotency-Key`, refusing missing, duplicate, or
+/// malformed headers.
+pub fn extract_idempotency_key(headers: &HeaderMap) -> Result<&str, IdempotencyKeyError> {
+    optional_idempotency_key(headers)?.ok_or(IdempotencyKeyError::Missing)
+}
 
 impl TraceContext {
     /// Replace invalid or missing inbound `traceparent` values with a server-created trace.
@@ -1425,5 +1486,30 @@ mod tests {
             });
             assert_eq!(out.status(), status);
         }
+    }
+
+    #[test]
+    fn idempotency_key_accepts_bounded_visible_ascii_and_refuses_duplicates_or_spaces() {
+        let headers = |values: &[&str]| {
+            let mut map = HeaderMap::new();
+            for value in values {
+                map.append(IDEMPOTENCY_KEY_HEADER, HeaderValue::from_str(value).unwrap());
+            }
+            map
+        };
+        assert_eq!(extract_idempotency_key(&HeaderMap::new()), Err(IdempotencyKeyError::Missing));
+        assert_eq!(optional_idempotency_key(&HeaderMap::new()), Ok(None));
+        assert_eq!(extract_idempotency_key(&headers(&["a"])), Ok("a"));
+        let max = "k".repeat(MAXIMUM_IDEMPOTENCY_KEY_BYTES);
+        assert_eq!(extract_idempotency_key(&headers(&[&max])), Ok(max.as_str()));
+        assert_eq!(extract_idempotency_key(&headers(&["a,b;c=1"])), Ok("a,b;c=1"));
+        assert_eq!(extract_idempotency_key(&headers(&[""])), Err(IdempotencyKeyError::Invalid));
+        let too_long = "k".repeat(MAXIMUM_IDEMPOTENCY_KEY_BYTES + 1);
+        assert_eq!(extract_idempotency_key(&headers(&[&too_long])), Err(IdempotencyKeyError::Invalid));
+        assert_eq!(extract_idempotency_key(&headers(&["has space"])), Err(IdempotencyKeyError::Invalid));
+        assert_eq!(extract_idempotency_key(&headers(&["a", "a"])), Err(IdempotencyKeyError::Duplicate));
+        let mut non_utf8 = HeaderMap::new();
+        non_utf8.insert(IDEMPOTENCY_KEY_HEADER, HeaderValue::from_bytes(&[0xff]).unwrap());
+        assert_eq!(extract_idempotency_key(&non_utf8), Err(IdempotencyKeyError::Invalid));
     }
 }

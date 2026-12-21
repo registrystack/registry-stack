@@ -334,7 +334,7 @@ def document(contract: dict, wire: dict) -> dict:
             parameters.append(parameter(name,"path",schema,True))
         if endpoint.query:parameters+=query_parameters(endpoint.query,schemas)
         if endpoint.revision:parameters.append(parameter("If-Match","header",{"type":"string","pattern":'^"[1-9][0-9]*"$' if endpoint.revision=="positive" else '^"(?:0|[1-9][0-9]*)"$'},True,"Quoted current revision."))
-        if endpoint.idempotency:parameters.append(parameter("Idempotency-Key","header",{"type":"string","minLength":1,"maxLength":128,"pattern":"^[!-~]+$"},True,"Retain this exact key and request bytes for explicit recovery."))
+        if endpoint.idempotency:parameters.append(parameter("Idempotency-Key","header",{"type":"string","minLength":1,"maxLength":256,"pattern":"^[!-~]+$"},True,"Retain this exact key and request bytes for explicit recovery."))
         responses={str(status):response(endpoint.response if status in (200,201) else None) for status in op["successStatuses"]}
         for status, description in EMPTY_RESPONSE_DESCRIPTIONS.get(endpoint.operation_id, {}).items():
             if status in responses:

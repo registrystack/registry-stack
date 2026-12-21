@@ -28,7 +28,7 @@ const REINSTATEMENTS_PATH: &str = "v1/operator/credential-status/reinstatements"
 const IDEMPOTENCY_KEY_HEADER: &str = "idempotency-key";
 
 /// The longest idempotency key the deployment accepts.
-pub const MAXIMUM_IDEMPOTENCY_KEY_BYTES: usize = 128;
+pub const MAXIMUM_IDEMPOTENCY_KEY_BYTES: usize = 256;
 /// The most items a pending page may hold.
 pub const MAXIMUM_PENDING_PAGE_SIZE: u32 = 100;
 const MAXIMUM_CASE_REFERENCE_BYTES: usize = 256;
@@ -210,7 +210,7 @@ impl EvidenceClient {
     ) -> Result<StatusChangeReport, EvidenceClientError> {
         if !is_idempotency_key(idempotency_key) {
             return Err(EvidenceClientError::configuration(
-                "an idempotency key is 1 to 128 visible ASCII characters",
+                "an idempotency key is 1 to 256 visible ASCII characters",
             ));
         }
         let body = serde_json::to_vec(change)
@@ -387,7 +387,7 @@ mod tests {
     async fn invalid_inputs_are_refused_before_any_request() {
         let server = MockServer::start().await;
         let client = client(&server);
-        for key in ["", "a b", &"k".repeat(129)] {
+        for key in ["", "a b", &"k".repeat(257)] {
             assert_eq!(
                 client
                     .suspend_status_entry(key, &change())

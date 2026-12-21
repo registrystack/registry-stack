@@ -248,7 +248,7 @@ QUERY = ["request.invalid"]
 # A path segment naming a hold or an appointment is read into an identifier
 # before the handler runs, so a segment that is not one is refused at the edge.
 PATH = ["request.invalid"]
-CURSOR = ["cursor.expired", "cursor.invalid"]
+CURSOR = ["cursor.expired", "cursor.invalid", "request.limit-out-of-range"]
 STORAGE = ["service.unavailable"]
 AUTHORITY = ["operation.not-authorized"]
 # An operation that asks the task grant's own status answers a grant that is
@@ -257,7 +257,7 @@ AUTHORITY = ["operation.not-authorized"]
 # id-addressed route a caller cannot learn whether the id exists
 # (SCHEDULING-DEC-01), so the same grant answers `operation.not-authorized`.
 GRANT_LIFETIME = ["grant.lifetime-too-long"]
-IDEMPOTENCY = ["idempotency.expired", "idempotency.key-reused"]
+IDEMPOTENCY = ["idempotency.expired", "idempotency.key-invalid", "idempotency.key-reused"]
 # An operation that resolves a caller-named offering against the deployed
 # policy answers for one the policy does not publish. The offering listing is
 # where a caller learns what exists, so naming the absence discloses nothing
@@ -303,7 +303,7 @@ OPERATION_PROBLEMS = {
     + ["hold.released", "idempotency.expired", "service.unavailable"],
     ("POST", "/v1/appointments"): EDGE + AUTHENTICATION + JSON_BODY + ADMISSION + IDEMPOTENCY + AUTHORITY + GRANT_LIFETIME
     + OFFERING + ["hold.expired", "hold.released", "service.unavailable"],
-    ("POST", "/v1/appointments/receipt"): EDGE + AUTHENTICATION + JSON_BODY + ["receipt.unresolved", "service.unavailable"],
+    ("POST", "/v1/appointments/receipt"): EDGE + AUTHENTICATION + JSON_BODY + ["idempotency.key-invalid", "receipt.unresolved", "service.unavailable"],
     ("GET", "/v1/appointments"): EDGE + AUTHENTICATION + QUERY + CURSOR + STORAGE,
     ("GET", "/v1/appointments/{appointment_id}"): EDGE + AUTHENTICATION + PATH + AUTHORITY + STORAGE,
     # A reschedule resolves its offering from the appointment rather than from
@@ -367,7 +367,7 @@ def nullable(schema: dict) -> dict:
 IDEMPOTENCY_SCHEMA = {
     "type": "string",
     "minLength": 1,
-    "maxLength": 128,
+    "maxLength": 256,
     "pattern": "^[!-~]+$",
 }
 CURSOR_SCHEMA = {"type": "string", "maxLength": 256}
@@ -1834,7 +1834,7 @@ def verify_source(repository_root: Path) -> None:
         )
     for constant, value in HEADERS.items():
         marker(naming_source, f'pub const {constant}: &str = "{value}";', "naming")
-    marker(naming_source, "pub const MAXIMUM_IDEMPOTENCY_KEY_BYTES: usize = 128;", "naming")
+    marker(naming_source, "pub const MAXIMUM_IDEMPOTENCY_KEY_BYTES: usize = 256;", "naming")
     marker(naming_source, 'pub const CURSOR_QUERY_PARAMETER: &str = "cursor";', "naming")
     marker(naming_source, 'pub const LIMIT_QUERY_PARAMETER: &str = "limit";', "naming")
     marker(cursors_source, "pub const CURSOR_LIFETIME_MINUTES: i64 = 15;", "cursors")
@@ -1893,8 +1893,8 @@ def verify_source(repository_root: Path) -> None:
         "FrameworkRejection::Unprocessable => ProblemCode::RequestUnprocessable",
         "problem_response(ProblemCode::RequestNotFound)",
         "problem_response(ProblemCode::RequestMethodNotAllowed)",
-        "byte.is_ascii_graphic()",
-        "value.len() > MAXIMUM_IDEMPOTENCY_KEY_BYTES",
+        "registry_platform_httpsec::extract_idempotency_key(headers)",
+        "ProblemCode::IdempotencyKeyInvalid",
         "parse_bearer_token(authorization)",
         'status == StatusCode::UNAUTHORIZED',
         '"Bearer"',

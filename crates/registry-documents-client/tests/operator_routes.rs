@@ -333,7 +333,7 @@ async fn a_malformed_item_key_or_action_is_refused_before_any_request() {
                 .map(|_| ())
         ));
     }
-    for key in ["", "with space", &"k".repeat(129)] {
+    for key in ["", "with space", &"k".repeat(257)] {
         assert!(refused(
             client
                 .discard_verification_job(&token(), key, VERSION_ID, &action(1))

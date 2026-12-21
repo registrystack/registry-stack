@@ -146,7 +146,7 @@ async fn reservation_and_read_preserve_the_party() {
 async fn a_malformed_idempotency_key_is_refused_before_any_request() {
     let (url, script, server) = serve(vec![]).await;
     let client = client(config(&url));
-    let too_long = "k".repeat(129);
+    let too_long = "k".repeat(257);
     for key in ["", "with space", "caf\u{e9}", too_long.as_str()] {
         let reserve = client
             .reserve_document(&token(), key, &reservation_request())

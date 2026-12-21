@@ -14,6 +14,7 @@
     - ['`cursor.expired`', '410', 'This cursor has expired. Start again without a cursor and deduplicate entries by eventId.']
     - ['`cursor.invalid`', '400', 'The cursor is invalid for this request.']
     - ['`idempotency.expired`', '410', 'The stored response for this idempotency key has expired. Reconcile the original operation before choosing a new key.']
+    - ['`idempotency.key-invalid`', '400', 'Supply one Idempotency-Key header of 1 to 256 visible ASCII bytes.']
     - ['`idempotency.key-reused`', '409', 'This idempotency key was used for a different request.']
     - ['`operation.not-authorized`', '403', 'Your current Casework authority does not allow this operation.']
     - ['`precondition.failed`', '412', 'The item or directory changed since you loaded it. Reload and try again.']

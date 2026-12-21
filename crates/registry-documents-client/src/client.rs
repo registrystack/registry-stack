@@ -382,7 +382,7 @@ impl DocumentsClient {
     /// `DocumentsClientError::is_outcome_unknown` is true may still have
     /// reserved the document: recover by sending the same request under the
     /// same key, which the service replays, never under a new key. A key
-    /// that is empty, longer than 128 bytes, or carries a byte outside
+    /// that is empty, longer than 256 bytes, or carries a byte outside
     /// visible ASCII is refused before a request is sent.
     pub async fn reserve_document(
         &self,
@@ -1065,7 +1065,7 @@ impl DocumentsClient {
 }
 
 /// Refuse, before any request, an idempotency key the service would refuse:
-/// it must be 1 to 128 bytes of visible ASCII.
+/// it must be 1 to 256 bytes of visible ASCII.
 fn require_idempotency_key(value: &str) -> Result<(), DocumentsClientError> {
     if (1..=MAXIMUM_IDEMPOTENCY_KEY_BYTES).contains(&value.len())
         && value.bytes().all(|byte| (0x21..=0x7e).contains(&byte))
@@ -1073,7 +1073,7 @@ fn require_idempotency_key(value: &str) -> Result<(), DocumentsClientError> {
         Ok(())
     } else {
         Err(DocumentsClientError::invalid_request(
-            "the idempotency key is not 1 to 128 visible ASCII characters",
+            "the idempotency key is not 1 to 256 visible ASCII characters",
         ))
     }
 }

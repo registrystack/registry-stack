@@ -136,6 +136,7 @@ export type KnownCaseworkProblemCode =
   | 'clock.recompute-preview-expired' | 'cursor.expired'
   | 'cursor.invalid'
   | 'idempotency.expired'
+  | 'idempotency.key-invalid'
   | 'idempotency.key-reused'
   | 'operation.not-authorized'
   | 'precondition.failed'

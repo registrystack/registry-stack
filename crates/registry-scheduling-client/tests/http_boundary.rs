@@ -1161,7 +1161,7 @@ async fn invalid_client_input_never_reaches_the_wire() {
         client.create_hold(auth(&token), "", &admission()).await,
         Err(SchedulingClientError::InvalidRequest { .. })
     ));
-    let oversized_key = "x".repeat(129);
+    let oversized_key = "x".repeat(257);
     assert!(matches!(
         client
             .create_hold(auth(&token), &oversized_key, &admission())

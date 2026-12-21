@@ -737,7 +737,7 @@ mod problem_tests {
     fn admission_keys_require_one_bounded_printable_header_value() {
         for key in [
             "stable-key".to_owned(),
-            "key with spaces,1".to_owned(),
+            "key,with;punct=1".to_owned(),
             "k".repeat(256),
         ] {
             let mut headers = HeaderMap::new();
@@ -749,6 +749,7 @@ mod problem_tests {
             vec![],
             vec![""],
             vec![long.as_str()],
+            vec!["key with spaces,1"],
             vec!["tab\tkey"],
             vec!["same", "same"],
             vec!["first", "second"],
@@ -2047,11 +2048,8 @@ pub(crate) fn single_header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'
 }
 
 pub(crate) fn idempotency_key(headers: &HeaderMap) -> Result<&str> {
-    single_header(headers, "idempotency-key")
-        .filter(|key| !key.is_empty() && key.len() <= 256 && !key.chars().any(char::is_control))
-        .ok_or_else(|| {
-            CoordinatorError::new("start-key-invalid", "supply one bounded Idempotency-Key")
-        })
+    registry_platform_httpsec::extract_idempotency_key(headers)
+        .map_err(|_| CoordinatorError::new("start-key-invalid", "supply one bounded Idempotency-Key"))
 }
 
 async fn start(State(s): State<HttpState>, headers: HeaderMap, body: BoundedBody) -> Response {
@@ -2907,7 +2905,7 @@ pub fn openapi() -> Value {
             op["description"] = json!("Erases retained payloads of terminal runs completed before the requested cutoff up to the requested limit, or returns a read-only snapshot count of eligible runs when dryRun is true without taking write locks. A preview count reflects eligibility at one moment, so a later erase can differ if runs settle in between.");
         }
         if id == "startRun" {
-            op["parameters"] = json!([{"name":"Idempotency-Key","in":"header","required":true,"schema":{"type":"string","minLength":1,"maxLength":256}}]);
+            op["parameters"] = json!([{"name":"Idempotency-Key","in":"header","required":true,"schema":{"type":"string","minLength":1,"maxLength":256,"pattern":"^[!-~]+$"}}]);
         }
         if let Some(request) = request {
             op["requestBody"] = json!({"required":true,"content":{"application/json":{"schema":{"$ref":format!("#/components/schemas/{request}")}}}});

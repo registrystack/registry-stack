@@ -1061,7 +1061,7 @@ async fn explicit_admission_preserves_prefix_key_input_and_single_exchange() {
     let server = Server::new(status()).await;
     let client = server.client();
     let outcome = client
-        .start(&token(), "event start original", &request())
+        .start(&token(), "event-start-original", &request())
         .await
         .unwrap();
     assert_eq!(outcome.value.run_id.to_string(), RUN);
@@ -1070,7 +1070,7 @@ async fn explicit_admission_preserves_prefix_key_input_and_single_exchange() {
     assert_eq!(seen.len(), 1);
     assert_eq!(seen[0].0, Method::POST);
     assert_eq!(seen[0].1, "/deployment/v1/runs");
-    assert_eq!(seen[0].2.as_deref(), Some("event start original"));
+    assert_eq!(seen[0].2.as_deref(), Some("event-start-original"));
     assert_eq!(
         serde_json::from_slice::<Value>(&seen[0].3).unwrap(),
         serde_json::to_value(request()).unwrap()
@@ -1640,6 +1640,7 @@ async fn invalid_admission_and_recovery_fail_before_io() {
     for key in [
         "",
         "contains\tcontrol",
+        "contains space",
         "injected\r\nheader",
         "mañana",
         &"a".repeat(257),
@@ -1647,7 +1648,7 @@ async fn invalid_admission_and_recovery_fail_before_io() {
         assert!(matches!(
             client.start(&token(), key, &request()).await,
             Err(CoordinatorClientError::InvalidRequest {
-                reason: "Idempotency-Key must contain 1 to 256 printable ASCII characters",
+                reason: "Idempotency-Key must contain 1 to 256 visible ASCII characters",
             })
         ));
     }
@@ -1797,7 +1798,7 @@ async fn an_unknown_admission_outcome_is_resent_under_the_same_key_and_body() {
     server.script(&[(503, &problem(503, "service.unavailable"))]);
     let outcome = server
         .client()
-        .start(&token(), "event start original", &request())
+        .start(&token(), "event-start-original", &request())
         .await
         .unwrap();
     assert_eq!(outcome.value.run_id.to_string(), RUN);
@@ -1806,7 +1807,7 @@ async fn an_unknown_admission_outcome_is_resent_under_the_same_key_and_body() {
     for attempt in seen.iter() {
         assert_eq!(attempt.0, Method::POST);
         assert_eq!(attempt.1, "/deployment/v1/runs");
-        assert_eq!(attempt.2.as_deref(), Some("event start original"));
+        assert_eq!(attempt.2.as_deref(), Some("event-start-original"));
         assert_eq!(attempt.3, seen[0].3);
     }
 }

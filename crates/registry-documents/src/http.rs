@@ -796,15 +796,8 @@ fn refusal_response(refusal: Refusal) -> Response {
 /// The idempotency key a creating request carries: present, bounded, and
 /// graphical, so it can never smuggle a header-breaking byte.
 fn idempotency_key(headers: &HeaderMap) -> Result<&str, ProblemCode> {
-    headers
-        .get(IDEMPOTENCY_KEY_HEADER)
-        .and_then(|value| value.to_str().ok())
-        .filter(|value| {
-            !value.is_empty()
-                && value.len() <= MAXIMUM_IDEMPOTENCY_KEY_BYTES
-                && value.bytes().all(|byte| byte.is_ascii_graphic())
-        })
-        .ok_or(ProblemCode::RequestInvalid)
+    registry_platform_httpsec::extract_idempotency_key(headers)
+        .map_err(|_| ProblemCode::IdempotencyKeyInvalid)
 }
 
 /// The whole body of `request`, under the default body limit the router
@@ -1595,18 +1588,24 @@ mod tests {
         };
         assert_eq!(
             idempotency_key(&HeaderMap::new()),
-            Err(ProblemCode::RequestInvalid)
+            Err(ProblemCode::IdempotencyKeyInvalid)
         );
-        for refused in ["", "a key with spaces", &"k".repeat(129)] {
+        let mut duplicate = with("key-one");
+        duplicate.append(IDEMPOTENCY_KEY_HEADER, "key-two".parse().unwrap());
+        assert_eq!(
+            idempotency_key(&duplicate),
+            Err(ProblemCode::IdempotencyKeyInvalid)
+        );
+        for refused in ["", "a key with spaces", &"k".repeat(257)] {
             assert_eq!(
                 idempotency_key(&with(refused)),
-                Err(ProblemCode::RequestInvalid),
+                Err(ProblemCode::IdempotencyKeyInvalid),
                 "{refused}"
             );
         }
         assert_eq!(
-            idempotency_key(&with(&"k".repeat(128))),
-            Ok("k".repeat(128).as_str())
+            idempotency_key(&with(&"k".repeat(256))),
+            Ok("k".repeat(256).as_str())
         );
     }
 

@@ -28,7 +28,7 @@ impl PostgresStore {
                 .len()
                 != document.dates.len()
             || idempotency_key.is_empty()
-            || idempotency_key.len() > 256
+            || idempotency_key.len() > MAXIMUM_CASEWORK_IDEMPOTENCY_KEY_BYTES
         {
             return Err(StoreError::Invalid);
         }

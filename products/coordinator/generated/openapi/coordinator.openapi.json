@@ -3957,6 +3957,7 @@
             "schema": {
               "maxLength": 256,
               "minLength": 1,
+              "pattern": "^[!-~]+$",
               "type": "string"
             }
           }

@@ -38,6 +38,7 @@ pub const CONTENT_INVALID_PROBLEM: &str = "content.invalid";
 pub const CONTENT_TOO_LARGE_PROBLEM: &str = "content.too-large";
 pub const CONTENT_TOO_MANY_SEGMENTS_PROBLEM: &str = "content.too-many-segments";
 pub const IDEMPOTENCY_EXPIRED_PROBLEM: &str = "idempotency.expired";
+pub const IDEMPOTENCY_KEY_INVALID_PROBLEM: &str = "idempotency.key-invalid";
 pub const IDEMPOTENCY_KEY_REUSED_PROBLEM: &str = "idempotency.key-reused";
 pub const MESSAGE_DISPATCH_STARTED_PROBLEM: &str = "message.dispatch-started";
 pub const MESSAGE_NOT_VISIBLE_PROBLEM: &str = "message.not-visible";
@@ -71,6 +72,7 @@ pub enum ProblemCode {
     ContentTooLarge,
     ContentTooManySegments,
     IdempotencyExpired,
+    IdempotencyKeyInvalid,
     IdempotencyKeyReused,
     MessageDispatchStarted,
     MessageNotVisible,
@@ -105,6 +107,7 @@ impl ProblemCode {
         Self::ContentTooLarge,
         Self::ContentTooManySegments,
         Self::IdempotencyExpired,
+        Self::IdempotencyKeyInvalid,
         Self::IdempotencyKeyReused,
         Self::MessageDispatchStarted,
         Self::MessageNotVisible,
@@ -139,6 +142,7 @@ impl ProblemCode {
             Self::ContentTooLarge => CONTENT_TOO_LARGE_PROBLEM,
             Self::ContentTooManySegments => CONTENT_TOO_MANY_SEGMENTS_PROBLEM,
             Self::IdempotencyExpired => IDEMPOTENCY_EXPIRED_PROBLEM,
+            Self::IdempotencyKeyInvalid => IDEMPOTENCY_KEY_INVALID_PROBLEM,
             Self::IdempotencyKeyReused => IDEMPOTENCY_KEY_REUSED_PROBLEM,
             Self::MessageDispatchStarted => MESSAGE_DISPATCH_STARTED_PROBLEM,
             Self::MessageNotVisible => MESSAGE_NOT_VISIBLE_PROBLEM,
@@ -178,7 +182,7 @@ impl ProblemCode {
     #[must_use]
     pub const fn http_status(self) -> u16 {
         match self {
-            Self::CallContextInvalid | Self::RequestInvalid => 400,
+            Self::CallContextInvalid | Self::IdempotencyKeyInvalid | Self::RequestInvalid => 400,
             Self::AuthenticationRefused => 401,
             Self::ActingForUnsupported
             | Self::CallbackUnverified
@@ -220,6 +224,7 @@ impl ProblemCode {
             Self::ContentTooLarge => "Content too large",
             Self::ContentTooManySegments => "Too many SMS segments",
             Self::IdempotencyExpired => "Idempotency window expired",
+            Self::IdempotencyKeyInvalid => "Idempotency key invalid",
             Self::IdempotencyKeyReused => "Idempotency key reused",
             Self::MessageDispatchStarted => "Message dispatch started",
             Self::MessageNotVisible => "Message not visible",
@@ -273,6 +278,9 @@ impl ProblemCode {
             }
             Self::IdempotencyExpired => {
                 "The stored response for this idempotency key has expired. Reconcile the original submission before choosing a new key."
+            }
+            Self::IdempotencyKeyInvalid => {
+                "Supply one Idempotency-Key header of 1 to 256 visible ASCII bytes."
             }
             Self::IdempotencyKeyReused => {
                 "This idempotency key was used for a different request."
@@ -336,7 +344,7 @@ mod tests {
 
     #[test]
     fn the_vocabulary_is_complete_and_closed() {
-        assert_eq!(ProblemCode::ALL.len(), 29);
+        assert_eq!(ProblemCode::ALL.len(), 30);
         assert_eq!(
             ProblemCode::from_code("call-context.invalid")
                 .unwrap()

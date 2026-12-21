@@ -1018,7 +1018,6 @@ fn render_returns_pdf_with_hash_headers_matching_golden() {
         &[
             ("Authorization", &format!("Bearer {API_KEY}")),
             ("Content-Type", "application/json"),
-            ("Idempotency-Key", "effect-1234"),
         ],
         Some(&body),
     );
@@ -1046,7 +1045,7 @@ fn render_returns_pdf_with_hash_headers_matching_golden() {
         .is_some_and(|hex| hex.len() == 64));
     assert_eq!(header("x-registry-document-version"), "receipt v3");
     assert_eq!(header("x-registry-warning-count"), "0");
-    assert_eq!(header("idempotency-key"), "effect-1234");
+    assert_eq!(header("idempotency-key"), "");
     // The served bytes are the golden bytes: cross-process determinism.
     let sha = sha256_hex(&reply.body);
     assert_eq!(sha, golden_receipt_sha());
@@ -1436,11 +1435,11 @@ fn a_render_writes_a_request_entry_then_a_response_entry_sharing_correlation() {
             );
         }
     }
-    // The pairing correlation is always drawn by the server; the caller's
-    // key stays in the record for the caller's own cross-referencing.
+    // The pairing correlation is always drawn by the server; correlation-only
+    // Idempotency-Key headers are no longer recorded on the audit entry.
     let drawn = entries[0]["correlation"].as_str().expect("correlation");
     assert_eq!(drawn.len(), 36, "a drawn random id: {drawn}");
-    assert_eq!(entries[0]["record"]["correlationId"], "effect-1234");
+    assert!(entries[0]["record"].get("correlationId").is_none());
     let drawn = entries[2]["correlation"].as_str().expect("correlation");
     assert_eq!(drawn.len(), 36, "a drawn random id: {drawn}");
     assert!(
@@ -2128,7 +2127,6 @@ fn maintained_sdk_uses_the_real_oidc_adapter_for_render_and_typed_refusals() {
             ),
             "receipt",
             &input,
-            Some("render-correlation-1"),
         ))
         .unwrap();
     assert_eq!(
@@ -2151,7 +2149,7 @@ fn maintained_sdk_uses_the_real_oidc_adapter_for_render_and_typed_refusals() {
         ),
     ] {
         let error = runtime
-            .block_on(client.render(&make_token(scope, audience), "receipt", &input, None))
+            .block_on(client.render(&make_token(scope, audience), "receipt", &input))
             .unwrap_err();
         assert_eq!(error.kind, "problem");
         assert_eq!(error.status, Some(status));

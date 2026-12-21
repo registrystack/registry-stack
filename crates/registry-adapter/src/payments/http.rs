@@ -762,7 +762,8 @@ async fn request(
 ) -> Result<Response, HttpError> {
     let (caller, audit) = caller(&state, &headers, trace).await?;
     let request: RequestCollection = body(&headers, &uri, &bytes)?;
-    let key = single_header(&headers, "idempotency-key")?;
+    let key = registry_platform_httpsec::extract_idempotency_key(&headers)
+        .map_err(|_| HttpError::plain(Error::InvalidRequest))?;
     let service = state.service.for_request(&audit);
     let result = service.request(&connection, &caller, key, &request).await;
     finish(
@@ -786,7 +787,8 @@ async fn request_receipt(
 ) -> Result<Response, HttpError> {
     let (caller, audit) = caller(&state, &headers, trace).await?;
     let request: RequestCollection = body(&headers, &uri, &bytes)?;
-    let key = single_header(&headers, "idempotency-key")?;
+    let key = registry_platform_httpsec::extract_idempotency_key(&headers)
+        .map_err(|_| HttpError::plain(Error::InvalidRequest))?;
     let service = state.service.for_request(&audit);
     let result = service
         .request_receipt(&connection, &caller, key, &request)
@@ -867,7 +869,8 @@ async fn record_receipt(
     if request.collection_id != id {
         return Err(HttpError::plain(Error::InvalidRequest));
     }
-    let key = single_header(&headers, "idempotency-key")?;
+    let key = registry_platform_httpsec::extract_idempotency_key(&headers)
+        .map_err(|_| HttpError::plain(Error::InvalidRequest))?;
     let service = state.service.for_request(&audit);
     let result = service.record_receipt(&connection, &caller, key, id).await;
     finish(
@@ -1006,7 +1009,8 @@ async fn request_disbursement(
     request
         .validate()
         .map_err(|_| HttpError::plain(Error::InvalidRequest))?;
-    let key = single_header(&headers, "idempotency-key")?;
+    let key = registry_platform_httpsec::extract_idempotency_key(&headers)
+        .map_err(|_| HttpError::plain(Error::InvalidRequest))?;
     if !super::config::text(key, 128) {
         return Err(HttpError::plain(Error::InvalidRequest));
     }
@@ -1052,7 +1056,8 @@ async fn disbursement_receipt(
     request
         .validate()
         .map_err(|_| HttpError::plain(Error::InvalidRequest))?;
-    let key = single_header(&headers, "idempotency-key")?;
+    let key = registry_platform_httpsec::extract_idempotency_key(&headers)
+        .map_err(|_| HttpError::plain(Error::InvalidRequest))?;
     if !super::config::text(key, 128) {
         return Err(HttpError::plain(Error::InvalidRequest));
     }
@@ -1140,7 +1145,8 @@ async fn record_provider_confirmation(
     if request.disbursement_id != id {
         return Err(HttpError::plain(Error::InvalidRequest));
     }
-    let key = single_header(&headers, "idempotency-key")?;
+    let key = registry_platform_httpsec::extract_idempotency_key(&headers)
+        .map_err(|_| HttpError::plain(Error::InvalidRequest))?;
     if !super::config::text(key, 128) {
         return Err(HttpError::plain(Error::InvalidRequest));
     }

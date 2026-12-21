@@ -289,7 +289,7 @@ async fn an_idempotency_key_outside_the_header_grammar_is_refused_before_any_req
         &message_receipt(),
     );
     let (client, server) = serve("", &fixture).await;
-    let oversized = "k".repeat(129);
+    let oversized = "k".repeat(257);
     for key in [
         "",
         "two words",
@@ -307,7 +307,7 @@ async fn an_idempotency_key_outside_the_header_grammar_is_refused_before_any_req
     }
     assert!(fixture.seen.lock().expect("observations").is_empty());
     client
-        .submit(&token(), &"k".repeat(128), &submission())
+        .submit(&token(), &"k".repeat(256), &submission())
         .await
         .expect("the longest key the header allows");
     server.abort();

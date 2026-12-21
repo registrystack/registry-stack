@@ -345,6 +345,7 @@ KnownCaseworkProblemCode: TypeAlias = Literal[
     "cursor.expired",
     "cursor.invalid",
     "idempotency.expired",
+    "idempotency.key-invalid",
     "idempotency.key-reused",
     "operation.not-authorized",
     "precondition.failed",

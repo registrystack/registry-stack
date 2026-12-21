@@ -293,22 +293,6 @@ impl RenderClient {
         })
     }
 
-    /// Validate an optional correlation key, 1 to 128 visible ASCII
-    /// characters, before token acquisition in a language facade. No network
-    /// effects.
-    pub fn validate_correlation_key(key: Option<&str>) -> Result<(), RenderClientError> {
-        match key {
-            Some(key)
-                if key.is_empty()
-                    || key.len() > 128
-                    || !key.bytes().all(|byte| (0x21..=0x7e).contains(&byte)) =>
-            {
-                Err(error("invalid-request"))
-            }
-            _ => Ok(()),
-        }
-    }
-
     /// Validate before token acquisition in a language facade. No network effects.
     pub fn validate_request(
         document_type: &str,
@@ -379,22 +363,15 @@ impl RenderClient {
     }
 
     /// Render once with a caller-acquired credential for this Render resource.
-    ///
-    /// `correlation_key` is optional, as for [`RenderClient::seal`]: 1 to 128
-    /// visible ASCII characters, sent as `Idempotency-Key`, which the server
-    /// must echo exactly. It is audited by the server, not a deduplication
-    /// promise.
     pub async fn render(
         &self,
         token: &BearerToken,
         document_type: &str,
         request: &Value,
-        correlation_key: Option<&str>,
     ) -> Result<RenderedDocument, RenderClientError> {
         let body = Self::validate_request(document_type, request)?;
-        Self::validate_correlation_key(correlation_key)?;
         let value = self
-            .exchange(token, Route::Render, document_type, body, correlation_key)
+            .exchange(token, Route::Render, document_type, body)
             .await?;
         let document: RenderedDocument =
             serde_json::from_value(value).map_err(|_| error("protocol"))?;
@@ -424,10 +401,7 @@ impl RenderClient {
     /// at level B-T, another timestamp token), so the client cannot treat a
     /// repeat as harmless. After a timeout or broken exchange
     /// ([`RenderClientError::is_outcome_unknown`]) the caller decides whether
-    /// another file is wanted. `correlation_key` is optional (1 to 128 visible
-    /// ASCII characters). It is sent as `Idempotency-Key` and the server must
-    /// echo it exactly; it is audited by the server, not a deduplication
-    /// promise.
+    /// another file is wanted.
     ///
     /// Before returning, the client checks that every digest is labelled,
     /// `sha256:<hex>`, that the bytes hash to `signedFileDigest`, that they
@@ -442,12 +416,10 @@ impl RenderClient {
         token: &BearerToken,
         document_type: &str,
         request: &Value,
-        correlation_key: Option<&str>,
     ) -> Result<SealedDocument, RenderClientError> {
         let body = Self::validate_request(document_type, request)?;
-        Self::validate_correlation_key(correlation_key)?;
         let value = self
-            .exchange(token, Route::Seal, document_type, body, correlation_key)
+            .exchange(token, Route::Seal, document_type, body)
             .await?;
         let wire: SealedWire = serde_json::from_value(value).map_err(|_| error("protocol"))?;
         let pdf = base64::engine::general_purpose::STANDARD
@@ -508,7 +480,6 @@ impl RenderClient {
         route: Route,
         document_type: &str,
         body: Vec<u8>,
-        correlation_key: Option<&str>,
     ) -> Result<Value, RenderClientError> {
         let url = self
             .base_url
@@ -520,9 +491,6 @@ impl RenderClient {
             .header(AUTHORIZATION, token.authorization_header_value())
             .header(ACCEPT, "application/json")
             .header(CONTENT_TYPE, "application/json");
-        if let Some(key) = correlation_key {
-            builder = builder.header("idempotency-key", key);
-        }
         if let Some(trace) = &self.trace {
             let mut headers = reqwest::header::HeaderMap::new();
             trace.apply(&mut headers);
@@ -567,12 +535,6 @@ impl RenderClient {
         } else {
             MAXIMUM_PROBLEM_BYTES
         };
-        let echoed: Vec<Option<String>> = response
-            .headers()
-            .get_all("idempotency-key")
-            .iter()
-            .map(|value| value.to_str().ok().map(str::to_owned))
-            .collect();
         let bytes = read_bounded(response, limit)
             .await
             .map_err(|error| transport_error(read_failure_kind(&error)))?;
@@ -649,11 +611,6 @@ impl RenderClient {
         }
         if status != reqwest::StatusCode::OK {
             return Err(error("protocol"));
-        }
-        if let Some(key) = correlation_key {
-            if echoed != [Some(key.to_owned())] {
-                return Err(error("protocol"));
-            }
         }
         Ok(value)
     }
@@ -772,7 +729,6 @@ mod peer_posture_tests {
                         Route::Render,
                         "fixture",
                         b"{}".to_vec(),
-                        None,
                     )
                     .await;
                 if posture == Some("development") && policy == PeerPolicy::RefuseDevelopmentPeer {

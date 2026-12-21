@@ -136,9 +136,9 @@ impl CoordinatorClient {
         {
             return Err(Error::invalid_request("the workflow identifier is invalid"));
         }
-        if key.is_empty() || key.len() > 256 || !key.bytes().all(|b| (0x20..=0x7e).contains(&b)) {
+        if key.is_empty() || key.len() > 256 || !key.bytes().all(|b| b.is_ascii_graphic()) {
             return Err(Error::invalid_request(
-                "Idempotency-Key must contain 1 to 256 printable ASCII characters",
+                "Idempotency-Key must contain 1 to 256 visible ASCII characters",
             ));
         }
         if !valid_revision(&request.workflow_revision) {

@@ -29,6 +29,7 @@ pub enum ProblemCode {
     DependencyUnavailable,
     ServiceUnavailable,
     ResourceNotFound,
+    IdempotencyKeyInvalid,
     IdempotencyKeyReused,
     StatusTransitionRefused,
 }
@@ -44,6 +45,7 @@ pub(crate) enum PlainCode {
     DependencyUnavailable,
     ServiceUnavailable,
     ResourceNotFound,
+    IdempotencyKeyInvalid,
     IdempotencyKeyReused,
     StatusTransitionRefused,
 }
@@ -59,6 +61,7 @@ impl PlainCode {
             Self::DependencyUnavailable => ProblemCode::DependencyUnavailable,
             Self::ServiceUnavailable => ProblemCode::ServiceUnavailable,
             Self::ResourceNotFound => ProblemCode::ResourceNotFound,
+            Self::IdempotencyKeyInvalid => ProblemCode::IdempotencyKeyInvalid,
             Self::IdempotencyKeyReused => ProblemCode::IdempotencyKeyReused,
             Self::StatusTransitionRefused => ProblemCode::StatusTransitionRefused,
         }
@@ -135,6 +138,7 @@ impl ProblemCode {
         Self::DependencyUnavailable,
         Self::ServiceUnavailable,
         Self::ResourceNotFound,
+        Self::IdempotencyKeyInvalid,
         Self::IdempotencyKeyReused,
         Self::StatusTransitionRefused,
     ];
@@ -155,6 +159,7 @@ impl ProblemCode {
             Self::DependencyUnavailable => "source.unavailable",
             Self::ServiceUnavailable => "service.unavailable",
             Self::ResourceNotFound => "resource.not-found",
+            Self::IdempotencyKeyInvalid => "idempotency.key-invalid",
             Self::IdempotencyKeyReused => "idempotency.key-reused",
             Self::StatusTransitionRefused => "credential-status.transition-refused",
         }
@@ -165,7 +170,8 @@ impl ProblemCode {
             Self::MalformedRequest
             | Self::InvalidRequestNonce
             | Self::InvalidSelector
-            | Self::CallContextInvalid => StatusCode::BAD_REQUEST,
+            | Self::CallContextInvalid
+            | Self::IdempotencyKeyInvalid => StatusCode::BAD_REQUEST,
             Self::AuthenticationFailed | Self::DevelopmentAssertion => StatusCode::UNAUTHORIZED,
             Self::ActingForUnsupported | Self::NotAuthorized => StatusCode::FORBIDDEN,
             Self::ResponseFormatNotAcceptable => StatusCode::NOT_ACCEPTABLE,
@@ -195,6 +201,7 @@ impl ProblemCode {
             Self::DependencyUnavailable => "Authoritative source is unavailable",
             Self::ServiceUnavailable => "Service is unavailable",
             Self::ResourceNotFound => "Requested resource was not found",
+            Self::IdempotencyKeyInvalid => "Idempotency key is invalid",
             Self::IdempotencyKeyReused => "Idempotency key was reused",
             Self::StatusTransitionRefused => "Credential status change refused",
         }
@@ -220,6 +227,9 @@ impl ProblemCode {
             Self::DependencyUnavailable => "the authoritative source is unavailable",
             Self::ServiceUnavailable => "the request could not be served",
             Self::ResourceNotFound => "the requested resource was not found",
+            Self::IdempotencyKeyInvalid => {
+                "supply one Idempotency-Key header of 1 to 256 visible ASCII bytes"
+            }
             Self::IdempotencyKeyReused => "the idempotency key names another request",
             Self::StatusTransitionRefused => {
                 "the entry's status does not allow this change; revocation is final"

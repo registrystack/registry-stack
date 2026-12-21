@@ -2229,13 +2229,8 @@ fn bounded_limit(
 }
 
 fn idempotency_key(headers: &HeaderMap) -> Result<&str, HttpError> {
-    let value = header(headers, IDEMPOTENCY_KEY_HEADER)?;
-    if value.len() > MAXIMUM_CASEWORK_IDEMPOTENCY_KEY_BYTES
-        || !value.bytes().all(|byte| byte.is_ascii_graphic())
-    {
-        return Err(HttpError::Invalid);
-    }
-    Ok(value)
+    registry_platform_httpsec::extract_idempotency_key(headers)
+        .map_err(|_| HttpError::IdempotencyKeyInvalid)
 }
 
 fn profile_header<'a>(headers: &'a HeaderMap, name: &'static str) -> Result<&'a str, HttpError> {
@@ -2307,6 +2302,7 @@ pub enum HttpError {
     IdempotencyKeyReused,
     IdempotencyExpired,
     Invalid,
+    IdempotencyKeyInvalid,
     LimitOutOfRange,
     ServiceUnavailable,
     SourceAuthorizationRequired,
@@ -2516,6 +2512,7 @@ impl HttpError {
             | Self::PreconditionRequired
             | Self::IdempotencyKeyReused
             | Self::IdempotencyExpired
+            | Self::IdempotencyKeyInvalid
             | Self::Invalid
             | Self::LimitOutOfRange
             | Self::ServiceUnavailable
@@ -2600,6 +2597,7 @@ impl HttpError {
             Self::PreconditionRequired => ProblemCode::PreconditionRequired,
             Self::IdempotencyKeyReused => ProblemCode::IdempotencyKeyReused,
             Self::IdempotencyExpired => ProblemCode::IdempotencyExpired,
+            Self::IdempotencyKeyInvalid => ProblemCode::IdempotencyKeyInvalid,
             Self::Invalid | Self::Validation(_) => ProblemCode::RequestInvalid,
             Self::LimitOutOfRange => ProblemCode::RequestLimitOutOfRange,
             Self::ServiceUnavailable => ProblemCode::ServiceUnavailable,
@@ -3526,17 +3524,19 @@ mod tests {
 
     #[tokio::test]
     async fn invalid_bounded_headers_are_rejected_before_handler_work() {
-        for (uri, header) in [
+        for (uri, header, expected_code) in [
             (
                 format!(
                     "/headers?accessProfile={}",
                     "x".repeat(MAXIMUM_CASEWORK_PROFILE_BYTES + 1)
                 ),
                 None,
+                ProblemCode::RequestInvalid,
             ),
             (
                 "/headers?accessProfile=staff".to_owned(),
                 Some((SOURCE_PROFILE_HEADER, "invalid/profile".to_owned())),
+                ProblemCode::RequestInvalid,
             ),
             (
                 "/headers?accessProfile=staff".to_owned(),
@@ -3544,6 +3544,17 @@ mod tests {
                     IDEMPOTENCY_KEY_HEADER,
                     "x".repeat(MAXIMUM_CASEWORK_IDEMPOTENCY_KEY_BYTES + 1),
                 )),
+                ProblemCode::IdempotencyKeyInvalid,
+            ),
+            (
+                "/headers?accessProfile=staff".to_owned(),
+                Some((IDEMPOTENCY_KEY_HEADER, String::new())),
+                ProblemCode::IdempotencyKeyInvalid,
+            ),
+            (
+                "/headers?accessProfile=staff".to_owned(),
+                Some((IDEMPOTENCY_KEY_HEADER, "bad key".to_owned())),
+                ProblemCode::IdempotencyKeyInvalid,
             ),
         ] {
             let calls = Arc::new(AtomicUsize::new(0));
@@ -3574,9 +3585,26 @@ mod tests {
                 .await
                 .expect("bounded problem");
             let problem: serde_json::Value = serde_json::from_slice(&body).expect("problem JSON");
-            assert_eq!(problem["code"], ProblemCode::RequestInvalid.code(), "{uri}");
+            assert_eq!(problem["code"], expected_code.code(), "{uri}");
             assert_eq!(calls.load(Ordering::Relaxed), 0, "{uri}");
         }
+        let mut duplicate = HeaderMap::new();
+        duplicate.append(
+            IDEMPOTENCY_KEY_HEADER,
+            axum::http::HeaderValue::from_static("one"),
+        );
+        duplicate.append(
+            IDEMPOTENCY_KEY_HEADER,
+            axum::http::HeaderValue::from_static("two"),
+        );
+        assert!(matches!(
+            idempotency_key(&duplicate),
+            Err(error) if error.problem() == ProblemCode::IdempotencyKeyInvalid
+        ));
+        let mut maximum = HeaderMap::new();
+        let key_256 = "x".repeat(MAXIMUM_CASEWORK_IDEMPOTENCY_KEY_BYTES);
+        maximum.insert(IDEMPOTENCY_KEY_HEADER, key_256.parse().unwrap());
+        assert_eq!(idempotency_key(&maximum).unwrap(), key_256.as_str());
     }
 
     async fn decision_route(

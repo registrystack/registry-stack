@@ -119,7 +119,7 @@ def _digest_of(digit):
 
 
 class SealJourney(unittest.TestCase):
-    def test_seal_returns_the_checked_document_and_sends_the_correlation_key(self):
+    def test_seal_returns_the_checked_document_without_idempotency_key(self):
         seen = []
         tampered = [False]
 
@@ -183,16 +183,11 @@ class SealJourney(unittest.TestCase):
                 return "canary-render-token"
 
             request = {"issuedAt": "2026-10-23T00:00:00Z", "data": {}}
-            for key in ["", "has space", "k" * 129, 5]:
-                for method in (caller.seal, caller.render):
-                    with self.assertRaises(client.RenderClientError) as captured:
-                        method(provider, "receipt", request, correlation_key=key)
-                    self.assertEqual(captured.exception.kind, "invalid-request")
             with self.assertRaises(client.RenderClientError):
                 caller.seal(provider, "../receipt", request)
             self.assertEqual(tokens, [])
             self.assertEqual(seen, [])
-            sealed = caller.seal(provider, "receipt", request, correlation_key="py-key-1")
+            sealed = caller.seal(provider, "receipt", request)
             self.assertEqual(
                 sealed,
                 {
@@ -211,13 +206,13 @@ class SealJourney(unittest.TestCase):
                 },
             )
             caller.seal(provider, "receipt", request)
-            caller.render(provider, "receipt", request, correlation_key="py-key-2")
+            caller.render(provider, "receipt", request)
             self.assertEqual(
                 seen,
                 [
-                    ("/v1/seal/receipt", "Bearer canary-render-token", "py-key-1"),
                     ("/v1/seal/receipt", "Bearer canary-render-token", None),
-                    ("/v1/render/receipt", "Bearer canary-render-token", "py-key-2"),
+                    ("/v1/seal/receipt", "Bearer canary-render-token", None),
+                    ("/v1/render/receipt", "Bearer canary-render-token", None),
                 ],
             )
             tampered[0] = True
