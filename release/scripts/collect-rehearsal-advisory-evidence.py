@@ -401,8 +401,12 @@ def prove_service_runtime(
         or not isinstance(binaries, Path)
     ):
         raise EvidenceError("signed Evidence exercise requires a local fixture and staged binaries")
-    interpreters = list(python_root.glob("*/bin/python3.13"))
-    if len(interpreters) != 1 or interpreters[0].is_symlink() or not interpreters[0].is_file():
+    root = python_root.resolve()
+    interpreters = {path.resolve() for path in root.glob("*/bin/python3.13")}
+    if len(interpreters) != 1:
+        raise EvidenceError("signed Evidence exercise requires one portable Python 3.13")
+    interpreter = interpreters.pop()
+    if not interpreter.is_file() or not interpreter.is_relative_to(root):
         raise EvidenceError("signed Evidence exercise requires one portable Python 3.13")
     image_id = run_command(
         ["docker", "image", "inspect", "--format", "{{.Id}}", digest_ref]
@@ -411,7 +415,7 @@ def prove_service_runtime(
         raise EvidenceError("verified service runtime has no full local image ID")
     result = run_command(
         [
-            str(interpreters[0]), "-B",
+            str(interpreter), "-B",
             str(ROOT / "prototypes/compact/production_image.py"),
             "--image", image_id,
             "--fixture-image", fixture_image,

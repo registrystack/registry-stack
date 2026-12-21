@@ -628,14 +628,25 @@ jobs:
 
           uv python install --no-bin --install-dir "${python_root}" \
             cpython-3.13.13-linux-x86_64-gnu
-          shopt -s nullglob
-          interpreters=("${python_root}"/*/bin/python3.13)
-          [[ "${#interpreters[@]}" == 1 && ! -L "${interpreters[0]}" ]]
-          python_home="${interpreters[0]%/bin/python3.13}"
+          python_binary="$(python3 - "${python_root}" <<'PY'
+          from pathlib import Path
+          import sys
+
+          root = Path(sys.argv[1]).resolve()
+          interpreters = {path.resolve() for path in root.glob("*/bin/python3.13")}
+          if len(interpreters) != 1:
+              raise SystemExit("expected one portable Python 3.13 installation")
+          binary = interpreters.pop()
+          if not binary.is_file() or not binary.is_relative_to(root):
+              raise SystemExit("portable Python must remain inside its fixture root")
+          print(binary)
+          PY
+          )"
+          python_home="$(dirname "$(dirname "${python_binary}")")"
           lab="${GITHUB_WORKSPACE}/prototypes/compact"
           uv export --project "${lab}" --frozen --no-dev --no-emit-project \
             --format requirements.txt -o "${stage}/requirements.txt"
-          uv pip install --python "${interpreters[0]}" \
+          uv pip install --python "${python_binary}" \
             --python-platform x86_64-manylinux_2_28 --target "${python_root}/lib" \
             --require-hashes --no-deps --only-binary :all: --link-mode copy \
             -r "${stage}/requirements.txt"
