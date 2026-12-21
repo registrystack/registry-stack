@@ -1016,7 +1016,7 @@ impl PreparedProposal {
             system_grant_revision: self.system_grant_revision.as_deref(),
             attachments: &self.attachments,
             application_preconditions: self.application_preconditions.as_ref(),
-            evaluation_contract: None,
+            evaluation_contract: Some(CURRENT_EVALUATION_CONTRACT),
         })?;
         Ok(ProposalSnapshot {
             inputs: self.inputs,
@@ -1039,7 +1039,7 @@ impl PreparedProposal {
             submitted_profile: context.access_profile,
             context_schema_revision: self.context_schema_revision,
             submit_guards: self.submit_guards,
-            evaluation_contract: None,
+            evaluation_contract: Some(CURRENT_EVALUATION_CONTRACT),
         })
     }
 }
@@ -1091,7 +1091,20 @@ pub struct ProposalSnapshot {
     evaluation_contract: Option<u32>,
 }
 
+/// Current guard and Evidence evaluation contract recorded inside newly frozen
+/// Proposal snapshots (#3522 D10). Submissions frozen under any other contract
+/// (including baseline `None`) are refused with `410 proposal.evaluation-contract-retired`.
+pub const CURRENT_EVALUATION_CONTRACT: u32 = 1;
+
 impl ProposalSnapshot {
+    pub fn evaluation_contract(&self) -> Option<u32> {
+        self.evaluation_contract
+    }
+
+    pub fn requires_current_evaluation_contract(&self) -> bool {
+        self.evaluation_contract == Some(CURRENT_EVALUATION_CONTRACT)
+    }
+
     pub fn inputs(&self) -> &serde_json::Map<String, Value> {
         &self.inputs
     }

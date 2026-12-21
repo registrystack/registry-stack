@@ -72,6 +72,7 @@ pub enum ProblemCode {
     CallContextInvalid,
     CallContextRequired,
     ExternalViewIncomplete,
+    FieldRuleFailed,
     IdempotencyConflict,
     IdempotencyExpired,
     IngestionChunkMismatch,
@@ -86,6 +87,7 @@ pub enum ProblemCode {
     PreconditionFailed,
     PreconditionRequired,
     ProfileNotAuthorized,
+    ProposalEvaluationContractRetired,
     ProposalMessageLimitReached,
     ProposalRejected,
     ProposalReviewResultMismatch,
@@ -140,6 +142,7 @@ impl ProblemCode {
         Self::CallContextInvalid,
         Self::CallContextRequired,
         Self::ExternalViewIncomplete,
+        Self::FieldRuleFailed,
         Self::IdempotencyExpired,
         Self::IdempotencyConflict,
         Self::IngestionChunkMismatch,
@@ -154,6 +157,7 @@ impl ProblemCode {
         Self::PreconditionFailed,
         Self::PreconditionRequired,
         Self::ProfileNotAuthorized,
+        Self::ProposalEvaluationContractRetired,
         Self::ProposalFormLimitReached,
         Self::ProposalFormUndeclared,
         Self::ProposalMessageLimitReached,
@@ -212,6 +216,7 @@ impl ProblemCode {
         Self::AuthenticationRefused,
         Self::CallContextInvalid,
         Self::CallContextRequired,
+        Self::FieldRuleFailed,
         Self::IdempotencyExpired,
         Self::IdempotencyConflict,
         Self::IngestionChunkMismatch,
@@ -225,6 +230,7 @@ impl ProblemCode {
         Self::PreconditionFailed,
         Self::PreconditionRequired,
         Self::ProfileNotAuthorized,
+        Self::ProposalEvaluationContractRetired,
         Self::ProposalFormLimitReached,
         Self::ProposalFormUndeclared,
         Self::ProposalMessageLimitReached,
@@ -283,6 +289,7 @@ impl ProblemCode {
             Self::CallContextInvalid => "call-context.invalid",
             Self::CallContextRequired => "call-context.required",
             Self::ExternalViewIncomplete => "external-view.incomplete",
+            Self::FieldRuleFailed => "field.rule-failed",
             Self::IdempotencyConflict => "idempotency.key-reused",
             Self::IdempotencyExpired => "idempotency.expired",
             Self::IngestionChunkMismatch => "ingestion.chunk-mismatch",
@@ -297,6 +304,7 @@ impl ProblemCode {
             Self::PreconditionFailed => "precondition.failed",
             Self::PreconditionRequired => "precondition.required",
             Self::ProfileNotAuthorized => "profile.not-authorized",
+            Self::ProposalEvaluationContractRetired => "proposal.evaluation-contract-retired",
             Self::ProposalMessageLimitReached => "proposal.message-limit-reached",
             Self::ProposalRejected => "proposal.rejected",
             Self::ProposalReviewResultMismatch => "proposal.review-result-mismatch",
@@ -376,6 +384,7 @@ impl ProblemCode {
             | Self::StatisticalDatasetVersionConflict => 409,
             Self::IdempotencyExpired
             | Self::IngestionReceiptErased
+            | Self::ProposalEvaluationContractRetired
             | Self::ProposalSubmissionExpired
             | Self::StatisticalDatasetVersionWithdrawn => 410,
             Self::ActionGuardFailed
@@ -387,6 +396,7 @@ impl ProblemCode {
             | Self::AttachmentDigestMismatch
             | Self::AttachmentRequired
             | Self::AttachmentVerificationRejected
+            | Self::FieldRuleFailed
             | Self::StatisticalDatasetReleaseRefused => 422,
             Self::PreconditionRequired => 428,
             Self::ActionHandlerFailed | Self::StatisticalDatasetDomainViolation => 500,
@@ -464,6 +474,7 @@ impl ProblemCode {
             Self::ExternalViewIncomplete => {
                 "The external view's indexed coverage is incomplete for this request."
             }
+            Self::FieldRuleFailed => "A field rule was not satisfied.",
             Self::IdempotencyConflict => "The idempotency key is bound to another request.",
             Self::IdempotencyExpired => {
                 "The held response of the idempotency key expired; the key stays spent."
@@ -491,6 +502,9 @@ impl ProblemCode {
             Self::ProposalSubjectNotCaller => "This Proposal names someone other than you as the person it is about, and your access profile files only for yourself.",
             Self::PreconditionRequired => "The mutation precondition is required.",
             Self::ProfileNotAuthorized => "No access profile admits this caller for this request.",
+            Self::ProposalEvaluationContractRetired => {
+                "This submission was frozen under an earlier guard evaluation contract. Submit again to freeze it under the current contract."
+            }
             Self::ProposalRejected => {
                 "The review rejected this Proposal, and a rejection is final. A review result of changes-requested is what lets a Proposal be revised for another attempt."
             }

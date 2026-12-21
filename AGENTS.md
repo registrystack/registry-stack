@@ -120,6 +120,7 @@ not products of their own.
 | `crates/registry-platform-sqlite` | Shared bounded read-only SQLite security boundary used by Evidence |
 | `crates/registry-platform-x509` | Pure X.509 path validation outside TLS, against configured anchors only |
 | `crates/registry-platform-text` | Pure, versioned Unicode text normalisation pipelines; products own their named profiles |
+| `crates/registry-platform-predicate` | Product-neutral predicate tree, strict YAML reader, `$filter` parser, site-profile type checker, Rust evaluator, `explain` wording, and conformance fixtures |
 | `crates/registry-platform-metrics` | Prometheus text exposition primitive shared by the runtimes |
 | `crates/registry-evidence-oid4vci` | Wallet-facing OID4VCI delivery front end for Evidence credentials, and the `evidence-oid4vci` binary |
 | `crates/registry-evidence-oid4vp` | Wallet-facing OpenID4VP verifier exchange for holder-presented Evidence sources, and the `evidence-oid4vp` binary |

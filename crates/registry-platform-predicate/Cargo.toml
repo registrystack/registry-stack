@@ -1,0 +1,29 @@
+[package]
+name = "registry-platform-predicate"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Product-neutral predicate tree, YAML reader, $filter parser, type checker, Rust evaluator, explain wording, and shared conformance fixtures."
+repository.workspace = true
+readme = "README.md"
+publish = false
+
+[lints]
+workspace = true
+
+[features]
+default = []
+schema = ["dep:schemars", "registry-platform-yaml/schema"]
+
+[dependencies]
+chrono.workspace = true
+registry-platform-yaml.workspace = true
+schemars = { workspace = true, optional = true }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+time.workspace = true
+
+[dev-dependencies]
+jsonschema.workspace = true
+schemars.workspace = true

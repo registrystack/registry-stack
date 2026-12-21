@@ -57,6 +57,7 @@ members = [
     "crates/registry-platform-oidc",
     "crates/registry-platform-postgres",
     "crates/registry-platform-posture",
+    "crates/registry-platform-predicate",
     "crates/registry-platform-provision",
     "crates/registry-platform-ratelimit",
     "crates/registry-platform-resilience",
@@ -223,6 +224,7 @@ registry-platform-objectstore = { path = "crates/registry-platform-objectstore",
 registry-platform-oidc = { path = "crates/registry-platform-oidc", version = "0.61.0" }
 registry-platform-postgres = { path = "crates/registry-platform-postgres", version = "0.61.0" }
 registry-platform-posture = { path = "crates/registry-platform-posture", version = "0.61.0" }
+registry-platform-predicate = { path = "crates/registry-platform-predicate", version = "0.61.0" }
 registry-platform-provision = { path = "crates/registry-platform-provision", version = "0.61.0" }
 registry-platform-ratelimit = { path = "crates/registry-platform-ratelimit", version = "0.61.0" }
 registry-platform-resilience = { path = "crates/registry-platform-resilience", version = "0.61.0" }
