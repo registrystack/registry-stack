@@ -657,7 +657,8 @@ fn a_reason_profile_may_hold_enforced_read_operations() {
 fn a_reason_profile_cannot_hold_an_operation_that_does_not_check_the_reason() {
     const PROFILE: &str = "project.accessProfiles[id=registrar].permissions";
     let code = "breg.access-profile.access-reason-operation-unsupported";
-    for operation in ["import", "invoke", "start"] {
+    {
+        let operation = "import";
         let mut project = source();
         project["accessProfiles"]["registrar"]["permissions"]["records"][0]["operations"] =
             json!(["get", operation]);
@@ -667,14 +668,6 @@ fn a_reason_profile_cannot_hold_an_operation_that_does_not_check_the_reason() {
             &format!("{PROFILE}.records[recordType=person].operations"),
         );
     }
-    let mut actions = source();
-    actions["accessProfiles"]["registrar"]["permissions"]["actions"] =
-        json!([{"action":"close","operations":["invoke"]}]);
-    assert_refused(&actions, code, &format!("{PROFILE}.actions"));
-    let mut proposals = source();
-    proposals["accessProfiles"]["registrar"]["permissions"]["proposals"] =
-        json!([{"action":"close","operations":["get"]}]);
-    assert_refused(&proposals, code, &format!("{PROFILE}.proposals"));
     let mut datasets = source();
     datasets["accessProfiles"]["registrar"]["permissions"]["datasets"] =
         json!([{"dataset":"counts","operations":["read-live"]}]);
@@ -739,7 +732,8 @@ fn module_profile(operations: Value, export: bool, reason: bool) -> Value {
 #[test]
 fn a_module_reason_profile_cannot_hold_an_operation_that_does_not_check_the_reason() {
     let code = "breg.access-profile.access-reason-operation-unsupported";
-    for operation in ["import", "invoke", "start"] {
+    {
+        let operation = "import";
         let found = codes(with_module_profile(module_profile(
             json!(["get", operation]),
             false,

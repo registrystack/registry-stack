@@ -271,6 +271,9 @@ impl From<PostgresKernelError> for ReconcileError {
             | PostgresKernelError::FieldPatternExistingRows { .. }
             | PostgresKernelError::MembershipDuplicateLiveRows { .. }
             | PostgresKernelError::MembershipInvalidValidityWindow { .. }
+            | PostgresKernelError::HierarchyCycle { .. }
+            | PostgresKernelError::HierarchyTooDeep { .. }
+            | PostgresKernelError::HierarchyMoveTooLarge { .. }
             | PostgresKernelError::FieldEncryptionBlindCollision { .. }
             | PostgresKernelError::FieldEncryptionRetainedProposalSnapshots { .. }
             | PostgresKernelError::BlindIndexReindexRowLimit { .. } => Self::InvalidInput,
@@ -328,6 +331,9 @@ impl From<MigrationError> for ReconcileError {
             | MigrationError::FieldPatternExistingRows { .. }
             | MigrationError::MembershipDuplicateLiveRows { .. }
             | MigrationError::MembershipInvalidValidityWindow { .. }
+            | MigrationError::HierarchyCycle { .. }
+            | MigrationError::HierarchyTooDeep { .. }
+            | MigrationError::HierarchyMoveTooLarge { .. }
             | MigrationError::FieldEncryptionLookupCollision { .. }
             | MigrationError::FieldEncryptionRetainedProposalSnapshots { .. }
             | MigrationError::BlindIndexReindexRowLimit { .. }

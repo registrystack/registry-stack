@@ -172,6 +172,7 @@ fn profile(grant: &CompiledProposalPermission) -> Result<AccessProfileSource, Fi
     action_profile_from_grant(&CompiledActionPermission {
         profile_id: grant.profile_id.clone(),
         acting_for: grant.acting_for.clone(),
+        require_access_reason: grant.require_access_reason,
         default: grant.default,
         actor_kind: grant.actor_kind,
         task_grant: grant.task_grant.clone(),

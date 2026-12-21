@@ -539,6 +539,7 @@ pub(crate) struct TerminalAudit {
     pub field_set_reference: Option<String>,
     pub acting_for: Option<Uuid>,
     pub memberships: Vec<AuditedMembershipRow>,
+    pub hierarchy_move: Option<crate::hierarchy::HierarchyMoveSummary>,
     pub correlation: RequestCorrelation,
 }
 
@@ -1918,6 +1919,15 @@ fn terminal_record(
     if let Some(memberships) = memberships {
         record.insert("memberships".to_owned(), memberships);
     }
+    if terminal.outcome != TerminalAuditOutcome::Refused {
+        if let Some(hierarchy_move) = terminal.hierarchy_move {
+            record.insert(
+                "hierarchyMove".to_owned(),
+                serde_json::to_value(hierarchy_move)
+                    .map_err(|_| RegistryAuditError::InvalidContext)?,
+            );
+        }
+    }
     Ok(record)
 }
 
@@ -2136,6 +2146,7 @@ mod action_terminal_tests {
             field_set_reference: None,
             acting_for: None,
             memberships: Vec::new(),
+            hierarchy_move: None,
             correlation: RequestCorrelation::breg_created(),
         }
     }
@@ -2889,6 +2900,7 @@ pub(crate) mod direct_call_context_tests {
             field_set_reference: None,
             acting_for: claims.acting_for(),
             memberships: Vec::new(),
+            hierarchy_move: None,
             correlation: correlation.clone(),
         };
         let terminal = terminal_entry(audit.profile(), terminal).unwrap();
@@ -3108,6 +3120,7 @@ mod delegated_actor_audit_tests {
             field_set_reference: None,
             acting_for: None,
             memberships: Vec::new(),
+            hierarchy_move: None,
             correlation: RequestCorrelation::breg_created(),
         }
     }

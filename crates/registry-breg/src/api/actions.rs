@@ -610,6 +610,11 @@ pub(super) async fn dispatch(
     if !single_content_type(&headers, "application/json") {
         return refusal(unsupported_media_type()).await;
     }
+    if surface.grant.require_access_reason
+        && crate::subject_access_log::access_reason(&headers).is_err()
+    {
+        return refusal(fixed_problem(ProblemCode::RequestAccessReasonRequired)).await;
+    }
     let idempotency_key = if route.kind == ActionRouteKind::Invoke {
         match single_header(&headers, "idempotency-key").filter(|key| valid_idempotency_key(key)) {
             Some(key) => Some(key),

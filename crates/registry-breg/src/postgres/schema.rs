@@ -273,6 +273,29 @@ pub(crate) async fn reconcile_compiled_runtime_acl(
                 .await?;
         }
     }
+    for derived in &registry.ddl().derived_tables {
+        let schema = quote_compiled_identifier(&derived.schema);
+        let table_name = quote_compiled_identifier(&derived.name);
+        client
+            .batch_execute(&format!(
+                "REVOKE ALL ON TABLE {schema}.{table_name} FROM {revoke_grantees}{bbox_revoke};",
+            ))
+            .await?;
+        if !derived.runtime_privileges.is_empty() {
+            let privileges = derived
+                .runtime_privileges
+                .iter()
+                .map(|privilege| privilege.as_sql())
+                .collect::<Vec<_>>()
+                .join(", ");
+            client
+                .batch_execute(&format!(
+                    "GRANT {privileges} ON TABLE {schema}.{table_name} TO {};",
+                    runtime_role.quoted(),
+                ))
+                .await?;
+        }
+    }
     for function in &registry.ddl().functions {
         let schema = quote_compiled_identifier(&function.schema);
         let name = quote_compiled_identifier(&function.name);

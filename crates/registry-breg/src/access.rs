@@ -1103,6 +1103,21 @@ pub struct AccessExplanation {
     pub refresh_external_projections: Vec<ExternalAccessExplanation>,
     /// Membership sources each service profile may check for mandates.
     pub mandate_checks: Vec<MandateCheckExplanation>,
+    /// Record hierarchies, their parent fields, built-in limits, and profiles
+    /// that can change `parent`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hierarchies: Vec<HierarchyAccessExplanation>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HierarchyAccessExplanation {
+    #[serde(rename = "recordType")]
+    pub entity: String,
+    pub parent_field: String,
+    pub max_depth: i16,
+    pub max_closure_rewrite_rows: i64,
+    pub parent_write_profiles: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -1889,7 +1904,78 @@ pub fn explain_access(registry: &CompiledRegistry) -> AccessExplanation {
                 required_purposes: grant.profile.required_purposes.clone(),
             })
             .collect(),
+        hierarchies: explain_hierarchies(registry),
     }
+}
+
+fn explain_hierarchies(registry: &CompiledRegistry) -> Vec<HierarchyAccessExplanation> {
+    registry
+        .entities()
+        .values()
+        .filter_map(|entity| {
+            let hierarchy = entity.hierarchy.as_ref()?;
+            let mut writers = BTreeSet::new();
+            for (profile_id, profile) in &entity.access_profiles {
+                if profile.operations.contains(&Operation::Patch)
+                    && (profile.writable_fields.contains(&hierarchy.parent)
+                        || profile.writable_fields.contains("*"))
+                {
+                    writers.insert(profile_id.clone());
+                }
+            }
+            for action in &registry.actions().actions {
+                let writes_parent = if action.handler.is_some() {
+                    action
+                        .target_uses
+                        .iter()
+                        .any(|t| t.entity_id == entity.id && t.operation == Operation::Patch)
+                } else {
+                    action.effects.iter().any(|effect| {
+                        effect.target.entity_id == entity.id
+                            && effect.operation == Operation::Patch
+                            && effect.mutations.iter().any(|m| match m {
+                                crate::model::CompiledPlanMutation::Set { field, .. }
+                                | crate::model::CompiledPlanMutation::Clear { field } => {
+                                    field == &hierarchy.parent
+                                }
+                            })
+                    })
+                };
+                if !writes_parent {
+                    continue;
+                }
+                match &action.execution {
+                    crate::model::CompiledActionExecution::Immediate => {
+                        for perm in &action.permissions {
+                            if perm.operations.contains(&Operation::Invoke) {
+                                writers.insert(perm.profile_id.clone());
+                            }
+                        }
+                    }
+                    crate::model::CompiledActionExecution::Proposal { proposal } => {
+                        for perm in &proposal.permissions {
+                            if perm
+                                .operations
+                                .contains(&crate::contract::ProposalOperation::Submit)
+                                || perm
+                                    .operations
+                                    .contains(&crate::contract::ProposalOperation::Apply)
+                            {
+                                writers.insert(perm.profile_id.clone());
+                            }
+                        }
+                    }
+                }
+            }
+            Some(HierarchyAccessExplanation {
+                entity: entity.id.clone(),
+                parent_field: hierarchy.parent.clone(),
+                max_depth: crate::hierarchy::MAX_HIERARCHY_DEPTH,
+                max_closure_rewrite_rows: crate::hierarchy::MAX_CLOSURE_REWRITE_ROWS,
+                parent_write_profiles: writers.into_iter().collect(),
+            })
+        })
+        .collect()
 }
 
 fn explain_membership_sources(registry: &CompiledRegistry) -> Vec<MembershipSourceExplanation> {

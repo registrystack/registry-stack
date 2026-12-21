@@ -2799,6 +2799,7 @@ fn retention_terminal_entry(
             field_set_reference: Some(RETENTION_REFERENCE.to_owned()),
             acting_for: None,
             memberships: Vec::new(),
+            hierarchy_move: None,
             correlation,
         },
     )

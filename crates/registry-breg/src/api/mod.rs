@@ -7461,6 +7461,9 @@ fn mutation_problem_response(error: MutationError) -> Response {
         MutationError::MembershipValidityOverlap => {
             fixed_problem(ProblemCode::MembershipValidityOverlap)
         }
+        MutationError::HierarchyCycle => fixed_problem(ProblemCode::HierarchyCycle),
+        MutationError::HierarchyTooDeep => fixed_problem(ProblemCode::HierarchyTooDeep),
+        MutationError::HierarchyMoveTooLarge => fixed_problem(ProblemCode::HierarchyMoveTooLarge),
         MutationError::ProposalRejected => fixed_problem(ProblemCode::ProposalRejected),
         MutationError::ProposalSubjectNotCaller => refusal_problem(
             ProblemCode::ProposalSubjectNotCaller,

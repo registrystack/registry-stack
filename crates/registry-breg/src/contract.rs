@@ -2750,6 +2750,8 @@ pub struct EntitySource {
     pub attachments: Vec<RecordAttachmentSlotSource>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub membership: Option<MembershipDeclarationSource>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hierarchy: Option<HierarchyDeclarationSource>,
     /// Mandatory request-access requirements checked against every profile, including module contributions.
     #[serde(
         default,
@@ -6267,6 +6269,16 @@ fn membership_profiles_schema(generator: &mut schemars::SchemaGenerator) -> sche
         "uniqueItems": true,
         "items": generator.subschema_for::<LocalId>()
     })
+}
+
+/// Declares a Record type as a tree whose parent link is stored in `parent`.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct HierarchyDeclarationSource {
+    #[serde(deserialize_with = "local_id")]
+    #[cfg_attr(feature = "schema", schemars(with = "LocalId"))]
+    pub parent: String,
 }
 
 /// A membership check on one field of the protected Record type.

@@ -163,6 +163,9 @@ fn classify_change(
         | Code::EntityDatasetChanged
         | Code::EntityBatchChanged
         | Code::EntityMembershipChanged
+        | Code::EntityHierarchyAdded
+        | Code::EntityHierarchyChanged
+        | Code::EntityHierarchyRemoved
         | Code::EntityConsentRequirementsChanged
         | Code::EntityLookupsChanged
         | Code::EntityReadPathsChanged

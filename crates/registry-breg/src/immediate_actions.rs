@@ -2760,6 +2760,7 @@ fn compile_permissions(
             grants.push(CompiledActionPermission {
                 profile_id: profile.id.clone(),
                 acting_for: grant.acting_for.clone(),
+                require_access_reason: profile.require_access_reason,
                 default: profile.default,
                 actor_kind: profile.actor_kind,
                 task_grant: profile.task_grant.clone(),
@@ -4251,6 +4252,7 @@ fn compile_execution(
                 acting_for: grant.acting_for.clone(),
                 review_authority: grant.review_authority.clone(),
                 readable_review_progress: grant.readable_review_progress,
+                require_access_reason: profile.require_access_reason,
                 default: profile.default,
                 actor_kind: profile.actor_kind,
                 task_grant: profile.task_grant.clone(),

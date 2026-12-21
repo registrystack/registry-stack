@@ -53,6 +53,7 @@ pub enum DdlStatementKind {
     RowSecurity,
     Policy,
     Grant,
+    Trigger,
 }
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
@@ -196,6 +197,23 @@ pub struct DdlStatement {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct DdlDerivedTable {
+    pub entity_id: String,
+    pub schema: String,
+    pub name: String,
+    pub runtime_privileges: BTreeSet<TablePrivilege>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct DdlTrigger {
+    pub table: String,
+    pub name: String,
+    pub function: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct DdlInventory {
     pub requires_btree_gist: bool,
     #[serde(default, skip_serializing_if = "is_false")]
@@ -203,9 +221,13 @@ pub struct DdlInventory {
     pub statements: Vec<DdlStatement>,
     pub tables: Vec<DdlTable>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub derived_tables: Vec<DdlDerivedTable>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub views: Vec<DdlView>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub functions: Vec<DdlFunction>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub triggers: Vec<DdlTrigger>,
 }
 
 fn is_false(value: &bool) -> bool {
@@ -573,7 +595,9 @@ pub(crate) fn generate_ddl_with_locks(
     }
 
     let mut tables = Vec::new();
+    let mut derived_tables = Vec::new();
     let mut views = Vec::new();
+    let mut triggers = Vec::new();
     let mut functions = vec![DdlFunction {
         id: "registry_context.evaluation_date".to_owned(),
         schema: "registry_context".to_owned(),
@@ -974,6 +998,111 @@ pub(crate) fn generate_ddl_with_locks(
         }
     }
 
+    for entity in entities.values() {
+        let Some(hierarchy) = entity.hierarchy.as_ref() else {
+            continue;
+        };
+        let Some(parent_field) = entity.fields.get(&hierarchy.parent) else {
+            continue;
+        };
+        let closure_name = crate::hierarchy::closure_table_name(&entity.id);
+        let ins_fn = crate::hierarchy::insert_trigger_function_name(&entity.id);
+        let upd_fn = crate::hierarchy::update_trigger_function_name(&entity.id);
+        let ins_trig = crate::hierarchy::insert_trigger_name(&entity.id);
+        let upd_trig = crate::hierarchy::update_trigger_name(&entity.id);
+
+        statements.push(DdlStatement {
+            id: format!("entity.{}.hierarchy.closure-table", entity.id),
+            kind: DdlStatementKind::Table,
+            sql: crate::hierarchy::closure_table_sql(&entity.id),
+        });
+        statements.push(DdlStatement {
+            id: format!("entity.{}.hierarchy.closure-descendant-index", entity.id),
+            kind: DdlStatementKind::Index,
+            sql: crate::hierarchy::closure_descendant_index_sql(&entity.id),
+        });
+        statements.push(DdlStatement {
+            id: format!("entity.{}.hierarchy.insert-function", entity.id),
+            kind: DdlStatementKind::Function,
+            sql: crate::hierarchy::insert_trigger_function_sql(entity, &parent_field.physical_name),
+        });
+        statements.push(DdlStatement {
+            id: format!("entity.{}.hierarchy.update-function", entity.id),
+            kind: DdlStatementKind::Function,
+            sql: crate::hierarchy::update_trigger_function_sql(entity, &parent_field.physical_name),
+        });
+        statements.push(DdlStatement {
+            id: format!("entity.{}.hierarchy.insert-trigger", entity.id),
+            kind: DdlStatementKind::Trigger,
+            sql: crate::hierarchy::insert_trigger_sql(entity),
+        });
+        statements.push(DdlStatement {
+            id: format!("entity.{}.hierarchy.update-trigger", entity.id),
+            kind: DdlStatementKind::Trigger,
+            sql: crate::hierarchy::update_trigger_sql(entity),
+        });
+
+        derived_tables.push(DdlDerivedTable {
+            entity_id: entity.id.clone(),
+            schema: "registry_derived".to_owned(),
+            name: closure_name,
+            runtime_privileges: BTreeSet::from([TablePrivilege::Select]),
+        });
+        functions.push(DdlFunction {
+            id: format!("registry_internal.{ins_fn}"),
+            schema: "registry_internal".to_owned(),
+            name: ins_fn.clone(),
+            arguments: String::new(),
+            runtime_execute: false,
+            spatial_bbox_execute: false,
+        });
+        functions.push(DdlFunction {
+            id: format!("registry_internal.{upd_fn}"),
+            schema: "registry_internal".to_owned(),
+            name: upd_fn.clone(),
+            arguments: String::new(),
+            runtime_execute: false,
+            spatial_bbox_execute: false,
+        });
+        let table_qualified = format!("registry_data.{}", entity.physical_table);
+        triggers.push(DdlTrigger {
+            table: table_qualified.clone(),
+            name: ins_trig,
+            function: format!("registry_internal.{ins_fn}()"),
+        });
+        triggers.push(DdlTrigger {
+            table: table_qualified,
+            name: upd_trig,
+            function: format!("registry_internal.{upd_fn}()"),
+        });
+        for ref_entity in entities.values() {
+            if ref_entity.id == entity.id {
+                continue;
+            }
+            let ref_cols = crate::hierarchy::referencing_columns(ref_entity, &entity.id);
+            if ref_cols.is_empty() {
+                continue;
+            }
+            let cnt_fn = crate::hierarchy::move_count_function_name(&entity.id, &ref_entity.id);
+            statements.push(DdlStatement {
+                id: format!(
+                    "entity.{}.hierarchy.move-count.{}",
+                    entity.id, ref_entity.id
+                ),
+                kind: DdlStatementKind::Function,
+                sql: crate::hierarchy::move_count_function_sql(&entity.id, ref_entity, &ref_cols),
+            });
+            functions.push(DdlFunction {
+                id: format!("registry_internal.{cnt_fn}"),
+                schema: "registry_internal".to_owned(),
+                name: cnt_fn,
+                arguments: "uuid".to_owned(),
+                runtime_execute: true,
+                spatial_bbox_execute: false,
+            });
+        }
+    }
+
     DdlInventory {
         requires_btree_gist: entities.values().any(|entity| {
             entity
@@ -988,8 +1117,10 @@ pub(crate) fn generate_ddl_with_locks(
         requires_postgis,
         statements,
         tables,
+        derived_tables,
         views,
         functions,
+        triggers,
     }
 }
 
@@ -1867,13 +1998,36 @@ fn policies(
     policies.extend(immediate_action_target_policies_for_table(entity, actions));
     policies.extend(proposal::target_policies(entity, actions));
     policies.extend(spatial_bbox_select_policies(entity));
-    policies.extend(disclosure_record_policies(entity));
+    policies.extend(disclosure_record_policies(entity, entities));
+    policies.extend(hierarchy_move_count_policies(entity, entities));
     policies
+}
+
+fn hierarchy_move_count_policies(
+    entity: &CompiledEntity,
+    entities: &BTreeMap<String, CompiledEntity>,
+) -> Vec<DdlPolicy> {
+    crate::hierarchy::referenced_hierarchy_entities(entity, entities)
+        .into_iter()
+        .map(|hierarchy_id| DdlPolicy {
+            name: crate::hierarchy::move_count_policy_name(&entity.id, &hierarchy_id),
+            permissive: true,
+            command: PolicyCommand::Select,
+            access_profile: String::new(),
+            applies_to: DdlPolicyRole::Public,
+            using_expression: Some(crate::hierarchy::move_count_policy_using_sql(&hierarchy_id)),
+            check_expression: None,
+        })
+        .collect()
 }
 
 /// One restrictive policy per `record` disclosure condition. It names no role,
 /// so it binds every role that reads the table, the spatial bbox role included.
-fn disclosure_record_policies(entity: &CompiledEntity) -> Vec<DdlPolicy> {
+fn disclosure_record_policies(
+    entity: &CompiledEntity,
+    entities: &BTreeMap<String, CompiledEntity>,
+) -> Vec<DdlPolicy> {
+    let hierarchy_ids = crate::hierarchy::referenced_hierarchy_entities(entity, entities);
     entity
         .disclosure_conditions
         .iter()
@@ -1884,7 +2038,11 @@ fn disclosure_record_policies(entity: &CompiledEntity) -> Vec<DdlPolicy> {
             command: PolicyCommand::All,
             access_profile: String::new(),
             applies_to: DdlPolicyRole::Public,
-            using_expression: Some(crate::disclosure::record_guard_sql(entity, condition)),
+            using_expression: Some(crate::disclosure::record_guard_sql_with_hierarchy_counts(
+                entity,
+                condition,
+                &hierarchy_ids,
+            )),
             check_expression: None,
         })
         .collect()

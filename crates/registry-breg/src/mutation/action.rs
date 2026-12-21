@@ -2093,6 +2093,8 @@ impl MutationTransaction {
         let mut rows = BTreeMap::<String, Uuid>::new();
         let mut timer_rows = BTreeMap::<(String, Uuid), CurrentRow>::new();
         let mut results = Vec::<ActionEffectResult>::new();
+        let mut hierarchy_move: Option<crate::hierarchy::HierarchyMoveSummary> = None;
+        let mut hierarchy_move_refs: Vec<(String, BTreeSet<String>)> = Vec::new();
         for effects in groups {
             let effect = effects[0];
             fault.fail_at(MutationFaultPoint::BeforeCurrentRow)?;
@@ -2158,6 +2160,28 @@ impl MutationTransaction {
                 .entities()
                 .get(&effect.target.entity_id)
                 .ok_or(MutationError::InvalidRequest)?;
+            if effect.operation == Operation::Patch
+                && crate::hierarchy::parent_changed(
+                    entity,
+                    current.before_data.as_ref(),
+                    &current.data,
+                )
+            {
+                let ref_entities =
+                    crate::hierarchy::collect_move_ref_entities(registry.entities(), &entity.id);
+                let ref_ids: Vec<String> = ref_entities.iter().map(|(id, _)| id.clone()).collect();
+                hierarchy_move = Some(
+                    crate::hierarchy::measure_hierarchy_move_by_refs(
+                        transaction.transaction(),
+                        &entity.id,
+                        &ref_ids,
+                        current.record_uuid,
+                    )
+                    .await
+                    .map_err(map_database_error)?,
+                );
+                hierarchy_move_refs = ref_entities;
+            }
             fault.fail_at(MutationFaultPoint::BeforeOutbox)?;
             let deliveries = exact_entity_event_deliveries(registry, entity)?;
             let trigger = mutation_trigger(effect.operation);
@@ -2320,7 +2344,20 @@ impl MutationTransaction {
         )
         .await?;
 
-        let held = action_held_response(action, claims, application_id, &results)?;
+        let response_move = hierarchy_move.as_ref().map(|summary| {
+            crate::hierarchy::filter_move_summary(
+                summary,
+                &hierarchy_move_refs,
+                claims.access_profile(),
+            )
+        });
+        let held = action_held_response(
+            action,
+            claims,
+            application_id,
+            &results,
+            response_move.as_ref(),
+        )?;
         let public_result_count = u16::try_from(
             results
                 .iter()
@@ -2350,6 +2387,7 @@ impl MutationTransaction {
                 memberships: membership
                     .as_ref()
                     .map_or_else(Vec::new, ActionMembership::audited_memberships),
+                hierarchy_move,
                 correlation: correlation.clone(),
             },
             &application_reference,
@@ -2485,6 +2523,7 @@ impl MutationTransaction {
                     field_set_reference: None,
                     acting_for: claims.acting_for(),
                     memberships: Vec::new(),
+                    hierarchy_move: None,
                     correlation: correlation.clone(),
                 },
                 &application_reference,
@@ -3142,6 +3181,7 @@ impl MutationTransaction {
                 field_set_reference: None,
                 acting_for: claims.acting_for(),
                 memberships: Vec::new(),
+                hierarchy_move: None,
                 correlation: correlation.clone(),
             },
         )?;
@@ -4046,6 +4086,7 @@ fn action_held_response(
     claims: &ActionClaimContext,
     application_id: Uuid,
     results: &[ActionEffectResult],
+    hierarchy_move: Option<&crate::hierarchy::HierarchyMoveSummary>,
 ) -> Result<HeldResponse, MutationError> {
     let allowed = claims.result_effects();
     let result_body = results
@@ -4069,6 +4110,10 @@ fn action_held_response(
     });
     if let Some(party) = claims.acting_for() {
         body["actingFor"] = json!(party.to_string());
+    }
+    if let Some(summary) = hierarchy_move {
+        body["hierarchyMove"] =
+            serde_json::to_value(summary).map_err(|_| MutationError::Unavailable)?;
     }
     HeldResponse::from_json(
         200,
@@ -4961,6 +5006,7 @@ mod tests {
         let mut grant = CompiledActionPermission {
             profile_id: "operator".into(),
             acting_for: None,
+            require_access_reason: false,
             default: false,
             actor_kind: None,
             task_grant: None,

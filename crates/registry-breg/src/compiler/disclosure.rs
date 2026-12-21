@@ -49,12 +49,9 @@ const ACCESS_REASON_CODE: &str = "breg.access-profile.access-reason-operation-un
 
 /// Whether any operation is one whose route does not check the header.
 fn holds_unchecked_operation(operations: &UniqueSet<Operation>) -> bool {
-    operations.iter().any(|operation| {
-        matches!(
-            operation,
-            Operation::Import | Operation::Invoke | Operation::Start
-        )
-    })
+    operations
+        .iter()
+        .any(|operation| matches!(operation, Operation::Import))
 }
 
 /// The same refusal for profiles a module contributes to a record type, which
@@ -128,8 +125,6 @@ pub(super) fn validate_access_reason_operations(
         }
     }
     for (name, present) in [
-        ("actions", !permissions.actions.is_empty()),
-        ("proposals", !permissions.proposals.is_empty()),
         ("datasets", !permissions.datasets.is_empty()),
         ("externalViews", !permissions.external_views.is_empty()),
         ("mandateChecks", !permissions.mandate_checks.is_empty()),

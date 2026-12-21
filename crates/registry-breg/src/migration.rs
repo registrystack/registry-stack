@@ -252,6 +252,15 @@ pub enum MigrationError {
     /// Existing active rows of a membership source repeat a key and
     /// principal, so its unique live-row index cannot build.
     /// Authored identifiers only.
+    /// Existing rows of a hierarchy contain a cycle. Authored identifiers only.
+    #[error("existing rows of hierarchy `{entity_id}` contain a cycle")]
+    HierarchyCycle { entity_id: String },
+    /// Existing rows of a hierarchy exceed the maximum depth. Authored identifiers only.
+    #[error("existing rows of hierarchy `{entity_id}` exceed maximum depth")]
+    HierarchyTooDeep { entity_id: String },
+    /// Existing rows of a hierarchy exceed the closure row limit. Authored identifiers only.
+    #[error("existing rows of hierarchy `{entity_id}` exceed the closure row limit")]
+    HierarchyMoveTooLarge { entity_id: String },
     #[error("existing active rows of membership source `{entity_id}` repeat a key and principal")]
     MembershipDuplicateLiveRows { entity_id: String },
     /// Existing active rows of a membership source have `from >= until`, so its
@@ -1045,6 +1054,15 @@ fn named_refusal(error: crate::postgres::PostgresKernelError) -> Option<Migratio
         crate::postgres::PostgresKernelError::MembershipInvalidValidityWindow { entity_id } => {
             Some(MigrationError::MembershipInvalidValidityWindow { entity_id })
         }
+        crate::postgres::PostgresKernelError::HierarchyCycle { entity_id } => {
+            Some(MigrationError::HierarchyCycle { entity_id })
+        }
+        crate::postgres::PostgresKernelError::HierarchyTooDeep { entity_id } => {
+            Some(MigrationError::HierarchyTooDeep { entity_id })
+        }
+        crate::postgres::PostgresKernelError::HierarchyMoveTooLarge { entity_id } => {
+            Some(MigrationError::HierarchyMoveTooLarge { entity_id })
+        }
         _ => None,
     }
 }
@@ -1406,6 +1424,7 @@ fn already_active_plan(
         open_proposals: Vec::new(),
         field_rule_impacts: Vec::new(),
         prepared_indexes: Vec::new(),
+        hierarchy_fills: Vec::new(),
         active_catalog_finding,
         checks: PlannedActivation::AlreadyActive.checks(),
     }
@@ -1465,6 +1484,9 @@ pub struct ActivationPlan {
     /// Added or tracked indexes classified for concurrent preparation or
     /// in-activation execution.
     pub prepared_indexes: Vec<PlannedIndexPreparation>,
+    /// Existing Record types whose hierarchy closure table will be filled on
+    /// activation.
+    pub hierarchy_fills: Vec<PlannedHierarchyFill>,
     /// With nothing pending, the managed-catalog invariant the live database
     /// breaks for this release's engine, which startup would refuse: for
     /// example an engine-owned index this release adds and the database
@@ -1472,6 +1494,14 @@ pub struct ActivationPlan {
     pub active_catalog_finding: Option<&'static str>,
     /// The database checks that passed, in the order they ran.
     pub checks: &'static [&'static str],
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlannedHierarchyFill {
+    #[serde(rename = "recordType")]
+    pub entity_id: String,
+    pub closure_rows: u64,
 }
 
 /// A retained statistical release series whose definition digest changes on
@@ -2229,6 +2259,7 @@ async fn activate_inner(
         } else {
             Vec::new()
         };
+        let hierarchy_fills = plan_hierarchy_fills(&mut connection, request).await?;
         let released = connection.release().await;
         released.map_err(|_| MigrationError::ApplyFailed)?;
         let activation = match current {
@@ -2246,6 +2277,7 @@ async fn activate_inner(
             open_proposals,
             field_rule_impacts,
             prepared_indexes,
+            hierarchy_fills,
             active_catalog_finding: None,
             checks: activation.checks(),
         }));
@@ -2263,6 +2295,9 @@ async fn activate_inner(
                 successor_history.and_then(|(baseline, _)| baseline),
             )
             .await?;
+            if reviewed_plan.is_none() {
+                plan_hierarchy_fills(&mut connection, request).await?;
+            }
             connection
                 .rehearse_successor_package(
                     current,
@@ -2625,6 +2660,44 @@ async fn refuse_open_work_and_field_rules(
         }
     }
     Ok(open_proposals)
+}
+
+/// The hierarchy closure tables activation fills from existing records, with
+/// their size. Refuses records that form a cycle or a tree that is too deep.
+async fn plan_hierarchy_fills(
+    connection: &mut VerifiedPackageApplyConnection,
+    request: &ApplyVerifiedPackageRequest<'_>,
+) -> Result<Vec<PlannedHierarchyFill>> {
+    let registry = request.package.registry();
+    let Some(predecessor) = request
+        .package
+        .manifest()
+        .migration_plan
+        .prior_baseline
+        .as_ref()
+    else {
+        return Ok(Vec::new());
+    };
+    let entities_to_fill = crate::postgres::hierarchy_fill_entities(predecessor, registry);
+    if entities_to_fill.is_empty() {
+        return Ok(Vec::new());
+    }
+    let transaction = connection
+        .activation_guard_transaction()
+        .await
+        .map_err(refusal_before_maintenance)?;
+    let checks =
+        crate::postgres::check_existing_hierarchies_in(&transaction, registry, &entities_to_fill)
+            .await;
+    let _ = transaction.rollback().await;
+    Ok(checks
+        .map_err(refusal_before_maintenance)?
+        .into_iter()
+        .map(|(entity_id, closure_rows)| PlannedHierarchyFill {
+            entity_id,
+            closure_rows,
+        })
+        .collect())
 }
 
 /// Record and answer a refusal of the activation's begin transaction, or of
@@ -3262,6 +3335,15 @@ async fn fail_with_error_and_release<T>(
         }
         crate::postgres::PostgresKernelError::MembershipInvalidValidityWindow { entity_id } => {
             MigrationError::MembershipInvalidValidityWindow { entity_id }
+        }
+        crate::postgres::PostgresKernelError::HierarchyCycle { entity_id } => {
+            MigrationError::HierarchyCycle { entity_id }
+        }
+        crate::postgres::PostgresKernelError::HierarchyTooDeep { entity_id } => {
+            MigrationError::HierarchyTooDeep { entity_id }
+        }
+        crate::postgres::PostgresKernelError::HierarchyMoveTooLarge { entity_id } => {
+            MigrationError::HierarchyMoveTooLarge { entity_id }
         }
         crate::postgres::PostgresKernelError::FieldEncryptionBlindCollision {
             entity_id,

@@ -1086,6 +1086,12 @@ pub(super) fn append_acting_for_problems(operation: &mut Value, mode: ActingForH
     }
 }
 
+pub(super) fn append_access_reason_problems(operation: &mut Value, required: bool) {
+    if required {
+        append_problem_codes(operation, &[ProblemCode::RequestAccessReasonRequired]);
+    }
+}
+
 pub(super) fn append_operation_problems(operation: &mut Value, method: &str) {
     let id = operation["operationId"]
         .as_str()

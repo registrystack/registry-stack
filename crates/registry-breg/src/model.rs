@@ -813,6 +813,8 @@ pub struct CompiledProposalPermission {
     pub review_authority: Option<String>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub readable_review_progress: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub require_access_reason: bool,
     pub default: bool,
     pub actor_kind: Option<crate::contract::ActorKindSource>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1085,6 +1087,8 @@ pub struct CompiledActionPermission {
     pub profile_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub acting_for: Option<crate::contract::ActingForSource>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub require_access_reason: bool,
     pub default: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub actor_kind: Option<crate::contract::ActorKindSource>,
@@ -1181,6 +1185,7 @@ mod hook_authority_tests {
         CompiledActionPermission {
             profile_id: "hook-worker".to_owned(),
             acting_for: None,
+            require_access_reason: false,
             default: false,
             actor_kind: None,
             task_grant: None,
@@ -1424,6 +1429,8 @@ pub struct CompiledEntity {
     pub access_requirements: Option<crate::contract::AccessRequirementsSource>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub membership: Option<crate::contract::MembershipDeclarationSource>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hierarchy: Option<crate::contract::HierarchyDeclarationSource>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub access_log: Option<AccessLogSource>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

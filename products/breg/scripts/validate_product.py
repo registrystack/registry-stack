@@ -208,6 +208,7 @@ POSTGRES_TEST_COMMANDS = (
     "cargo test --locked -p registry-breg --features postgres-test,tooling,schema --test postgres_package",
     "cargo test --locked -p registry-breg --features postgres-test,tooling,schema --test postgres_migration",
     "cargo test --locked -p registry-breg --features postgres-test,tooling,schema --test postgres_index_preparation",
+    "cargo test --locked -p registry-breg --features postgres-test,tooling,schema --test postgres_hierarchy",
     "cargo test --locked -p registry-breg --features postgres-test,tooling,schema --test postgres_generated_identifier_migration",
     "cargo test --locked -p registry-breg --features postgres-test,tooling,schema --test postgres_spatial_migration",
     "cargo test --locked -p registry-breg --features postgres-test,tooling,schema --test postgres_reference_indexes",

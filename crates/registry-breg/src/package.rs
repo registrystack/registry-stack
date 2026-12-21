@@ -424,6 +424,12 @@ pub enum CompiledRegistryChangeCode {
     EntityDatasetChanged,
     EntityBatchChanged,
     EntityMembershipChanged,
+    #[serde(rename = "hierarchy-added")]
+    EntityHierarchyAdded,
+    #[serde(rename = "hierarchy-changed")]
+    EntityHierarchyChanged,
+    #[serde(rename = "hierarchy-removed")]
+    EntityHierarchyRemoved,
     EntityConsentRequirementsChanged,
     EntityLookupsChanged,
     EntityReadPathsChanged,
@@ -1917,6 +1923,7 @@ fn compare_entity_authority(
         primary_dataset,
         batch,
         membership,
+        hierarchy,
         membership_boundaries,
         consent_requirements,
         derived_fields,
@@ -1980,6 +1987,14 @@ fn compare_entity_authority(
             || *membership_boundaries != candidate.membership_boundaries,
         CompiledRegistryChangeCode::EntityMembershipChanged,
     );
+    match (hierarchy, &candidate.hierarchy) {
+        (None, Some(_)) => changed(true, CompiledRegistryChangeCode::EntityHierarchyAdded),
+        (Some(_), None) => changed(true, CompiledRegistryChangeCode::EntityHierarchyRemoved),
+        (Some(prev), Some(next)) if prev != next => {
+            changed(true, CompiledRegistryChangeCode::EntityHierarchyChanged)
+        }
+        _ => {}
+    }
     changed(
         *consent_requirements != candidate.consent_requirements,
         CompiledRegistryChangeCode::EntityConsentRequirementsChanged,
@@ -3407,6 +3422,115 @@ fn additive_migration_plan(
             }
             for (id, _, _, _) in candidate_membership {
                 new_statement_ids.insert(id);
+            }
+        }
+        if previous_entity.hierarchy != candidate_entity.hierarchy {
+            if previous_entity.hierarchy.is_some() {
+                let table = quote_identifier(&previous_entity.physical_table);
+                let closure =
+                    quote_identifier(&crate::hierarchy::closure_table_name(&previous_entity.id));
+                let ins_fn = quote_identifier(&crate::hierarchy::insert_trigger_function_name(
+                    &previous_entity.id,
+                ));
+                let upd_fn = quote_identifier(&crate::hierarchy::update_trigger_function_name(
+                    &previous_entity.id,
+                ));
+                let ins_trig =
+                    quote_identifier(&crate::hierarchy::insert_trigger_name(&previous_entity.id));
+                let upd_trig =
+                    quote_identifier(&crate::hierarchy::update_trigger_name(&previous_entity.id));
+                removed_dependency_statements.push(DdlStatement {
+                    id: format!("entity.{entity_id}.hierarchy.insert-trigger.drop"),
+                    kind: DdlStatementKind::Trigger,
+                    sql: format!("DROP TRIGGER IF EXISTS {ins_trig} ON registry_data.{table}"),
+                });
+                removed_dependency_statements.push(DdlStatement {
+                    id: format!("entity.{entity_id}.hierarchy.update-trigger.drop"),
+                    kind: DdlStatementKind::Trigger,
+                    sql: format!("DROP TRIGGER IF EXISTS {upd_trig} ON registry_data.{table}"),
+                });
+                removed_dependency_statements.push(DdlStatement {
+                    id: format!("entity.{entity_id}.hierarchy.insert-function.drop"),
+                    kind: DdlStatementKind::Function,
+                    sql: format!("DROP FUNCTION IF EXISTS registry_internal.{ins_fn}()"),
+                });
+                removed_dependency_statements.push(DdlStatement {
+                    id: format!("entity.{entity_id}.hierarchy.update-function.drop"),
+                    kind: DdlStatementKind::Function,
+                    sql: format!("DROP FUNCTION IF EXISTS registry_internal.{upd_fn}()"),
+                });
+                removed_dependency_statements.push(DdlStatement {
+                    id: format!("entity.{entity_id}.hierarchy.closure-table.drop"),
+                    kind: DdlStatementKind::Table,
+                    sql: format!("DROP TABLE IF EXISTS registry_derived.{closure}"),
+                });
+            }
+            if candidate_entity.hierarchy.is_some() {
+                for suffix in [
+                    "closure-table",
+                    "closure-descendant-index",
+                    "insert-function",
+                    "update-function",
+                    "insert-trigger",
+                    "update-trigger",
+                ] {
+                    new_statement_ids.insert(format!("entity.{entity_id}.hierarchy.{suffix}"));
+                }
+            }
+        }
+    }
+
+    // Add or drop compiler-generated hierarchy move-count functions when a
+    // hierarchy or a referencing entity/field changes between packages.
+    {
+        let prev_cnt_fns: BTreeMap<String, &str> = previous_ddl
+            .functions
+            .iter()
+            .filter(|f| f.schema == "registry_internal" && f.name.starts_with("breg_h_cnt_"))
+            .map(|f| (f.id.clone(), f.name.as_str()))
+            .collect();
+        let cand_cnt_stmts: BTreeMap<&str, &DdlStatement> = candidate
+            .ddl()
+            .statements
+            .iter()
+            .filter(|s| {
+                s.kind == DdlStatementKind::Function && s.id.contains(".hierarchy.move-count.")
+            })
+            .map(|s| (s.id.as_str(), s))
+            .collect();
+        let prev_cnt_stmts: BTreeMap<&str, &DdlStatement> = previous_ddl
+            .statements
+            .iter()
+            .filter(|s| {
+                s.kind == DdlStatementKind::Function && s.id.contains(".hierarchy.move-count.")
+            })
+            .map(|s| (s.id.as_str(), s))
+            .collect();
+        for (id, name) in &prev_cnt_fns {
+            let cand_fn = candidate.ddl().functions.iter().find(|f| f.id == *id);
+            let prev_sql = prev_cnt_stmts
+                .values()
+                .find(|s| s.sql.contains(name))
+                .map(|s| s.sql.as_str());
+            let cand_sql = cand_cnt_stmts
+                .values()
+                .find(|s| s.sql.contains(name))
+                .map(|s| s.sql.as_str());
+            if cand_fn.is_none() || prev_sql != cand_sql {
+                removed_dependency_statements.push(DdlStatement {
+                    id: format!("{id}.drop"),
+                    kind: DdlStatementKind::Function,
+                    sql: format!(
+                        "DROP FUNCTION IF EXISTS registry_internal.{}(uuid)",
+                        quote_identifier(name)
+                    ),
+                });
+            }
+        }
+        for (id, stmt) in &cand_cnt_stmts {
+            let prev_sql = prev_cnt_stmts.get(id).map(|s| s.sql.as_str());
+            if prev_sql != Some(stmt.sql.as_str()) {
+                new_statement_ids.insert((*id).to_owned());
             }
         }
     }
@@ -7493,7 +7617,7 @@ mod entity_authority_tests {
     use crate::compiler::{compile_project, CompileProfile};
     use crate::contract::{
         parse_project_yaml, BatchSource, Classification, FieldTypeSource,
-        MembershipDeclarationSource,
+        HierarchyDeclarationSource, MembershipDeclarationSource,
     };
     use crate::model::{
         CompiledConsentRequirement, CompiledDerivedField, CompiledLogicalField, CompiledReadPath,
@@ -7547,7 +7671,7 @@ mod entity_authority_tests {
         let previous = contact();
         assert_eq!(codes(&previous, &previous), Vec::new());
         type Mutation = (Code, fn(&mut CompiledEntity));
-        let mutations: [Mutation; 7] = [
+        let mutations: [Mutation; 10] = [
             (Code::EntityDatasetChanged, |entity| {
                 entity.primary_dataset = Some("archive".to_owned());
             }),
@@ -7565,6 +7689,19 @@ mod entity_authority_tests {
                     profiles: Default::default(),
                     validity: None,
                 });
+            }),
+            (Code::EntityHierarchyAdded, |entity| {
+                entity.hierarchy = Some(HierarchyDeclarationSource {
+                    parent: "parent-node".to_owned(),
+                });
+            }),
+            (Code::EntityHierarchyChanged, |entity| {
+                entity.hierarchy = Some(HierarchyDeclarationSource {
+                    parent: "name".to_owned(),
+                });
+            }),
+            (Code::EntityHierarchyRemoved, |entity| {
+                entity.hierarchy = None;
             }),
             (Code::EntityConsentRequirementsChanged, |entity| {
                 entity.consent_requirements.insert(
@@ -7617,6 +7754,14 @@ mod entity_authority_tests {
                     "eligible".to_owned(),
                     derived_field(Classification::Restricted),
                 );
+            }
+            if matches!(
+                code,
+                Code::EntityHierarchyChanged | Code::EntityHierarchyRemoved
+            ) {
+                previous.hierarchy = Some(HierarchyDeclarationSource {
+                    parent: "parent-node".to_owned(),
+                });
             }
             assert_eq!(codes(&previous, &candidate), [code], "{code:?}");
         }

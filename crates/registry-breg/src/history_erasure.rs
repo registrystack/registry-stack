@@ -84,6 +84,13 @@ impl<'a> RecordHistoryErasureTarget<'a> {
         registry: &crate::CompiledRegistry,
         slots: &[String],
     ) -> Result<Self, HistoryErasureError> {
+        if registry
+            .entities()
+            .get(self.entity_id)
+            .is_some_and(|entity| entity.hierarchy.is_some())
+        {
+            return Err(HistoryErasureError::HierarchyNodeRefused);
+        }
         if !slots.is_empty() {
             let entity = registry
                 .entities()
@@ -135,6 +142,8 @@ pub struct HistoryErasureOutcome {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum HistoryErasureError {
+    #[error("history erasure is refused on a hierarchy node")]
+    HierarchyNodeRefused,
     #[error("history erasure input is invalid")]
     InvalidInput,
     #[error("history erasure requires the configured migration authority")]
@@ -321,6 +330,22 @@ async fn execute_erasure_in_transaction<A>(
     set_local_timeouts(transaction, request.timeouts).await?;
     lock_registry(transaction, request.lock_key).await?;
     verify_ready_identity(transaction, request.expected, request.lock_key.posture()).await?;
+
+    let closure_table = format!(
+        "registry_derived.{}",
+        crate::hierarchy::closure_table_name(request.target.entity_id)
+    );
+    let is_hierarchy_node: bool = transaction
+        .query_one(
+            "SELECT pg_catalog.to_regclass($1) IS NOT NULL",
+            &[&closure_table],
+        )
+        .await
+        .map_err(|_| HistoryErasureError::Unavailable)?
+        .get(0);
+    if is_hierarchy_node {
+        return Err(HistoryErasureError::HierarchyNodeRefused);
+    }
 
     let head = lock_history_head(transaction).await?;
     let summary = target_revision_summary(transaction, &request.target).await?;
