@@ -185,12 +185,13 @@ impl ClientFixture {
                 .unwrap();
         }
         let registry = Arc::new(registry);
-        let (migration, migration_task) = database.connect_migration().await;
-        install_compiled_schema(&migration, &registry, &database.runtime_role)
+        let (mut migration, migration_task) = database.connect_migration().await;
+        let tx = migration.transaction().await.unwrap();
+        install_compiled_schema(&tx, &registry, &database.runtime_role)
             .await
             .unwrap();
         let identity = initialize_compiled_registry_state_for_test(
-            &migration,
+            &tx,
             &database.runtime_role,
             &registry,
             RegistryStateTestIdentity {
@@ -201,6 +202,7 @@ impl ClientFixture {
         )
         .await
         .unwrap();
+        tx.commit().await.unwrap();
         drop(migration);
         migration_task.abort();
         Self::from_activated_with_services(

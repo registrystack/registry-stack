@@ -157,6 +157,27 @@ fn registry(automatic: bool) -> registry_breg::CompiledRegistry {
 }
 
 #[tokio::test]
+async fn client_fixture_installs_schema_and_initial_state_in_one_transaction() {
+    let fixture =
+        client_http::ClientFixture::start(registry(false), claims("author", "zone-a")).await;
+    // Compare the table's original column with the row written during initialization.
+    let same_transaction: bool = fixture
+        .database
+        .admin
+        .query_one(
+            "SELECT a.xmin = s.xmin
+             FROM registry_internal.registry_state s
+             JOIN pg_catalog.pg_attribute a ON a.attrelid = s.tableoid AND a.attname = 'singleton'",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    fixture.finish().await;
+    assert!(same_transaction);
+}
+
+#[tokio::test]
 async fn holder_identity_is_a_draft_value_but_submit_authority_remains_server_owned() {
     let mut source = registry_source(false);
     source["accessProfiles"]["clerk"]["default"] = json!(false);

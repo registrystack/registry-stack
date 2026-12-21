@@ -4654,7 +4654,7 @@ jobs:
         run: bash .github/scripts/prepare-preview-sandbox.sh
 
       - name: Install Chromium for previews
-        run: node clients/typescript/node_modules/playwright-core/cli.js install --with-deps chromium
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/install-chromium.sh"
 
       - name: Run installed service previews in Chromium
         timeout-minutes: 32
@@ -4798,7 +4798,7 @@ jobs:
           set -euo pipefail
           npm ci
           npm run build
-          node node_modules/playwright-core/cli.js install --with-deps chromium
+          bash "$GITHUB_WORKSPACE/.github/scripts/install-chromium.sh"
 
       - name: Run live Node, Deno and Chromium tests
         working-directory: clients/typescript
@@ -4920,7 +4920,7 @@ jobs:
 
       - name: Install Chromium for browser receipts
         if: matrix.profile == 'breg' || matrix.profile == 'casework' || matrix.profile == 'coordinator'
-        run: node clients/typescript/node_modules/playwright-core/cli.js install --with-deps chromium
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/install-chromium.sh"
 
       - name: Verify the function egress proxy
         if: matrix.profile == 'breg'
@@ -5096,7 +5096,7 @@ jobs:
           client="$GITHUB_WORKSPACE/clients/typescript"
           npm --prefix "$client" ci --ignore-scripts --no-audit --no-fund
           npm --prefix "$client" run build
-          node "$client/node_modules/playwright-core/cli.js" install --with-deps chromium
+          bash "$GITHUB_WORKSPACE/.github/scripts/install-chromium.sh"
 
       - name: Serve the preview from the chart on a k3d cluster
         timeout-minutes: 20
