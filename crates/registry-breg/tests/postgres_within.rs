@@ -1495,3 +1495,775 @@ async fn within_million_row_plan_uses_boundary_index() {
     }
     temp.cleanup().await;
 }
+
+fn claims_with_program(subject: &str, scope: &str, program: &str) -> VerifiedRequestClaims {
+    VerifiedRequestClaims::authenticated_with_actor_kind(
+        "sub",
+        subject,
+        BTreeSet::from([scope.to_owned()]),
+        None,
+        std::collections::BTreeMap::from([(
+            "program_code".to_owned(),
+            registry_breg::api::VerifiedClaimValue::direct_string(program).expect("claim"),
+        )]),
+        registry_platform_oidc::ActorKind::Human,
+    )
+    .expect("claims")
+}
+
+fn move_project() -> Value {
+    let mut project = org_within_project();
+    project["recordTypes"]["unit-assignment"]["membership"]["profiles"] = json!([
+        "case-reader",
+        "case-editor",
+        "dual-editor",
+        "unit-reader",
+        "case-mover",
+        "dual-mover"
+    ]);
+    project["recordTypes"]["case-record"]["fields"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "id": "program",
+            "type": "string",
+            "maximumLength": 32,
+            "required": true,
+            "classification": "public"
+        }));
+    project["accessProfiles"]["org-admin"]["permissions"]["records"][2]["readableFields"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("program"));
+    project["accessProfiles"]["org-admin"]["permissions"]["records"][2]["writableFields"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("program"));
+    project["accessProfiles"]["case-reader"]["permissions"]["records"][0]["readableFields"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("program"));
+    project["actions"] = json!({
+        "move-case": {
+            "execution": {
+                "mode": "proposal",
+                "proposal": {
+                    "review": {"type": "none"},
+                    "application": {"mode": "manual"},
+                    "retention": {"mode": "retain"}
+                }
+            },
+            "inputs": [
+                {"id": "case", "apiName": "case", "type": "reference", "target": "case-record", "required": true, "classification": "public"},
+                {"id": "target-unit", "apiName": "targetUnit", "type": "reference", "target": "org-unit", "required": true, "classification": "internal"},
+                {"id": "program", "apiName": "program", "type": "string", "maximumLength": 32, "required": true, "classification": "public"}
+            ],
+            "plan": {
+                "type": "fixed",
+                "effects": [{
+                    "id": "patch-case",
+                    "target": {"fromInput": "case"},
+                    "operation": "patch",
+                    "set": {
+                        "case-unit": {"fromInput": "target-unit"},
+                        "program": {"fromInput": "program"}
+                    }
+                }]
+            }
+        },
+        "move-dual-case": {
+            "execution": {
+                "mode": "proposal",
+                "proposal": {
+                    "review": {"type": "none"},
+                    "application": {"mode": "manual"},
+                    "retention": {"mode": "retain"}
+                }
+            },
+            "inputs": [
+                {"id": "dual", "apiName": "dual", "type": "reference", "target": "dual-case", "required": true, "classification": "internal"},
+                {"id": "target-origin", "apiName": "targetOrigin", "type": "reference", "target": "org-unit", "required": true, "classification": "internal"}
+            ],
+            "plan": {
+                "type": "fixed",
+                "effects": [{
+                    "id": "patch-dual",
+                    "target": {"fromInput": "dual"},
+                    "operation": "patch",
+                    "set": {
+                        "origin-unit": {"fromInput": "target-origin"}
+                    }
+                }]
+            }
+        }
+    });
+    project["accessProfiles"]["case-mover"] = json!({
+        "requiredScopes": ["case:move"],
+        "principalClaim": "sub",
+        "permissions": {
+            "actions": [{
+                "action": "move-case",
+                "operations": ["start"],
+                "targets": [
+                    {
+                        "recordType": "case-record",
+                        "rowBoundaries": [
+                            {"within": "org-unit", "fields": ["case-unit"], "membership": "unit-assignment"},
+                            {"field": "program", "claim": "program_code", "operator": "equals"}
+                        ]
+                    },
+                    {"recordType": "org-unit", "rowBoundaries": "unrestricted"}
+                ]
+            }],
+            "proposals": [{
+                "action": "move-case",
+                "operations": ["get", "list", "submit", "apply"],
+                "targets": [
+                    {
+                        "recordType": "case-record",
+                        "rowBoundaries": [
+                            {"within": "org-unit", "fields": ["case-unit"], "membership": "unit-assignment"},
+                            {"field": "program", "claim": "program_code", "operator": "equals"}
+                        ]
+                    },
+                    {"recordType": "org-unit", "rowBoundaries": "unrestricted"}
+                ]
+            }]
+        }
+    });
+    project["accessProfiles"]["dual-mover"] = json!({
+        "requiredScopes": ["dual:move"],
+        "principalClaim": "sub",
+        "permissions": {
+            "actions": [{
+                "action": "move-dual-case",
+                "operations": ["start"],
+                "targets": [
+                    {
+                        "recordType": "dual-case",
+                        "rowBoundaries": [
+                            {"within": "org-unit", "fields": ["origin-unit", "assigned-unit"], "membership": "unit-assignment"}
+                        ]
+                    },
+                    {"recordType": "org-unit", "rowBoundaries": "unrestricted"}
+                ]
+            }],
+            "proposals": [{
+                "action": "move-dual-case",
+                "operations": ["get", "list", "submit", "apply"],
+                "targets": [
+                    {
+                        "recordType": "dual-case",
+                        "rowBoundaries": [
+                            {"within": "org-unit", "fields": ["origin-unit", "assigned-unit"], "membership": "unit-assignment"}
+                        ]
+                    },
+                    {"recordType": "org-unit", "rowBoundaries": "unrestricted"}
+                ]
+            }]
+        }
+    });
+    project
+}
+
+#[test]
+fn automatic_apply_proposal_changing_within_field_is_refused_at_compile() {
+    // 1. Fixed Patch `set` on a within field with automatic application -> refused.
+    let mut fixed_auto = move_project();
+    fixed_auto["actions"]["move-case"]["execution"]["proposal"]["application"] =
+        json!({"mode": "automatic"});
+    let codes = compile_error_codes(fixed_auto);
+    assert!(
+        codes.contains(&"breg.action.within-field-requires-manual-apply".to_owned()),
+        "expected breg.action.within-field-requires-manual-apply for fixed set, got {codes:?}"
+    );
+
+    // 2. Fixed Patch `clear` on an optional within field with automatic application -> refused.
+    let mut clear_auto = org_within_project();
+    clear_auto["recordTypes"]["case-record"]["fields"][2]["required"] = json!(false);
+    clear_auto["actions"] = json!({
+        "clear-case-unit": {
+            "execution": {
+                "mode": "proposal",
+                "proposal": {
+                    "review": {"type": "none"},
+                    "application": {"mode": "automatic"},
+                    "retention": {"mode": "retain"}
+                }
+            },
+            "inputs": [
+                {"id": "case", "apiName": "case", "type": "reference", "target": "case-record", "required": true, "classification": "public"}
+            ],
+            "plan": {
+                "type": "fixed",
+                "effects": [{
+                    "id": "clear-unit",
+                    "target": {"fromInput": "case"},
+                    "operation": "patch",
+                    "clear": ["case-unit"]
+                }]
+            }
+        }
+    });
+    let codes = compile_error_codes(clear_auto);
+    assert!(
+        codes.contains(&"breg.action.within-field-requires-manual-apply".to_owned()),
+        "expected breg.action.within-field-requires-manual-apply for fixed clear, got {codes:?}"
+    );
+
+    // 3. Scripted Patch `writes` ceiling on a within field with automatic application -> refused.
+    let mut scripted_auto = org_within_project();
+    scripted_auto["actionPlans"] = json!({
+        "move-fn": {
+            "runtime": "rhai",
+            "source": "plans/move.rhai",
+            "entrypoint": "plan",
+            "abi": "registry.action-plan/v1",
+            "capabilities": []
+        }
+    });
+    scripted_auto["actions"] = json!({
+        "move-case-scripted": {
+            "execution": {
+                "mode": "proposal",
+                "proposal": {
+                    "review": {"type": "none"},
+                    "application": {"mode": "automatic"},
+                    "retention": {"mode": "retain"}
+                }
+            },
+            "inputs": [
+                {"id": "case", "apiName": "case", "type": "reference", "target": "case-record", "required": true, "classification": "public"},
+                {"id": "target-unit", "apiName": "targetUnit", "type": "reference", "target": "org-unit", "required": true, "classification": "internal"}
+            ],
+            "plan": {
+                "type": "scripted",
+                "actionPlan": "move-fn",
+                "inputs": ["case", "target-unit"],
+                "writes": [{
+                    "id": "case",
+                    "target": {"fromInput": "case"},
+                    "operation": "patch",
+                    "fields": ["case-unit"]
+                }]
+            }
+        }
+    });
+    let codes = compile_error_codes(scripted_auto);
+    assert!(
+        codes.contains(&"breg.action.within-field-requires-manual-apply".to_owned()),
+        "expected breg.action.within-field-requires-manual-apply for scripted write, got {codes:?}"
+    );
+
+    // 4. Manual application compiles cleanly.
+    let _ = compile_value(move_project());
+
+    // 5. Immediate Action patching a within field still compiles cleanly.
+    let mut immediate_move = org_within_project();
+    immediate_move["actions"] = json!({
+        "move-case-now": {
+            "execution": {"mode": "immediate"},
+            "inputs": [
+                {"id": "case", "apiName": "case", "type": "reference", "target": "case-record", "required": true, "classification": "public"},
+                {"id": "target-unit", "apiName": "targetUnit", "type": "reference", "target": "org-unit", "required": true, "classification": "internal"}
+            ],
+            "plan": {
+                "type": "fixed",
+                "effects": [{
+                    "id": "patch-case",
+                    "target": {"fromInput": "case"},
+                    "operation": "patch",
+                    "set": {"case-unit": {"fromInput": "target-unit"}}
+                }]
+            }
+        }
+    });
+    immediate_move["accessProfiles"]["org-admin"]["permissions"]["actions"] = json!([{
+        "action": "move-case-now",
+        "operations": ["invoke"],
+        "targets": [
+            {"recordType": "case-record", "rowBoundaries": "unrestricted"},
+            {"recordType": "org-unit", "rowBoundaries": "unrestricted"}
+        ]
+    }]);
+    let _ = compile_value(immediate_move);
+
+    // 6. Automatic-Apply Proposal patching only a non-within field still compiles cleanly.
+    let mut auto_title = org_within_project();
+    auto_title["actions"] = json!({
+        "retitle-case": {
+            "execution": {
+                "mode": "proposal",
+                "proposal": {
+                    "review": {"type": "none"},
+                    "application": {"mode": "automatic"},
+                    "retention": {"mode": "retain"}
+                }
+            },
+            "inputs": [
+                {"id": "case", "apiName": "case", "type": "reference", "target": "case-record", "required": true, "classification": "public"},
+                {"id": "title", "apiName": "title", "type": "string", "maximumLength": 64, "required": true, "classification": "public"}
+            ],
+            "plan": {
+                "type": "fixed",
+                "effects": [{
+                    "id": "patch-title",
+                    "target": {"fromInput": "case"},
+                    "operation": "patch",
+                    "set": {"title": {"fromInput": "title"}}
+                }]
+            }
+        }
+    });
+    auto_title["accessProfiles"]["org-admin"]["permissions"]["actions"] = json!([{
+        "action": "retitle-case",
+        "operations": ["start"],
+        "targets": [
+            {"recordType": "case-record", "rowBoundaries": "unrestricted"}
+        ]
+    }]);
+    auto_title["accessProfiles"]["org-admin"]["permissions"]["proposals"] = json!([{
+        "action": "retitle-case",
+        "operations": ["get", "list", "submit", "apply"],
+        "targets": [
+            {"recordType": "case-record", "rowBoundaries": "unrestricted"}
+        ]
+    }]);
+    let _ = compile_value(auto_title);
+}
+
+#[tokio::test]
+async fn manual_apply_move_proposal_requires_applier_above_both_ends() {
+    let registry = compile_value(move_project());
+    let admin = claims_for("admin-user", "org:admin");
+    let fixture =
+        client_http::ClientFixture::start_with_pool(registry, admin.clone(), 4, |m| m).await;
+    let mut router = registry_breg::api::router(fixture.service());
+
+    // Hierarchy: ministry -> (dept-a -> unit-a1, dept-b -> unit-b1, shared-unit)
+    let (ministry, _) = create_record(
+        &mut router,
+        admin.clone(),
+        "org-admin",
+        "org-units",
+        json!({"name": "Ministry"}),
+    )
+    .await;
+    let (dept_a, _) = create_record(
+        &mut router,
+        admin.clone(),
+        "org-admin",
+        "org-units",
+        json!({"name": "Dept A", "parentUnit": ministry}),
+    )
+    .await;
+    let (unit_a1, _) = create_record(
+        &mut router,
+        admin.clone(),
+        "org-admin",
+        "org-units",
+        json!({"name": "Unit A1", "parentUnit": dept_a}),
+    )
+    .await;
+    let (dept_b, _) = create_record(
+        &mut router,
+        admin.clone(),
+        "org-admin",
+        "org-units",
+        json!({"name": "Dept B", "parentUnit": ministry}),
+    )
+    .await;
+    let (unit_b1, _) = create_record(
+        &mut router,
+        admin.clone(),
+        "org-admin",
+        "org-units",
+        json!({"name": "Unit B1", "parentUnit": dept_b}),
+    )
+    .await;
+    let (shared_unit, _) = create_record(
+        &mut router,
+        admin.clone(),
+        "org-admin",
+        "org-units",
+        json!({"name": "Shared Unit", "parentUnit": ministry}),
+    )
+    .await;
+
+    // Assignments: alice -> (dept-a, shared-unit), bob -> dept-b, director -> ministry
+    for (subject, unit) in [
+        ("alice", &dept_a),
+        ("alice", &shared_unit),
+        ("bob", &dept_b),
+        ("director", &ministry),
+    ] {
+        create_record(
+            &mut router,
+            admin.clone(),
+            "org-admin",
+            "unit-assignments",
+            json!({"unit": unit, "subject": subject, "active": true}),
+        )
+        .await;
+    }
+
+    // Seed case-record in unit-a1 with program = "alpha" (revision 1).
+    let (case_id, _) = create_record(
+        &mut router,
+        admin.clone(),
+        "org-admin",
+        "cases",
+        json!({
+            "code": "M-1",
+            "title": "Movable Case",
+            "caseUnit": unit_a1,
+            "recordedOn": "2026-06-01",
+            "active": true,
+            "program": "alpha"
+        }),
+    )
+    .await;
+
+    let alice_mover = claims_with_program("alice", "case:move", "alpha");
+    let bob_mover = claims_with_program("bob", "case:move", "alpha");
+    let director_mover = claims_with_program("director", "case:move", "alpha");
+    let alice_reader = claims_for("alice", "case:read");
+    let bob_reader = claims_for("bob", "case:read");
+
+    // 1. bob (dept-b) cannot start a move on a unit-a1 record.
+    let bob_start = call_api(
+        &mut router,
+        bob_mover.clone(),
+        "case-mover",
+        Method::POST,
+        "/v1/actions/move-case/proposals",
+        None,
+        Some(json!({"input": {"case": case_id, "targetUnit": unit_b1, "program": "alpha"}})),
+    )
+    .await;
+    assert!(
+        matches!(
+            bob_start.status,
+            StatusCode::NOT_FOUND | StatusCode::FORBIDDEN | StatusCode::PRECONDITION_FAILED
+        ),
+        "bob start should be refused: {} {}",
+        bob_start.status,
+        bob_start.body
+    );
+
+    // 2. alice (dept-a, program_code = "alpha") cannot submit a move that violates
+    //    the non-within claim boundary on the after-state (program = "beta").
+    let bad_claim_start = call_api(
+        &mut router,
+        alice_mover.clone(),
+        "case-mover",
+        Method::POST,
+        "/v1/actions/move-case/proposals",
+        None,
+        Some(json!({"input": {"case": case_id, "targetUnit": unit_b1, "program": "beta"}})),
+    )
+    .await;
+    assert_eq!(
+        bad_claim_start.status,
+        StatusCode::CREATED,
+        "{}",
+        bad_claim_start.body
+    );
+    let bad_id = bad_claim_start.body["id"].as_str().unwrap().to_owned();
+    let bad_etag = bad_claim_start.etag.expect("etag");
+    let bad_submit = call_api(
+        &mut router,
+        alice_mover.clone(),
+        "case-mover",
+        Method::POST,
+        &format!("/v1/proposals/{bad_id}/submit"),
+        Some(&bad_etag),
+        Some(json!({})),
+    )
+    .await;
+    assert!(
+        !bad_submit.status.is_success(),
+        "submit violating non-within claim boundary must be refused: {} {}",
+        bad_submit.status,
+        bad_submit.body
+    );
+
+    // 3. alice (dept-a, program_code = "alpha") starts and submits unit-a1 -> unit-b1.
+    let start = call_api(
+        &mut router,
+        alice_mover.clone(),
+        "case-mover",
+        Method::POST,
+        "/v1/actions/move-case/proposals",
+        None,
+        Some(json!({"input": {"case": case_id, "targetUnit": unit_b1, "program": "alpha"}})),
+    )
+    .await;
+    assert_eq!(start.status, StatusCode::CREATED, "{}", start.body);
+    let prop_id = start.body["id"].as_str().unwrap().to_owned();
+    let prop_etag = start.etag.expect("etag");
+
+    let submit = call_api(
+        &mut router,
+        alice_mover.clone(),
+        "case-mover",
+        Method::POST,
+        &format!("/v1/proposals/{prop_id}/submit"),
+        Some(&prop_etag),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(submit.status, StatusCode::OK, "{}", submit.body);
+    let submit_etag = submit.etag.expect("submit etag");
+    let submission_version = submit.body["submissionVersion"].as_u64().unwrap();
+    let effect_digest = submit.body["effectDigest"].as_str().unwrap().to_owned();
+    let apply_body = json!({
+        "submissionVersion": submission_version,
+        "effectDigest": effect_digest
+    });
+
+    // 4. alice (dept-a) cannot apply (new node unit-b1 is outside her reach).
+    let alice_apply = call_api(
+        &mut router,
+        alice_mover.clone(),
+        "case-mover",
+        Method::POST,
+        &format!("/v1/proposals/{prop_id}/apply"),
+        Some(&submit_etag),
+        Some(apply_body.clone()),
+    )
+    .await;
+    assert!(
+        !alice_apply.status.is_success(),
+        "alice apply must be refused: {} {}",
+        alice_apply.status,
+        alice_apply.body
+    );
+
+    // 5. bob (dept-b) cannot apply (old node unit-a1 is outside his reach).
+    let bob_get_prop = call_api(
+        &mut router,
+        bob_mover.clone(),
+        "case-mover",
+        Method::GET,
+        &format!("/v1/proposals/{prop_id}"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(
+        bob_get_prop.status,
+        StatusCode::NOT_FOUND,
+        "{}",
+        bob_get_prop.body
+    );
+    let bob_apply = call_api(
+        &mut router,
+        bob_mover.clone(),
+        "case-mover",
+        Method::POST,
+        &format!("/v1/proposals/{prop_id}/apply"),
+        Some(&submit_etag),
+        Some(apply_body.clone()),
+    )
+    .await;
+    assert!(
+        !bob_apply.status.is_success(),
+        "bob apply must be refused: {} {}",
+        bob_apply.status,
+        bob_apply.body
+    );
+
+    // 6. director (ministry, above both ends) fetches the proposal for its own
+    //    ETag and applies successfully.
+    let director_get_prop = call_api(
+        &mut router,
+        director_mover.clone(),
+        "case-mover",
+        Method::GET,
+        &format!("/v1/proposals/{prop_id}"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(
+        director_get_prop.status,
+        StatusCode::OK,
+        "{}",
+        director_get_prop.body
+    );
+    let director_etag = director_get_prop.etag.expect("director etag");
+    let director_apply = call_api(
+        &mut router,
+        director_mover.clone(),
+        "case-mover",
+        Method::POST,
+        &format!("/v1/proposals/{prop_id}/apply"),
+        Some(&director_etag),
+        Some(apply_body),
+    )
+    .await;
+    assert_eq!(
+        director_apply.status,
+        StatusCode::OK,
+        "submit={} alice_apply=({},{}) bob_apply=({},{}) director_apply={}",
+        submit.body,
+        alice_apply.status,
+        alice_apply.body,
+        bob_apply.status,
+        bob_apply.body,
+        director_apply.body
+    );
+
+    // 7. Post-move reads: bob sees current rev 2; alice gets 404 on current and still sees rev 1.
+    let bob_get = call_api(
+        &mut router,
+        bob_reader.clone(),
+        "case-reader",
+        Method::GET,
+        &format!("/v1/records/cases/{case_id}"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(bob_get.status, StatusCode::OK, "{}", bob_get.body);
+    assert_eq!(
+        bob_get.body["data"]["domainData"]["caseUnit"], unit_b1,
+        "{}",
+        bob_get.body
+    );
+
+    let alice_get = call_api(
+        &mut router,
+        alice_reader.clone(),
+        "case-reader",
+        Method::GET,
+        &format!("/v1/records/cases/{case_id}"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(
+        alice_get.status,
+        StatusCode::NOT_FOUND,
+        "{}",
+        alice_get.body
+    );
+
+    let alice_revs = call_api(
+        &mut router,
+        alice_reader.clone(),
+        "case-reader",
+        Method::GET,
+        &format!("/v1/records/cases/{case_id}/revisions"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(alice_revs.status, StatusCode::OK, "{}", alice_revs.body);
+    let items = alice_revs.body["items"].as_array().expect("items");
+    assert_eq!(items.len(), 1, "{}", alice_revs.body);
+    assert_eq!(items[0]["revisionId"], "1");
+
+    // 8. Multi-field within move: alice holds dept-a and shared-unit, record starts at
+    //    (unit-a1, shared-unit) and moves origin-unit to unit-b1 while keeping
+    //    assigned-unit = shared-unit. alice may Submit, MUST NOT Apply, director MAY Apply.
+    let (dual_id, _) = create_record(
+        &mut router,
+        admin.clone(),
+        "org-admin",
+        "dual-cases",
+        json!({"title": "Dual Move", "originUnit": unit_a1, "assignedUnit": shared_unit}),
+    )
+    .await;
+    let alice_dual = claims_for("alice", "dual:move");
+    let director_dual = claims_for("director", "dual:move");
+    let dual_start = call_api(
+        &mut router,
+        alice_dual.clone(),
+        "dual-mover",
+        Method::POST,
+        "/v1/actions/move-dual-case/proposals",
+        None,
+        Some(json!({"input": {"dual": dual_id, "targetOrigin": unit_b1}})),
+    )
+    .await;
+    assert_eq!(
+        dual_start.status,
+        StatusCode::CREATED,
+        "{}",
+        dual_start.body
+    );
+    let dual_prop_id = dual_start.body["id"].as_str().unwrap().to_owned();
+    let dual_etag = dual_start.etag.expect("dual etag");
+
+    let dual_submit = call_api(
+        &mut router,
+        alice_dual.clone(),
+        "dual-mover",
+        Method::POST,
+        &format!("/v1/proposals/{dual_prop_id}/submit"),
+        Some(&dual_etag),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(dual_submit.status, StatusCode::OK, "{}", dual_submit.body);
+    let dual_submit_etag = dual_submit.etag.expect("dual submit etag");
+    let dual_apply_body = json!({
+        "submissionVersion": dual_submit.body["submissionVersion"].as_u64().unwrap(),
+        "effectDigest": dual_submit.body["effectDigest"].as_str().unwrap()
+    });
+
+    let alice_dual_apply = call_api(
+        &mut router,
+        alice_dual,
+        "dual-mover",
+        Method::POST,
+        &format!("/v1/proposals/{dual_prop_id}/apply"),
+        Some(&dual_submit_etag),
+        Some(dual_apply_body.clone()),
+    )
+    .await;
+    assert!(
+        !alice_dual_apply.status.is_success(),
+        "alice must not apply multi-field move leaving origin-unit outside reach: {} {}",
+        alice_dual_apply.status,
+        alice_dual_apply.body
+    );
+
+    let director_dual_get = call_api(
+        &mut router,
+        director_dual.clone(),
+        "dual-mover",
+        Method::GET,
+        &format!("/v1/proposals/{dual_prop_id}"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(
+        director_dual_get.status,
+        StatusCode::OK,
+        "{}",
+        director_dual_get.body
+    );
+    let director_dual_etag = director_dual_get.etag.expect("director dual etag");
+    let director_dual_apply = call_api(
+        &mut router,
+        director_dual,
+        "dual-mover",
+        Method::POST,
+        &format!("/v1/proposals/{dual_prop_id}/apply"),
+        Some(&director_dual_etag),
+        Some(dual_apply_body),
+    )
+    .await;
+    assert_eq!(
+        director_dual_apply.status,
+        StatusCode::OK,
+        "{}",
+        director_dual_apply.body
+    );
+
+    fixture.finish().await;
+}

@@ -3641,19 +3641,63 @@ impl MutationTransaction {
             }
         }
         let mut candidate_refusal = None;
+        let mut target_after_keys = Vec::with_capacity(targets.len());
         for target in &targets {
-            if !admit(
-                &target.entity_id,
-                &keys_for_row(
-                    authority.target_membership(&target.entity_id),
-                    None,
-                    &target.after,
-                ),
-            ) {
+            let after_keys = keys_for_row(
+                authority.target_membership(&target.entity_id),
+                None,
+                &target.after,
+            );
+            let admitted = admit(&target.entity_id, &after_keys);
+            if !admitted {
                 if target.operation != Operation::Patch {
                     candidate_refusal = Some(MutationError::MembershipPreconditionFailed);
                 } else if candidate_refusal.is_none() {
                     candidate_refusal = Some(MutationError::MembershipWriteOutsideBoundary);
+                }
+            }
+            target_after_keys.push((admitted, after_keys));
+        }
+        for (target, (admitted, after_keys)) in targets.iter().zip(target_after_keys) {
+            if !admitted || target.operation != Operation::Patch {
+                continue;
+            }
+            let Some(before_keys) = observed.get(&(target.entity_id.clone(), target.record_id))
+            else {
+                continue;
+            };
+            let boundaries = authority.target_membership(&target.entity_id);
+            for ((boundary, before_field_keys), after_field_keys) in
+                boundaries.iter().zip(before_keys).zip(&after_keys)
+            {
+                if !boundary.is_within() {
+                    continue;
+                }
+                let helper = crate::membership::within_target_function_name(
+                    profile,
+                    &boundary.membership_entity,
+                );
+                for (before_key, after_key) in before_field_keys.iter().zip(after_field_keys) {
+                    if before_key != after_key {
+                        let before_ok = before_key.is_none_or(|key| {
+                            locks.locked_row(profile, boundary, Some(key)).is_some()
+                        });
+                        let after_ok = after_key.is_some_and(|key| {
+                            locks.locked_row(profile, boundary, Some(key)).is_some()
+                        });
+                        if !before_ok || !after_ok {
+                            candidate_refusal
+                                .get_or_insert(MutationError::MembershipWriteOutsideBoundary);
+                        } else {
+                            for key in before_key.iter().copied().chain(*after_key) {
+                                proofs.insert((helper.clone(), key));
+                                sources.insert(boundary.membership_entity.clone());
+                                if let Some(row) = locks.locked_row(profile, boundary, Some(key)) {
+                                    audited.insert(row);
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

@@ -296,6 +296,11 @@ pub(crate) async fn authorize_candidates_before_allocation(
             }
         }
     }
+    let manual_apply = matches!(
+        &resolved.action.execution,
+        crate::model::CompiledActionExecution::Proposal { proposal }
+            if !proposal.application.is_automatic()
+    );
     for ((entity, id), snapshot) in &patches {
         if !authority
             .authorizes_snapshot(&registry.entities()[entity], *id, snapshot)
@@ -303,14 +308,28 @@ pub(crate) async fn authorize_candidates_before_allocation(
         {
             return Err(MutationError::PreconditionFailed);
         }
-        probe_action_memberships(
-            tx,
-            profile,
-            authority.target_membership(entity),
-            Some(*id),
-            snapshot,
-        )
-        .await?;
+        let boundaries = authority.target_membership(entity);
+        if manual_apply {
+            let before = &bases[&(entity.clone(), *id)].1;
+            let checked: Vec<_> = boundaries
+                .iter()
+                .filter(|boundary| {
+                    if !boundary.is_within() {
+                        return true;
+                    }
+                    let changed = boundary.target_fields().into_iter().any(|field_id| {
+                        field_id != crate::membership::CANONICAL_ID
+                            && before.get(field_id).filter(|v| !v.is_null())
+                                != snapshot.get(field_id).filter(|v| !v.is_null())
+                    });
+                    !changed
+                })
+                .cloned()
+                .collect();
+            probe_action_memberships(tx, profile, &checked, Some(*id), snapshot).await?;
+        } else {
+            probe_action_memberships(tx, profile, boundaries, Some(*id), snapshot).await?;
+        }
     }
     Ok(patches)
 }

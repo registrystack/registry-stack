@@ -315,8 +315,8 @@ fn shape_is_refused(entry: Value) {
     assert_eq!(
         diagnostic.message,
         format!(
-            "expected a claim, fixed-value, or membership row boundary (line {}, column {}); \
-             next: Write exactly one of claim, value, and membership. Use operator: equals for a fixed value.",
+            "expected a claim, fixed-value, membership, or within row boundary (line {}, column {}); \
+             next: Write exactly one of claim, value, membership, or within+fields+membership. Use operator: equals for a fixed value.",
             position.line, position.column
         )
     );
