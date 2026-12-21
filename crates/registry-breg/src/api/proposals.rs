@@ -2147,7 +2147,7 @@ async fn guard_failure_response(
         &failure.input,
         &observed.current,
         &service.registry,
-        time::OffsetDateTime::now_utc(),
+        failure.evaluated_at,
     ) {
         return concealed_guard();
     }

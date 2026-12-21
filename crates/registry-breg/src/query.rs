@@ -23,6 +23,7 @@ pub const MAX_OPAQUE_VALUE_BYTES: usize = 4096;
 pub const MAX_CURSOR_TOKEN_BYTES: usize = 10_978;
 pub const MAX_TOP: u32 = 100;
 pub const MAX_BBOX_PARAMETER_BYTES: usize = 256;
+pub const MAX_INCLUDED_ACTIONS: usize = 8;
 
 #[derive(Clone, Eq, PartialEq)]
 pub struct ParsedReadQuery {
@@ -56,6 +57,8 @@ pub struct ReadQueryOptions {
     pub top: Option<u32>,
     pub count: Option<bool>,
     pub bbox: Option<BboxClause>,
+    pub include_actions: bool,
+    pub actions: Option<Vec<String>>,
 }
 
 #[derive(Clone, Eq, PartialEq)]
@@ -227,6 +230,8 @@ impl fmt::Debug for ReadQueryOptions {
             .field("top", &self.top)
             .field("count", &self.count)
             .field("bbox", &self.bbox)
+            .field("include_actions", &self.include_actions)
+            .field("actions", &self.actions.as_ref().map(|a| a.len()))
             .finish()
     }
 }
@@ -352,6 +357,8 @@ impl ReadQueryOptions {
             || self.top.is_some()
             || self.count.is_some()
             || self.bbox.is_some()
+            || self.include_actions
+            || self.actions.is_some()
     }
 
     fn push_canonical(&self, output: &mut String) {
@@ -384,6 +391,19 @@ impl ReadQueryOptions {
         match &self.bbox {
             Some(bbox) => bbox.push_canonical(output),
             None => output.push_str("none"),
+        }
+        if self.include_actions {
+            output.push_str(";include=actions");
+        }
+        if let Some(actions) = &self.actions {
+            output.push_str(";actions=[");
+            for (index, action) in actions.iter().enumerate() {
+                if index > 0 {
+                    output.push(',');
+                }
+                push_atom(output, "id", action);
+            }
+            output.push(']');
         }
     }
 }
@@ -623,7 +643,7 @@ where
 }
 
 /// The fixed query parameter names a refusal may name as its location.
-pub const QUERY_PARAMETERS: [&str; 11] = [
+pub const QUERY_PARAMETERS: [&str; 13] = [
     "$select",
     "$filter",
     "$orderby",
@@ -635,6 +655,8 @@ pub const QUERY_PARAMETERS: [&str; 11] = [
     "validAt",
     "limit",
     "cursor",
+    "include",
+    "actions",
 ];
 
 /// The fixed name of `key`, when a refusal while reading it is its own.
@@ -708,7 +730,9 @@ where
                 ensure_absent(valid_at.is_none()).map_err(located)?;
                 valid_at = Some(parse_bounded_scalar(value).map_err(located)?);
             }
-            "asOf" | "recordedAsOf" => return Err(located(QueryParseError::DisallowedOption)),
+            "asOf" | "recordedAsOf" | "include" | "actions" => {
+                return Err(located(QueryParseError::DisallowedOption));
+            }
             _ => builder.apply(key, value).map_err(located)?,
         }
     }
@@ -739,6 +763,8 @@ struct QueryBuilder {
     top: Option<u32>,
     count: Option<bool>,
     bbox: Option<BboxClause>,
+    include: Option<()>,
+    actions: Option<Vec<String>>,
     skiptoken: Option<String>,
 }
 
@@ -780,6 +806,17 @@ impl QueryBuilder {
                 ensure_absent(self.bbox.is_none())?;
                 self.bbox = Some(parse_bbox(value)?);
             }
+            "include" => {
+                ensure_absent(self.include.is_none())?;
+                if value != "actions" {
+                    return Err(QueryParseError::InvalidValue);
+                }
+                self.include = Some(());
+            }
+            "actions" => {
+                ensure_absent(self.actions.is_none())?;
+                self.actions = Some(parse_actions(value)?);
+            }
             "cursor" => {
                 ensure_absent(self.skiptoken.is_none())?;
                 self.skiptoken = Some(parse_opaque_value(value, MAX_CURSOR_TOKEN_BYTES)?);
@@ -804,10 +841,21 @@ impl QueryBuilder {
     /// supplied cursor parameter.
     fn finish_located(self) -> Result<ParsedReadQuery, (QueryParseError, Option<&'static str>)> {
         let cursor_parameter = self.cursor_parameter();
-        self.finish().map_err(|error| (error, cursor_parameter))
+        let actions_without_include = self.actions.is_some() && self.include.is_none();
+        self.finish().map_err(|error| {
+            let location = if actions_without_include && cursor_parameter.is_none() {
+                Some("actions")
+            } else {
+                cursor_parameter
+            };
+            (error, location)
+        })
     }
 
     fn finish(self) -> Result<ParsedReadQuery, QueryParseError> {
+        if self.actions.is_some() && self.include.is_none() {
+            return Err(QueryParseError::ConflictingOptions);
+        }
         let options = ReadQueryOptions {
             select: self.select,
             filter: self.filter,
@@ -815,6 +863,8 @@ impl QueryBuilder {
             top: self.top,
             count: self.count,
             bbox: self.bbox,
+            include_actions: self.include.is_some(),
+            actions: self.actions,
         };
         let mode = match self.skiptoken {
             Some(token) => {
@@ -900,6 +950,27 @@ fn parse_count(value: &str) -> Result<bool, QueryParseError> {
         "false" => Ok(false),
         _ => Err(QueryParseError::InvalidValue),
     }
+}
+
+fn parse_actions(value: &str) -> Result<Vec<String>, QueryParseError> {
+    if value.is_empty() {
+        return Err(QueryParseError::InvalidValue);
+    }
+    let mut actions = Vec::new();
+    let mut seen = BTreeSet::new();
+    for action_id in value.split(',') {
+        if actions.len() >= MAX_INCLUDED_ACTIONS {
+            return Err(QueryParseError::QueryTooComplex);
+        }
+        if action_id.is_empty() || !valid_config_identifier(action_id) {
+            return Err(QueryParseError::InvalidValue);
+        }
+        if !seen.insert(action_id) {
+            return Err(QueryParseError::DuplicateOption);
+        }
+        actions.push(action_id.to_owned());
+    }
+    Ok(actions)
 }
 
 fn parse_bbox(value: &str) -> Result<BboxClause, QueryParseError> {
@@ -2422,5 +2493,88 @@ mod tests {
         let mut output = String::new();
         filter.push_canonical(&mut output);
         output
+    }
+
+    #[test]
+    fn include_and_actions_validate_strictly() {
+        let get = parse([("include", "actions")]).expect("include=actions parses");
+        let ParsedReadQueryMode::Query(options) = &get.mode else {
+            panic!("query mode expected");
+        };
+        assert!(options.include_actions);
+        assert_eq!(options.actions, None);
+        assert!(get.canonical().contains(";include=actions"));
+
+        let list = parse([("include", "actions"), ("actions", "approve,reject")])
+            .expect("include=actions with actions parses");
+        let ParsedReadQueryMode::Query(options) = &list.mode else {
+            panic!("query mode expected");
+        };
+        assert!(options.include_actions);
+        assert_eq!(
+            options.actions.as_deref(),
+            Some(&["approve".to_owned(), "reject".to_owned()][..])
+        );
+        assert!(!format!("{list:?}").contains("approve"));
+
+        assert_eq!(
+            parse([("include", "other")]),
+            Err(QueryParseError::InvalidValue)
+        );
+        assert_eq!(
+            parse([("include", "actions"), ("include", "actions")]),
+            Err(QueryParseError::DuplicateOption)
+        );
+        assert_eq!(
+            parse_read_query_located([("actions", "approve")]),
+            Err((QueryParseError::ConflictingOptions, Some("actions")))
+        );
+        assert_eq!(
+            parse([("include", "actions"), ("actions", "")]),
+            Err(QueryParseError::InvalidValue)
+        );
+        assert_eq!(
+            parse([("include", "actions"), ("actions", "approve,")]),
+            Err(QueryParseError::InvalidValue)
+        );
+        assert_eq!(
+            parse([("include", "actions"), ("actions", "approve,approve")]),
+            Err(QueryParseError::DuplicateOption)
+        );
+        assert_eq!(
+            parse([
+                ("include", "actions"),
+                ("actions", "a1,a2"),
+                ("actions", "a3"),
+            ]),
+            Err(QueryParseError::DuplicateOption)
+        );
+        let too_many = (0..=MAX_INCLUDED_ACTIONS)
+            .map(|i| format!("a{i}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        assert_eq!(
+            parse_read_query([("include", "actions"), ("actions", too_many.as_str())]),
+            Err(QueryParseError::QueryTooComplex)
+        );
+        assert_eq!(
+            parse([("cursor", "opaque"), ("include", "actions")]),
+            Err(QueryParseError::ConflictingOptions)
+        );
+        assert_eq!(
+            parse_snapshot_query([("include", "actions")]),
+            Err(QueryParseError::DisallowedOption)
+        );
+        assert_eq!(
+            parse_snapshot_query([("actions", "approve")]),
+            Err(QueryParseError::DisallowedOption)
+        );
+        assert!(
+            !parse([] as [(&str, &str); 0])
+                .unwrap()
+                .canonical()
+                .contains("include="),
+            "absent include=actions must leave canonical query unchanged"
+        );
     }
 }

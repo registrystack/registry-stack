@@ -2,6 +2,7 @@
 
 //! PostgreSQL-only runtime and migration safety kernel.
 
+pub(crate) mod availability;
 mod baseline;
 pub(crate) mod cancellation;
 pub(crate) mod catalog;

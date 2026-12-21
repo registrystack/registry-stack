@@ -2175,7 +2175,7 @@ impl MutationTransaction {
                         // inputs of `writableInputs` are not among them:
                         // Submit writes no input, and another role may have
                         // set one the submitter cannot write.
-                        let trusted_now = time::OffsetDateTime::now_utc();
+                        let trusted_now = input.correlation.request_instant();
                         super::check_action_input_constraints(tx, action, values).await?;
                         super::check_action_input_field_rules(
                             action,
@@ -2752,6 +2752,7 @@ impl MutationTransaction {
                                 input.authority,
                                 frozen,
                                 admission,
+                                input.correlation.request_instant(),
                             )
                             .await?;
                             if let Some(error) = membership
@@ -3822,11 +3823,11 @@ impl MutationTransaction {
         authority: &ProposalAuthority,
         frozen: &crate::proposal_workflow::ProposalSnapshot,
         admission: Option<crate::proposal_retention::SubmissionAdmission>,
+        trusted_now: time::OffsetDateTime,
     ) -> Result<(), MutationError> {
         if !frozen.requires_current_evaluation_contract() {
             return Err(MutationError::ProposalEvaluationContractRetired);
         }
-        let trusted_now = time::OffsetDateTime::now_utc();
         let preconditions = frozen.application_preconditions();
         admit_frozen_rules(
             admission,
@@ -6456,6 +6457,7 @@ async fn verify_guard_sql(
                 record_id,
                 guard: guard.clone(),
                 input: input.clone(),
+                evaluated_at: now,
             },
         )))
     }

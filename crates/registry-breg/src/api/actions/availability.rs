@@ -1,62 +1,178 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! A target-local observation, never a reservation or an authorization grant.
-//! Use the ordinary GET path so row, membership, disclosure and audit decisions
-//! remain owned by the existing read service. No action program runs here.
+//! Read-only dry-run Action availability (#3524 D1-D7, D10).
+//!
+//! Never reserves a record, never grants authority, and never invokes external
+//! Evidence. Authority runs first and refuses with 403 or concealed 404
+//! whatever guards decide. Every dry-run SQL query executes inside a
+//! `READ ONLY`, `READ COMMITTED` transaction under the shared advisory fence
+//! and always rolls back.
 
 use super::*;
-use crate::contract::FieldTypeSource;
-use crate::postgres::ActionTargetMembershipObservation;
+use crate::action_handler::{ActionHandlerError, ActionHandlerOutcome};
+use crate::contract::{ConstraintSource, FieldTypeSource};
+use crate::model::{
+    CompiledAction, CompiledActionExecution, CompiledCommitGuard, CompiledPlanEffect,
+    CompiledPlanMutation, CompiledPlanTargetBinding, CompiledPlanValue, DisclosureWithhold,
+};
+use crate::postgres::availability::{
+    begin_availability_read_transaction, check_candidate_record_rules_readonly,
+    is_non_jsonb_field, observe_target_guards_and_row, AvailabilityReadError,
+};
+use crate::postgres::{ActionClaimContext, ActionTargetMembershipObservation, ClaimContext};
 
-pub(super) enum Availability {
-    Satisfied {
-        revision: u64,
-    },
-    NotSatisfied {
-        revision: u64,
-        guard_reason: Option<String>,
-        guard_label: Option<String>,
-    },
-    InputRequired {
-        revision: u64,
-        inputs: BTreeSet<String>,
-    },
+/// Maximum number of Actions evaluated inline by `GET /v1/records/{type}/{id}?include=actions`.
+const MAX_INLINE_RECORD_ACTIONS: usize = 32;
+
+/// Bounded per-request CPU deadline for dry-run Rhai plan evaluation.
+const DRY_RUN_PLAN_BUDGET: std::time::Duration = std::time::Duration::from_secs(5);
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(super) enum AvailabilityStage {
+    Authority,
+    Guards,
+    InputRules,
+    Plan,
+    RecordRules,
+    WriteBoundary,
+    Uniqueness,
+    Identifiers,
+    Attachments,
+    Evidence,
+}
+
+impl AvailabilityStage {
+    pub(super) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Authority => "authority",
+            Self::Guards => "guards",
+            Self::InputRules => "input-rules",
+            Self::Plan => "plan",
+            Self::RecordRules => "record-rules",
+            Self::WriteBoundary => "write-boundary",
+            Self::Uniqueness => "uniqueness",
+            Self::Identifiers => "identifiers",
+            Self::Attachments => "attachments",
+            Self::Evidence => "evidence",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum NotCheckedReason {
+    DryRun,
+    ExternalCall,
+    EarlierRefusal,
     NotDisclosed,
+    InputRequired,
+}
+
+impl NotCheckedReason {
+    pub(super) const fn as_str(self) -> &'static str {
+        match self {
+            Self::DryRun => "dry-run",
+            Self::ExternalCall => "external-call",
+            Self::EarlierRefusal => "earlier-refusal",
+            Self::NotDisclosed => "not-disclosed",
+            Self::InputRequired => "input-required",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum AvailabilityReason {
+    GuardNotSatisfied,
+    InputRuleFailed,
+    PlanRefused,
+    RecordRuleFailed,
+    OutsideBoundary,
+    InputRequired,
+    NotDisclosed,
+    ExternalCall,
+}
+
+impl AvailabilityReason {
+    pub(super) const fn as_str(self) -> &'static str {
+        match self {
+            Self::GuardNotSatisfied => "guard-not-satisfied",
+            Self::InputRuleFailed => "input-rule-failed",
+            Self::PlanRefused => "plan-refused",
+            Self::RecordRuleFailed => "record-rule-failed",
+            Self::OutsideBoundary => "outside-boundary",
+            Self::InputRequired => "input-required",
+            Self::NotDisclosed => "not-disclosed",
+            Self::ExternalCall => "external-call",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct Availability {
+    pub(super) available: Option<bool>,
+    pub(super) reason: Option<AvailabilityReason>,
+    pub(super) code: Option<String>,
+    pub(super) label: Option<String>,
+    pub(super) observed_revision: Option<u64>,
+    pub(super) checked: Vec<AvailabilityStage>,
+    pub(super) not_checked: BTreeMap<AvailabilityStage, NotCheckedReason>,
+    pub(super) missing_inputs: Option<BTreeSet<String>>,
 }
 
 impl Availability {
     pub(super) fn value(&self) -> Value {
-        match self {
-            Self::Satisfied { revision } => json!({
-                "available": true, "observedRevision": revision,
-            }),
-            Self::NotSatisfied {
-                revision,
-                guard_reason,
-                guard_label,
-            } => {
-                let mut value = json!({
-                    "available": false, "observedRevision": revision,
-                    "reason": "guard-not-satisfied", "recovery": "none",
-                });
-                if let Some(reason) = guard_reason {
-                    value["guardReason"] = json!(reason);
-                    if let Some(label) = guard_label {
-                        value["guardLabel"] = json!(label);
+        let mut object = Map::new();
+        object.insert("available".to_owned(), json!(self.available));
+        if self.available != Some(true) {
+            if let Some(reason) = self.reason {
+                object.insert("reason".to_owned(), json!(reason.as_str()));
+                if reason == AvailabilityReason::InputRequired {
+                    if let Some(inputs) = &self.missing_inputs {
+                        object.insert("missingInputs".to_owned(), json!(inputs));
                     }
                 }
-                value
+                if reason != AvailabilityReason::NotDisclosed {
+                    if let Some(code) = &self.code {
+                        object.insert("code".to_owned(), json!(code));
+                        if let Some(label) = &self.label {
+                            object.insert("label".to_owned(), json!(label));
+                        }
+                    }
+                }
             }
-            Self::InputRequired { revision, inputs } => json!({
-                "available": null, "observedRevision": revision,
-                "reason": "input-required", "recovery": "correct-input", "missingInputs": inputs,
-            }),
-            Self::NotDisclosed => json!({
-                "available": null, "observedRevision": null,
-                "reason": "not-disclosed", "recovery": "none",
-            }),
+        }
+        object.insert("observedRevision".to_owned(), json!(self.observed_revision));
+        let checked = self
+            .checked
+            .iter()
+            .map(|stage| Value::String(stage.as_str().to_owned()))
+            .collect::<Vec<_>>();
+        object.insert("checked".to_owned(), Value::Array(checked));
+        let mut not_checked = Map::new();
+        for (stage, reason) in &self.not_checked {
+            not_checked.insert(
+                stage.as_str().to_owned(),
+                Value::String(reason.as_str().to_owned()),
+            );
+        }
+        object.insert("notChecked".to_owned(), Value::Object(not_checked));
+        Value::Object(object)
+    }
+
+    fn outcome_vocabulary(&self) -> &'static str {
+        if self.available == Some(true) {
+            "available"
+        } else if let Some(reason) = self.reason {
+            reason.as_str()
+        } else {
+            "unavailable"
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ObserveMode {
+    Full,
+    GuardsOnly,
 }
 
 #[allow(clippy::too_many_arguments)] // One request's observation inputs plus the instant it reads at.
@@ -69,6 +185,413 @@ pub(super) async fn observe(
     target_input: &str,
     correlation: &RequestCorrelation,
     now: time::OffsetDateTime,
+) -> Result<Availability, Response> {
+    observe_inner(
+        service,
+        action,
+        claims,
+        headers,
+        input,
+        target_input,
+        correlation,
+        now,
+        ObserveMode::Full,
+    )
+    .await
+}
+
+/// Evaluate inline Action availability for `GET /v1/records/{type}/{id}?include=actions`
+/// (D3 integration entry point).
+///
+/// Collects all immediate and proposal Actions targeting `entity.id` offered to
+/// `selected_profile`, sorted deterministically by action id. Refuses with
+/// `400 query.invalid` if more than 32 Actions match.
+#[allow(clippy::too_many_arguments)]
+pub(in crate::api) async fn observe_for_record_get(
+    service: &HttpService,
+    entity: &CompiledEntity,
+    record_id: &str,
+    selected_profile: &str,
+    claims: &VerifiedRequestClaims,
+    headers: &HeaderMap,
+    correlation: &RequestCorrelation,
+) -> Result<Vec<Value>, Response> {
+    if !valid_canonical_record_uuid(record_id) {
+        return Err(unavailable());
+    }
+    let now = correlation.request_instant();
+    let mut options = QueryOptions::default();
+    options.parsed.access_profile = Some(selected_profile.to_owned());
+
+    struct Candidate<'a> {
+        action_id: String,
+        kind: &'static str,
+        mode: ObserveMode,
+        surface: AuthorizedActionSurface<'a>,
+        target_input: String,
+    }
+
+    let mut candidates = Vec::new();
+    for action in &service.registry.actions().actions {
+        let Some(target_input) = find_target_input_for_entity(action, &entity.id) else {
+            continue;
+        };
+        match &action.execution {
+            CompiledActionExecution::Immediate => {
+                let Some(route) = service.registry.actions().routes.iter().find(|route| {
+                    route.action_id == action.id && route.kind == ActionRouteKind::Availability
+                }) else {
+                    continue;
+                };
+                let Ok(surface) = authorize_action_mode(
+                    service,
+                    route,
+                    claims,
+                    &options,
+                    true,
+                    ordinary_action_grant,
+                ) else {
+                    continue;
+                };
+                if surface.context.selected_profile() != selected_profile {
+                    continue;
+                }
+                candidates.push(Candidate {
+                    action_id: action.id.clone(),
+                    kind: "immediate",
+                    mode: ObserveMode::Full,
+                    surface,
+                    target_input,
+                });
+            }
+            CompiledActionExecution::Proposal { .. } => {
+                let Some(route) = service.registry.actions().routes.iter().find(|route| {
+                    route.action_id == action.id && route.operation == Operation::Start
+                }) else {
+                    continue;
+                };
+                let Ok(surface) = authorize_action_mode(
+                    service,
+                    route,
+                    claims,
+                    &options,
+                    true,
+                    ordinary_action_grant,
+                ) else {
+                    continue;
+                };
+                if surface.context.selected_profile() != selected_profile {
+                    continue;
+                }
+                candidates.push(Candidate {
+                    action_id: action.id.clone(),
+                    kind: "proposal",
+                    mode: ObserveMode::GuardsOnly,
+                    surface,
+                    target_input,
+                });
+            }
+        }
+    }
+
+    candidates.sort_by(|a, b| a.action_id.cmp(&b.action_id));
+    if candidates.len() > MAX_INLINE_RECORD_ACTIONS {
+        return Err(crate::correlation::problem_response(
+            StatusCode::BAD_REQUEST,
+            "Bad Request",
+            "Too many actions target this record type for inline availability.",
+            "query.invalid",
+        ));
+    }
+
+    let mut results = Vec::with_capacity(candidates.len());
+    for candidate in candidates {
+        let mut input = Map::new();
+        input.insert(
+            candidate.target_input.clone(),
+            Value::String(record_id.to_owned()),
+        );
+        let item_correlation = correlation.read_item();
+        let availability = match observe_inner(
+            service,
+            &candidate.surface,
+            claims,
+            headers,
+            &input,
+            &candidate.target_input,
+            &item_correlation,
+            now,
+            candidate.mode,
+        )
+        .await
+        {
+            Ok(result) => result,
+            Err(response)
+                if matches!(
+                    response.status(),
+                    StatusCode::NOT_FOUND | StatusCode::FORBIDDEN
+                ) =>
+            {
+                let mut not_checked = BTreeMap::new();
+                populate_skipped_stages(
+                    &service.registry,
+                    candidate.surface.action,
+                    &candidate.surface.context,
+                    entity,
+                    &candidate.target_input,
+                    None,
+                    candidate.mode,
+                    &mut not_checked,
+                    NotCheckedReason::EarlierRefusal,
+                    true,
+                );
+                Availability {
+                    available: Some(false),
+                    reason: Some(AvailabilityReason::OutsideBoundary),
+                    code: None,
+                    label: None,
+                    observed_revision: None,
+                    checked: vec![AvailabilityStage::Authority],
+                    not_checked,
+                    missing_inputs: None,
+                }
+            }
+            Err(response) => return Err(response),
+        };
+        results.push(json!({
+            "action": candidate.action_id,
+            "kind": candidate.kind,
+            "availability": availability.value(),
+        }));
+    }
+    Ok(results)
+}
+
+fn find_target_input_for_entity(action: &CompiledAction, entity_id: &str) -> Option<String> {
+    if let Some(guard) = action
+        .requires
+        .iter()
+        .find(|guard| guard.entity_id == entity_id)
+    {
+        if action.inputs.iter().any(|input| {
+            input.id == guard.input
+                && matches!(
+                    &input.field_type,
+                    FieldTypeSource::Reference { target, .. } if target == entity_id
+                )
+        }) {
+            return Some(guard.input.clone());
+        }
+    }
+    action.inputs.iter().find_map(|input| match &input.field_type {
+        FieldTypeSource::Reference { target, .. } if target == entity_id => {
+            Some(input.id.clone())
+        }
+        _ => None,
+    })
+}
+
+fn action_has_input_rules(action: &CompiledAction) -> bool {
+    action.inputs.iter().any(|input| {
+        input.required_when.is_some()
+            || input.allowed_when.is_some()
+            || input.derived_required_when.is_some()
+            || input.derived_allowed_when.is_some()
+    })
+}
+
+fn entity_has_record_rules(entity: &CompiledEntity) -> bool {
+    entity
+        .fields
+        .values()
+        .any(|field| field.required_when.is_some() || field.allowed_when.is_some())
+        || entity
+            .constraints
+            .values()
+            .any(|constraint| matches!(constraint, ConstraintSource::Compare { .. }))
+}
+
+fn entity_has_record_disclosure(entity: &CompiledEntity, profile: &str) -> bool {
+    crate::disclosure::plan(entity, profile)
+        .conditions()
+        .iter()
+        .any(|condition| matches!(condition.withhold, DisclosureWithhold::Record))
+}
+
+fn entity_has_uniqueness(entity: &CompiledEntity) -> bool {
+    entity.constraints.values().any(|constraint| {
+        matches!(
+            constraint,
+            ConstraintSource::Unique { .. } | ConstraintSource::TemporalNonOverlap { .. }
+        )
+    })
+}
+
+fn action_target_entities<'a>(
+    registry: &'a CompiledRegistry,
+    action: &CompiledAction,
+    primary_entity: &'a CompiledEntity,
+    effects: Option<&[CompiledPlanEffect]>,
+) -> Vec<&'a CompiledEntity> {
+    let mut ids = BTreeSet::new();
+    ids.insert(primary_entity.id.as_str());
+    if let Some(effects) = effects {
+        for effect in effects {
+            ids.insert(effect.target.entity_id.as_str());
+        }
+    } else {
+        for effect in &action.effects {
+            ids.insert(effect.target.entity_id.as_str());
+        }
+        if let Some(handler) = &action.handler {
+            for write in &handler.writes {
+                ids.insert(write.ceiling.target_entity_id.as_str());
+            }
+        }
+    }
+    ids.into_iter()
+        .filter_map(|id| registry.entities().get(id))
+        .collect()
+}
+
+fn action_has_identifiers(
+    registry: &CompiledRegistry,
+    action: &CompiledAction,
+    primary_entity: &CompiledEntity,
+    effects: Option<&[CompiledPlanEffect]>,
+) -> bool {
+    if let Some(effects) = effects {
+        return effects.iter().any(|effect| {
+            let Some(entity) = registry.entities().get(&effect.target.entity_id) else {
+                return false;
+            };
+            match effect.target.binding {
+                CompiledPlanTargetBinding::Create => {
+                    entity.fields.values().any(|field| field.generate.is_some())
+                }
+                CompiledPlanTargetBinding::Existing { .. } => {
+                    effect.mutations.iter().any(|mutation| match mutation {
+                        CompiledPlanMutation::Set { field, .. } => {
+                            entity.fields.get(field).is_some_and(|f| f.generate.is_some())
+                        }
+                        CompiledPlanMutation::Clear { .. } => false,
+                    })
+                }
+            }
+        });
+    }
+    action_target_entities(registry, action, primary_entity, None)
+        .into_iter()
+        .any(|entity| entity.fields.values().any(|field| field.generate.is_some()))
+}
+
+fn action_has_evidence(action: &CompiledAction) -> bool {
+    !action.evidence.is_empty() || !action.commit_evidence.is_empty()
+}
+
+fn action_has_write_boundary(
+    context: &AuthorizedActionContext,
+    entity: &CompiledEntity,
+    profile: &str,
+) -> bool {
+    context
+        .target_authority()
+        .get(&entity.id)
+        .is_some_and(|b| !b.is_empty())
+        || entity_has_record_disclosure(entity, profile)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn populate_never_run_stages(
+    registry: &CompiledRegistry,
+    action: &CompiledAction,
+    primary_entity: &CompiledEntity,
+    effects: Option<&[CompiledPlanEffect]>,
+    not_checked: &mut BTreeMap<AvailabilityStage, NotCheckedReason>,
+) {
+    let targets = action_target_entities(registry, action, primary_entity, effects);
+    if targets.iter().any(|entity| entity_has_uniqueness(entity)) {
+        not_checked
+            .entry(AvailabilityStage::Uniqueness)
+            .or_insert(NotCheckedReason::DryRun);
+    }
+    if action_has_identifiers(registry, action, primary_entity, effects) {
+        not_checked
+            .entry(AvailabilityStage::Identifiers)
+            .or_insert(NotCheckedReason::DryRun);
+    }
+    if !action.attachments.is_empty() {
+        not_checked
+            .entry(AvailabilityStage::Attachments)
+            .or_insert(NotCheckedReason::DryRun);
+    }
+    if action_has_evidence(action) {
+        not_checked
+            .entry(AvailabilityStage::Evidence)
+            .or_insert(NotCheckedReason::ExternalCall);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn populate_skipped_stages(
+    registry: &CompiledRegistry,
+    action: &CompiledAction,
+    context: &AuthorizedActionContext,
+    primary_entity: &CompiledEntity,
+    target_input: &str,
+    effects: Option<&[CompiledPlanEffect]>,
+    mode: ObserveMode,
+    not_checked: &mut BTreeMap<AvailabilityStage, NotCheckedReason>,
+    skip_reason: NotCheckedReason,
+    include_guards: bool,
+) {
+    let has_guards = action
+        .requires
+        .iter()
+        .any(|guard| guard.input == target_input && !guard.revision_unchanged);
+    if include_guards && has_guards {
+        not_checked
+            .entry(AvailabilityStage::Guards)
+            .or_insert(skip_reason);
+    }
+    let stage_reason = if mode == ObserveMode::GuardsOnly {
+        NotCheckedReason::DryRun
+    } else {
+        skip_reason
+    };
+    if action_has_input_rules(action) {
+        not_checked
+            .entry(AvailabilityStage::InputRules)
+            .or_insert(stage_reason);
+    }
+    not_checked
+        .entry(AvailabilityStage::Plan)
+        .or_insert(stage_reason);
+    let targets = action_target_entities(registry, action, primary_entity, effects);
+    if targets.iter().any(|entity| entity_has_record_rules(entity)) {
+        not_checked
+            .entry(AvailabilityStage::RecordRules)
+            .or_insert(stage_reason);
+    }
+    if action_has_write_boundary(context, primary_entity, context.selected_profile()) {
+        not_checked
+            .entry(AvailabilityStage::WriteBoundary)
+            .or_insert(stage_reason);
+    }
+    populate_never_run_stages(registry, action, primary_entity, effects, not_checked);
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn observe_inner(
+    service: &HttpService,
+    action: &AuthorizedActionSurface<'_>,
+    claims: &VerifiedRequestClaims,
+    headers: &HeaderMap,
+    input: &Map<String, Value>,
+    target_input: &str,
+    correlation: &RequestCorrelation,
+    now: time::OffsetDateTime,
+    mode: ObserveMode,
 ) -> Result<Availability, Response> {
     let reference = action
         .action
@@ -84,6 +607,7 @@ pub(super) async fn observe(
         .and_then(Value::as_str)
         .filter(|id| valid_canonical_record_uuid(id))
         .ok_or_else(unavailable)?;
+    let record_uuid = Uuid::parse_str(record_id).map_err(|_| unavailable())?;
     let entity = service
         .registry
         .entities()
@@ -95,18 +619,44 @@ pub(super) async fn observe(
         .iter()
         .filter(|guard| guard.input == target_input && !guard.revision_unchanged)
         .collect::<Vec<_>>();
+    let guard_fields = guards
+        .iter()
+        .flat_map(|guard| guard.referenced_fields())
+        .collect::<BTreeSet<_>>();
+
+    // 1. Authority stage runs FIRST (D10): refuse with 403 or concealed 404
+    // whatever guards decide.
     let Some(boundaries) = action.context.target_authority().get(target) else {
-        return Ok(Availability::NotDisclosed);
+        let mut not_checked = BTreeMap::new();
+        populate_skipped_stages(
+            &service.registry,
+            action.action,
+            &action.context,
+            entity,
+            target_input,
+            None,
+            mode,
+            &mut not_checked,
+            NotCheckedReason::NotDisclosed,
+            true,
+        );
+        return Ok(Availability {
+            available: None,
+            reason: Some(AvailabilityReason::NotDisclosed),
+            code: None,
+            label: None,
+            observed_revision: None,
+            checked: vec![AvailabilityStage::Authority],
+            not_checked,
+            missing_inputs: None,
+        });
     };
     let boundaries = boundaries
         .iter()
         .map(crate::postgres::api_boundary)
         .collect::<Result<Vec<_>, _>>()
         .map_err(|_| unavailable())?;
-    let guard_fields = guards
-        .iter()
-        .flat_map(|guard| guard.referenced_fields())
-        .collect::<BTreeSet<_>>();
+
     if action.context.acting_for().is_some() {
         let mutations = service.mutations.as_ref().ok_or_else(unavailable)?;
         match mutations
@@ -120,6 +670,8 @@ pub(super) async fn observe(
             Err(_) => return Err(unavailable()),
         }
     }
+
+    let target_read_correlation = correlation.read_item();
     let Some(observed) = observe_target(
         service,
         action.context.selected_profile(),
@@ -136,15 +688,39 @@ pub(super) async fn observe(
             .get(target)
             .map(Vec::as_slice)
             .unwrap_or_default(),
-        correlation,
+        &target_read_correlation,
     )
     .await?
     else {
-        return Ok(Availability::NotDisclosed);
+        let mut not_checked = BTreeMap::new();
+        populate_skipped_stages(
+            &service.registry,
+            action.action,
+            &action.context,
+            entity,
+            target_input,
+            None,
+            mode,
+            &mut not_checked,
+            NotCheckedReason::NotDisclosed,
+            true,
+        );
+        return Ok(Availability {
+            available: None,
+            reason: Some(AvailabilityReason::NotDisclosed),
+            code: None,
+            label: None,
+            observed_revision: None,
+            checked: vec![AvailabilityStage::Authority],
+            not_checked,
+            missing_inputs: None,
+        });
     };
-    let ObservedTarget { revision, current } = observed;
-    let mut missing = BTreeSet::new();
-    for guard in guards {
+
+    // Determine which guards have all their `{input}` operands present.
+    let mut missing_inputs = BTreeSet::new();
+    let mut runnable_guards: Vec<&CompiledCommitGuard> = Vec::new();
+    for guard in &guards {
         let mut guard_missing = false;
         for input_id in guard.referenced_inputs() {
             if !input.contains_key(&input_id) {
@@ -154,29 +730,763 @@ pub(super) async fn observe(
                     .iter()
                     .find(|declared| declared.id == input_id)
                     .ok_or_else(unavailable)?;
-                missing.insert(declared.api_name.clone());
+                missing_inputs.insert(declared.api_name.clone());
                 guard_missing = true;
             }
         }
-        if guard_missing {
-            continue;
+        if !guard_missing {
+            runnable_guards.push(*guard);
         }
-        if !crate::commit_guard::guard_matches(guard, input, &current, &service.registry, now) {
-            return Ok(Availability::NotSatisfied {
-                revision,
-                guard_reason: guard.reason.clone(),
-                guard_label: guard.label.clone(),
+    }
+
+    #[cfg(test)]
+    if service.mutations.is_none() {
+        return Ok(observe_mock_in_memory(
+            service,
+            action,
+            entity,
+            &guards,
+            &runnable_guards,
+            &missing_inputs,
+            &observed,
+            input,
+            target_input,
+            &boundaries,
+            record_uuid,
+            now,
+            mode,
+        ));
+    }
+
+    let mutations = service.mutations.as_ref().ok_or_else(unavailable)?;
+    let action_claims = build_action_claims(&action.context)?;
+    let read_claims = build_read_claims(&service.registry, &action.context, entity, &boundaries)?;
+    let pool = mutations.pool();
+    let expected = mutations.expected();
+    let lock_key = mutations.lock_key();
+    let lock_timeout = mutations.lock_timeout();
+    let audit = mutations.audit();
+
+    // Write pre-I/O Attempt audit BEFORE the READ ONLY transaction.
+    let attempt = crate::audit::begin_availability_pre_io_audit(
+        audit,
+        expected,
+        &action_claims,
+        &action.route.id,
+        record_id,
+        correlation,
+    )
+    .await
+    .map_err(|_| unavailable())?;
+
+    let (result, audit_outcome, observed_rev_i64) = match run_dry_run_in_readonly_tx(
+        service,
+        &pool,
+        lock_key,
+        lock_timeout,
+        expected,
+        &read_claims,
+        action,
+        entity,
+        record_id,
+        record_uuid,
+        &boundaries,
+        input,
+        target_input,
+        &guards,
+        &runnable_guards,
+        &guard_fields,
+        missing_inputs,
+        observed.revision,
+        now,
+        mode,
+    )
+    .await
+    {
+        Ok(availability) => {
+            let outcome = availability.outcome_vocabulary();
+            let rev = availability
+                .observed_revision
+                .and_then(|value| i64::try_from(value).ok());
+            (Ok(availability), outcome, rev)
+        }
+        Err(AvailabilityReadError::LockTimeout) => (Err(unavailable()), "unavailable", None),
+        Err(AvailabilityReadError::Unavailable) => (Err(unavailable()), "unavailable", None),
+    };
+
+    // Write terminal audit AFTER the READ ONLY transaction (outside it).
+    let terminal = crate::audit::availability_terminal_record(
+        audit.profile(),
+        crate::audit::AvailabilityTerminalAudit {
+            context: action.context.audit_context().cloned(),
+            action_id: &action.action.id,
+            operation_id: &action.route.id,
+            entity_id: &entity.id,
+            target_record: record_id,
+            package_revision: &expected.activation_id,
+            selected_access_profile: action.context.selected_profile(),
+            purpose_present: action.context.purpose().is_some(),
+            principal: action.context.principal(),
+            caller_issuer: action.context.caller_issuer(),
+            record_revision: observed_rev_i64,
+            acting_for: action.context.acting_for(),
+            availability_outcome: audit_outcome,
+            correlation: correlation.clone(),
+        },
+    )
+    .map_err(|_| unavailable())?;
+    attempt.finish(terminal).await.map_err(|_| unavailable())?;
+
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_dry_run_in_readonly_tx(
+    service: &HttpService,
+    pool: &crate::postgres::RuntimePool,
+    lock_key: crate::postgres::RegistryLockKey,
+    lock_timeout: std::time::Duration,
+    expected: &crate::postgres::ExpectedRegistryIdentity,
+    read_claims: &ClaimContext,
+    action: &AuthorizedActionSurface<'_>,
+    entity: &CompiledEntity,
+    _record_id: &str,
+    record_uuid: Uuid,
+    boundaries: &[crate::postgres::RowBoundaryContext],
+    input: &Map<String, Value>,
+    target_input: &str,
+    all_guards: &[&CompiledCommitGuard],
+    runnable_guards: &[&CompiledCommitGuard],
+    guard_fields: &BTreeSet<String>,
+    mut missing_inputs: BTreeSet<String>,
+    fallback_revision: u64,
+    now: time::OffsetDateTime,
+    mode: ObserveMode,
+) -> Result<Availability, AvailabilityReadError> {
+    let mut client = pool
+        .get()
+        .await
+        .map_err(|_| AvailabilityReadError::Unavailable)?;
+    let tx = begin_availability_read_transaction(
+        &mut client,
+        lock_key,
+        lock_timeout,
+        expected,
+        read_claims,
+    )
+    .await?;
+
+    let result = evaluate_stages_readonly(
+        service,
+        tx.transaction(),
+        action,
+        entity,
+        record_uuid,
+        boundaries,
+        input,
+        target_input,
+        all_guards,
+        runnable_guards,
+        guard_fields,
+        &mut missing_inputs,
+        fallback_revision,
+        now,
+        mode,
+    )
+    .await;
+
+    // ALWAYS roll back the READ ONLY transaction before returning.
+    let _ = tx.rollback().await;
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn evaluate_stages_readonly(
+    service: &HttpService,
+    tx: &tokio_postgres::Transaction<'_>,
+    action: &AuthorizedActionSurface<'_>,
+    entity: &CompiledEntity,
+    record_uuid: Uuid,
+    boundaries: &[crate::postgres::RowBoundaryContext],
+    input: &Map<String, Value>,
+    target_input: &str,
+    all_guards: &[&CompiledCommitGuard],
+    runnable_guards: &[&CompiledCommitGuard],
+    guard_fields: &BTreeSet<String>,
+    missing_inputs: &mut BTreeSet<String>,
+    _fallback_revision: u64,
+    now: time::OffsetDateTime,
+    mode: ObserveMode,
+) -> Result<Availability, AvailabilityReadError> {
+    let mut checked = vec![AvailabilityStage::Authority];
+    let mut not_checked = BTreeMap::new();
+
+    // Collect every field needed to evaluate record-rules and write-boundary on
+    // the candidate row (excluding canonical id; encrypted/geometry only read nullness).
+    let mut row_fields = BTreeSet::new();
+    for field_id in entity.fields.keys() {
+        row_fields.insert(field_id.clone());
+    }
+
+    let Some(obs) = observe_target_guards_and_row(
+        tx,
+        &service.registry,
+        entity,
+        record_uuid,
+        action.context.selected_profile(),
+        runnable_guards,
+        guard_fields,
+        input,
+        now,
+        &row_fields,
+    )
+    .await?
+    else {
+        populate_skipped_stages(
+            &service.registry,
+            action.action,
+            &action.context,
+            entity,
+            target_input,
+            None,
+            mode,
+            &mut not_checked,
+            NotCheckedReason::NotDisclosed,
+            true,
+        );
+        return Ok(Availability {
+            available: None,
+            reason: Some(AvailabilityReason::NotDisclosed),
+            code: None,
+            label: None,
+            observed_revision: None,
+            checked,
+            not_checked,
+            missing_inputs: None,
+        });
+    };
+
+    let revision = obs.revision;
+
+    // 2. Guards stage (only when Action has non-revision_unchanged guards on target_input).
+    if !all_guards.is_empty() {
+        if obs.guard_fields_withheld {
+            populate_skipped_stages(
+                &service.registry,
+                action.action,
+                &action.context,
+                entity,
+                target_input,
+                None,
+                mode,
+                &mut not_checked,
+                NotCheckedReason::NotDisclosed,
+                true,
+            );
+            return Ok(Availability {
+                available: None,
+                reason: Some(AvailabilityReason::NotDisclosed),
+                code: None,
+                label: None,
+                observed_revision: Some(revision),
+                checked,
+                not_checked,
+                missing_inputs: None,
+            });
+        }
+        for (guard, passed) in runnable_guards.iter().zip(obs.guard_results.iter()) {
+            if !*passed {
+                checked.push(AvailabilityStage::Guards);
+                populate_skipped_stages(
+                    &service.registry,
+                    action.action,
+                    &action.context,
+                    entity,
+                    target_input,
+                    None,
+                    mode,
+                    &mut not_checked,
+                    NotCheckedReason::EarlierRefusal,
+                    false,
+                );
+                return Ok(Availability {
+                    available: Some(false),
+                    reason: Some(AvailabilityReason::GuardNotSatisfied),
+                    code: guard.reason.clone(),
+                    label: guard.label.clone(),
+                    observed_revision: Some(revision),
+                    checked,
+                    not_checked,
+                    missing_inputs: None,
+                });
+            }
+        }
+        if !missing_inputs.is_empty() {
+            not_checked.insert(AvailabilityStage::Guards, NotCheckedReason::InputRequired);
+            if mode == ObserveMode::GuardsOnly {
+                populate_skipped_stages(
+                    &service.registry,
+                    action.action,
+                    &action.context,
+                    entity,
+                    target_input,
+                    None,
+                    mode,
+                    &mut not_checked,
+                    NotCheckedReason::DryRun,
+                    false,
+                );
+                return Ok(Availability {
+                    available: None,
+                    reason: Some(AvailabilityReason::InputRequired),
+                    code: None,
+                    label: None,
+                    observed_revision: Some(revision),
+                    checked,
+                    not_checked,
+                    missing_inputs: Some(missing_inputs.clone()),
+                });
+            }
+        } else {
+            checked.push(AvailabilityStage::Guards);
+        }
+    }
+
+    // Proposal Actions in record GET return a guard-only answer.
+    if mode == ObserveMode::GuardsOnly {
+        populate_skipped_stages(
+            &service.registry,
+            action.action,
+            &action.context,
+            entity,
+            target_input,
+            None,
+            mode,
+            &mut not_checked,
+            NotCheckedReason::DryRun,
+            false,
+        );
+        return Ok(Availability {
+            available: Some(true),
+            reason: None,
+            code: None,
+            label: None,
+            observed_revision: Some(revision),
+            checked,
+            not_checked,
+            missing_inputs: None,
+        });
+    }
+
+    // Check static required inputs BEFORE input rules so missing required inputs
+    // report `input-required` (with `missingInputs`) rather than `input-rule-failed`.
+    for declared in &action.action.inputs {
+        if declared.required && input.get(&declared.id).is_none_or(Value::is_null) {
+            missing_inputs.insert(declared.api_name.clone());
+        }
+    }
+    if !missing_inputs.is_empty() {
+        if action_has_input_rules(action.action) {
+            not_checked.insert(
+                AvailabilityStage::InputRules,
+                NotCheckedReason::InputRequired,
+            );
+        }
+        not_checked.insert(AvailabilityStage::Plan, NotCheckedReason::InputRequired);
+        let targets = action_target_entities(&service.registry, action.action, entity, None);
+        if targets.iter().any(|t| entity_has_record_rules(t)) {
+            not_checked.insert(
+                AvailabilityStage::RecordRules,
+                NotCheckedReason::InputRequired,
+            );
+        }
+        if action_has_write_boundary(
+            &action.context,
+            entity,
+            action.context.selected_profile(),
+        ) {
+            not_checked.insert(
+                AvailabilityStage::WriteBoundary,
+                NotCheckedReason::InputRequired,
+            );
+        }
+        populate_never_run_stages(
+            &service.registry,
+            action.action,
+            entity,
+            None,
+            &mut not_checked,
+        );
+        return Ok(Availability {
+            available: None,
+            reason: Some(AvailabilityReason::InputRequired),
+            code: None,
+            label: None,
+            observed_revision: Some(revision),
+            checked,
+            not_checked,
+            missing_inputs: Some(missing_inputs.clone()),
+        });
+    }
+
+    // 3. Input rules stage (authored or derived input rules).
+    if action_has_input_rules(action.action) {
+        let disclose_derived = crate::mutation::action_profile_discloses_derived_rules(
+            &service.registry,
+            action.action,
+            action.context.selected_profile(),
+        );
+        match crate::mutation::check_action_input_field_rules(
+            action.action,
+            &service.registry,
+            input,
+            now,
+            disclose_derived,
+        ) {
+            Ok(()) => {
+                checked.push(AvailabilityStage::InputRules);
+            }
+            Err(_) => {
+                checked.push(AvailabilityStage::InputRules);
+                not_checked.insert(AvailabilityStage::Plan, NotCheckedReason::EarlierRefusal);
+                let targets =
+                    action_target_entities(&service.registry, action.action, entity, None);
+                if targets.iter().any(|t| entity_has_record_rules(t)) {
+                    not_checked.insert(
+                        AvailabilityStage::RecordRules,
+                        NotCheckedReason::EarlierRefusal,
+                    );
+                }
+                if action_has_write_boundary(
+                    &action.context,
+                    entity,
+                    action.context.selected_profile(),
+                ) {
+                    not_checked.insert(
+                        AvailabilityStage::WriteBoundary,
+                        NotCheckedReason::EarlierRefusal,
+                    );
+                }
+                populate_never_run_stages(
+                    &service.registry,
+                    action.action,
+                    entity,
+                    None,
+                    &mut not_checked,
+                );
+                return Ok(Availability {
+                    available: Some(false),
+                    reason: Some(AvailabilityReason::InputRuleFailed),
+                    code: None,
+                    label: None,
+                    observed_revision: Some(revision),
+                    checked,
+                    not_checked,
+                    missing_inputs: None,
+                });
+            }
+        }
+    }
+
+    // 4. Plan stage (fixed effects or Rhai dry-run with ExternalCall halt).
+    let evaluation_date =
+        crate::predicate::registry_local_date(&service.registry, now).and_then(naive_date_to_time);
+    if action.action.handler.as_ref().is_some_and(|h| h.uses_today) && evaluation_date.is_none() {
+        return Err(AvailabilityReadError::Unavailable);
+    }
+    let deadline = std::time::Instant::now() + DRY_RUN_PLAN_BUDGET;
+    let effects = match crate::action_handler::evaluate_action_plan_dry_run(
+        action.action,
+        input,
+        evaluation_date,
+        deadline,
+    ) {
+        Ok(ActionHandlerOutcome::Effects(effects)) => {
+            checked.push(AvailabilityStage::Plan);
+            effects
+        }
+        Ok(ActionHandlerOutcome::Refusal(refusal)) => {
+            checked.push(AvailabilityStage::Plan);
+            let targets = action_target_entities(&service.registry, action.action, entity, None);
+            if targets.iter().any(|t| entity_has_record_rules(t)) {
+                not_checked.insert(
+                    AvailabilityStage::RecordRules,
+                    NotCheckedReason::EarlierRefusal,
+                );
+            }
+            if action_has_write_boundary(
+                &action.context,
+                entity,
+                action.context.selected_profile(),
+            ) {
+                not_checked.insert(
+                    AvailabilityStage::WriteBoundary,
+                    NotCheckedReason::EarlierRefusal,
+                );
+            }
+            populate_never_run_stages(
+                &service.registry,
+                action.action,
+                entity,
+                None,
+                &mut not_checked,
+            );
+            return Ok(Availability {
+                available: Some(false),
+                reason: Some(AvailabilityReason::PlanRefused),
+                code: Some(refusal.code),
+                label: Some(refusal.label),
+                observed_revision: Some(revision),
+                checked,
+                not_checked,
+                missing_inputs: None,
+            });
+        }
+        Err(diagnostic) if diagnostic.kind == ActionHandlerError::DryRunExternalCall => {
+            not_checked.insert(AvailabilityStage::Plan, NotCheckedReason::ExternalCall);
+            not_checked.insert(AvailabilityStage::Evidence, NotCheckedReason::ExternalCall);
+            let targets = action_target_entities(&service.registry, action.action, entity, None);
+            if targets.iter().any(|t| entity_has_record_rules(t)) {
+                not_checked.insert(
+                    AvailabilityStage::RecordRules,
+                    NotCheckedReason::ExternalCall,
+                );
+            }
+            if action_has_write_boundary(
+                &action.context,
+                entity,
+                action.context.selected_profile(),
+            ) {
+                not_checked.insert(
+                    AvailabilityStage::WriteBoundary,
+                    NotCheckedReason::ExternalCall,
+                );
+            }
+            populate_never_run_stages(
+                &service.registry,
+                action.action,
+                entity,
+                None,
+                &mut not_checked,
+            );
+            return Ok(Availability {
+                available: None,
+                reason: Some(AvailabilityReason::ExternalCall),
+                code: None,
+                label: None,
+                observed_revision: Some(revision),
+                checked,
+                not_checked,
+                missing_inputs: None,
+            });
+        }
+        Err(_) => return Err(AvailabilityReadError::Unavailable),
+    };
+
+    // 5. Record-rules stage on candidate row(s) from observed row + planned effects.
+    let mut checked_any_record_rules = false;
+    let mut candidate_for_primary: Option<Map<String, Value>> = None;
+    for effect in &effects {
+        let Some(target_entity) = service.registry.entities().get(&effect.target.entity_id) else {
+            return Err(AvailabilityReadError::Unavailable);
+        };
+        let (mut after_map, mut non_jsonb_presence) = match &effect.target.binding {
+            CompiledPlanTargetBinding::Existing { input: eff_input }
+                if eff_input == target_input =>
+            {
+                (obs.row_values.clone(), obs.non_jsonb_presence.clone())
+            }
+            CompiledPlanTargetBinding::Create => (Map::new(), BTreeMap::new()),
+            CompiledPlanTargetBinding::Existing { .. } => continue,
+        };
+        apply_effect_mutations(target_entity, &effect.mutations, input, &mut after_map, &mut non_jsonb_presence);
+        if entity_has_record_rules(target_entity) {
+            checked_any_record_rules = true;
+            let violated = check_candidate_record_rules_readonly(
+                tx,
+                target_entity,
+                &after_map,
+                &non_jsonb_presence,
+            )
+            .await?;
+            if !violated.is_empty() {
+                checked.push(AvailabilityStage::RecordRules);
+                if action_has_write_boundary(
+                    &action.context,
+                    entity,
+                    action.context.selected_profile(),
+                ) {
+                    not_checked.insert(
+                        AvailabilityStage::WriteBoundary,
+                        NotCheckedReason::EarlierRefusal,
+                    );
+                }
+                populate_never_run_stages(
+                    &service.registry,
+                    action.action,
+                    entity,
+                    Some(&effects),
+                    &mut not_checked,
+                );
+                return Ok(Availability {
+                    available: Some(false),
+                    reason: Some(AvailabilityReason::RecordRuleFailed),
+                    code: None,
+                    label: None,
+                    observed_revision: Some(revision),
+                    checked,
+                    not_checked,
+                    missing_inputs: None,
+                });
+            }
+        }
+        if matches!(
+            &effect.target.binding,
+            CompiledPlanTargetBinding::Existing { input: eff_input } if eff_input == target_input
+        ) {
+            candidate_for_primary = Some(after_map);
+        }
+    }
+    if checked_any_record_rules {
+        checked.push(AvailabilityStage::RecordRules);
+    }
+
+    // 6. Write-boundary stage on the post-write candidate row.
+    if action_has_write_boundary(&action.context, entity, action.context.selected_profile()) {
+        checked.push(AvailabilityStage::WriteBoundary);
+        let after_map = candidate_for_primary.as_ref().unwrap_or(&obs.row_values);
+        let boundary_ok = crate::postgres::snapshot_matches_boundaries(
+            entity,
+            after_map,
+            record_uuid,
+            boundaries,
+        )
+        .map_err(|_| AvailabilityReadError::Unavailable)?;
+        let disclosure_withholds = crate::disclosure::plan(entity, action.context.selected_profile())
+            .withholds_record(after_map)
+            .map_err(|_| AvailabilityReadError::Unavailable)?;
+        if !boundary_ok || disclosure_withholds {
+            populate_never_run_stages(
+                &service.registry,
+                action.action,
+                entity,
+                Some(&effects),
+                &mut not_checked,
+            );
+            return Ok(Availability {
+                available: Some(false),
+                reason: Some(AvailabilityReason::OutsideBoundary),
+                code: None,
+                label: None,
+                observed_revision: Some(revision),
+                checked,
+                not_checked,
+                missing_inputs: None,
             });
         }
     }
-    Ok(if missing.is_empty() {
-        Availability::Satisfied { revision }
-    } else {
-        Availability::InputRequired {
-            revision,
-            inputs: missing,
-        }
+
+    // 7. Never-run stages (only when applicable to the Action).
+    populate_never_run_stages(
+        &service.registry,
+        action.action,
+        entity,
+        Some(&effects),
+        &mut not_checked,
+    );
+
+    Ok(Availability {
+        available: Some(true),
+        reason: None,
+        code: None,
+        label: None,
+        observed_revision: Some(revision),
+        checked,
+        not_checked,
+        missing_inputs: None,
     })
+}
+
+fn apply_effect_mutations(
+    entity: &CompiledEntity,
+    mutations: &[CompiledPlanMutation],
+    inputs: &Map<String, Value>,
+    after_map: &mut Map<String, Value>,
+    non_jsonb_presence: &mut BTreeMap<String, bool>,
+) {
+    for mutation in mutations {
+        match mutation {
+            CompiledPlanMutation::Clear { field } => {
+                after_map.insert(field.clone(), Value::Null);
+                non_jsonb_presence.insert(field.clone(), false);
+            }
+            CompiledPlanMutation::Set { field, value } => {
+                let resolved = match value {
+                    CompiledPlanValue::Literal { value } => Some(value.clone()),
+                    CompiledPlanValue::FromInput { input } => inputs.get(input).cloned(),
+                    CompiledPlanValue::FromEffect { .. } => None,
+                };
+                if let Some(val) = resolved {
+                    if entity.fields.get(field).is_some_and(is_non_jsonb_field) {
+                        non_jsonb_presence.insert(field.clone(), !val.is_null());
+                    } else {
+                        after_map.insert(field.clone(), val);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn naive_date_to_time(date: chrono::NaiveDate) -> Option<time::Date> {
+    use chrono::Datelike as _;
+    let month = time::Month::try_from(date.month() as u8).ok()?;
+    time::Date::from_calendar_date(date.year(), month, date.day() as u8).ok()
+}
+
+fn build_action_claims(context: &AuthorizedActionContext) -> Result<ActionClaimContext, Response> {
+    ActionClaimContext::new(
+        context.action_id().to_owned(),
+        context.principal().to_owned(),
+        context.selected_profile().to_owned(),
+        context.purpose().map(str::to_owned),
+        context.result_effects().clone(),
+    )
+    .map(|claims| {
+        claims
+            .with_target_memberships(context.target_memberships().clone())
+            .with_audit_context(context.audit_context().cloned())
+            .with_party_binding(context.party_binding().cloned())
+    })
+    .and_then(|claims| claims.with_verified_issuer(context.caller_issuer()))
+    .and_then(|claims| match context.task_grant() {
+        Some(binding) => claims.with_task_grant(binding.clone()),
+        None => Ok(claims),
+    })
+    .map_err(|_| unavailable())
+}
+
+fn build_read_claims(
+    registry: &CompiledRegistry,
+    context: &AuthorizedActionContext,
+    entity: &CompiledEntity,
+    boundaries: &[crate::postgres::RowBoundaryContext],
+) -> Result<ClaimContext, Response> {
+    ClaimContext::for_compiled(
+        registry,
+        &entity.id,
+        Some(context.principal().to_owned()),
+        context.selected_profile(),
+        context.purpose().map(str::to_owned),
+        boundaries.to_vec(),
+    )
+    .map(|claims| {
+        claims
+            .with_audit_context(context.audit_context().cloned())
+            .with_party_binding(context.party_binding().cloned())
+    })
+    .and_then(|claims| claims.with_verified_issuer(context.caller_issuer()))
+    .map_err(|_| unavailable())
 }
 
 /// The guard and boundary facts of one Record, read back through the ordinary
@@ -277,6 +1587,7 @@ pub(in crate::api) async fn observe_target(
             kind: RecordReadKind::Get {
                 id: record_id.to_owned(),
             },
+            include_actions: None,
             maximum_records: 1,
             correlation: correlation.clone(),
         })
@@ -306,6 +1617,17 @@ pub(in crate::api) async fn observe_target(
         .get("domainData")
         .and_then(Value::as_object)
         .ok_or_else(unavailable)?;
+    let required_boundary_fields = boundaries
+        .iter()
+        .filter(|boundary| boundary.field() != entity.canonical_id.id)
+        .map(|boundary| boundary.field().to_owned())
+        .chain(
+            memberships
+                .iter()
+                .filter(|boundary| boundary.field != entity.canonical_id.id)
+                .map(|boundary| boundary.field.clone()),
+        )
+        .collect::<BTreeSet<_>>();
     let mut current = Map::new();
     for field_id in &fields {
         let field = entity.fields.get(field_id).ok_or_else(unavailable)?;
@@ -313,7 +1635,10 @@ pub(in crate::api) async fn observe_target(
             crate::postgres::compiled_api_name(entity, field_id).ok_or_else(unavailable)?;
         if let Some(value) = wire.get(api_name) {
             current.insert(field_id.clone(), value.clone());
-        } else if field.required {
+        } else if field.required && required_boundary_fields.contains(field_id) {
+            // Only fail closed if a row-boundary or membership field is missing.
+            // A required guard field withheld by dynamic `fields` disclosure must
+            // flow into `observe_target_guards_and_row` to answer `not-disclosed`.
             return Err(unavailable());
         }
     }
@@ -358,42 +1683,437 @@ pub(in crate::api) async fn observe_target(
 }
 
 #[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+fn observe_mock_in_memory(
+    service: &HttpService,
+    action: &AuthorizedActionSurface<'_>,
+    entity: &CompiledEntity,
+    all_guards: &[&CompiledCommitGuard],
+    runnable_guards: &[&CompiledCommitGuard],
+    missing_inputs: &BTreeSet<String>,
+    observed: &ObservedTarget,
+    input: &Map<String, Value>,
+    target_input: &str,
+    boundaries: &[crate::postgres::RowBoundaryContext],
+    record_uuid: Uuid,
+    now: time::OffsetDateTime,
+    mode: ObserveMode,
+) -> Availability {
+    let mut checked = vec![AvailabilityStage::Authority];
+    let mut not_checked = BTreeMap::new();
+    let revision = observed.revision;
+
+    if !all_guards.is_empty() {
+        for guard in runnable_guards {
+            if !crate::commit_guard::guard_matches(
+                guard,
+                input,
+                &observed.current,
+                &service.registry,
+                now,
+            ) {
+                checked.push(AvailabilityStage::Guards);
+                populate_skipped_stages(
+                    &service.registry,
+                    action.action,
+                    &action.context,
+                    entity,
+                    target_input,
+                    None,
+                    mode,
+                    &mut not_checked,
+                    NotCheckedReason::EarlierRefusal,
+                    false,
+                );
+                return Availability {
+                    available: Some(false),
+                    reason: Some(AvailabilityReason::GuardNotSatisfied),
+                    code: guard.reason.clone(),
+                    label: guard.label.clone(),
+                    observed_revision: Some(revision),
+                    checked,
+                    not_checked,
+                    missing_inputs: None,
+                };
+            }
+        }
+        if !missing_inputs.is_empty() {
+            not_checked.insert(AvailabilityStage::Guards, NotCheckedReason::InputRequired);
+            if mode == ObserveMode::GuardsOnly {
+                populate_skipped_stages(
+                    &service.registry,
+                    action.action,
+                    &action.context,
+                    entity,
+                    target_input,
+                    None,
+                    mode,
+                    &mut not_checked,
+                    NotCheckedReason::DryRun,
+                    false,
+                );
+                return Availability {
+                    available: None,
+                    reason: Some(AvailabilityReason::InputRequired),
+                    code: None,
+                    label: None,
+                    observed_revision: Some(revision),
+                    checked,
+                    not_checked,
+                    missing_inputs: Some(missing_inputs.clone()),
+                };
+            }
+        } else {
+            checked.push(AvailabilityStage::Guards);
+        }
+    }
+
+    if mode == ObserveMode::GuardsOnly {
+        populate_skipped_stages(
+            &service.registry,
+            action.action,
+            &action.context,
+            entity,
+            target_input,
+            None,
+            mode,
+            &mut not_checked,
+            NotCheckedReason::DryRun,
+            false,
+        );
+        return Availability {
+            available: Some(true),
+            reason: None,
+            code: None,
+            label: None,
+            observed_revision: Some(revision),
+            checked,
+            not_checked,
+            missing_inputs: None,
+        };
+    }
+
+    let mut all_missing = missing_inputs.clone();
+    for declared in &action.action.inputs {
+        if declared.required && input.get(&declared.id).is_none_or(Value::is_null) {
+            all_missing.insert(declared.api_name.clone());
+        }
+    }
+    if !all_missing.is_empty() {
+        if action_has_input_rules(action.action) {
+            not_checked.insert(
+                AvailabilityStage::InputRules,
+                NotCheckedReason::InputRequired,
+            );
+        }
+        not_checked.insert(AvailabilityStage::Plan, NotCheckedReason::InputRequired);
+        let targets = action_target_entities(&service.registry, action.action, entity, None);
+        if targets.iter().any(|t| entity_has_record_rules(t)) {
+            not_checked.insert(
+                AvailabilityStage::RecordRules,
+                NotCheckedReason::InputRequired,
+            );
+        }
+        if action_has_write_boundary(&action.context, entity, action.context.selected_profile()) {
+            not_checked.insert(
+                AvailabilityStage::WriteBoundary,
+                NotCheckedReason::InputRequired,
+            );
+        }
+        populate_never_run_stages(
+            &service.registry,
+            action.action,
+            entity,
+            None,
+            &mut not_checked,
+        );
+        return Availability {
+            available: None,
+            reason: Some(AvailabilityReason::InputRequired),
+            code: None,
+            label: None,
+            observed_revision: Some(revision),
+            checked,
+            not_checked,
+            missing_inputs: Some(all_missing),
+        };
+    }
+
+    if action_has_input_rules(action.action) {
+        let disclose_derived = crate::mutation::action_profile_discloses_derived_rules(
+            &service.registry,
+            action.action,
+            action.context.selected_profile(),
+        );
+        if crate::mutation::check_action_input_field_rules(
+            action.action,
+            &service.registry,
+            input,
+            now,
+            disclose_derived,
+        )
+        .is_err()
+        {
+            checked.push(AvailabilityStage::InputRules);
+            not_checked.insert(AvailabilityStage::Plan, NotCheckedReason::EarlierRefusal);
+            populate_never_run_stages(
+                &service.registry,
+                action.action,
+                entity,
+                None,
+                &mut not_checked,
+            );
+            return Availability {
+                available: Some(false),
+                reason: Some(AvailabilityReason::InputRuleFailed),
+                code: None,
+                label: None,
+                observed_revision: Some(revision),
+                checked,
+                not_checked,
+                missing_inputs: None,
+            };
+        }
+        checked.push(AvailabilityStage::InputRules);
+    }
+
+    let evaluation_date =
+        crate::predicate::registry_local_date(&service.registry, now).and_then(naive_date_to_time);
+    let deadline = std::time::Instant::now() + DRY_RUN_PLAN_BUDGET;
+    let effects = match crate::action_handler::evaluate_action_plan_dry_run(
+        action.action,
+        input,
+        evaluation_date,
+        deadline,
+    ) {
+        Ok(ActionHandlerOutcome::Effects(effects)) => {
+            checked.push(AvailabilityStage::Plan);
+            effects
+        }
+        Ok(ActionHandlerOutcome::Refusal(refusal)) => {
+            checked.push(AvailabilityStage::Plan);
+            populate_never_run_stages(
+                &service.registry,
+                action.action,
+                entity,
+                None,
+                &mut not_checked,
+            );
+            return Availability {
+                available: Some(false),
+                reason: Some(AvailabilityReason::PlanRefused),
+                code: Some(refusal.code),
+                label: Some(refusal.label),
+                observed_revision: Some(revision),
+                checked,
+                not_checked,
+                missing_inputs: None,
+            };
+        }
+        Err(diagnostic) if diagnostic.kind == ActionHandlerError::DryRunExternalCall => {
+            not_checked.insert(AvailabilityStage::Plan, NotCheckedReason::ExternalCall);
+            not_checked.insert(AvailabilityStage::Evidence, NotCheckedReason::ExternalCall);
+            populate_never_run_stages(
+                &service.registry,
+                action.action,
+                entity,
+                None,
+                &mut not_checked,
+            );
+            return Availability {
+                available: None,
+                reason: Some(AvailabilityReason::ExternalCall),
+                code: None,
+                label: None,
+                observed_revision: Some(revision),
+                checked,
+                not_checked,
+                missing_inputs: None,
+            };
+        }
+        Err(_) => {
+            populate_never_run_stages(
+                &service.registry,
+                action.action,
+                entity,
+                None,
+                &mut not_checked,
+            );
+            return Availability {
+                available: None,
+                reason: Some(AvailabilityReason::NotDisclosed),
+                code: None,
+                label: None,
+                observed_revision: Some(revision),
+                checked,
+                not_checked,
+                missing_inputs: None,
+            };
+        }
+    };
+
+    let mut candidate_for_primary = observed.current.clone();
+    for effect in &effects {
+        if matches!(
+            &effect.target.binding,
+            CompiledPlanTargetBinding::Existing { input: eff_input } if eff_input == target_input
+        ) {
+            if let Some(target_entity) = service.registry.entities().get(&effect.target.entity_id) {
+                let mut dummy_presence = BTreeMap::new();
+                apply_effect_mutations(
+                    target_entity,
+                    &effect.mutations,
+                    input,
+                    &mut candidate_for_primary,
+                    &mut dummy_presence,
+                );
+            }
+        }
+    }
+
+    if action_has_write_boundary(&action.context, entity, action.context.selected_profile()) {
+        checked.push(AvailabilityStage::WriteBoundary);
+        let boundary_ok = crate::postgres::snapshot_matches_boundaries(
+            entity,
+            &candidate_for_primary,
+            record_uuid,
+            boundaries,
+        )
+        .unwrap_or(false);
+        let disclosure_withholds =
+            crate::disclosure::plan(entity, action.context.selected_profile())
+                .withholds_record(&candidate_for_primary)
+                .unwrap_or(true);
+        if !boundary_ok || disclosure_withholds {
+            populate_never_run_stages(
+                &service.registry,
+                action.action,
+                entity,
+                Some(&effects),
+                &mut not_checked,
+            );
+            return Availability {
+                available: Some(false),
+                reason: Some(AvailabilityReason::OutsideBoundary),
+                code: None,
+                label: None,
+                observed_revision: Some(revision),
+                checked,
+                not_checked,
+                missing_inputs: None,
+            };
+        }
+    }
+
+    populate_never_run_stages(
+        &service.registry,
+        action.action,
+        entity,
+        Some(&effects),
+        &mut not_checked,
+    );
+    Availability {
+        available: Some(true),
+        reason: None,
+        code: None,
+        label: None,
+        observed_revision: Some(revision),
+        checked,
+        not_checked,
+        missing_inputs: None,
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn a_satisfied_guard_label_rides_only_beside_its_reason() {
-        let labelled = Availability::NotSatisfied {
-            revision: 3,
-            guard_reason: Some("not-submitted".into()),
-            guard_label: Some("Only a submitted application can be approved.".into()),
+        let labelled = Availability {
+            available: Some(false),
+            reason: Some(AvailabilityReason::GuardNotSatisfied),
+            code: Some("not-submitted".into()),
+            label: Some("Only a submitted application can be approved.".into()),
+            observed_revision: Some(3),
+            checked: vec![AvailabilityStage::Authority, AvailabilityStage::Guards],
+            not_checked: BTreeMap::from([(
+                AvailabilityStage::Plan,
+                NotCheckedReason::EarlierRefusal,
+            )]),
+            missing_inputs: None,
         };
         assert_eq!(
             labelled.value(),
             json!({
-                "available": false, "observedRevision": 3,
-                "reason": "guard-not-satisfied", "recovery": "none",
-                "guardReason": "not-submitted",
-                "guardLabel": "Only a submitted application can be approved."
+                "available": false,
+                "reason": "guard-not-satisfied",
+                "code": "not-submitted",
+                "label": "Only a submitted application can be approved.",
+                "observedRevision": 3,
+                "checked": ["authority", "guards"],
+                "notChecked": {"plan": "earlier-refusal"},
             })
         );
-        let unlabelled = Availability::NotSatisfied {
-            revision: 3,
-            guard_reason: Some("not-submitted".into()),
-            guard_label: None,
+        let unlabelled = Availability {
+            label: None,
+            ..labelled.clone()
         };
-        assert!(unlabelled.value().get("guardLabel").is_none());
-        let orphan = Availability::NotSatisfied {
-            revision: 3,
-            guard_reason: None,
-            guard_label: Some("A label without its reason.".into()),
+        assert!(unlabelled.value().get("label").is_none());
+        let orphan = Availability {
+            code: None,
+            label: Some("A label without its reason.".into()),
+            ..labelled
         };
-        assert!(orphan.value().get("guardLabel").is_none());
-        assert!(Availability::NotDisclosed
-            .value()
-            .as_object()
-            .unwrap()
-            .keys()
-            .all(|key| !key.starts_with("guard")));
+        assert!(orphan.value().get("label").is_none());
+        let not_disclosed = Availability {
+            available: None,
+            reason: Some(AvailabilityReason::NotDisclosed),
+            code: Some("should-not-leak".into()),
+            label: Some("Should not leak.".into()),
+            observed_revision: None,
+            checked: vec![AvailabilityStage::Authority],
+            not_checked: BTreeMap::from([(
+                AvailabilityStage::Guards,
+                NotCheckedReason::NotDisclosed,
+            )]),
+            missing_inputs: None,
+        };
+        let value = not_disclosed.value();
+        let obj = value.as_object().unwrap();
+        assert!(!obj.contains_key("code"));
+        assert!(!obj.contains_key("label"));
+        assert!(!obj.contains_key("recovery"));
+        assert!(!obj.contains_key("guardReason"));
+        assert!(!obj.contains_key("guardLabel"));
+        let satisfied = Availability {
+            available: Some(true),
+            reason: None,
+            code: None,
+            label: None,
+            observed_revision: Some(7),
+            checked: vec![AvailabilityStage::Authority, AvailabilityStage::Plan],
+            not_checked: BTreeMap::new(),
+            missing_inputs: None,
+        };
+        let satisfied_value = satisfied.value();
+        assert!(satisfied_value.get("reason").is_none());
+        assert!(satisfied_value.get("missingInputs").is_none());
+        assert_eq!(satisfied_value["available"], json!(true));
+        assert_eq!(satisfied_value["observedRevision"], json!(7));
+        let input_req = Availability {
+            available: None,
+            reason: Some(AvailabilityReason::InputRequired),
+            code: None,
+            label: None,
+            observed_revision: Some(4),
+            checked: vec![AvailabilityStage::Authority],
+            not_checked: BTreeMap::from([(
+                AvailabilityStage::Plan,
+                NotCheckedReason::InputRequired,
+            )]),
+            missing_inputs: Some(BTreeSet::from(["newLabel".to_owned()])),
+        };
+        assert_eq!(input_req.value()["missingInputs"], json!(["newLabel"]));
     }
 }

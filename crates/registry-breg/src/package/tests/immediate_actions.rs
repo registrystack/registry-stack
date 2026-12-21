@@ -694,15 +694,15 @@ fn reference_target_actions_publish_bounded_availability_contracts() {
         .compile(&response_schema)
         .unwrap();
     for response in [
-        json!({"availability":{"available":true,"observedRevision":3}}),
-        json!({"availability":{"available":false,"observedRevision":3,"reason":"guard-not-satisfied","recovery":"none"}}),
-        json!({"availability":{"available":null,"observedRevision":3,"reason":"input-required","recovery":"correct-input","missingInputs":["newLabel"]}}),
-        json!({"availability":{"available":null,"observedRevision":null,"reason":"not-disclosed","recovery":"none"}}),
+        json!({"availability":{"available":true,"observedRevision":3,"checked":["authority","guards"],"notChecked":{}}}),
+        json!({"availability":{"available":false,"observedRevision":3,"reason":"guard-not-satisfied","checked":["authority","guards"],"notChecked":{}}}),
+        json!({"availability":{"available":null,"observedRevision":3,"reason":"input-required","missingInputs":["newLabel"],"checked":["authority","guards"],"notChecked":{}}}),
+        json!({"availability":{"available":null,"observedRevision":null,"reason":"not-disclosed","checked":["authority","guards"],"notChecked":{}}}),
     ] {
         assert!(response_validator.validate(&response).is_ok(), "{response}");
     }
     assert!(response_validator
-        .validate(&json!({"availability":{"available":false,"observedRevision":3,"reason":"guard-not-satisfied","recovery":"correct-input"}}))
+        .validate(&json!({"availability":{"available":false,"observedRevision":3,"reason":"guard-not-satisfied","recovery":"correct-input","checked":["authority","guards"],"notChecked":{}}}))
         .is_err());
 
     assert!(!action.execution.is_proposal());
