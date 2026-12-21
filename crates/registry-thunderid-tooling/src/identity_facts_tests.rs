@@ -916,6 +916,18 @@ fn a_member_must_list_its_clients() {
 }
 
 #[test]
+fn a_breg_member_must_list_its_clients() {
+    let open = breg_like().replace(
+        "allowedClients:\n  - citizen-pages",
+        "allowedClients: unrestricted",
+    );
+    assert_eq!(
+        refusal(person_merge(vec![open, store_like()], Some(PERSON))),
+        "identity.person-audience.unrestricted-member"
+    );
+}
+
+#[test]
 fn two_members_never_share_a_scope_name() {
     let clash = person_member("documents", "records:get");
     assert_eq!(

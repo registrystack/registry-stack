@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- BREAKING: Omitting `authentication.oidc.issuers.<id>.assertionIssuers` now
+  refuses exchanged access tokens carrying `registry_assertion_issuer` instead
+  of accepting any authority. List each exchange client and its permitted
+  assertion authorities under `assertionIssuers` (updated invariant `V1-I55`).
+
 - Import and review a linked Tracker status lookup separately from the
   existing single-read recipe. Synthetic examples also cover a repeated
   event search, household membership and residence across two registers.

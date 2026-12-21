@@ -538,11 +538,12 @@ pub struct IssuerRuntime {
     #[cfg_attr(feature = "schema", schemars(flatten))]
     core: CallerIssuerCore<AllowedClients>,
     /// Assertion authorities each client may exchange a subject token from,
-    /// keyed by client identifier. Omitted, no assertion-issuer rule applies.
-    /// Written, it lists at least one client, each with at least one
-    /// authority. Once a client is listed, a token it exchanged is accepted
-    /// only for one of that client's declared authorities, and a client that
-    /// is not listed may exchange from no authority.
+    /// keyed by client identifier. Omitted, no assertion-issuer rule applies
+    /// and a token that arrived through an exchange is refused. Written, it
+    /// lists at least one client, each with at least one authority. Once a
+    /// client is listed, a token it exchanged is accepted only for one of that
+    /// client's declared authorities, and a client that is not listed may
+    /// exchange from no authority.
     #[serde(
         default,
         skip_serializing_if = "BTreeMap::is_empty",

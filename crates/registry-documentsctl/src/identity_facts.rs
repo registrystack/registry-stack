@@ -115,11 +115,6 @@ pub(crate) fn facts(
     issuer: Option<&str>,
 ) -> Result<IdentityFacts, FactsError> {
     let (id, entry) = selected(config, issuer)?;
-    if !entry.assertion_issuers.is_empty() {
-        return Err(FactsError::Unstatable(format!(
-            "authentication.oidc.issuers.{id}.assertionIssuers declares assertion issuers, which hosted identity generation cannot configure. Generate facts from the runtime file the server runs"
-        )));
-    }
     let core = entry.core();
     let admitted = config
         .admitted_clients(project)

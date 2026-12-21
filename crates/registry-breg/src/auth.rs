@@ -2028,4 +2028,73 @@ mod tests {
         assert!(!rendered.contains("audience-canary"), "{rendered}");
         assert!(!rendered.contains("principal-canary"), "{rendered}");
     }
+
+    #[tokio::test]
+    async fn breg_refuses_exchanged_token_when_assertion_issuers_is_omitted() {
+        use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+        use base64::Engine;
+        use jsonwebtoken::Algorithm;
+        use registry_platform_oidc::{JwksFetcherConfig, ASSERTION_ISSUER_CLAIM};
+
+        let mut private = registry_platform_crypto::generate_private_jwk(
+            registry_platform_crypto::GeneratedKeyAlgorithm::Es256,
+        )
+        .expect("es256 key");
+        let kid = "breg-assertion-test-key".to_owned();
+        private.kid = Some(kid.clone());
+        let public = private.public();
+        let jwks = serde_json::json!({"keys": [serde_json::to_value(&public).expect("jwk json")]})
+            .to_string();
+        let keys = Arc::new(JwksFetcher::new_static(
+            registry_platform_oidc::parse_static_jwks(jwks.as_bytes()).expect("static jwks"),
+            JwksFetcherConfig::defaults(),
+        ));
+        let verifier = TokenVerifierConfig::access_token_profile(
+            "https://issuer.example.test".to_owned(),
+            vec!["urn:registry:breg".to_owned()],
+            vec![Algorithm::ES256],
+            vec!["at+jwt".to_owned()],
+        )
+        .with_allowed_clients(vec!["portal-exchange".to_owned()])
+        .with_leeway(Duration::ZERO);
+        let issuer_set = IssuerSet::new(
+            vec![IssuerEntry::new(
+                "main",
+                TokenVerifier::new(verifier, keys),
+                DeclaredKinds::None,
+            )],
+            ClaimNames::default(),
+        )
+        .expect("issuer set");
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_secs();
+        let header = URL_SAFE_NO_PAD.encode(
+            serde_json::to_vec(&serde_json::json!({
+                "alg": "ES256",
+                "kid": kid,
+                "typ": "at+jwt"
+            }))
+            .expect("header"),
+        );
+        let payload = URL_SAFE_NO_PAD.encode(
+            serde_json::to_vec(&serde_json::json!({
+                "iss": "https://issuer.example.test",
+                "aud": "urn:registry:breg",
+                "sub": "person-1",
+                "azp": "portal-exchange",
+                "iat": now,
+                "exp": now + 300,
+                ASSERTION_ISSUER_CLAIM: "https://authority.example.test"
+            }))
+            .expect("payload"),
+        );
+        let signing_input = format!("{header}.{payload}");
+        let signature = URL_SAFE_NO_PAD
+            .encode(registry_platform_crypto::sign(signing_input.as_bytes(), &private).expect("sign"));
+        let token = format!("{signing_input}.{signature}");
+        let refusal = issuer_set.verify(&token).await.expect_err("must refuse");
+        assert!(matches!(refusal.error, OidcError::AssertionIssuerNotAllowed));
+    }
 }

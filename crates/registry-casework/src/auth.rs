@@ -1642,6 +1642,24 @@ pub(crate) mod tests {
             .expect("the listed assertion authority is accepted");
     }
 
+    #[tokio::test]
+    async fn an_exchanged_token_is_refused_when_assertion_issuers_is_omitted() {
+        let authenticator = authenticator(BTreeMap::new());
+        let exchanged = token(json!({
+            "azp": CLIENT,
+            "scope": "task-grant",
+            "registry_actor_kind": "service",
+            "registry_assertion_issuer": "https://exchange.example.test",
+        }));
+        let result = authenticator
+            .authenticate_task_client(&exchanged, "task-grant", ActorKind::Service)
+            .await;
+        assert_eq!(
+            result.unwrap_err(),
+            AuthenticationError::Refused(FailedCheck::TokenAssertionIssuer)
+        );
+    }
+
     fn delegated_authenticator() -> CaseworkAuthenticator {
         let mut project = project();
         project.access_profiles.push(AccessProfile {

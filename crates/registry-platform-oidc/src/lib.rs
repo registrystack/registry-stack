@@ -1166,11 +1166,12 @@ pub struct TokenVerifierConfig {
     /// Assertion authorities each client may exchange a subject token from,
     /// keyed by client identifier.
     ///
-    /// An empty map applies no assertion-issuer rule. Once populated, a token
-    /// carrying [`ASSERTION_ISSUER_CLAIM`] is accepted only from a listed
-    /// client and only for one of that client's listed authorities, so a
-    /// client exchanging another authority's assertion is refused. Tokens that
-    /// were not obtained by exchange carry no such claim and are unaffected.
+    /// An empty map refuses any token carrying [`ASSERTION_ISSUER_CLAIM`].
+    /// Once populated, a token carrying [`ASSERTION_ISSUER_CLAIM`] is accepted
+    /// only from a listed client and only for one of that client's listed
+    /// authorities, so a client exchanging another authority's assertion is
+    /// refused. Tokens that were not obtained by exchange carry no such claim
+    /// and are unaffected.
     pub assertion_issuers: BTreeMap<String, Vec<String>>,
     /// Issuer key identifiers that must be rejected even when the key remains
     /// published or cached. Empty preserves the normal JWKS selection policy.
@@ -1688,9 +1689,6 @@ impl TokenVerifier {
     /// and a client that exchanged the wrong authority's assertion is refused
     /// even when the issuer itself applies no per-client connection rule.
     fn enforce_assertion_issuer(&self, claims: &Claims) -> Result<(), OidcError> {
-        if self.assertion_issuers.is_empty() {
-            return Ok(());
-        }
         let Some(presented) = claims.extra.get(ASSERTION_ISSUER_CLAIM) else {
             return Ok(());
         };
@@ -3208,10 +3206,13 @@ mod tests {
     }
 
     #[test]
-    fn unconfigured_assertion_issuers_accept_any_exchanged_token() {
+    fn unconfigured_assertion_issuers_refuse_exchanged_tokens() {
         let verifier = assertion_issuer_verifier(BTreeMap::new());
         let claims = exchanged_claims("portal-exchange", Some("https://casework.example.test"));
-        assert!(verifier.enforce_assertion_issuer(&claims).is_ok());
+        assert!(matches!(
+            verifier.enforce_assertion_issuer(&claims),
+            Err(OidcError::AssertionIssuerNotAllowed)
+        ));
     }
 
     #[test]

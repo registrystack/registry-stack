@@ -28,7 +28,6 @@ use registry_platform_oidc::call_context::{
 use registry_platform_oidc::{
     CallerKind, CallerRefusal, ClaimNames, DeclaredKinds, IssuerEntry, IssuerSet, IssuerSetError,
     JwksFetcher, OidcError, PeerPolicy, TokenVerifier, TokenVerifierConfig, VerifiedCaller,
-    ASSERTION_ISSUER_CLAIM,
 };
 use thiserror::Error;
 
@@ -66,8 +65,6 @@ struct IssuerSettings {
     audiences: Vec<String>,
     /// The claim the entry reads scopes from, as configured.
     scope_claim: String,
-    /// Whether the entry declared any assertion authority at all.
-    binds_assertion_issuers: bool,
 }
 
 pub struct MessagingAuthenticator {
@@ -93,7 +90,6 @@ impl MessagingAuthenticator {
                 IssuerSettings {
                     audiences: source.verifier.audiences.clone(),
                     scope_claim: source.verifier.scope_claim.clone(),
-                    binds_assertion_issuers: !source.verifier.assertion_issuers.is_empty(),
                 },
             );
             entries.push(IssuerEntry::new(
@@ -193,14 +189,6 @@ impl MessagingAuthenticator {
             .get(&*verified.issuer_id)
             .ok_or(AuthenticationError::Refused(FailedCheck::TokenIssuer))?;
         let claims = &verified.token.claims;
-        // An exchanged token names the authority whose assertion produced it.
-        // The platform applies no rule while the entry's map is empty, so an
-        // empty map would trust every authority the issuer federates. Refuse
-        // the exchange instead: a deployment that means to accept one says
-        // which authorities, and which client may present them.
-        if !settings.binds_assertion_issuers && claims.extra.contains_key(ASSERTION_ISSUER_CLAIM) {
-            return Err(AuthenticationError::Profile(FailedCheck::TokenAssertionIssuer).into());
-        }
         let client_id = verified
             .token
             .matched_client_id()
@@ -365,6 +353,7 @@ pub(crate) mod tests {
     use registry_platform_config::AccessTokenType;
     use registry_platform_httputil::FetchUrlPolicy;
     use registry_platform_oidc::{
+        ASSERTION_ISSUER_CLAIM,
         access_token_types, AccessTokenAlgorithm, DeclaredKinds, IssuerSetError, JwksFetcherConfig,
     };
     use serde_json::json;
@@ -820,7 +809,7 @@ pub(crate) mod tests {
         ));
         assert_eq!(
             refusal(&exchanged).await,
-            AuthenticationError::Profile(FailedCheck::TokenAssertionIssuer)
+            AuthenticationError::Refused(FailedCheck::TokenAssertionIssuer)
         );
 
         let declaring = authenticator_with(

@@ -1389,6 +1389,33 @@ pub(crate) mod tests {
         dev.authenticate(&exchanged, Route::Render).await.unwrap();
     }
 
+    #[tokio::test]
+    async fn an_exchanged_token_is_refused_when_assertion_issuers_is_omitted() {
+        let profile = TokenVerifierConfig::access_token_profile(
+            "https://issuer.example.test".to_owned(),
+            vec!["urn:render:test".to_owned()],
+            vec![Algorithm::HS256],
+            vec!["at+jwt".to_owned()],
+        )
+        .with_allowed_clients(vec!["portal".to_owned()])
+        .with_leeway(Duration::ZERO);
+        let callers = callers_of(vec![IssuerEntry::new(
+            "test",
+            TokenVerifier::new(profile, static_keys()),
+            DeclaredKinds::None,
+        )]);
+        let exchanged = token(json!({
+            "registry_assertion_issuer": "https://authority.example.test",
+        }));
+        assert!(matches!(
+            callers.authenticate(&exchanged, Route::Render).await,
+            Err(AuthenticationError::Refused {
+                check: FailedCheck::TokenAssertionIssuer,
+                ..
+            })
+        ));
+    }
+
     /// Render declares no delegation and checks no proof of possession, so a
     /// token carrying `act`, `may_act`, or `cnf` is refused as a credential
     /// with the operator remedy naming the claim.

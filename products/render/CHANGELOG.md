@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- BREAKING: Omitting `authentication.oidc.issuers.<id>.assertionIssuers` now
+  refuses exchanged access tokens carrying `registry_assertion_issuer` instead
+  of accepting any authority. List each exchange client and its permitted
+  assertion authorities under `assertionIssuers`.
+
 - When the issuer network policy refuses an issuer or a `jwksSource.uri`, the startup refusal now names the endpoint and the fix, never the address. A `jwksSource.uri` on a cloud metadata or link-local address now refuses startup instead of the first key fetch (#2138).
 
 ## 0.60.0

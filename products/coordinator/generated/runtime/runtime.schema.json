@@ -900,7 +900,7 @@
             "type": "array",
             "uniqueItems": true
           },
-          "description": "Assertion authorities each client may exchange a subject token from,\nkeyed by client identifier. Omitted, no assertion-issuer rule applies;\nwritten, it lists at least one client, each with at least one\nauthority. Once a client is listed, a token it exchanged is accepted\nonly for one of that client's declared authorities, and a client that\nis not listed may exchange from no authority.",
+          "description": "Assertion authorities each client may exchange a subject token from,\nkeyed by client identifier. Omitted, no assertion-issuer rule applies\nand a token that arrived through an exchange is refused. Written, it\nlists at least one client, each with at least one authority. Once a\nclient is listed, a token it exchanged is accepted only for one of that\nclient's declared authorities, and a client that is not listed may\nexchange from no authority.",
           "maxProperties": 64,
           "minProperties": 1,
           "propertyNames": {

@@ -16,7 +16,6 @@ use registry_platform_oidc::{
     fetch_discovery_for_issuer, parse_static_jwks, AccessTokenAlgorithm, CallerKind, ClaimNames,
     DeclaredKinds, IssuerEntry, IssuerNetworkPolicy, IssuerSet, JwksFetcher, JwksFetcherConfig,
     OidcDiscoveryConfig, OidcError, PeerPolicy, TokenVerifier, TokenVerifierConfig,
-    ASSERTION_ISSUER_CLAIM,
 };
 use registry_platform_yaml::{escape_pointer_segment, Diagnostic, ExternalId, LocalId, Related};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -696,7 +695,6 @@ impl AccessConfig {
                 IssuerEntry::new(id.as_str(), TokenVerifier::new(profile, keys), declared),
                 IssuerSettings {
                     scope_claim,
-                    assertion_issuers: !entry.assertion_issuers.is_empty(),
                     call_context: call_context.as_ref().map(|verifier| {
                         (Arc::clone(verifier), entry.core.provider.audience.clone())
                     }),
@@ -789,7 +787,6 @@ pub struct Authenticator {
 
 struct IssuerSettings {
     scope_claim: String,
-    assertion_issuers: bool,
     // Bind Session's verifier to the audience of the entry that verifies the bearer.
     call_context: Option<(Arc<CallContextVerifier>, String)>,
 }
@@ -984,10 +981,9 @@ impl Authenticator {
         let requester_profiles = requesters.into_owned();
         let entries = entries
             .into_iter()
-            .map(|(entry, scope_claim, assertion_issuers)| {
+            .map(|(entry, scope_claim, _assertion_issuers)| {
                 let settings = IssuerSettings {
                     scope_claim,
-                    assertion_issuers,
                     call_context: None,
                 };
                 (entry, settings)
@@ -1069,10 +1065,6 @@ impl Authenticator {
             .map_err(verification_error)?;
         let settings = self.settings.get(&caller.issuer_id).ok_or_else(refused)?;
         let verified = caller.token;
-        if !settings.assertion_issuers && verified.claims.extra.contains_key(ASSERTION_ISSUER_CLAIM)
-        {
-            return Err(unauthenticated(FailedCheck::TokenAssertionIssuer));
-        }
         let client = verified
             .matched_client_id()
             .map_err(|_| denied(FailedCheck::TokenClient))?

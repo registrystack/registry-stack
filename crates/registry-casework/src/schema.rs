@@ -494,8 +494,8 @@ mod tests {
 
     #[test]
     fn omitted_assertion_issuers_declare_no_default_the_schema_refuses() {
-        // Omitting the member says no assertion-issuer rule applies. An empty
-        // mapping is not a value the schema accepts, so it is no default.
+        // Omitting the member refuses tokens that arrived through an exchange.
+        // An empty mapping is not a value the schema accepts, so it is no default.
         let document: Value =
             serde_json::from_str(&runtime_documents().unwrap()[RUNTIME_CONFIG_SCHEMA_FILE])
                 .unwrap();
