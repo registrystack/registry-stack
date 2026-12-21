@@ -545,6 +545,35 @@ class CollectRehearsalAdvisoryEvidenceTest(TestCase):
             self.assertEqual(receipt["signed_evidence_status"], 200)
             self.assertEqual(receipt["signed_evidence_content_type"], "application/jose+json")
 
+    def test_service_runtime_accepts_one_interpreter_with_a_directory_alias(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            fake, args, _, _ = self.service_runtime_fixture(root)
+            (args.service_python_root / "cpython-minor-alias").symlink_to(
+                "cpython-test", target_is_directory=True
+            )
+            with (
+                mock.patch.object(MODULE, "ROOT", root),
+                mock.patch.object(MODULE, "run_command", side_effect=fake),
+            ):
+                MODULE.collect(args)
+            self.assertTrue((args.output / "service-runtime/signed-evidence.json").is_file())
+
+    def test_service_runtime_refuses_two_distinct_interpreters(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            fake, args, _, _ = self.service_runtime_fixture(root)
+            other = args.service_python_root / "cpython-other/bin/python3.13"
+            other.parent.mkdir(parents=True)
+            other.write_text("other interpreter", encoding="utf-8")
+            with (
+                mock.patch.object(MODULE, "ROOT", root),
+                mock.patch.object(MODULE, "run_command", side_effect=fake),
+                self.assertRaisesRegex(MODULE.EvidenceError, "one portable Python 3.13"),
+            ):
+                MODULE.collect(args)
+            self.assertFalse((args.output / "service-runtime/signed-evidence.json").exists())
+
     def test_service_runtime_probe_failure_cleans_exact_image_without_receipt(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

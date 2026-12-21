@@ -20,6 +20,41 @@ SETUP_GO_ACTION = "actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5"
 
 
 class ReleaseRehearsalTest(unittest.TestCase):
+    def test_signed_evidence_fixture_resolves_one_python_with_alias(self) -> None:
+        document = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+        fixture = next(
+            step for step in document["jobs"]["canonical-linux"]["steps"]
+            if step.get("name") == "Stage signed Evidence fixture"
+        )
+        script = fixture["run"]
+        begin = script.index('python_binary=')
+        end = script.index('lab="${GITHUB_WORKSPACE}/prototypes/compact"', begin)
+        check = script[begin:end] + '\nprintf "%s\\n" "${python_binary}"\n'
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            binary = root / "cpython-patch/bin/python3.13"
+            binary.parent.mkdir(parents=True)
+            binary.write_text("interpreter", encoding="utf-8")
+            (root / "cpython-minor").symlink_to("cpython-patch", target_is_directory=True)
+            result = subprocess.run(
+                ["bash", "-euo", "pipefail", "-c", check],
+                env={**os.environ, "python_root": str(root)},
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.strip(), str(binary.resolve()))
+            other = root / "cpython-other/bin/python3.13"
+            other.parent.mkdir(parents=True)
+            other.write_text("second interpreter", encoding="utf-8")
+            result = subprocess.run(
+                ["bash", "-euo", "pipefail", "-c", check],
+                env={**os.environ, "python_root": str(root)},
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(result.returncode, 0)
+
     def test_signed_evidence_fixture_accepts_only_the_pinned_postgres_digest(self) -> None:
         document = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
         fixture = next(
