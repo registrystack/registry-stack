@@ -160,7 +160,7 @@ fn compile_action(
             "an Action must declare at least one typed input",
         ));
     }
-    let inputs = compile_inputs(&action.inputs, "actions[].inputs[]", entities, errors);
+    let mut inputs = compile_inputs(&action.inputs, "actions[].inputs[]", entities, errors);
     let input_map = inputs
         .iter()
         .map(|input| (input.id.as_str(), input))
@@ -378,6 +378,15 @@ fn compile_action(
             entities,
             errors,
         );
+    }
+    if handler.is_none() {
+        let derived = derive_input_rules(&effects, entities);
+        for input in &mut inputs {
+            if let Some((derived_req, derived_allow)) = derived.get(&input.id) {
+                input.derived_required_when = derived_req.clone();
+                input.derived_allowed_when = derived_allow.clone();
+            }
+        }
     }
     let compiled = CompiledAction {
         api_name: action
@@ -840,6 +849,31 @@ fn compile_handler(
                 ));
             }
         }
+        if matches!(slot.operation, Operation::Create | Operation::Patch) {
+            for target_field in target_entity.fields.values() {
+                for (kind, expr) in target_field.field_rules() {
+                    let controlling = expr.subjects();
+                    if controlling.iter().any(|c| fields.contains(c))
+                        && !fields.contains(&target_field.id)
+                    {
+                        let rule_id =
+                            crate::predicate::site::field_rule_id(&target_field.id, kind);
+                        errors.push(Diagnostic::error(
+                            "breg.field-rule.governed-field-unwritten",
+                            format!("{slot_path}.fields"),
+                            &format!(
+                                "Action `{}` write slot `{}` includes a controlling field of rule `{rule_id}` on `{}` without governed field `{}`: add `{}` to `fields` so the script can `set` or `clear` it",
+                                collected.source.id,
+                                slot.id,
+                                target_entity.id,
+                                target_field.id,
+                                target_field.id
+                            ),
+                        ));
+                    }
+                }
+            }
+        }
         remember_effect_use(
             &slot.id,
             slot.operation,
@@ -1091,6 +1125,8 @@ fn compile_requirements(
             field_type: input.field_type.clone(),
             pattern: input.pattern.clone(),
             required: input.required,
+            required_when: input.required_when.clone(),
+            allowed_when: input.allowed_when.clone(),
             classification: input.classification,
             title_field: None,
             label: None,
@@ -1435,11 +1471,181 @@ fn compile_inputs(
             field_type: input.field_type.clone(),
             pattern: input.pattern.clone(),
             required: input.required,
+            required_when: input.required_when.clone(),
+            allowed_when: input.allowed_when.clone(),
+            derived_required_when: None,
+            derived_allowed_when: None,
             classification: input.classification,
             display: input.display(),
         });
     }
+    let mut rules: Vec<(&str, &str, &registry_platform_predicate::PredicateExpr)> = Vec::new();
+    for input in source {
+        for (kind, expr) in [
+            ("requiredWhen", input.required_when.as_ref()),
+            ("allowedWhen", input.allowed_when.as_ref()),
+        ] {
+            let Some(expr) = expr else {
+                continue;
+            };
+            let rule_path = format!("{path}[id={}].{kind}", input.id);
+            if input.required {
+                errors.push(Diagnostic::error(
+                    "breg.field-rule.required-conflict",
+                    &rule_path,
+                    &format!(
+                        "action input `{}` declares `required: true` and cannot also declare `{kind}`: remove `required: true` or `{kind}`",
+                        input.id
+                    ),
+                ));
+            }
+            crate::predicate::check_action_input_rule(expr, source, &rule_path, errors);
+            rules.push((input.id.as_str(), kind, expr));
+        }
+    }
+    if !rules.is_empty() {
+        crate::predicate::site::check_field_rule_cycles(
+            rules,
+            &ids,
+            |owner, kind| format!("{path}[id={owner}].{kind}"),
+            |owner| format!("{path}[id={owner}]"),
+            "action input",
+            errors,
+        );
+    }
     inputs
+}
+
+fn validate_effect_field_rules(
+    action_id: &str,
+    entities: &BTreeMap<String, CompiledEntity>,
+    effects: &[CompiledPlanEffect],
+    errors: &mut Vec<Diagnostic>,
+) {
+    for effect in effects {
+        if !matches!(effect.operation, Operation::Create | Operation::Patch) {
+            continue;
+        }
+        let Some(target_entity) = entities.get(&effect.target.entity_id) else {
+            continue;
+        };
+        let written: BTreeSet<&str> = effect
+            .mutations
+            .iter()
+            .map(|mutation| match mutation {
+                CompiledPlanMutation::Set { field, .. }
+                | CompiledPlanMutation::Clear { field } => field.as_str(),
+            })
+            .collect();
+        for target_field in target_entity.fields.values() {
+            for (kind, expr) in target_field.field_rules() {
+                let controlling = expr.subjects();
+                if controlling.iter().any(|c| written.contains(c.as_str()))
+                    && !written.contains(target_field.id.as_str())
+                {
+                    let rule_id = crate::predicate::site::field_rule_id(&target_field.id, kind);
+                    let fix = if effect.operation == Operation::Create {
+                        format!(
+                            "add `{}` to `set` (or `clear` on patch)",
+                            target_field.id
+                        )
+                    } else {
+                        format!("add `{}` to `set` or `clear`", target_field.id)
+                    };
+                    errors.push(Diagnostic::error(
+                        "breg.field-rule.governed-field-unwritten",
+                        format!("actions[id={action_id}].plan.effects[id={}]", effect.id),
+                        &format!(
+                            "Action `{action_id}` effect `{}` writes a controlling field of rule `{rule_id}` on `{}` without writing governed field `{}`: {fix}",
+                            effect.id, target_entity.id, target_field.id
+                        ),
+                    ));
+                }
+            }
+        }
+    }
+}
+
+fn derive_input_rules(
+    effects: &[CompiledPlanEffect],
+    entities: &BTreeMap<String, CompiledEntity>,
+) -> BTreeMap<
+    String,
+    (
+        Option<registry_platform_predicate::PredicateExpr>,
+        Option<registry_platform_predicate::PredicateExpr>,
+    ),
+> {
+    let mut derived_req: BTreeMap<String, Vec<registry_platform_predicate::PredicateExpr>> =
+        BTreeMap::new();
+    let mut derived_allow: BTreeMap<String, Vec<registry_platform_predicate::PredicateExpr>> =
+        BTreeMap::new();
+    for effect in effects {
+        if !matches!(effect.operation, Operation::Create | Operation::Patch) {
+            continue;
+        }
+        let Some(target_entity) = entities.get(&effect.target.entity_id) else {
+            continue;
+        };
+        let mut input_counts: BTreeMap<&str, usize> = BTreeMap::new();
+        for mutation in &effect.mutations {
+            if let CompiledPlanMutation::Set {
+                value: CompiledPlanValue::FromInput { input },
+                ..
+            } = mutation
+            {
+                *input_counts.entry(input.as_str()).or_default() += 1;
+            }
+        }
+        let mut field_to_input = BTreeMap::new();
+        for mutation in &effect.mutations {
+            if let CompiledPlanMutation::Set {
+                field,
+                value: CompiledPlanValue::FromInput { input },
+            } = mutation
+            {
+                if input_counts.get(input.as_str()).copied() == Some(1) {
+                    field_to_input.insert(field.clone(), input.clone());
+                }
+            }
+        }
+        for (field_id, input_id) in &field_to_input {
+            let Some(target_field) = target_entity.fields.get(field_id) else {
+                continue;
+            };
+            if let Some(expr) = &target_field.required_when {
+                if let Some(remapped) =
+                    crate::predicate::site::remap_predicate_subjects(expr, &field_to_input)
+                {
+                    derived_req.entry(input_id.clone()).or_default().push(remapped);
+                }
+            }
+            if let Some(expr) = &target_field.allowed_when {
+                if let Some(remapped) =
+                    crate::predicate::site::remap_predicate_subjects(expr, &field_to_input)
+                {
+                    derived_allow.entry(input_id.clone()).or_default().push(remapped);
+                }
+            }
+        }
+    }
+    let all_inputs: BTreeSet<String> = derived_req
+        .keys()
+        .chain(derived_allow.keys())
+        .cloned()
+        .collect();
+    all_inputs
+        .into_iter()
+        .map(|id| {
+            let req = derived_req
+                .remove(&id)
+                .and_then(crate::predicate::site::combine_predicates_all_of);
+            let allow = derived_allow
+                .remove(&id)
+                .and_then(crate::predicate::site::combine_predicates_all_of);
+            (id, (req, allow))
+        })
+        .collect()
 }
 
 fn compile_additional_forms(
@@ -1927,6 +2133,7 @@ fn compile_effects(
 
     let ordered = order_effects(compiled_by_id, errors)?;
     validate_required_create_fields(entities, &ordered, errors);
+    validate_effect_field_rules(&action.id, entities, &ordered, errors);
     let result_effects = ordered.iter().map(|effect| effect.id.clone()).collect();
     let conditioned_inputs = target_uses
         .values()
@@ -4458,6 +4665,12 @@ pub(crate) fn definition_revision(
             if let Some(generate)=&field.generate {
                 contract["generate"]=json!(generate);
             }
+            if let Some(required_when)=&field.required_when {
+                contract["requiredWhen"]=crate::predicate::site::canonical_predicate_value(required_when);
+            }
+            if let Some(allowed_when)=&field.allowed_when {
+                contract["allowedWhen"]=crate::predicate::site::canonical_predicate_value(allowed_when);
+            }
             (id,contract)
         })).collect::<BTreeMap<_,_>>();
         Some((id,json!({"fields":fields,"constraints":target.constraints,"mutationMode":target.mutation_mode,"changeControl":target.change_control})))
@@ -4517,6 +4730,22 @@ pub(crate) fn definition_revision(
             // the revision of every Action without one unchanged.
             if let Some(pattern) = &input.pattern {
                 contract["pattern"] = json!(pattern);
+            }
+            if let Some(required_when) = &input.required_when {
+                contract["requiredWhen"] =
+                    crate::predicate::site::canonical_predicate_value(required_when);
+            }
+            if let Some(allowed_when) = &input.allowed_when {
+                contract["allowedWhen"] =
+                    crate::predicate::site::canonical_predicate_value(allowed_when);
+            }
+            if let Some(derived_required_when) = &input.derived_required_when {
+                contract["derivedRequiredWhen"] =
+                    crate::predicate::site::canonical_predicate_value(derived_required_when);
+            }
+            if let Some(derived_allowed_when) = &input.derived_allowed_when {
+                contract["derivedAllowedWhen"] =
+                    crate::predicate::site::canonical_predicate_value(derived_allowed_when);
             }
             contract
         })

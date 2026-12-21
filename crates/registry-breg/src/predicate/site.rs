@@ -464,3 +464,225 @@ pub fn field_rule_constraint_name(record_type: &str, field: &str, kind: &str) ->
     }
     format!("breg_field_rule_{hex_out}")
 }
+
+const MAX_SAFE_JCS_INT: i64 = (1_i64 << 53) - 1;
+
+/// Convert a predicate to canonical JSON form suitable for
+/// `registry_platform_canonical_json::canonicalize_json`, encoding any integer
+/// outside `-(2^53 - 1)..=(2^53 - 1)` as `{"$i64": "<decimal>"}` so valid
+/// `int64` rules never fail JCS canonicalization.
+pub(crate) fn canonical_predicate_value(expr: &PredicateExpr) -> serde_json::Value {
+    let mut value =
+        serde_json::to_value(expr.canonicalized()).expect("predicate expression serializes");
+    encode_unsafe_jcs_integers(&mut value);
+    value
+}
+
+fn encode_unsafe_jcs_integers(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Number(num) => {
+            let unsafe_int = if let Some(n) = num.as_i64() {
+                (!(-MAX_SAFE_JCS_INT..=MAX_SAFE_JCS_INT).contains(&n)).then(|| n.to_string())
+            } else if let Some(n) = num.as_u64() {
+                (n > MAX_SAFE_JCS_INT as u64).then(|| n.to_string())
+            } else {
+                None
+            };
+            if let Some(encoded) = unsafe_int {
+                let mut map = serde_json::Map::new();
+                map.insert("$i64".to_owned(), serde_json::Value::String(encoded));
+                *value = serde_json::Value::Object(map);
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                encode_unsafe_jcs_integers(item);
+            }
+        }
+        serde_json::Value::Object(map) => {
+            for val in map.values_mut() {
+                encode_unsafe_jcs_integers(val);
+            }
+        }
+        serde_json::Value::Null | serde_json::Value::Bool(_) | serde_json::Value::String(_) => {}
+    }
+}
+
+/// Check conditional field/input rules `(owner_id, kind, expr)` for
+/// self-references (`breg.field-rule.self-reference`) and dependency cycles
+/// (`breg.field-rule.cycle`).
+pub(crate) fn check_field_rule_cycles<'a>(
+    rules: impl IntoIterator<Item = (&'a str, &'a str, &'a PredicateExpr)>,
+    known_ids: &std::collections::BTreeSet<&'a str>,
+    rule_path: impl Fn(&str, &str) -> String,
+    owner_path: impl Fn(&str) -> String,
+    subject_label: &str,
+    errors: &mut Vec<Diagnostic>,
+) {
+    use std::collections::BTreeSet;
+
+    let mut deps: BTreeMap<&'a str, BTreeSet<&'a str>> = BTreeMap::new();
+    for (owner, kind, expr) in rules {
+        let subjects = expr.subjects();
+        if subjects.contains(owner) {
+            errors.push(Diagnostic::error(
+                "breg.field-rule.self-reference",
+                rule_path(owner, kind),
+                &format!("{subject_label} `{owner}` cannot reference itself in `{kind}`"),
+            ));
+        }
+        for subject in subjects {
+            if subject != owner {
+                if let Some(&target) = known_ids.get(subject.as_str()) {
+                    deps.entry(owner).or_default().insert(target);
+                }
+            }
+        }
+    }
+
+    #[derive(Clone, Copy, Eq, PartialEq)]
+    enum VisitState {
+        Visiting,
+        Done,
+    }
+
+    fn dfs<'a>(
+        node: &'a str,
+        deps: &BTreeMap<&'a str, BTreeSet<&'a str>>,
+        state: &mut BTreeMap<&'a str, VisitState>,
+        stack: &mut Vec<&'a str>,
+        reported: &mut BTreeSet<Vec<&'a str>>,
+        owner_path: &impl Fn(&str) -> String,
+        subject_label: &str,
+        errors: &mut Vec<Diagnostic>,
+    ) {
+        state.insert(node, VisitState::Visiting);
+        stack.push(node);
+        if let Some(nexts) = deps.get(node) {
+            for &next in nexts {
+                match state.get(next).copied() {
+                    Some(VisitState::Visiting) => {
+                        if let Some(pos) = stack.iter().position(|&item| item == next) {
+                            let mut cycle = stack[pos..].to_vec();
+                            if let Some((min_idx, _)) =
+                                cycle.iter().enumerate().min_by_key(|(_, id)| **id)
+                            {
+                                cycle.rotate_left(min_idx);
+                            }
+                            if reported.insert(cycle.clone()) {
+                                let mut display = cycle.clone();
+                                display.push(cycle[0]);
+                                errors.push(Diagnostic::error(
+                                    "breg.field-rule.cycle",
+                                    owner_path(node),
+                                    &format!(
+                                        "conditional {subject_label} rules form a cycle: {}",
+                                        display.join(" -> ")
+                                    ),
+                                ));
+                            }
+                        }
+                    }
+                    Some(VisitState::Done) => {}
+                    None => dfs(
+                        next,
+                        deps,
+                        state,
+                        stack,
+                        reported,
+                        owner_path,
+                        subject_label,
+                        errors,
+                    ),
+                }
+            }
+        }
+        stack.pop();
+        state.insert(node, VisitState::Done);
+    }
+
+    let mut state: BTreeMap<&'a str, VisitState> = BTreeMap::new();
+    let mut stack: Vec<&'a str> = Vec::new();
+    let mut reported: BTreeSet<Vec<&'a str>> = BTreeSet::new();
+    let roots: Vec<&'a str> = deps.keys().copied().collect();
+    for root in roots {
+        if !state.contains_key(root) {
+            dfs(
+                root,
+                &deps,
+                &mut state,
+                &mut stack,
+                &mut reported,
+                &owner_path,
+                subject_label,
+                errors,
+            );
+        }
+    }
+}
+
+/// Remap every `SubjectKind::Field` subject in `expr` through `mapping`.
+/// Returns `None` if any subject is missing from `mapping` or addresses an output.
+pub(crate) fn remap_predicate_subjects(
+    expr: &PredicateExpr,
+    mapping: &BTreeMap<String, String>,
+) -> Option<PredicateExpr> {
+    use registry_platform_predicate::{FieldTest, SubjectKind};
+
+    match expr {
+        PredicateExpr::AllOf(items) => {
+            let mapped = items
+                .iter()
+                .map(|item| remap_predicate_subjects(item, mapping))
+                .collect::<Option<Vec<_>>>()?;
+            Some(PredicateExpr::AllOf(mapped))
+        }
+        PredicateExpr::AnyOf(items) => {
+            let mapped = items
+                .iter()
+                .map(|item| remap_predicate_subjects(item, mapping))
+                .collect::<Option<Vec<_>>>()?;
+            Some(PredicateExpr::AnyOf(mapped))
+        }
+        PredicateExpr::Not(inner) => {
+            Some(PredicateExpr::Not(Box::new(remap_predicate_subjects(inner, mapping)?)))
+        }
+        PredicateExpr::Test(test) => {
+            if test.subject_kind != SubjectKind::Field {
+                return None;
+            }
+            let mapped_subject = mapping.get(&test.subject)?;
+            Some(PredicateExpr::Test(FieldTest {
+                subject_kind: SubjectKind::Field,
+                subject: mapped_subject.clone(),
+                operator: test.operator.clone(),
+            }))
+        }
+    }
+}
+
+/// Combine derived predicates with `allOf`, flattening top-level `allOf`
+/// groups and deduplicating structurally identical canonicalized clauses.
+pub(crate) fn combine_predicates_all_of(exprs: Vec<PredicateExpr>) -> Option<PredicateExpr> {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut unique = Vec::new();
+    for expr in exprs {
+        let clauses = match expr {
+            PredicateExpr::AllOf(items) => items,
+            single => vec![single],
+        };
+        for clause in clauses {
+            let canonical = clause.canonicalized();
+            let key = serde_json::to_string(&canonical_predicate_value(&canonical))
+                .unwrap_or_default();
+            if seen.insert(key) {
+                unique.push(canonical);
+            }
+        }
+    }
+    match unique.len() {
+        0 => None,
+        1 => unique.pop(),
+        _ => Some(PredicateExpr::AllOf(unique)),
+    }
+}

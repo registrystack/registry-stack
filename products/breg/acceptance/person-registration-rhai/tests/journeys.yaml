@@ -339,8 +339,8 @@ journeys:
         familyName: Example
     expect:
       outcome: refusal
-      status: 409
-      problemCode: mutation.conflict
+      status: 422
+      problemCode: field.rule-failed
       recordType: person
       fieldId: identifier
   - id: unicode-identifier
@@ -360,8 +360,8 @@ journeys:
         familyName: Example
     expect:
       outcome: refusal
-      status: 409
-      problemCode: mutation.conflict
+      status: 422
+      problemCode: field.rule-failed
       recordType: person
       fieldId: identifier
   - id: whitespace-identifier
@@ -381,8 +381,8 @@ journeys:
         familyName: Example
     expect:
       outcome: refusal
-      status: 409
-      problemCode: mutation.conflict
+      status: 422
+      problemCode: field.rule-failed
       recordType: person
       fieldId: identifier
   - id: embedded-newline-identifier
@@ -404,8 +404,8 @@ journeys:
         familyName: Example
     expect:
       outcome: refusal
-      status: 409
-      problemCode: mutation.conflict
+      status: 422
+      problemCode: field.rule-failed
       recordType: person
       fieldId: identifier
   - id: trailing-newline-identifier
@@ -427,8 +427,8 @@ journeys:
         familyName: Example
     expect:
       outcome: refusal
-      status: 409
-      problemCode: mutation.conflict
+      status: 422
+      problemCode: field.rule-failed
       recordType: person
       fieldId: identifier
   - id: ordinary-create-enforces-identifier-pattern
@@ -446,8 +446,8 @@ journeys:
         displayName: Supplied
     expect:
       outcome: refusal
-      status: 409
-      problemCode: mutation.conflict
+      status: 422
+      problemCode: field.rule-failed
       recordType: person
       fieldId: identifier
   - id: ordinary-patch-enforces-identifier-pattern
@@ -467,8 +467,8 @@ journeys:
         value: short
     expect:
       outcome: refusal
-      status: 409
-      problemCode: mutation.conflict
+      status: 422
+      problemCode: field.rule-failed
       recordType: person
       fieldId: identifier
 - id: coordinated-registration-and-omission

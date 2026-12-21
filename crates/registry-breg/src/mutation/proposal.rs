@@ -2175,7 +2175,19 @@ impl MutationTransaction {
                         // inputs of `writableInputs` are not among them:
                         // Submit writes no input, and another role may have
                         // set one the submitter cannot write.
+                        let trusted_now = time::OffsetDateTime::now_utc();
                         super::check_action_input_constraints(tx, action, values).await?;
+                        super::check_action_input_field_rules(
+                            action,
+                            registry,
+                            values,
+                            trusted_now,
+                            super::action_profile_discloses_derived_rules(
+                                registry,
+                                action,
+                                input.authority.common.access_profile(),
+                            ),
+                        )?;
                         let document = &bind_input_targets(tx, action, id, values).await?;
                         self.authorize_start_inputs(
                             tx,
@@ -2202,7 +2214,6 @@ impl MutationTransaction {
                         .await?;
 
                         let values = values.clone();
-                        let trusted_now = time::OffsetDateTime::now_utc();
                         let evaluation_date = crate::action_handler::trusted_evaluation_date(
                             action,
                             registry,
@@ -2338,6 +2349,16 @@ impl MutationTransaction {
                             {
                                 return Err(MutationError::PreconditionFailed);
                             }
+                            check_proposal_candidate_field_rules(
+                                tx,
+                                entity,
+                                action,
+                                &resolved,
+                                target.record_id,
+                                &target.after,
+                                input.authority.common.access_profile(),
+                            )
+                            .await?;
                             for (field, value) in &target.after {
                                 if target.before.as_ref().and_then(|before| before.get(field))
                                     != Some(value)
@@ -6517,6 +6538,182 @@ async fn read_admitting_row(
     .await
     .map_err(map_database_error)?;
     row
+}
+
+async fn check_proposal_candidate_field_rules(
+    tx: &Transaction<'_>,
+    entity: &CompiledEntity,
+    action: &CompiledAction,
+    resolved: &proposal_prepare::ResolvedProposalTargets<'_>,
+    record_id: Uuid,
+    after: &Map<String, Value>,
+    access_profile: &str,
+) -> Result<(), MutationError> {
+    let mut rules = Vec::new();
+    for field in entity.fields.values() {
+        for (kind, expr) in [
+            ("required-when", field.required_when.as_ref()),
+            ("allowed-when", field.allowed_when.as_ref()),
+        ] {
+            if let Some(expr) = expr {
+                rules.push((field, kind, crate::predicate::field_rule_id(&field.id, kind), expr));
+            }
+        }
+    }
+    if rules.is_empty() {
+        return Ok(());
+    }
+
+    let mut needed_fields = BTreeSet::new();
+    for (field, _, _, expr) in &rules {
+        needed_fields.insert(field.id.clone());
+        needed_fields.extend(expr.subjects());
+    }
+
+    let mut candidate_json = Map::new();
+    for field_id in &needed_fields {
+        let Some(field) = entity.fields.get(field_id) else {
+            continue;
+        };
+        if field.encryption.is_some()
+            || matches!(
+                field.field_type,
+                crate::contract::FieldTypeSource::Crs84Point { .. }
+                    | crate::contract::FieldTypeSource::Crs84Polygon { .. }
+            )
+        {
+            continue;
+        }
+        if let Some(value) = after.get(field_id) {
+            if !value.is_null() {
+                candidate_json.insert(field.physical_name.clone(), value.clone());
+            }
+        }
+    }
+    let json_text =
+        serde_json::to_string(&Value::Object(candidate_json)).map_err(|_| MutationError::Unavailable)?;
+
+    let sql = {
+        let resolve = |field_id: &str| {
+            entity.fields.get(field_id).map(|f| {
+                (
+                    format!("candidate.{}", quote_identifier(&f.physical_name)),
+                    f.field_type.clone(),
+                )
+            })
+        };
+        let resolver = crate::predicate::SqlColumnResolver {
+            resolve: &resolve,
+            inputs: None,
+            today: None,
+        };
+
+        let mut cases = Vec::with_capacity(rules.len());
+        for (field, kind, rule_id, expr) in &rules {
+            // Encrypted and geometry governed fields are excluded from candidate_json
+            // so plaintext never enters jsonb_populate_record and GeoJSON never fails
+            // PostGIS coercion; render_check_sql only tests governed-column nullness.
+            let is_non_jsonb_governed = field.encryption.is_some()
+                || matches!(
+                    field.field_type,
+                    crate::contract::FieldTypeSource::Crs84Point { .. }
+                        | crate::contract::FieldTypeSource::Crs84Polygon { .. }
+                );
+            let governed_col = if is_non_jsonb_governed {
+                let is_present = after.get(&field.id).is_some_and(|v| !v.is_null());
+                if is_present {
+                    "1".to_owned()
+                } else {
+                    "NULL".to_owned()
+                }
+            } else {
+                format!("candidate.{}", quote_identifier(&field.physical_name))
+            };
+            let check_sql = crate::predicate::render_check_sql(
+                expr,
+                &governed_col,
+                *kind == "required-when",
+                &resolver,
+            )
+            .map_err(|_| MutationError::Unavailable)?;
+            let escaped_rule_id = rule_id.replace('\'', "''");
+            cases.push(format!("CASE WHEN ({check_sql}) IS FALSE THEN '{escaped_rule_id}' END"));
+        }
+
+        format!(
+            "SELECT array_remove(ARRAY[{}], NULL) FROM jsonb_populate_record(NULL::registry_data.{}, $1::text::jsonb) AS candidate",
+            cases.join(", "),
+            quote_identifier(&entity.physical_table),
+        )
+    };
+    let failed: Vec<String> = tx
+        .query_one(&sql, &[&json_text])
+        .await
+        .map_err(map_database_error)?
+        .try_get(0)
+        .map_err(|_| MutationError::Unavailable)?;
+    let Some(first_failed) = failed.first() else {
+        return Ok(());
+    };
+    let (field, kind, rule_id, expr) = rules
+        .iter()
+        .find(|(_, _, id, _)| id == first_failed)
+        .ok_or(MutationError::Unavailable)?;
+
+    let disclose_rule = entity
+        .access_profiles
+        .get(access_profile)
+        .is_some_and(|profile| {
+            (profile.operations.contains(&Operation::Get)
+                || profile.operations.contains(&Operation::List))
+                && profile.readable_fields.contains(&field.id)
+                && expr.subjects().iter().all(|s| profile.readable_fields.contains(s))
+        });
+
+    let failure = if disclose_rule {
+        let api_name = entity.api_field_name(&field.id).unwrap_or(&field.id);
+        super::FieldRuleFailure {
+            field_path: Some(format!(
+                "/{}",
+                registry_platform_yaml::escape_pointer_segment(api_name)
+            )),
+            rule: Some(*kind),
+            constraint: Some(super::FieldRuleConstraint {
+                record_type: entity.id.clone(),
+                constraint_id: rule_id.clone(),
+                field: Some(field.id.clone()),
+                left: None,
+                right: None,
+            }),
+        }
+    } else {
+        let mapped_input_api_name = resolved
+            .effects
+            .iter()
+            .filter(|effect| {
+                effect.target.entity_id == entity.id
+                    && resolved.effect_records.get(&effect.id) == Some(&record_id)
+            })
+            .flat_map(|effect| &effect.mutations)
+            .find_map(|mutation| match mutation {
+                crate::model::CompiledPlanMutation::Set {
+                    field: target_field,
+                    value: crate::model::CompiledPlanValue::FromInput { input: input_id },
+                } if target_field == &field.id => action
+                    .inputs
+                    .iter()
+                    .find(|i| i.id == *input_id)
+                    .map(|i| i.api_name.as_str()),
+                _ => None,
+            });
+        super::FieldRuleFailure {
+            field_path: mapped_input_api_name
+                .map(|name| format!("/{}", registry_platform_yaml::escape_pointer_segment(name))),
+            rule: None,
+            constraint: None,
+        }
+    };
+    Err(MutationError::FieldRuleFailed(Box::new(failure)))
 }
 
 async fn load_proposal_row(

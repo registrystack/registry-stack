@@ -813,6 +813,8 @@ mod tests {
             pattern: None,
             encryption: None,
             generate: None,
+            required_when: None,
+            allowed_when: None,
         }
     }
 
@@ -1182,6 +1184,8 @@ mod tests {
                     pattern: None,
                     encryption: None,
                     generate: None,
+                    required_when: None,
+                    allowed_when: None,
                 },
             ),
             (
@@ -1201,6 +1205,8 @@ mod tests {
                     pattern: None,
                     encryption: Some(crate::model::CompiledFieldEncryption { blind_index: None }),
                     generate: None,
+                    required_when: None,
+                    allowed_when: None,
                 },
             ),
         ]);

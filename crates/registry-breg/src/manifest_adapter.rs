@@ -844,6 +844,8 @@ mod tests {
                 physical_name: "field_measurement".to_owned(),
                 encryption: None,
                 generate: None,
+                required_when: None,
+                allowed_when: None,
             },
             None,
             &[],

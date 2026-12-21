@@ -823,6 +823,8 @@ mod tests {
                         physical_name: field.physical_name.clone(),
                         encryption: None,
                         generate: None,
+                        required_when: None,
+                        allowed_when: None,
                     },
                 )
             })
@@ -937,6 +939,8 @@ mod tests {
                 physical_name: "f_note".to_owned(),
                 encryption: None,
                 generate: None,
+                required_when: None,
+                allowed_when: None,
             },
         );
         entity.stored_fields.push(note);
@@ -1036,6 +1040,8 @@ mod tests {
                 physical_name: "f_note".to_owned(),
                 encryption: None,
                 generate: None,
+                required_when: None,
+                allowed_when: None,
             },
         );
         active.stored_fields.push(extra);
@@ -1158,6 +1164,8 @@ mod tests {
                 physical_name: "f_status".to_owned(),
                 encryption: None,
                 generate: None,
+                required_when: None,
+                allowed_when: None,
             },
         );
         entity.stored_fields.push(status);
@@ -1181,6 +1189,8 @@ mod tests {
                 physical_name: "f_note".to_owned(),
                 encryption: None,
                 generate: None,
+                required_when: None,
+                allowed_when: None,
             },
         );
         entity.stored_fields.push(note);

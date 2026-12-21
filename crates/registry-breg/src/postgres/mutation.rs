@@ -2268,7 +2268,8 @@ impl PostgresRecordMutationService {
                     // 412 instead of the direct write route's 403.
                     | MutationError::WriteOutsideBoundary
                     | MutationError::FieldPatternViolation { .. }
-                    | MutationError::RowLocalConstraintViolation(_) => (
+                    | MutationError::RowLocalConstraintViolation(_)
+                    | MutationError::FieldRuleFailed(_) => (
                         IngestionAttemptOutcome::Refused,
                         Some(IngestionServiceError::PreconditionFailed),
                     ),

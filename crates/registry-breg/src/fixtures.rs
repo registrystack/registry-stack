@@ -1083,6 +1083,13 @@ struct ValidatedStep {
     capture_results: BTreeMap<String, String>,
 }
 
+#[derive(Clone)]
+struct RowLocalConstraintBinding {
+    field_path: String,
+    rule: &'static str,
+    constraint: Map<String, Value>,
+}
+
 #[derive(Clone, Default)]
 struct FixtureProblemBindings {
     refusal_label: Option<String>,
@@ -1094,12 +1101,13 @@ struct FixtureProblemBindings {
     /// A record step's refusal may name one closed record location instead
     /// of an action location.
     record_request_locations: bool,
-    pattern_field: Option<(String, String)>,
+    /// `(entity_id, field_id, field_path)` for an authored pattern refusal.
+    pattern_field: Option<(String, String, String)>,
     /// Each row-local constraint a direct record write may name in a
-    /// `mutation.conflict`, keyed by constraint id, with the exact members
+    /// `field.rule-failed`, keyed by constraint id, with the exact members
     /// the runtime adds. A constraint is bound only when the step's profile
     /// reads every field it references.
-    row_local_constraints: BTreeMap<String, Map<String, Value>>,
+    row_local_constraints: BTreeMap<String, RowLocalConstraintBinding>,
 }
 
 #[derive(Clone)]
@@ -3486,7 +3494,7 @@ fn externalize_expectation(
 
 /// Every status and problem code a refusal may expect, for the refusal that
 /// lists them.
-const REFUSAL_PAIRS: [(u16, &str); 19] = [
+const REFUSAL_PAIRS: [(u16, &str); 20] = [
     (400, "access-profile.ambiguous"),
     (400, "query.invalid"),
     (400, "request.invalid"),
@@ -3501,6 +3509,7 @@ const REFUSAL_PAIRS: [(u16, &str); 19] = [
     (412, "precondition.failed"),
     (415, "unsupported.media-type"),
     (422, "action.refused"),
+    (422, "field.rule-failed"),
     (428, "precondition.required"),
     (500, "action.handler-failed"),
     (503, "action.evidence-failed"),
@@ -3542,8 +3551,8 @@ fn validate_expectation(
     }
     if expectation.entity_id.is_some() != expectation.field_id.is_some()
         || (expectation.entity_id.is_some()
-            && (expectation.status != 409
-                || expectation.problem_code.as_deref() != Some("mutation.conflict")))
+            && (expectation.status != 422
+                || expectation.problem_code.as_deref() != Some("field.rule-failed")))
     {
         return Err(refuse(
             "breg.journeys.expectation-conflict-field",
@@ -3552,7 +3561,7 @@ fn validate_expectation(
             } else {
                 "/expect/fieldId"
             },
-            "`expect.recordType` and `expect.fieldId` together name the field of a storage pattern conflict, and only with `status: 409` and `problemCode: mutation.conflict`",
+            "`expect.recordType` and `expect.fieldId` together name the field whose pattern refused the write, and only with `status: 422` and `problemCode: field.rule-failed`",
             "Write both beside that status and problem code, or remove both.",
         ));
     }
@@ -3998,14 +4007,26 @@ fn compile_problem_bindings(
                     "this request writes no Record type with this id; it writes: {}",
                     names(target_entities)
                 ),
-                "Name the Record type whose write conflicts, or remove `expect.recordType` and `expect.fieldId`.",
+                "Name the Record type whose write is refused, or remove `expect.recordType` and `expect.fieldId`.",
             ));
         }
-        let field = registry
+        let (field_id, field_path) = registry
             .entities()
             .get(expected_entity)
-            .and_then(|entity| entity.fields.get(expected_field))
-            .filter(|field| field.pattern.is_some())
+            .and_then(|entity| {
+                let field = entity
+                    .fields
+                    .get(expected_field)
+                    .filter(|field| field.pattern.is_some())?;
+                let api_name = entity.api_field_name(&field.id).unwrap_or(&field.id);
+                Some((
+                    field.id.clone(),
+                    format!(
+                        "/{}",
+                        registry_platform_yaml::escape_pointer_segment(api_name)
+                    ),
+                ))
+            })
             .ok_or_else(|| {
                 refuse(
                     "breg.journeys.expectation-conflict-field",
@@ -4025,9 +4046,9 @@ fn compile_problem_bindings(
                     "Name a field with a pattern, or remove `expect.recordType` and `expect.fieldId`.",
                 )
             })?;
-        bindings.pattern_field = Some((expected_entity.clone(), field.id.clone()));
+        bindings.pattern_field = Some((expected_entity.clone(), field_id, field_path));
     }
-    if expectation.problem_code.as_deref() == Some("mutation.conflict")
+    if expectation.problem_code.as_deref() == Some("field.rule-failed")
         && bindings.pattern_field.is_none()
         && matches!(
             request.operation(),
@@ -4036,15 +4057,17 @@ fn compile_problem_bindings(
     {
         if let Some(entity) = entity_id.and_then(|id| registry.entities().get(id)) {
             for (constraint_id, constraint) in &entity.constraints {
-                let (kind, fields) = match constraint {
-                    ConstraintSource::Compare { left, right, .. } => {
-                        ("compare", vec![("left", left), ("right", right)])
-                    }
+                let (kind, primary_field, fields) = match constraint {
+                    ConstraintSource::Compare { left, right, .. } => (
+                        "compare",
+                        left,
+                        vec![("left", left), ("right", right)],
+                    ),
                     ConstraintSource::IntRange { field, .. } => {
-                        ("int-range", vec![("field", field)])
+                        ("int-range", field, vec![("field", field)])
                     }
                     ConstraintSource::Vocabulary { field, .. } => {
-                        ("vocabulary", vec![("field", field)])
+                        ("vocabulary", field, vec![("field", field)])
                     }
                     ConstraintSource::Unique { .. }
                     | ConstraintSource::TemporalNonOverlap { .. } => continue,
@@ -4055,19 +4078,28 @@ fn compile_problem_bindings(
                 {
                     continue;
                 }
+                let api_name = entity.api_field_name(primary_field).unwrap_or(primary_field);
+                let field_path = format!(
+                    "/{}",
+                    registry_platform_yaml::escape_pointer_segment(api_name)
+                );
                 let mut members = Map::new();
                 members.insert("recordType".to_owned(), Value::String(entity.id.clone()));
                 members.insert(
                     "constraintId".to_owned(),
                     Value::String(constraint_id.clone()),
                 );
-                members.insert("constraintKind".to_owned(), Value::String(kind.to_owned()));
                 for (name, field) in fields {
                     members.insert(name.to_owned(), Value::String(field.clone()));
                 }
-                bindings
-                    .row_local_constraints
-                    .insert(constraint_id.clone(), members);
+                bindings.row_local_constraints.insert(
+                    constraint_id.clone(),
+                    RowLocalConstraintBinding {
+                        field_path,
+                        rule: kind,
+                        constraint: members,
+                    },
+                );
             }
         }
     }
@@ -5837,25 +5869,40 @@ fn assert_response_with_observations_for_posture(
                             .guard_labels
                             .contains(&(reason.to_owned(), (*detail).to_owned()))
                     })
-            } else if let Some((entity, field)) = &step.problem_bindings.pattern_field {
-                keys.extend(["recordType", "fieldId"]);
-                if document.get("recordType").and_then(Value::as_str) != Some(entity.as_str())
-                    || document.get("fieldId").and_then(Value::as_str) != Some(field.as_str())
+            } else if let Some((entity, field, field_path)) = &step.problem_bindings.pattern_field {
+                keys.extend(["fieldPath", "rule", "constraint"]);
+                let constraint_id = crate::predicate::field_rule_id(field, "pattern");
+                let expected_constraint = json!({
+                    "recordType": entity,
+                    "constraintId": constraint_id,
+                    "field": field,
+                });
+                if document.get("fieldPath").and_then(Value::as_str) != Some(field_path.as_str())
+                    || document.get("rule").and_then(Value::as_str) != Some("pattern")
+                    || document.get("constraint") != Some(&expected_constraint)
                 {
                     return Err(FixtureError::ExpectationMismatch);
                 }
-                Some("The field does not conform to its declared storage pattern.")
-            } else if code == "mutation.conflict" && document.get("constraintId").is_some() {
-                let members = document
-                    .get("constraintId")
+                Some("A field rule was not satisfied.")
+            } else if code == "field.rule-failed" && document.get("constraint").is_some() {
+                keys.extend(["fieldPath", "rule", "constraint"]);
+                let constraint_id = document
+                    .get("constraint")
+                    .and_then(|value| value.get("constraintId"))
                     .and_then(Value::as_str)
-                    .and_then(|id| step.problem_bindings.row_local_constraints.get(id))
+                    .ok_or(FixtureError::ResponseShapeRefused)?;
+                let binding = step
+                    .problem_bindings
+                    .row_local_constraints
+                    .get(constraint_id)
                     .ok_or(FixtureError::ExpectationMismatch)?;
-                for (name, value) in members {
-                    keys.push(name.as_str());
-                    if document.get(name) != Some(value) {
-                        return Err(FixtureError::ExpectationMismatch);
-                    }
+                if document.get("fieldPath").and_then(Value::as_str)
+                    != Some(binding.field_path.as_str())
+                    || document.get("rule").and_then(Value::as_str) != Some(binding.rule)
+                    || document.get("constraint").and_then(Value::as_object)
+                        != Some(&binding.constraint)
+                {
+                    return Err(FixtureError::ExpectationMismatch);
                 }
                 None
             } else {
@@ -6341,6 +6388,10 @@ fn problem_contract(
             &["The action guard was not satisfied."],
         )),
         (422, "action.refused") => Some(("Unprocessable Entity", &[])),
+        (422, "field.rule-failed") => Some((
+            "Unprocessable Entity",
+            &["A field rule was not satisfied."],
+        )),
         (404, "resource.not-found") => {
             Some(("Not Found", &["The requested resource was not found."]))
         }
@@ -9717,6 +9768,7 @@ journeys:
             (412, "action.guard-failed"),
             (412, "precondition.failed"),
             (415, "unsupported.media-type"),
+            (422, "field.rule-failed"),
             (428, "precondition.required"),
             (500, "action.handler-failed"),
             (503, "source.unavailable"),
@@ -9833,29 +9885,41 @@ journeys:
             .flat_map(|journey| &journey.steps)
             .find(|step| step.id == "ordinary-create-enforces-identifier-pattern")
             .unwrap();
-        let document = json!({"type":crate::problem::ProblemCode::MutationConflict.type_uri(),"title":"Conflict","status":409,"detail":"The field does not conform to its declared storage pattern.","code":"mutation.conflict","traceId":"11111111111111111111111111111111","recordType":"person","fieldId":"identifier"});
-        assert_response(pattern, StatusCode::CONFLICT, &document).unwrap();
+        let document = json!({"type":crate::problem::ProblemCode::FieldRuleFailed.type_uri(),"title":"Unprocessable Entity","status":422,"detail":"A field rule was not satisfied.","code":"field.rule-failed","traceId":"11111111111111111111111111111111","fieldPath":"/identifier","rule":"pattern","constraint":{"recordType":"person","constraintId":"identifier.pattern","field":"identifier"}});
+        assert_response(pattern, StatusCode::UNPROCESSABLE_ENTITY, &document).unwrap();
         for (field, value) in [
             ("detail", json!("private-canary")),
-            ("recordType", json!("unrelated")),
-            ("fieldId", json!("display-name")),
-            ("value", json!("private-canary")),
             ("fieldPath", json!("/data/identifier")),
+            ("rule", json!("vocabulary")),
+            (
+                "constraint",
+                json!({"recordType":"unrelated","constraintId":"identifier.pattern","field":"identifier"}),
+            ),
+            (
+                "constraint",
+                json!({"recordType":"person","constraintId":"other.pattern","field":"identifier"}),
+            ),
+            (
+                "constraint",
+                json!({"recordType":"person","constraintId":"identifier.pattern","field":"display-name"}),
+            ),
+            ("value", json!("private-canary")),
         ] {
             let mut changed = document.clone();
             changed[field] = value;
-            assert!(assert_response(pattern, StatusCode::CONFLICT, &changed).is_err());
+            assert!(assert_response(pattern, StatusCode::UNPROCESSABLE_ENTITY, &changed).is_err());
         }
         for missing_keys in [
-            vec!["fieldId"],
-            vec!["recordType"],
-            vec!["recordType", "fieldId"],
+            vec!["fieldPath"],
+            vec!["rule"],
+            vec!["constraint"],
+            vec!["fieldPath", "rule", "constraint"],
         ] {
             let mut missing = document.clone();
             for key in missing_keys {
                 missing.as_object_mut().unwrap().remove(key);
             }
-            assert!(assert_response(pattern, StatusCode::CONFLICT, &missing).is_err());
+            assert!(assert_response(pattern, StatusCode::UNPROCESSABLE_ENTITY, &missing).is_err());
         }
         let generic = suite
             .journeys
@@ -9863,15 +9927,9 @@ journeys:
             .flat_map(|journey| &journey.steps)
             .find(|step| step.id == "duplicate-identifier")
             .unwrap();
-        let mut generic_document = document.clone();
-        generic_document
-            .as_object_mut()
-            .unwrap()
-            .remove("recordType");
-        generic_document.as_object_mut().unwrap().remove("fieldId");
-        generic_document["detail"] = json!("The mutation conflicts with current state.");
+        let generic_document = json!({"type":crate::problem::ProblemCode::MutationConflict.type_uri(),"title":"Conflict","status":409,"detail":"The mutation conflicts with current state.","code":"mutation.conflict","traceId":"11111111111111111111111111111111"});
         assert_response(generic, StatusCode::CONFLICT, &generic_document).unwrap();
-        assert!(assert_response(generic, StatusCode::CONFLICT, &document).is_err());
+        assert!(assert_response(generic, StatusCode::UNPROCESSABLE_ENTITY, &document).is_err());
         assert!(assert_response(pattern, StatusCode::CONFLICT, &generic_document).is_err());
 
         let mut concealed = (*generic).clone();
@@ -9923,7 +9981,7 @@ journeys:
                 .expect("constraint project compiles");
         let step = |id: &str, request: &str| {
             format!(
-                "      - id: {id}\n        recordType: widget\n        accessProfile: operator\n        claims:\n          principal: fixture-operator\n          scopes: [fixture:write]\n          purpose: case-management\n          directClaims: {{jurisdiction: zone-a}}\n        request: {request}\n        expect: {{outcome: refusal, status: 409, problemCode: mutation.conflict}}\n"
+                "      - id: {id}\n        recordType: widget\n        accessProfile: operator\n        claims:\n          principal: fixture-operator\n          scopes: [fixture:write]\n          purpose: case-management\n          directClaims: {{jurisdiction: zone-a}}\n        request: {request}\n        expect: {{outcome: refusal, status: 422, problemCode: field.rule-failed}}\n"
             )
         };
         let journeys = format!(
@@ -10116,89 +10174,119 @@ journeys:
             "jurisdiction, label, note, quantity, valid-from, valid-to",
             "validFrom: 2, validTo: 1",
         );
-        let generic = json!({"type":crate::problem::ProblemCode::MutationConflict.type_uri(),"title":"Conflict","status":409,"detail":"The mutation conflicts with current state.","code":"mutation.conflict","traceId":"11111111111111111111111111111111"});
+        let generic = json!({"type":crate::problem::ProblemCode::FieldRuleFailed.type_uri(),"title":"Unprocessable Entity","status":422,"detail":"A field rule was not satisfied.","code":"field.rule-failed","traceId":"11111111111111111111111111111111"});
         let mut compare = generic.clone();
-        for (name, value) in [
-            ("recordType", "widget"),
-            ("constraintId", "chronological"),
-            ("constraintKind", "compare"),
-            ("left", "valid-from"),
-            ("right", "valid-to"),
-        ] {
-            compare[name] = json!(value);
-        }
+        compare["fieldPath"] = json!("/validFrom");
+        compare["rule"] = json!("compare");
+        compare["constraint"] = json!({
+            "recordType": "widget",
+            "constraintId": "chronological",
+            "left": "valid-from",
+            "right": "valid-to",
+        });
         let mut range = generic.clone();
-        for (name, value) in [
-            ("recordType", "widget"),
-            ("constraintId", "bounded-quantity"),
-            ("constraintKind", "int-range"),
-            ("field", "quantity"),
-        ] {
-            range[name] = json!(value);
-        }
+        range["fieldPath"] = json!("/quantity");
+        range["rule"] = json!("int-range");
+        range["constraint"] = json!({
+            "recordType": "widget",
+            "constraintId": "bounded-quantity",
+            "field": "quantity",
+        });
         for step in &suite.journeys[0].steps {
-            assert_response(step, StatusCode::CONFLICT, &generic).unwrap();
-            assert_response(step, StatusCode::CONFLICT, &compare).unwrap();
-            assert_response(step, StatusCode::CONFLICT, &range).unwrap();
+            assert_response(step, StatusCode::UNPROCESSABLE_ENTITY, &generic).unwrap();
+            assert_response(step, StatusCode::UNPROCESSABLE_ENTITY, &compare).unwrap();
+            assert_response(step, StatusCode::UNPROCESSABLE_ENTITY, &range).unwrap();
             for (document, field, value) in [
-                (&compare, "recordType", json!("unrelated")),
-                (&compare, "constraintId", json!("undeclared")),
-                (&compare, "constraintKind", json!("int-range")),
-                (&compare, "left", json!("validFrom")),
-                (&compare, "left", json!("valid-to")),
-                (&compare, "right", json!("label")),
-                (&range, "constraintKind", json!("vocabulary")),
-                (&range, "field", json!("label")),
-                (&range, "constraintId", json!("chronological")),
+                (&compare, "fieldPath", json!("/valid-from")),
+                (&compare, "rule", json!("int-range")),
+                (
+                    &compare,
+                    "constraint",
+                    json!({"recordType":"unrelated","constraintId":"chronological","left":"valid-from","right":"valid-to"}),
+                ),
+                (
+                    &compare,
+                    "constraint",
+                    json!({"recordType":"widget","constraintId":"undeclared","left":"valid-from","right":"valid-to"}),
+                ),
+                (
+                    &compare,
+                    "constraint",
+                    json!({"recordType":"widget","constraintId":"chronological","left":"validFrom","right":"valid-to"}),
+                ),
+                (
+                    &compare,
+                    "constraint",
+                    json!({"recordType":"widget","constraintId":"chronological","left":"valid-to","right":"valid-to"}),
+                ),
+                (
+                    &compare,
+                    "constraint",
+                    json!({"recordType":"widget","constraintId":"chronological","left":"valid-from","right":"label"}),
+                ),
+                (&range, "rule", json!("vocabulary")),
+                (
+                    &range,
+                    "constraint",
+                    json!({"recordType":"widget","constraintId":"bounded-quantity","field":"label"}),
+                ),
+                (
+                    &range,
+                    "constraint",
+                    json!({"recordType":"widget","constraintId":"chronological","field":"quantity"}),
+                ),
                 (&compare, "detail", json!("private-canary")),
             ] {
                 let mut changed = document.clone();
                 changed[field] = value;
                 assert_eq!(
-                    assert_response(step, StatusCode::CONFLICT, &changed),
+                    assert_response(step, StatusCode::UNPROCESSABLE_ENTITY, &changed),
                     Err(FixtureError::ExpectationMismatch),
                     "{field}"
                 );
             }
             for (document, field, value) in [
                 (&compare, "value", json!("private-canary")),
-                (&compare, "field", json!("valid-from")),
-                (&range, "left", json!("quantity")),
-                (&generic, "constraintKind", json!("compare")),
-                (&generic, "left", json!("valid-from")),
+                (&generic, "rule", json!("compare")),
+                (&generic, "fieldPath", json!("/validFrom")),
             ] {
                 let mut changed = document.clone();
                 changed[field] = value;
                 assert_eq!(
-                    assert_response(step, StatusCode::CONFLICT, &changed),
+                    assert_response(step, StatusCode::UNPROCESSABLE_ENTITY, &changed),
                     Err(FixtureError::ResponseShapeRefused),
                     "{field}"
                 );
             }
             for missing_keys in [
-                vec!["constraintKind"],
                 vec!["recordType"],
                 vec!["left"],
                 vec!["left", "right"],
-                vec!["recordType", "constraintKind", "left", "right"],
+                vec!["recordType", "left", "right"],
             ] {
                 let mut missing = compare.clone();
                 for key in missing_keys {
-                    missing.as_object_mut().unwrap().remove(key);
+                    missing["constraint"].as_object_mut().unwrap().remove(key);
                 }
-                assert!(assert_response(step, StatusCode::CONFLICT, &missing).is_err());
+                assert!(assert_response(step, StatusCode::UNPROCESSABLE_ENTITY, &missing).is_err());
             }
             let mut without_id = compare.clone();
-            without_id.as_object_mut().unwrap().remove("constraintId");
+            without_id["constraint"]
+                .as_object_mut()
+                .unwrap()
+                .remove("constraintId");
             assert_eq!(
-                assert_response(step, StatusCode::CONFLICT, &without_id),
+                assert_response(step, StatusCode::UNPROCESSABLE_ENTITY, &without_id),
                 Err(FixtureError::ResponseShapeRefused)
             );
             let mut other_code = (*step).clone();
+            other_code.expect.status = 409;
             other_code.expect.problem_code = Some("idempotency.key-reused".to_owned());
             let mut idempotency = compare.clone();
             idempotency["type"] =
                 json!(crate::problem::ProblemCode::IdempotencyConflict.type_uri());
+            idempotency["title"] = json!("Conflict");
+            idempotency["status"] = json!(409);
             idempotency["code"] = json!("idempotency.key-reused");
             idempotency["detail"] = json!(
                 problem_contract(409, Some("idempotency.key-reused"))
@@ -10218,19 +10306,25 @@ journeys:
             "jurisdiction, label, note, quantity, valid-from",
             "validFrom: 2",
         );
-        let mut compare = json!({"type":crate::problem::ProblemCode::MutationConflict.type_uri(),"title":"Conflict","status":409,"detail":"The mutation conflicts with current state.","code":"mutation.conflict","traceId":"11111111111111111111111111111111"});
-        for (name, value) in [
-            ("recordType", "widget"),
-            ("constraintId", "chronological"),
-            ("constraintKind", "compare"),
-            ("left", "valid-from"),
-            ("right", "valid-to"),
-        ] {
-            compare[name] = json!(value);
-        }
+        let compare = json!({
+            "type": crate::problem::ProblemCode::FieldRuleFailed.type_uri(),
+            "title": "Unprocessable Entity",
+            "status": 422,
+            "detail": "A field rule was not satisfied.",
+            "code": "field.rule-failed",
+            "traceId": "11111111111111111111111111111111",
+            "fieldPath": "/validFrom",
+            "rule": "compare",
+            "constraint": {
+                "recordType": "widget",
+                "constraintId": "chronological",
+                "left": "valid-from",
+                "right": "valid-to",
+            },
+        });
         for step in &suite.journeys[0].steps {
             assert_eq!(
-                assert_response(step, StatusCode::CONFLICT, &compare),
+                assert_response(step, StatusCode::UNPROCESSABLE_ENTITY, &compare),
                 Err(FixtureError::ExpectationMismatch)
             );
         }

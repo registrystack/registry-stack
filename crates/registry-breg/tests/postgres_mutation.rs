@@ -2124,8 +2124,11 @@ async fn real_postgres_row_local_constraint_problems_name_only_readable_declarat
             "constraint-compare",
             body("submitted-compare-canary", 2, 1, 5, "open"),
             json!({
-                "recordType":"window", "constraintId":"chronological",
-                "constraintKind":"compare", "left":"valid-from", "right":"valid-to"
+                "fieldPath":"/validFrom", "rule":"compare",
+                "constraint":{
+                    "recordType":"window", "constraintId":"chronological",
+                    "left":"valid-from", "right":"valid-to"
+                }
             }),
             "submitted-compare-canary",
         ),
@@ -2133,8 +2136,11 @@ async fn real_postgres_row_local_constraint_problems_name_only_readable_declarat
             "constraint-range",
             body("submitted-range-canary", 1, 2, 11, "open"),
             json!({
-                "recordType":"window", "constraintId":"bounded-score",
-                "constraintKind":"int-range", "field":"score"
+                "fieldPath":"/score", "rule":"int-range",
+                "constraint":{
+                    "recordType":"window", "constraintId":"bounded-score",
+                    "field":"score"
+                }
             }),
             "submitted-range-canary",
         ),
@@ -2142,8 +2148,11 @@ async fn real_postgres_row_local_constraint_problems_name_only_readable_declarat
             "constraint-vocabulary",
             body("submitted-vocabulary-canary", 1, 2, 5, "held"),
             json!({
-                "recordType":"window", "constraintId":derived_vocabulary_constraint,
-                "constraintKind":"vocabulary", "field":"status"
+                "fieldPath":"/status", "rule":"vocabulary",
+                "constraint":{
+                    "recordType":"window", "constraintId":derived_vocabulary_constraint,
+                    "field":"status"
+                }
             }),
             "submitted-vocabulary-canary",
         ),
@@ -2160,7 +2169,8 @@ async fn real_postgres_row_local_constraint_problems_name_only_readable_declarat
             .await,
         )
         .await;
-        assert_eq!(problem["code"], "mutation.conflict", "{problem}");
+        assert_eq!(problem["code"], "field.rule-failed", "{problem}");
+        assert_eq!(problem["status"], 422, "{problem}");
         for (name, value) in expected.as_object().unwrap() {
             assert_eq!(&problem[name], value, "{problem}");
         }
@@ -2189,20 +2199,19 @@ async fn real_postgres_row_local_constraint_problems_name_only_readable_declarat
     )
     .await;
     assert_eq!(
-        batch_problem["code"], "mutation.conflict",
+        batch_problem["code"], "field.rule-failed",
         "{batch_problem}"
     );
-    assert_eq!(batch_problem["recordType"], "window", "{batch_problem}");
+    assert_eq!(batch_problem["status"], 422, "{batch_problem}");
+    assert_eq!(batch_problem["fieldPath"], "/validFrom", "{batch_problem}");
+    assert_eq!(batch_problem["rule"], "compare", "{batch_problem}");
+    assert_eq!(batch_problem["constraint"]["recordType"], "window", "{batch_problem}");
     assert_eq!(
-        batch_problem["constraintId"], "chronological",
+        batch_problem["constraint"]["constraintId"], "chronological",
         "{batch_problem}"
     );
-    assert_eq!(
-        batch_problem["constraintKind"], "compare",
-        "{batch_problem}"
-    );
-    assert_eq!(batch_problem["left"], "valid-from", "{batch_problem}");
-    assert_eq!(batch_problem["right"], "valid-to", "{batch_problem}");
+    assert_eq!(batch_problem["constraint"]["left"], "valid-from", "{batch_problem}");
+    assert_eq!(batch_problem["constraint"]["right"], "valid-to", "{batch_problem}");
     assert!(!batch_problem.to_string().contains("submitted-batch-canary"));
 
     let patch_target = response_parts(
@@ -2242,20 +2251,19 @@ async fn real_postgres_row_local_constraint_problems_name_only_readable_declarat
     )
     .await;
     assert_eq!(
-        patch_problem["code"], "mutation.conflict",
+        patch_problem["code"], "field.rule-failed",
         "{patch_problem}"
     );
-    assert_eq!(patch_problem["recordType"], "window", "{patch_problem}");
+    assert_eq!(patch_problem["status"], 422, "{patch_problem}");
+    assert_eq!(patch_problem["fieldPath"], "/validFrom", "{patch_problem}");
+    assert_eq!(patch_problem["rule"], "compare", "{patch_problem}");
+    assert_eq!(patch_problem["constraint"]["recordType"], "window", "{patch_problem}");
     assert_eq!(
-        patch_problem["constraintId"], "chronological",
+        patch_problem["constraint"]["constraintId"], "chronological",
         "{patch_problem}"
     );
-    assert_eq!(
-        patch_problem["constraintKind"], "compare",
-        "{patch_problem}"
-    );
-    assert_eq!(patch_problem["left"], "valid-from", "{patch_problem}");
-    assert_eq!(patch_problem["right"], "valid-to", "{patch_problem}");
+    assert_eq!(patch_problem["constraint"]["left"], "valid-from", "{patch_problem}");
+    assert_eq!(patch_problem["constraint"]["right"], "valid-to", "{patch_problem}");
 
     let hidden = body_json(
         send(
@@ -2269,8 +2277,12 @@ async fn real_postgres_row_local_constraint_problems_name_only_readable_declarat
         .await,
     )
     .await;
-    assert_eq!(hidden["code"], "mutation.conflict", "{hidden}");
+    assert_eq!(hidden["code"], "field.rule-failed", "{hidden}");
+    assert_eq!(hidden["status"], 422, "{hidden}");
     for name in [
+        "rule",
+        "constraint",
+        "fieldPath",
         "recordType",
         "constraintId",
         "constraintKind",

@@ -412,11 +412,14 @@ async fn assert_direct_patch_pattern_diagnostic(mut app: axum::Router, record_id
         .extensions_mut()
         .insert(claims("person-administrator"));
     let response = app.call(patch).await.unwrap();
-    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
     let body: Value =
         serde_json::from_slice(&to_bytes(response.into_body(), 128 * 1024).await.unwrap()).unwrap();
-    assert_eq!(body["recordType"], "person");
-    assert_eq!(body["fieldId"], "identifier");
+    assert_eq!(body["code"], "field.rule-failed");
+    assert_eq!(body["fieldPath"], "/identifier");
+    assert_eq!(body["rule"], "pattern");
+    assert_eq!(body["constraint"]["recordType"], "person");
+    assert_eq!(body["constraint"]["field"], "identifier");
     assert!(!body.to_string().contains("112345678901x"));
 }
 
@@ -589,9 +592,12 @@ async fn action_handlers_compute_refuse_retry_recover_and_preserve_compiled_auth
         StatusCode::FORBIDDEN
     );
     let invalid = call(simple, "invalid-pattern", input("112345678901x")).await;
-    assert_eq!(invalid.0, StatusCode::CONFLICT, "{}", invalid.1);
-    assert_eq!(invalid.1["recordType"], "person");
-    assert_eq!(invalid.1["fieldId"], "identifier");
+    assert_eq!(invalid.0, StatusCode::UNPROCESSABLE_ENTITY, "{}", invalid.1);
+    assert_eq!(invalid.1["code"], "field.rule-failed");
+    assert_eq!(invalid.1["fieldPath"], "/identifier");
+    assert_eq!(invalid.1["rule"], "pattern");
+    assert_eq!(invalid.1["constraint"]["recordType"], "person");
+    assert_eq!(invalid.1["constraint"]["field"], "identifier");
     assert!(!invalid.1.to_string().contains("112345678901x"));
     assert!(problem_validator.is_valid(&invalid.1), "{}", invalid.1);
     assert_eq!(after, counts(&database, &registry).await);
@@ -606,19 +612,25 @@ async fn action_handlers_compute_refuse_retry_recover_and_preserve_compiled_auth
     .await;
     assert_eq!(
         direct_invalid.0,
-        StatusCode::CONFLICT,
+        StatusCode::UNPROCESSABLE_ENTITY,
         "{}",
         direct_invalid.1
     );
-    assert_eq!(direct_invalid.1["recordType"], "person");
-    assert_eq!(direct_invalid.1["fieldId"], "identifier");
+    assert_eq!(direct_invalid.1["code"], "field.rule-failed");
+    assert_eq!(direct_invalid.1["fieldPath"], "/identifier");
+    assert_eq!(direct_invalid.1["rule"], "pattern");
+    assert_eq!(direct_invalid.1["constraint"]["recordType"], "person");
+    assert_eq!(direct_invalid.1["constraint"]["field"], "identifier");
     let batch_invalid = send(app.clone(), "POST", "/v1/records/people:batch?accessProfile=person-administrator", "batch-invalid", json!({"items":[
         {"operation":"create","data":{"identifier":"8123456789012","displayName":"Staged first"}},
         {"operation":"create","data":{"identifier":"912345678901x","displayName":"Invalid later"}}
     ]}), "person-administrator").await;
-    assert_eq!(batch_invalid.0, StatusCode::CONFLICT, "{}", batch_invalid.1);
-    assert_eq!(batch_invalid.1["recordType"], "person");
-    assert_eq!(batch_invalid.1["fieldId"], "identifier");
+    assert_eq!(batch_invalid.0, StatusCode::UNPROCESSABLE_ENTITY, "{}", batch_invalid.1);
+    assert_eq!(batch_invalid.1["code"], "field.rule-failed");
+    assert_eq!(batch_invalid.1["fieldPath"], "/identifier");
+    assert_eq!(batch_invalid.1["rule"], "pattern");
+    assert_eq!(batch_invalid.1["constraint"]["recordType"], "person");
+    assert_eq!(batch_invalid.1["constraint"]["field"], "identifier");
     assert_eq!(
         after,
         counts(&database, &registry).await,

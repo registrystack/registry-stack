@@ -47,8 +47,26 @@ pub struct CompiledField {
     pub encryption: Option<CompiledFieldEncryption>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub generate: Option<CompiledGeneratedIdentifier>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub required_when: Option<registry_platform_predicate::PredicateExpr>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowed_when: Option<registry_platform_predicate::PredicateExpr>,
     pub display: crate::contract::DisplaySource,
     pub relationship: Option<crate::contract::RelationshipSource>,
+}
+
+impl CompiledField {
+    /// Authored conditional field rules attached to this field as `(kind, expr)` pairs.
+    pub fn field_rules(
+        &self,
+    ) -> impl Iterator<Item = (&'static str, &registry_platform_predicate::PredicateExpr)> {
+        [
+            self.required_when.as_ref().map(|expr| ("required-when", expr)),
+            self.allowed_when.as_ref().map(|expr| ("allowed-when", expr)),
+        ]
+        .into_iter()
+        .flatten()
+    }
 }
 
 /// The compiled storage shape of an encrypted field.
@@ -960,6 +978,14 @@ pub struct CompiledActionInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pattern: Option<String>,
     pub required: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub required_when: Option<registry_platform_predicate::PredicateExpr>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowed_when: Option<registry_platform_predicate::PredicateExpr>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub derived_required_when: Option<registry_platform_predicate::PredicateExpr>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub derived_allowed_when: Option<registry_platform_predicate::PredicateExpr>,
     pub classification: Classification,
     #[serde(default)]
     pub display: crate::contract::DisplaySource,

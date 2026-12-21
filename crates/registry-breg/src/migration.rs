@@ -53,6 +53,60 @@ pub const ACTIVATION_AUDIT_SCHEMA: &str = "breg-activation-audit/v1";
 
 pub const POSTURE_MISMATCH_CODE: &str = "platform.activation.posture-mismatch";
 
+/// Diagnostic code emitted when existing rows violate a new or changed
+/// conditional field rule (`requiredWhen` / `allowedWhen`, #3523 D12).
+pub const FIELD_RULE_VIOLATIONS_CODE: &str = "breg.activation.field-rule-violations";
+
+/// Metadata and rendered predicates for one new or changed Record field rule.
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FieldRulePlanEntry {
+    pub entity_id: String,
+    pub table: String,
+    pub field_id: String,
+    pub api_name: String,
+    pub kind: String,
+    pub rule_id: String,
+    pub constraint_name: String,
+    pub check_sql: String,
+    pub violation_filter: Option<String>,
+}
+
+/// Violation count observation for one new or changed Record field rule.
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FieldRuleImpact {
+    pub record_type: String,
+    pub field: String,
+    pub api_name: String,
+    pub kind: String,
+    pub rule_id: String,
+    pub constraint_name: String,
+    /// `None` when the governed column or a referenced field does not yet exist
+    /// in the predecessor table (or changed physical name/type).
+    pub violating_rows: Option<u64>,
+    pub violation_filter: Option<String>,
+}
+
+pub fn format_field_rule_violations(violations: &[FieldRuleImpact]) -> String {
+    let details = violations
+        .iter()
+        .map(|item| {
+            let count = item.violating_rows.unwrap_or(0);
+            let filter = item
+                .violation_filter
+                .as_deref()
+                .unwrap_or("<filter unavailable>");
+            format!(
+                "record type `{}`, field `{}`, rule `{}`: {} violating row(s) ($filter: {filter})",
+                item.record_type, item.field, item.rule_id, count
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("; ");
+    format!("{FIELD_RULE_VIOLATIONS_CODE}: existing rows violate new or changed conditional field rule(s): {details}")
+}
+
 pub const fn posture_mismatch_message(recorded: Posture) -> &'static str {
     match recorded {
         Posture::Production => "this database is recorded as production; a development process never opens it",
@@ -187,6 +241,10 @@ pub enum MigrationError {
     FieldPatternSyntax { entity_id: String, field_id: String },
     #[error("existing rows do not conform to a persisted field pattern")]
     FieldPatternExistingRows { entity_id: String, field_id: String },
+    /// Refused before maintenance began: existing rows violate one or more new
+    /// or changed conditional field rules (`requiredWhen` / `allowedWhen`).
+    #[error("{}", format_field_rule_violations(.0))]
+    FieldRuleViolations(Vec<FieldRuleImpact>),
     /// Existing active rows of a membership source repeat a key and
     /// principal, so its unique live-row index cannot build.
     /// Authored identifiers only.
@@ -1276,6 +1334,7 @@ fn already_active_plan(
         timer_previews: Vec::new(),
         statistical_release_impacts: Vec::new(),
         open_proposals: Vec::new(),
+        field_rule_impacts: Vec::new(),
         active_catalog_finding,
         checks: PlannedActivation::AlreadyActive.checks(),
     }
@@ -1324,6 +1383,9 @@ pub struct ActivationPlan {
     /// The open submitted Proposals of each changed Proposal Action, counted
     /// with the predicate activation applies.
     pub open_proposals: Vec<OpenProposalImpact>,
+    /// Existing-row violation counts for new or changed conditional field rules
+    /// (`requiredWhen` / `allowedWhen`, #3523 D12).
+    pub field_rule_impacts: Vec<FieldRuleImpact>,
     /// With nothing pending, the managed-catalog invariant the live database
     /// breaks for this release's engine, which startup would refuse: for
     /// example an engine-owned index this release adds and the database
@@ -1991,6 +2053,15 @@ async fn activate(request: ApplyVerifiedPackageRequest<'_>, mode: ApplyMode) -> 
             } else {
                 Vec::new()
             };
+        let field_rule_impacts = if !role_change {
+            if let Some(predecessor) = successor_history.and_then(|(baseline, _)| baseline) {
+                inspect_field_rule_impacts(&mut connection, &request, predecessor).await?
+            } else {
+                Vec::new()
+            }
+        } else {
+            Vec::new()
+        };
         let released = connection.release().await;
         released.map_err(|_| MigrationError::ApplyFailed)?;
         let activation = match current {
@@ -2006,6 +2077,7 @@ async fn activate(request: ApplyVerifiedPackageRequest<'_>, mode: ApplyMode) -> 
             timer_previews,
             statistical_release_impacts,
             open_proposals,
+            field_rule_impacts,
             active_catalog_finding: None,
             checks: activation.checks(),
         }));
@@ -2040,6 +2112,30 @@ async fn activate(request: ApplyVerifiedPackageRequest<'_>, mode: ApplyMode) -> 
             Err(error) => {
                 let refused = guard_refusal(error);
                 return refuse_and_release(connection, attempt, &target, refused).await;
+            }
+        }
+        if reviewed_plan.is_none() {
+            if let Some(predecessor) = successor_history.and_then(|(baseline, _)| baseline) {
+                match inspect_field_rule_impacts(&mut connection, &request, predecessor).await {
+                    Ok(impacts) => {
+                        let violations: Vec<FieldRuleImpact> = impacts
+                            .into_iter()
+                            .filter(|impact| impact.violating_rows.is_some_and(|count| count > 0))
+                            .collect();
+                        if !violations.is_empty() {
+                            return refuse_and_release(
+                                connection,
+                                attempt,
+                                &target,
+                                MigrationError::FieldRuleViolations(violations),
+                            )
+                            .await;
+                        }
+                    }
+                    Err(refused) => {
+                        return refuse_and_release(connection, attempt, &target, refused).await;
+                    }
+                }
             }
         }
     }
@@ -2410,6 +2506,232 @@ async fn guard_open_proposals(
     )
     .await?;
     open_proposal_impacts_reading(client, candidate, predecessor, current, &statements, reads).await
+}
+
+/// Collect every Record field rule (`requiredWhen` / `allowedWhen`) that is
+/// newly added or changed between `predecessor` and `candidate` (#3523 D12).
+pub fn new_or_changed_field_rules(
+    candidate: &crate::CompiledRegistry,
+    predecessor: &CompiledRegistryMigrationBaseline,
+) -> Result<Vec<FieldRulePlanEntry>> {
+    let mut entries = Vec::new();
+    for (entity_id, entity) in candidate.entities() {
+        let prev_entity = predecessor.entities.get(entity_id);
+        let api_names: BTreeMap<&str, &str> = entity
+            .stored_fields
+            .iter()
+            .map(|sf| (sf.logical.id.as_str(), sf.logical.api_name.as_str()))
+            .collect();
+        let field_name = |id: &str| {
+            api_names
+                .get(id)
+                .copied()
+                .unwrap_or(id)
+                .to_owned()
+        };
+        for (field_id, field) in &entity.fields {
+            let prev_field = prev_entity.and_then(|pe| pe.fields.get(field_id));
+            let api_name = field_name(field_id);
+            for (kind, required_when, prev_rule, cand_rule) in [
+                (
+                    "required-when",
+                    true,
+                    prev_field.and_then(|f| f.required_when.as_ref()),
+                    field.required_when.as_ref(),
+                ),
+                (
+                    "allowed-when",
+                    false,
+                    prev_field.and_then(|f| f.allowed_when.as_ref()),
+                    field.allowed_when.as_ref(),
+                ),
+            ] {
+                let Some(expr) = cand_rule else {
+                    continue;
+                };
+                if prev_rule == Some(expr) {
+                    continue;
+                }
+                let check_sql = crate::generated_ddl::field_rule_check_sql(
+                    entity,
+                    field,
+                    required_when,
+                    expr,
+                )
+                .map_err(|_| MigrationError::PackageBinding)?;
+                let violation_filter = crate::predicate::sql::render_field_rule_violation_filter(
+                    expr,
+                    &api_name,
+                    required_when,
+                    &field_name,
+                );
+                let rule_id = crate::predicate::field_rule_id(field_id, kind);
+                let constraint_name =
+                    crate::predicate::field_rule_constraint_name(entity_id, field_id, kind);
+                entries.push(FieldRulePlanEntry {
+                    entity_id: entity_id.clone(),
+                    table: entity.physical_table.clone(),
+                    field_id: field_id.clone(),
+                    api_name: api_name.clone(),
+                    kind: kind.to_owned(),
+                    rule_id,
+                    constraint_name,
+                    check_sql,
+                    violation_filter,
+                });
+            }
+        }
+    }
+    Ok(entries)
+}
+
+fn collect_predicate_fields(
+    expr: &registry_platform_predicate::PredicateExpr,
+    out: &mut std::collections::BTreeSet<String>,
+) {
+    use registry_platform_predicate::PredicateExpr;
+    match expr {
+        PredicateExpr::AllOf(items) | PredicateExpr::AnyOf(items) => {
+            for item in items {
+                collect_predicate_fields(item, out);
+            }
+        }
+        PredicateExpr::Not(inner) => collect_predicate_fields(inner, out),
+        PredicateExpr::Test(test) => {
+            out.insert(test.subject.clone());
+        }
+    }
+}
+
+/// Inspect existing rows for every new or changed conditional field rule inside
+/// a rolled-back transaction with row-level security lifted on the inspected
+/// predecessor tables.
+async fn inspect_field_rule_impacts(
+    connection: &mut VerifiedPackageApplyConnection,
+    request: &ApplyVerifiedPackageRequest<'_>,
+    predecessor: &CompiledRegistryMigrationBaseline,
+) -> Result<Vec<FieldRuleImpact>> {
+    let candidate = request.package.registry();
+    let entries = new_or_changed_field_rules(candidate, predecessor)?;
+    if entries.is_empty() {
+        return Ok(Vec::new());
+    }
+    // Determine which rules can be evaluated directly against predecessor columns.
+    let mut queryable = Vec::with_capacity(entries.len());
+    let mut tables_to_lift = std::collections::BTreeSet::new();
+    for entry in &entries {
+        let can_query = predecessor.entities.get(&entry.entity_id).is_some_and(|prev_entity| {
+            let cand_entity = &candidate.entities()[&entry.entity_id];
+            let cand_field = &cand_entity.fields[&entry.field_id];
+            let governed_ok = prev_entity.fields.get(&entry.field_id).is_some_and(|pf| {
+                pf.physical_name == cand_field.physical_name
+                    && pf.field_type == cand_field.field_type
+                    && pf.encryption.is_some() == cand_field.encryption.is_some()
+            });
+            if !governed_ok {
+                return false;
+            }
+            let rule_expr = if entry.kind == "required-when" {
+                cand_field.required_when.as_ref()
+            } else {
+                cand_field.allowed_when.as_ref()
+            };
+            let mut referenced = std::collections::BTreeSet::new();
+            if let Some(expr) = rule_expr {
+                collect_predicate_fields(expr, &mut referenced);
+            }
+            referenced.iter().all(|id| {
+                prev_entity.fields.get(id).is_some_and(|pf| {
+                    let cf = &cand_entity.fields[id];
+                    pf.physical_name == cf.physical_name
+                        && pf.field_type == cf.field_type
+                        && pf.encryption.is_some() == cf.encryption.is_some()
+                })
+            })
+        });
+        if can_query {
+            tables_to_lift.insert(predecessor.entities[&entry.entity_id].physical_table.clone());
+        }
+        queryable.push(can_query);
+    }
+
+    let mut impacts = Vec::with_capacity(entries.len());
+    if tables_to_lift.is_empty() {
+        for entry in entries {
+            impacts.push(FieldRuleImpact {
+                record_type: entry.entity_id,
+                field: entry.field_id,
+                api_name: entry.api_name,
+                kind: entry.kind,
+                rule_id: entry.rule_id,
+                constraint_name: entry.constraint_name,
+                violating_rows: None,
+                violation_filter: entry.violation_filter,
+            });
+        }
+        return Ok(impacts);
+    }
+
+    let transaction = connection
+        .activation_guard_transaction()
+        .await
+        .map_err(|_| MigrationError::ApplyFailed)?;
+    let result = async {
+        // Call lift_target_row_security first (no-op when proposal tables do not
+        // exist), then explicitly lift FORCE ROW LEVEL SECURITY on the distinct
+        // predecessor tables inspected below so RLS cannot hide violating rows.
+        let statements = crate::proposal_retention::open_work_statements(
+            request.package.reviewed_migration_plan(),
+            candidate,
+        );
+        crate::proposal_retention::lift_target_row_security(
+            &transaction,
+            candidate,
+            Some(predecessor),
+            &statements,
+        )
+        .await
+        .map_err(guard_refusal)?;
+        let lift_list: Vec<String> = tables_to_lift.into_iter().collect();
+        crate::postgres::set_force_row_security(&transaction, &lift_list, false)
+            .await
+            .map_err(|error| named_refusal(error).unwrap_or(MigrationError::ApplyFailed))?;
+        for (entry, can_query) in entries.into_iter().zip(queryable) {
+            let violating_rows = if can_query {
+                let table = SqlIdentifier::parse(&predecessor.entities[&entry.entity_id].physical_table)
+                    .map_err(|error| named_refusal(error).unwrap_or(MigrationError::ApplyFailed))?;
+                let sql = format!(
+                    "SELECT count(*)::bigint FROM registry_data.{} WHERE NOT ({})",
+                    table.quoted(),
+                    entry.check_sql
+                );
+                let row = transaction
+                    .query_one(&sql, &[])
+                    .await
+                    .map_err(|error| named_refusal(error.into()).unwrap_or(MigrationError::ApplyFailed))?;
+                let count: i64 = row.get(0);
+                Some(u64::try_from(count).unwrap_or(0))
+            } else {
+                None
+            };
+            impacts.push(FieldRuleImpact {
+                record_type: entry.entity_id,
+                field: entry.field_id,
+                api_name: entry.api_name,
+                kind: entry.kind,
+                rule_id: entry.rule_id,
+                constraint_name: entry.constraint_name,
+                violating_rows,
+                violation_filter: entry.violation_filter,
+            });
+        }
+        Ok(impacts)
+    }
+    .await;
+    let rolled_back = transaction.rollback().await;
+    let impacts = result?;
+    rolled_back.map_err(|_| MigrationError::ApplyFailed)?;
+    Ok(impacts)
 }
 
 /// The named refusal of the Proposal activation guard.
