@@ -20,6 +20,9 @@ If you're [retiring a service](#retire-a-deployment), stop its callers first.
 
 ## Run one release everywhere
 
+If you [share a serving image](../../#choose-a-serving-image), verify its digest again for the target release.
+Keep the matching native images for migrations and recovery.
+
 Every Registry Stack artifact of a release shares one version: the runtimes, their adopter tooling,
 and the Rust, Node.js, and Python clients. Upgrade runtimes together and match each client to its
 runtime release by default. Follow any wider server compatibility range declared for that client.

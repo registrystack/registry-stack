@@ -304,6 +304,10 @@ pub fn run(
                 check.error_at(KIND, error.code(), "/connections",
                     "A collection connection names a live provider; collections run only against the synthetic simulator.",
                     "Bind each collection to the simulator provider with simulation: true; then retry.")
+            } else if error == ConfigError::FAILURE_REPORT {
+                check.error_at(KIND, error.code(), "/connections",
+                    "The payer decision report requires a separate Action, profile and credential.",
+                    "Give registry.failureReport a distinct Action, profile, identity and credential reference or omit the block.")
             } else {
                 check.error_at(KIND, error.code(), "/connections",
                     "The payment connections were refused.",
@@ -364,8 +368,9 @@ fn registry_identities(config: &PaymentsConfig) -> Value {
             let mut identities = serde_json::Map::new();
             identities.insert("connection".into(), json!(connection.id));
             for operation in RegistryOperation::ALL {
-                let (_, identity) = connection.binding.registry.credential(operation);
-                identities.insert(operation.as_str().into(), json!(identity));
+                if let Some((_, identity)) = connection.binding.registry.credential(operation) {
+                    identities.insert(operation.as_str().into(), json!(identity));
+                }
             }
             Value::Object(identities)
         })

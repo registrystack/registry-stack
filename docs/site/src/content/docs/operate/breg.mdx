@@ -584,6 +584,9 @@ active registry or changing timer state.
 
 ## Serve the container image
 
+These commands use the native BReg image.
+Keep it for `bregctl` even if you [choose a different serving image](../#choose-a-serving-image).
+
 `ghcr.io/registrystack/breg:<tag>` runs `breg --runtime-config /etc/breg/runtime.yaml` as UID
 65532 on port 8080, includes matching `/usr/local/bin/bregctl`, and carries no shell or health
 check. Write a container `runtime.yaml` updating `listener.bind` (`0.0.0.0:8080`),

@@ -61,7 +61,7 @@ signal-hook.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
 time.workspace = true
-tokio = { workspace = true, features = ["rt"] }
+tokio = { workspace = true, features = ["rt", "io-util"] }
 tokio-postgres.workspace = true
 tokio-postgres-rustls.workspace = true
 url.workspace = true

@@ -36,6 +36,13 @@ if (Object.hasOwn(client, 'coordinator')) {
   assert.ok(new client.coordinator.CoordinatorClient({ baseUrl: 'https://coordinator.invalid' }));
 }
 
+// Document Store is a Node-only local candidate until its release is selected.
+if (Object.hasOwn(client, 'documents')) {
+  const documents = require('@registrystack/client-node/documents');
+  assert.strictEqual(documents.DocumentsClient, client.documents.DocumentsClient);
+  assert.ok(new documents.DocumentsClient({ baseUrl: 'https://documents.invalid' }));
+}
+
 // Held Render is exercised when explicitly assembled into a local candidate.
 if (Object.hasOwn(client, 'render')) {
   assert.strictEqual(typeof client.render.RenderClient, 'function');

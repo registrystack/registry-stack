@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { test } = require('node:test');
 
-const PRODUCTS = ['discovery', 'evidence', 'breg', 'casework', 'messaging', 'scheduling', 'render', 'coordinator'];
+const PRODUCTS = ['discovery', 'evidence', 'breg', 'casework', 'messaging', 'scheduling', 'render', 'coordinator', 'documents'];
 
 // Node synthesises the named exports an ESM consumer imports from this CommonJS
 // entry point by statically scanning it for individual `exports.<name> =`
@@ -42,4 +42,13 @@ test('every platform package exports each public product addon', () => {
       assert.equal(module.exports[product], `./${product}-client.${platform}.node`);
     }
   }
+});
+
+test('a source build makes the Document Store available at the package subpath', () => {
+  const manifest = require('../package.json');
+  assert.ok(manifest.files.includes('documents'));
+  assert.deepEqual(manifest.exports['./documents'], {
+    types: './documents/client.d.ts',
+    default: './documents/client.js',
+  });
 });

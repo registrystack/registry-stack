@@ -1,7 +1,6 @@
 # Registry Stack client guidance
 
-This guide covers the eight product clients, the Node.js and Python bindings
-maintained for each of them, `registry-stack-client`, the unified
+This guide covers the product clients, their Node.js and Python bindings, `registry-stack-client`, the unified
 native-package facades, and shared `registry-record` DTOs. Apply the owning
 product guide as well.
 
@@ -16,7 +15,8 @@ that every checkout or release ships it.
 |---|---|
 | `registry-{breg,casework,coordinator,discovery,evidence,messaging,render,scheduling}-client` | Canonical Rust product HTTP and response contract |
 | `registry-evidence-verifier` | Evidence response formats, payload contract, and relying-party verification |
-| `registry-documents-client` | Rust Document Store HTTP and response contract; no language binding and not part of the unified packages or the Rust facade |
+| `registry-documents-client` | Rust Document Store HTTP and response contract, separate from the Rust facade |
+| `registry-documents-client-node` | Node.js Document Store binding for local unified candidates |
 | BReg, Casework, Coordinator, Discovery, Evidence, Messaging, Render, and Scheduling `-client-node` / `-client-py` crates | Thin napi-rs / PyO3 bindings and language conversion over the Rust decisions |
 | `registry-stack-client` | Curated Rust facade for BReg, Casework, Coordinator, Discovery, Evidence, Messaging, Render, and Scheduling, with separate product, record, and auth modules |
 | `registry-stack-client-node` | Public `@registrystack/client-node` facade and platform package definitions |
@@ -108,6 +108,11 @@ or unify distinct authority contracts. Shared HTTP/token primitives live in
   JSON through it unchanged and add no semantics. The view shape, its status
   words and its error codes are documented in [Event records](https://docs.registrystack.org/configure/breg-event-records/)
   and published as `products/breg/contracts/event-record-view/EventRecordView.schema.json`.
+- Document Store calls make a single exchange. Keep the caller's idempotency
+  key for the same reservation, grant issuance or operator action. Upload the
+  exact bytes against the returned reservation. A download requires the
+  expected digest for that version before the binding releases any bytes.
+  Keep each caller's token separate, including the recipient's.
 - Messaging submissions take a caller-chosen idempotency key; a binding never
   generates one. Only the Rust client's bounded same-key retry resends a
   submission, and a cancellation is never resent. Message, template,
@@ -174,7 +179,7 @@ tree. `build:debug` builds the addon without writing the committed `index.js`
 or `index.d.ts`, and `check:types` generates both into ignored `.check` files and
 requires them to match the committed ones byte for byte. When a napi-rs CLI bump
 changes that output, `check:types` fails. Run `npm ci && npm run build` in each
-of the eight `-client-node` directories, which rewrites both files with the
+of the `-client-node` directories, which rewrites both files with the
 pinned CLI (with the shared loader normalizer for Discovery and Render), and
 commit every `index.js` and `index.d.ts` together with the bump.
 
@@ -210,7 +215,12 @@ registry_prepare_cargo_runtime "$PWD" --locked -p "registry-${product}-client-no
 The unified Node.js and Python client roster contains BReg, Casework, Discovery,
 Evidence, Messaging, Scheduling, and Coordinator from v0.44.0. Messaging joined
 in v0.38.0 and Scheduling in v0.40.0; historical releases retain their own
-inventory. The Render source binding is held independently and omitted from
+inventory. To include Document Store in a local Node.js build, pass
+`--artifacts node --include-documents` to
+`release/scripts/assemble-registry-client-packages.py` after building the
+selected addons. The Document Store binding has no Python counterpart and
+remains outside the release roster until a first release is assigned.
+The Render source binding is held independently and omitted from
 default assembly. Add it only with the explicit local-candidate
 `--include-render` option. That option does not enable publication or change
 the released seven-product roster. Historical source integration may also need `--include-messaging`,

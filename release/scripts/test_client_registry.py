@@ -13,6 +13,7 @@ import tomllib
 import unittest
 import zipfile
 from pathlib import Path
+from unittest.mock import patch
 
 
 SCRIPT = Path(__file__).with_name("client_registry.py")
@@ -92,6 +93,7 @@ class ClientRegistryTest(unittest.TestCase):
         include_casework: bool = False,
         include_messaging: bool = False,
         include_scheduling: bool = False,
+        include_documents: bool = False,
     ) -> None:
         definition = self.module.client_definition(client, self.version)
         optional = {
@@ -102,6 +104,7 @@ class ClientRegistryTest(unittest.TestCase):
                 include_casework=include_casework,
                 include_messaging=include_messaging,
                 include_scheduling=include_scheduling,
+                include_documents=include_documents,
             )
         }
         for path, (platform, binary) in zip(
@@ -112,6 +115,7 @@ class ClientRegistryTest(unittest.TestCase):
                 include_casework=include_casework,
                 include_messaging=include_messaging,
                 include_scheduling=include_scheduling,
+                include_documents=include_documents,
             ),
             strict=True,
         ):
@@ -127,8 +131,9 @@ class ClientRegistryTest(unittest.TestCase):
             version=self.version,
             optional_dependencies=optional,
             facade_namespaces=(
-                self.module.stack_python_namespaces(
+                self.module.stack_node_namespaces(
                     self.version,
+                    include_documents=include_documents,
                     include_casework=include_casework,
                     include_messaging=include_messaging,
                     include_scheduling=include_scheduling,
@@ -234,6 +239,85 @@ class ClientRegistryTest(unittest.TestCase):
                     self.assertNotIn("*.node", files)
                     self.assertEqual(f"render-client.{platform}.node" in files, include_render)
         self.assertIn("exports.render", (source / "index.js").read_text())
+
+    def test_documents_is_a_node_only_candidate_until_its_own_release(self) -> None:
+        self.version = "0.61.0"
+        for version in ("0.57.0", self.version, "9.9.9"):
+            self.assertNotIn("documents-client", self.module.native_binary_stems("stack", version))
+        self._write_distribution("stack", include_documents=True)
+        for platform, binaries in self.module.npm_platforms(
+            "stack", self.version, include_documents=True
+        ):
+            self.assertIn(f"documents-client.{platform}.node", binaries)
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(self.module.main([
+                "validate-dist", "--directory", str(self.directory), "--version", self.version,
+                "--client", "stack", "--include-documents",
+            ]), 0)
+        self.assertEqual(output.getvalue(), "validated\n")
+        with self.assertRaisesRegex(self.module.ClientRegistryError, "wrong native payload"):
+            self.module.validate_distribution(self.directory, self.version, "stack")
+        with patch.object(self.module.release_roster, "DOCUMENTS_NODE_CLIENT_FIRST_RELEASE", (0, 62, 0)):
+            self.assertNotIn("documents", self.module.stack_node_namespaces("0.61.99"))
+            self.assertIn("documents", self.module.stack_node_namespaces("0.62.0"))
+            self.assertNotIn("documents", self.module.stack_python_namespaces("0.62.0"))
+
+    def test_documents_facade_must_match_the_selected_native_bindings(self) -> None:
+        self.version = "0.61.0"
+        root = self.module.npm_tarballs(self.directory, self.version, "stack")[-1]
+        for include, error in (
+            (True, "incomplete documents facade"),
+            (False, "unexpectedly exposes documents"),
+        ):
+            with self.subTest(include=include):
+                self._write_distribution("stack", include_documents=include)
+                write_npm_package(
+                    root,
+                    name="@registrystack/client-node",
+                    version=self.version,
+                    optional_dependencies=self.module.expected_optional_dependencies("stack", self.version),
+                    facade_namespaces=self.module.stack_node_namespaces(
+                        self.version, include_documents=not include
+                    ),
+                )
+                with self.assertRaisesRegex(self.module.ClientRegistryError, error):
+                    self.module.validate_npm_packages(
+                        self.directory, self.version, "stack", include_documents=include
+                    )
+
+    def test_documents_facade_is_excluded_from_default_staging(self) -> None:
+        source = SCRIPT.parents[2] / "crates/registry-stack-client-node"
+        for include in (False, True):
+            with self.subTest(include=include):
+                staged = self.directory / f"documents-{include}"
+                shutil.copytree(source, staged, ignore=shutil.ignore_patterns("node_modules", "*.node"))
+                package_json = staged / "package.json"
+                version = json.loads(package_json.read_text())["version"]
+                flags = ["--include-documents"] if include else []
+                with contextlib.redirect_stdout(io.StringIO()) as output:
+                    self.assertEqual(self.module.main([
+                        "bind-optional-deps", "--package-json", str(package_json),
+                        "--version", version, "--client", "stack", *flags,
+                    ]), 0)
+                self.assertEqual(output.getvalue(), "bound\n")
+                manifest = json.loads(package_json.read_text())
+                self.assertEqual("documents" in manifest["files"], include)
+                self.assertEqual("./documents" in manifest["exports"], include)
+                self.assertEqual("exports.documents" in (staged / "index.js").read_text(), include)
+                self.assertEqual("documents" in (staged / "index.d.ts").read_text(), include)
+                for platform in self.module.NPM_PLATFORM_NAMES:
+                    directory = staged / "npm" / platform
+                    self.assertEqual("documents:" in (directory / "index.js").read_text(), include)
+                    files = json.loads((directory / "package.json").read_text())["files"]
+                    self.assertEqual(f"documents-client.{platform}.node" in files, include)
+
+    def test_documents_namespace_is_never_part_of_python_wheels(self) -> None:
+        version = "0.61.0"
+        namespaces = self.module.stack_python_namespaces(version) + ("documents",)
+        for path in self.module.wheel_paths(self.directory, version, "stack"):
+            write_wheel(path, project="registry-stack-client", version=version, namespaces=namespaces)
+        with self.assertRaisesRegex(self.module.ClientRegistryError, "unexpectedly contains the documents namespace"):
+            self.module.validate_wheels(self.directory, version, "stack")
 
     def test_explicit_render_candidate_is_refused_by_publication_wheel_validation(self) -> None:
         version = "0.44.0"
@@ -1052,6 +1136,7 @@ class CheckedInClientManifestTest(unittest.TestCase):
             "messaging": repo / "crates/registry-messaging-client-node",
             "scheduling": repo / "crates/registry-scheduling-client-node",
             "coordinator": repo / "crates/registry-coordinator-client-node",
+            "documents": repo / "crates/registry-documents-client-node",
             "stack": repo / "crates/registry-stack-client-node",
         }
         for client, root in roots.items():
@@ -1076,9 +1161,9 @@ class ClientReadmeInstallTest(unittest.TestCase):
             for pattern in ("*-client-node", "*-client-py")
             for path in (repo / "crates").glob(f"{pattern}/README.md")
         )
-        # Seven products have Node and Python bindings, and both unified
-        # facades remain present.
-        self.assertEqual(18, len(found), found)
+        # Eight products have both bindings. Document Store has Node only.
+        # Include both unified facades.
+        self.assertEqual(19, len(found), found)
         return found
 
     def test_install_lines_name_only_the_unified_packages(self) -> None:
@@ -1100,6 +1185,7 @@ class ClientReadmeInstallTest(unittest.TestCase):
         expected = {
             "registry-breg-client-node": "@registrystack/client-node",
             "registry-discovery-client-node": "@registrystack/client-node",
+            "registry-documents-client-node": "@registrystack/client-node",
             "registry-evidence-client-node": "@registrystack/client-node",
             "registry-messaging-client-node": "@registrystack/client-node",
             "registry-scheduling-client-node": "@registrystack/client-node",

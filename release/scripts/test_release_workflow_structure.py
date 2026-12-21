@@ -457,7 +457,7 @@ class CandidateWorkflowStructureTest(unittest.TestCase):
                 self.assertEqual(
                     (module._candidate_image_names("0.37.0") - ({"relay"} if version == "1.0.0" else set()))
                     | {"registry-render", "evidence-oid4vci", "breg-mcp", "breg-review", "messaging"}
-                    | ({"coordinator", "evidence-oid4vp", "registry-session", "functions-host", "documents"} if version == "1.0.0" else set()),
+                    | ({"coordinator", "evidence-oid4vp", "registry-session", "functions-host", "documents", "registry-service-runtime"} if version == "1.0.0" else set()),
                     module._candidate_image_names(version),
                 )
         # Coordinator joins a release only from the one release_roster names.
@@ -643,6 +643,36 @@ class CandidateWorkflowStructureTest(unittest.TestCase):
             '"oci-layout://${canonical}/dist/images/${name}.oci"', assemble_runs
         )
         self.assertNotIn("/dist/image-bin", assemble_runs)
+
+    def test_service_runtime_verifies_the_private_layout_against_the_merged_input(
+        self,
+    ) -> None:
+        for filename, job in (
+            ("release-rehearsal.yml", "canonical-linux"),
+            ("release-candidate.yml", "build-canonical"),
+        ):
+            _, document = workflow(filename)
+            smoke = step_run(
+                document, job, "Merge and smoke the canonical Linux payload"
+            )
+            self.assertIn("service-runtime-image-in-release", smoke)
+            self.assertIn("dist/image-bin/registry-service-runtime --version", smoke)
+            self.assertNotIn("dist/bin/registry-service-runtime", smoke)
+        _, document = workflow("release-candidate.yml")
+        build = step_run(
+            document, "build-canonical", "Build private candidate image layouts once"
+        )
+        self.assertIn("dist/image-bin/SHA256SUMS", build)
+        verify = build.split("release/scripts/verify-service-runtime-image.py", 1)[1]
+        for arg in (
+            '--layout "${layout}"',
+            '--metadata "${metadata}"',
+            '--revision "${{ needs.validate.outputs.source_sha }}"',
+            '--version "${{ needs.validate.outputs.version }}"',
+            "--binary-sha256",
+            "--smoke",
+        ):
+            self.assertIn(arg, verify)
 
     def test_assembled_messaging_smoke_marks_binaries_executable(self) -> None:
         # Downloaded artifacts lose their execute bit, so each Messaging
@@ -3343,7 +3373,9 @@ class SupportingWorkflowStructureTest(unittest.TestCase):
         cases["v0.56.1"] = sorted([*cases["v0.56.0"], "evidence-oid4vp", "functions-host"])
         cases["v0.56.2"] = list(cases["v0.56.1"])
         cases["v0.57.0"] = sorted([*cases["v0.56.1"], "documents"])
-        cases["v1.0.0"] = list(cases["v0.57.0"])
+        cases["v0.60.99"] = list(cases["v0.57.0"])
+        cases["v0.61.0"] = sorted([*cases["v0.60.99"], "registry-service-runtime"])
+        cases["v1.0.0"] = list(cases["v0.61.0"])
         manifests = {}
         for tag, image_names in cases.items():
             with self.subTest(tag=tag):
@@ -3491,7 +3523,7 @@ class SupportingWorkflowStructureTest(unittest.TestCase):
                     self.assertNotEqual(0, rejected.returncode)
 
         self.assertIn(
-            "breg|breg-mcp|breg-review|casework|coordinator|discovery|documents|evidence|evidence-oid4vci|evidence-oid4vp|functions-host|messaging|mint|registry-render|registry-session|relay|scheduling)",
+            "breg|breg-mcp|breg-review|casework|coordinator|discovery|documents|evidence|evidence-oid4vci|evidence-oid4vp|functions-host|messaging|mint|registry-render|registry-service-runtime|registry-session|relay|scheduling)",
             verify,
         )
         self.assertIn("Registry Coordinator binaries join", verify)

@@ -1,4 +1,4 @@
-# Build the optional service runtime locally
+# Use the optional service runtime
 
 The same image can run BReg, Casework, Coordinator, Messaging or Evidence.
 Start one container per product with its own identity, runtime file, state,
@@ -8,6 +8,11 @@ absolute runtime file, for example `casework --runtime-config /etc/registry-serv
 The image has no administrative CLI, Functions host or compact mode.
 Use the existing product tools for migrations and administration.
 
+Keep the process environment and mounts under operator control. The
+[image review](security/registry-service-runtime-advisory-baseline.json)
+assumes the default locale settings and libraries. Review any locale
+overrides, extra locale data or native extensions before deployment.
+
 For Evidence in this image, leave `EVIDENCE_LOG` unset for `info`, or set
 it to `error`, `warn` or `info`. Replace any native tracing directives
 before switching images. The serving executable refuses other values
@@ -15,7 +20,42 @@ with exit status 2. It keeps audit writer warnings visible on stderr even
 at `error` and excludes dependency traces. The native `evidence serve`
 command retains its tracing filter.
 
-This image is outside both the numbered release and nightly inventories.
+## Use a numbered release
+
+The numbered release roster includes this Linux amd64 image from `v0.61.0`.
+The default deployment still uses the individual product images. Use those
+on earlier releases and nightlies. The tag `bootstrap` is only a
+setup marker. It contains no server.
+
+Follow [release verification](VERIFY.md) through the authenticated manifest,
+image bindings and security evidence. Stop on any failure. With `tag` and
+`manifest` from that procedure, select the published digest for this release.
+
+```bash
+set -euo pipefail
+runtime_image="$(jq -er --arg tag "$tag" '
+  "ghcr.io/registrystack/registry-service-runtime" as $repo |
+  [.images[] | select(.name == "registry-service-runtime")] |
+  if length == 1 and .[0].final_ref == ($repo + ":" + $tag)
+     and (.[0].digest | type == "string" and test("^sha256:[0-9a-f]{64}\\z"))
+     and .[0].digest != ("sha256:" + ("0" * 64))
+  then $repo + "@" + .[0].digest
+  else error("invalid serving image for " + $tag) end
+' "$manifest")"
+printf '%s\n' "$runtime_image"
+```
+
+Use the matching source and add `--service-runtime-image "$runtime_image"`
+to the [API-only values helper](../deploy/helm/registry-stack/README.md#one-serving-image-with-separate-processes)
+or the [service bundle generator for applications](../deploy/README.md#generate-and-review-a-helm-service-bundle).
+Both read `service.yaml`. Keep native product image pins for Jobs,
+including migrations and maintenance tasks. Never copy the live serving
+image into an administrative Job. Keep Session and the Node.js 24 Functions
+host on their own images. Only the serving images and arguments of the
+selected products should change.
+
+## Build locally
+
 The following check exports a local OCI layout and refuses registry output.
 Run it from the root of a fresh, clean Linux amd64 checkout with no `dist`
 directory, Python 3.11 or later, Docker, Buildx v0.33.0 and access to the
@@ -50,6 +90,22 @@ refusal of missing or unsupported commands, and refusal of a missing runtime
 file for each product. It leaves the untagged image available for local testing.
 Use a fresh checkout to repeat the build without overwriting prior outputs.
 
+## Check serving and rollback
+
+The v0.61 advisory rehearsal runs the verified local image by its full Docker
+image ID in a disposable internal network. It checks signed Evidence over HTTP,
+authorization denials, audit and clean shutdown. The value-free receipt at
+`service-runtime/signed-evidence.json` binds that result to the source revision,
+canonical image digest and local image ID. Review it with the OCI and scan
+evidence, and renew it from the final release source.
+
+Before admitting traffic, compare native and common renders. Check the
+workload count, product arguments, endpoints, probes, network policies,
+secrets, mounts and native operation images. Verify a BReg-only deployment
+without Node. For Evidence, keep the signing proxy and signer isolated.
+Pull a published image by the verified digest and use the corresponding
+local Docker image ID for local exercises only.
+
 For a positive serving check, use the verified local image ID in the
 [signed Evidence exercise](../prototypes/compact/README.md#check-the-serving-image-with-a-signed-answer).
 The [reviewed-notice rehearsal](../deploy/examples/business-registration/reviewed-notice/README.md)
@@ -77,8 +133,8 @@ from the verified metadata, including the index if present. Use that
 [separate workload procedure](../deploy/helm/registry-stack/README.md#one-serving-image-with-separate-processes).
 The local Docker image ID may identify only the configuration.
 
-If your policy requires a published image, use the native images in the
-[authenticated release manifest](VERIFY.md#verify-release-identity-and-image-bindings).
-Publishing the common image first requires
-[image onboarding](OPERATIONS.md#onboard-a-new-release-image), including the
-versioned inventory, advisory review and private candidate.
+To roll back, stop admission, drain work and wait for the old Pods to stop.
+Regenerate from the same `service.yaml` without `--service-runtime-image`.
+Keep the generated product enablement, endpoints, database state and audit
+history. Check native readiness, an in-flight request and audit delivery
+before reopening. A release downgrade requires a separate review.

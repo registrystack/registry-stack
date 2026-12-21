@@ -1,0 +1,20 @@
+{
+  "bill": "00000000-0000-4000-8000-000000000101",
+  "institution-id": "institution-a",
+  "service-id": "licence-issuance",
+  "request-id": "request-001",
+  "payer-id": "payer-001",
+  "payer-financial-address": "+99123456789",
+  "tariff-id": "synthetic-licence-fee",
+  "tariff-version": 1,
+  "tariff-digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+  "bill-version": 1,
+  "bill-digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "amount-minor": 2500,
+  "currency": "USD",
+  "currency-scale": 2,
+  "simulation": true,
+  "payment-attempt-id": "00000000-0000-4000-8000-000000000001",
+  "provider-binding-revision": "synthetic-binding-v1",
+  "payer-decision": "payer-cancelled"
+}

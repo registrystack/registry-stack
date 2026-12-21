@@ -14,6 +14,49 @@ standards_referenced: []
 Before you hand over a service, check that the operator can tell which release is running,
 whether it can take traffic and what they can restore.
 
+## Choose a serving image
+
+Use each product's native image by default.
+The Base Registry Engine (BReg), Casework, Coordinator, Messaging and Evidence can share one serving image in production.
+A fix for one product can then require a rollout to every product using that image.
+
+1. [Authenticate the release](https://github.com/registrystack/registry-stack/blob/main/release/VERIFY.md) and [verify image bindings](https://github.com/registrystack/registry-stack/blob/main/release/VERIFY.md#verify-release-identity-and-image-bindings).
+   Use native images for earlier releases and nightlies.
+   From v0.61.0, look for [`registry-service-runtime` in the numbered release](https://github.com/registrystack/registry-stack/blob/main/release/SERVICE-RUNTIME.md#use-a-numbered-release).
+   Stop if verification fails or the expected image is missing.
+   Pin the repository from `final_ref` with the recorded digest as `repository@sha256:…`.
+2. Retain both image sets and the reviewed settings for the same release.
+   Database backups exclude images. The shared image has no administration or migration tools.
+3. The shared image accepts only production posture.
+   Run one product per container, for example with arguments `casework --runtime-config /etc/registry-casework/runtime.yaml`.
+   Use an absolute path. Keep separate runtime files, credentials, database roles, network policies, resource limits and audit storage.
+   Anyone able to select another server in this image could use any credentials you mounted.
+   There is no compact mode or reduction in Pods.
+4. Keep the [Evidence signer](../security/evidence/) on Vault or OpenBao Transit and its proxy in the Evidence Pod.
+   Remove tracing directives from [`EVIDENCE_LOG`](../reference/environment-variables/#runtime-and-cli-variables) before switching.
+   Functions still need a separate Node.js 24 host behind Session.
+
+The reference Helm chart is unsupported and ships only as source.
+Use the matching source and pass the verified digest reference with `--service-runtime-image`.
+
+- For an API-only service, [render the workloads and review their commands](https://github.com/registrystack/registry-stack/blob/main/deploy/helm/registry-stack/README.md#one-serving-image-with-separate-processes).
+- For a BReg application with a UI and optional Functions, [generate and review a service bundle](https://github.com/registrystack/registry-stack/blob/main/deploy/README.md#generate-and-review-a-helm-service-bundle).
+  This route excludes Messaging and requires `--coordinator-runtime` for Coordinator.
+
+Before switching, stop admission, drain work and wait for the old Pods to terminate.
+Check readiness and audit delivery privately before reopening.
+To return to native images, repeat the procedure with the same `service.yaml` and release, regenerating values or the bundle without `--service-runtime-image`.
+Check that the same products and endpoints remain enabled. Keep current state.
+[Reverting a release](advanced/upgrade-and-retire/#roll-back) has separate constraints.
+
+{/* Evidence: crates/registry-service-runtime/src/main.rs, USAGE;
+    crates/registry-service-runtime/tests/cli.rs;
+    release/VERIFY.md, Verify release identity and image bindings;
+    deploy/helm_runtime_values.py;
+    deploy/helm_service_bundle.py;
+    deploy/stack_operator.py, require_supported_bundle_workloads;
+    deploy/helm/registry-stack/README.md, One serving image with separate processes. */}
+
 ## Record for each service
 
 - The [verified release](https://github.com/registrystack/registry-stack/blob/main/release/VERIFY.md),

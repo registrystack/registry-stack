@@ -252,6 +252,20 @@ class ReleaseRosterTest(TestCase):
                     self.assertEqual(0, release_roster.main(arguments))
                 self.assertEqual(expected, stdout.getvalue())
 
+    def test_service_runtime_image_selector_is_numbered_and_can_be_held(self) -> None:
+        self.assertEqual((0, 61, 0), release_roster.SERVICE_RUNTIME_IMAGE_FIRST_RELEASE)
+        for version, expected in (("0.60.99", False), ("v0.61.0", True), ("1.0.0", True)):
+            with self.subTest(version=version):
+                parsed = release_roster.parse_version(version)
+                self.assertEqual(expected, release_roster.service_runtime_image_in_release(parsed))
+                stdout = io.StringIO()
+                with redirect_stdout(stdout):
+                    result = release_roster.main(["service-runtime-image-in-release", version])
+                self.assertEqual(0, result)
+                self.assertEqual(f"{str(expected).lower()}\n", stdout.getvalue())
+        with mock.patch.object(release_roster, "SERVICE_RUNTIME_IMAGE_FIRST_RELEASE", None):
+            self.assertFalse(release_roster.service_runtime_image_in_release((1, 0, 0)))
+
     def test_coordinator_binary_release_does_not_release_its_image(self):
         self.assertFalse(release_roster.coordinator_binaries_in_release((0, 43, 99)))
         self.assertTrue(release_roster.coordinator_binaries_in_release((0, 44, 0)))

@@ -82,9 +82,9 @@ coverage are not a substitute for a joined native runtime acceptance run.
 | 10 | Confirmation requires a bounded `SIM-` reference. The connector does not independently enforce reference inequality with the transfer identifier. |
 | 11 | One attempt per bill version, permanently, including after failure. |
 | 12 | Confirmed and failed observations are terminal. Provider expiry maps to `failed` with `request-expired`, rather than a separate state. |
-| 13 | Reissue/replacement after decline or expiry is outside this slice. No release/rebind Action is provided. |
+| 13 | Only the reference billing service can authorise a successor after a reported cancellation or decline. Expiry leaves the original reservation in place. |
 | 14 | The permanent reservation is stronger than an active-attempt-only limit. BReg also binds the attempt atomically before dispatch. |
-| 15 | Paid/issued bills cannot start a collection. The fixture also prevents another bill for the same institution/service/request. |
+| 15 | Paid/issued bills cannot start a collection. The fixture allows one bill per institution, service, request and version. |
 | 16 | Full bill/provider/connection snapshots and exact prepared binding are persisted before dispatch; binding readback must match. |
 | 17 | Recovery reuses the original exact command only within its original declared replay window. Replay is never unconditional. |
 | 18 | Missing acceptance remains unknown; elapsed replay windows remain held. Operator recovery has no automated replacement operation or configurable named-owner field. |
@@ -94,13 +94,13 @@ coverage are not a substitute for a joined native runtime acceptance run.
 | 22 | Timeouts never manufacture a failed or expired payment. |
 | 23 | Invalid or contradictory status responses return a protocol error and retain the last valid observation. They do not overwrite it with a fabricated terminal state. |
 | 24 | Lost receipt acknowledgements recover through the original prepared command/key or exact matching bill, binding, money, reference and receipt digest. A paid flag alone is insufficient. |
-| 25 | No failure Action is called. Pending, failed and unknown states stay in the Adapter journal, and the BReg bill remains bound/unpaid. |
+| 25 | With `failureReport` configured, collection retry reports only a stored simulator cancellation or decline for the exact unpaid binding. The bill stays bound. |
 | 26 | Only the restricted BReg receipt Action can mark the bill paid. The Adapter cannot waive it or change its frozen amount. |
 | 27 | Confirmation checks all source/provider correlations, exact amount/currency and the synthetic payment reference. |
 | 28 | Provider `COM/PENDING` remains pending. |
 | 29 | `simulation: false` and non-loopback simulator origins are refused. The host does not read composition environment labels. |
 | 30 | Provider and BReg credentials come from secret references. Persisted attempts retain references and logical identities, never credential values. |
-| 31 | The fixture grants the Adapter only exact bind/receipt Actions and bill readback; it grants Coordinator no reporting Action. There is no failure Action in this slice. |
+| 31 | The fixture grants a separate client the decision Action. Adapter has no successor grant and Coordinator has no reporting grant. |
 
 Attempts and command receipts currently have no automatic expiry. Original
 provider/registry origins, tenant, biller and credential references remain

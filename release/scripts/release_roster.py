@@ -81,6 +81,10 @@ binaries. It ships with the binaries from v0.57.0, after its package
 identities were bootstrapped and its advisory baseline reviewed. Nightlies
 never carry it.
 
+``SERVICE_RUNTIME_IMAGE_FIRST_RELEASE`` selects the optional
+``registry-service-runtime`` image and its evidence from v0.61.0. It adds no
+standalone binary, installer or nightly image.
+
 ``SESSION_FIRST_RELEASE`` decides which numbered release first includes the
 ``registry-session`` binary in the native platform builds, from v0.51.0. It is
 a standalone release asset that ``rstack`` does not install.
@@ -143,10 +147,15 @@ COORDINATOR_FIRST_RELEASE: tuple[int, int, int] | None = (0, 52, 0)
 COORDINATOR_NIGHTLY_IMAGE_FIRST_RELEASE: tuple[int, int, int] | None = None
 
 DOCUMENTS_FIRST_RELEASE: tuple[int, int, int] | None = (0, 57, 0)
+
+# Independent of the runtime and image. Only local Node candidates opt in.
+DOCUMENTS_NODE_CLIENT_FIRST_RELEASE: tuple[int, int, int] | None = None
 DOCUMENTS_IMAGE_FIRST_RELEASE: tuple[int, int, int] | None = (0, 57, 0)
 
 SESSION_FIRST_RELEASE: tuple[int, int, int] | None = (0, 51, 0)
 SESSION_IMAGE_FIRST_RELEASE: tuple[int, int, int] = (0, 52, 0)
+
+SERVICE_RUNTIME_IMAGE_FIRST_RELEASE: tuple[int, int, int] | None = (0, 61, 0)
 
 COORDINATOR_BINARY_FIRST_RELEASE: tuple[int, int, int] = (0, 44, 0)
 
@@ -338,6 +347,11 @@ def coordinator_nightly_image_in_release(version: tuple[int, int, int]) -> bool:
     )
 
 
+def documents_node_client_in_release(version: tuple[int, int, int]) -> bool:
+    first_release = DOCUMENTS_NODE_CLIENT_FIRST_RELEASE
+    return first_release is not None and tuple(version) >= first_release
+
+
 def documents_in_release(version: tuple[int, int, int]) -> bool:
     """Return whether the release at ``version`` ships Registry Document Store.
 
@@ -360,6 +374,12 @@ def documents_image_in_release(version: tuple[int, int, int]) -> bool:
         and first_release is not None
         and tuple(version) >= first_release
     )
+
+
+def service_runtime_image_in_release(version: tuple[int, int, int]) -> bool:
+    """Return whether the numbered release requires the service runtime image."""
+    first_release = SERVICE_RUNTIME_IMAGE_FIRST_RELEASE
+    return first_release is not None and tuple(version) >= first_release
 
 
 def session_in_release(version: tuple[int, int, int]) -> bool:
@@ -562,6 +582,9 @@ def main(argv: list[str] | None = None) -> int:
     session_image = commands.add_parser("session-image-in-release")
     session_image.add_argument("version", type=version_argument)
     session_image.set_defaults(in_release=session_image_in_release)
+    service_runtime = commands.add_parser("service-runtime-image-in-release")
+    service_runtime.add_argument("version", type=version_argument)
+    service_runtime.set_defaults(in_release=service_runtime_image_in_release)
     render = commands.add_parser(
         "render-in-release",
         help="print true when the release version ships Registry Render, else false",

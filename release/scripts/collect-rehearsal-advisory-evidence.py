@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -22,7 +23,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-import image_exposure
+import image_exposure  # noqa: E402
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -41,6 +42,7 @@ IMAGE_NAMES = frozenset(
         "functions-host",
         "messaging",
         "registry-render",
+        "registry-service-runtime",
         "registry-session",
         "scheduling",
     }
@@ -356,6 +358,121 @@ def wait_for_registry(address: str) -> None:
     raise EvidenceError("local registry did not become ready")
 
 
+def staged_binary_sha256(name: str) -> str:
+    directory = ROOT / "dist/image-bin"
+    binary = directory / name
+    sums = directory / "SHA256SUMS"
+    for path in (binary, sums):
+        if path.is_symlink() or not path.is_file():
+            raise EvidenceError(f"{name} requires a regular staged file: {path}")
+    with binary.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    entries = [
+        line
+        for line in sums.read_text(encoding="utf-8").splitlines()
+        if line.endswith(f"  {name}")
+    ]
+    if entries != [f"{digest}  {name}"]:
+        raise EvidenceError(f"{name} must have one matching staged checksum")
+    return digest
+
+
+def verifier_diagnostic(stderr: str) -> str:
+    lines = stderr.strip().splitlines()
+    if not lines:
+        return "no diagnostic"
+    if lines[0] == "Traceback (most recent call last):":
+        # Report the exception type without forwarding paths or subprocess output.
+        exception = re.match(r"([A-Z]\w*(?:Error|Exception)):", lines[-1])
+        return exception[1][:400] if exception else "unexpected verifier exception"
+    return lines[0][:400]
+
+
+def service_probe_failure(result: subprocess.CompletedProcess[str]) -> str:
+    if result.returncode == 0:
+        return "completion marker mismatch"
+    stages = {
+        "fixture failed during Evidence package preparation": "fixture preparation",
+        "fixture failed during signed Evidence answers": "signed Evidence answers",
+        "Missing signed Evidence answers": "signed Evidence answer mismatch",
+        "Evidence failed to drain": "Evidence drain",
+        "Evidence audit or fixture teardown failed": "fixture audit or teardown",
+        "missing private fixture volume": "fixture volume",
+    }
+    for line in reversed((result.stderr or "").splitlines()):
+        stage = stages.get(line.strip().removeprefix("RuntimeError: "))
+        if line.strip().startswith("RuntimeError: ") and stage:
+            return f"probe exit {result.returncode}; {stage}"
+    return f"probe exit {result.returncode}"
+
+
+def prove_service_runtime(
+    args: argparse.Namespace, *, digest_ref: str, digest: str
+) -> None:
+    fixture_image = getattr(args, "service_fixture_image", None)
+    python_root = getattr(args, "service_python_root", None)
+    binaries = getattr(args, "service_binaries", None)
+    if (
+        not isinstance(fixture_image, str)
+        or SHA256_RE.fullmatch(fixture_image) is None
+        or not isinstance(python_root, Path)
+        or not isinstance(binaries, Path)
+    ):
+        raise EvidenceError("signed Evidence exercise requires a local fixture and staged binaries")
+    root = python_root.resolve()
+    interpreters = {path.resolve() for path in root.glob("*/bin/python3.13")}
+    if len(interpreters) != 1:
+        raise EvidenceError("signed Evidence exercise requires one portable Python 3.13")
+    interpreter = interpreters.pop()
+    if not interpreter.is_file() or not interpreter.is_relative_to(root):
+        raise EvidenceError("signed Evidence exercise requires one portable Python 3.13")
+    image_id = run_command(
+        ["docker", "image", "inspect", "--format", "{{.Id}}", digest_ref]
+    ).stdout.strip()
+    if SHA256_RE.fullmatch(image_id) is None:
+        raise EvidenceError("verified service runtime has no full local image ID")
+    result = run_command(
+        [
+            str(interpreter), "-B",
+            str(ROOT / "prototypes/compact/production_image.py"),
+            "--image", image_id,
+            "--fixture-image", fixture_image,
+            "--python-root", str(python_root),
+            "--binaries", str(binaries),
+        ],
+        env={**os.environ, "PYTHONPATH": str(python_root / "lib")},
+        check=False,
+    )
+    if (
+        result.returncode != 0
+        or result.stdout.strip()
+        != "Signed Evidence, access and release audit, denials and clean shutdown verified."
+    ):
+        raise EvidenceError(
+            f"signed Evidence image exercise failed ({service_probe_failure(result)})"
+        )
+    receipt = {
+        "schema_version": "registry-stack.service-runtime-signed-evidence.v1",
+        "purpose": "review_only",
+        "publication_eligible": False,
+        "version": args.version,
+        "revision": args.revision,
+        "image_digest": digest,
+        "image_id": image_id,
+        "readiness_status": 200,
+        "signed_evidence_status": 200,
+        "signed_evidence_content_type": "application/jose+json",
+        "denials_verified": True,
+        "audit_verified": True,
+        "clean_shutdown_verified": True,
+    }
+    output = args.output / "service-runtime"
+    output.mkdir()
+    (output / "signed-evidence.json").write_text(
+        json.dumps(receipt, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
+
+
 def collect(args: argparse.Namespace) -> None:
     require_identity(args.version, args.source, args.revision)
     if re.search(r"@sha256:[0-9a-f]{64}$", args.registry_image) is None:
@@ -472,6 +589,30 @@ def collect(args: argparse.Namespace) -> None:
                         args.version,
                     ]
                 )
+                if name == "registry-service-runtime":
+                    verification = run_command(
+                        [
+                            sys.executable,
+                            str(ROOT / "release/scripts/verify-service-runtime-image.py"),
+                            "--layout",
+                            str(layout),
+                            "--metadata",
+                            str(metadata),
+                            "--revision",
+                            args.revision,
+                            "--version",
+                            args.version,
+                            "--binary-sha256",
+                            staged_binary_sha256(name),
+                            "--smoke",
+                        ],
+                        check=False,
+                    )
+                    if verification.returncode:
+                        reason = verifier_diagnostic(verification.stderr)
+                        raise EvidenceError(
+                            f"{name} verifier exited {verification.returncode}: {reason}"
+                        )
                 tag_ref = f"{address}/{name}:review"
                 run_command(
                     [
@@ -520,6 +661,8 @@ def collect(args: argparse.Namespace) -> None:
                     revision=args.revision,
                     version=args.version,
                 )
+                if name == "registry-service-runtime":
+                    prove_service_runtime(args, digest_ref=digest_ref, digest=digest)
                 executable = entrypoint_executable(config_path)
                 syft_path = args.output / f"syft/{name}.syft.json"
                 scan_env = {
@@ -615,6 +758,9 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--registry-image", required=True)
     parser.add_argument("--buildx-builder", required=True)
+    parser.add_argument("--service-fixture-image", help="Full local PostgreSQL 17 fixture image ID")
+    parser.add_argument("--service-python-root", type=Path, help="Offline Linux Python 3.13 fixture root")
+    parser.add_argument("--service-binaries", type=Path, help="Matching Evidence fixture binaries")
     return parser.parse_args(argv)
 
 

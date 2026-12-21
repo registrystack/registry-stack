@@ -33,6 +33,7 @@ pub struct BillView {
     pub state: BillState,
     pub attempt_id: Option<Uuid>,
     pub binding_revision: Option<String>,
+    pub payer_decision: Option<String>,
     pub receipt_id: Option<String>,
     pub provider_reference: Option<String>,
     pub receipt_digest: Option<String>,
@@ -112,6 +113,7 @@ impl BillView {
             state,
             attempt_id,
             binding_revision: optional("providerBindingRevision")?,
+            payer_decision: optional("payerDecision")?,
             receipt_id: optional("paymentReceiptId")?,
             provider_reference: optional("providerReference")?,
             receipt_digest: optional("receiptDigest")?,
@@ -126,6 +128,14 @@ impl BillView {
                 self.state,
                 BillState::AttemptBound | BillState::Paid | BillState::Issued
             )
+    }
+
+    pub fn matches_unpaid_binding(&self, attempt: &Attempt) -> bool {
+        self.matches_binding(attempt)
+            && self.state == BillState::AttemptBound
+            && self.receipt_id.is_none()
+            && self.provider_reference.is_none()
+            && self.receipt_digest.is_none()
     }
 
     pub fn matches_receipt(
@@ -159,14 +169,14 @@ pub trait RegistryPort: Send + Sync {
     async fn prepare(
         &self,
         binding: &PaymentBinding,
-        receipt: bool,
+        operation: RegistryOperation,
         key: &str,
         inputs: Map<String, Value>,
     ) -> Result<PreparedRegistryAction, Error>;
     async fn invoke(
         &self,
         binding: &PaymentBinding,
-        receipt: bool,
+        operation: RegistryOperation,
         prepared: &PreparedRegistryAction,
     ) -> Result<(), Error>;
 }
@@ -191,7 +201,7 @@ impl BregBridge {
         binding: &RegistryBinding,
         operation: RegistryOperation,
     ) -> Result<BaseRegistryClient, Error> {
-        let (reference, _) = binding.credential(operation);
+        let (reference, _) = binding.credential(operation).ok_or(Error::RecoveryHeld)?;
         let secret = self.resolver.resolve(reference.as_str()).map_err(|_| {
             tracing::warn!(
                 code = "adapter.payment.registry-credential-unresolved",
@@ -216,11 +226,21 @@ impl BregBridge {
     }
 }
 
-const fn operation(receipt: bool) -> RegistryOperation {
-    if receipt {
-        RegistryOperation::Receipt
-    } else {
-        RegistryOperation::Bind
+fn action_binding(
+    registry: &RegistryBinding,
+    operation: RegistryOperation,
+) -> Result<(&String, &String), Error> {
+    match operation {
+        RegistryOperation::Bind => Ok((&registry.bind_action, &registry.bind_profile)),
+        RegistryOperation::Receipt => Ok((&registry.receipt_action, &registry.receipt_profile)),
+        RegistryOperation::Failure => {
+            let report = registry
+                .failure_report
+                .as_ref()
+                .ok_or(Error::RecoveryHeld)?;
+            Ok((&report.action, &report.profile))
+        }
+        RegistryOperation::Read => Err(Error::RecoveryHeld),
     }
 }
 
@@ -247,22 +267,12 @@ impl RegistryPort for BregBridge {
     async fn prepare(
         &self,
         binding: &PaymentBinding,
-        receipt: bool,
+        operation: RegistryOperation,
         key: &str,
         inputs: Map<String, Value>,
     ) -> Result<PreparedRegistryAction, Error> {
-        let client = self.client(&binding.registry, operation(receipt))?;
-        let (action, profile) = if receipt {
-            (
-                &binding.registry.receipt_action,
-                &binding.registry.receipt_profile,
-            )
-        } else {
-            (
-                &binding.registry.bind_action,
-                &binding.registry.bind_profile,
-            )
-        };
+        let (action, profile) = action_binding(&binding.registry, operation)?;
+        let client = self.client(&binding.registry, operation)?;
         let metadata = client
             .registry_contract(Some(profile))
             .await
@@ -311,21 +321,11 @@ impl RegistryPort for BregBridge {
     async fn invoke(
         &self,
         binding: &PaymentBinding,
-        receipt: bool,
+        operation: RegistryOperation,
         prepared: &PreparedRegistryAction,
     ) -> Result<(), Error> {
-        let client = self.client(&binding.registry, operation(receipt))?;
-        let (action, profile) = if receipt {
-            (
-                &binding.registry.receipt_action,
-                &binding.registry.receipt_profile,
-            )
-        } else {
-            (
-                &binding.registry.bind_action,
-                &binding.registry.bind_profile,
-            )
-        };
+        let (action, profile) = action_binding(&binding.registry, operation)?;
+        let client = self.client(&binding.registry, operation)?;
         if action != &prepared.action {
             return Err(Error::RecoveryHeld);
         }
@@ -531,19 +531,27 @@ mod credential_selection_tests {
         let binding = payment_binding(registry);
         let id = Uuid::parse_str(RECORD).unwrap();
         let _ = bridge.read_bill(&binding, id).await;
-        for receipt in [false, true] {
+        for operation in [
+            RegistryOperation::Bind,
+            RegistryOperation::Receipt,
+            RegistryOperation::Failure,
+        ] {
             let _ = bridge
-                .prepare(&binding, receipt, "payment-key", Map::new())
+                .prepare(&binding, operation, "payment-key", Map::new())
                 .await;
         }
-        for (receipt, action) in [(false, "bind-payment"), (true, "record-receipt")] {
+        for (operation, action) in [
+            (RegistryOperation::Bind, "bind-payment"),
+            (RegistryOperation::Receipt, "record-receipt"),
+            (RegistryOperation::Failure, "record-decision"),
+        ] {
             let prepared = PreparedRegistryAction {
                 action: action.into(),
                 key: "payment-key".into(),
                 inputs: Map::new(),
                 evidence: String::new(),
             };
-            let _ = bridge.invoke(&binding, receipt, &prepared).await;
+            let _ = bridge.invoke(&binding, operation, &prepared).await;
         }
     }
 
@@ -554,10 +562,12 @@ mod credential_selection_tests {
             ("shared", "shared-token"),
             ("binder", "binder-token"),
             ("reporter", "reporter-token"),
+            ("decision", "decision-token"),
         ]);
         let split = binding(
             &endpoint,
             json!({
+                "failureReport": {"action":"record-decision","profile":"decision-reporter","credentialRef":"secret:file/decision","credentialIdentity":"decision-reporter"},
                 "bindCredential": {"credentialRef": "secret:file/binder", "credentialIdentity": "payment-binder"},
                 "receiptCredential": {"credentialRef": "secret:file/reporter", "credentialIdentity": "payment-reporter"}
             }),
@@ -569,10 +579,12 @@ mod credential_selection_tests {
                 "shared-token",
                 "binder-token",
                 "reporter-token",
+                "decision-token",
                 "binder-token",
-                "reporter-token"
+                "reporter-token",
+                "decision-token"
             ],
-            "the bill read keeps the shared pair, bind and receipt prepare and invoke under their own"
+            "the bill read keeps the shared pair, bind, receipt and decision use their own roles"
         );
         seen.lock().unwrap().clear();
         let single = binding(&endpoint, json!({}));

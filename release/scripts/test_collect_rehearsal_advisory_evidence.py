@@ -4,10 +4,12 @@ from __future__ import annotations
 from unittest.mock import patch as roster_patch
 
 import argparse
+import hashlib
 import importlib.util
 import io
 import json
 import subprocess
+import sys
 import tarfile
 import tempfile
 from datetime import datetime, timezone
@@ -41,6 +43,11 @@ class FakeCommands:
         omit_executable: bool = False,
         operator_tools: dict[str, str] | None = None,
         omit_operator_tool: bool = False,
+        failure_stderr: str = "synthetic failure\nextra container output",
+        probe_stdout: str = (
+            "Signed Evidence, access and release audit, denials and clean "
+            "shutdown verified.\n"
+        ),
     ):
         self.calls: list[tuple[list[str], dict]] = []
         self.operator_tools = operator_tools or {}
@@ -49,6 +56,8 @@ class FakeCommands:
         self.omit_executable = omit_executable
         self.fail_tool = fail_tool
         self.fail_prefix = fail_prefix
+        self.failure_stderr = failure_stderr
+        self.probe_stdout = probe_stdout
         self.wrong_source = wrong_source
         self.wrong_grype_layers = wrong_grype_layers
         self.grype_db = (
@@ -110,8 +119,12 @@ class FakeCommands:
                 self.fail_prefix is not None
                 and command[: len(self.fail_prefix)] == list(self.fail_prefix)
             )
-        ) and check:
-            raise subprocess.CalledProcessError(17, command, stderr="synthetic failure")
+        ):
+            if check:
+                raise subprocess.CalledProcessError(17, command, stderr="synthetic failure")
+            return subprocess.CompletedProcess(
+                command, 17, stdout="", stderr=self.failure_stderr
+            )
 
         stdout = ""
         if command[:3] == ["git", "rev-parse", "HEAD"]:
@@ -132,7 +145,13 @@ class FakeCommands:
         elif command[:3] == ["crane", "digest", "--insecure"]:
             stdout = self.digest + "\n"
         elif command[:3] == ["docker", "image", "inspect"]:
-            stdout = json.dumps([command[-1]]) + "\n"
+            stdout = (
+                "sha256:" + "d" * 64 + "\n"
+                if "{{.Id}}" in command
+                else json.dumps([command[-1]]) + "\n"
+            )
+        elif any(Path(part).name == "production_image.py" for part in command):
+            stdout = self.probe_stdout
         elif executable == "build-release-image.sh":
             metadata = Path(command[-1])
             metadata.parent.mkdir(parents=True, exist_ok=True)
@@ -462,6 +481,296 @@ class CollectRehearsalAdvisoryEvidenceTest(TestCase):
                 "scheduling",
             ),
         )
+
+    def service_runtime_fixture(
+        self, root: Path
+    ) -> tuple[FakeCommands, argparse.Namespace, str, Path]:
+        name = "registry-service-runtime"
+        fake = FakeCommands()
+        fake.roster = (name,)
+        fake.version = "0.61.0"
+        args = self.arguments(root / "evidence")
+        args.version = fake.version
+        staged = root / "dist/image-bin"
+        staged.mkdir(parents=True)
+        binary = staged / name
+        binary.write_bytes(b"staged runtime")
+        binary.chmod(0o755)
+        digest = hashlib.sha256(binary.read_bytes()).hexdigest()
+        sums = staged / "SHA256SUMS"
+        sums.write_text(f"{digest}  {name}\n", encoding="utf-8")
+        args.service_fixture_image = "sha256:" + "e" * 64
+        args.service_python_root = root / "python"
+        args.service_binaries = root / "service-binaries"
+        python = args.service_python_root / "cpython-test/bin/python3.13"
+        python.parent.mkdir(parents=True)
+        python.write_text("fixture", encoding="utf-8")
+        return fake, args, digest, sums
+
+    def test_service_runtime_proves_signed_response_from_verified_local_image(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            fake, args, _, _ = self.service_runtime_fixture(root)
+            with (
+                mock.patch.object(MODULE, "ROOT", root),
+                mock.patch.object(MODULE, "run_command", side_effect=fake),
+            ):
+                MODULE.collect(args)
+            commands = [command for command, _ in fake.calls]
+            config = next(
+                command for command in commands
+                if command[:3] == ["crane", "config", "--insecure"]
+            )
+            local_id = next(
+                command for command in commands
+                if command[:3] == ["docker", "image", "inspect"]
+                and "{{.Id}}" in command
+            )
+            probe = next(
+                command for command in commands
+                if any(Path(part).name == "production_image.py" for part in command)
+            )
+            self.assertLess(commands.index(config), commands.index(local_id))
+            self.assertLess(commands.index(local_id), commands.index(probe))
+            self.assertIn("--image", probe)
+            self.assertEqual("sha256:" + "d" * 64, probe[probe.index("--image") + 1])
+            self.assertEqual(args.service_fixture_image, probe[probe.index("--fixture-image") + 1])
+            self.assertNotIn("--reviewed-notice-receipt", probe)
+            probe_details = fake.calls[commands.index(probe)][1]
+            self.assertEqual(
+                str(args.service_python_root / "lib"), probe_details["env"]["PYTHONPATH"]
+            )
+            receipt = json.loads(
+                (args.output / "service-runtime/signed-evidence.json").read_text()
+            )
+            self.assertEqual(receipt["image_digest"], fake.digest)
+            self.assertEqual(receipt["image_id"], "sha256:" + "d" * 64)
+            self.assertEqual(receipt["revision"], fake.revision)
+            self.assertEqual(receipt["signed_evidence_status"], 200)
+            self.assertEqual(receipt["signed_evidence_content_type"], "application/jose+json")
+
+    def test_service_runtime_accepts_one_interpreter_with_a_directory_alias(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            fake, args, _, _ = self.service_runtime_fixture(root)
+            (args.service_python_root / "cpython-minor-alias").symlink_to(
+                "cpython-test", target_is_directory=True
+            )
+            with (
+                mock.patch.object(MODULE, "ROOT", root),
+                mock.patch.object(MODULE, "run_command", side_effect=fake),
+            ):
+                MODULE.collect(args)
+            self.assertTrue((args.output / "service-runtime/signed-evidence.json").is_file())
+
+    def test_service_runtime_refuses_two_distinct_interpreters(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            fake, args, _, _ = self.service_runtime_fixture(root)
+            other = args.service_python_root / "cpython-other/bin/python3.13"
+            other.parent.mkdir(parents=True)
+            other.write_text("other interpreter", encoding="utf-8")
+            with (
+                mock.patch.object(MODULE, "ROOT", root),
+                mock.patch.object(MODULE, "run_command", side_effect=fake),
+                self.assertRaisesRegex(MODULE.EvidenceError, "one portable Python 3.13"),
+            ):
+                MODULE.collect(args)
+            self.assertFalse((args.output / "service-runtime/signed-evidence.json").exists())
+
+    def test_service_runtime_probe_failure_cleans_exact_image_without_receipt(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            fake, args, _, _ = self.service_runtime_fixture(root)
+            fake.fail_tool = "python3.13"
+            with (
+                mock.patch.object(MODULE, "ROOT", root),
+                mock.patch.object(MODULE, "run_command", side_effect=fake),
+                self.assertRaisesRegex(MODULE.EvidenceError, "signed Evidence image exercise failed"),
+            ):
+                MODULE.collect(args)
+            self.assertFalse((args.output / "service-runtime/signed-evidence.json").exists())
+            self.assertFalse((args.output / "collection.json").exists())
+            self.assertTrue(
+                any(command[:3] == ["docker", "image", "rm"] for command, _ in fake.calls)
+            )
+
+    def test_service_runtime_probe_failure_names_known_stage_without_raw_output(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            fake, args, _, _ = self.service_runtime_fixture(root)
+            fake.fail_tool = "python3.13"
+            fake.failure_stderr = (
+                "private subprocess detail\n"
+                "Traceback (most recent call last):\n"
+                "RuntimeError: fixture failed during signed Evidence answers\n"
+            )
+            with (
+                mock.patch.object(MODULE, "ROOT", root),
+                mock.patch.object(MODULE, "run_command", side_effect=fake),
+                self.assertRaises(MODULE.EvidenceError) as raised,
+            ):
+                MODULE.collect(args)
+            self.assertIn("signed Evidence answers", str(raised.exception))
+            self.assertNotIn("private subprocess detail", str(raised.exception))
+            self.assertFalse((args.output / "service-runtime/signed-evidence.json").exists())
+
+    def test_service_runtime_probe_failure_keeps_unknown_output_private(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            fake, args, _, _ = self.service_runtime_fixture(root)
+            fake.fail_tool = "python3.13"
+            fake.failure_stderr = "private subprocess detail\n"
+            with (
+                mock.patch.object(MODULE, "ROOT", root),
+                mock.patch.object(MODULE, "run_command", side_effect=fake),
+                self.assertRaises(MODULE.EvidenceError) as raised,
+            ):
+                MODULE.collect(args)
+            self.assertIn("probe exit 17", str(raised.exception))
+            self.assertNotIn("private subprocess detail", str(raised.exception))
+
+    def test_service_runtime_refuses_missing_completion_marker_without_output(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            fake, args, _, _ = self.service_runtime_fixture(root)
+            fake.probe_stdout = "private unexpected output\n"
+            with (
+                mock.patch.object(MODULE, "ROOT", root),
+                mock.patch.object(MODULE, "run_command", side_effect=fake),
+                self.assertRaises(MODULE.EvidenceError) as raised,
+            ):
+                MODULE.collect(args)
+            self.assertIn("completion marker mismatch", str(raised.exception))
+            self.assertNotIn("private unexpected output", str(raised.exception))
+
+    def test_service_runtime_refuses_extra_output_after_completion_marker(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            fake, args, _, _ = self.service_runtime_fixture(root)
+            fake.probe_stdout += "private extra output\n"
+            with (
+                mock.patch.object(MODULE, "ROOT", root),
+                mock.patch.object(MODULE, "run_command", side_effect=fake),
+                self.assertRaises(MODULE.EvidenceError) as raised,
+            ):
+                MODULE.collect(args)
+            self.assertIn("completion marker mismatch", str(raised.exception))
+            self.assertNotIn("private extra output", str(raised.exception))
+            self.assertFalse((args.output / "service-runtime/signed-evidence.json").exists())
+
+    def test_service_runtime_reports_last_known_traceback_stage(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            fake, args, _, _ = self.service_runtime_fixture(root)
+            fake.fail_tool = "python3.13"
+            fake.failure_stderr = (
+                "RuntimeError: fixture failed during Evidence package preparation\n"
+                "RuntimeError: Evidence failed to drain\n"
+            )
+            with (
+                mock.patch.object(MODULE, "ROOT", root),
+                mock.patch.object(MODULE, "run_command", side_effect=fake),
+                self.assertRaises(MODULE.EvidenceError) as raised,
+            ):
+                MODULE.collect(args)
+            self.assertIn("Evidence drain", str(raised.exception))
+            self.assertNotIn("fixture preparation", str(raised.exception))
+
+    def test_service_runtime_refuses_live_probe_before_oci_identity_validation(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            fake, args, _, _ = self.service_runtime_fixture(root)
+            fake.wrong_source = True
+            with (
+                mock.patch.object(MODULE, "ROOT", root),
+                mock.patch.object(MODULE, "run_command", side_effect=fake),
+                self.assertRaisesRegex(MODULE.EvidenceError, "org.opencontainers.image.source"),
+            ):
+                MODULE.collect(args)
+            self.assertFalse(
+                any(
+                    any(Path(part).name == "production_image.py" for part in command)
+                    for command, _ in fake.calls
+                )
+            )
+            self.assertFalse((args.output / "service-runtime/signed-evidence.json").exists())
+
+    def test_service_runtime_verifies_staged_bytes_before_registry_copy(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            fake, args, digest, _ = self.service_runtime_fixture(root)
+            with (
+                mock.patch.object(MODULE, "ROOT", root),
+                mock.patch.object(MODULE, "run_command", side_effect=fake),
+            ):
+                MODULE.collect(args)
+            commands = [command for command, _ in fake.calls]
+            build, details = next(
+                call for call in fake.calls if Path(call[0][0]).name == "build-release-image.sh"
+            )
+            verify = next(
+                command for command in commands
+                if "verify-service-runtime-image.py" in command[1]
+            )
+            self.assertEqual(
+                details["env"]["RELEASE_IMAGE_OCI_LAYOUT"], verify[verify.index("--layout") + 1]
+            )
+            self.assertEqual(build[-1], verify[verify.index("--metadata") + 1])
+            self.assertEqual(digest, verify[verify.index("--binary-sha256") + 1])
+            self.assertEqual(fake.revision, verify[verify.index("--revision") + 1])
+            self.assertEqual(fake.version, verify[verify.index("--version") + 1])
+            self.assertIn("--smoke", verify)
+            transfer = next(command for command in commands if command[:2] == ["oras", "cp"])
+            self.assertLess(commands.index(build), commands.index(verify))
+            self.assertLess(commands.index(verify), commands.index(transfer))
+            self.assertTrue((args.output / "exposure/registry-service-runtime.json").is_file())
+
+    def test_verifier_diagnostic_limits_output_and_names_uncaught_errors(self) -> None:
+        traceback = "Traceback (most recent call last):\n  internal path\nRuntimeError: container output\n"
+        self.assertEqual(MODULE.verifier_diagnostic(traceback), "RuntimeError")
+        self.assertEqual(
+            MODULE.verifier_diagnostic(traceback + "some_output\n"),
+            "unexpected verifier exception",
+        )
+        self.assertEqual(MODULE.verifier_diagnostic("x" * 500 + "\nprivate"), "x" * 400)
+        self.assertEqual(MODULE.verifier_diagnostic(" \n"), "no diagnostic")
+
+    def test_service_runtime_verification_failure_stops_before_registry_copy(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            fake, args, _, _ = self.service_runtime_fixture(root)
+            fake.fail_prefix = (sys.executable, str(root / "release/scripts/verify-service-runtime-image.py"))
+            with (
+                mock.patch.object(MODULE, "ROOT", root),
+                mock.patch.object(MODULE, "run_command", side_effect=fake),
+                mock.patch.object(MODULE, "parse_args", return_value=args),
+                mock.patch.object(sys, "stderr", new_callable=io.StringIO) as diagnostic,
+            ):
+                self.assertEqual(MODULE.main([]), 1)
+            self.assertIn("registry-service-runtime verifier exited 17: synthetic failure", diagnostic.getvalue())
+            self.assertNotIn("extra container output", diagnostic.getvalue())
+            self.assertFalse(any(cmd[0] == "oras" for cmd, _ in fake.calls))
+            self.assertFalse((args.output / "collection.json").exists())
+
+    def test_service_runtime_rejects_missing_wrong_or_duplicate_staged_checksum(self) -> None:
+        for condition in ("missing", "wrong", "duplicate"):
+            with self.subTest(condition=condition), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                fake, args, digest, sums = self.service_runtime_fixture(root)
+                line = sums.read_text(encoding="utf-8")
+                sums.write_text(
+                    {"missing": "", "wrong": line.replace(digest, "0" * 64), "duplicate": line * 2}[condition],
+                    encoding="utf-8",
+                )
+                with (
+                    mock.patch.object(MODULE, "ROOT", root),
+                    mock.patch.object(MODULE, "run_command", side_effect=fake),
+                    self.assertRaisesRegex(MODULE.EvidenceError, "registry-service-runtime.*checksum"),
+                ):
+                    MODULE.collect(args)
+                self.assertFalse(any(cmd[0] == "oras" for cmd, _ in fake.calls))
+                self.assertFalse((args.output / "collection.json").exists())
 
     def test_collects_every_owned_image_with_exact_daemon_context(self) -> None:
         fake = FakeCommands()

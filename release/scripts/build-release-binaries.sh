@@ -198,6 +198,14 @@ session_image_in_release="$(python3 "${script_dir}/release_roster.py" \
 if [[ "${include_session}" -eq 1 && "${session_image_in_release}" == true ]]; then
   include_session_image=1
 fi
+# The standalone local recipe also works before the first numbered image.
+include_service_runtime_image=false
+if [[ "${group}" == service-runtime ]]; then
+  include_service_runtime_image=true
+elif [[ -z "${nightly_tag}" && ("${group}" == all || "${group}" == core) ]]; then
+  include_service_runtime_image="$(python3 "${script_dir}/release_roster.py" \
+    service-runtime-image-in-release "${version}")"
+fi
 # Adapter binaries have an independent boundary from image publication.
 include_adapter=0
 adapter_in_release="$(python3 "${script_dir}/release_roster.py" \
@@ -352,12 +360,16 @@ build_payload() {
   export RUSTFLAGS="${RELEASE_RUSTFLAGS:?RELEASE_RUSTFLAGS is required}"
   prepare_zig_toolchain
 
-  # This local image candidate never enters the release payload or a shard.
-  if [[ "${group}" == service-runtime ]]; then
+  if [[ "${include_service_runtime_image}" == true ]]; then
     cargo build --release --locked \
       -p registry-service-runtime --bin registry-service-runtime
     cp target/release/registry-service-runtime dist/image-bin/registry-service-runtime
     check_version dist/image-bin/registry-service-runtime "registry-service-runtime ${RELEASE_TAG#v}"
+    # Only bin/ travels between jobs. The merger consumes this shard input
+    # exclusively for the image, keeping it out of the download inventory.
+    if [[ "${group}" == core ]]; then
+      cp dist/image-bin/registry-service-runtime "dist/bin/registry-service-runtime-${RELEASE_TAG}-linux-amd64"
+    fi
   fi
 
   if [[ "${group}" == all || "${group}" == core ]]; then
@@ -743,9 +755,6 @@ fi
 # that predates an asset neither checksums nor chmods a file it never built.
 bin_assets=()
 image_bin_binaries=()
-if [[ "${group}" == service-runtime ]]; then
-  image_bin_binaries+=(registry-service-runtime)
-fi
 if [[ ("${group}" == all || "${group}" == core || "${group}" == discovery) && "${include_discovery}" -eq 1 ]]; then
   bin_assets+=("discovery-${tag}-linux-amd64")
   image_bin_binaries+=(discovery)
@@ -859,6 +868,13 @@ if [[ "${group}" == all || "${group}" == core ]]; then
     if [[ "${include_documents_image}" -eq 1 ]]; then
       image_bin_binaries+=(documents documentsctl)
     fi
+  fi
+fi
+
+if [[ "${include_service_runtime_image}" == true ]]; then
+  image_bin_binaries+=(registry-service-runtime)
+  if [[ "${group}" == core ]]; then
+    bin_assets+=("registry-service-runtime-${tag}-linux-amd64")
   fi
 fi
 

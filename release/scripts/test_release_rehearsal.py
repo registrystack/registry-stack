@@ -20,6 +20,77 @@ SETUP_GO_ACTION = "actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5"
 
 
 class ReleaseRehearsalTest(unittest.TestCase):
+    def test_signed_evidence_fixture_resolves_one_python_with_alias(self) -> None:
+        document = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+        fixture = next(
+            step for step in document["jobs"]["canonical-linux"]["steps"]
+            if step.get("name") == "Stage signed Evidence fixture"
+        )
+        script = fixture["run"]
+        begin = script.index('python_binary=')
+        end = script.index('lab="${GITHUB_WORKSPACE}/prototypes/compact"', begin)
+        check = script[begin:end] + '\nprintf "%s\\n" "${python_binary}"\n'
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            binary = root / "cpython-patch/bin/python3.13"
+            binary.parent.mkdir(parents=True)
+            binary.write_text("interpreter", encoding="utf-8")
+            (root / "cpython-minor").symlink_to("cpython-patch", target_is_directory=True)
+            result = subprocess.run(
+                ["bash", "-euo", "pipefail", "-c", check],
+                env={**os.environ, "python_root": str(root)},
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.strip(), str(binary.resolve()))
+            other = root / "cpython-other/bin/python3.13"
+            other.parent.mkdir(parents=True)
+            other.write_text("second interpreter", encoding="utf-8")
+            result = subprocess.run(
+                ["bash", "-euo", "pipefail", "-c", check],
+                env={**os.environ, "python_root": str(root)},
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(result.returncode, 0)
+
+    def test_signed_evidence_fixture_accepts_only_the_pinned_postgres_digest(self) -> None:
+        document = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+        fixture = next(
+            step for step in document["jobs"]["canonical-linux"]["steps"]
+            if step.get("name") == "Stage signed Evidence fixture"
+        )
+        script = fixture["run"]
+        begin = script.index('fixture_digest=')
+        end = script.index('docker run --rm', begin)
+        check = script[begin:end].replace(
+            "docker image inspect --format '{{json .RepoDigests}}' \"${fixture_id}\" |",
+            'printf "%s\\n" "${REPO_DIGESTS}" |',
+        )
+        self.assertNotIn("docker image inspect", check)
+        digest = "sha256:" + "a" * 64
+        fixture_ref = f"docker.io/library/postgres:17.11@{digest}"
+        cases = (
+            ([f"postgres@{digest}"], True),
+            ([f"docker.io/library/postgres@{digest}"], True),
+            ([f"other/postgres@{digest}"], False),
+            (["postgres@sha256:" + "b" * 64], False),
+        )
+        for repo_digests, accepted in cases:
+            with self.subTest(repo_digests=repo_digests):
+                result = subprocess.run(
+                    ["bash", "-euo", "pipefail", "-c", check],
+                    env={
+                        **os.environ,
+                        "POSTGRES_FIXTURE": fixture_ref,
+                        "REPO_DIGESTS": json.dumps(repo_digests),
+                    },
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(result.returncode == 0, accepted, result.stderr)
+
     def test_discovery_unit_reuses_only_the_canonical_discovery_path(self) -> None:
         text = WORKFLOW.read_text(encoding="utf-8")
         document = yaml.safe_load(text)
@@ -349,6 +420,24 @@ class ReleaseRehearsalTest(unittest.TestCase):
             for step in canonical["steps"]
             if step.get("name") == "Collect exact advisory review evidence"
         )
+        fixture = next(
+            step
+            for step in canonical["steps"]
+            if step.get("name") == "Stage signed Evidence fixture"
+        )
+        self.assertEqual(
+            "${{ inputs.unit == 'stack' && inputs.advisory_evidence }}",
+            fixture["if"],
+        )
+        self.assertLess(canonical["steps"].index(fixture), canonical["steps"].index(collection))
+        self.assertIn("uv python install --no-bin", fixture["run"])
+        self.assertIn("uv export --project", fixture["run"])
+        self.assertIn("--require-hashes", fixture["run"])
+        self.assertIn("id -u postgres", fixture["run"])
+        self.assertIn("dist/bin/${name}-v", fixture["run"])
+        self.assertIn("--service-fixture-image", collection["run"])
+        self.assertIn("--service-python-root", collection["run"])
+        self.assertIn("--service-binaries", collection["run"])
         self.assertIn("collect-rehearsal-advisory-evidence.py", collection["run"])
         self.assertIn("${{ github.sha }}", collection["env"]["REHEARSAL_REVISION"])
         self.assertNotIn("github.token", str(canonical))

@@ -86,6 +86,10 @@ class CleanupReleaseCandidatesTest(unittest.TestCase):
                 "discovery-candidate": [version(6, "2026-07-03T00:00:00Z")],
                 "evidence-candidate": [version(4, "2026-07-03T00:00:00Z")],
                 "mint-candidate": [version(5, "2026-07-03T00:00:00Z")],
+                "registry-service-runtime-candidate": [
+                    version(12, "2026-07-03T00:00:00Z", ["candidate-old"]),
+                    version(13, "2026-07-03T00:00:00Z", ["bootstrap"]),
+                ],
                 "registry-session-candidate": [
                     version(10, "2026-07-03T00:00:00Z"),
                     version(11, "2026-07-03T00:00:00Z", ["bootstrap"]),
@@ -106,6 +110,7 @@ class CleanupReleaseCandidatesTest(unittest.TestCase):
                 ("discovery-candidate", 6),
                 ("evidence-candidate", 4),
                 ("mint-candidate", 5),
+                ("registry-service-runtime-candidate", 12),
                 ("registry-session-candidate", 10),
                 ("scheduling-candidate", 3),
             ],
@@ -304,6 +309,7 @@ class CleanupReleaseCandidatesTest(unittest.TestCase):
             "evidence",
             "evidence-oid4vci",
             "registry-render",
+            "registry-service-runtime",
             "registry-session",
             "mint",
             "breg",
@@ -363,6 +369,12 @@ class CleanupReleaseCandidatesTest(unittest.TestCase):
                 self.assertIn(name, self.module.PUBLIC_PACKAGES)
                 self.assertIn(f"{name}-candidate", self.module.CANDIDATE_PACKAGES)
                 self.module.assert_candidate_package(f"{name}-candidate")
+
+    def test_service_runtime_cleanup_selects_only_the_candidate_package(self) -> None:
+        self.assertIn("registry-service-runtime", self.module.PUBLIC_PACKAGES)
+        self.module.assert_candidate_package("registry-service-runtime-candidate")
+        with self.assertRaisesRegex(self.module.CleanupError, "public package"):
+            self.module.assert_candidate_package("registry-service-runtime")
 
     def test_functions_host_cleanup_selects_only_the_candidate_package(self) -> None:
         self.assertIn("functions-host", self.module.PUBLIC_PACKAGES)

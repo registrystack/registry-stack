@@ -2267,6 +2267,7 @@ fn collection_candidate(
         provider_acceptance: None,
         observation: None,
         report_action: None,
+        decision_recorded: false,
         receipt_digest: None,
         receipt: None,
     }

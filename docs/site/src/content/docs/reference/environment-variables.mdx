@@ -45,6 +45,7 @@ The closed JSON log variables (`BREG_LOG`, `CASEWORK_LOG`<DocsetProduct product=
 | Binary | Variable | Purpose and default |
 | --- | --- | --- |
 | `evidence serve` | `EVIDENCE_LOG` | Tracing filter for JSON logs on stderr (default `info`, ignored by offline subcommands) |
+| `registry-service-runtime evidence` | `EVIDENCE_LOG` | Only `error`, `warn` or `info` (default `info`). Other values, including tracing directives, stop startup with exit status `2`. |
 | `evidencectl` | `EVIDENCE_BIN` | Optional path to `evidence` binary (`--evidence-bin` takes precedence, then `EVIDENCE_BIN`, then `PATH`) |
 | `evidence-oid4vci` | `EVIDENCE_OID4VCI_RUNTIME_CONFIG` | YAML config path for `check`, `inspect`, and `serve` (equivalent to `--runtime-config`) |
 | `evidence-oid4vci`, `scheduling` | `RUST_LOG` | Tracing filter (default `info`) |
@@ -52,6 +53,9 @@ The closed JSON log variables (`BREG_LOG`, `CASEWORK_LOG`<DocsetProduct product=
 | `casework` | `CASEWORK_LOG` | Closed enum (`error`, `warn`, `info`) for JSON logs on stdout (covers Casework and its Base Registry Engine (BReg) provider) |
 | `registry-session` | `REGISTRY_SESSION_LOG` | Override the configured log level with `error`, `warn` or `info`. An invalid value stops startup with exit code `2`. |
 | `rstack dev` | `RSTACK_DEV_DATABASE_URL` | Use [a PostgreSQL server you run](../../configure/run-a-project-with-rstack-dev/#use-a-postgresql-server-you-run) in place of the managed database. |
+
+{/* Evidence: crates/registry-service-runtime/src/main.rs, EVIDENCE_LOG;
+    crates/registry-service-runtime/tests/cli.rs, evidence_accepts_operational_levels_only_on_the_serving_image. */}
 
 <DocsetProduct product="registry-messaging">
 

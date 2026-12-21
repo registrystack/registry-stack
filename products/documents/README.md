@@ -267,6 +267,7 @@ expect dump time to grow linearly with it.
 | `registry-documents` | PostgreSQL-backed runtime and the `documents` binary |
 | `registry-documentsctl` | Configuration checks, packaging, activation, dead-letter replay, and the `documentsctl` binary |
 | `registry-documents-client` | Bounded Rust client over the runtime's HTTP contract |
+| [`registry-documents-client-node`](../../crates/registry-documents-client-node/) | Node.js binding for local `@registrystack/client-node` candidates assembled with `--include-documents` |
 
 ## Start a development run
 

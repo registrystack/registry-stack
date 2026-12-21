@@ -635,6 +635,12 @@ jobs:
             test "$(dist/image-bin/registry-session --version)" = \
               "registry-session ${{ needs.validate.outputs.version }}"
           fi
+          service_runtime_image_in_release="$(python3 release/scripts/release_roster.py \
+            service-runtime-image-in-release "${{ needs.validate.outputs.version }}")"
+          if [[ "${service_runtime_image_in_release}" == true ]]; then
+            test "$(dist/image-bin/registry-service-runtime --version)" = \
+              "registry-service-runtime ${{ needs.validate.outputs.version }}"
+          fi
           oid4vci_image_in_release="$(python3 release/scripts/release_roster.py \
             evidence-oid4vci-image-in-release "${{ needs.validate.outputs.version }}")"
           if [[ "${oid4vci_image_in_release}" == true ]]; then
@@ -673,6 +679,14 @@ jobs:
                 "${{ needs.validate.outputs.source_sha }}" \
                 "${{ needs.validate.outputs.version }}" \
                 "${metadata}"
+            if [[ "${name}" == registry-service-runtime ]]; then
+              binary_sha256="$(awk '$2 == "registry-service-runtime" {print $1}' dist/image-bin/SHA256SUMS)"
+              python3 release/scripts/verify-service-runtime-image.py \
+                --layout "${layout}" --metadata "${metadata}" \
+                --revision "${{ needs.validate.outputs.source_sha }}" \
+                --version "${{ needs.validate.outputs.version }}" \
+                --binary-sha256 "${binary_sha256}" --smoke
+            fi
             digest="$(
               jq -er '."containerimage.digest"
                 | select(test("^sha256:[0-9a-f]{64}$"))' "${metadata}"

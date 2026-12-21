@@ -21,6 +21,31 @@ VERSION = "1.2.3"
 REVISION = "a" * 40
 
 
+class ServingImageGuideTests(unittest.TestCase):
+    def test_select_only_the_expected_repository_and_digest(self):
+        guide = (ROOT / "release/SERVICE-RUNTIME.md").read_text()
+        self.assertIn("## Use a numbered release", guide)
+        script = guide.split("## Use a numbered release", 1)[1].split("```bash\n", 1)[1].split("```", 1)[0]
+        repository = f"ghcr.io/registrystack/{NAME}"
+        digest = "sha256:" + "a" * 64
+        item = {"name": NAME, "final_ref": f"{repository}:v0.61.0", "digest": digest}
+        for entries in ([item], [], [item, item], [dict(item, final_ref="other:v0.61.0")],
+                        [dict(item, digest="sha256:" + "0" * 64)], [dict(item, digest="bad")],
+                        [dict(item, digest=None)], [dict(item, digest=digest + "\n")]):
+            with self.subTest(entries=entries):
+                result = subprocess.run(
+                    ["bash", "-c", script],
+                    env={**os.environ, "tag": "v0.61.0", "manifest": "/dev/stdin"},
+                    input=json.dumps({"images": entries}), capture_output=True, text=True,
+                )
+                if entries == [item]:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stdout.strip(), f"{repository}@{digest}")
+                else:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("invalid serving image", result.stderr)
+
+
 class ServiceRuntimeImageTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -165,6 +190,15 @@ class ServiceRuntimeImageTests(unittest.TestCase):
                 else:
                     self.assertEqual(0, result.returncode, result.stderr)
                     self.assertIn(self.image_id, result.stdout)
+
+    def test_requires_one_staged_executable_checksum(self):
+        self.build()
+        digest = hashlib.sha256(b"candidate").hexdigest()
+        for value in ("", f"{digest}\n{digest}", "z" * 64):
+            with self.subTest(value=value):
+                result = self.verify("--binary-sha256", value, "--smoke")
+                self.assertEqual(1, result.returncode)
+                self.assertIn("expected one staged executable SHA-256", result.stderr)
 
     def test_rejects_repacked_binary_extra_tool_and_missing_notice(self):
         original = self.files.copy()

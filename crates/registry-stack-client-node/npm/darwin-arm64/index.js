@@ -8,4 +8,5 @@ module.exports = {
   scheduling: require('./scheduling-client.darwin-arm64.node'),
   render: require('./render-client.darwin-arm64.node'),
   coordinator: require('./coordinator-client.darwin-arm64.node'),
+  documents: require('./documents-client.darwin-arm64.node'),
 };
