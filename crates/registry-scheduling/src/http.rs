@@ -54,9 +54,8 @@ use registry_scheduling_core::{
     CancelAppointmentRequest, CreateAppointmentRequest, ExternalReference, ProblemCode,
     RecordAttendanceRequest, RescheduleAppointmentRequest, APPOINTMENTS_PATH,
     APPOINTMENT_RECEIPT_PATH, AVAILABILITY_EXPLAIN_PATH, AVAILABILITY_PATH,
-    AVAILABILITY_PREVIEW_PATH, HOLDS_PATH, IDEMPOTENCY_KEY_HEADER, LOCATIONS_PATH,
-    MAXIMUM_COLLECTION_ENTRIES, MAXIMUM_IDEMPOTENCY_KEY_BYTES, OFFERINGS_PATH,
-    OPERATIONAL_APPOINTMENTS_PATH, RESOURCES_PATH, SCHEDULING_PATH, SERVICES_PATH,
+    AVAILABILITY_PREVIEW_PATH, HOLDS_PATH, LOCATIONS_PATH, MAXIMUM_COLLECTION_ENTRIES,
+    OFFERINGS_PATH, OPERATIONAL_APPOINTMENTS_PATH, RESOURCES_PATH, SCHEDULING_PATH, SERVICES_PATH,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -1482,7 +1481,9 @@ mod tests {
     use axum::body::{to_bytes, Body};
     use axum::http::header::IntoHeaderName;
     use axum::http::Request;
-    use registry_scheduling_core::PartyCounts;
+    use registry_scheduling_core::{
+        PartyCounts, IDEMPOTENCY_KEY_HEADER, MAXIMUM_IDEMPOTENCY_KEY_BYTES,
+    };
     use tower::ServiceExt;
 
     const TRACEPARENT: &str = "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01";

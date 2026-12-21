@@ -300,7 +300,7 @@ authentication:
         jwksCache: {cacheTtlSeconds: 600, negativeCacheTtlSeconds: 60, refreshCooldownSeconds: 30, maximumDocumentBytes: 65536, attemptTimeoutMilliseconds: 5000, outageToleranceSeconds: 0}
         jwksSource: {type: static, documentRef: secret:file/oidc-jwks}
   authorityClaims: {principal: registry_principal, purpose: registry_purpose}
-audit: {hashKeyRef: secret:file/audit-key, path: $run_root/audit/audit.jsonl}
+audit: {hashKeyRef: secret:file/audit-key, path: $run_root/audit/audit.jsonl, retentionDays: 90}
 cursor: {secretRef: secret:file/cursor-key, maximumAgeSeconds: 300}
 destinations: {hooks: {}}
 operationalTimeouts: {httpRequestMilliseconds: 10000, shutdownGraceMilliseconds: 30000, recordLockMilliseconds: 5000, migrationLockMilliseconds: 30000, migrationStatementMilliseconds: 60000}

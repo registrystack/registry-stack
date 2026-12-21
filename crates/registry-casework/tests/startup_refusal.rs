@@ -35,7 +35,7 @@ listener: {{bind: \"{bind}\", tlsTermination: loopback-plaintext}}
 secretProviders: {{file: {{root: {root}/secrets}}, environment: {{}}}}
 database: {{runtimeUrlRef: secret:env/RUNTIME, migrationUrlRef: secret:env/MIGRATION}}
 authentication: {{oidc: {{issuers: {{main: {{issuer: http://127.0.0.1:8091, audience: urn:example:casework, allowedClients: [casework-test]}}}}}}}}
-audit: {{path: {root}/audit.ndjson, hashKeyRef: secret:file/audit}}
+audit: {{path: {root}/audit.ndjson, retentionDays: 90, hashKeyRef: secret:file/audit}}
 contextProviders: {{}}
 {tail}",
             package = package.display(),

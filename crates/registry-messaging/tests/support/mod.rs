@@ -724,6 +724,7 @@ fn write_runtime(root: &Path, package: &Path, database: &str, providers: Value) 
         }}}},
         "audit": {
             "path": root.join("audit").join("messaging.jsonl"),
+            "retentionDays": 90,
             "hashKeyRef": format!("secret:env/{audit_name}")
         }
     });

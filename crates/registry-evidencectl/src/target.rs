@@ -258,7 +258,7 @@ pub(crate) fn create_local_target(
         "secretProviders": {"file": {"root": ".generated/secrets"}},
         "signer": {"type": "local-jwk", "algorithm": "ES256", "privateKeyRef": "secret:file/signing-p256-private-jwk", "publicJwkFile": public_key},
         "subjectBinding": {"secretRef": "secret:file/subject-binding-hmac-key", "keyVersion": 1},
-        "audit": {"path": ".generated/audit/evidence.jsonl", "hashKeyRef": "secret:file/audit-hmac-key", "hashKeyVersion": 1},
+        "audit": {"path": ".generated/audit/evidence.jsonl", "retentionDays": 90, "hashKeyRef": "secret:file/audit-hmac-key", "hashKeyVersion": 1},
         "rateLimits": {"requestsPerPrincipalPerMinute": 60, "burstPerPrincipal": 16, "failedSelectorAttemptsPerPrincipalAuthorityPerMinute": 10},
         "assuranceProfile": "local",
         "outboundTls": {"systemRoots": true, "trustProfiles": {}}

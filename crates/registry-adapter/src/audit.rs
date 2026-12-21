@@ -851,7 +851,8 @@ mod tests {
         let message = open_refusal(
             json!({
                 "hashKeyRef": "secret:file/full-key",
-                "path": blocked.join("audit.jsonl").to_str().unwrap()
+                "path": blocked.join("audit.jsonl").to_str().unwrap(),
+                "retentionDays": 90
             }),
             &resolver,
         )

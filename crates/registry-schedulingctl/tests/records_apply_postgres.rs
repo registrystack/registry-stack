@@ -219,7 +219,7 @@ database:
   migrationUrlRef: secret:env/SCHEDULING_POSTURE_DATABASE
   transport: loopback-plaintext
 taskGrantStatus: unchecked-final-fifteen-minutes
-audit: {{path: {audit}, hashKeyRef: 'secret:env/SCHEDULING_POSTURE_AUDIT'}}
+audit: {{path: {audit}, retentionDays: 90, hashKeyRef: 'secret:env/SCHEDULING_POSTURE_AUDIT'}}
 retention: {{receiptRetentionDays: 2}}
 ";
 

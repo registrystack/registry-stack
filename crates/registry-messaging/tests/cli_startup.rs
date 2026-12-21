@@ -72,6 +72,7 @@ fn development_startup_warns_that_an_issuer_admits_plain_http() {
         }}}},
         "audit": {
             "path": root.path().join("audit").join("messaging.jsonl"),
+            "retentionDays": 90,
             "hashKeyRef": "secret:env/MESSAGING_TEST_AUDIT_KEY"
         }
     });

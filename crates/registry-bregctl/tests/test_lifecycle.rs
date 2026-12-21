@@ -828,7 +828,7 @@ fn runtime_source(
     let audit_target = match audit {
         FixtureAudit::File => {
             let audit_path = root.with_file_name("audit").join("audit.jsonl");
-            format!("path: {}", audit_path.display())
+            format!("path: {}, retentionDays: 90", audit_path.display())
         }
         FixtureAudit::Stdout => "destination: stdout".to_owned(),
     };

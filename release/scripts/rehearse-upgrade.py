@@ -2918,8 +2918,12 @@ def rehearse_evidence(work: Path, keys: Keys, tls: Path, old: Side, new: Side,
             # into the successor with just the stable runtime envelope. Both
             # documents need the basename required by Evidence.
             successor_runtime = private_directory(evidence.work / "successor-runtime") / "runtime.yaml"
-            dump_yaml(successor_runtime,
-                      {**runtime_document, "apiVersion": EVIDENCE_RUNTIME_API_VERSION})
+            successor_document = {**runtime_document, "apiVersion": EVIDENCE_RUNTIME_API_VERSION}
+            audit_block = dict(successor_document.get("audit") or {})
+            if audit_block.get("destination", "file") == "file" and "retentionDays" not in audit_block:
+                audit_block["retentionDays"] = 90
+                successor_document["audit"] = audit_block
+            dump_yaml(successor_runtime, successor_document)
             successor_runtime.chmod(0o444)
             nonce = b64url(secrets.token_bytes(32))
             evidence_id, kid = evidence.signed_use(new, nonce, runtime=successor_runtime,

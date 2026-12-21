@@ -525,7 +525,7 @@ fn check_reports_every_runtime_finding_with_its_position_in_one_run() {
     assert_eq!(
         lines[3],
         format!(
-            "error[config.unknown-key] {}:60:1 /unknownField",
+            "error[config.unknown-key] {}:61:1 /unknownField",
             runtime.display()
         )
     );
@@ -592,7 +592,7 @@ fn check_as_json_reports_the_envelope_on_success_and_refusal() {
     assert_eq!(diagnostic["path"], "/unknownField");
     assert_eq!(
         diagnostic["source"],
-        json!({"file": runtime.display().to_string(), "line": 59, "column": 1})
+        json!({"file": runtime.display().to_string(), "line": 60, "column": 1})
     );
     assert!(diagnostic["suggestedAction"].is_string(), "{report}");
 }

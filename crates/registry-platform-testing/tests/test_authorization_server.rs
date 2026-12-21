@@ -327,6 +327,9 @@ async fn verifier(server: &TestAuthorizationServer, audience: &str) -> TokenVeri
     ));
     let mut config = server.verifier_config(vec![audience.to_owned()]);
     config.allowed_clients = vec![CHAT_HOST.to_owned(), GATEWAY.to_owned()];
+    config
+        .assertion_issuers
+        .insert(GATEWAY.to_owned(), vec![server.issuer()]);
     TokenVerifier::new(config, fetcher)
 }
 

@@ -1515,6 +1515,7 @@ class Journey:
                 "audit": {
                     "destination": "file",
                     "path": str(self.root / f"audit/{label}.ndjson"),
+                    "retentionDays": 90,
                     "hashKeyRef": "secret:file/audit-key",
                     "hashKeyCustody": "development-generated",
                 },

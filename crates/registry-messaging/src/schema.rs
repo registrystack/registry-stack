@@ -1076,7 +1076,16 @@ mod tests {
             codes.sort_unstable();
             assert_eq!(codes, expected, "{id} {status}");
         };
-        for id in ["submitMessage", "previewTemplate", "readMessageReceipt"] {
+        assert_codes(
+            "submitMessage",
+            "400",
+            &[
+                "call-context.invalid",
+                "idempotency.key-invalid",
+                "request.invalid",
+            ],
+        );
+        for id in ["previewTemplate", "readMessageReceipt"] {
             assert_codes(id, "400", &["call-context.invalid", "request.invalid"]);
         }
         for id in ["submitMessage", "previewTemplate"] {

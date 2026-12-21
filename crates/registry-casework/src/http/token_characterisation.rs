@@ -211,7 +211,7 @@ authentication:
         audience: {audience}
         allowedClients: {clients}
 {members}        jwksSource: {{type: static, documentRef: secret:file/{JWKS_FILE}}}
-audit: {{path: {root}/audit.ndjson, hashKeyRef: secret:file/audit}}
+audit: {{path: {root}/audit.ndjson, retentionDays: 90, hashKeyRef: secret:file/audit}}
 contextProviders: {{}}
 ",
             root = root.display(),

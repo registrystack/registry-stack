@@ -712,7 +712,7 @@ async fn runtime_admits_development_adapter_responses_only_in_development() {
                     }
                 }
             },
-            "audit":{"hashKeyRef":"secret:file/audit-key","destination":"file","path":audit},
+            "audit":{"hashKeyRef":"secret:file/audit-key","destination":"file","path":audit,"retentionDays":90},
             "rateLimits":{"perPrincipal":{"requestsPerMinute":30,"burst":10},"perClient":{"requestsPerMinute":600,"burst":100}},
             "bindings":[{"name":"records","tools":["read_records"],"provider":{
                 "type":"adapter","baseUrl":format!("http://{address}/"),"contractFile":contract_path,

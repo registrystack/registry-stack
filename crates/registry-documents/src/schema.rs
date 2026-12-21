@@ -1743,6 +1743,9 @@ mod tests {
                 }
             } else {
                 let mut invalid = vec!["call-context.invalid"];
+                if route.idempotent {
+                    invalid.push("idempotency.key-invalid");
+                }
                 if route.paged || route.request != Payload::Empty {
                     invalid.push("request.invalid");
                 }

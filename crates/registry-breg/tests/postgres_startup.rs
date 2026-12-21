@@ -3239,7 +3239,7 @@ async fn assert_audit_destination_has_one_writer_and_checks_take_none(
             registry_platform_audit::AuditDestinationKind::File,
             Some(configured_audit_path(serving_config)),
             None,
-            None,
+            Some(90),
         )
         .expect("the configured audit destination is valid"),
         registry_platform_config::Posture::Production,
@@ -3284,7 +3284,7 @@ async fn assert_audit_destination_has_one_writer_and_checks_take_none(
             registry_platform_audit::AuditDestinationKind::File,
             Some(audit_path),
             None,
-            None,
+            Some(90),
         )
         .expect("the configured audit destination is valid")
         .for_process(registry_breg::audit::COMPANION_PROCESS_ROLE)
