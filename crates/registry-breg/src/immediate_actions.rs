@@ -417,7 +417,158 @@ fn compile_action(
         maximum_snapshot_bytes: MAX_PLAN_SNAPSHOT_BYTES,
         consent_issuer: action.consent_issuer,
     };
+    validate_identifier_allocation(&compiled, entities, errors);
     Some(compiled)
+}
+
+/// A scripted Plan may use any of its declared create slots. Check the same
+/// ceiling as for a fixed Plan, without predicting which slots the script uses.
+fn validate_identifier_allocation(
+    action: &CompiledAction,
+    entities: &BTreeMap<String, CompiledEntity>,
+    errors: &mut Vec<Diagnostic>,
+) {
+    use crate::contract::{DisclosureWhenPredicate, ProposalContextValueSource};
+    let crate::model::CompiledActionExecution::Proposal { proposal } = &action.execution else {
+        return;
+    };
+    if proposal.allocate_identifiers.is_submit() {
+        return;
+    }
+    let creates = action
+        .target_uses
+        .iter()
+        .filter(|target| target.operation == Operation::Create)
+        .map(|target| &target.entity_id)
+        .collect::<BTreeSet<_>>();
+    for id in creates {
+        let Some(entity) = entities.get(id) else {
+            continue;
+        };
+        let generated = entity
+            .generated_fields()
+            .map(|field| &field.id)
+            .collect::<BTreeSet<_>>();
+        if generated.is_empty() {
+            continue;
+        }
+        let mut projections = BTreeMap::new();
+        if let Some(context) = &proposal.review_context {
+            for (name, source) in &context.fields {
+                let ProposalContextValueSource::Changes {
+                    record_type,
+                    fields,
+                } = source
+                else {
+                    continue;
+                };
+                if record_type != id {
+                    continue;
+                }
+                projections.insert(name, fields);
+                for field in fields.iter().filter(|field| generated.contains(*field)) {
+                    errors.push(Diagnostic::error(
+                        "breg.proposal.context-deferred-identifier",
+                        format!("actions[id={}].execution.proposal.reviewContext.fields.{name}.fields", action.id),
+                        &format!("Record type `{id}` gets `{field}` at Apply, after review. Remove `{field}` from this selection or use `allocateIdentifiers: submit`."),
+                    ));
+                }
+            }
+        }
+
+        let refuse = |path: String, field: &str| {
+            Diagnostic::error(
+                "breg.proposal.access-deferred-identifier",
+                path,
+                &format!("Action `{}` creates Record type `{id}` with `{field}` allocated at Apply. Base access and disclosure on a field available before Apply or use `allocateIdentifiers: submit`.", action.id),
+            )
+        };
+        let check_boundaries =
+            |path: String, boundaries: &[RowBoundarySource], errors: &mut Vec<Diagnostic>| {
+                for boundary in boundaries {
+                    if generated.contains(&boundary.field) {
+                        errors.push(refuse(
+                            format!("{path}.rowBoundaries[field={}]", boundary.field),
+                            &boundary.field,
+                        ));
+                    }
+                }
+            };
+        // Start only reads existing inputs. Proposal grants also check the
+        // prospective creates of a submitted version.
+        for grant in &proposal.permissions {
+            let Some(target) = grant.targets.iter().find(|target| &target.entity_id == id) else {
+                continue;
+            };
+            check_boundaries(
+                format!("accessProfiles[id={}].permissions.proposals[action={}].targets[recordType={id}]", grant.profile_id, action.id),
+                &target.row_boundaries,
+                errors,
+            );
+            // Write disclosure runs on the completed row. Only a changes
+            // projection or a plain download of another uploader's file can
+            // need ordinary Record Get authority on a prospective create.
+            let Some(record) = entity
+                .access_profiles
+                .get(&grant.profile_id)
+                .filter(|record| record.operations.contains(&Operation::Get))
+            else {
+                continue;
+            };
+            let context = grant
+                .operations
+                .contains(&ProposalOperation::GetReviewContext)
+                || grant
+                    .operations
+                    .contains(&ProposalOperation::GetTaskGrantContext);
+            let selected = grant
+                .readable_context_fields
+                .iter()
+                .filter(|_| context)
+                .filter_map(|name| projections.get(name))
+                .flat_map(|fields| fields.iter())
+                .collect::<BTreeSet<_>>();
+            if selected.is_empty() && grant.readable_attachments.is_empty() {
+                continue;
+            }
+            check_boundaries(
+                format!(
+                    "accessProfiles[id={}].permissions.records[recordType={id}]",
+                    grant.profile_id
+                ),
+                &record.row_boundaries,
+                errors,
+            );
+            for condition in crate::disclosure::plan(entity, &grant.profile_id).conditions() {
+                use crate::model::DisclosureWithhold;
+                let affects_read = match &condition.withhold {
+                    DisclosureWithhold::Record => true,
+                    DisclosureWithhold::History => !selected.is_empty(),
+                    DisclosureWithhold::Fields(fields) => {
+                        fields.iter().any(|field| selected.contains(field))
+                    }
+                };
+                if !affects_read {
+                    continue;
+                }
+                for (index, predicate) in condition.when.iter().enumerate() {
+                    let field = match predicate {
+                        DisclosureWhenPredicate::FieldEquals { field, .. }
+                        | DisclosureWhenPredicate::FieldIn { field, .. }
+                        | DisclosureWhenPredicate::FieldIsNull { field }
+                        | DisclosureWhenPredicate::FieldIsNotNull { field } => field,
+                    };
+                    if generated.contains(field) {
+                        let path = format!(
+                            "recordTypes[id={id}].disclosureConditions[id={}].when[{index}].field",
+                            condition.id
+                        );
+                        errors.push(refuse(path, field));
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4050,6 +4201,7 @@ fn compile_execution(
             system_apply_grant: None,
             review,
             application,
+            allocate_identifiers: proposal.allocate_identifiers,
             retention: match proposal.retention.mode {
                 ProposalRetentionMode::Retain => CompiledProposalRetentionMode::Retain,
                 ProposalRetentionMode::OperatorErase => {
@@ -4391,6 +4543,11 @@ pub(crate) fn definition_revision(
         }
         crate::model::CompiledActionExecution::Proposal { proposal } => {
             let mut policy = json!({"mode":"proposal","review":proposal.review,"application":proposal.application,"retention":proposal.retention,"reviewContext":proposal.review_context,"attachments":proposal.attachments});
+            // The target closure already binds every create's generator and scope.
+            // Keep the original revision for Submit, including explicit Submit.
+            if !proposal.allocate_identifiers.is_submit() {
+                policy["allocateIdentifiers"] = json!(proposal.allocate_identifiers);
+            }
             if let Some(slot) = &proposal.additions {
                 policy["additions"] = json!(slot);
             }

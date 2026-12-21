@@ -91,7 +91,7 @@ pub(super) async fn fields(
             i64::from(frozen.version().get()),
         )
         .await?;
-        proposal_prepare::validate_frozen_targets(frozen, &targets)?;
+        proposal_prepare::validate_frozen_targets(registry, action, frozen, &targets)?;
         targets
     } else {
         Vec::new()
@@ -360,7 +360,34 @@ pub(super) async fn target_reads(
         i64::from(frozen.version().get()),
     )
     .await?;
-    proposal_prepare::validate_frozen_targets(frozen, &targets)?;
+    // Applied targets are read from current rows. Cancelled and rejected
+    // submissions may still have a complete prospective row from Submit.
+    // Never interpret a missing deferred identifier as a disclosed null
+    // under a successor that expects an issued number.
+    let complete = matches!(document.header.state.as_str(), "cancelled" | "rejected")
+        && targets
+            .iter()
+            .filter(|target| target.operation == Operation::Create)
+            .all(|target| {
+                registry
+                    .entities()
+                    .get(&target.entity_id)
+                    .is_some_and(|entity| {
+                        entity
+                            .generated_fields()
+                            .all(|field| target.after.contains_key(&field.id))
+                    })
+            });
+    if document.header.state == "applied" || complete {
+        proposal_prepare::validate_target_snapshots(frozen, &targets)?;
+    } else {
+        proposal_prepare::validate_frozen_targets(
+            registry,
+            proposal_action(registry, &document.action_id)?,
+            frozen,
+            &targets,
+        )?;
+    }
     if targets.is_empty() {
         return Err(MutationError::PreconditionFailed);
     }

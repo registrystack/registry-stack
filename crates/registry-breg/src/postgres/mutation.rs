@@ -2245,6 +2245,7 @@ impl PostgresRecordMutationService {
                     | MutationError::Conflict
                     | MutationError::MembershipValidityOverlap
                     | MutationError::ProposalUniqueConflict
+                    | MutationError::ProposalIdentifierExhausted
                     | MutationError::ProposalRejected
                     | MutationError::ProposalSubjectNotCaller
                     | MutationError::ActingForTargetOutsideParty

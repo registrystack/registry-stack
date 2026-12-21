@@ -9,6 +9,8 @@ mod client_http;
 mod postgres_harness;
 #[path = "support/provider_add_sealed_package.rs"]
 mod provider_add_sealed_package;
+#[path = "support/registration_review.rs"]
+mod registration_review;
 
 use axum::{response::IntoResponse, Router};
 use registry_breg::{
@@ -115,6 +117,9 @@ fn compile(source: &Value) -> registry_breg::CompiledRegistry {
     .unwrap()
 }
 fn export(registry: &registry_breg::CompiledRegistry) -> BregContextExport {
+    export_action(registry, "correct-address")
+}
+fn export_action(registry: &registry_breg::CompiledRegistry, action: &str) -> BregContextExport {
     let artifacts = registry.artifacts();
     let index: Value = serde_json::from_slice(
         &artifacts
@@ -123,7 +128,7 @@ fn export(registry: &registry_breg::CompiledRegistry) -> BregContextExport {
             .bytes,
     )
     .unwrap();
-    let entry = &index["correct-address"];
+    let entry = &index[action];
     let path = entry["path"].as_str().unwrap();
     let schema_bytes = String::from_utf8(artifacts.get(path).unwrap().bytes.clone()).unwrap();
     let schema: Value = serde_json::from_str(&schema_bytes).unwrap();
@@ -131,7 +136,7 @@ fn export(registry: &registry_breg::CompiledRegistry) -> BregContextExport {
         api_version: DESCRIPTION_API_VERSION.into(),
         kind: DESCRIPTION_KIND.into(),
         source_namespace: SOURCE.into(),
-        action_id: "correct-address".into(),
+        action_id: action.into(),
         context_id: schema["x-registry-review-context"]["contextId"]
             .as_str()
             .unwrap()
@@ -340,6 +345,7 @@ impl TokenProvider for NoToken {
 #[derive(Default)]
 struct LiveApproval {
     casework: OnceLock<(ReviewClient, HttpBearerToken)>,
+    expire_next_approval: AtomicBool,
 }
 #[async_trait::async_trait]
 impl ReviewResultSource for LiveApproval {
@@ -349,13 +355,21 @@ impl ReviewResultSource for LiveApproval {
         accepted: &registry_review_client::ReviewRequestAccepted,
     ) -> Result<registry_breg::review_integration::AcceptedReviewEvidence, MutationError> {
         let (client, token) = self.casework.get().ok_or(MutationError::Unavailable)?;
-        let ReviewResultResponse::Available(result) = client
+        let ReviewResultResponse::Available(mut result) = client
             .result(ReviewAuth::new(token, "requester"), accepted)
             .await
             .map_err(|_| MutationError::Unavailable)?
         else {
             return Err(MutationError::PreconditionFailed);
         };
+        // Simulate a lapsed availability window on one fresh HTTP response.
+        // The stored Casework result and its exact subject binding stay intact.
+        if self.expire_next_approval.swap(false, Ordering::SeqCst) {
+            assert_eq!(result.value.status, ReviewResultStatus::Approved);
+            let now = chrono::Utc::now();
+            result.value.completed_at = now - chrono::Duration::seconds(2);
+            result.value.available_until = now - chrono::Duration::seconds(1);
+        }
         registry_breg::review_integration::AcceptedReviewEvidence::from_protocol(
             authority,
             accepted,
@@ -426,12 +440,7 @@ async fn casework_store() -> (PostgresStore, tokio_postgres::Client, String) {
     std::env::remove_var(name);
     (store, admin, schema)
 }
-async fn start_proposal(
-    fixture: &client_http::ClientFixture,
-    breg_url: &Url,
-    idp: &MockIdp,
-    index: u8,
-) -> (String, registry_breg_client::BRegProposal) {
+async fn seed_operator(fixture: &client_http::ClientFixture, index: u8) -> String {
     let seed = fixture
         .http
         .client
@@ -445,7 +454,7 @@ async fn start_proposal(
     else {
         panic!("operator create")
     };
-    let operator = fixture
+    fixture
         .http
         .client
         .create_record(
@@ -461,7 +470,16 @@ async fn start_proposal(
         .unwrap()
         .value
         .data
-        .record_id;
+        .record_id
+}
+
+async fn start_proposal(
+    fixture: &client_http::ClientFixture,
+    breg_url: &Url,
+    idp: &MockIdp,
+    index: u8,
+) -> (String, registry_breg_client::BRegProposal) {
+    let operator = seed_operator(fixture, index).await;
     let registrar = BaseRegistryClient::new(BaseRegistryClientConfig::new_without_peer_policy(
         breg_url.clone(),
     ))
@@ -732,45 +750,36 @@ async fn native_submit_with_an_empty_action_label_omits_the_review_title() {
     native_current_source_approval_pattern(ApprovalPattern::SingleReviewer, 23, Some("")).await;
 }
 
-async fn native_current_source_approval_pattern(
+struct CurrentSourceJourney {
+    idp: MockIdp,
+    fixture: client_http::ClientFixture,
+    breg_url: Url,
+    casework_url: Url,
+    breg_server: tokio::task::JoinHandle<()>,
+    casework_server: tokio::task::JoinHandle<()>,
+    admin: tokio_postgres::Client,
+    schema: String,
+    binding: registry_review_client::PolicyBinding,
+    authorities: ReviewAuthorityRegistry,
+    live_approval: Arc<LiveApproval>,
+    _scratch: tempfile::TempDir,
+}
+
+async fn start_current_source(
+    mut source: Value,
+    action_id: &str,
     pattern: ApprovalPattern,
-    index: u8,
-    label: Option<&str>,
-) {
+) -> CurrentSourceJourney {
     let idp = MockIdp::start().await;
     let scratch = tempfile::tempdir().unwrap();
-    let mut source = canonical_source();
-    if matches!(pattern, ApprovalPattern::SingleReviewer) {
-        source["actions"]["correct-address"]["execution"]["proposal"]["reviewContext"]["fields"] = json!({"currentAddressLine":{"type":"record","input":"facility","field":"address-line"}});
-        let reviewer = &mut source["accessProfiles"]["proposal-reviewer"];
-        reviewer["permissions"]["proposals"][0]["readableContextFields"] =
-            json!(["currentAddressLine"]);
-        reviewer["permissions"]["records"][0]["readableFields"] = json!(["address-line"]);
-        let mut context_only = reviewer.clone();
-        context_only["permissions"]
-            .as_object_mut()
-            .unwrap()
-            .remove("records")
-            .expect("the reviewer has a Record Get grant");
-        source["accessProfiles"]["proposal-reviewer-context-only"] = context_only;
-    }
     let initial = compile(&source);
-    let exported = export(&initial);
+    let exported = export_action(&initial, action_id);
     let project = approval_pattern_project(scratch.path(), &idp, &exported, pattern);
     let binding = project.compile_policy(pattern.id()).unwrap().binding();
-    let correction = &mut source["actions"]["correct-address"];
-    let action = correction.as_object_mut().unwrap();
-    if let Some(label) = label {
-        action.insert("label".to_owned(), json!(label));
-    } else {
-        action
-            .remove("label")
-            .expect("the maintained Action authors a label");
-    }
-    correction["execution"]["proposal"]["review"]["policy"] =
+    source["actions"][action_id]["execution"]["proposal"]["review"]["policy"] =
         serde_json::to_value(&binding).unwrap();
     let registry = compile(&source);
-    let native = export(&registry);
+    let native = export_action(&registry, action_id);
     let live_approval = Arc::new(LiveApproval::default());
     let approval_for_fixture = Arc::clone(&live_approval);
     let fixture = client_http::ClientFixture::start_with_mutations(
@@ -807,9 +816,6 @@ async fn native_current_source_approval_pattern(
         Arc::new(authenticator),
     ))
     .await;
-    let (_, proposal) = start_proposal(&fixture, &breg_url, &idp, index).await;
-    assert_eq!(proposal.title(), label);
-    let proposal_id = Uuid::parse_str(proposal.id()).unwrap();
     let status_token = minted(
         &idp,
         json!(BREG_AUDIENCE),
@@ -928,10 +934,106 @@ async fn native_current_source_approval_pattern(
     );
     let authorities =
         ReviewAuthorityRegistry::new(BTreeMap::from([("casework".into(), authority)])).unwrap();
+    CurrentSourceJourney {
+        idp,
+        fixture,
+        breg_url,
+        casework_url,
+        breg_server,
+        casework_server,
+        admin,
+        schema,
+        binding,
+        authorities,
+        live_approval,
+        _scratch: scratch,
+    }
+}
+
+impl CurrentSourceJourney {
+    fn human(&self, subject: &str, scopes: &str) -> (String, String) {
+        (
+            minted(
+                &self.idp,
+                json!(CASEWORK_AUDIENCE),
+                subject,
+                "casework-human",
+                scopes,
+                "human",
+                Some("facility-review"),
+            ),
+            minted(
+                &self.idp,
+                json!(BREG_AUDIENCE),
+                subject,
+                "casework-human",
+                "registry:proposal:review",
+                "human",
+                Some("facility-review"),
+            ),
+        )
+    }
+
+    async fn finish(self) {
+        self.casework_server.abort();
+        self.breg_server.abort();
+        self.admin
+            .batch_execute(&format!("DROP SCHEMA {} CASCADE", self.schema))
+            .await
+            .unwrap();
+        self.fixture.finish().await;
+    }
+}
+
+async fn native_current_source_approval_pattern(
+    pattern: ApprovalPattern,
+    index: u8,
+    label: Option<&str>,
+) {
+    let mut source = canonical_source();
+    if matches!(pattern, ApprovalPattern::SingleReviewer) {
+        source["actions"]["correct-address"]["execution"]["proposal"]["reviewContext"]["fields"] = json!({"currentAddressLine":{"type":"record","input":"facility","field":"address-line"}});
+        let reviewer = &mut source["accessProfiles"]["proposal-reviewer"];
+        reviewer["permissions"]["proposals"][0]["readableContextFields"] =
+            json!(["currentAddressLine"]);
+        reviewer["permissions"]["records"][0]["readableFields"] = json!(["address-line"]);
+        let mut context_only = reviewer.clone();
+        context_only["permissions"]
+            .as_object_mut()
+            .unwrap()
+            .remove("records")
+            .expect("the reviewer has a Record Get grant");
+        source["accessProfiles"]["proposal-reviewer-context-only"] = context_only;
+    }
+    let action = source["actions"]["correct-address"]
+        .as_object_mut()
+        .unwrap();
+    if let Some(label) = label {
+        action.insert("label".to_owned(), json!(label));
+    } else {
+        action
+            .remove("label")
+            .expect("the maintained Action authors a label");
+    }
+    let journey = start_current_source(source, "correct-address", pattern).await;
+    let CurrentSourceJourney {
+        fixture,
+        idp,
+        breg_url,
+        casework_url,
+        admin,
+        binding,
+        authorities,
+        live_approval,
+        ..
+    } = &journey;
+    let (_, proposal) = start_proposal(fixture, breg_url, idp, index).await;
+    assert_eq!(proposal.title(), label);
+    let proposal_id = Uuid::parse_str(proposal.id()).unwrap();
     assert!(
         registry_breg::review_store::run_review_authority_once_for_test(
             &fixture.pool,
-            &authorities,
+            authorities,
             &fixture.mutations,
         )
         .await
@@ -947,7 +1049,7 @@ async fn native_current_source_approval_pattern(
         .as_str()
         .expect("BReg submits the verified Proposal initiator");
     admin.execute("INSERT INTO casework_memberships(team_id,issuer,subject,membership_kind) VALUES('reviewers',$1,$2,'staff') ON CONFLICT DO NOTHING", &[&idp.issuer(), &initiator_subject]).await.unwrap();
-    assert_eq!(accepted.policy, binding);
+    assert_eq!(&accepted.policy, binding);
     assert!(
         !fixture
             .mutations
@@ -958,34 +1060,13 @@ async fn native_current_source_approval_pattern(
         pattern
     );
 
-    let human = |subject: &str, scopes: &str| {
-        (
-            minted(
-                &idp,
-                json!(CASEWORK_AUDIENCE),
-                subject,
-                "casework-human",
-                scopes,
-                "human",
-                Some("facility-review"),
-            ),
-            minted(
-                &idp,
-                json!(BREG_AUDIENCE),
-                subject,
-                "casework-human",
-                "registry:proposal:review",
-                "human",
-                Some("facility-review"),
-            ),
-        )
-    };
+    let human = |subject: &str, scopes: &str| journey.human(subject, scopes);
     let initiator = human(
         initiator_subject,
         &format!("casework:{}", pattern.first_profile()),
     );
     let initiator_tasks = pattern_tasks(
-        &casework_url,
+        casework_url,
         &initiator,
         pattern.first_profile(),
         pattern.first_queue(),
@@ -993,7 +1074,7 @@ async fn native_current_source_approval_pattern(
     .await;
     assert!(!initiator_tasks.is_empty());
     pattern_claim_refused(
-        &casework_url,
+        casework_url,
         &initiator,
         pattern.first_profile(),
         &initiator_tasks[0],
@@ -1005,7 +1086,7 @@ async fn native_current_source_approval_pattern(
     match pattern {
         ApprovalPattern::SingleReviewer => {
             let reviewer = human("reviewer-one", "casework:staff");
-            let tasks = pattern_tasks(&casework_url, &reviewer, "staff", "reviews").await;
+            let tasks = pattern_tasks(casework_url, &reviewer, "staff", "reviews").await;
             assert_eq!(tasks.len(), 1);
             let context_only_profile = "proposal-reviewer-context-only";
             let metadata = BaseRegistryClient::new(
@@ -1046,7 +1127,7 @@ async fn native_current_source_approval_pattern(
                 json!({"currentAddressLine":"1 Main Road"}),
             );
             pattern_decide(
-                &casework_url,
+                casework_url,
                 &reviewer,
                 "staff",
                 &tasks[0],
@@ -1057,10 +1138,10 @@ async fn native_current_source_approval_pattern(
         }
         ApprovalPattern::TwoPeer => {
             let first = human("reviewer-one", "casework:staff");
-            let tasks = pattern_tasks(&casework_url, &first, "staff", "reviews").await;
+            let tasks = pattern_tasks(casework_url, &first, "staff", "reviews").await;
             assert_eq!(tasks.len(), 2);
             pattern_decide(
-                &casework_url,
+                casework_url,
                 &first,
                 "staff",
                 &tasks[0],
@@ -1074,10 +1155,10 @@ async fn native_current_source_approval_pattern(
                 .await
                 .unwrap());
             let repeated_reviewer_tasks =
-                pattern_tasks(&casework_url, &first, "staff", "reviews").await;
+                pattern_tasks(casework_url, &first, "staff", "reviews").await;
             assert_eq!(repeated_reviewer_tasks.len(), 1);
             pattern_claim_refused(
-                &casework_url,
+                casework_url,
                 &first,
                 "staff",
                 &repeated_reviewer_tasks[0],
@@ -1086,10 +1167,10 @@ async fn native_current_source_approval_pattern(
             )
             .await;
             let second = human("reviewer-two", "casework:staff");
-            let tasks = pattern_tasks(&casework_url, &second, "staff", "reviews").await;
+            let tasks = pattern_tasks(casework_url, &second, "staff", "reviews").await;
             assert_eq!(tasks.len(), 1);
             pattern_decide(
-                &casework_url,
+                casework_url,
                 &second,
                 "staff",
                 &tasks[0],
@@ -1104,7 +1185,7 @@ async fn native_current_source_approval_pattern(
                 "casework:technical-reviewer casework:authorizer",
             );
             let tasks = pattern_tasks(
-                &casework_url,
+                casework_url,
                 &technical,
                 "technical-reviewer",
                 "technical-checks",
@@ -1112,7 +1193,7 @@ async fn native_current_source_approval_pattern(
             .await;
             assert_eq!(tasks.len(), 1);
             pattern_decide(
-                &casework_url,
+                casework_url,
                 &technical,
                 "technical-reviewer",
                 &tasks[0],
@@ -1129,10 +1210,10 @@ async fn native_current_source_approval_pattern(
                 "advisory rejection is not BReg mutation authority"
             );
             let repeated_reviewer_tasks =
-                pattern_tasks(&casework_url, &technical, "authorizer", "authorizations").await;
+                pattern_tasks(casework_url, &technical, "authorizer", "authorizations").await;
             assert_eq!(repeated_reviewer_tasks.len(), 1);
             pattern_claim_refused(
-                &casework_url,
+                casework_url,
                 &technical,
                 "authorizer",
                 &repeated_reviewer_tasks[0],
@@ -1142,10 +1223,10 @@ async fn native_current_source_approval_pattern(
             .await;
             let authorizer = human("authorizer-one", "casework:authorizer");
             let tasks =
-                pattern_tasks(&casework_url, &authorizer, "authorizer", "authorizations").await;
+                pattern_tasks(casework_url, &authorizer, "authorizer", "authorizations").await;
             assert_eq!(tasks.len(), 1);
             pattern_decide(
-                &casework_url,
+                casework_url,
                 &authorizer,
                 "authorizer",
                 &tasks[0],
@@ -1168,7 +1249,7 @@ async fn native_current_source_approval_pattern(
     for _ in 0..8 {
         registry_breg::review_store::run_review_authority_once_for_test(
             &fixture.pool,
-            &authorities,
+            authorities,
             &fixture.mutations,
         )
         .await
@@ -1187,34 +1268,14 @@ async fn native_current_source_approval_pattern(
         "approved {:?} review releases the independently authorized BReg application",
         pattern
     );
-    let author =
-        BaseRegistryClient::new(BaseRegistryClientConfig::new_without_peer_policy(breg_url))
-            .unwrap()
-            .with_bearer_token(
-                BearerToken::new(minted(
-                    &idp,
-                    json!(BREG_AUDIENCE),
-                    "facility-author",
-                    "author-client",
-                    "registry:facility:correction:submit",
-                    "human",
-                    Some("facility-administration"),
-                ))
-                .unwrap(),
-            );
+    let author = author_client(breg_url, idp);
     assert_eq!(
         author.read_proposal(&proposal).await.unwrap().value.state(),
         BRegProposalState::Applied,
         "{:?}",
         pattern
     );
-    casework_server.abort();
-    breg_server.abort();
-    admin
-        .batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
-        .await
-        .unwrap();
-    fixture.finish().await;
+    journey.finish().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

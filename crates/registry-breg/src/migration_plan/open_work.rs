@@ -3,11 +3,11 @@
 //! authority over submitted work changes.
 //!
 //! A frozen submission keeps its inputs, inspected effects, target revisions
-//! and the commit guards, commit evidence rules, review requirement and
-//! application policy it was submitted with. A successor that changes one of
-//! those four says, in its reviewed migration's `openWork`, whether open
-//! Proposals continue and are decided under the rules they were submitted
-//! with, or are blocked, so they are submitted again under the new rule.
+//! and the commit guards, commit evidence rules, review requirement,
+//! identifier allocation timing and application policy it was submitted with.
+//! A successor that changes any of these says in its migration's `openWork`
+//! whether open Proposals continue under the rules they were submitted
+//! with or must be submitted again under the new rule.
 //! Grants, retention, hooks, submit guards, review context, messages and
 //! display always come from the current package, and a Plan or input change
 //! never reinterprets frozen work, so open Proposals continue across those
@@ -145,6 +145,9 @@ pub enum OpenWorkChange {
     CommitEvidence,
     Review,
     Application,
+    /// A frozen create holds either an issued number or an instruction to
+    /// allocate one. Switching between them requires a new submission.
+    IdentifierAllocation,
     /// The Action moves between manual and automatic application. A
     /// submission was accepted for one way of applying, so none continues.
     ApplicationMode,
@@ -169,7 +172,7 @@ impl OpenWorkChange {
     pub fn allows_continue(&self) -> bool {
         !matches!(
             self,
-            Self::ApplicationMode | Self::TargetRecordTypeRemoved(_)
+            Self::ApplicationMode | Self::IdentifierAllocation | Self::TargetRecordTypeRemoved(_)
         )
     }
 
@@ -180,6 +183,9 @@ impl OpenWorkChange {
             Self::CommitEvidence => "its commit evidence rules changed".to_owned(),
             Self::Review => "its review requirement changed".to_owned(),
             Self::Application => "its application policy changed".to_owned(),
+            Self::IdentifierAllocation => {
+                "its `allocateIdentifiers` setting switches between Submit and Apply".to_owned()
+            }
             Self::ApplicationMode => {
                 "it switches between manual and automatic application".to_owned()
             }
@@ -199,7 +205,8 @@ impl OpenWorkChange {
 pub enum OpenWorkRefusal {
     /// A change needs a statement and none was given.
     StatementRequired { changes: Vec<OpenWorkChange> },
-    /// `continue` was stated across a change nothing can continue across.
+    /// The statement would continue some or all submissions across a change
+    /// nothing can continue across.
     ContinueRefused { change: OpenWorkChange },
     /// A statement names an Action with no change that needs one.
     StatementUnused,
@@ -232,6 +239,9 @@ impl OpenWorkRefusal {
                     "Proposal Action `{action}` needs an `openWork` statement for its open Proposals: {changes}. In the reviewed migration that covers the change, {remedy}"
                 )
             }
+            Self::ContinueRefused { change: OpenWorkChange::IdentifierAllocation } => format!(
+                "Proposal Action `{action}` changes `allocateIdentifiers`. Set its `openWork` mode to `resubmit` without `revisions` so every submission goes through the new rule and any required review"
+            ),
             Self::ContinueRefused { change } => format!(
                 "Proposal Action `{action}` cannot continue its open Proposals: {}. State `openWork: resubmit` for it in the reviewed migration",
                 change.describe()
@@ -372,6 +382,14 @@ pub fn classify_open_work(
         .into_iter()
         .map(|id| {
             let parts = touched.remove(id).unwrap_or_default();
+            let decision = decide_open_work(&parts, stated.get(id).copied());
+            // A carried submission can name a different authority from the
+            // predecessor's. Its timing still requires a full resubmission.
+            if parts.contains(&OpenWorkChange::IdentifierAllocation)
+                && matches!(decision, OpenWorkDecision::Refused(_))
+            {
+                return (id.to_owned(), decision);
+            }
             let decision = match prior_proposals
                 .get(id)
                 .and_then(|(before, _)| absent_authority(before, &candidate_authorities))
@@ -379,7 +397,7 @@ pub fn classify_open_work(
                 Some(authority) => OpenWorkDecision::BlockReviewAuthorityAbsent {
                     authority: authority.to_owned(),
                 },
-                None => decide_open_work(&parts, stated.get(id).copied()),
+                None => decision,
             };
             (id.to_owned(), decision)
         })
@@ -412,6 +430,14 @@ pub fn decide_open_work(
             }),
             None => OpenWorkDecision::Continue,
         },
+        Some(OpenWorkMode::Resubmit)
+            if parts.contains(&OpenWorkChange::IdentifierAllocation)
+                && statement.is_some_and(|statement| statement.revisions.is_some()) =>
+        {
+            OpenWorkDecision::Refused(OpenWorkRefusal::ContinueRefused {
+                change: OpenWorkChange::IdentifierAllocation,
+            })
+        }
         Some(OpenWorkMode::Resubmit) => OpenWorkDecision::Resubmit {
             revisions: statement.and_then(|statement| statement.revisions.clone()),
         },
@@ -517,6 +543,9 @@ pub fn open_work_changes(
     }
     if prior.review != next.review {
         changes.insert(OpenWorkChange::Review);
+    }
+    if prior.allocate_identifiers != next.allocate_identifiers {
+        changes.insert(OpenWorkChange::IdentifierAllocation);
     }
     if application_mode_switches(prior, next) {
         changes.insert(OpenWorkChange::ApplicationMode);
@@ -686,6 +715,7 @@ fn unnamed_members(before: &CompiledAction, after: &CompiledAction) -> Vec<Strin
         next.additional_forms = prior.additional_forms.clone();
         next.review = prior.review.clone();
         next.application = prior.application.clone();
+        next.allocate_identifiers = prior.allocate_identifiers;
         next.system_apply_grant = prior.system_apply_grant.clone();
     }
     let before = serde_json::to_value(before).expect("compiled Action serializes");

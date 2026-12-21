@@ -112,6 +112,7 @@ fn retry_application_help_explains_blocked_work_and_attempt_limits() {
         "blocked",
         "withdraw",
         "dependency-outage",
+        "identifier-exhausted",
         "source-unavailable",
         "executor-unavailable",
         "lease-expired",

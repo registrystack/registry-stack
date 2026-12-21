@@ -140,6 +140,9 @@ revisions). If you add a check to close a gap and want it to hold for open Propo
 `resubmit`. A switch between manual and automatic application or removal of a Record type the Action's
 inputs or targets name allows only `resubmit`. If only a reference input moves to another
 Record type or disappears, `resubmit` is optional.
+Changing `allocateIdentifiers` in either direction requires `resubmit` for the whole Action.
+Omit `revisions`. The activation report identifies blocked work with `identifier-allocation-changed`.
+Submit again and repeat any required review.
 `bregctl test` and
 `bregctl package` refuse a missing or unneeded statement and name the Action and the change, and
 `bregctl migration draft` writes `choose-continue-or-resubmit` for you to replace.
@@ -400,6 +403,9 @@ Resubmit and Retry cannot reopen that round, and a late approval cannot authoris
 Read `applicationStatus` on submitted Proposals and check the
 [audit journal](../breg-monitor/#interpret-refusal-reasons) before retrying:
 
+- `identifier-exhausted` stops automatic application immediately. Manual Apply returns `409 mutation.conflict`.
+  Have the registry operator check the available number or code space. Preserve reservations and the active generator.
+  Retry the same submission only when allocation can succeed. Do not ask the applicant to change approved terms.
 - `dependency-outage`, `evidence-not-accepted` with `recovery: retry`, `source-unavailable`,
   `executor-unavailable` (legacy), or held/exhausted Evidence faults (`evidence_not_accepted` holds even with attempts left, `evidence_outage`
   exhausts attempts): restore the dependency, provider binding, credentials, or clock sync, then

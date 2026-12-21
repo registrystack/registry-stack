@@ -186,9 +186,41 @@ The [identifier example](https://github.com/registrystack/registry-stack/blob/c8
 BReg retains issued codes and their scope values.
 Use required, non-personal `public` or `internal` scalar fields for scope.
 You cannot change a Record's scope after creation.
-Submitting a Proposal reserves its number.
-Revising and resubmitting can allocate another, so sequences can have gaps.
+Sequences can have gaps. By default, each new submission reserves its own identifiers, even if a reviewer later refuses it.
 :::
+
+### Choose when a Proposal issues its identifiers
+
+Keep the default, `allocateIdentifiers: submit`, if the reviewer must see the actual number.
+To issue numbers only when the Records are written, add one setting to the Action.
+
+```yaml
+execution:
+  mode: proposal
+  proposal:
+    allocateIdentifiers: apply
+    review:
+      type: none
+    application:
+      mode: manual
+    retention:
+      mode: retain
+```
+
+This example lets a registrar apply the Proposal without external review.
+You can also require [independent review](../breg-proposals/) or use automatic application.
+The setting covers every generated field on every Record the Proposal creates, including scoped sequences and random codes.
+Direct writes and immediate Actions keep their usual behaviour.
+
+Submit fixes the Record UUIDs, links, scope values and generation instructions.
+Describe the timing in the Action description so reviewers know what they are approving.
+Keep deferred fields out of review `changes` selections and rules that need their values to decide access or disclosure before Apply.
+
+A refusal, cancellation or revision before Apply consumes no number.
+Apply commits the identifiers and linked Records together.
+If the reply is lost, repeat the same prepared request with its original idempotency key.
+Follow the receipt's Record links with Get authority to read the issued values.
+The frozen review still shows the terms submitted for approval.
 
 Backfill missing values before enabling generation on an existing field through a reviewed migration.
 You cannot change or remove an active generation rule.

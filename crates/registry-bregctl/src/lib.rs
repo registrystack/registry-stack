@@ -1228,11 +1228,13 @@ enum ReviewRecoveryCommand {
     /// For dependency-outage, source-unavailable or a retained executor-unavailable
     /// error, check the audit journal and restore the dependency before retrying.
     /// For evidence-not-accepted, correct the Evidence provider or its binding first.
+    /// For identifier-exhausted, check the number or code space. Retry only
+    /// when allocation can succeed. Keep the approved terms unchanged.
     /// The built-in worker needs no executor credentials.
     ///
     /// Retry lease-expired only while attempts remain. A retry preserves the
-    /// attempt count. If an outage exhausted the budget, each retry grants one
-    /// more attempt. After 1,000 attempts, the registry refuses retries. A separately
+    /// attempt count. For other eligible errors, retrying at the budget limit
+    /// grants one more attempt. After 1,000 attempts, the registry refuses retries. A separately
     /// authorised person can still apply the Proposal manually.
     RetryApplication(ReviewRecoveryExactArgs),
     /// Cancel a blocked Proposal its requester cannot reach.

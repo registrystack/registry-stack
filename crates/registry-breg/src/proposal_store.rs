@@ -1710,6 +1710,59 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn identifier_allocation_detail_upgrades_to_the_fresh_proposal_constraint() {
+        const DEFINITION: &str =
+            "SELECT pg_catalog.pg_get_constraintdef(oid, false) FROM pg_catalog.pg_constraint
+             WHERE conrelid = 'registry_internal.registry_proposal_state'::regclass
+               AND conname = 'registry_proposal_state_blocked_detail_values' AND convalidated";
+
+        let (database, migration, migration_task) = install_schema().await;
+        let fresh: String = migration.query_one(DEFINITION, &[]).await.unwrap().get(0);
+        assert!(fresh.contains("'identifier-allocation-changed'"));
+
+        // The previous Proposal store admitted all of these details. Keep an
+        // existing block through the upgrade, even without identifier tables.
+        migration
+            .batch_execute(
+                "ALTER TABLE registry_internal.registry_proposal_state
+                     DROP CONSTRAINT registry_proposal_state_blocked_detail_values,
+                     ADD CONSTRAINT registry_proposal_state_blocked_detail_values
+                     CHECK (blocked_detail IS NULL OR blocked_detail IN (
+                         'predecessor-unverified','application-mode-changed','statement-missing',
+                         'statement-resubmit','not-carried-forward','review-authority-absent',
+                         'review-pin-changed','review-context-changed','evidence-input-changed',
+                         'field-changed','promotion-changed','shape-changed','outside-ceiling',
+                         'target-changed'));
+                 INSERT INTO registry_internal.registry_proposal_state
+                     (action_id,proposal_id,owner_reference,state,submission_version,
+                      workflow_revision,blocked_reason,blocked_detail)
+                 VALUES ('legacy-action',gen_random_uuid(),'owner','submitted',1,1,
+                         'package-changed','application-mode-changed')",
+            )
+            .await
+            .expect("install the prior block details and one submitted Proposal");
+
+        install_mutation_schema(&migration, &database.runtime_role)
+            .await
+            .expect("upgrade the named block detail constraint");
+        let upgraded: String = migration.query_one(DEFINITION, &[]).await.unwrap().get(0);
+        assert_eq!(upgraded, fresh);
+        let retained: String = migration
+            .query_one(
+                "SELECT blocked_detail FROM registry_internal.registry_proposal_state
+                 WHERE action_id = 'legacy-action' AND blocked_reason = 'package-changed'",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(retained, "application-mode-changed");
+
+        migration_task.abort();
+        database.cleanup().await;
+    }
+
+    #[tokio::test]
     async fn install_upgrades_the_activation_ledger_for_carry_rows() {
         let (database, migration, migration_task) = install_schema().await;
         // The ledger as v0.60.0 installed it: every row holds a closure proof.

@@ -682,6 +682,11 @@ pub struct ProposalPolicySource {
     pub review: ProposalReviewSource,
     #[serde(default)]
     pub application: ProposalApplicationSource,
+    /// Allocate generated identifiers for all created Records at Submit (the default)
+    /// or at Apply. Use Submit if anyone must inspect the values before approval.
+    #[serde(default, skip_serializing_if = "IdentifierAllocation::is_submit")]
+    #[cfg_attr(feature = "schema", schemars(extend("default" = "submit")))]
+    pub allocate_identifiers: IdentifierAllocation,
     pub retention: ProposalRetentionSource,
     #[serde(default)]
     pub attachments: Vec<AttachmentSlotSource>,
@@ -916,6 +921,19 @@ impl Default for ProposalApplicationSource {
 }
 fn default_apply_attempts() -> u16 {
     3
+}
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum IdentifierAllocation {
+    #[default]
+    Submit,
+    Apply,
+}
+impl IdentifierAllocation {
+    pub(crate) fn is_submit(&self) -> bool {
+        matches!(self, Self::Submit)
+    }
 }
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]

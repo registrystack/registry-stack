@@ -282,6 +282,7 @@
               "recoveryReasons": [
                 "dependency-outage",
                 "evidence-not-accepted",
+                "identifier-exhausted",
                 "lease-expired"
               ],
               "to": "submitted"

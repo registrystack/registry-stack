@@ -2354,12 +2354,12 @@ pub(crate) async fn enqueue_automatic_application(
     Ok(())
 }
 
-// Only an outage or an Evidence answer BReg did not accept permits an
-// explicit Retry beyond the automatic budget.
+// An operator can retry after restoring a dependency, resolving identifier
+// exhaustion, or correcting an Evidence response BReg did not accept.
 // Both persisted counters must stay within the job table's limit.
 const RETRYABLE_APPLICATION_JOB: &str = "j.state='blocked' AND (
     (j.attempt_count<=j.maximum_attempts AND j.attempt_count<1000
-        AND j.last_error_code IN ('dependency-outage','evidence-not-accepted','source-unavailable','executor-unavailable'))
+        AND j.last_error_code IN ('dependency-outage','identifier-exhausted','evidence-not-accepted','source-unavailable','executor-unavailable'))
     OR (j.attempt_count<j.maximum_attempts AND j.last_error_code='lease-expired'))";
 
 /// Retry retained work without changing its immutable plan, job key, or consumed attempts.

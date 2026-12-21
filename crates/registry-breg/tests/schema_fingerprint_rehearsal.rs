@@ -63,13 +63,14 @@ const SOURCE_REVISION: &str = "rehearsal-source-revision";
 // `promotion-changed`, `target-changed`, `review-pin-changed` and
 // `review-context-changed`, and none for an Action the candidate drops (such
 // an activation is refused), and the `evidence-revision-changed` blocked
-// reason.
+// reason. The blocked-detail constraint admits identifier-allocation-changed
+// even in registries that do not generate identifiers.
 // Even without configured hooks, the fingerprint includes the definition of
 // prune_terminal_hook_deliveries and its owner's EXECUTE privilege.
 // The statistical release header carries the code lists column and its
 // object check.
 const PORTABLE_SCHEMA_FINGERPRINT: &str =
-    "sha256:35311d1e7d0455d75d6b3a704e2761f573591360bbd6749edf7eb54c55dfe46a";
+    "sha256:75159e4214f2de0a5f97c26b2c9639bad1c8c3fd3e7f0272b849669ad2e6e0e1";
 const FIXTURE_JOURNEYS: &[u8] = br#"apiVersion: id.registrystack.org/formats/breg/journeys/v1
 kind: BRegJourneys
 journeys: []

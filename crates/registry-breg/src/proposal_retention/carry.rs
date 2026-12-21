@@ -70,6 +70,8 @@ pub enum BlockDetail {
     PredecessorUnverified,
     /// The Action moved between manual and automatic application.
     ApplicationModeChanged,
+    /// Generated identifiers moved between Submit and Apply.
+    IdentifierAllocationChanged,
     /// A change needs an `openWork` statement and the migration gives none.
     StatementMissing,
     StatementResubmit,
@@ -102,9 +104,10 @@ pub enum BlockDetail {
 }
 
 impl BlockDetail {
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::PredecessorUnverified,
         Self::ApplicationModeChanged,
+        Self::IdentifierAllocationChanged,
         Self::StatementMissing,
         Self::StatementResubmit,
         Self::NotCarriedForward,
@@ -123,6 +126,7 @@ impl BlockDetail {
         match self {
             Self::PredecessorUnverified => "predecessor-unverified",
             Self::ApplicationModeChanged => "application-mode-changed",
+            Self::IdentifierAllocationChanged => "identifier-allocation-changed",
             Self::StatementMissing => "statement-missing",
             Self::StatementResubmit => "statement-resubmit",
             Self::NotCarriedForward => "not-carried-forward",
@@ -411,9 +415,8 @@ impl<'a> ActivationCarry<'a> {
 /// or the frozen revisions a `resubmit` statement names when submissions go
 /// on to the per-submission checks. The change classes and the statement
 /// rule are the reviewed migration's ([`open_work_changes`],
-/// [`decide_open_work`]); a swap between manual and automatic application
-/// blocks whatever the statement says, because the frozen submission was
-/// accepted for one way of applying.
+/// [`decide_open_work`]). A change in application mode or allocation timing
+/// blocks every submission, including previously carried revisions.
 fn action_block(
     before: &CompiledAction,
     after: &CompiledAction,
@@ -428,6 +431,9 @@ fn action_block(
     };
     if application_mode_switches(prior, next) {
         return Err(BlockDetail::ApplicationModeChanged);
+    }
+    if prior.allocate_identifiers != next.allocate_identifiers {
+        return Err(BlockDetail::IdentifierAllocationChanged);
     }
     match decide_open_work(&open_work_changes(before, after), statement) {
         OpenWorkDecision::NoStatementNeeded
