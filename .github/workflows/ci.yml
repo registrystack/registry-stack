@@ -57,6 +57,8 @@ env:
     documents_contracts
     documents_postgres
     adapter_contracts
+    adapter_native_boundaries
+    adapter_native_payment
     adapter_openbao
     coordinator
     session_gateway
@@ -135,6 +137,8 @@ jobs:
       documents_contracts: ${{ steps.filter.outputs.documents_contracts }}
       documents_postgres: ${{ steps.filter.outputs.documents_postgres }}
       adapter_contracts: ${{ steps.filter.outputs.adapter_contracts }}
+      adapter_native_boundaries: ${{ steps.filter.outputs.adapter_native_boundaries }}
+      adapter_native_payment: ${{ steps.filter.outputs.adapter_native_payment }}
       adapter_openbao: ${{ steps.filter.outputs.adapter_openbao }}
       coordinator: ${{ steps.filter.outputs.coordinator }}
       session_gateway: ${{ steps.filter.outputs.session_gateway }}
@@ -1884,6 +1888,146 @@ jobs:
           CARGO_TARGET_DIR: ${{ github.workspace }}/target
         run: products/adapter/scripts/test-postgres.sh
 
+  adapter-native-boundaries:
+    name: Registry Adapter native boundary suites
+    needs: [changes, rust-policy]
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.adapter_native_boundaries == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    services:
+      postgres:
+        image: postgis/postgis@sha256:01a6a70e41e6c4467c8f55f6063555ed72db2d6662cd0d571040d42eadaeb6f6
+        env:
+          POSTGRES_DB: adapter
+          POSTGRES_PASSWORD: adapter_test
+          POSTGRES_USER: adapter
+        options: >-
+          --health-cmd "pg_isready -U adapter -d adapter"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 5432/tcp
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          submodules: false
+
+      - name: Cache Cargo registry
+        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+        with:
+          shared-key: workspace-registry
+          cache-targets: false
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.11.16"
+
+      - name: Install the fixed-target TLS tunnel
+        run: |
+          set -euo pipefail
+          sudo env DEBIAN_FRONTEND=noninteractive apt-get install --yes --no-install-recommends stunnel4
+          stunnel4 -version
+
+      - name: Build the matching native Adapter and rstack binaries
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target
+        run: |
+          set -euo pipefail
+          cargo build --locked -p registry-adapter --features postgres-test --bin adapter
+          cargo build --locked -p registry-adapterctl --bin adapterctl
+          cargo build --locked -p registry-rstack --bin rstack
+
+      - name: Native MCP Adapter process boundaries
+        shell: bash
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target
+          ADAPTER_BIN: ${{ github.workspace }}/target/debug/adapter
+          ADAPTER_FIXTURES_ROOT: ${{ github.workspace }}/products/adapter
+          DATABASE_PORT: ${{ job.services.postgres.ports['5432'] }}
+        run: |
+          set -euo pipefail
+          export ADAPTER_TEST_DATABASE_URL="postgresql://adapter:adapter_test@127.0.0.1:${DATABASE_PORT}/adapter"
+          export TMPDIR="${RUNNER_TEMP}/native-mcp-adapter"
+          mkdir -p "$TMPDIR"
+          chmod 700 "$TMPDIR"
+          cargo test --locked -p registry-mcp --test native_adapter -- --ignored --test-threads=1 \
+            | tee "${RUNNER_TEMP}/native-mcp-adapter.log"
+          grep -Eq '^test result: ok\. 6 passed; 0 failed; 0 ignored' "${RUNNER_TEMP}/native-mcp-adapter.log" || { echo "::error::expected six passing native MCP Adapter tests"; exit 1; }
+
+      - name: Fixed-target Adapter TLS source and production posture
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target
+        run: |
+          set -euo pipefail
+          python3 products/adapter/scripts/test-source-tls-tunnel.py \
+            --adapterctl "${GITHUB_WORKSPACE}/target/debug/adapterctl" \
+            --adapter "${GITHUB_WORKSPACE}/target/debug/adapter" \
+            --stunnel "$(command -v stunnel4)"
+          uv run --no-project --with PyYAML==6.0.2 python3 products/platform/scripts/test-rstack-dev.py \
+            --bin-dir "${GITHUB_WORKSPACE}/target/debug" \
+            --scratch-parent "${RUNNER_TEMP}" \
+            --production-checks adapter
+
+  adapter-native-payment:
+    name: Registry Adapter native payment acceptance
+    needs: [changes, rust-policy]
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.adapter_native_payment == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    services:
+      postgres:
+        image: postgis/postgis@sha256:01a6a70e41e6c4467c8f55f6063555ed72db2d6662cd0d571040d42eadaeb6f6
+        env:
+          POSTGRES_DB: breg
+          POSTGRES_PASSWORD: breg_test
+          POSTGRES_USER: breg
+        options: >-
+          --health-cmd "pg_isready -U breg -d breg"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 5432/tcp
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          submodules: false
+
+      - name: Cache Cargo registry
+        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+        with:
+          shared-key: workspace-registry
+          cache-targets: false
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.11.16"
+
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24.11.0
+          cache: false
+
+      - name: Install the fixture YAML tool
+        run: sudo env DEBIAN_FRONTEND=noninteractive apt-get install --yes --no-install-recommends yq
+
+      - name: Run native payment acceptance with an owned TLS fixture
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target
+          DATABASE_PORT: ${{ job.services.postgres.ports['5432'] }}
+          POSTGRES_CONTAINER_ID: ${{ job.services.postgres.id }}
+        run: products/adapter/scripts/test-payment-native-ci.sh
+
   adapter-openbao:
     name: Registry Adapter OpenBao Transit signing
     needs: [changes, rust-policy]
@@ -2771,6 +2915,8 @@ jobs:
       - adapter-contracts
       - adapter-job-postgres
       - adapter-live-postgres
+      - adapter-native-boundaries
+      - adapter-native-payment
       - adapter-openbao
       - coordinator-postgres
       - session-gateway
@@ -5151,6 +5297,8 @@ jobs:
       - adapter-contracts
       - adapter-job-postgres
       - adapter-live-postgres
+      - adapter-native-boundaries
+      - adapter-native-payment
       - adapter-openbao
       - coordinator-postgres
       - session-gateway
@@ -5224,6 +5372,8 @@ jobs:
               "documents-postgres": "documents_postgres",
               "evidence-doctor": "evidence_doctor",
               "adapter-contracts": "adapter_contracts",
+              "adapter-native-boundaries": "adapter_native_boundaries",
+              "adapter-native-payment": "adapter_native_payment",
               "evidence-tutorials": "evidence_tutorial",
               "breg-tutorial": "breg_tutorial",
               "casework-tutorial": "casework_tutorial",

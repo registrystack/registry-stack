@@ -2046,6 +2046,36 @@ def classify(
         matches(path, *PROVISION_JOURNEY_INPUTS) for path in paths
     )
     adapter_contracts = bool(affected & (ADAPTER_PACKAGES | RSTACK_DEV_HARNESS_PACKAGES))
+    # These real-binary proofs are expensive. Select each only when one of its
+    # direct inputs changes; the scheduled and merge-group sweeps run both.
+    adapter_native_boundaries = complete or any(
+        matches(path,
+            "crates/registry-adapter/**",
+            "crates/registry-adapterctl/**",
+            "crates/registry-mcp/**",
+            "crates/registry-mcp-edge/**",
+            "crates/registry-rstack/**",
+            "crates/registry-rstack-dev/**",
+            "products/adapter/**",
+            "products/platform/scripts/test-rstack-dev.py",
+            "products/platform/examples/licensing/**",
+        ) for path in paths
+    )
+    adapter_native_payment = complete or any(
+        matches(path,
+            "crates/registry-adapter/src/payments/**",
+            "crates/registry-adapter/tests/payment_*.rs",
+            "crates/registry-coordinator/**",
+            "crates/registry-payment-*/**",
+            "products/adapter/scripts/test-payment-native.mjs",
+            "products/adapter/scripts/payment-native-support.mjs",
+            "products/adapter/scripts/test-payment-native-ci.sh",
+            "products/adapter/examples/payment-collections/**",
+            "products/adapter/packs/payment-simulator/**",
+            "products/breg/examples/payment-fee-issuance/**",
+            "tools/payment-simulator/**",
+        ) for path in paths
+    )
     # The payment host's real OpenBao Transit signing proof is heavy
     # integration: review runs it only with `ci:full`; every other event,
     # main pushes and manual runs included, runs it.
@@ -2162,6 +2192,8 @@ def classify(
         "documents_contracts": bool(affected & DOCUMENTS_PACKAGES),
         "documents_postgres": bool(affected & DOCUMENTS_POSTGRES_PACKAGES),
         "adapter_contracts": adapter_contracts,
+        "adapter_native_boundaries": adapter_native_boundaries,
+        "adapter_native_payment": adapter_native_payment,
         "adapter_openbao": adapter_openbao,
         "coordinator": "registry-coordinator" in affected,
         # The session crate's ignored tests run the generated Lua and Envoy
