@@ -149,7 +149,7 @@ impl Deployment {
             "secretProviders": {"file": {"root": root.join("secrets")}, "environment": {}},
             "database": {"runtimeUrlRef": "secret:env/RUNTIME", "migrationUrlRef": "secret:env/MIGRATION"},
             "authentication": {"oidc": {"issuers": entries}},
-            "audit": {"path": root.join("audit.ndjson"), "hashKeyRef": "secret:file/audit"},
+            "audit": {"path": root.join("audit.ndjson"), "retentionDays": 90, "hashKeyRef": "secret:file/audit"},
         });
         let loaded = RuntimeConfig::loader(declared(Posture::Development))
             .parse_str::<RuntimeConfig>(&document.to_string(), |_| None)

@@ -1137,7 +1137,7 @@ mod tests {
         };
         let key = "secret:env/CASEWORK_AUDIT_KEY";
         for accepted in [
-            serde_json::json!({"hashKeyRef": key, "path": "/var/log/casework/audit.jsonl"}),
+            serde_json::json!({"hashKeyRef": key, "path": "/var/log/casework/audit.jsonl", "retentionDays": 90}),
             serde_json::json!({"hashKeyRef": key, "destination": "file",
                 "path": "/audit.jsonl", "rotateBytes": 1_048_576, "retentionDays": 1}),
             serde_json::json!({"hashKeyRef": key, "destination": "stdout"}),
@@ -1156,6 +1156,7 @@ mod tests {
         }
         for refused in [
             serde_json::json!({"hashKeyRef": key}),
+            serde_json::json!({"hashKeyRef": key, "path": "/var/log/casework/audit.jsonl"}),
             serde_json::json!({"hashKeyRef": key, "path": "audit.jsonl"}),
             serde_json::json!({"hashKeyRef": key, "destination": "stdout", "path": "/audit.jsonl"}),
             serde_json::json!({"hashKeyRef": key, "destination": "stdout", "rotateBytes": 1_048_576}),

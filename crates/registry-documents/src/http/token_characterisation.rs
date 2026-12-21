@@ -250,6 +250,7 @@ authentication:
 {oidc}audit:
   destination: file
   path: {audit}
+  retentionDays: 90
   hashKeyRef: secret:file/audit-key
 storage:
   type: database

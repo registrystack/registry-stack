@@ -125,14 +125,14 @@ test('start accepts a development peer and preserves the caller token, key, and 
   const request = { workflow: 'decision-follow-up', "workflowRevision": "sha256:0000000000000000000000000000000000000000000000000000000000000000", input: { record: 'case-42', priority: 2 } };
 
   assert.deepEqual(
-    await client.start('one-call-secret', 'admission 42', request),
+    await client.start('one-call-secret', 'admission-42', request),
     { kind: 'complete', value: STATUS },
   );
   assert.equal(requests.length, 1);
   assert.equal(requests[0].method, 'POST');
   assert.equal(requests[0].path, '/v1/runs');
   assert.equal(requests[0].headers.authorization, 'Bearer one-call-secret');
-  assert.equal(requests[0].headers['idempotency-key'], 'admission 42');
+  assert.equal(requests[0].headers['idempotency-key'], 'admission-42');
   assert.equal(requests[0].headers['content-type'], 'application/json');
   assert.deepEqual(JSON.parse(requests[0].body), request);
 });
@@ -748,12 +748,12 @@ test('an unknown admission outcome is resent under the same key and body', async
   const client = new CoordinatorClient({ baseUrl });
   const request = { workflow: 'decision-follow-up', "workflowRevision": "sha256:0000000000000000000000000000000000000000000000000000000000000000", input: { record: 'case-42' } };
 
-  assert.deepEqual(await client.start('one-call-secret', 'admission 42', request), { kind: 'complete', value: STATUS });
+  assert.deepEqual(await client.start('one-call-secret', 'admission-42', request), { kind: 'complete', value: STATUS });
   assert.equal(requests.length, 2);
   for (const sent of requests) {
     assert.equal(sent.method, 'POST');
     assert.equal(sent.path, '/v1/runs');
-    assert.equal(sent.headers['idempotency-key'], 'admission 42');
+    assert.equal(sent.headers['idempotency-key'], 'admission-42');
     assert.equal(sent.body, requests[0].body);
   }
 });
