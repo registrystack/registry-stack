@@ -47,7 +47,6 @@ use crate::engine::effective_contract::{
     UNAVAILABLE_PROBLEM_CODE, WELL_KNOWN_PATH,
 };
 use crate::engine::envelope::CompiledEnvelope;
-use crate::engine::exchange::MAX_IDEMPOTENCY_KEY_BYTES;
 use crate::engine::exchange::{
     Exchange, CONTINUATION_PROPERTY, FILTERS_PROPERTY, NEXT_CONTINUATION_PROPERTY, PAGE_SIZE_HEADER,
 };
@@ -1709,7 +1708,7 @@ async fn answer(
                              such as Idempotency-Key: \"0b7d4c2e-1f3a-4e5b-9c6d-7e8f9a0b1c2d\"",
                         )
                 } else {
-                    Refusal::invalid_field("the Idempotency-Key header is absent or invalid")
+                    Refusal::invalid_request("the Idempotency-Key header is absent or invalid")
                 },
             )
             .await;
@@ -4621,9 +4620,7 @@ async fn audited_internal_failure(
 }
 
 fn idempotency_key(headers: &HeaderMap) -> Option<&str> {
-    headers.get("idempotency-key")?.to_str().ok().filter(|key| {
-        !key.is_empty() && key.len() <= MAX_IDEMPOTENCY_KEY_BYTES && !key.contains('\0')
-    })
+    registry_platform_httpsec::extract_idempotency_key(headers).ok()
 }
 
 /// Bind the key to the exact governed artifact revision and validated write

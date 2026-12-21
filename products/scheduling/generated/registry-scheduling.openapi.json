@@ -1599,6 +1599,7 @@
               "hook.unavailable",
               "horizon.outside",
               "idempotency.expired",
+              "idempotency.key-invalid",
               "idempotency.key-reused",
               "location.closed",
               "operation.not-authorized",
@@ -1612,6 +1613,7 @@
               "receipt.unresolved",
               "request.body-too-large",
               "request.invalid",
+              "request.limit-out-of-range",
               "request.method-not-allowed",
               "request.not-found",
               "request.unprocessable",
@@ -2133,6 +2135,33 @@
           }
         ]
       },
+      "ProblemIdempotencyKeyInvalid": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Problem"
+          },
+          {
+            "properties": {
+              "code": {
+                "const": "idempotency.key-invalid"
+              },
+              "detail": {
+                "const": "Supply one Idempotency-Key header of 1 to 256 visible ASCII bytes."
+              },
+              "status": {
+                "const": 400
+              },
+              "title": {
+                "const": "Idempotency key invalid"
+              },
+              "type": {
+                "const": "https://id.registrystack.org/problems/registry-scheduling/idempotency/key-invalid"
+              }
+            },
+            "type": "object"
+          }
+        ]
+      },
       "ProblemIdempotencyKeyReused": {
         "allOf": [
           {
@@ -2478,6 +2507,33 @@
               },
               "type": {
                 "const": "https://id.registrystack.org/problems/registry-scheduling/request/invalid"
+              }
+            },
+            "type": "object"
+          }
+        ]
+      },
+      "ProblemRequestLimitOutOfRange": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Problem"
+          },
+          {
+            "properties": {
+              "code": {
+                "const": "request.limit-out-of-range"
+              },
+              "detail": {
+                "const": "The limit query parameter must be between 1 and 200."
+              },
+              "status": {
+                "const": 400
+              },
+              "title": {
+                "const": "Limit out of range"
+              },
+              "type": {
+                "const": "https://id.registrystack.org/problems/registry-scheduling/request/limit-out-of-range"
               }
             },
             "type": "object"
@@ -3253,12 +3309,15 @@
                     },
                     {
                       "$ref": "#/components/schemas/ProblemCursorInvalid"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemRequestLimitOutOfRange"
                     }
                   ]
                 }
               }
             },
-            "description": "Problem response: call-context.invalid, request.invalid, cursor.invalid",
+            "description": "Problem response: call-context.invalid, request.invalid, cursor.invalid, request.limit-out-of-range",
             "headers": {
               "cache-control": {
                 "$ref": "#/components/headers/CacheControlHeader"
@@ -3431,7 +3490,7 @@
             "name": "Idempotency-Key",
             "required": true,
             "schema": {
-              "maxLength": 128,
+              "maxLength": 256,
               "minLength": 1,
               "pattern": "^[!-~]+$",
               "type": "string"
@@ -3477,12 +3536,15 @@
                     },
                     {
                       "$ref": "#/components/schemas/ProblemRequestInvalid"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemIdempotencyKeyInvalid"
                     }
                   ]
                 }
               }
             },
-            "description": "Problem response: call-context.invalid, request.invalid",
+            "description": "Problem response: call-context.invalid, request.invalid, idempotency.key-invalid",
             "headers": {
               "cache-control": {
                 "$ref": "#/components/headers/CacheControlHeader"
@@ -3821,7 +3883,7 @@
             "name": "Idempotency-Key",
             "required": true,
             "schema": {
-              "maxLength": 128,
+              "maxLength": 256,
               "minLength": 1,
               "pattern": "^[!-~]+$",
               "type": "string"
@@ -3867,12 +3929,15 @@
                     },
                     {
                       "$ref": "#/components/schemas/ProblemRequestInvalid"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemIdempotencyKeyInvalid"
                     }
                   ]
                 }
               }
             },
-            "description": "Problem response: call-context.invalid, request.invalid",
+            "description": "Problem response: call-context.invalid, request.invalid, idempotency.key-invalid",
             "headers": {
               "cache-control": {
                 "$ref": "#/components/headers/CacheControlHeader"
@@ -4283,7 +4348,7 @@
             "name": "Idempotency-Key",
             "required": true,
             "schema": {
-              "maxLength": 128,
+              "maxLength": 256,
               "minLength": 1,
               "pattern": "^[!-~]+$",
               "type": "string"
@@ -4339,12 +4404,15 @@
                     },
                     {
                       "$ref": "#/components/schemas/ProblemRequestInvalid"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemIdempotencyKeyInvalid"
                     }
                   ]
                 }
               }
             },
-            "description": "Problem response: call-context.invalid, request.invalid",
+            "description": "Problem response: call-context.invalid, request.invalid, idempotency.key-invalid",
             "headers": {
               "cache-control": {
                 "$ref": "#/components/headers/CacheControlHeader"
@@ -4595,7 +4663,7 @@
             "name": "Idempotency-Key",
             "required": true,
             "schema": {
-              "maxLength": 128,
+              "maxLength": 256,
               "minLength": 1,
               "pattern": "^[!-~]+$",
               "type": "string"
@@ -4651,12 +4719,15 @@
                     },
                     {
                       "$ref": "#/components/schemas/ProblemRequestInvalid"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemIdempotencyKeyInvalid"
                     }
                   ]
                 }
               }
             },
-            "description": "Problem response: call-context.invalid, request.invalid",
+            "description": "Problem response: call-context.invalid, request.invalid, idempotency.key-invalid",
             "headers": {
               "cache-control": {
                 "$ref": "#/components/headers/CacheControlHeader"
@@ -4976,12 +5047,15 @@
                     },
                     {
                       "$ref": "#/components/schemas/ProblemCursorInvalid"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemRequestLimitOutOfRange"
                     }
                   ]
                 }
               }
             },
-            "description": "Problem response: call-context.invalid, request.invalid, cursor.invalid",
+            "description": "Problem response: call-context.invalid, request.invalid, cursor.invalid, request.limit-out-of-range",
             "headers": {
               "cache-control": {
                 "$ref": "#/components/headers/CacheControlHeader"
@@ -5159,7 +5233,7 @@
             "name": "Idempotency-Key",
             "required": true,
             "schema": {
-              "maxLength": 128,
+              "maxLength": 256,
               "minLength": 1,
               "pattern": "^[!-~]+$",
               "type": "string"
@@ -5215,12 +5289,15 @@
                     },
                     {
                       "$ref": "#/components/schemas/ProblemRequestInvalid"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemIdempotencyKeyInvalid"
                     }
                   ]
                 }
               }
             },
-            "description": "Problem response: call-context.invalid, request.invalid",
+            "description": "Problem response: call-context.invalid, request.invalid, idempotency.key-invalid",
             "headers": {
               "cache-control": {
                 "$ref": "#/components/headers/CacheControlHeader"
@@ -5631,12 +5708,15 @@
                     },
                     {
                       "$ref": "#/components/schemas/ProblemCursorInvalid"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemRequestLimitOutOfRange"
                     }
                   ]
                 }
               }
             },
-            "description": "Problem response: call-context.invalid, request.invalid, cursor.invalid",
+            "description": "Problem response: call-context.invalid, request.invalid, cursor.invalid, request.limit-out-of-range",
             "headers": {
               "cache-control": {
                 "$ref": "#/components/headers/CacheControlHeader"
@@ -6325,7 +6405,7 @@
             "name": "Idempotency-Key",
             "required": true,
             "schema": {
-              "maxLength": 128,
+              "maxLength": 256,
               "minLength": 1,
               "pattern": "^[!-~]+$",
               "type": "string"
@@ -6371,12 +6451,15 @@
                     },
                     {
                       "$ref": "#/components/schemas/ProblemRequestInvalid"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemIdempotencyKeyInvalid"
                     }
                   ]
                 }
               }
             },
-            "description": "Problem response: call-context.invalid, request.invalid",
+            "description": "Problem response: call-context.invalid, request.invalid, idempotency.key-invalid",
             "headers": {
               "cache-control": {
                 "$ref": "#/components/headers/CacheControlHeader"
@@ -6982,12 +7065,15 @@
                     },
                     {
                       "$ref": "#/components/schemas/ProblemCursorInvalid"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemRequestLimitOutOfRange"
                     }
                   ]
                 }
               }
             },
-            "description": "Problem response: call-context.invalid, request.invalid, cursor.invalid",
+            "description": "Problem response: call-context.invalid, request.invalid, cursor.invalid, request.limit-out-of-range",
             "headers": {
               "cache-control": {
                 "$ref": "#/components/headers/CacheControlHeader"
@@ -7211,12 +7297,15 @@
                     },
                     {
                       "$ref": "#/components/schemas/ProblemCursorInvalid"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemRequestLimitOutOfRange"
                     }
                   ]
                 }
               }
             },
-            "description": "Problem response: call-context.invalid, request.invalid, cursor.invalid",
+            "description": "Problem response: call-context.invalid, request.invalid, cursor.invalid, request.limit-out-of-range",
             "headers": {
               "cache-control": {
                 "$ref": "#/components/headers/CacheControlHeader"
@@ -7560,13 +7649,16 @@
                       "$ref": "#/components/schemas/ProblemCursorInvalid"
                     },
                     {
+                      "$ref": "#/components/schemas/ProblemRequestLimitOutOfRange"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
                     }
                   ]
                 }
               }
             },
-            "description": "Problem response: call-context.invalid, request.invalid, cursor.invalid, access-profile.ambiguous",
+            "description": "Problem response: call-context.invalid, request.invalid, cursor.invalid, request.limit-out-of-range, access-profile.ambiguous",
             "headers": {
               "cache-control": {
                 "$ref": "#/components/headers/CacheControlHeader"
@@ -7790,12 +7882,15 @@
                     },
                     {
                       "$ref": "#/components/schemas/ProblemCursorInvalid"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemRequestLimitOutOfRange"
                     }
                   ]
                 }
               }
             },
-            "description": "Problem response: call-context.invalid, request.invalid, cursor.invalid",
+            "description": "Problem response: call-context.invalid, request.invalid, cursor.invalid, request.limit-out-of-range",
             "headers": {
               "cache-control": {
                 "$ref": "#/components/headers/CacheControlHeader"
@@ -8198,12 +8293,15 @@
                     },
                     {
                       "$ref": "#/components/schemas/ProblemCursorInvalid"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemRequestLimitOutOfRange"
                     }
                   ]
                 }
               }
             },
-            "description": "Problem response: call-context.invalid, request.invalid, cursor.invalid",
+            "description": "Problem response: call-context.invalid, request.invalid, cursor.invalid, request.limit-out-of-range",
             "headers": {
               "cache-control": {
                 "$ref": "#/components/headers/CacheControlHeader"

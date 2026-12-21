@@ -1151,17 +1151,8 @@ fn bounded_reason(reason: Option<&str>) -> Result<(), HttpError> {
 /// The idempotency key every mutating command carries: present, bounded, and
 /// graphical, so it can never smuggle a header-breaking byte.
 fn idempotency_key(headers: &HeaderMap) -> Result<&str, HttpError> {
-    let value = headers
-        .get(IDEMPOTENCY_KEY_HEADER)
-        .and_then(|value| value.to_str().ok())
-        .filter(|value| !value.is_empty())
-        .ok_or(HttpError::plain(ProblemCode::RequestInvalid))?;
-    if value.len() > MAXIMUM_IDEMPOTENCY_KEY_BYTES
-        || !value.bytes().all(|byte| byte.is_ascii_graphic())
-    {
-        return Err(HttpError::plain(ProblemCode::RequestInvalid));
-    }
-    Ok(value)
+    registry_platform_httpsec::extract_idempotency_key(headers)
+        .map_err(|_| HttpError::plain(ProblemCode::IdempotencyKeyInvalid))
 }
 
 #[derive(Clone)]
@@ -2549,21 +2540,33 @@ mod tests {
         assert!(matches!(
             idempotency_key(&HeaderMap::new()),
             Err(HttpError {
-                problem: ProblemCode::RequestInvalid,
+                problem: ProblemCode::IdempotencyKeyInvalid,
+                ..
+            })
+        ));
+        let mut duplicate = headers_with(IDEMPOTENCY_KEY_HEADER, "hold-1");
+        duplicate.append(
+            IDEMPOTENCY_KEY_HEADER,
+            axum::http::HeaderValue::from_static("hold-2"),
+        );
+        assert!(matches!(
+            idempotency_key(&duplicate),
+            Err(HttpError {
+                problem: ProblemCode::IdempotencyKeyInvalid,
                 ..
             })
         ));
         assert!(matches!(
             idempotency_key(&headers_with(IDEMPOTENCY_KEY_HEADER, "")),
             Err(HttpError {
-                problem: ProblemCode::RequestInvalid,
+                problem: ProblemCode::IdempotencyKeyInvalid,
                 ..
             })
         ));
         assert!(matches!(
             idempotency_key(&headers_with(IDEMPOTENCY_KEY_HEADER, "a key with spaces")),
             Err(HttpError {
-                problem: ProblemCode::RequestInvalid,
+                problem: ProblemCode::IdempotencyKeyInvalid,
                 ..
             })
         ));
@@ -2571,10 +2574,15 @@ mod tests {
         assert!(matches!(
             idempotency_key(&headers_with(IDEMPOTENCY_KEY_HEADER, &oversized)),
             Err(HttpError {
-                problem: ProblemCode::RequestInvalid,
+                problem: ProblemCode::IdempotencyKeyInvalid,
                 ..
             })
         ));
+        let maximum = "k".repeat(MAXIMUM_IDEMPOTENCY_KEY_BYTES);
+        assert_eq!(
+            idempotency_key(&headers_with(IDEMPOTENCY_KEY_HEADER, &maximum)).unwrap(),
+            maximum.as_str()
+        );
         assert_eq!(
             idempotency_key(&headers_with(IDEMPOTENCY_KEY_HEADER, "hold-7")).unwrap(),
             "hold-7"

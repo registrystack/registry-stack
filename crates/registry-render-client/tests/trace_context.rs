@@ -60,10 +60,10 @@ async fn trace_context_is_isolated_across_render_and_seal_calls() {
     let cleared = second.with_trace_context(None);
 
     let (render, seal, default_render, cleared_seal) = tokio::join!(
-        first.render(&token, "receipt", &request, Some("first")),
-        second.seal(&token, "receipt", &request, Some("second")),
-        client.render(&token, "receipt", &request, Some("default")),
-        cleared.seal(&token, "receipt", &request, Some("cleared")),
+        first.render(&token, "receipt", &request),
+        second.seal(&token, "receipt", &request),
+        client.render(&token, "receipt", &request),
+        cleared.seal(&token, "receipt", &request),
     );
     for error in [
         render.unwrap_err(),
@@ -78,26 +78,25 @@ async fn trace_context_is_isolated_across_render_and_seal_calls() {
         );
     }
 
-    let mut pending = BTreeMap::from([
-        ("first", ("/v1/render/receipt", Some(FIRST))),
-        ("second", ("/v1/seal/receipt", Some(SECOND))),
-        ("default", ("/v1/render/receipt", None)),
-        ("cleared", ("/v1/seal/receipt", None)),
-    ]);
+    let mut seen = BTreeMap::new();
     while let Ok((uri, headers)) = received.try_recv() {
-        let key = headers["idempotency-key"].to_str().unwrap();
-        let (path, expected) = pending
-            .remove(key)
-            .expect("one exchange per correlation key");
-        assert_eq!(uri.path(), path);
+        assert!(!headers.contains_key("idempotency-key"));
         assert!(!headers.contains_key("tracestate"));
         let mut parents = headers.get_all("traceparent").iter();
-        assert_eq!(
-            parents.next().map(|value| value.to_str().unwrap()),
-            expected
-        );
+        let traceparent = parents
+            .next()
+            .map(|value| value.to_str().unwrap().to_owned());
         assert!(parents.next().is_none());
+        *seen.entry((uri.path().to_owned(), traceparent)).or_insert(0usize) += 1;
     }
-    assert!(pending.is_empty());
+    assert_eq!(
+        seen,
+        BTreeMap::from([
+            (("/v1/render/receipt".to_owned(), Some(FIRST.to_owned())), 1),
+            (("/v1/seal/receipt".to_owned(), Some(SECOND.to_owned())), 1),
+            (("/v1/render/receipt".to_owned(), None), 1),
+            (("/v1/seal/receipt".to_owned(), None), 1),
+        ])
+    );
     server.abort();
 }

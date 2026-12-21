@@ -427,7 +427,7 @@ impl ProblemCode {
                 "The expected workflow revision differs from the active revision or the original admission."
             }
             Self::IdempotencyKeyInvalid => {
-                "Supply an Idempotency-Key header of 1 to 256 bytes."
+                "Supply an Idempotency-Key header of 1 to 256 visible ASCII bytes."
             }
             Self::IdempotencyKeyReused => {
                 "This request does not match the start recorded for this key. To recover the run, use the original caller, workflow, revision, input and idempotency key. If acting for a party, use the same actor and party. A new key can start a second run."

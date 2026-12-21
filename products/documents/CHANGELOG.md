@@ -15,6 +15,10 @@
   discard still works. A changed `attemptTimeoutMilliseconds` or
   `maximumAttempts` applies to later events and blocks nothing. Deliveries
   captured by v0.60.0 are read the same way (#3420).
+- BREAKING: `Idempotency-Key` now accepts 1 to 256 visible ASCII bytes
+  (`0x21..=0x7e`), rejects duplicate headers, and answers `400
+  idempotency.key-invalid`.
+
 - BREAKING: Drain Document Store and apply migrations 103 and 104 together.
   Migration `0104_verification_job_part.sql` records each
   finalized version's current verification job part on

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- BREAKING: `Idempotency-Key` now accepts 1 to 256 visible ASCII bytes
+  (`0x21..=0x7e`), rejects duplicate headers, and answers `400
+  idempotency.key-invalid`. Apply migration `0104_idempotency_key_length.sql` to
+  widen `messaging_idempotency.idempotency_key` to 256 bytes.
+
 - When the issuer network policy refuses an issuer or a `jwksSource.uri`, the startup refusal now names the endpoint and the fix instead of only saying the OIDC issuer could not be initialized. A `jwksSource.uri` on a cloud metadata or link-local address now refuses startup instead of the first key fetch (#2138).
 - The Messaging dispatch worker now runs lapsed-lease recovery and
   undispatched-message expiry sweeps on the shared periodic maintenance cadence

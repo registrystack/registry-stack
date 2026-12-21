@@ -34,6 +34,7 @@ pub const HOLD_RELEASED_PROBLEM: &str = "hold.released";
 pub const HORIZON_OUTSIDE_PROBLEM: &str = "horizon.outside";
 pub const HOOK_UNAVAILABLE_PROBLEM: &str = "hook.unavailable";
 pub const IDEMPOTENCY_EXPIRED_PROBLEM: &str = "idempotency.expired";
+pub const IDEMPOTENCY_KEY_INVALID_PROBLEM: &str = "idempotency.key-invalid";
 pub const IDEMPOTENCY_KEY_REUSED_PROBLEM: &str = "idempotency.key-reused";
 pub const LOCATION_CLOSED_PROBLEM: &str = "location.closed";
 pub const OPERATION_NOT_AUTHORIZED_PROBLEM: &str = "operation.not-authorized";
@@ -47,6 +48,7 @@ pub const PROFILE_NOT_AUTHORIZED_PROBLEM: &str = "profile.not-authorized";
 pub const RECEIPT_UNRESOLVED_PROBLEM: &str = "receipt.unresolved";
 pub const REQUEST_BODY_TOO_LARGE_PROBLEM: &str = "request.body-too-large";
 pub const REQUEST_INVALID_PROBLEM: &str = "request.invalid";
+pub const REQUEST_LIMIT_OUT_OF_RANGE_PROBLEM: &str = "request.limit-out-of-range";
 pub const REQUEST_METHOD_NOT_ALLOWED_PROBLEM: &str = "request.method-not-allowed";
 pub const REQUEST_NOT_FOUND_PROBLEM: &str = "request.not-found";
 pub const REQUEST_UNPROCESSABLE_PROBLEM: &str = "request.unprocessable";
@@ -76,6 +78,7 @@ pub enum ProblemCode {
     HookUnavailable,
     HorizonOutside,
     IdempotencyExpired,
+    IdempotencyKeyInvalid,
     IdempotencyKeyReused,
     LocationClosed,
     OperationNotAuthorized,
@@ -89,6 +92,7 @@ pub enum ProblemCode {
     ReceiptUnresolved,
     RequestBodyTooLarge,
     RequestInvalid,
+    RequestLimitOutOfRange,
     RequestMethodNotAllowed,
     RequestNotFound,
     RequestUnprocessable,
@@ -119,6 +123,7 @@ impl ProblemCode {
         Self::HookUnavailable,
         Self::HorizonOutside,
         Self::IdempotencyExpired,
+        Self::IdempotencyKeyInvalid,
         Self::IdempotencyKeyReused,
         Self::LocationClosed,
         Self::OperationNotAuthorized,
@@ -132,6 +137,7 @@ impl ProblemCode {
         Self::ReceiptUnresolved,
         Self::RequestBodyTooLarge,
         Self::RequestInvalid,
+        Self::RequestLimitOutOfRange,
         Self::RequestMethodNotAllowed,
         Self::RequestNotFound,
         Self::RequestUnprocessable,
@@ -162,6 +168,7 @@ impl ProblemCode {
             Self::HorizonOutside => HORIZON_OUTSIDE_PROBLEM,
             Self::HookUnavailable => HOOK_UNAVAILABLE_PROBLEM,
             Self::IdempotencyExpired => IDEMPOTENCY_EXPIRED_PROBLEM,
+            Self::IdempotencyKeyInvalid => IDEMPOTENCY_KEY_INVALID_PROBLEM,
             Self::IdempotencyKeyReused => IDEMPOTENCY_KEY_REUSED_PROBLEM,
             Self::LocationClosed => LOCATION_CLOSED_PROBLEM,
             Self::OperationNotAuthorized => OPERATION_NOT_AUTHORIZED_PROBLEM,
@@ -175,6 +182,7 @@ impl ProblemCode {
             Self::ReceiptUnresolved => RECEIPT_UNRESOLVED_PROBLEM,
             Self::RequestBodyTooLarge => REQUEST_BODY_TOO_LARGE_PROBLEM,
             Self::RequestInvalid => REQUEST_INVALID_PROBLEM,
+            Self::RequestLimitOutOfRange => REQUEST_LIMIT_OUT_OF_RANGE_PROBLEM,
             Self::RequestMethodNotAllowed => REQUEST_METHOD_NOT_ALLOWED_PROBLEM,
             Self::RequestNotFound => REQUEST_NOT_FOUND_PROBLEM,
             Self::RequestUnprocessable => REQUEST_UNPROCESSABLE_PROBLEM,
@@ -215,7 +223,9 @@ impl ProblemCode {
             Self::AccessProfileAmbiguous
             | Self::CallContextInvalid
             | Self::CursorInvalid
-            | Self::RequestInvalid => 400,
+            | Self::IdempotencyKeyInvalid
+            | Self::RequestInvalid
+            | Self::RequestLimitOutOfRange => 400,
             Self::AuthenticationRefused | Self::PlatformTaskGrantDevelopmentAssertion => 401,
             Self::ActingForUnsupported
             | Self::GrantLifetimeTooLong
@@ -271,6 +281,7 @@ impl ProblemCode {
             Self::HookUnavailable => "Hook unavailable",
             Self::HorizonOutside => "Start outside the booking horizon",
             Self::IdempotencyExpired => "Idempotency window expired",
+            Self::IdempotencyKeyInvalid => "Idempotency key invalid",
             Self::IdempotencyKeyReused => "Idempotency key reused",
             Self::LocationClosed => "Location closed",
             Self::OperationNotAuthorized => "Operation not authorized",
@@ -283,6 +294,7 @@ impl ProblemCode {
             Self::ReceiptUnresolved => "Original receipt unresolved",
             Self::RequestBodyTooLarge => "Payload too large",
             Self::RequestInvalid => "Request invalid",
+            Self::RequestLimitOutOfRange => "Limit out of range",
             Self::RequestMethodNotAllowed => "Method not allowed",
             Self::RequestNotFound => "Route not found",
             Self::RequestUnprocessable => "Request unprocessable",
@@ -344,6 +356,9 @@ impl ProblemCode {
             Self::IdempotencyExpired => {
                 "The stored response for this idempotency key has expired. For an appointment command, read the appointment by its external reference or its identifier to learn the original outcome before choosing a new key. A hold cannot be read and expires on its own, so start a new request."
             }
+            Self::IdempotencyKeyInvalid => {
+                "Supply one Idempotency-Key header of 1 to 256 visible ASCII bytes."
+            }
             Self::IdempotencyKeyReused => {
                 "This idempotency key was used for a different request."
             }
@@ -374,6 +389,9 @@ impl ProblemCode {
             Self::ReceiptUnresolved => "No retained success receipt matches this caller, key, and original request. The original outcome remains unknown; this is not evidence that no effect occurred.",
             Self::RequestBodyTooLarge => "The request body exceeds the accepted size.",
             Self::RequestInvalid => "The request could not be read as a Scheduling request.",
+            Self::RequestLimitOutOfRange => {
+                "The limit query parameter must be between 1 and 200."
+            }
             Self::RequestMethodNotAllowed => "The route exists but not for this method.",
             Self::RequestNotFound => "The requested route does not exist.",
             Self::RequestUnprocessable => "The request body could not be processed.",
@@ -407,7 +425,7 @@ mod tests {
 
     #[test]
     fn the_vocabulary_is_complete_and_closed() {
-        assert_eq!(ProblemCode::ALL.len(), 38);
+        assert_eq!(ProblemCode::ALL.len(), 40);
         assert_eq!(
             ProblemCode::from_code("call-context.invalid")
                 .unwrap()

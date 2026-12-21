@@ -251,8 +251,8 @@ class GeneratedOpenApiTests(unittest.TestCase):
             self.assertEqual(entry["title"], properties["title"]["const"])
             self.assertEqual(entry["description"], properties["detail"]["const"])
             self.assertEqual(entry["httpStatuses"][0], properties["status"]["const"])
-        self.assertEqual(38, len(self.contract["entries"]))
-        self.assertEqual(89, len(self.openapi["components"]["schemas"]))
+        self.assertEqual(40, len(self.contract["entries"]))
+        self.assertEqual(91, len(self.openapi["components"]["schemas"]))
 
     def test_every_operation_answers_exactly_the_problems_it_was_mapped(self) -> None:
         for key, expected in GENERATOR.OPERATION_PROBLEMS.items():
@@ -497,7 +497,7 @@ class GeneratedOpenApiTests(unittest.TestCase):
             ("POST", "/v1/appointments/{appointment_id}/cancel"),
             ("PUT", "/v1/appointments/{appointment_id}/attendance"),
         }
-        schema = {"type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[!-~]+$"}
+        schema = {"type": "string", "minLength": 1, "maxLength": 256, "pattern": "^[!-~]+$"}
         for key in GENERATOR.ROUTE_HANDLERS:
             names = {item["name"] for item in operation(self.openapi, key)["parameters"]}
             self.assertEqual(key in expected, "Idempotency-Key" in names, key)
@@ -1015,9 +1015,9 @@ class GeneratedOpenApiTests(unittest.TestCase):
         http = GENERATOR.production_source(ROOT, GENERATOR.HTTP_SOURCE)
         httpsec = GENERATOR.production_source(ROOT, GENERATOR.HTTPSEC_SOURCE)
         self.assertIn('pub const IDEMPOTENCY_KEY_HEADER: &str = "idempotency-key";', naming)
-        self.assertIn("pub const MAXIMUM_IDEMPOTENCY_KEY_BYTES: usize = 128;", naming)
-        self.assertIn("byte.is_ascii_graphic()", http)
-        self.assertIn("value.len() > MAXIMUM_IDEMPOTENCY_KEY_BYTES", http)
+        self.assertIn("pub const MAXIMUM_IDEMPOTENCY_KEY_BYTES: usize = 256;", naming)
+        self.assertIn("registry_platform_httpsec::extract_idempotency_key(headers)", http)
+        self.assertIn("ProblemCode::IdempotencyKeyInvalid", http)
         self.assertIn("pub const CURSOR_LIFETIME_MINUTES: i64 = 15;", cursors)
         self.assertIn("const MAXIMUM_CURSOR_BYTES: usize = 256;", cursors)
         self.assertIn("pub const DEFAULT_PAGE_LIMIT: usize = 50;", service)
@@ -1062,7 +1062,7 @@ class GeneratedOpenApiTests(unittest.TestCase):
         self.assertNotIn("failedCheck", ambiguous["properties"])
         self.assertEqual(["code", "detail", "status", "title", "traceId", "type"],
                          sorted(problem["required"]))
-        self.assertEqual(38, len(problem["properties"]["code"]["enum"]))
+        self.assertEqual(40, len(problem["properties"]["code"]["enum"]))
         httpsec = GENERATOR.production_source(ROOT, GENERATOR.HTTPSEC_SOURCE)
         http = GENERATOR.production_source(ROOT, GENERATOR.HTTP_SOURCE)
         body = GENERATOR.rust_struct_fields(httpsec, "ProblemBody")

@@ -113,24 +113,17 @@ class RenderClient {
     try { this.native = new native.RenderClient(sanitize(config, 'configuration')); }
     catch (error) { throw normalized(error, 'configuration'); }
   }
-  // `correlationKey` is optional: 1 to 128 visible ASCII characters, sent as
-  // `Idempotency-Key` and checked when echoed. It is not a deduplication
-  // promise, and neither method resends.
-  async render(tokenOrProvider, documentType, request, correlationKey) {
-    return this.#exchange('render', tokenOrProvider, documentType, request, correlationKey);
+  async render(tokenOrProvider, documentType, request) {
+    return this.#exchange('render', tokenOrProvider, documentType, request);
   }
-  async seal(tokenOrProvider, documentType, request, correlationKey) {
-    return this.#exchange('seal', tokenOrProvider, documentType, request, correlationKey);
+  async seal(tokenOrProvider, documentType, request) {
+    return this.#exchange('seal', tokenOrProvider, documentType, request);
   }
-  async #exchange(method, tokenOrProvider, documentType, request, correlationKey) {
+  async #exchange(method, tokenOrProvider, documentType, request) {
     try {
       request = sanitize(request, 'invalid-request');
       if (typeof documentType !== 'string') throw normalized({}, 'invalid-request');
-      if (correlationKey !== undefined && typeof correlationKey !== 'string') {
-        throw normalized({}, 'invalid-request');
-      }
       native.validateRenderRequest(documentType, request);
-      native.validateCorrelationKey(correlationKey);
     } catch (error) { throw normalized(error, 'invalid-request'); }
     // Providers own token-acquisition failures, including the shared OAuth
     // helper's typed classification. Preserve it for caller recovery.
@@ -140,7 +133,7 @@ class RenderClient {
       token = await tokenOrProvider.bearerToken();
     } else throw normalized({}, 'invalid-request');
     if (typeof token !== 'string') throw normalized({}, 'invalid-request');
-    try { return await this.native[method](token, documentType, request, correlationKey); }
+    try { return await this.native[method](token, documentType, request); }
     catch (error) { throw normalized(error, 'protocol'); }
   }
 }
