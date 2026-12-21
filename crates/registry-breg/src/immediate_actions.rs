@@ -1578,7 +1578,7 @@ fn derive_input_rules(
     let mut derived_allow: BTreeMap<String, Vec<registry_platform_predicate::PredicateExpr>> =
         BTreeMap::new();
     for effect in effects {
-        if !matches!(effect.operation, Operation::Create | Operation::Patch) {
+        if effect.operation != Operation::Create {
             continue;
         }
         let Some(target_entity) = entities.get(&effect.target.entity_id) else {
@@ -1640,15 +1640,44 @@ fn derive_input_rules(
     all_inputs
         .into_iter()
         .map(|id| {
-            let req = derived_req
-                .remove(&id)
-                .and_then(crate::predicate::site::combine_predicates_all_of);
+            let req = derived_req.remove(&id).and_then(combine_predicates_any_of);
             let allow = derived_allow
                 .remove(&id)
                 .and_then(crate::predicate::site::combine_predicates_all_of);
             (id, (req, allow))
         })
         .collect()
+}
+
+/// Combine derived `requiredWhen` predicates across `create` effects with
+/// `anyOf`, flattening top-level `anyOf` groups and deduplicating structurally
+/// identical canonicalized clauses.
+fn combine_predicates_any_of(
+    exprs: Vec<registry_platform_predicate::PredicateExpr>,
+) -> Option<registry_platform_predicate::PredicateExpr> {
+    let mut seen = BTreeSet::new();
+    let mut unique = Vec::new();
+    for expr in exprs {
+        let clauses = match expr {
+            registry_platform_predicate::PredicateExpr::AnyOf(items) => items,
+            single => vec![single],
+        };
+        for clause in clauses {
+            let canonical = clause.canonicalized();
+            let key = serde_json::to_string(&crate::predicate::site::canonical_predicate_value(
+                &canonical,
+            ))
+            .unwrap_or_default();
+            if seen.insert(key) {
+                unique.push(canonical);
+            }
+        }
+    }
+    match unique.len() {
+        0 => None,
+        1 => unique.pop(),
+        _ => Some(registry_platform_predicate::PredicateExpr::AnyOf(unique)),
+    }
 }
 
 fn compile_additional_forms(

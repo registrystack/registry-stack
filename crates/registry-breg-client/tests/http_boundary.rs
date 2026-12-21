@@ -49,6 +49,7 @@ enum Mode {
     MissingEtag,
     BadEtag,
     DuplicateEtag,
+    ActionsEtag,
     CollectionEtag,
     MismatchedContinuation,
     CursorBytes(usize),
@@ -198,6 +199,8 @@ fn happy_response(request: &CapturedRequest, mode: Mode) -> Response<Body> {
 
     let collection = request.method == "GET" && path.ends_with("/v1/records/companies");
     let json_ld = request.accept.as_deref() == Some("application/ld+json");
+    let is_get = request.method == "GET" && path.ends_with(RECORD_ID);
+    let include_actions = is_get && request.uri.contains("include=actions");
     let mut document = if collection {
         json!({
             "items": [record()],
@@ -207,6 +210,18 @@ fn happy_response(request: &CapturedRequest, mode: Mode) -> Response<Body> {
     } else {
         json!({"data": record(), "meta": meta()})
     };
+    if include_actions {
+        document["actions"] = json!([
+            {
+                "action": "approve",
+                "kind": "immediate",
+                "availability": {
+                    "available": true,
+                    "checked": ["guards", "plan"],
+                }
+            }
+        ]);
+    }
     if collection {
         if let Mode::CursorBytes(bytes) = mode {
             document["pageInfo"]["nextCursor"] = if request.uri.contains("cursor=") {
@@ -272,8 +287,14 @@ fn happy_response(request: &CapturedRequest, mode: Mode) -> Response<Body> {
                 .insert("link", PROFILE_LINK.parse().expect("profile link"));
         }
     }
-    let is_get = path.ends_with(RECORD_ID);
-    if is_get && !matches!(mode, Mode::MissingEtag | Mode::BadEtag) {
+    if include_actions {
+        wire.headers_mut()
+            .insert("cache-control", "no-store".parse().expect("cache policy"));
+    }
+    if is_get
+        && !matches!(mode, Mode::MissingEtag | Mode::BadEtag)
+        && (!include_actions || matches!(mode, Mode::ActionsEtag))
+    {
         wire.headers_mut()
             .insert("etag", SERVER_ETAG.parse().expect("server etag"));
     }
@@ -1110,6 +1131,55 @@ async fn breg_refusal_identifies_the_development_peer() {
     let (client, _) = test_client(Mode::PeerPosture("development"), None, 1024).await;
     let error = client.health().await.expect_err("development peer refused");
     assert_eq!(error.kind(), "development-peer");
+}
+
+#[tokio::test]
+async fn get_record_include_actions_forbids_etag_while_ordinary_get_requires_it() {
+    let with_actions = BRegRecordOptions::default().include_actions(true);
+    let (client, captured) = test_client(Mode::Happy, None, 1024 * 1024).await;
+    let complete = client
+        .get_record("companies", RECORD_ID, &with_actions)
+        .await
+        .expect("include=actions record without etag succeeds");
+    assert!(complete.metadata.etag().is_none());
+    let actions = complete
+        .value
+        .extensions
+        .get("actions")
+        .and_then(Value::as_array)
+        .expect("actions preserved in extensions");
+    assert_eq!(actions.len(), 1);
+    assert_eq!(actions[0]["action"], json!("approve"));
+    assert_eq!(
+        captured.lock().expect("captured requests")[0].uri,
+        format!("/tenant/prefix/v1/records/companies/{RECORD_ID}?include=actions")
+    );
+
+    let (client, _) = test_client(Mode::ActionsEtag, None, 1024 * 1024).await;
+    let error = client
+        .get_record("companies", RECORD_ID, &with_actions)
+        .await
+        .expect_err("include=actions response with etag is refused");
+    assert!(matches!(
+        error,
+        BaseRegistryClientError::Protocol {
+            failure: BRegProtocolFailure::EntityTag,
+            ..
+        }
+    ));
+
+    let (client, _) = test_client(Mode::MissingEtag, None, 1024 * 1024).await;
+    let error = client
+        .get_record("companies", RECORD_ID, &BRegRecordOptions::default())
+        .await
+        .expect_err("ordinary get_record without etag is refused");
+    assert!(matches!(
+        error,
+        BaseRegistryClientError::Protocol {
+            failure: BRegProtocolFailure::EntityTag,
+            ..
+        }
+    ));
 }
 
 #[tokio::test]

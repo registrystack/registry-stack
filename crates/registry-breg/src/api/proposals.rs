@@ -2136,13 +2136,72 @@ async fn guard_failure_response(
         &guard_fields,
         boundaries,
         authority.target_membership(&guard.entity_id),
-        correlation,
+        &correlation.read_item(),
     )
     .await;
     let Ok(Some(observed)) = observed else {
         return concealed_guard();
     };
-    if crate::commit_guard::guard_matches(
+    if guard.when.is_some() {
+        let Some(mutations) = service.mutations.as_ref() else {
+            return concealed_guard();
+        };
+        let Ok(read_claims) = crate::postgres::ClaimContext::for_compiled(
+            &service.registry,
+            &entity.id,
+            Some(authority.common.principal().to_owned()),
+            authority.common.access_profile(),
+            authority.common.purpose().map(str::to_owned),
+            boundaries.to_vec(),
+        )
+        .map(|read_claims| {
+            read_claims
+                .with_audit_context(authority.common.audit_context().cloned())
+                .with_party_binding(authority.common.party_binding().cloned())
+        })
+        .and_then(|read_claims| read_claims.with_verified_issuer(authority.common.caller_issuer()))
+        .and_then(|read_claims| read_claims.with_recipients(claims.recipients().clone())) else {
+            return concealed_guard();
+        };
+        let Ok(mut client) = mutations.pool().get().await else {
+            return concealed_guard();
+        };
+        let Ok(tx) = crate::postgres::availability::begin_availability_read_transaction(
+            &mut client,
+            mutations.lock_key(),
+            mutations.lock_timeout(),
+            mutations.expected(),
+            &read_claims,
+        )
+        .await
+        else {
+            return concealed_guard();
+        };
+        let observation = crate::postgres::availability::observe_target_guards_and_row(
+            tx.transaction(),
+            &service.registry,
+            entity,
+            failure.record_id,
+            authority.common.access_profile(),
+            &[guard],
+            &guard_fields,
+            &BTreeSet::new(),
+            &failure.input,
+            failure.evaluated_at,
+            &BTreeSet::new(),
+        )
+        .await;
+        let _ = tx.rollback().await;
+        let Ok(Some(obs)) = observation else {
+            return concealed_guard();
+        };
+        if obs.revision != observed.revision
+            || obs.guard_fields_withheld
+            || obs.guard_results.first() != Some(&false)
+        {
+            return concealed_guard();
+        }
+    } else if crate::commit_guard::guard_matches(
         guard,
         &failure.input,
         &observed.current,

@@ -1073,3 +1073,154 @@ fn served_json_schema_emits_portable_rules_filters_profiles_and_marks_server_che
         "patch body schema must not emit if/then: {patch_schema}"
     );
 }
+
+#[test]
+fn patch_effect_does_not_derive_input_rules() {
+    let mut project = base_person_project();
+    project["actions"] = json!({
+        "update-person": {
+            "execution": { "mode": "immediate" },
+            "inputs": [
+                { "id": "person", "type": "reference", "target": "person", "required": true, "classification": "internal" },
+                { "id": "status", "type": "vocabulary-code", "vocabulary": "marital-statuses", "classification": "internal" },
+                { "id": "spouse", "type": "string", "maximumLength": 80, "classification": "internal" }
+            ],
+            "plan": {
+                "type": "fixed",
+                "effects": [{
+                    "id": "patch-person",
+                    "operation": "patch",
+                    "target": { "fromInput": "person" },
+                    "set": {
+                        "marital-status": { "fromInput": "status" },
+                        "spouse-name": { "fromInput": "spouse" }
+                    }
+                }]
+            }
+        }
+    });
+    project["accessProfiles"]["registrar"]["permissions"]["actions"] = json!([{
+        "action": "update-person",
+        "operations": ["invoke"],
+        "targets": [{
+            "recordType": "person",
+            "rowBoundaries": [{ "field": "jurisdiction", "claim": "jurisdiction", "operator": "equals" }]
+        }]
+    }]);
+
+    let compiled = compile_value(&project).expect("patch fixed plan compiles");
+    let action = compiled
+        .actions()
+        .actions
+        .iter()
+        .find(|action| action.id == "update-person")
+        .expect("update-person action exists");
+    let spouse_input = action
+        .inputs
+        .iter()
+        .find(|input| input.id == "spouse")
+        .expect("spouse input exists");
+
+    assert!(
+        spouse_input.derived_required_when.is_none(),
+        "patch effect must not derive requiredWhen on inputs: {:?}",
+        spouse_input.derived_required_when
+    );
+    assert!(
+        spouse_input.derived_allowed_when.is_none(),
+        "patch effect must not derive allowedWhen on inputs: {:?}",
+        spouse_input.derived_allowed_when
+    );
+}
+
+#[test]
+fn multi_effect_create_combines_derived_required_when_with_any_of_and_allowed_when_with_all_of() {
+    let mut project = base_person_project();
+    project["actions"] = json!({
+        "register-pair": {
+            "execution": { "mode": "immediate" },
+            "inputs": [
+                { "id": "jurisdiction", "type": "string", "maximumLength": 32, "required": true, "classification": "internal" },
+                { "id": "status-a", "type": "vocabulary-code", "vocabulary": "marital-statuses", "classification": "internal" },
+                { "id": "status-b", "type": "vocabulary-code", "vocabulary": "marital-statuses", "classification": "internal" },
+                { "id": "spouse", "type": "string", "maximumLength": 80, "classification": "internal" }
+            ],
+            "plan": {
+                "type": "fixed",
+                "effects": [
+                    {
+                        "id": "create-person-a",
+                        "operation": "create",
+                        "target": { "recordType": "person" },
+                        "set": {
+                            "jurisdiction": { "fromInput": "jurisdiction" },
+                            "marital-status": { "fromInput": "status-a" },
+                            "spouse-name": { "fromInput": "spouse" }
+                        }
+                    },
+                    {
+                        "id": "create-person-b",
+                        "operation": "create",
+                        "target": { "recordType": "person" },
+                        "set": {
+                            "jurisdiction": { "fromInput": "jurisdiction" },
+                            "marital-status": { "fromInput": "status-b" },
+                            "spouse-name": { "fromInput": "spouse" }
+                        }
+                    }
+                ]
+            }
+        }
+    });
+    project["accessProfiles"]["registrar"]["permissions"]["actions"] = json!([{
+        "action": "register-pair",
+        "operations": ["invoke"],
+        "targets": [{
+            "recordType": "person",
+            "rowBoundaries": [{ "field": "jurisdiction", "claim": "jurisdiction", "operator": "equals" }]
+        }]
+    }]);
+
+    let compiled = compile_value(&project).expect("multi-create fixed plan compiles");
+    let action = compiled
+        .actions()
+        .actions
+        .iter()
+        .find(|action| action.id == "register-pair")
+        .expect("register-pair action exists");
+    let spouse_input = action
+        .inputs
+        .iter()
+        .find(|input| input.id == "spouse")
+        .expect("spouse input exists");
+
+    let derived_req = spouse_input
+        .derived_required_when
+        .as_ref()
+        .expect("derived_required_when populated");
+    match derived_req {
+        registry_platform_predicate::PredicateExpr::AnyOf(clauses) => {
+            assert_eq!(clauses.len(), 2, "expected 2 anyOf clauses: {clauses:?}");
+        }
+        other => panic!("expected AnyOf for multi-effect derived_required_when, got {other:?}"),
+    }
+    assert_eq!(
+        derived_req.subjects(),
+        BTreeSet::from(["status-a".to_owned(), "status-b".to_owned()])
+    );
+
+    let derived_allow = spouse_input
+        .derived_allowed_when
+        .as_ref()
+        .expect("derived_allowed_when populated");
+    match derived_allow {
+        registry_platform_predicate::PredicateExpr::AllOf(clauses) => {
+            assert_eq!(clauses.len(), 2, "expected 2 allOf clauses: {clauses:?}");
+        }
+        other => panic!("expected AllOf for multi-effect derived_allowed_when, got {other:?}"),
+    }
+    assert_eq!(
+        derived_allow.subjects(),
+        BTreeSet::from(["status-a".to_owned(), "status-b".to_owned()])
+    );
+}

@@ -1789,11 +1789,12 @@ async fn read_dispatch(
                         .iter()
                         .find(|action| action.id == *action_id)
                         .is_some_and(|action| {
-                            service::action_offered_to_profile(action, selected_profile)
-                                && service::action_targets_entity(
-                                    action,
-                                    &surface.response_entity.id,
-                                )
+                            actions::availability::action_authorized_for_profile(
+                                &service,
+                                action,
+                                selected_profile,
+                                &claims,
+                            ) && service::action_targets_entity(action, &surface.response_entity.id)
                         })
                 });
                 if !valid {
@@ -7529,7 +7530,7 @@ fn mutation_problem_response(error: MutationError) -> Response {
             api_name,
         } => crate::correlation::field_pattern_response(entity_id, field_id, api_name),
         MutationError::RowLocalConstraintViolation(violation) => {
-            crate::correlation::row_local_constraint_response(violation)
+            crate::correlation::row_local_constraint_response(*violation)
         }
         MutationError::FieldRuleFailed(failure) => {
             crate::correlation::field_rule_failed_response(failure)

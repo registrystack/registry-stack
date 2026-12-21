@@ -286,8 +286,10 @@ pub fn check_evidence_when(
     base_path: &str,
     errors: &mut Vec<Diagnostic>,
 ) -> Option<CheckedPredicate> {
-    let mut catalog = SubjectCatalog::default();
-    catalog.outputs = output_types.clone();
+    let mut catalog = SubjectCatalog {
+        outputs: output_types.clone(),
+        ..Default::default()
+    };
     for input in inputs {
         catalog.inputs.insert(
             input.id.clone(),
@@ -452,8 +454,10 @@ pub fn check_filter_expr(
     expr: &PredicateExpr,
     filterable_specs: &BTreeMap<String, SubjectSpec>,
 ) -> Result<CheckedPredicate, Vec<PredicateDiagnostic>> {
-    let mut catalog = SubjectCatalog::default();
-    catalog.fields = filterable_specs.clone();
+    let catalog = SubjectCatalog {
+        fields: filterable_specs.clone(),
+        ..Default::default()
+    };
     typecheck(expr, &catalog, &BregSite::QueryFilter.profile(), "$filter")
 }
 
@@ -586,6 +590,7 @@ pub(crate) fn check_field_rule_cycles<'a>(
         Done,
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn dfs<'a>(
         node: &'a str,
         deps: &BTreeMap<&'a str, BTreeSet<&'a str>>,
