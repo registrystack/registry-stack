@@ -220,6 +220,44 @@ def test_decision_settles_and_redirects(
     assert len(store.inspect_collections()["payments"]) == (decision == "pay")
 
 
+@pytest.mark.parametrize(
+    ("decision", "reason"), [("cancel", "payer-cancelled"), ("decline", "payer-rejected")]
+)
+def test_failed_bill_stays_reserved_when_a_distinct_bill_is_paid(service, decision, reason):
+    client, settings, store = service
+    original = accept(client, **RETURN_HEADER)
+    token = token_of(page(client, original).text)
+    assert decide(client, original, decision, token=token).status_code == 303
+    failed = poll(client, original)
+    assert failed["failureReason"] == reason
+    assert "PaymentReferenceID" not in failed
+    assert store.inspect_collections() == {"requestCount": 1, "payments": []}
+
+    restored = Store(store.path, create=False)
+    with TestClient(create_app(settings, restored), follow_redirects=False) as restarted:
+        retry = intent(requestId="fee-002", rtpId=1002)
+        conflict = create(restarted, retry, **RETURN_HEADER)
+        assert conflict.status_code == 409
+        assert conflict.json()["code"] == "collection.bill-in-use"
+        successor = {**retry, "billID": "bill-002"}
+        current = accept(restarted, successor, **RETURN_HEADER)
+        assert current != original
+        assert accept(restarted, successor, **RETURN_HEADER) == current
+        form = token_of(page(restarted, current).text)
+        assert decide(restarted, current, "pay", token=form).status_code == 303
+        assert decide(restarted, current, "pay", token=form).status_code == 200
+        assert decide(restarted, original, "pay", token=token).status_code == 200
+        assert accept(restarted, **RETURN_HEADER) == original
+        assert poll(restarted, original) == failed
+        assert restored.inspect_collections(original) == {"requestCount": 1, "payments": []}
+        ledger = restored.inspect_collections()
+        assert ledger["requestCount"] == 2
+        (payment,) = ledger["payments"]
+        assert payment["transferRequestId"] == current
+        assert payment["billId"] == successor["billID"]
+        assert payment["PaymentReferenceID"] == poll(restarted, current)["PaymentReferenceID"]
+
+
 def test_redirect_preserves_an_existing_query(service):
     client, _, _ = service
     transfer_id = accept(client, **{"X-Return-URL": "https://portal.example.test/done?lang=en"})

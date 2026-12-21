@@ -157,16 +157,18 @@ uv run payment-simulator payer-outcome --database .state/payments.sqlite \
 Each run ID here represents a different synthetic bill. The profile allows one
 request per bill, including failed and expired requests; it has no reissue or
 refund policy. Keep the original run ID when recovering an uncertain payment.
-Expiry is a fixture outcome, not a configured real-time deadline. In manual
-mode, the existing `advance` command advances both G2P and P2G in two steps.
+The [billing service example](../../products/breg/examples/payment-fee-issuance/README.md#continue-after-the-payer-cancels-or-declines)
+can authorise a distinct bill after a verified cancellation or decline.
+The simulator keeps the failed request reserved across restarts. Replaying
+its form cannot pay the next bill. Expiry never authorises a successor.
+In manual mode, `advance` advances both G2P and P2G in two steps.
 
 ## Send a citizen to pay
 
 A citizen-facing front end can hand the citizen to a hosted page and get them
-back. The hosted page is a standalone aid for such a front end: the Adapter
-payment host and Coordinator do not reach it yet. The Adapter creates requests
-without `X-Return-URL` and polls them. Start `serve` with the front end's return
-URL, then add `X-Return-URL` to `POST /rtpRequest`:
+back. Start `serve` with the front end's return URL. Set the same
+`returnUrl` on the Adapter simulator connection, or send it in
+`X-Return-URL` on a direct `POST /rtpRequest`.
 
 ```sh
 uv run payment-simulator serve --database .state/payments.sqlite \

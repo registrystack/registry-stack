@@ -758,6 +758,120 @@ journeys:
           status: 412
           problemCode: action.guard-failed
 
+      - id: capture-decision-condition
+        action: record-payer-decision
+        accessProfile: payment-decision-reporter
+        claims:
+          principal: synthetic-payment-decision-reporter
+          scopes: [registry:payment-decision:report]
+          purpose: payment-processing
+          actorKind: service
+          requesterClient: payment-decision-reporter
+          directClaims:
+            registry_institution: institution-a
+        request:
+          type: target-conditions
+          input:
+            billId:
+              recordCapture: bill
+        expect:
+          outcome: success
+          status: 200
+        capture: decision-condition
+
+      - id: wrong-attempt-cannot-report-decision
+        action: record-payer-decision
+        accessProfile: payment-decision-reporter
+        claims:
+          principal: synthetic-payment-decision-reporter
+          scopes: [registry:payment-decision:report]
+          purpose: payment-processing
+          actorKind: service
+          requesterClient: payment-decision-reporter
+          directClaims:
+            registry_institution: institution-a
+        request:
+          type: invoke
+          idempotencyKey: wrong-attempt-cannot-report-decision
+          preconditions:
+            billId:
+              conditionCapture: decision-condition
+          input:
+            billId:
+              recordCapture: bill
+            billVersion: 1
+            billDigest: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+            paymentAttemptId: 00000000-0000-4000-8000-000000000002
+            providerBindingRevision: synthetic-binding-v1
+            payerDecision: payer-cancelled
+        expect:
+          outcome: refusal
+          status: 412
+          problemCode: precondition.failed
+
+      - id: capture-successor-condition
+        action: succeed-fee-bill
+        accessProfile: billing-successor
+        claims:
+          principal: synthetic-billing-service
+          scopes: [registry:fee-bill:succeed]
+          purpose: service-billing
+          actorKind: service
+          requesterClient: billing-service
+          directClaims:
+            registry_institution: institution-a
+        request:
+          type: target-conditions
+          input:
+            billId:
+              recordCapture: bill
+        expect:
+          outcome: success
+          status: 200
+        capture: successor-condition
+
+      - id: unreported-decision-cannot-authorize-successor
+        action: succeed-fee-bill
+        accessProfile: billing-successor
+        claims:
+          principal: synthetic-billing-service
+          scopes: [registry:fee-bill:succeed]
+          purpose: service-billing
+          actorKind: service
+          requesterClient: billing-service
+          directClaims:
+            registry_institution: institution-a
+        request:
+          type: invoke
+          idempotencyKey: unreported-decision-cannot-authorize-successor
+          preconditions:
+            billId:
+              conditionCapture: successor-condition
+          input:
+            billId:
+              recordCapture: bill
+            billVersion: 1
+            billDigest: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+            institutionId: institution-a
+            serviceId: licence-issuance
+            requestId: request-001
+            tariffId: synthetic-licence-fee
+            tariffVersion: 1
+            tariffDigest: cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+            payerId: payer-001
+            payerFinancialAddress: "+99123456789"
+            amountMinor: 2500
+            currency: USD
+            currencyScale: 2
+            simulation: true
+            paymentAttemptId: 00000000-0000-4000-8000-000000000001
+            providerBindingRevision: synthetic-binding-v1
+            payerDecision: payer-cancelled
+        expect:
+          outcome: refusal
+          status: 412
+          problemCode: action.guard-failed
+
       - id: record-exact-synthetic-receipt
         action: record-payment-receipt
         accessProfile: payment-adapter-reporter
@@ -1121,6 +1235,67 @@ journeys:
         request:
           type: get
           recordCapture: other-bill
+        expect:
+          outcome: refusal
+          status: 404
+          problemCode: resource.not-found
+
+      - id: decision-reporter-cannot-target-another-institution-bill
+        action: record-payer-decision
+        accessProfile: payment-decision-reporter
+        claims:
+          principal: synthetic-payment-decision-reporter
+          scopes: [registry:payment-decision:report]
+          purpose: payment-processing
+          actorKind: service
+          requesterClient: payment-decision-reporter
+          directClaims:
+            registry_institution: institution-a
+        request:
+          type: target-conditions
+          input:
+            billId:
+              recordCapture: other-bill
+        expect:
+          outcome: refusal
+          status: 404
+          problemCode: resource.not-found
+
+      - id: billing-cannot-read-another-institution-bill
+        recordType: service-fee-bill
+        accessProfile: billing-successor
+        claims:
+          principal: synthetic-billing-service
+          scopes: [registry:fee-bill:succeed]
+          purpose: service-billing
+          actorKind: service
+          requesterClient: billing-service
+          directClaims:
+            registry_institution: institution-a
+        request:
+          type: get
+          recordCapture: other-bill
+        expect:
+          outcome: refusal
+          status: 404
+          problemCode: resource.not-found
+
+      - id: billing-cannot-target-another-institution-bill
+        action: succeed-fee-bill
+        accessProfile: billing-successor
+        claims:
+          principal: synthetic-billing-service
+          scopes: [registry:fee-bill:succeed]
+          purpose: service-billing
+          actorKind: service
+          requesterClient: billing-service
+          directClaims:
+            registry_institution: institution-a
+        request:
+          type: target-conditions
+          input:
+            billId:
+              recordCapture: other-bill
         expect:
           outcome: refusal
           status: 404

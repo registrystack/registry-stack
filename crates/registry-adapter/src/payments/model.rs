@@ -322,11 +322,33 @@ pub struct Attempt {
     pub provider_acceptance: Option<ProviderAcceptance>,
     pub observation: Option<Observation>,
     pub report_action: Option<PreparedRegistryAction>,
+    #[serde(default)]
+    pub decision_recorded: bool,
     pub receipt_digest: Option<String>,
     pub receipt: Option<RegistryReceipt>,
 }
 
 impl Attempt {
+    /// Only a terminal observation of the original simulator transfer can qualify.
+    pub fn payer_decision(&self) -> Option<&str> {
+        let observation = self.observation.as_ref()?;
+        if !self.bound
+            || !self.bill.simulation
+            || self.provider_command.simulator().is_none()
+            || self.transfer_id.as_deref().is_none_or(str::is_empty)
+            || observation.state != CollectionState::Failed
+            || observation.provider_reference.is_some()
+            || self.receipt.is_some()
+            || self.receipt_digest.is_some()
+        {
+            return None;
+        }
+        observation
+            .failure_reason
+            .as_deref()
+            .filter(|reason| matches!(*reason, "payer-cancelled" | "payer-rejected"))
+    }
+
     pub fn acceptance(&self) -> CollectionAccepted {
         CollectionAccepted {
             collection_id: self.id,
@@ -438,6 +460,10 @@ impl Attempt {
             || self.bill.digest()? != self.bill_snapshot_digest
             || self.bill.simulation != self.binding.simulation
             || !command_matches
+            || (self.decision_recorded
+                && (self.binding.registry.failure_report.is_none()
+                    || self.payer_decision().is_none()
+                    || self.report_action.is_none()))
             || self.provider_acceptance.as_ref().is_some_and(|acceptance| {
                 self.transfer_id.is_none()
                     || acceptance.correlation_id

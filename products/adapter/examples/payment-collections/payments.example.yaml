@@ -44,7 +44,7 @@ connections:
         credentialIdentity: payment-adapter
         # To bind and report receipts as two separate BReg clients, give each
         # its own credential below, then narrow PAYMENT_ADAPTER_BREG_TOKEN to
-        # bill reads. An operation without its own block uses credentialRef
+        # bill reads. Bind and receipt default to credentialRef
         # and credentialIdentity above. A retained attempt keeps the
         # credential it started with: keep it resolvable until it completes.
         # bindCredential:
@@ -53,3 +53,9 @@ connections:
         # receiptCredential:
         #   credentialRef: secret:env/PAYMENT_REPORTER_BREG_TOKEN
         #   credentialIdentity: payment-reporter
+        # Optional. Give this client only the payer decision Action.
+        # failureReport:
+        #   action: record-payer-decision
+        #   profile: payment-decision-reporter
+        #   credentialRef: secret:env/PAYMENT_DECISION_BREG_TOKEN
+        #   credentialIdentity: payment-decision-reporter

@@ -856,6 +856,42 @@ See [run the external sign-in locally](../session/#run-the-external-sign-in-loca
     crates/registry-rstack-dev/src/esignet_preview.rs add_status, casework_journey;
     crates/registry-thunderid-tooling/src/identity_generate/session_exchange.rs project. */}
 
+#### Share a synthetic person between two local previews
+
+By default, two previews get separate providers even if their Session files name the same provider.
+To test a company appointment in one service and recognise the same person in another, choose one preview to host the local provider.
+Use synthetic data on a trusted workstation. Both runs must use the same OS account and private development state directory.
+Keep the state path short enough for a Unix socket under the run directory.
+Sharing is unavailable with `--public-origin`.
+
+1. In each Session file, choose an external sign-in kind with `clientSigningKeyRef`.
+   Match `identityProvider.id` and the provider `clientId` across those kinds. Keep each project's product client, roles, scopes and audiences separate.
+   Give each browser person in the joining preview a matching synthetic `subject` in the hosting preview. The aliases and roles can differ.
+2. Start the host with its sign-in kind. For example, if the register uses `external-registrar`, run
+   `RSTACK_DEV_SHARED_SIGN_IN=host:external-registrar rstack dev start ./register`.
+   Keep the host running and note its run ID.
+3. Start the other project with that run ID and its own sign-in kind.
+   In `RSTACK_DEV_SHARED_SIGN_IN=RUN_ID:external-applicant rstack dev start ./permits`, replace `RUN_ID` with the host's 32-character run ID.
+4. Sign in separately in two private browser contexts. For the same person and provider client, the functions in both services see the same issuer and subject.
+   Changing the provider client gives that person a different pairwise subject. Signing out of one service leaves the other session active.
+
+Stop the joining run first. If the host stops, the joining run loses its provider and stops too.
+Restart the host before joining again with its new run ID.
+With the managed database, a retained host restart reuses the provider port and pairwise key. If the port is busy, free it and retry.
+A clean start of the host discards its managed records, keys and appointment history and gives people fresh subjects.
+Cleaning only the joining project leaves the hosting provider intact.
+A retained project refuses a changed sharing mode before it can skip a completed journey.
+With sharing enabled, it checks the provider, clients and person bindings of every external sign-in kind because a journey can use any of them.
+Only the shared provider needs to retain its port.
+Restore the original binding or use a fresh, separate development state directory for both projects.
+To return to isolated previews, omit the variable from both starts.
+
+{/* Evidence: crates/registry-rstack-dev/src/shared_sign_in.rs Selection, Offer, Lease, Clients;
+    crates/registry-rstack-dev/src/esignet_run.rs prepare_external_sign_ins, shared_listener;
+    crates/registry-rstack-dev/src/products.rs preview_identity_alive;
+    crates/registry-rstack-dev/src/lib.rs start, worker;
+    products/platform/scripts/service-preview-shared-sign-in.mjs independentSignIns, restarts. */}
+
 ## Build from source
 
 From the repository root, build the tool and runtime for your product. For BReg, set both executable paths in the same shell.

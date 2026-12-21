@@ -550,6 +550,46 @@ Read the collection or workflow status on the server and require a recorded rece
     tools/payment-simulator/src/payment_simulator/store.py checkout_row;
     products/adapter/scripts/test-payment-native.mjs. */}
 
+### Continue after a cancellation or decline
+
+The synthetic example admits only `coordinator-payments` by default.
+The sample Coordinator workflow ends with `collection-failed` on failure.
+Adding another caller later cannot give it access to a collection that Coordinator started.
+
+For this flow, your service must start the collection directly.
+Before the first request, add `direct-service` to `oidc.issuers.primary.allowedClients` in the Adapter runtime configuration and to `allowedClients` on the `licence-fees` payment connection.
+Use a `direct-service` token for `urn:registry:payment-adapter` with scope `payments:collect`.
+Keep the same issuer, client ID and subject for the initial request, checkout, status reads, retries and receipt reporting.
+
+Set `registry.failureReport` on that connection before the first collection.
+Use the separate `record-payer-decision` Action and `payment-decision-reporter` profile.
+Give this client only the `registry:payment-decision:report` scope for its institution.
+Use a distinct `credentialRef` and `credentialIdentity`.
+If `adapterctl payments check` reports `adapter.payment.failure-report-binding`, check the Action, profile and credential against the other roles.
+Omit the block to keep failures only in the Adapter journal.
+
+1. Read the collection status on the server. Continue only for `failed` with `payer-cancelled` or `payer-rejected`.
+2. Retry the original collection request with its key, bill ID and version.
+   The Adapter reports the stored decision and returns the original acceptance.
+   If the acknowledgement is lost, retry the same request.
+   Look for `decision.recorded` or `decision.recovered` after `decision.prepared` in the payment events.
+3. Have the billing service check the original bill and the person's current authority.
+   If `payerDecision` matches, follow `successorBillId` or invoke `succeed-fee-bill` to create the next version.
+   After a competing request, read the link again.
+   Keep the original reservation and collect against the linked bill only.
+
+An expired checkout, unknown outcome or browser return cannot authorise a successor.
+The service still needs a recorded receipt before issuance.
+
+{/* Evidence: products/adapter/examples/payment-collections/runtime.example.yaml;
+    products/adapter/examples/payment-collections/payments.example.yaml;
+    products/coordinator/examples/payment-collections/workflow.yaml;
+    crates/registry-adapter/src/payments/config.rs FAILURE_REPORT;
+    crates/registry-adapter/src/payments/service.rs authorize, principal, report_payer_decision;
+    crates/registry-adapter/src/payments/model.rs payer_decision;
+    products/breg/examples/payment-fee-issuance/registry.yaml;
+    products/adapter/scripts/test-payment-native.mjs authorizeSuccessor, paySuccessor. */}
+
 ### Trace a payment request
 
 Match the trace ID in the payment response's `traceparent` header to `trace_id` on every event the request wrote.

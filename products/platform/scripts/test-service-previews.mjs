@@ -28,6 +28,7 @@ import {
   stageDocumentsEsignetPreview,
   stageEsignetPreview,
 } from './service-preview-esignet.mjs'
+import { sharedSignInPreview } from './service-preview-shared-sign-in.mjs'
 import { publicFunctionsPreview, stagePublicFunctionsPreview } from './service-preview-public-functions.mjs'
 
 const execute = promisify(execFile)
@@ -1945,7 +1946,7 @@ if (fs.existsSync('add-unserved')) {
 // volumes, reuse the exported reference host and rebuild the same project.
 const sourceGroups = {
   ui: ['built-ui', 'dev-ui'],
-  review: ['current-source', 'current-source-esignet', 'esignet'],
+  review: ['current-source', 'current-source-esignet', 'esignet', 'shared-sign-in'],
   examples: ['examples', 'rebuild'],
   failures: ['function-free', 'failed-start'],
 }
@@ -2574,6 +2575,7 @@ document.documentElement.dataset.previewLoaded = 'true'
     if (scopeFreeRead) results.push(scopeFreeRead)
     results.push(...reviews)
     if (plan.includes('esignet')) results.push(await runEsignetRegistration())
+    if (plan.includes('shared-sign-in')) results.push(await sharedSignInPreview(rstack, clientTarball, browser))
     if (plan.includes('rebuild')) {
       const entry = join(businessProject, 'functions', 'register-business', 'index.ts')
       // Keep the normal function binding and use distinctive data to prove the edit was built.

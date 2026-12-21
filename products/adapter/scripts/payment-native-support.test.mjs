@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import { test } from 'node:test';
 
-import { exchange, portalCheckout } from './payment-native-support.mjs';
+import { exchange, portalCheckout, relay } from './payment-native-support.mjs';
 
 test('checkout rechecks the signed-in person and current bill on every visit', async () => {
   const bill = { billId: 'bill-one', billVersion: 1 };
@@ -105,4 +105,54 @@ test('exchange leaves redirects unfollowed', async (t) => {
 
   assert.deepEqual(await exchange('GET', `${origin}/redirect`, { expected: [302] }), { status: 302, body: null });
   assert.equal(followed, 0);
+});
+
+test('checkout waits for the full first pending observation on its own collection', { timeout: 5000 }, async (t) => {
+  const path = '/v1/payments/fees/collections/first';
+  const expected = { collectionId: 'first', billId: 'bill-one', billVersion: 1, state: 'pending' };
+  let release;
+  const blocked = new Promise((resolve) => { release = resolve; });
+  let started;
+  const reading = new Promise((resolve) => { started = resolve; });
+  const server = http.createServer(async (request, response) => {
+    response.writeHead(200, { 'Content-Type': 'application/json' });
+    if (request.method === 'GET' && request.url === path) {
+      response.flushHeaders();
+      started();
+      await blocked;
+    }
+    response.end(JSON.stringify(expected));
+  });
+  const proxy = await relay(await listen(server));
+  t.after(async () => { release(); await proxy.close(); await close(server); });
+  let ready = false;
+  const observed = proxy.waitForCollectionRead(path, expected).then(() => { ready = true; });
+  const read = exchange('GET', proxy.url + path);
+  await reading;
+  await exchange('POST', proxy.url + path);
+  await exchange('GET', proxy.url + path + '-other');
+  assert.equal(ready, false);
+  release();
+  await Promise.all([read, observed]);
+  assert.equal(ready, true);
+});
+
+test('a failed, mismatched or missing initial observation stops checkout', async (t) => {
+  const path = '/v1/payments/fees/collections/first';
+  const expected = { collectionId: 'first', state: 'pending' };
+  let status = 503;
+  const server = http.createServer((request, response) => {
+    response.writeHead(status, { 'Content-Type': 'application/json' });
+    response.end(JSON.stringify({ ...expected, collectionId: 'other' }));
+  });
+  const proxy = await relay(await listen(server));
+  t.after(async () => { await proxy.close(); await close(server); });
+  for (const [code, reason] of [[503, /HTTP 503/], [200, /did not match/]]) {
+    status = code;
+    await Promise.all([
+      assert.rejects(proxy.waitForCollectionRead(path, expected), reason),
+      exchange('GET', proxy.url + path, { expected: [code] }),
+    ]);
+  }
+  await assert.rejects(proxy.waitForCollectionRead(path, expected, 10), /timed out/);
 });

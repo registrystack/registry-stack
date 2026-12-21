@@ -356,8 +356,11 @@ impl PreparedPayments {
                 &registry.credential_ref,
             ]
             .into_iter()
-            .chain(super::config::RegistryOperation::ALL.map(|op| registry.credential(op).0))
-            {
+            .chain(
+                super::config::RegistryOperation::ALL
+                    .into_iter()
+                    .filter_map(|op| registry.credential(op).map(|pair| pair.0)),
+            ) {
                 let value = resolver
                     .resolve(reference.as_str())
                     .map_err(|_| refused("a payment credential could not be resolved"))?;
