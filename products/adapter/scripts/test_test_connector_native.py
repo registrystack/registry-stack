@@ -307,18 +307,22 @@ class JobPostgresGateTests(unittest.TestCase):
             self.assertIn("--test-threads=1", args)
             features = args[args.index("--features") + 1].split(",")
             self.assertTrue({"job-postgres", "postgres-test"}.issubset(features))
-            self.assertTrue(any(
-                "--features job-hook,postgres-test --test hook_ingress_postgres -- --test-threads=1" in line
-                for line in cargo
-            ), "the public gate must run every authenticated hook CLI/PostgreSQL scenario")
-            for features, target_name in [
-                ("postgres-test,signed-coordinator-event", "signed_coordinator_event_postgres"),
-                ("job-file,postgres-test,signed-coordinator-event", "job_file_host"),
-            ]:
-                self.assertTrue(any(
-                    f"--features {features} --test {target_name}" in line
-                    and "--test-threads=1" in line for line in cargo
-                ), f"the public gate must execute {target_name} with its real database features")
+            # Keep the file host's SFTP refusal and the hook-only build intact.
+            # Each pair of compatible targets shares one serial Cargo invocation.
+            groups = [
+                ("job-file,postgres-test,signed-coordinator-event",
+                 "signed_coordinator_event_postgres --test job_file_host"),
+                ("job-postgres,postgres-test,signed-coordinator-event", "postgres_source_host"),
+                ("job-hook,postgres-test", "hook_ingress_postgres"),
+                ("job-sftp,postgres-test,signed-coordinator-event", "sftp_cli_host"),
+                ("job-rabbitmq,rabbitmq-test-plaintext,postgres-test,signed-coordinator-event,job-file",
+                 "rabbitmq_source --test rabbitmq_pass"),
+            ]
+            self.assertCountEqual(
+                [line for line in cargo if " --test " in line],
+                [f"cargo:test --locked -p registry-adapter-job --features {features} "
+                 f"--test {targets} -- --test-threads=1" for features, targets in groups],
+            )
             runs = [line for line in calls if line.startswith("docker:run ")]
             self.assertEqual(len(runs), 2, "the public gate owns plaintext and TLS fixtures")
             self.assertTrue(all("127.0.0.1::5432" in line for line in runs))

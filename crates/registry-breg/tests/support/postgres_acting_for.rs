@@ -371,12 +371,13 @@ impl ActingForFixture {
             .batch_execute("CREATE EXTENSION btree_gist")
             .await
             .expect("admin installs btree_gist");
-        let (migration, task) = database.connect_migration().await;
-        install_compiled_schema(&migration, compiled, &database.runtime_role)
+        let (mut migration, task) = database.connect_migration().await;
+        let tx = migration.transaction().await.unwrap();
+        install_compiled_schema(&tx, compiled, &database.runtime_role)
             .await
             .expect("schema installs");
         let expected = initialize_compiled_registry_state_for_test(
-            &migration,
+            &tx,
             &database.runtime_role,
             compiled,
             RegistryStateTestIdentity {
@@ -387,6 +388,7 @@ impl ActingForFixture {
         )
         .await
         .expect("registry state initializes");
+        tx.commit().await.expect("fixture installation commits");
         task.abort();
         (database, expected)
     }

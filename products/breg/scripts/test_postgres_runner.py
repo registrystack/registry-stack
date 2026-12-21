@@ -45,18 +45,9 @@ class PostgresRunnerTests(unittest.TestCase):
             cargo.write_text(cargo.read_text().replace(
                 "sys.exit(17 if", "if sys.argv[1] == 'build':\n"
                 "    if os.environ.get('BREG_RUNNER_TEST_FAIL_BUILD') == '1': sys.exit(19)\n"
-                "    package = sys.argv[sys.argv.index('-p') + 1]\n"
-                "    if package == 'registry-bregctl':\n"
-                "        target = 'bregctl'\n"
-                "        executable = os.environ['BREG_RUNNER_TEST_BREGCTL_BINARY']\n"
-                "    elif package == 'registry-evidence':\n"
-                "        target = 'evidence'\n"
-                "        executable = os.environ['BREG_RUNNER_TEST_EVIDENCE_BINARY']\n"
-                "    else:\n"
-                "        assert package == 'registry-evidencectl'\n"
-                "        target = 'evidencectl'\n"
-                "        executable = os.environ['BREG_RUNNER_TEST_EVIDENCECTL_BINARY']\n"
-                "    print(json.dumps({'reason': 'compiler-artifact', 'target': {'name': target}, 'executable': executable}))\n"
+                "    for target in reversed([value for flag, value in zip(sys.argv, sys.argv[1:]) if flag == '--bin']):\n"
+                "        executable = os.environ[f'BREG_RUNNER_TEST_{target.upper()}_BINARY']\n"
+                "        print(json.dumps({'reason': 'compiler-artifact', 'target': {'name': target}, 'executable': executable}))\n"
                 "if '--test' in sys.argv and (\n"
                 "    'postgres_record_timer_operator' in sys.argv\n"
                 "    or 'production_hook_replays_through_configured_bregctl' in sys.argv\n"
@@ -177,8 +168,8 @@ class PostgresRunnerTests(unittest.TestCase):
             if call[0] == "build":
                 self.assertIn(call, (
                     ["build", "--locked", "-p", "registry-bregctl", "--bin", "bregctl", "--features", "registry-breg/postgres-test", "--message-format=json"],
-                    ["build", "--locked", "-p", "registry-evidence", "--bin", "evidence", "--message-format=json"],
-                    ["build", "--locked", "-p", "registry-evidencectl", "--bin", "evidencectl", "--message-format=json"],
+                    ["build", "--locked", "-p", "registry-evidence", "-p", "registry-evidencectl",
+                     "--bin", "evidence", "--bin", "evidencectl", "--message-format=json"],
                 ))
                 continue
             command = " ".join(["cargo", *call])
@@ -252,8 +243,8 @@ class PostgresRunnerTests(unittest.TestCase):
         self.assertEqual(default, explicit)
         self.assertEqual(expected, self.inventory(ordinary) + self.inventory(actions))
         self.assertFalse(self.inventory(ordinary) & self.inventory(actions))
-        self.assertEqual(18, len(ordinary))
-        self.assertEqual(19, len(default))
+        self.assertEqual(17, len(ordinary))
+        self.assertEqual(18, len(default))
         self.assertEqual([shlex.split(
             "test --locked -p registry-breg --features postgres-test,tooling,schema --test postgres_immediate_actions"
         )], actions)
@@ -262,7 +253,7 @@ class PostgresRunnerTests(unittest.TestCase):
         result, calls = self.run_lane("--lane", "postgres")
         self.assertEqual(0, result.returncode, result.stderr)
         builds = [index for index, call in enumerate(calls) if call[0] == "build"]
-        self.assertEqual(3, len(builds))
+        self.assertEqual(2, len(builds))
         operator = next(index for index, call in enumerate(calls) if "postgres_record_timer_operator" in call)
         webhook_replay = next(
             index
@@ -293,8 +284,7 @@ class PostgresRunnerTests(unittest.TestCase):
         self.assertLess(builds[0], external_projection)
         self.assertLess(builds[0], proof)
         self.assertLess(builds[1], proof)
-        self.assertLess(builds[2], proof)
-        self.assertLess(builds[2], fixture_regression)
+        self.assertLess(builds[1], fixture_regression)
         self.assertLess(fixture_regression, proof)
         self.assertIn("postgres_action_evidence_targets", calls[proof])
         self.assertIn("postgres_action_evidence_retention", calls[proof])
@@ -397,7 +387,7 @@ class PostgresRunnerTests(unittest.TestCase):
             for command in VALIDATOR.POSTGRES_FILTERED_COMMANDS:
                 self.assertEqual(int(lane == shard_lanes[0]), inventory[command])
             if lane == shard_lanes[0]:
-                self.assertEqual(3, len(builds))
+                self.assertEqual(2, len(builds))
                 self.assertEqual(3, sum(evidence.values()))
                 self.assertTrue(any("postgres_record_timer_operator" in command for command in inventory))
                 self.assertTrue(any("postgres_external_projection" in command for command in inventory))
@@ -432,17 +422,21 @@ class PostgresRunnerTests(unittest.TestCase):
 
         self.assertEqual(selections(actual), selections(modeled))
 
-    def test_fourth_shard_owns_the_selected_long_postgres_harnesses(self):
+    def test_long_postgres_harnesses_share_the_work_across_matching_feature_sets(self):
         result, calls = self.run_lane("--lane", "postgres:4/4")
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual([shlex.split(
             "test --locked -p registry-breg --features postgres-test,tooling,schema "
             "--test postgres_membership_access --test postgres_hook_changes "
-            "--test postgres_proposal_review_delivery --test postgres_disclosure"
+            "--test postgres_proposal_messages --test postgres_disclosure"
         )], calls)
         second, calls = self.run_lane("--lane", "postgres:2/4")
         self.assertEqual(0, second.returncode, second.stderr)
         self.assertEqual(1, sum("postgres_package" in call for call in calls))
+        self.assertEqual(1, sum("postgres_proposal_carry_ledger" in call for call in calls))
+        third, calls = self.run_lane("--lane", "postgres:3/4")
+        self.assertEqual(0, third.returncode, third.stderr)
+        self.assertEqual(1, sum("postgres_proposal_review_delivery" in call for call in calls))
 
     def test_runner_runs_under_the_bash_3_macos_ships(self):
         # A stock macOS `/usr/bin/env bash` finds bash 3.2, so the documented
@@ -465,10 +459,17 @@ class PostgresRunnerTests(unittest.TestCase):
                 self.assertEqual(0, current.returncode, current.stderr)
                 self.assertEqual(current_calls, stock_calls)
 
-    def test_evidence_build_failure_prevents_proof_instead_of_skipping_real_runtime(self):
+    def test_bregctl_build_failure_stops_before_the_operator_proof(self):
         result, calls = self.run_lane("--lane", "postgres", fail_build=True)
         self.assertNotEqual(0, result.returncode)
-        self.assertEqual("build", calls[-1][0])
+        self.assertIn("registry-bregctl", calls[-1])
+        self.assertFalse(any("postgres_record_timer_operator" in call for call in calls))
+
+    def test_evidence_build_failure_prevents_proof_even_after_both_artifacts_are_reported(self):
+        result, calls = self.run_lane("--lane", "postgres", fail_on="registry-evidencectl")
+        self.assertEqual(17, result.returncode, result.stderr)
+        self.assertIn("registry-evidence", calls[-1])
+        self.assertIn("registry-evidencectl", calls[-1])
         self.assertFalse(any("postgres_action_evidence" in call for call in calls))
 
     def test_invalid_selection_refuses_before_cargo(self):

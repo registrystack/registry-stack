@@ -14,7 +14,7 @@ use registry_breg::migration::{
 };
 use registry_breg::package::{
     load_package, prepare_package_with_project_assets, PackageBuildRequest, PackageLoadContext,
-    PackageMigrationPlanInput, PackageSourceFile, PreparedPackage, FIXTURE_JOURNEYS_PATH,
+    PackageMigrationPlanInput, PackageSourceFile, VerifiedPackage, FIXTURE_JOURNEYS_PATH,
 };
 use registry_breg::postgres::{
     install_compiled_schema, managed_schema_fingerprint, ExpectedManagedCatalog,
@@ -69,11 +69,12 @@ struct Keys {
     second_membership: String,
 }
 
-type PackageSlot = Arc<OnceCell<PreparedPackage>>;
+type PackageSlot = Arc<OnceCell<VerifiedPackage>>;
 
 fn package_slot(project: &[u8], assets: &[ModuleAssetSource]) -> PackageSlot {
     // With no separate assets the project bytes are the only variable build input.
-    // Each new database still rehearses and verifies its own catalog during apply.
+    // The verified package owns its contents. Each database still rehearses
+    // and verifies its own catalog during apply.
     if !assets.is_empty() {
         return PackageSlot::default();
     }
@@ -134,21 +135,27 @@ impl Fixture {
         Self::configured_with_pool(lock_timeout, project, assets, isolation, 4, configure).await
     }
 
-    async fn prepare_package(
+    async fn verify_package(
         database: &TestDatabase,
-        compiled: &CompiledRegistry,
         bytes: Vec<u8>,
         assets: Vec<ModuleAssetSource>,
-    ) -> PreparedPackage {
+    ) -> VerifiedPackage {
+        let compiled = compile_project_with_assets(
+            &parse_project_json(&bytes).unwrap(),
+            &[],
+            &assets,
+            CompileProfile::Production,
+        )
+        .expect("Production admits membership-bound Records and immediate Actions");
         let (mut migration, connection) = database.connect_migration().await;
         let tx = migration.transaction().await.unwrap();
-        install_compiled_schema(&tx, compiled, &database.runtime_role)
+        install_compiled_schema(&tx, &compiled, &database.runtime_role)
             .await
             .unwrap();
         let fingerprint = managed_schema_fingerprint(
             &tx,
             &database.runtime_role,
-            &ExpectedManagedCatalog::compiled(compiled),
+            &ExpectedManagedCatalog::compiled(&compiled),
         )
         .await
         .unwrap();
@@ -156,7 +163,7 @@ impl Fixture {
         drop(migration);
         connection.abort();
 
-        prepare_package_with_project_assets(PackageBuildRequest {
+        let prepared = prepare_package_with_project_assets(PackageBuildRequest {
             from_package_digest: None,
             compiler_source_revision: "membership-writes-fixture".into(),
             schema_fingerprint: fingerprint,
@@ -171,6 +178,16 @@ impl Fixture {
             },
             migration_plan: PackageMigrationPlanInput::InitialCompiledDdl,
         }, assets.into_iter().map(|asset| PackageSourceFile {path:asset.path, bytes:asset.bytes}).collect())
+        .unwrap();
+        let directory = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+        let package_root = directory.path().join("package");
+        prepared.publish_to_directory(&package_root).unwrap();
+        load_package(
+            &package_root,
+            &PackageLoadContext {
+                posture: Posture::Production,
+            },
+        )
         .unwrap()
     }
 
@@ -183,31 +200,14 @@ impl Fixture {
         configure: impl FnOnce(PostgresRecordMutationService) -> PostgresRecordMutationService,
     ) -> Self {
         let bytes = serde_json::to_vec(&project).unwrap();
-        let compiled = compile_project_with_assets(
-            &parse_project_json(&bytes).unwrap(),
-            &[],
-            &assets,
-            CompileProfile::Production,
-        )
-        .expect("Production admits membership-bound Records and immediate Actions");
         let database = TestDatabase::create(pool_size).await;
         let slot = package_slot(&bytes, &assets);
-        let prepared = slot
-            .get_or_init(|| Self::prepare_package(&database, &compiled, bytes, assets))
+        let package = slot
+            .get_or_init(|| Self::verify_package(&database, bytes, assets))
             .await;
-        let directory = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
-        let package_root = directory.path().join("package");
-        prepared.publish_to_directory(&package_root).unwrap();
-        let package = load_package(
-            &package_root,
-            &PackageLoadContext {
-                posture: Posture::Production,
-            },
-        )
-        .unwrap();
         let identity = apply_verified_package(ApplyVerifiedPackageRequest::new(
             &database.migration_config,
-            &package,
+            package,
             ActivationDeployment::new("production", PACKAGE, PACKAGE),
             ApplyPrecondition::InitialActivation,
             ApplyRoles::new(&database.migration_role, &database.runtime_role),
@@ -697,6 +697,11 @@ async fn action(app: &axum::Router, token: &str, path: &str, profile: &str, inpu
 #[tokio::test]
 async fn a_member_writes_in_their_key() {
     let fixture = Fixture::create(Duration::from_secs(2)).await;
+    let source = serde_json::to_vec(&membership_write_project::project()).unwrap();
+    let slot = package_slot(&source, &[]);
+    let verified = slot.get().expect("the production package is reusable");
+    assert_eq!(verified.posture(), Posture::Production);
+    assert_eq!(verified.package_digest(), fixture.identity.package_digest);
     let member = fixture.member();
     let new = |key: &str, label: &str| json!({"data":{"organization":key,"label":label}});
     let before = fixture.durable_state().await;
