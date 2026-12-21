@@ -47,7 +47,10 @@ impl BregSite {
     /// Whether this site forbids encrypted fields in predicates (#3522 D6).
     /// Timer `when` evaluates decrypted values, so it is the sole exception.
     pub const fn refuses_encrypted(self) -> bool {
-        !matches!(self, Self::TimerWhen | Self::ActionInputRule | Self::EvidenceWhen)
+        !matches!(
+            self,
+            Self::TimerWhen | Self::ActionInputRule | Self::EvidenceWhen
+        )
     }
 
     /// Whether this site requires stored (non-derived) fields (#3522 D4).
@@ -115,10 +118,9 @@ pub fn catalog_for_entity(
 pub fn catalog_for_inputs(inputs: &[ActionInputSource]) -> SubjectCatalog {
     let mut catalog = SubjectCatalog::default();
     for input in inputs {
-        catalog.fields.insert(
-            input.id.clone(),
-            breg_subject_spec(&input.field_type),
-        );
+        catalog
+            .fields
+            .insert(input.id.clone(), breg_subject_spec(&input.field_type));
     }
     catalog
 }
@@ -136,7 +138,10 @@ fn check_breg_field_rules(
             errors.push(Diagnostic::error(
                 "breg.predicate.field-not-stored",
                 base_path,
-                &format!("field `{subject}` is derived and cannot be used at site `{}`", site.profile().name),
+                &format!(
+                    "field `{subject}` is derived and cannot be used at site `{}`",
+                    site.profile().name
+                ),
             ));
         }
         if site.refuses_encrypted() {
@@ -145,7 +150,9 @@ fn check_breg_field_rules(
                     errors.push(Diagnostic::error(
                         "breg.predicate.field-encrypted",
                         base_path,
-                        &format!("field `{subject}` is encrypted and cannot be read by a predicate"),
+                        &format!(
+                            "field `{subject}` is encrypted and cannot be read by a predicate"
+                        ),
                     ));
                 }
             }
@@ -306,7 +313,14 @@ pub fn check_disclosure_when(
     base_path: &str,
     errors: &mut Vec<Diagnostic>,
 ) -> Option<CheckedPredicate> {
-    check_entity_site(BregSite::DisclosureWhen, expr, fields, derived_ids, base_path, errors)
+    check_entity_site(
+        BregSite::DisclosureWhen,
+        expr,
+        fields,
+        derived_ids,
+        base_path,
+        errors,
+    )
 }
 
 pub fn check_unique_when(
@@ -316,7 +330,14 @@ pub fn check_unique_when(
     base_path: &str,
     errors: &mut Vec<Diagnostic>,
 ) -> Option<CheckedPredicate> {
-    check_entity_site(BregSite::UniqueWhen, expr, fields, derived_ids, base_path, errors)
+    check_entity_site(
+        BregSite::UniqueWhen,
+        expr,
+        fields,
+        derived_ids,
+        base_path,
+        errors,
+    )
 }
 
 pub fn check_hook_side(
@@ -337,7 +358,14 @@ pub fn check_timer_when(
     base_path: &str,
     errors: &mut Vec<Diagnostic>,
 ) -> Option<CheckedPredicate> {
-    check_entity_site(BregSite::TimerWhen, expr, fields, derived_ids, base_path, errors)
+    check_entity_site(
+        BregSite::TimerWhen,
+        expr,
+        fields,
+        derived_ids,
+        base_path,
+        errors,
+    )
 }
 
 pub fn check_statistics_population(
@@ -389,7 +417,14 @@ pub fn check_record_field_rule(
     base_path: &str,
     errors: &mut Vec<Diagnostic>,
 ) -> Option<CheckedPredicate> {
-    check_entity_site(BregSite::RecordFieldRule, expr, fields, derived_ids, base_path, errors)
+    check_entity_site(
+        BregSite::RecordFieldRule,
+        expr,
+        fields,
+        derived_ids,
+        base_path,
+        errors,
+    )
 }
 
 pub fn check_action_input_rule(
@@ -399,7 +434,12 @@ pub fn check_action_input_rule(
     errors: &mut Vec<Diagnostic>,
 ) -> Option<CheckedPredicate> {
     let catalog = catalog_for_inputs(inputs);
-    match typecheck(expr, &catalog, &BregSite::ActionInputRule.profile(), base_path) {
+    match typecheck(
+        expr,
+        &catalog,
+        &BregSite::ActionInputRule.profile(),
+        base_path,
+    ) {
         Ok(checked) => Some(checked),
         Err(diags) => {
             map_diagnostics(diags, errors);
@@ -644,9 +684,9 @@ pub(crate) fn remap_predicate_subjects(
                 .collect::<Option<Vec<_>>>()?;
             Some(PredicateExpr::AnyOf(mapped))
         }
-        PredicateExpr::Not(inner) => {
-            Some(PredicateExpr::Not(Box::new(remap_predicate_subjects(inner, mapping)?)))
-        }
+        PredicateExpr::Not(inner) => Some(PredicateExpr::Not(Box::new(remap_predicate_subjects(
+            inner, mapping,
+        )?))),
         PredicateExpr::Test(test) => {
             if test.subject_kind != SubjectKind::Field {
                 return None;
@@ -673,8 +713,8 @@ pub(crate) fn combine_predicates_all_of(exprs: Vec<PredicateExpr>) -> Option<Pre
         };
         for clause in clauses {
             let canonical = clause.canonicalized();
-            let key = serde_json::to_string(&canonical_predicate_value(&canonical))
-                .unwrap_or_default();
+            let key =
+                serde_json::to_string(&canonical_predicate_value(&canonical)).unwrap_or_default();
             if seen.insert(key) {
                 unique.push(canonical);
             }

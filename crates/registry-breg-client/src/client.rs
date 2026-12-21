@@ -537,7 +537,7 @@ impl BaseRegistryClient {
     {
         validate_record_route(record_route)?;
         let pairs = request
-            .query_pairs()
+            .list_query_pairs()
             .map_err(|error| BaseRegistryClientError::invalid_request(error.reason()))?;
         self.collection_page(
             record_route,
@@ -1120,6 +1120,11 @@ impl BaseRegistryClient {
         if revision == 0 || revision > i64::MAX as u64 {
             return Err(BaseRegistryClientError::invalid_request(
                 "the Base Registry Engine revision must be a positive signed 64-bit integer",
+            ));
+        }
+        if options.include_actions_value() {
+            return Err(BaseRegistryClientError::invalid_request(
+                crate::query::INCLUDE_ACTIONS_UNSUPPORTED,
             ));
         }
         let mut pairs = Vec::new();
@@ -3310,6 +3315,8 @@ async fn breg_problem_in_context(
     };
     if (extensions.declared_field || extensions.constraint.is_some())
         && code != BRegProblemCode::MutationConflict
+        || (extensions.rule.is_some() || extensions.field_rule_constraint.is_some())
+            && code != BRegProblemCode::FieldRuleFailed
         || extensions
             .field_path
             .as_ref()
@@ -3323,7 +3330,15 @@ async fn breg_problem_in_context(
                         (BRegProblemCode::RequestInvalid, "limit" | "cursor")
                             | (BRegProblemCode::QueryCursorInvalid, "cursor")
                     );
-                !(category.permits(code) || source_change_query || thread_list_location)
+                let field_rule_path = code == BRegProblemCode::FieldRuleFailed
+                    && path
+                        .as_str()
+                        .strip_prefix('/')
+                        .is_some_and(valid_api_problem_segment);
+                !(category.permits(code)
+                    || source_change_query
+                    || thread_list_location
+                    || field_rule_path)
             })
         || extensions.refusal_code.is_some()
             != matches!(
@@ -3360,6 +3375,8 @@ async fn breg_problem_in_context(
         trace_id,
         field_path: extensions.field_path.map(|(_, path)| path),
         constraint: extensions.constraint,
+        rule: extensions.rule,
+        field_rule_constraint: extensions.field_rule_constraint,
         refusal_code: extensions
             .refusal_code
             .or(extensions.reason_code)
@@ -3445,6 +3462,7 @@ enum BRegProblemPath {
     AttachmentSlot,
     EvidenceAlias,
     ActionInputField,
+    FieldRuleField,
     ActionRequest,
     StatisticalDimension,
     /// A Record or ingestion body member.
@@ -3473,6 +3491,7 @@ impl BRegProblemPath {
                 code,
                 BRegProblemCode::ActionRefused | BRegProblemCode::RequestInvalid
             ),
+            Self::FieldRuleField => code == BRegProblemCode::FieldRuleFailed,
             Self::ActionRequest | Self::RecordRequest | Self::RequestMember | Self::Header => {
                 code == BRegProblemCode::RequestInvalid
             }
@@ -3489,6 +3508,8 @@ impl BRegProblemPath {
 struct BRegProblemExtensions {
     declared_field: bool,
     constraint: Option<Box<BRegConstraintViolation>>,
+    rule: Option<BRegRefusalCode>,
+    field_rule_constraint: Option<Box<BRegFieldRuleConstraint>>,
     field_path: Option<(BRegProblemPath, BRegProblemFieldPath)>,
     refusal_code: Option<BRegRefusalCode>,
     reason_code: Option<BRegRefusalCode>,
@@ -3524,7 +3545,22 @@ fn parse_breg_problem(body: &[u8]) -> Result<(ProblemDocument, BRegProblemExtens
             )
         });
     }
-    let constraint = parse_constraint_violation(&mut object)?;
+    let (constraint, field_rule_constraint) =
+        if problem_code == Some(BRegProblemCode::FieldRuleFailed) {
+            (None, parse_field_rule_constraint(&mut object)?)
+        } else {
+            if object.contains_key("constraint") {
+                return Err(());
+            }
+            (parse_constraint_violation(&mut object)?, None)
+        };
+    let rule = match object.remove("rule") {
+        None => None,
+        Some(Value::String(value)) if valid_field_rule_kind(&value) => {
+            Some(BRegRefusalCode::parse(&value).ok_or(())?)
+        }
+        _ => return Err(()),
+    };
     let declared_field = match (object.remove("recordType"), object.remove("fieldId")) {
         (None, None) => false,
         (Some(serde_json::Value::String(entity)), Some(serde_json::Value::String(field)))
@@ -3582,6 +3618,8 @@ fn parse_breg_problem(body: &[u8]) -> Result<(ProblemDocument, BRegProblemExtens
         BRegProblemExtensions {
             declared_field,
             constraint,
+            rule,
+            field_rule_constraint,
             field_path,
             refusal_code,
             reason_code,
@@ -3592,6 +3630,48 @@ fn parse_breg_problem(body: &[u8]) -> Result<(ProblemDocument, BRegProblemExtens
 
 fn valid_problem_identifier(value: &str) -> bool {
     !value.is_empty() && value.chars().count() <= 128 && !value.chars().any(char::is_control)
+}
+
+fn valid_field_rule_kind(value: &str) -> bool {
+    matches!(
+        value,
+        "pattern" | "required-when" | "allowed-when" | "compare" | "int-range" | "vocabulary"
+    )
+}
+
+fn parse_field_rule_constraint(
+    object: &mut serde_json::Map<String, Value>,
+) -> Result<Option<Box<BRegFieldRuleConstraint>>, ()> {
+    let Some(value) = object.remove("constraint") else {
+        return Ok(None);
+    };
+    let Value::Object(mut map) = value else {
+        return Err(());
+    };
+    let required_id = |map: &mut serde_json::Map<String, Value>, key| match map.remove(key) {
+        Some(Value::String(value)) if valid_problem_identifier(&value) => Ok(value),
+        _ => Err(()),
+    };
+    let optional_id = |map: &mut serde_json::Map<String, Value>, key| match map.remove(key) {
+        None => Ok(None),
+        Some(Value::String(value)) if valid_problem_identifier(&value) => Ok(Some(value)),
+        _ => Err(()),
+    };
+    let record_type = required_id(&mut map, "recordType")?;
+    let constraint_id = required_id(&mut map, "constraintId")?;
+    let field = optional_id(&mut map, "field")?;
+    let left = optional_id(&mut map, "left")?;
+    let right = optional_id(&mut map, "right")?;
+    if !map.is_empty() || left.is_some() != right.is_some() {
+        return Err(());
+    }
+    Ok(Some(Box::new(BRegFieldRuleConstraint {
+        record_type,
+        constraint_id,
+        field,
+        left,
+        right,
+    })))
 }
 
 fn parse_constraint_violation(
@@ -3704,11 +3784,16 @@ fn breg_problem_path(path: &str) -> Option<BRegProblemPath> {
     if BREG_QUERY_PARAMETERS.contains(&path) || valid_statistics_dimension_parameter(path) {
         return Some(BRegProblemPath::QueryParameter);
     }
-    valid_record_request_problem_path(path).then_some(BRegProblemPath::RecordRequest)
+    if valid_record_request_problem_path(path) {
+        return Some(BRegProblemPath::RecordRequest);
+    }
+    path.strip_prefix('/')
+        .filter(|segment| valid_api_problem_segment(segment))
+        .map(|_| BRegProblemPath::FieldRuleField)
 }
 
 /// The fixed query parameters a `query.invalid` refusal may name.
-const BREG_QUERY_PARAMETERS: [&str; 29] = [
+const BREG_QUERY_PARAMETERS: [&str; 30] = [
     "$select",
     "$filter",
     "$orderby",
@@ -3725,6 +3810,7 @@ const BREG_QUERY_PARAMETERS: [&str; 29] = [
     "limit",
     "id",
     "include",
+    "actions",
     "action",
     "owner",
     "state",

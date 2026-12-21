@@ -732,8 +732,7 @@ fn timer_requires_exact_root_grant_and_complete_mapping() {
     assert_refused(multiple_sources, "breg.timer.input-source-invalid");
 
     let mut wrong_predicate_type = timer_project_value();
-    wrong_predicate_type["recordTypes"]["contact"]["timers"][0]["when"]["equals"] =
-        json!("false");
+    wrong_predicate_type["recordTypes"]["contact"]["timers"][0]["when"]["equals"] = json!("false");
     assert_refused(wrong_predicate_type, "predicate.literal-type");
 }
 

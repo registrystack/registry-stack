@@ -1160,7 +1160,10 @@ mod tests {
             rendered.contains("date-of-death must be empty unless vital-status is deceased"),
             "{rendered}"
         );
-        assert!(rendered.contains("plain-field: public, required"), "{rendered}");
+        assert!(
+            rendered.contains("plain-field: public, required"),
+            "{rendered}"
+        );
     }
 
     #[test]

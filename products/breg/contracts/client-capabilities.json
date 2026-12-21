@@ -48,7 +48,8 @@
     "include",
     "effectDigest",
     "contextSchemaDigest",
-    "ids"
+    "ids",
+    "actions"
   ],
   "queryOptionBindings": {
     "accessProfile": {
@@ -197,6 +198,12 @@
       "rust": ["BaseRegistryClient.download_proposal_review_document.context"],
       "node": ["BaseRegistryClient.downloadProposalReviewDocument.context"],
       "python": ["BaseRegistryClient.download_proposal_review_document.context"]
+    },
+    "actions": {
+      "source": "distinct Action IDs for inline guard-level availability on a direct Record list when include=actions",
+      "rust": ["BRegListRequest.actions"],
+      "node": ["ListOptions.actions"],
+      "python": ["BaseRegistryClient.list_records.actions"]
     }
   },
   "representations": [

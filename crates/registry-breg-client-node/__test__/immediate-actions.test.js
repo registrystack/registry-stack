@@ -35,7 +35,14 @@ const metadata = {
 
 test('metadata-selected immediate action conditions and invocations use exact caller input', async () => {
   const requests = [];
-  let availabilityDocument = {available: false, observedRevision: 3, reason: 'guard-not-satisfied', guardReason: 'legal_name_unchanged', recovery: 'none'};
+  let availabilityDocument = {
+    available: false,
+    observedRevision: 3,
+    reason: 'guard-not-satisfied',
+    code: 'legal_name_unchanged',
+    checked: ['authority', 'guards'],
+    notChecked: { plan: 'earlier-refusal' },
+  };
   const server = http.createServer(async (request, response) => {
     let body = ''; for await (const chunk of request) body += chunk;
     requests.push({ url: request.url, body, headers: request.headers });
@@ -59,18 +66,28 @@ test('metadata-selected immediate action conditions and invocations use exact ca
     assert.match(contract.actionsJson, /"update-item"/);
     const binding = contract.selectAction('update-item', 'writer');
     const availability = await client.actionAvailability(binding, 'targetId', { targetId });
-    assert.deepEqual(availability.value, { available: false, observedRevision: 3, reason: 'guard-not-satisfied', guardReason: 'legal_name_unchanged', recovery: 'none' });
+    assert.deepEqual(availability.value, {
+      available: false,
+      observedRevision: 3,
+      reason: 'guard-not-satisfied',
+      code: 'legal_name_unchanged',
+      checked: ['authority', 'guards'],
+      notChecked: { plan: 'earlier-refusal' },
+    });
     assert.deepEqual(JSON.parse(requests.at(-1).body), { targetInput: 'targetId', input: { targetId } });
     const availabilityJson = await client.actionAvailabilityJson(binding, 'targetId', `{"targetId":"${targetId}"}`);
     assert.match(availabilityJson.valueJson, /"guard-not-satisfied"/);
-    assert.match(availabilityJson.valueJson, /"guardReason":"legal_name_unchanged"/);
+    assert.match(availabilityJson.valueJson, /"code":"legal_name_unchanged"/);
     for (const malformed of [
-      {...availabilityDocument, guardReason: ''},
-      {...availabilityDocument, guardReason: 'Uppercase'},
-      {...availabilityDocument, guardReason: 'has.dot'},
-      {...availabilityDocument, guardReason: `a${'b'.repeat(64)}`},
-      {available: true, observedRevision: 3, guardReason: 'misplaced'},
-      {available: null, observedRevision: 3, reason: 'input-required', guardReason: 'misplaced', recovery: 'correct-input', missingInputs: ['label']},
+      {...availabilityDocument, code: ''},
+      {...availabilityDocument, code: 'Uppercase'},
+      {...availabilityDocument, code: 'has.dot'},
+      {...availabilityDocument, code: `a${'b'.repeat(64)}`},
+      {...availabilityDocument, guardReason: 'legal_name_unchanged'},
+      {...availabilityDocument, guardLabel: 'Legacy label.'},
+      {...availabilityDocument, recovery: 'none'},
+      {available: true, observedRevision: 3, code: 'misplaced', checked: ['authority'], notChecked: {}},
+      {available: null, observedRevision: 3, reason: 'input-required', code: 'misplaced', checked: ['authority'], notChecked: { plan: 'input-required' }, missingInputs: ['label']},
     ]) {
       availabilityDocument = malformed;
       await assert.rejects(
@@ -78,7 +95,14 @@ test('metadata-selected immediate action conditions and invocations use exact ca
         error => error.kind === 'protocol',
       );
     }
-    availabilityDocument = {available: false, observedRevision: 3, reason: 'guard-not-satisfied', guardReason: 'legal_name_unchanged', recovery: 'none'};
+    availabilityDocument = {
+      available: false,
+      observedRevision: 3,
+      reason: 'guard-not-satisfied',
+      code: 'legal_name_unchanged',
+      checked: ['authority', 'guards'],
+      notChecked: { plan: 'earlier-refusal' },
+    };
     const conditions = await client.actionTargetConditions(binding, { targetId });
     assert.deepEqual(conditions.preconditionKeys, ['targetId']);
     assert.equal(conditions.valueJson, '{"preconditions":{"targetId":{"ifMatch":"\\"opaque-condition\\""}}}');

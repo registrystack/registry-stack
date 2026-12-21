@@ -626,7 +626,10 @@ fn evaluate_snapshot_predicate(
             return Err(OutboxError::InvalidProjection);
         }
         let compiled = fields.get(&field).ok_or(OutboxError::InvalidProjection)?;
-        subject_types.insert(field, crate::predicate::breg_neutral_type(&compiled.field_type));
+        subject_types.insert(
+            field,
+            crate::predicate::breg_neutral_type(&compiled.field_type),
+        );
     }
     Ok(registry_platform_predicate::evaluate_expr(
         expr,

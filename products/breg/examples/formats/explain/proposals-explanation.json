@@ -14,11 +14,23 @@
           "revisionUnchanged": true
         },
         {
-          "equals": "active",
-          "field": "status",
+          "fieldTypes": {
+            "status": {
+              "type": "vocabulary-code",
+              "values": [
+                "active",
+                "inactive"
+              ],
+              "vocabulary": "facility-status"
+            }
+          },
           "input": "facility",
           "recordType": "facility",
-          "revisionUnchanged": false
+          "revisionUnchanged": false,
+          "when": {
+            "equals": "active",
+            "field": "status"
+          }
         }
       ],
       "dependencies": {
@@ -228,8 +240,8 @@
           },
           "systemApplyGrant": {
             "actionId": "correct-address",
-            "actionRevision": "sha256:efb20d40704ae6c133b660f2fe3d556b4a00ee5478a5871cf1fd026e7d7b6b7a",
-            "revision": "sha256:b09c24636b3d208832104a44747d02487181ee91ed74305e6fe0db2fba63c6f6",
+            "actionRevision": "sha256:29ed478a17cc4c85ab253818f11ecb1bc783a388a02eb02b57797361d4228ca9",
+            "revision": "sha256:4f4bcc2b14ac6ae6870d2c79f8254fe4484d4d6a0fdac5f090eaed9a5c2c1044",
             "targets": [
               {
                 "fields": [],
@@ -333,7 +345,7 @@
         }
       ],
       "label": "Correct facility address",
-      "migrationReviewRevision": "sha256:f89bdab0a25240e9d9daba5b96f343bfcba1395894f0c740fd763bc4840e4d27",
+      "migrationReviewRevision": "sha256:050bef4fe7745a6ad7db9c9ce392a0d72194557040dcfc582ec3814666930e3c",
       "permissions": [
         {
           "default": false,
@@ -453,7 +465,7 @@
         },
         "type": "scripted"
       },
-      "revision": "sha256:efb20d40704ae6c133b660f2fe3d556b4a00ee5478a5871cf1fd026e7d7b6b7a"
+      "revision": "sha256:29ed478a17cc4c85ab253818f11ecb1bc783a388a02eb02b57797361d4228ca9"
     },
     {
       "apiName": "deactivateFacility",
@@ -469,11 +481,23 @@
           "revisionUnchanged": true
         },
         {
-          "equals": "active",
-          "field": "status",
+          "fieldTypes": {
+            "status": {
+              "type": "vocabulary-code",
+              "values": [
+                "active",
+                "inactive"
+              ],
+              "vocabulary": "facility-status"
+            }
+          },
           "input": "facility",
           "recordType": "facility",
-          "revisionUnchanged": false
+          "revisionUnchanged": false,
+          "when": {
+            "equals": "active",
+            "field": "status"
+          }
         }
       ],
       "dependencies": {
@@ -594,7 +618,7 @@
         }
       ],
       "label": "Deactivate facility",
-      "migrationReviewRevision": "sha256:46a369b59a2d446c60561e60aa5ae9c6f70b4dd6e4cc5f4578373111fe089e61",
+      "migrationReviewRevision": "sha256:d1788d28126d8259add390f3529c13f8e8e40ecc96e3f9bb9372035054b92fdb",
       "permissions": [
         {
           "default": false,
@@ -674,7 +698,7 @@
         ],
         "type": "fixed"
       },
-      "revision": "sha256:9237300ee419a0014c3b123cc7ac90eb9623cb4c45bba4a65c03936083299f1d"
+      "revision": "sha256:12c710b28677c9efb1494822fd3c23c226ebb3bc81a0e40788e38a23f7f5834f"
     }
   ],
   "apiVersion": "id.registrystack.org/formats/breg/proposals-explanation/v2",

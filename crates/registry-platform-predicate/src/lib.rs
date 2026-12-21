@@ -71,9 +71,13 @@ mod tests {
 
             if let Some(rule) = &case.required_when {
                 let expr = parse_json_value(&rule.when, "requiredWhen").expect("valid rule");
-                let checked =
-                    typecheck(&expr, &catalog, &SiteProfile::literal_fields("rule"), "requiredWhen")
-                        .expect("rule typechecks");
+                let checked = typecheck(
+                    &expr,
+                    &catalog,
+                    &SiteProfile::literal_fields("rule"),
+                    "requiredWhen",
+                )
+                .expect("rule typechecks");
                 for row_case in &case.rows {
                     let row = data_literals_to_json_map(&row_case.row);
                     let got = required_when_satisfied(&checked, &rule.field, &row, &ctx);
@@ -88,9 +92,13 @@ mod tests {
 
             if let Some(rule) = &case.allowed_when {
                 let expr = parse_json_value(&rule.when, "allowedWhen").expect("valid rule");
-                let checked =
-                    typecheck(&expr, &catalog, &SiteProfile::literal_fields("rule"), "allowedWhen")
-                        .expect("rule typechecks");
+                let checked = typecheck(
+                    &expr,
+                    &catalog,
+                    &SiteProfile::literal_fields("rule"),
+                    "allowedWhen",
+                )
+                .expect("rule typechecks");
                 for row_case in &case.rows {
                     let row = data_literals_to_json_map(&row_case.row);
                     let got = allowed_when_satisfied(&checked, &rule.field, &row, &ctx);

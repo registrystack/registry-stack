@@ -7670,7 +7670,10 @@ fn explain_actions_reports_reference_acceptance_conditions() {
     let requirement = &action["commitGuards"][0];
     assert_eq!(requirement["input"], "register");
     assert_eq!(requirement["recordType"], "register");
-    assert_eq!(requirement["when"], serde_json::json!({"field": "active", "equals": true}));
+    assert_eq!(
+        requirement["when"],
+        serde_json::json!({"field": "active", "equals": true})
+    );
     assert_eq!(action["plan"]["actionPlan"]["kind"], "rhai");
     assert!(action["plan"]["actionPlan"].get("scriptSource").is_none());
     assert!(!String::from_utf8(output.stdout)

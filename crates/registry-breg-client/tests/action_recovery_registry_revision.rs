@@ -293,9 +293,11 @@ async fn action_responses_admit_additions_with_exact_bindings() {
     }
 
     let invalid_availability = [
-        r#"{"availability":{"available":true}}"#,
-        r#"{"availability":{"available":true,"observedRevision":3,"reason":"not-disclosed"}}"#,
-        r#"{"availability":{"available":true,"observedRevision":3,"extra":{"x":1,"x":2}}}"#,
+        r#"{"availability":{"available":true,"checked":["authority"],"notChecked":{}}}"#,
+        r#"{"availability":{"available":true,"observedRevision":3,"reason":"not-disclosed","checked":["authority"],"notChecked":{}}}"#,
+        r#"{"availability":{"available":true,"observedRevision":3,"checked":["authority"],"notChecked":{},"extra":{"x":1,"x":2}}}"#,
+        r#"{"availability":{"available":true,"observedRevision":3,"checked":["authority"]}}"#,
+        r#"{"availability":{"available":true,"observedRevision":3,"notChecked":{}}}"#,
     ];
     let invalid_conditions = [
         r#"{"preconditions":{"reference":{"extra":true}}}"#,
@@ -309,8 +311,7 @@ async fn action_responses_admit_additions_with_exact_bindings() {
         r#"{"action":"incorporate-company","applicationId":"00000000-0000-4000-8000-000000000010","results":{"extra":{"recordType":"incorporation","recordId":"00000000-0000-4000-8000-000000000001","revision":4}}}"#,
         r#"{"action":"incorporate-company","applicationId":"00000000-0000-4000-8000-000000000010","results":{"record-incorporation":{"recordType":"incorporation","recordId":"00000000-0000-4000-8000-000000000001","revision":4,"revision":4}}}"#,
     ];
-    let availability =
-        r#"{"availability":{"available":true,"observedRevision":3,"extra":true},"extra":{}}"#;
+    let availability = r#"{"availability":{"available":true,"observedRevision":3,"checked":["authority"],"notChecked":{},"extra":true},"extra":{}}"#;
     let conditions =
         r#"{"preconditions":{"reference":{"ifMatch":"\"r3\"","extra":true}},"extra":{}}"#;
     let receipt = r#"{"action":"incorporate-company","applicationId":"00000000-0000-4000-8000-000000000010","results":{"record-incorporation":{"recordType":"incorporation","recordId":"00000000-0000-4000-8000-000000000001","revision":4,"extra":true}},"extra":{}}"#;

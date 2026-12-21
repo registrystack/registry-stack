@@ -122,7 +122,9 @@ fn render_node(
             Ok(format!("({})", parts.join(" OR ")))
         }
         PredicateExpr::Not(inner) => match inner.as_ref() {
-            PredicateExpr::Test(test) => render_negated_leaf(test, resolver, offset, inline, params),
+            PredicateExpr::Test(test) => {
+                render_negated_leaf(test, resolver, offset, inline, params)
+            }
             other => {
                 let inner_sql = render_node(other, resolver, offset, inline, params)?;
                 Ok(format!("NOT coalesce({inner_sql}, false)"))
@@ -144,26 +146,36 @@ fn render_positive_leaf(
     match &test.operator {
         FieldOperator::IsNull(true) => Ok(format!("{col_sql} IS NULL")),
         FieldOperator::IsNull(false) => Ok(format!("{col_sql} IS NOT NULL")),
-        FieldOperator::Equals(operand) => match render_operand(operand, &field_type, resolver, offset, inline, params)? {
-            Some(rhs) => Ok(format!("{col_sql} = {rhs}")),
-            None => Ok("FALSE".to_owned()),
-        },
-        FieldOperator::AtLeast(operand) => match render_operand(operand, &field_type, resolver, offset, inline, params)? {
-            Some(rhs) => Ok(format!("{col_sql} >= {rhs}")),
-            None => Ok("FALSE".to_owned()),
-        },
-        FieldOperator::AtMost(operand) => match render_operand(operand, &field_type, resolver, offset, inline, params)? {
-            Some(rhs) => Ok(format!("{col_sql} <= {rhs}")),
-            None => Ok("FALSE".to_owned()),
-        },
-        FieldOperator::LessThan(operand) => match render_operand(operand, &field_type, resolver, offset, inline, params)? {
-            Some(rhs) => Ok(format!("{col_sql} < {rhs}")),
-            None => Ok("FALSE".to_owned()),
-        },
-        FieldOperator::GreaterThan(operand) => match render_operand(operand, &field_type, resolver, offset, inline, params)? {
-            Some(rhs) => Ok(format!("{col_sql} > {rhs}")),
-            None => Ok("FALSE".to_owned()),
-        },
+        FieldOperator::Equals(operand) => {
+            match render_operand(operand, &field_type, resolver, offset, inline, params)? {
+                Some(rhs) => Ok(format!("{col_sql} = {rhs}")),
+                None => Ok("FALSE".to_owned()),
+            }
+        }
+        FieldOperator::AtLeast(operand) => {
+            match render_operand(operand, &field_type, resolver, offset, inline, params)? {
+                Some(rhs) => Ok(format!("{col_sql} >= {rhs}")),
+                None => Ok("FALSE".to_owned()),
+            }
+        }
+        FieldOperator::AtMost(operand) => {
+            match render_operand(operand, &field_type, resolver, offset, inline, params)? {
+                Some(rhs) => Ok(format!("{col_sql} <= {rhs}")),
+                None => Ok("FALSE".to_owned()),
+            }
+        }
+        FieldOperator::LessThan(operand) => {
+            match render_operand(operand, &field_type, resolver, offset, inline, params)? {
+                Some(rhs) => Ok(format!("{col_sql} < {rhs}")),
+                None => Ok("FALSE".to_owned()),
+            }
+        }
+        FieldOperator::GreaterThan(operand) => {
+            match render_operand(operand, &field_type, resolver, offset, inline, params)? {
+                Some(rhs) => Ok(format!("{col_sql} > {rhs}")),
+                None => Ok("FALSE".to_owned()),
+            }
+        }
         FieldOperator::In(values) => {
             let mut rendered = Vec::with_capacity(values.len());
             for v in values {
@@ -197,10 +209,12 @@ fn render_negated_leaf(
     match &test.operator {
         FieldOperator::IsNull(true) => Ok(format!("{col_sql} IS NOT NULL")),
         FieldOperator::IsNull(false) => Ok(format!("{col_sql} IS NULL")),
-        FieldOperator::Equals(operand) => match render_operand(operand, &field_type, resolver, offset, inline, params)? {
-            Some(rhs) => Ok(format!("{col_sql} IS DISTINCT FROM {rhs}")),
-            None => Ok("TRUE".to_owned()),
-        },
+        FieldOperator::Equals(operand) => {
+            match render_operand(operand, &field_type, resolver, offset, inline, params)? {
+                Some(rhs) => Ok(format!("{col_sql} IS DISTINCT FROM {rhs}")),
+                None => Ok("TRUE".to_owned()),
+            }
+        }
         other => {
             let positive = render_positive_leaf(
                 &FieldTest {
@@ -227,7 +241,9 @@ fn render_operand(
     params: &mut Vec<SqlBoundValue>,
 ) -> Result<Option<String>, SqlRenderError> {
     match operand {
-        Operand::Literal(scalar) => render_scalar(scalar, field_type, offset, inline, params).map(Some),
+        Operand::Literal(scalar) => {
+            render_scalar(scalar, field_type, offset, inline, params).map(Some)
+        }
         Operand::Input(input_id) => {
             if inline {
                 return Err(SqlRenderError::UnsupportedLiteralMode);
@@ -380,7 +396,9 @@ pub fn render_field_rule_violation_filter(
     };
     let pred_sql = render_filter_node(&target, field_name, FilterPrecedence::And)?;
     let null_check = if required_when { "eq null" } else { "ne null" };
-    Some(format!("{pred_sql} and {governed_field_api_name} {null_check}"))
+    Some(format!(
+        "{pred_sql} and {governed_field_api_name} {null_check}"
+    ))
 }
 
 #[derive(Clone, Copy, Eq, PartialEq, Ord, PartialOrd)]
@@ -422,8 +440,12 @@ fn render_filter_node(
         }
         PredicateExpr::Not(inner) => match inner.as_ref() {
             PredicateExpr::Test(test) => match &test.operator {
-                FieldOperator::IsNull(true) => Some(format!("{} ne null", field_name(&test.subject))),
-                FieldOperator::IsNull(false) => Some(format!("{} eq null", field_name(&test.subject))),
+                FieldOperator::IsNull(true) => {
+                    Some(format!("{} ne null", field_name(&test.subject)))
+                }
+                FieldOperator::IsNull(false) => {
+                    Some(format!("{} eq null", field_name(&test.subject)))
+                }
                 FieldOperator::Equals(Operand::Literal(scalar)) => Some(format!(
                     "{} ne {}",
                     field_name(&test.subject),
@@ -467,9 +489,10 @@ fn render_filter_node(
                         .join(", ");
                     Some(format!("{name} in ({rendered})"))
                 }
-                FieldOperator::StartsWith(prefix) => {
-                    Some(format!("startswith({name}, {})", quote_filter_string(prefix)))
-                }
+                FieldOperator::StartsWith(prefix) => Some(format!(
+                    "startswith({name}, {})",
+                    quote_filter_string(prefix)
+                )),
                 FieldOperator::Contains(needle) => {
                     Some(format!("contains({name}, {})", quote_filter_string(needle)))
                 }
@@ -602,7 +625,8 @@ mod tests {
             allow_filter,
             "vital-status ne 'deceased' and dateOfDeath ne null"
         );
-        registry_platform_predicate::parse_filter(&allow_filter).expect("allowedWhen filter parses");
+        registry_platform_predicate::parse_filter(&allow_filter)
+            .expect("allowedWhen filter parses");
 
         let or_rule: PredicateExpr = serde_json::from_value(json!({
             "anyOf": [

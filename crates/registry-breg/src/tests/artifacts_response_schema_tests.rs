@@ -196,10 +196,7 @@ fn availability_response_admits_a_bounded_guard_label_beside_its_reason() {
         ),
     );
     assert_invalid(&schema, &unavailable(json!({"label": ""})));
-    assert_invalid(
-        &schema,
-        &unavailable(json!({"label": "a".repeat(257)})),
-    );
+    assert_invalid(&schema, &unavailable(json!({"label": "a".repeat(257)})));
     assert_invalid(
         &schema,
         &json!({"availability": {"available": true, "observedRevision": 3, "checked": ["authority"], "notChecked": {}, "label": "Misplaced."}}),

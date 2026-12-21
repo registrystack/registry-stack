@@ -344,7 +344,7 @@
   ],
   "registryId": "labelled-directory",
   "reviewAuthorities": [],
-  "revision": "sha256:61f2491de46b2596f608d6fd0313afea06a89f5b89b05f614c8d8f6a406f4dc5",
+  "revision": "sha256:9744c617c920e21671d3d672ead16f775b26b89380a7167faecd5358fa34902e",
   "statisticalDatasets": [
     {
       "accessProfiles": {
@@ -368,7 +368,7 @@
           "writableFields": []
         }
       },
-      "definitionDigest": "sha256:4bce92b15075b6ef40113059abaf193e1a87e7919ca4356a82559507648d07df",
+      "definitionDigest": "sha256:eed7ef3a86997ca3cc842bb2e48fae77807a30399aefaf8a10a17479b15f748b",
       "dependencyEntities": [
         "entry"
       ],
@@ -409,7 +409,10 @@
         "granularity": "month",
         "kind": "flow"
       },
-      "population": "active eq true",
+      "population": {
+        "equals": true,
+        "field": "active"
+      },
       "referencedFields": [
         "active",
         "recorded-on"

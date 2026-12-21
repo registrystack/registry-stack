@@ -108,7 +108,11 @@ async fn create_temp_table(
     let mut cols = Vec::with_capacity(fields.len() + 1);
     cols.push("_row_id bigint PRIMARY KEY".to_owned());
     for (name, field_type) in fields {
-        cols.push(format!("{} {}", quote_ident(name), pg_column_type(field_type)));
+        cols.push(format!(
+            "{} {}",
+            quote_ident(name),
+            pg_column_type(field_type)
+        ));
     }
     let ddl = format!("CREATE TABLE {table} ({})", cols.join(", "));
     client
@@ -117,10 +121,7 @@ async fn create_temp_table(
         .unwrap_or_else(|err| panic!("failed to create {table}: {err}\nDDL: {ddl}"));
 }
 
-fn build_insert_sql(
-    table: &str,
-    fields: &BTreeMap<String, FieldTypeSource>,
-) -> String {
+fn build_insert_sql(table: &str, fields: &BTreeMap<String, FieldTypeSource>) -> String {
     let mut col_names = Vec::with_capacity(fields.len() + 1);
     let mut values_sql = Vec::with_capacity(fields.len() + 1);
     col_names.push("_row_id".to_owned());
@@ -247,9 +248,8 @@ async fn real_postgres_predicate_sql_matches_core_conformance_fixtures() {
             )
             .unwrap_or_else(|err| panic!("case `{}` render_check_sql failed: {err:?}", case.id));
 
-            let alter_sql = format!(
-                "ALTER TABLE {table} ADD CONSTRAINT pred_rule_check CHECK ({check_sql})"
-            );
+            let alter_sql =
+                format!("ALTER TABLE {table} ADD CONSTRAINT pred_rule_check CHECK ({check_sql})");
             client
                 .batch_execute(&alter_sql)
                 .await
@@ -332,8 +332,8 @@ async fn real_postgres_predicate_sql_matches_core_conformance_fixtures() {
                 });
         }
 
-        let select_pred = render_select_bool_sql(&expr, &resolver, 1, false)
-            .unwrap_or_else(|err| {
+        let select_pred =
+            render_select_bool_sql(&expr, &resolver, 1, false).unwrap_or_else(|err| {
                 panic!("case `{}` render_select_bool_sql failed: {err:?}", case.id)
             });
         let where_pred_row = render_where_sql(&expr, &resolver, 1, false)
@@ -449,6 +449,12 @@ async fn real_postgres_predicate_sql_matches_core_conformance_fixtures() {
     drop(client);
     task.abort();
 
-    assert!(regular_cases > 0, "expected at least one regular predicate case");
-    assert!(rule_cases > 0, "expected at least one field rule CHECK case");
+    assert!(
+        regular_cases > 0,
+        "expected at least one regular predicate case"
+    );
+    assert!(
+        rule_cases > 0,
+        "expected at least one field rule CHECK case"
+    );
 }

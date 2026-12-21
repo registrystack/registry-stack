@@ -432,6 +432,8 @@ fn client_error(error: BaseRegistryClientError) -> NapiError {
     let guard_reason = error.guard_reason().map(str::to_owned);
     let field_path = error.field_path().map(|value| value.as_str().to_owned());
     let constraint = error.constraint().cloned();
+    let rule = error.rule().map(str::to_owned);
+    let field_rule_constraint = error.field_rule_constraint().cloned();
     let trace_id = error.trace_id().map(|value| value.as_str().to_owned());
     let mut value = match error {
         BaseRegistryClientError::Configuration { reason } => {
@@ -457,6 +459,8 @@ fn client_error(error: BaseRegistryClientError) -> NapiError {
             "guardReason": guard_reason,
             "fieldPath": field_path,
             "constraint": constraint,
+            "rule": rule,
+            "fieldRuleConstraint": field_rule_constraint,
             "traceId": trace_id,
             "message": "Base Registry Engine refused the request",
         }),
@@ -1342,6 +1346,34 @@ fn options_object(
     }
 }
 
+fn get_record_options(object: Option<&Map<String, Value>>) -> Result<BRegRecordOptions> {
+    let Some(object) = object else {
+        return Ok(BRegRecordOptions::default());
+    };
+    only_fields(
+        object,
+        &["select", "accessProfile", "format", "includeActions"],
+        "invalid-request",
+        "record options contain an unsupported field",
+    )?;
+    let base = object
+        .iter()
+        .filter(|(field, _)| matches!(field.as_str(), "select" | "accessProfile" | "format"))
+        .map(|(field, value)| (field.clone(), value.clone()))
+        .collect();
+    let mut options = record_options(Some(&base))?;
+    if let Some(value) = object
+        .get("includeActions")
+        .filter(|value| !value.is_null())
+    {
+        let value = value
+            .as_bool()
+            .ok_or_else(|| binding_error("invalid-request", "includeActions must be a boolean"))?;
+        options = options.include_actions(value);
+    }
+    Ok(options)
+}
+
 fn list_request(value: Option<Value>) -> Result<BRegListRequest> {
     let object = options_object(value, "list options must be an object")?.unwrap_or_default();
     only_fields(
@@ -1350,6 +1382,8 @@ fn list_request(value: Option<Value>) -> Result<BRegListRequest> {
             "select",
             "accessProfile",
             "format",
+            "includeActions",
+            "actions",
             "limit",
             "filter",
             "orderby",
@@ -1361,10 +1395,34 @@ fn list_request(value: Option<Value>) -> Result<BRegListRequest> {
     )?;
     let base = object
         .iter()
-        .filter(|(field, _)| matches!(field.as_str(), "select" | "accessProfile" | "format"))
+        .filter(|(field, _)| {
+            matches!(
+                field.as_str(),
+                "select" | "accessProfile" | "format" | "includeActions"
+            )
+        })
         .map(|(field, value)| (field.clone(), value.clone()))
         .collect();
-    let mut request = BRegListRequest::default().options(record_options(Some(&base))?);
+    let mut request = BRegListRequest::default().options(get_record_options(Some(&base))?);
+    match object.get("actions") {
+        None | Some(Value::Null) => {}
+        Some(value) => {
+            let ids = value
+                .as_array()
+                .and_then(|values| {
+                    values
+                        .iter()
+                        .map(|value| value.as_str().map(str::to_owned))
+                        .collect::<Option<Vec<_>>>()
+                })
+                .ok_or_else(|| {
+                    binding_error("invalid-request", "actions must be an array of strings")
+                })?;
+            request = request
+                .actions(ids)
+                .map_err(|error| binding_error("invalid-request", error.to_string()))?;
+        }
+    }
     match object.get("limit") {
         None | Some(Value::Null) => {}
         Some(value) => {
@@ -3237,7 +3295,7 @@ impl BaseRegistryClient {
                 .get_record(
                     &record_route,
                     &record_id,
-                    &record_options(options.as_ref())?,
+                    &get_record_options(options.as_ref())?,
                 )
                 .await
                 .map_err(client_error)?;
@@ -4568,7 +4626,7 @@ impl BaseRegistryClient {
                 .get_record(
                     &record_route,
                     &record_id,
-                    &record_options(options.as_ref())?,
+                    &get_record_options(options.as_ref())?,
                 )
                 .await
                 .map_err(client_error)?;

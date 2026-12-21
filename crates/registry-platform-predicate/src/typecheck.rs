@@ -11,7 +11,9 @@ use crate::timestamp::parse_timestamp_micros;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Product-neutral field / output types.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Ord, PartialOrd, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Eq, PartialEq, Hash, Ord, PartialOrd, serde::Serialize, serde::Deserialize,
+)]
 #[serde(rename_all = "kebab-case")]
 pub enum NeutralType {
     Boolean,
@@ -258,12 +260,18 @@ fn node_has_non_portable(node: &PredicateExpr, types: &BTreeMap<String, NeutralT
                 return true;
             }
             if ty == NeutralType::Timestamp
-                && matches!(test.operator, FieldOperator::Equals(_) | FieldOperator::In(_))
+                && matches!(
+                    test.operator,
+                    FieldOperator::Equals(_) | FieldOperator::In(_)
+                )
             {
                 return true;
             }
             if ty == NeutralType::Decimal
-                && matches!(test.operator, FieldOperator::Equals(_) | FieldOperator::In(_))
+                && matches!(
+                    test.operator,
+                    FieldOperator::Equals(_) | FieldOperator::In(_)
+                )
             {
                 return true;
             }
@@ -489,7 +497,10 @@ fn check_test(
                 errors.push(PredicateDiagnostic::new(
                     "predicate.operand-not-allowed",
                     &op_path,
-                    format!("literal operands are not allowed at site `{}`", profile.name),
+                    format!(
+                        "literal operands are not allowed at site `{}`",
+                        profile.name
+                    ),
                 ));
                 return;
             }

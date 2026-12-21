@@ -745,7 +745,10 @@ fn statistical_dataset_core_refusals_are_stable_and_actionable() {
         panic!("one diagnostic refuses string population: {refused:?}");
     };
     assert_eq!(code, "config.invalid-type");
-    assert_eq!(path, "project.statisticalDatasets.records-by-category.population");
+    assert_eq!(
+        path,
+        "project.statisticalDatasets.records-by-category.population"
+    );
 
     let cases: Vec<RefusalCase> = vec![
         (
@@ -1700,9 +1703,18 @@ fn population_uses_api_field_names_and_refuses_invalid_typed_predicates() {
         .contains("long-name"));
 
     for (population, code) in [
-        (json!({"field":"active","lessThan":true}), "predicate.test-type"),
-        (json!({"field":"active","equals":1}), "predicate.literal-type"),
-        (json!({"field":"category","equals":"missing"}), "predicate.literal-type"),
+        (
+            json!({"field":"active","lessThan":true}),
+            "predicate.test-type",
+        ),
+        (
+            json!({"field":"active","equals":1}),
+            "predicate.literal-type",
+        ),
+        (
+            json!({"field":"category","equals":"missing"}),
+            "predicate.literal-type",
+        ),
     ] {
         let mut invalid = source();
         invalid["statisticalDatasets"]["records-by-category"]["population"] = population;
@@ -1710,7 +1722,9 @@ fn population_uses_api_field_names_and_refuses_invalid_typed_predicates() {
         assert!(
             failure.diagnostics().iter().any(|diagnostic| {
                 diagnostic.code == code
-                    && diagnostic.path.starts_with("statisticalDatasets[id=records-by-category].population")
+                    && diagnostic
+                        .path
+                        .starts_with("statisticalDatasets[id=records-by-category].population")
             }),
             "missing {code}: {:?}",
             failure.diagnostics()
@@ -1726,8 +1740,14 @@ fn population_in_list_refuses_values_the_runtime_would_read_as_duplicates() {
     compile(&distinct).expect("a list of distinct values compiles");
 
     for (population, expected_code) in [
-        (json!({"field":"category","in":["a","a"]}), "predicate.in-size"),
-        (json!({"field":"active","in":[true,"true"]}), "predicate.literal-type"),
+        (
+            json!({"field":"category","in":["a","a"]}),
+            "predicate.in-size",
+        ),
+        (
+            json!({"field":"active","in":[true,"true"]}),
+            "predicate.literal-type",
+        ),
     ] {
         let mut value = source();
         value["statisticalDatasets"]["records-by-category"]["population"] = population;
@@ -1747,7 +1767,10 @@ fn population_in_list_refuses_values_the_runtime_would_read_as_duplicates() {
                 .collect::<Vec<_>>()
                 .join("; "),
         };
-        assert!(err.contains(expected_code), "expected {expected_code}, got: {err}");
+        assert!(
+            err.contains(expected_code),
+            "expected {expected_code}, got: {err}"
+        );
     }
 }
 

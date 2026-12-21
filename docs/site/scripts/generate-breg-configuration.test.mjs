@@ -43,7 +43,7 @@ test('BReg reference includes module extensions, hook conditions, and runtime de
   assert.deepEqual(project.get('actions.*.execution.proposal.hooks[].transitions[]').values,
     ['added', 'answered', 'applied', 'asked', 'blocked', 'cancelled', 'edited', 'messaged', 'rebased',
       'rejected', 'retried', 'review-request-refused', 'review-returned', 'revised', 'started', 'submitted']);
-  for (const path of ['changed[]', 'beforeEquals.*', 'afterEquals.*']) {
+  for (const path of ['changed[]', 'before.field', 'after.field', 'before.equals', 'after.equals']) {
     assert.ok(module.has(`recordTypes.*.hooks[].when.${path}`), path);
   }
   for (const fields of [project, module]) {

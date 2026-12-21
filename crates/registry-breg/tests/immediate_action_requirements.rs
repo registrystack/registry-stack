@@ -417,7 +417,11 @@ fn ordered_input_guards_refuse_mismatched_types_unordered_fields_and_unusable_in
             // A string field has no order, even against a string input.
             ("zone", "label", "predicate.test-type"),
             // An undeclared input.
-            ("opened-on", "undeclared-input-canary", "predicate.input-type"),
+            (
+                "opened-on",
+                "undeclared-input-canary",
+                "predicate.input-type",
+            ),
         ] {
             let mut source = ordered_guard_project();
             ordered_guard(&mut source, field, op, input);

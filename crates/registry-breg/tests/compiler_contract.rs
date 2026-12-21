@@ -10383,9 +10383,15 @@ fn an_unset_value_is_stated_explicitly_and_a_null_literal_is_refused() {
         );
     }
 
-    reads::<ActionRequirementSource>(json!({"input": "subject", "when": {"field": "note", "isNull": true}}));
-    reads::<ActionRequirementSource>(json!({"input": "subject", "when": {"field": "note", "isNull": false}}));
-    reads::<ActionRequirementSource>(json!({"input": "subject", "when": {"field": "note", "equals": 3}}));
+    reads::<ActionRequirementSource>(
+        json!({"input": "subject", "when": {"field": "note", "isNull": true}}),
+    );
+    reads::<ActionRequirementSource>(
+        json!({"input": "subject", "when": {"field": "note", "isNull": false}}),
+    );
+    reads::<ActionRequirementSource>(
+        json!({"input": "subject", "when": {"field": "note", "equals": 3}}),
+    );
     reads::<EventConditionSource>(json!({
         "before": {"field": "note", "isNull": true},
         "after": {"allOf": [
@@ -10420,7 +10426,10 @@ fn an_unset_value_is_stated_explicitly_and_a_null_literal_is_refused() {
         .expect("a fields condition is read"),
     )
     .expect("a condition serializes");
-    assert_eq!(written, json!({"after": {"field": "state", "equals": "open"}}));
+    assert_eq!(
+        written,
+        json!({"after": {"field": "state", "equals": "open"}})
+    );
 }
 
 #[test]

@@ -160,7 +160,10 @@ pub(crate) async fn observe_target_guards_and_row(
                 };
                 (!fields.is_disjoint(guard_fields)).then(|| {
                     crate::disclosure::when_sql(entity, &condition.when, &|field| {
-                        format!("r.{}", quote_identifier(&entity.fields[field].physical_name))
+                        format!(
+                            "r.{}",
+                            quote_identifier(&entity.fields[field].physical_name)
+                        )
                     })
                 })
             })
@@ -364,8 +367,9 @@ pub(crate) async fn check_candidate_record_rules_readonly(
             } else {
                 format!("candidate.{}", quote_identifier(&field.physical_name))
             };
-            let check_sql = render_check_sql(expr, &governed_col, *kind == "required-when", &resolver)
-                .map_err(|_| AvailabilityReadError::Unavailable)?;
+            let check_sql =
+                render_check_sql(expr, &governed_col, *kind == "required-when", &resolver)
+                    .map_err(|_| AvailabilityReadError::Unavailable)?;
             let escaped_rule_id = rule_id.replace('\'', "''");
             cases.push(format!(
                 "CASE WHEN ({check_sql}) IS FALSE THEN '{escaped_rule_id}' END"
@@ -434,7 +438,9 @@ fn row_select_expr(field: &CompiledField) -> String {
         | FieldTypeSource::Uuid
         | FieldTypeSource::Reference { .. } => format!("to_jsonb({col}::text)"),
         FieldTypeSource::Date => {
-            format!("CASE WHEN {col} IS NULL THEN NULL ELSE to_jsonb(to_char({col}, 'YYYY-MM-DD')) END")
+            format!(
+                "CASE WHEN {col} IS NULL THEN NULL ELSE to_jsonb(to_char({col}, 'YYYY-MM-DD')) END"
+            )
         }
         FieldTypeSource::Timestamp => {
             format!(

@@ -327,8 +327,9 @@ class MutationParityTests(unittest.TestCase):
             "available": False,
             "observedRevision": 3,
             "reason": "guard-not-satisfied",
-            "guardReason": "legal_name_unchanged",
-            "recovery": "none",
+            "code": "legal_name_unchanged",
+            "checked": ["authority", "guards"],
+            "notChecked": {"plan": "earlier-refusal"},
         }
         availability_document = self.availability_document
 
@@ -516,8 +517,9 @@ class MutationParityTests(unittest.TestCase):
                 "available": False,
                 "observedRevision": 3,
                 "reason": "guard-not-satisfied",
-                "guardReason": "legal_name_unchanged",
-                "recovery": "none",
+                "code": "legal_name_unchanged",
+                "checked": ["authority", "guards"],
+                "notChecked": {"plan": "earlier-refusal"},
             },
         )
         self.assertEqual(
@@ -526,13 +528,16 @@ class MutationParityTests(unittest.TestCase):
         )
         valid_availability = dict(self.availability_document)
         for malformed in [
-            {**valid_availability, "guardReason": ""},
-            {**valid_availability, "guardReason": "Uppercase"},
-            {**valid_availability, "guardReason": "has.dot"},
-            {**valid_availability, "guardReason": "a" + "b" * 64},
-            {"available": True, "observedRevision": 3, "guardReason": "misplaced"},
+            {**valid_availability, "code": ""},
+            {**valid_availability, "code": "Uppercase"},
+            {**valid_availability, "code": "has.dot"},
+            {**valid_availability, "code": "a" + "b" * 64},
+            {**valid_availability, "guardReason": "legal_name_unchanged"},
+            {**valid_availability, "guardLabel": "Legacy label."},
+            {**valid_availability, "recovery": "none"},
+            {"available": True, "observedRevision": 3, "code": "misplaced", "checked": ["authority"], "notChecked": {}},
             {"available": None, "observedRevision": 3, "reason": "input-required",
-             "guardReason": "misplaced", "recovery": "correct-input", "missingInputs": ["legalName"]},
+             "code": "misplaced", "checked": ["authority"], "notChecked": {"plan": "input-required"}, "missingInputs": ["legalName"]},
         ]:
             self.availability_document.clear()
             self.availability_document.update(malformed)

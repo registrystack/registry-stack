@@ -52,8 +52,9 @@ the caller), `plan`, and optional `commitGuards` checked at commit:
         - input: facility
           revision: unchanged
         - input: facility
-          field: status
-          equals: active
+          when:
+            field: status
+            equals: active
     inputs:
       - id: facility
         apiName: facilityId
@@ -251,33 +252,29 @@ rstack breg project action-test facility --action correct-address --input input.
     crates/registry-breg/tests/action_evidence_compiler.rs;
     crates/registry-bregctl/src/lib.rs, action-test. */}
 
-## Commit guards and advisory availability
+## Commit guards and dry-run availability
 
-- Date guards: compare against registry-local `currentDate` shifted by `currentDateOffsetDays` or
-  `currentDateOffsetMonths` (`-12000..12000`, mutually exclusive, years outside `1..9999` fail
-  closed). Proposal guards evaluate at Submit and again at Apply.
-- Input comparison guards: `equalsFromInput`, `atLeastFromInput`, and `atMostFromInput` (inclusive,
-  ordered keys require matching `required` `int64`, `date`, or `timestamp` inputs, unset stored
-  fields fail). `equals` takes one scalar only (array literals are refused, declare one Action per
-  allowed state).
-- Advisory availability (`routes.availability`): evaluates field `commitGuards` for one
-  `targetInput` under ordinary Get disclosure without running Plans, reserving revisions, or
-  calling Evidence. A guard with a `reason` (LocalId up to 64 characters) and optional `label` (up to 256 bytes of
-  display text, which can change without a reviewed migration) exposes `guardReason` and `guardLabel` (and
-  `412 action.guard-failed` at commit) **only** when every guard and row-boundary fact is readable.
-  Otherwise availability returns `available: null, reason: not-disclosed` and commit returns
-  generic `412 precondition.failed`. Missing required guard inputs return `input-required` with
-  `missingInputs`. Early create-row boundary failures return `403 write.outside-boundary` before
-  reading targets or Evidence.
+Commit guards use the unified predicate grammar under `when` (supporting `allOf`, `anyOf`, `not`, and leaf tests over `field` with scalar literals, `{input: <id>}`, or `{today: ...}`):
+
+- Date guards: compare against registry-local `{today: {}}` shifted by `offsetDays` (`-365000..365000`) or `offsetMonths` (`-12000..12000`, mutually exclusive, years outside `1..9999` fail closed). Proposal guards evaluate at Submit and again at Apply.
+- Input comparison guards: compare a stored field against `{input: <id>}` with `equals`, `atLeast`, `atMost`, `lessThan`, or `greaterThan`. Reference and vocabulary inputs must match the guarded field's target or vocabulary.
+- Write-only intake redaction: when an Action or Proposal intake profile cannot read every field referenced by a conditional Record rule (`requiredWhen` or `allowedWhen`), a `422 field.rule-failed` refusal omits `rule` and `constraint` and carries `fieldPath` only when an Action input maps directly to the governed field.
+- Retired evaluation contract: Proposal submissions created without the current evaluation contract are refused with `410 proposal.evaluation-contract-retired`.
+- Dry-run availability (`routes.availability`): runs inside a `READ ONLY`, `READ COMMITTED` PostgreSQL transaction that always rolls back, without taking `FOR UPDATE` locks, reserving revisions, or calling Evidence. Authority runs first and refuses with `403` or concealed `404` whatever guards decide. The response returns `available` (`true`, `false`, or `null`), `reason` (`guard-not-satisfied`, `input-rule-failed`, `plan-refused`, `record-rule-failed`, `outside-boundary`, `input-required`, `not-disclosed`, or `external-call`), optional `code` and `label` (omitted when `not-disclosed`), `observedRevision`, `checked`, `notChecked`, and `missingInputs` (when `input-required`).
+- Inline availability (`include=actions`): `GET /v1/records/{type}/{id}?include=actions` evaluates up to 32 Actions targeting that Record type. `GET /v1/records/{type}?include=actions&actions=<id1>,<id2>` evaluates up to 8 Actions in guard-only mode and marks the response with `actionsChecked: ["guards"]`.
 
 Always pick the Action and `accessProfile` from caller-filtered metadata (omitted, unknown, or
 unusable profiles return concealed `404`), send an `Idempotency-Key`, and retry lost answers with
 the exact prepared request and key.
 
-{/* Evidence: crates/registry-breg/src/commit_guard.rs;
+{/* Evidence: crates/registry-breg/src/predicate/site.rs;
+    crates/registry-breg/src/commit_guard.rs;
     crates/registry-breg/src/api/actions/availability.rs;
+    crates/registry-breg/src/proposal_workflow.rs, ProposalEvaluationContractRetired;
+    crates/registry-breg/src/mutation.rs, FieldRuleFailure;
     crates/registry-breg/tests/postgres_immediate_action_requirements.rs;
     crates/registry-breg/tests/postgres_immediate_actions.rs;
+    crates/registry-breg/tests/postgres_field_rules.rs;
     crates/registry-breg/tests/postgres_proposal_guard_failure.rs. */}
 
 ## Next
