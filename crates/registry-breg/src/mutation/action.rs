@@ -18,6 +18,7 @@ use crate::action_outcome::{
 use crate::api::{
     ActionRequestAttachment, ActionTargetConditionsInput, HeldReadResponse, ImmediateActionInput,
 };
+use crate::postgres::GuardedTransaction;
 
 type ActionInputs = Map<String, Value>;
 
@@ -372,7 +373,7 @@ impl MutationTransaction {
         authority: &TimerActionAuthority,
         application_id: Uuid,
     ) -> Result<TimerActionPreflight, MutationError> {
-        let transaction = begin_timer_action_transaction(
+        let mut transaction = begin_timer_action_transaction(
             client,
             self.lock_key,
             self.lock_timeout,
@@ -440,6 +441,13 @@ impl MutationTransaction {
             )
             .await
             .map_err(map_database_error)?;
+        transaction
+            .switch_policy_role(
+                crate::generated_ddl::PolicyRoleKind::System,
+                claims.access_profile(),
+            )
+            .await
+            .map_err(|_| MutationError::Unavailable)?;
         let mut anchor = load_action_row(
             transaction.transaction(),
             entity,
@@ -447,6 +455,10 @@ impl MutationTransaction {
             true,
         )
         .await?;
+        transaction
+            .reset_policy_role()
+            .await
+            .map_err(|_| MutationError::Unavailable)?;
         authority.materialize_anchor_fields(
             entity,
             &mut anchor,
@@ -1708,7 +1720,7 @@ impl MutationTransaction {
             return Err(MutationError::Unavailable);
         }
         let read_back = deadpool_postgres::Object::pool(client);
-        let transaction = if timer_authority.is_some() {
+        let mut transaction = if timer_authority.is_some() {
             begin_timer_action_transaction(
                 client,
                 self.lock_key,
@@ -1729,6 +1741,17 @@ impl MutationTransaction {
             .await
         }
         .map_err(|_| MutationError::Unavailable)?;
+        let (policy_kind, policy_profile) = if timer_authority.is_some() {
+            (
+                crate::generated_ddl::PolicyRoleKind::System,
+                claims.access_profile(),
+            )
+        } else {
+            (
+                crate::generated_ddl::PolicyRoleKind::Action,
+                claims.access_profile(),
+            )
+        };
 
         let mut timer_entities = action
             .effects
@@ -1759,6 +1782,10 @@ impl MutationTransaction {
             .await
             .map_err(|_| MutationError::Unavailable)?;
         if let Some(party) = claims.acting_for() {
+            transaction
+                .switch_policy_role(policy_kind, policy_profile)
+                .await
+                .map_err(|_| MutationError::Unavailable)?;
             super::membership::verify_target_acting_for_held(
                 transaction.transaction(),
                 claims.access_profile(),
@@ -1766,10 +1793,14 @@ impl MutationTransaction {
                 party,
             )
             .await?;
+            transaction
+                .reset_policy_role()
+                .await
+                .map_err(|_| MutationError::Unavailable)?;
         }
         if let Some((outcome, entry)) = self
             .recover_action_receipt(
-                transaction.transaction(),
+                &mut transaction,
                 registry,
                 action,
                 claims,
@@ -1796,6 +1827,10 @@ impl MutationTransaction {
             return Ok(ImmediateActionExecutionOutcome::Applied(outcome));
         }
         let mut locked_timer_targets = if let Some(timer) = timer_authority {
+            transaction
+                .switch_policy_role(policy_kind, policy_profile)
+                .await
+                .map_err(|_| MutationError::Unavailable)?;
             let mut locked = self
                 .lock_existing_action_targets(
                     transaction.transaction(),
@@ -1811,6 +1846,10 @@ impl MutationTransaction {
                     TargetRead::Lock,
                 )
                 .await?;
+            transaction
+                .reset_policy_role()
+                .await
+                .map_err(|_| MutationError::Unavailable)?;
             let entity = registry
                 .entities()
                 .get(&timer.timer.record_type)
@@ -1911,6 +1950,10 @@ impl MutationTransaction {
             application_id,
         )?;
 
+        transaction
+            .switch_policy_role(policy_kind, policy_profile)
+            .await
+            .map_err(|_| MutationError::Unavailable)?;
         let mut membership = if claims.locks_membership() {
             let observed = self
                 .lock_existing_action_targets(
@@ -2007,6 +2050,10 @@ impl MutationTransaction {
                 true,
             )
             .await?;
+        transaction
+            .reset_policy_role()
+            .await
+            .map_err(|_| MutationError::Unavailable)?;
         if let Some(membership) = &membership {
             membership.verify_current(claims, &locked_targets)?;
         }
@@ -2102,9 +2149,15 @@ impl MutationTransaction {
         for effects in groups {
             let effect = effects[0];
             fault.fail_at(MutationFaultPoint::BeforeCurrentRow)?;
+            transaction
+                .switch_policy_role(policy_kind, policy_profile)
+                .await
+                .map_err(|_| MutationError::Unavailable)?;
             let current = self
                 .apply_action_effect_group(
-                    transaction.transaction(),
+                    &mut transaction,
+                    policy_kind,
+                    policy_profile,
                     registry,
                     action,
                     &effects,
@@ -2127,6 +2180,10 @@ impl MutationTransaction {
                         .await?;
                 }
             }
+            transaction
+                .reset_policy_role()
+                .await
+                .map_err(|_| MutationError::Unavailable)?;
             let record_reference = record_reference(
                 self.audit.profile(),
                 &self.expected.activation_id,
@@ -2485,7 +2542,7 @@ impl MutationTransaction {
     #[allow(clippy::too_many_arguments)]
     async fn recover_action_receipt(
         &self,
-        transaction: &Transaction<'_>,
+        guarded: &mut crate::postgres::GuardedTransaction<'_>,
         registry: &CompiledRegistry,
         action: &CompiledAction,
         claims: &ActionClaimContext,
@@ -2494,12 +2551,12 @@ impl MutationTransaction {
         route_id: &str,
         correlation: &RequestCorrelation,
     ) -> Result<Option<(MutationOutcome, AuditEntry)>, MutationError> {
-        if let Some(stored) = lock_and_load(transaction, binding).await? {
+        if let Some(stored) = lock_and_load(guarded.transaction(), binding).await? {
             let StoredResultMetadata::ImmediateAction { result_count } = stored.metadata else {
                 return Err(MutationError::Unavailable);
             };
             self.authorize_stored_action_results(
-                transaction,
+                guarded,
                 registry,
                 action,
                 claims,
@@ -2508,7 +2565,7 @@ impl MutationTransaction {
             )
             .await?;
             let application_reference = stored_action_application_reference(
-                transaction,
+                guarded.transaction(),
                 self.audit.profile(),
                 &binding.key_reference,
             )
@@ -2552,7 +2609,9 @@ impl MutationTransaction {
     #[allow(clippy::too_many_arguments)]
     async fn apply_action_effect_group(
         &self,
-        transaction: &Transaction<'_>,
+        transaction: &mut GuardedTransaction<'_>,
+        policy_kind: crate::generated_ddl::PolicyRoleKind,
+        policy_profile: &str,
         registry: &CompiledRegistry,
         action: &CompiledAction,
         effects: &[&CompiledPlanEffect],
@@ -2612,6 +2671,7 @@ impl MutationTransaction {
             timer_authority,
         )?;
         transaction
+            .transaction()
             .execute(
                 "SELECT set_config('registry.immediate_action_target_context', $1, true)",
                 &[&target_context.canonical_context()],
@@ -2621,8 +2681,21 @@ impl MutationTransaction {
         let mut fields =
             action_effect_group_document(action, entity, effects, input_values, prior_results)?;
         if effect.operation == Operation::Create {
-            crate::generated_identifiers::reserve_for_create(transaction, entity, &mut fields)
-                .await?;
+            transaction
+                .reset_policy_role()
+                .await
+                .map_err(|_| MutationError::Unavailable)?;
+            let reserved = crate::generated_identifiers::reserve_for_create(
+                transaction.transaction(),
+                entity,
+                &mut fields,
+            )
+            .await;
+            transaction
+                .switch_policy_role(policy_kind, policy_profile)
+                .await
+                .map_err(|_| MutationError::Unavailable)?;
+            reserved?;
         }
         match effect.operation {
             Operation::Create => target_context
@@ -2641,7 +2714,7 @@ impl MutationTransaction {
             _ => return Err(MutationError::InvalidRequest),
         }
         let current = write_plan_row(
-            transaction,
+            transaction.transaction(),
             entity,
             claims.access_profile(),
             record_uuid,
@@ -3043,7 +3116,7 @@ impl MutationTransaction {
         route_id: &str,
         correlation: &RequestCorrelation,
     ) -> Result<HeldReadResponse, MutationError> {
-        let transaction = begin_action_transaction(
+        let mut transaction = begin_action_transaction(
             client,
             self.lock_key,
             self.lock_timeout,
@@ -3052,6 +3125,13 @@ impl MutationTransaction {
         )
         .await
         .map_err(|_| MutationError::Unavailable)?;
+        transaction
+            .switch_policy_role(
+                crate::generated_ddl::PolicyRoleKind::Action,
+                claims.access_profile(),
+            )
+            .await
+            .map_err(|_| MutationError::Unavailable)?;
         if let Some(party) = claims.acting_for() {
             super::membership::verify_target_acting_for_held(
                 transaction.transaction(),
@@ -3169,6 +3249,10 @@ impl MutationTransaction {
                 }),
             );
         }
+        transaction
+            .reset_policy_role()
+            .await
+            .map_err(|_| MutationError::Unavailable)?;
         let held = HeldReadResponse::from_json(&json!({ "preconditions": conditions }))
             .map_err(|_| MutationError::Unavailable)?;
         let entry = terminal_entry(
@@ -3280,7 +3364,7 @@ impl MutationTransaction {
 
     async fn authorize_stored_action_results(
         &self,
-        transaction: &Transaction<'_>,
+        guarded: &mut crate::postgres::GuardedTransaction<'_>,
         registry: &CompiledRegistry,
         action: &CompiledAction,
         claims: &ActionClaimContext,
@@ -3290,7 +3374,8 @@ impl MutationTransaction {
         if claims.result_effects().is_empty() {
             return Ok(());
         }
-        let rows = transaction
+        let rows = guarded
+            .transaction()
             .query(
                 "SELECT effect_id, target_entity_id, target_record_id, target_record_revision
                    FROM registry_internal.registry_immediate_action_results
@@ -3319,6 +3404,14 @@ impl MutationTransaction {
                 .or_default()
                 .push(effect);
         }
+        guarded
+            .switch_policy_role(
+                crate::generated_ddl::PolicyRoleKind::Action,
+                claims.access_profile(),
+            )
+            .await
+            .map_err(|_| MutationError::Unavailable)?;
+        let transaction = guarded.transaction();
         for ((entity_id, record_uuid), mut effects) in targets {
             effects.sort_by_key(|effect| &effect.id);
             let entity = registry
@@ -3379,6 +3472,10 @@ impl MutationTransaction {
                 .await?;
             }
         }
+        guarded
+            .reset_policy_role()
+            .await
+            .map_err(|_| MutationError::Unavailable)?;
         Ok(())
     }
 }
@@ -4664,7 +4761,7 @@ impl MutationTransaction {
             },
         )?;
         let application_id = Uuid::new_v4();
-        let transaction = begin_action_transaction(
+        let mut transaction = begin_action_transaction(
             client,
             self.lock_key,
             self.lock_timeout,
@@ -4678,6 +4775,13 @@ impl MutationTransaction {
             .await
             .map_err(|_| MutationError::Unavailable)?;
         if let Some(party) = claims.acting_for() {
+            transaction
+                .switch_policy_role(
+                    crate::generated_ddl::PolicyRoleKind::Action,
+                    claims.access_profile(),
+                )
+                .await
+                .map_err(|_| MutationError::Unavailable)?;
             super::membership::verify_target_acting_for_held(
                 transaction.transaction(),
                 claims.access_profile(),
@@ -4685,10 +4789,14 @@ impl MutationTransaction {
                 party,
             )
             .await?;
+            transaction
+                .reset_policy_role()
+                .await
+                .map_err(|_| MutationError::Unavailable)?;
         }
         if let Some((outcome, entry)) = self
             .recover_action_receipt(
-                transaction.transaction(),
+                &mut transaction,
                 registry,
                 action,
                 claims,
@@ -4737,6 +4845,13 @@ impl MutationTransaction {
         };
         // This transaction proves current admission only. Its locks and entire
         // pooled connection are released before any Evidence request.
+        transaction
+            .switch_policy_role(
+                crate::generated_ddl::PolicyRoleKind::Action,
+                claims.access_profile(),
+            )
+            .await
+            .map_err(|_| MutationError::Unavailable)?;
         let guard_failure = self
             .lock_existing_action_targets(
                 transaction.transaction(),
@@ -4787,6 +4902,10 @@ impl MutationTransaction {
                 &normalized,
             )
             .await?;
+        transaction
+            .reset_policy_role()
+            .await
+            .map_err(|_| MutationError::Unavailable)?;
         check_current_action_grant(claims)?;
         // Initial Evidence preflight validates current target state and forms
         // commit-Evidence requests, but stops before external acquisition when
@@ -4795,7 +4914,14 @@ impl MutationTransaction {
             return Err(MutationError::FieldGuardFailed { input });
         }
         if claims.locks_membership() {
-            membership::preflight_evidence(
+            transaction
+                .switch_policy_role(
+                    crate::generated_ddl::PolicyRoleKind::Action,
+                    claims.access_profile(),
+                )
+                .await
+                .map_err(|_| MutationError::Unavailable)?;
+            let preflight = membership::preflight_evidence(
                 transaction.transaction(),
                 registry,
                 action,
@@ -4805,7 +4931,12 @@ impl MutationTransaction {
                 &patch_bases,
                 &reserved_creates,
             )
-            .await?;
+            .await;
+            transaction
+                .reset_policy_role()
+                .await
+                .map_err(|_| MutationError::Unavailable)?;
+            preflight?;
         }
         transaction
             .commit()

@@ -382,6 +382,7 @@ async fn recorded_post_baseline_erasure_does_not_freeze_the_next_package() {
     );
 
     let successor = compiled_successor(&activated, &candidate);
+    database.provision_policy_roles(successor.registry()).await;
     let upgraded = apply_verified_package(request(
         &database,
         &successor,
@@ -429,6 +430,7 @@ async fn unrecorded_coverage_gap_still_freezes_the_next_package() {
         .expect("administrator narrows coverage without an erasure");
 
     let successor = compiled_successor(&activated, &candidate);
+    database.provision_policy_roles(successor.registry()).await;
     let refused = apply_verified_package(request(
         &database,
         &successor,
@@ -619,6 +621,7 @@ async fn install_current_active_database(
     rows: &[SeedRow<'_>],
 ) -> ExpectedRegistryIdentity {
     let fingerprint = initial_fingerprint(database, registry).await;
+    database.provision_policy_roles(registry).await;
     let (mut migration, migration_task) = database.connect_migration().await;
     install_compiled_schema(&migration, registry, &database.runtime_role)
         .await
@@ -918,6 +921,7 @@ async fn apply_with_descriptor(
     current: &ExpectedRegistryIdentity,
     descriptor: &HistorySchemaDescriptor,
 ) -> registry_breg::migration::Result<ExpectedRegistryIdentity> {
+    database.provision_policy_roles(package.registry()).await;
     apply_verified_package(
         request(database, package, ApplyPrecondition::Successor { current })
             .with_predecessor_history_descriptor(descriptor),
@@ -943,6 +947,7 @@ fn request<'a>(
 }
 
 async fn initial_fingerprint(database: &TestDatabase, registry: &CompiledRegistry) -> String {
+    database.provision_policy_roles(registry).await;
     let (mut migration, task) = database.connect_migration().await;
     let transaction = migration
         .transaction()

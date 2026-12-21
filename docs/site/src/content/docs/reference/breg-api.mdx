@@ -57,7 +57,7 @@ Boundary refusals on writes follow two rules:
     crates/registry-breg/tests/postgres_mutation.rs, real_postgres_row_boundary_write_refusals_are_safe_audited_and_atomic and real_postgres_row_boundary_refusals_reveal_no_hidden_row_and_batches_write_nothing;
     crates/registry-breg/src/mutation/action.rs, refuse_create_outside_boundary;
     crates/registry-breg/tests/postgres_immediate_actions.rs, action_conditions_and_invocation_refuse_aliases_wrong_records_and_boundary_escapes and an_action_create_outside_the_boundary_is_refused_before_targets_and_guards;
-    crates/registry-breg/src/mutation/proposal.rs, load_proposal_row(), check_proposal_document(), apply_frozen_proposal();
+    crates/registry-breg/src/mutation/proposal.rs, load_proposal_row(), check_proposal_document_guarded(), apply_frozen_proposal();
     crates/registry-breg/src/mutation.rs, write_plan_row(), update_current_row();
     crates/registry-breg/tests/disclosure/writes.rs, a_write_is_refused_only_by_a_condition_that_binds_the_writer;
     crates/registry-breg/tests/postgres_proposal.rs, admitted_apply_outside_the_callers_write_boundary_persists_nothing. */}

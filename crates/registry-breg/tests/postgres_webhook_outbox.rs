@@ -83,6 +83,7 @@ async fn real_postgres_webhook_outbox_capture_is_atomic_package_bound_and_determ
         "a source/authority mismatch is a service fault before mutation I/O"
     );
 
+    database.provision_policy_roles(&compiled).await;
     install_compiled_schema(&migration, &compiled, &database.runtime_role)
         .await
         .expect("migration installs the compiled data and capture schemas");

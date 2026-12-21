@@ -39,8 +39,9 @@ use registry_breg::package::{
     PackageMigrationPlanInput, PackageModuleSource, PackageSourceFile,
 };
 use registry_breg::postgres::{
-    install_compiled_schema, managed_schema_fingerprint, ExpectedManagedCatalog,
-    ExpectedRegistryIdentity, PostgresRecordReadService, RegistryLockKey,
+    install_compiled_schema, managed_schema_fingerprint, policy_role_name, ConnectionConfig,
+    ExpectedManagedCatalog, ExpectedRegistryIdentity, PolicyLayout, PolicyRoleKind, PoolBounds,
+    PostgresRecordReadService, RegistryLockKey,
 };
 use registry_breg::CompiledRegistry;
 use registry_platform_audit::AuditProfile;
@@ -139,6 +140,255 @@ async fn a_bounded_page_count_and_lookup_read_only_the_callers_rows() {
     fixture.cleanup().await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn runtime_login_sees_zero_rows_and_profile_role_sees_only_its_policies() {
+    let fixture = Fixture::activate(&SITE_SOURCES).await;
+    let site = &fixture.registry.entities()["site"];
+    let table = &site.physical_table;
+    let record_role = policy_role_name(
+        &fixture.database.runtime_role,
+        PolicyRoleKind::Record,
+        "regional-reader",
+    );
+    let proposal_role = policy_role_name(
+        &fixture.database.runtime_role,
+        PolicyRoleKind::Proposal,
+        "regional-reader",
+    );
+
+    let mut client = fixture
+        .pool
+        .get_for_test()
+        .await
+        .expect("runtime connection");
+    let tx = client.transaction().await.expect("runtime transaction");
+    tx.batch_execute(&format!(
+        "SELECT set_config('registry.active_package_revision', '{}', true),
+                set_config('registry.access_profile', 'regional-reader', true),
+                set_config('registry.row_boundaries', '[{{\"field\":\"region\",\"operator\":\"equals\",\"values\":[\"region-007\"]}}]', true),
+                set_config('registry.principal', 'test-principal', true);",
+        fixture.active.activation_id
+    ))
+    .await
+    .expect("install runtime claims");
+    let runtime_rows: i64 = tx
+        .query_one(
+            &format!("SELECT count(*) FROM registry_data.\"{table}\""),
+            &[],
+        )
+        .await
+        .expect("runtime count")
+        .get(0);
+    assert_eq!(
+        runtime_rows, 0,
+        "runtime login without SET LOCAL ROLE must see zero rows"
+    );
+
+    tx.batch_execute(&format!("SET LOCAL ROLE \"{}\"", proposal_role.as_str()))
+        .await
+        .expect("switch to proposal role");
+    let proposal_rows: i64 = tx
+        .query_one(
+            &format!("SELECT count(*) FROM registry_data.\"{table}\""),
+            &[],
+        )
+        .await
+        .expect("proposal role count")
+        .get(0);
+    assert_eq!(
+        proposal_rows, 0,
+        "proposal role without proposal context must not inherit record read policies"
+    );
+
+    tx.batch_execute(&format!("SET LOCAL ROLE \"{}\"", record_role.as_str()))
+        .await
+        .expect("switch to record role");
+    let record_rows: i64 = tx
+        .query_one(
+            &format!("SELECT count(*) FROM registry_data.\"{table}\""),
+            &[],
+        )
+        .await
+        .expect("record role count")
+        .get(0);
+    assert_eq!(
+        record_rows, SITES_PER_REGION as i64,
+        "record role sees exactly the caller's region"
+    );
+
+    // Savepoint rollback restores the outer transaction role.
+    tx.batch_execute("SAVEPOINT sp_role;")
+        .await
+        .expect("savepoint");
+    tx.batch_execute("SET LOCAL ROLE NONE;")
+        .await
+        .expect("reset in savepoint");
+    let none_rows: i64 = tx
+        .query_one(
+            &format!("SELECT count(*) FROM registry_data.\"{table}\""),
+            &[],
+        )
+        .await
+        .expect("none count")
+        .get(0);
+    assert_eq!(none_rows, 0);
+    tx.batch_execute("ROLLBACK TO SAVEPOINT sp_role;")
+        .await
+        .expect("rollback savepoint");
+    let restored_user: String = tx
+        .query_one("SELECT current_user::text", &[])
+        .await
+        .expect("current_user")
+        .get(0);
+    assert_eq!(restored_user, record_role.as_str());
+
+    // Malformed row boundary yields zero rows instead of leaking rows.
+    tx.batch_execute("SELECT set_config('registry.row_boundaries', '{\"bad\":true}', true);")
+        .await
+        .expect("malformed boundary");
+    let malformed_rows: i64 = tx
+        .query_one(
+            &format!("SELECT count(*) FROM registry_data.\"{table}\""),
+            &[],
+        )
+        .await
+        .expect("malformed boundary count")
+        .get(0);
+    assert_eq!(malformed_rows, 0);
+
+    // Derived profile role must not execute internal write functions.
+    let err = tx
+        .execute(
+            "INSERT INTO registry_internal.registry_state (singleton) VALUES (false)",
+            &[],
+        )
+        .await
+        .expect_err("profile role denied internal write");
+    assert_eq!(
+        err.code().map(|c| c.code()),
+        Some("42501"),
+        "expected insufficient_privilege (42501), got {err:?}"
+    );
+    tx.rollback().await.expect("rollback");
+    drop(client);
+    fixture.cleanup().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pool_recycle_rejects_connection_with_mismatched_current_user() {
+    let fixture = Fixture::activate(&SITE_SOURCES).await;
+    let record_role = policy_role_name(
+        &fixture.database.runtime_role,
+        PolicyRoleKind::Record,
+        "regional-reader",
+    );
+    let one_conn_pool = ConnectionConfig::from_test_config(
+        fixture.database.runtime_raw_config(),
+        PoolBounds::new(
+            1,
+            Duration::from_secs(2),
+            Duration::from_secs(2),
+            Duration::from_secs(2),
+        )
+        .expect("1-conn bounds"),
+    )
+    .expect("1-conn config")
+    .build_pool()
+    .expect("single-connection pool");
+
+    // Simulate a leaked session-level SET ROLE on the sole pooled connection.
+    {
+        let client = one_conn_pool.get_for_test().await.expect("acquire first");
+        client
+            .batch_execute(&format!("SET ROLE \"{}\"", record_role.as_str()))
+            .await
+            .expect("simulate session role leak");
+        let leaked: String = client
+            .query_one("SELECT current_user::text", &[])
+            .await
+            .expect("current_user")
+            .get(0);
+        assert_eq!(leaked, record_role.as_str());
+    }
+
+    // post_recycle must discard the poisoned connection and return one at session_user.
+    let fresh = one_conn_pool
+        .get_for_test()
+        .await
+        .expect("acquire after leak");
+    let row = fresh
+        .query_one("SELECT current_user::text, session_user::text", &[])
+        .await
+        .expect("query users");
+    let current: String = row.get(0);
+    let session: String = row.get(1);
+    assert_eq!(
+        current, session,
+        "post_recycle must never return a connection with mismatched current_user"
+    );
+    drop(fresh);
+    drop(one_conn_pool);
+    fixture.cleanup().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unknown_policy_layout_is_refused_at_startup_and_transaction_open() {
+    assert!(PolicyLayout::parse("unknown-layout").is_err());
+    let fixture = Fixture::activate(&SITE_SOURCES).await;
+    // Drop CHECK constraint temporarily so we can persist an unknown layout value.
+    fixture
+        .database
+        .admin
+        .batch_execute(
+            "ALTER TABLE registry_internal.registry_state
+               DROP CONSTRAINT IF EXISTS registry_state_policy_layout_closed;
+             UPDATE registry_internal.registry_state
+               SET policy_layout = 'future-layout'
+               WHERE singleton;",
+        )
+        .await
+        .expect("set unknown policy_layout");
+
+    // Transaction open via the read path refuses the unknown policy_layout.
+    let (status, body) = send(
+        &fixture.app,
+        "/v1/records/sites?accessProfile=regional-reader&limit=10",
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "transaction open must refuse unknown policy_layout: {body}"
+    );
+
+    // Direct runtime transaction open refuses as well.
+    let mut client = fixture.pool.get_for_test().await.expect("runtime client");
+    let tx_err = registry_breg::postgres::begin_record_transaction(
+        &mut client,
+        fixture.lock_key,
+        Duration::from_secs(2),
+        &fixture.active,
+        &registry_breg::postgres::ClaimContext::for_compiled(
+            &fixture.registry,
+            "site",
+            Some("test-principal".to_owned()),
+            "regional-reader",
+            None,
+            vec![registry_breg::postgres::RowBoundaryContext::Equals {
+                field: "region".to_owned(),
+                value: region(CALLER_REGION),
+            }],
+        )
+        .expect("claims"),
+    )
+    .await
+    .err()
+    .expect("begin_record_transaction must refuse unknown policy_layout");
+    let _ = tx_err;
+    drop(client);
+    fixture.cleanup().await;
+}
+
 /// What one fixture compiles and seeds: the module and project sources, and
 /// the synthetic rows its table holds.
 struct Sources {
@@ -168,6 +418,8 @@ const SITE_SOURCES: Sources = Sources {
 struct Fixture {
     database: TestDatabase,
     registry: Arc<CompiledRegistry>,
+    active: ExpectedRegistryIdentity,
+    lock_key: RegistryLockKey,
     app: axum::Router,
     plans: Arc<Mutex<Vec<Value>>>,
     pool: registry_breg::postgres::RuntimePool,
@@ -177,6 +429,7 @@ impl Fixture {
     async fn activate(sources: &Sources) -> Self {
         let database = TestDatabase::create(2).await;
         let registry = Arc::new(compile_registry(sources));
+        database.provision_policy_roles(&registry).await;
         let fingerprint = rehearsed_fingerprint(&database, &registry).await;
         let prepared =
             prepare_package(build_request(sources, &fingerprint)).expect("package prepares");
@@ -222,13 +475,14 @@ impl Fixture {
                 .expect("test cursor key"),
         );
         let plans = Arc::new(Mutex::new(Vec::new()));
+        let lock_key = RegistryLockKey::derive(&active.package_id)
+            .expect("bounded lock key")
+            .for_posture(verified.posture());
         let service = PostgresRecordReadService::new(
             pool.clone(),
             registry.clone(),
             active.clone(),
-            RegistryLockKey::derive(&active.package_id)
-                .expect("bounded lock key")
-                .for_posture(verified.posture()),
+            lock_key,
             Duration::from_secs(2),
             registry_breg::audit::test_support::capturing(
                 AuditProfile::production_from_secret_bytes(vec![0x42; 32].into())
@@ -251,6 +505,8 @@ impl Fixture {
         Self {
             database,
             registry,
+            active,
+            lock_key,
             app,
             plans,
             pool,

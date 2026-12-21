@@ -5046,6 +5046,7 @@ journeys: []
                     requires_postgis: false,
                     encrypts_fields: false,
                     named_clients: BTreeSet::new(),
+                    access_profiles: BTreeSet::new(),
                 }),
                 casework_principals: BTreeMap::new(),
                 rules: Default::default(),
@@ -5075,6 +5076,7 @@ journeys: []
                     requires_postgis: false,
                     encrypts_fields: false,
                     named_clients: BTreeSet::new(),
+                    access_profiles: BTreeSet::new(),
                 }),
                 casework_principals: BTreeMap::from([(
                     "reviewer".to_owned(),

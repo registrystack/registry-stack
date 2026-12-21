@@ -45,6 +45,7 @@ async fn real_postgres_reference_and_temporal_races_leave_no_dangling_or_overlap
         .expect("administrator installs the compiled temporal prerequisite");
     let (migration, migration_task) = database.connect_migration().await;
     let registry = compiled_registry();
+    database.provision_policy_roles(&registry).await;
     install_compiled_schema(&migration, &registry, &database.runtime_role)
         .await
         .expect("migration installs the compiler-owned constraint schema");

@@ -5,7 +5,7 @@ impl MutationTransaction {
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn append_additions(
         &self,
-        tx: &Transaction<'_>,
+        guarded: &mut crate::postgres::GuardedTransaction<'_>,
         registry: &CompiledRegistry,
         action: &CompiledAction,
         document: &ProposalDocument,
@@ -36,8 +36,10 @@ impl MutationTransaction {
         .filter(|_| permission.writable_attachments.contains(&slot.id));
         let write = match write {
             Some(authority) => link_readable(
-                self.check_proposal_document(tx, registry, document, &authority, false)
-                    .await,
+                self.check_proposal_document_guarded(
+                    guarded, registry, document, &authority, false,
+                )
+                .await,
             )?
             .then_some(authority),
             None => None,
@@ -45,6 +47,7 @@ impl MutationTransaction {
         if !readable && write.is_none() {
             return Ok(());
         }
+        let tx = guarded.transaction();
         let metadata = crate::attachment_store::additions::metadata(
             tx,
             &action.id,

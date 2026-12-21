@@ -120,6 +120,7 @@ async fn an_unchanged_successor_over_an_earlier_compilers_package_refreshes_comp
         statement_ids(&successor),
         [
             INDEX_DROP_STATEMENT,
+            "registry.read-views.drop",
             INDEX_STATEMENT,
             INDEXED_SOURCE_VIEW,
             OTHER_SOURCE_VIEW,

@@ -3024,11 +3024,16 @@ impl<'a> ProductRunner<'a> {
             .breg_authority_for(entry)
             .context("missing BReg project authority")?;
         let requires_postgis = authority.requires_postgis;
+        let access_profiles = authority.access_profiles.clone();
         let name = entry.resource_name();
         self.write_project_field_key(entry)?;
         self.prepare_breg_project_hooks(entry, project)?;
         let urls = database
-            .provision(&entry.database_label(false), true, requires_postgis)
+            .provision_breg(
+                &entry.database_label(false),
+                requires_postgis,
+                &access_profiles,
+            )
             .map_err(operational)?;
         let build = self.root.join(format!("{name}-build"));
         let candidate = build.join("package");
@@ -3190,16 +3195,19 @@ impl<'a> ProductRunner<'a> {
         baseline: Option<&Path>,
         receipt: &Path,
     ) -> Result<()> {
-        let requires_postgis = self
+        let authority = self
             .input
             .breg_authority_for(entry)
-            .context("missing BReg project authority")?
-            .requires_postgis;
+            .context("missing BReg project authority")?;
         let rehearsal_name = format!("{}-test", entry.resource_name());
         // A server that cannot provision, for example without PostGIS or the
         // privilege to create it, is an environment failure.
         let rehearsal = database
-            .provision(&entry.database_label(true), true, requires_postgis)
+            .provision_breg(
+                &entry.database_label(true),
+                authority.requires_postgis,
+                &authority.access_profiles,
+            )
             .map_err(operational)?;
         let empty_package = self.root.join(format!("{rehearsal_name}-package"));
         fs::create_dir(&empty_package)?;
@@ -6171,6 +6179,7 @@ fn breg_authority_for(
         named_clients: facts.named_clients,
         requires_postgis: facts.requires_postgis,
         encrypts_fields: facts.encrypts_fields,
+        access_profiles: facts.access_profiles,
     };
     Ok((authority, source, review_grant, facts.rules))
 }
@@ -9373,6 +9382,7 @@ mod tests {
             named_clients: BTreeSet::new(),
             requires_postgis: false,
             encrypts_fields: false,
+            access_profiles: BTreeSet::new(),
         };
         let mut report = json!({
             "apiVersion": CASEWORK_REPORT_API_VERSION,
@@ -13068,6 +13078,7 @@ exit 1
                 requires_postgis: false,
                 encrypts_fields,
                 named_clients: BTreeSet::new(),
+                access_profiles: BTreeSet::new(),
             }),
             casework_principals: BTreeMap::new(),
             binaries: BTreeMap::new(),

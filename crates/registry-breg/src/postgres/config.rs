@@ -8,8 +8,8 @@ use std::{
 };
 
 use deadpool_postgres::{
-    ClientWrapper, ConfigConnectImpl, Connect, Manager, ManagerConfig, Pool, RecyclingMethod,
-    Runtime,
+    ClientWrapper, ConfigConnectImpl, Connect, Hook, HookError, Manager, ManagerConfig, Pool,
+    RecyclingMethod, Runtime,
 };
 use tokio_postgres::NoTls;
 use tokio_postgres::{config::SslMode, CancelToken, Config};
@@ -364,6 +364,22 @@ impl ConnectionConfig {
             .wait_timeout(Some(self.pool_bounds.wait_timeout))
             .create_timeout(Some(self.pool_bounds.create_timeout))
             .recycle_timeout(Some(self.pool_bounds.recycle_timeout))
+            .post_recycle(Hook::async_fn(|client, _| {
+                Box::pin(async move {
+                    let row = client
+                        .query_one("SELECT current_user::text = session_user::text", &[])
+                        .await
+                        .map_err(HookError::Backend)?;
+                    let reset: bool = row.try_get(0).map_err(HookError::Backend)?;
+                    if reset {
+                        Ok(())
+                    } else {
+                        Err(HookError::message(
+                            "pooled connection role does not match session_user",
+                        ))
+                    }
+                })
+            }))
             .runtime(Runtime::Tokio1)
             .build()
             .map_err(|_| PostgresKernelError::PoolBuild)?;

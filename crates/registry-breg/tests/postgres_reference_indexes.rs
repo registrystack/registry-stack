@@ -367,6 +367,7 @@ async fn the_rehearsal_installs_a_predecessor_baseline_without_reference_indexes
 
     // The fingerprint an engine without reference indexes signed.
     let site_index = reference_index_name(&registry, "site");
+    database.provision_policy_roles(&registry).await;
     let (mut migration, task) = database.connect_migration().await;
     let transaction = migration
         .transaction()
@@ -603,6 +604,7 @@ fn local_context() -> PackageLoadContext {
 }
 
 async fn rehearsed_fingerprint(database: &TestDatabase, registry: &CompiledRegistry) -> String {
+    database.provision_policy_roles(registry).await;
     let (mut migration, task) = database.connect_migration().await;
     let transaction = migration
         .transaction()
@@ -631,6 +633,7 @@ async fn apply(
     package: &VerifiedPackage,
     precondition: ApplyPrecondition<'_>,
 ) -> registry_breg::migration::Result<ExpectedRegistryIdentity> {
+    database.provision_policy_roles(package.registry()).await;
     apply_verified_package(ApplyVerifiedPackageRequest::new(
         &database.migration_config,
         package,

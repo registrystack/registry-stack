@@ -1308,6 +1308,7 @@ async fn predicate_free_geojson_works_on_plain_postgresql_without_postgis() {
     let database = TestDatabase::create(4).await;
     let (migration, migration_task) = database.connect_migration().await;
     let compiled = Arc::new(compiled_plain_geojson_registry());
+    database.provision_policy_roles(&compiled).await;
     install_compiled_schema(&migration, &compiled, &database.runtime_role)
         .await
         .expect("plain PostgreSQL installs Point storage without PostGIS");
@@ -1406,6 +1407,7 @@ impl SpatialHarness {
         .expect("administrator installs governed PostGIS prerequisites");
         let (migration, migration_task) = database.connect_migration().await;
         let compiled = Arc::new(compiled);
+        database.provision_policy_roles(&compiled).await;
         install_compiled_schema(&migration, &compiled, &database.runtime_role)
             .await
             .expect("migration installs the complete compiled spatial schema");
@@ -1726,6 +1728,19 @@ async fn seed_spatial_rows(harness: &SpatialHarness) {
         )
         .await
         .expect("seed transaction installs RLS-safe context");
+        let seed_role = registry_breg::postgres::policy_role_name(
+            &harness.database.runtime_role,
+            registry_breg::postgres::PolicyRoleKind::Record,
+            claims.access_profile(),
+        );
+        transaction
+            .transaction_for_test()
+            .batch_execute(&format!(
+                "SET LOCAL ROLE {}",
+                quote_identifier(seed_role.as_str())
+            ))
+            .await
+            .expect("switch to record policy role");
         if jurisdiction == "zone-a" {
             for row in [
                 SpatialSeedRow {
@@ -1884,6 +1899,19 @@ async fn seed_distant_zone_a_sites(harness: &SpatialHarness) {
     )
     .await
     .expect("distant seed transaction installs RLS-safe context");
+    let seed_role = registry_breg::postgres::policy_role_name(
+        &harness.database.runtime_role,
+        registry_breg::postgres::PolicyRoleKind::Record,
+        claims.access_profile(),
+    );
+    transaction
+        .transaction_for_test()
+        .batch_execute(&format!(
+            "SET LOCAL ROLE {}",
+            quote_identifier(seed_role.as_str())
+        ))
+        .await
+        .expect("switch to record policy role");
     transaction
         .transaction_for_test()
         .execute(
@@ -1929,6 +1957,19 @@ async fn seed_spatial_budget_rows(harness: &SpatialHarness) {
     )
     .await
     .expect("budget seed transaction installs RLS-safe context");
+    let seed_role = registry_breg::postgres::policy_role_name(
+        &harness.database.runtime_role,
+        registry_breg::postgres::PolicyRoleKind::Record,
+        claims.access_profile(),
+    );
+    transaction
+        .transaction_for_test()
+        .batch_execute(&format!(
+            "SET LOCAL ROLE {}",
+            quote_identifier(seed_role.as_str())
+        ))
+        .await
+        .expect("switch to record policy role");
     for row in [
         SpatialSeedRow {
             record_id: BUDGET_A,
@@ -2027,6 +2068,19 @@ async fn seed_spatial_dependency_rows(harness: &SpatialHarness) {
         )
         .await
         .expect("zone seed transaction installs RLS-safe context");
+        let zone_role = registry_breg::postgres::policy_role_name(
+            &harness.database.runtime_role,
+            registry_breg::postgres::PolicyRoleKind::Record,
+            zone_claims.access_profile(),
+        );
+        transaction
+            .transaction_for_test()
+            .batch_execute(&format!(
+                "SET LOCAL ROLE {}",
+                quote_identifier(zone_role.as_str())
+            ))
+            .await
+            .expect("switch to zone record policy role");
         insert_service_zone_row(
             transaction.transaction_for_test(),
             &harness.compiled,
@@ -2060,6 +2114,19 @@ async fn seed_spatial_dependency_rows(harness: &SpatialHarness) {
         )
         .await
         .expect("region seed transaction installs RLS-safe context");
+        let region_role = registry_breg::postgres::policy_role_name(
+            &harness.database.runtime_role,
+            registry_breg::postgres::PolicyRoleKind::Record,
+            region_claims.access_profile(),
+        );
+        transaction
+            .transaction_for_test()
+            .batch_execute(&format!(
+                "SET LOCAL ROLE {}",
+                quote_identifier(region_role.as_str())
+            ))
+            .await
+            .expect("switch to region record policy role");
         insert_service_region_row(
             transaction.transaction_for_test(),
             &harness.compiled,
@@ -2210,6 +2277,19 @@ async fn seed_plain_row(
     )
     .await
     .expect("plain seed transaction installs context");
+    let plain_role = registry_breg::postgres::policy_role_name(
+        &database.runtime_role,
+        registry_breg::postgres::PolicyRoleKind::Record,
+        claims.access_profile(),
+    );
+    transaction
+        .transaction_for_test()
+        .batch_execute(&format!(
+            "SET LOCAL ROLE {}",
+            quote_identifier(plain_role.as_str())
+        ))
+        .await
+        .expect("switch to plain record policy role");
     let entity = &registry.entities()["plain-site"];
     let table = quote_identifier(&entity.physical_table);
     let code = quote_identifier(&entity.fields["code"].physical_name);
@@ -2311,6 +2391,19 @@ async fn assert_spatial_candidate_context_resets_after_statement_timeout(harness
     )
     .await
     .expect("timeout transaction installs context");
+    let timeout_role = registry_breg::postgres::policy_role_name(
+        &harness.database.runtime_role,
+        registry_breg::postgres::PolicyRoleKind::Record,
+        claims.access_profile(),
+    );
+    transaction
+        .transaction_for_test()
+        .batch_execute(&format!(
+            "SET LOCAL ROLE {}",
+            quote_identifier(timeout_role.as_str())
+        ))
+        .await
+        .expect("switch to record policy role");
     install_bbox_context_for_test(transaction.transaction_for_test(), "100", "13", "101", "14")
         .await;
     let candidate_view = spatial_candidate_view_for_test(&harness.compiled, "service-site");

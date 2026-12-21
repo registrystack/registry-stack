@@ -814,6 +814,7 @@ async fn postgres_service(database: &TestDatabase, registry: Arc<CompiledRegistr
         .batch_execute("CREATE EXTENSION btree_gist")
         .await
         .unwrap();
+    database.provision_policy_roles(&registry).await;
     let (migration, task) = database.connect_migration().await;
     install_compiled_schema(&migration, &registry, &database.runtime_role)
         .await

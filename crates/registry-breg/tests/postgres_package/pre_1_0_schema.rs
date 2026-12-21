@@ -14,6 +14,7 @@ async fn plan_and_apply_name_the_v0_43_0_attachment_verification_shape() {
     let database = TestDatabase::create(1).await;
     let (mut migration, task) = database.connect_migration().await;
     let registry = compile_fixture_registry(PlanChoice::Schema);
+    database.provision_policy_roles(&registry).await;
     let transaction = migration.transaction().await.unwrap();
     install_compiled_schema(&transaction, &registry, &database.runtime_role)
         .await

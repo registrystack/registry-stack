@@ -160,6 +160,7 @@ async fn setup_with(
 ) -> (TestDatabase, Router, MockIdp) {
     let database = TestDatabase::create(2).await;
     let registry = Arc::new(registry);
+    database.provision_policy_roles(&registry).await;
     let (migration, task) = database.connect_migration().await;
     install_compiled_schema(&migration, &registry, &database.runtime_role)
         .await

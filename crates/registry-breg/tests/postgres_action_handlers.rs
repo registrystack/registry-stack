@@ -243,6 +243,7 @@ async fn setup_with_handler_sources(
     let registry = Arc::new(
         compile_project_with_assets(&project, &[], &assets, CompileProfile::Authoring).unwrap(),
     );
+    database.provision_policy_roles(&registry).await;
     let (migration, task) = database.connect_migration().await;
     install_compiled_schema(&migration, &registry, &database.runtime_role)
         .await

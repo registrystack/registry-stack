@@ -373,6 +373,7 @@ fn compile_profile_module(bytes: &[u8]) -> registry_breg::model::CompiledRegistr
 
 pub(super) async fn fresh_fingerprint(registry: &registry_breg::model::CompiledRegistry) -> String {
     let fresh = TestDatabase::create(1).await;
+    fresh.provision_policy_roles(registry).await;
     let (migration, task) = fresh.connect_migration().await;
     install_compiled_schema(&migration, registry, &fresh.runtime_role)
         .await

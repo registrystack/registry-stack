@@ -90,6 +90,7 @@ impl ValidityFixture {
             .await
             .expect("admin installs btree_gist");
         let (migration, task) = database.connect_migration().await;
+        database.provision_policy_roles(&compiled).await;
         install_compiled_schema(&migration, &compiled, &database.runtime_role)
             .await
             .expect("validity schema installs");
@@ -724,6 +725,7 @@ async fn real_postgres_adding_validity_to_live_membership_source_matches_fresh_i
         .await
         .unwrap();
     let (migration, task) = upgraded.connect_migration().await;
+    upgraded.provision_policy_roles(&base).await;
     install_compiled_schema(&migration, &base, &upgraded.runtime_role)
         .await
         .unwrap();
@@ -796,6 +798,7 @@ async fn real_postgres_adding_validity_to_live_membership_source_matches_fresh_i
         .await
         .unwrap();
     let (fresh_migration, fresh_task) = fresh.connect_migration().await;
+    fresh.provision_policy_roles(&candidate).await;
     install_compiled_schema(&fresh_migration, &candidate, &fresh.runtime_role)
         .await
         .unwrap();
@@ -858,10 +861,16 @@ async fn real_postgres_shortening_validity_until_waits_for_locked_write() {
     let pool = fixture.database.runtime_config.build_pool().unwrap();
     let mut reader = pool.get_for_test().await.unwrap();
     let tx = reader.transaction().await.unwrap();
+    let member_role = registry_breg::postgres::policy_role_name(
+        &fixture.database.runtime_role,
+        registry_breg::generated_ddl::PolicyRoleKind::Record,
+        "member",
+    );
     tx.execute(
         "SELECT set_config('registry.principal', 'member-a', true),
-                set_config('registry.access_profile', 'member', true)",
-        &[],
+                set_config('registry.access_profile', 'member', true),
+                pg_catalog.set_config('role', $1, true)",
+        &[&member_role.as_str()],
     )
     .await
     .unwrap();
@@ -1008,11 +1017,16 @@ async fn real_postgres_membership_validity_exact_boundaries_and_single_bounds() 
     )
     .await
     .unwrap();
+    let member_role = registry_breg::postgres::policy_role_name(
+        &fixture.database.runtime_role,
+        registry_breg::generated_ddl::PolicyRoleKind::Record,
+        "member",
+    );
     tx.batch_execute(&format!(
-        "SET LOCAL ROLE {};
+        "SET LOCAL ROLE \"{}\";
          SELECT set_config('registry.principal', 'boundary-user', true),
                 set_config('registry.access_profile', 'member', true);",
-        fixture.database.runtime_role.as_str()
+        member_role.as_str()
     ))
     .await
     .unwrap();
@@ -1069,6 +1083,7 @@ async fn real_postgres_membership_validity_exact_boundaries_and_single_bounds() 
             .await
             .unwrap();
         let (migration, task) = db.connect_migration().await;
+        db.provision_policy_roles(&compiled).await;
         install_compiled_schema(&migration, &compiled, &db.runtime_role)
             .await
             .unwrap();
@@ -1133,10 +1148,16 @@ async fn real_postgres_membership_validity_exact_boundaries_and_single_bounds() 
         let pool = db.runtime_config.build_pool().unwrap();
         let mut client = pool.get_for_test().await.unwrap();
         let rtx = client.transaction().await.unwrap();
+        let member_role = registry_breg::postgres::policy_role_name(
+            &db.runtime_role,
+            registry_breg::generated_ddl::PolicyRoleKind::Record,
+            "member",
+        );
         rtx.execute(
             "SELECT set_config('registry.principal', 'single-user', true),
-                    set_config('registry.access_profile', 'member', true)",
-            &[],
+                    set_config('registry.access_profile', 'member', true),
+                    pg_catalog.set_config('role', $1, true)",
+            &[&member_role.as_str()],
         )
         .await
         .unwrap();
@@ -1228,6 +1249,7 @@ async fn real_postgres_membership_validity_migration_refuses_overlaps_and_invali
             .await
             .unwrap();
         let (migration, task) = db.connect_migration().await;
+        db.provision_policy_roles(&non_member_compiled).await;
         install_compiled_schema(&migration, &non_member_compiled, &db.runtime_role)
             .await
             .unwrap();
@@ -1299,6 +1321,7 @@ async fn real_postgres_membership_validity_migration_refuses_overlaps_and_invali
             .await
             .unwrap();
         let (migration, task) = db.connect_migration().await;
+        db.provision_policy_roles(&non_member_compiled).await;
         install_compiled_schema(&migration, &non_member_compiled, &db.runtime_role)
             .await
             .unwrap();
@@ -1350,6 +1373,7 @@ async fn real_postgres_membership_validity_migration_refuses_overlaps_and_invali
             .await
             .unwrap();
         let (migration, task) = db.connect_migration().await;
+        db.provision_policy_roles(&non_member_compiled).await;
         install_compiled_schema(&migration, &non_member_compiled, &db.runtime_role)
             .await
             .unwrap();
@@ -1425,6 +1449,7 @@ async fn real_postgres_membership_validity_refuses_missing_btree_gist() {
     // Do NOT create extension btree_gist in this database.
     let db = TestDatabase::create(1).await;
     let (migration, task) = db.connect_migration().await;
+    db.provision_policy_roles(&compiled).await;
     let err = install_compiled_schema(&migration, &compiled, &db.runtime_role)
         .await
         .expect_err("install without btree_gist must be refused");

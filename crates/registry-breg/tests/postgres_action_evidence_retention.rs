@@ -48,6 +48,7 @@ async fn install(
     runtime_role: &registry_breg::postgres::SqlIdentifier,
     identity: &str,
 ) -> ExpectedRegistryIdentity {
+    database.provision_policy_roles(registry).await;
     let (client, task) = match database_name {
         Some(name) => database.connect_migration_to(name).await,
         None => database.connect_migration().await,
@@ -457,6 +458,7 @@ async fn preview_then_apply(group: &str, audit_schema: &str, erased: u64) -> (Va
     let compiled =
         registry_breg::compile_project(&project, &[], CompileProfile::Production).unwrap();
     let (migration, task) = database.connect_migration().await;
+    database.provision_policy_roles(&compiled).await;
     let expected = cli
         .activate_package(
             &migration,

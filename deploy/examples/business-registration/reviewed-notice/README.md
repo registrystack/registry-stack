@@ -262,7 +262,7 @@ static key standing in for the issuer's.
 install -d "$WORK/rehearsal" "$REFERENCE_CONFIG/breg/rehearsal/package"
 rehearse=("${run[@]}" --volume "$REFERENCE_CONFIG/breg/rehearsal:/run/breg:ro"
   --volume "$WORK/rehearsal:/run/rehearsal" --volume "$SERVICE/breg:/run/project:ro" breg-admin)
-"${rehearse[@]}" provision --posture production --runtime-config /run/breg/runtime.yaml \
+"${rehearse[@]}" provision /run/project --posture production --runtime-config /run/breg/runtime.yaml \
   --admin-url-file /run/breg/secrets/admin-database-url
 "${rehearse[@]}" test /run/project --posture production --runtime-config /run/breg/runtime.yaml \
   --credentials /run/breg/credentials.yaml --output /run/rehearsal/receipt.json
@@ -438,7 +438,7 @@ the administrator or migration URLs.
   --admin-url-file /run/coordinator/secrets/admin-database-url
 "${run[@]}" coordinator-admin --posture production --runtime-config /run/coordinator/runtime.yaml apply
 "${run[@]}" breg-admin provision --posture production --runtime-config /run/breg/runtime.yaml \
-  --admin-url-file /run/breg/secrets/admin-database-url
+  --admin-url-file /run/breg/secrets/admin-database-url --package /run/breg/package
 "${run[@]}" breg-admin apply --posture production --initial --runtime-config /run/breg/runtime.yaml \
   --package /run/breg/package --expected-digest "$BREG_PACKAGE_DIGEST"
 
