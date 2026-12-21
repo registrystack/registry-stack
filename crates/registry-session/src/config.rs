@@ -523,14 +523,19 @@ pub struct PageConfig {
     /// A path prefix strictly below `prefix`, ending with `/`, whose files
     /// carry a hash of their content in their names and so never change. The
     /// gateway lets the browser keep a 200 answer from the host under it
-    /// (`private, max-age=31536000, immutable`). Every other answer, errors,
-    /// redirects and the gateway's own answers included, keeps `no-cache`.
-    /// Signed-in pages only: the files must be the same bytes for every
-    /// person.
+    /// whose content type is present and not HTML
+    /// (`private, max-age=31536000, immutable`). Every other answer keeps
+    /// `no-cache`: an HTML fallback page, an answer without a content type,
+    /// errors, redirects and the gateway's own answers. The host must answer
+    /// a missing file under the prefix with 404. Signed-in pages only: the
+    /// files must be the same bytes for every person.
     #[serde(default)]
     #[cfg_attr(
         feature = "schema",
-        schemars(with = "String", skip_serializing_if = "Option::is_none")
+        schemars(
+            schema_with = "crate::schema::hashed_asset_prefix_schema",
+            skip_serializing_if = "Option::is_none"
+        )
     )]
     pub hashed_asset_prefix: Option<String>,
     /// The host's cluster the gateway forwards the pages to. Required when the
@@ -4989,9 +4994,10 @@ audit:
             )
             .replace(
                 "pages:\n  - prefix: /apply/\n    signIn: citizen\n",
-                "pages:\n  - prefix: /\n    match: exact\n    public: true\n  - prefix: /apply/\n    signIn: citizen\n  - prefix: /apply/public/\n    public: true\n  - prefix: /portal/\n    public: true\n  - prefix: /portal/staff/\n    signIn: citizen\n  - prefix: /portal/staff/help/\n    public: true\n  - prefix: /portal/docs/\n    public: true\n  - prefix: /pub\n    public: true\n  - prefix: /pub/staff\n    signIn: citizen\n  - prefix: /public-only/\n    signIn: citizen\n",
+                "pages:\n  - prefix: /\n    match: exact\n    public: true\n  - prefix: /apply/\n    signIn: citizen\n    hashedAssetPrefix: /apply/assets/\n  - prefix: /apply/public/\n    public: true\n  - prefix: /portal/\n    public: true\n  - prefix: /portal/staff/\n    signIn: citizen\n  - prefix: /portal/staff/help/\n    public: true\n  - prefix: /portal/docs/\n    public: true\n  - prefix: /pub\n    public: true\n  - prefix: /pub/staff\n    signIn: citizen\n  - prefix: /public-only/\n    signIn: citizen\n",
             );
         assert!(yaml.contains("portal-api") && yaml.contains("/portal/staff/help/"));
+        assert!(yaml.contains("hashedAssetPrefix: /apply/assets/"));
         let config = load(&yaml).expect("valid Session RuntimeConfig");
         let view: SessionView = Reader::new("session.yaml")
             .read(yaml.as_bytes(), &Expect::one(&SESSION_RUNTIME_FORMAT))
@@ -5006,6 +5012,7 @@ audit:
             "/index.html",
             "/apply/",
             "/apply/form",
+            "/apply/assets/app-0123abcd.js",
             "/apply/public/",
             "/apply/public/search",
             "/portal/",

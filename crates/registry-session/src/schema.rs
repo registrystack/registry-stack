@@ -434,6 +434,17 @@ pub(crate) fn route_prefix_schema(_generator: &mut SchemaGenerator) -> Schema {
     })
 }
 
+/// A signed-in page's hashed asset prefix: a route prefix that ends with `/`.
+/// Whether it lies below its page is the reader's check.
+pub(crate) fn hashed_asset_prefix_schema(generator: &mut SchemaGenerator) -> Schema {
+    json_schema!({
+        "allOf": [
+            route_prefix_schema(generator),
+            {"pattern": "/$"}
+        ]
+    })
+}
+
 pub(crate) fn page_prefix_schema(generator: &mut SchemaGenerator) -> Schema {
     json_schema!({
         "anyOf": [
@@ -733,6 +744,32 @@ mod tests {
             if !page.ends_with("null") {
                 assert_eq!(schema.is_valid(&as_json(&text)), accepted, "{page}");
             }
+        }
+    }
+
+    #[test]
+    fn a_hashed_asset_prefix_shape_is_judged_alike_by_schema_and_reader() {
+        let schema = validator();
+        for (prefix, accepted) in [
+            ("/apply/assets/", true),
+            ("/apply/assets", false),
+            ("apply/assets/", false),
+            ("/apply/../assets/", false),
+            ("/apply/a%20b/", false),
+            ("/apply/a?b/", false),
+        ] {
+            let text = document().replacen(
+                "  - prefix: /apply/\n",
+                &format!("  - prefix: /apply/\n    hashedAssetPrefix: {prefix}\n"),
+                1,
+            );
+            assert!(text.contains("hashedAssetPrefix"), "{prefix}");
+            assert_eq!(reader_accepts(&text), accepted, "reader: {prefix}");
+            assert_eq!(
+                schema.is_valid(&as_json(&text)),
+                accepted,
+                "schema: {prefix}"
+            );
         }
     }
 

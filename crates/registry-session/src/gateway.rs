@@ -907,17 +907,23 @@ fn head_filter(
 
 /// The head filter's answer side for a signed-in page's content-hashed
 /// assets. It runs last on every answer, after the route's own headers, so
-/// only the host's 200 answer on an asset route is raised to the long-lived
-/// header: an error, an HTML fallback, a redirect and the gateway's own
-/// answers keep the route's no-cache.
+/// only the host's 200 answer with a content type other than HTML is raised
+/// to the long-lived header. A single-page host that answers a missing file
+/// with its index page sends 200 and HTML, which must not be kept under the
+/// asset's name. An error, an answer without a content type, a redirect and
+/// the gateway's own answers keep the route's no-cache too.
 const HASHED_ASSETS_LUA: &str = r#"
 local before_hashed_assets = envoy_on_response
 function envoy_on_response(handle)
   before_hashed_assets(handle)
   if handle:metadata():get("hashed_assets") == true then
     local headers = handle:headers()
-    if headers:get(":status") == "200" then
-      headers:replace("cache-control", "private, max-age=31536000, immutable")
+    local content_type = headers:get("content-type")
+    if headers:get(":status") == "200" and content_type ~= nil then
+      content_type = string.lower(string.match(content_type, "^%s*(.-)%s*$"))
+      if content_type ~= "" and string.sub(content_type, 1, 9) ~= "text/html" then
+        headers:replace("cache-control", "private, max-age=31536000, immutable")
+      end
     end
   end
 end
@@ -1637,8 +1643,9 @@ fn routes(config: &RuntimeConfig, guarded: &[GuardedRoute<'_>]) -> String {
                 );
             }
             // A hashed asset route answers no-cache too, so an error, a
-            // redirect or the gateway's own answer is never kept. The head
-            // filter raises only the host's 200 answer, as its metadata says.
+            // redirect, an HTML fallback or the gateway's own answer is never
+            // kept. The head filter raises only the host's 200 answer with a
+            // content type other than HTML, as its metadata says.
             (Guarded::Page, false) => response_header_lines(&mut out, "cache-control", "no-cache"),
             // A function's host answers with what it computed for the person:
             // a browser never reads it as another type.
@@ -3176,8 +3183,10 @@ mod tests {
     /// for Envoy's handle. The route header has already set no-cache; the
     /// line printed is the cache header the browser receives.
     const ANSWER_DRIVER: &str = r#"
-function answer(hashed, status)
-  local stored = { [":status"] = status, ["cache-control"] = "no-cache" }
+function answer(hashed, status, content_type)
+  local stored = {
+    [":status"] = status, ["cache-control"] = "no-cache", ["content-type"] = content_type,
+  }
   local headers = setmetatable({
     get = function(_, name) return stored[name] end,
     add = function(_, name, value) stored[name] = value end,
@@ -3203,17 +3212,20 @@ function answer(hashed, status)
     end,
   }
   envoy_on_response(handle)
-  print(tostring(hashed) .. " " .. status .. " " .. tostring(stored["cache-control"]))
+  print(tostring(hashed) .. " " .. status .. " " .. tostring(content_type) .. " | "
+    .. tostring(stored["cache-control"]))
 end
 "#;
 
-    /// Only the host's 200 answer on an asset route is kept: a 404 or an
-    /// HTML fallback during a deploy, a redirect, and the gateway's own
-    /// answers keep the route's no-cache. Both forms of the head filter are
-    /// run: without and with functions and public routes.
+    /// Only the host's 200 answer with a content type other than HTML is
+    /// kept on an asset route. A 404, an HTML fallback page served for a
+    /// missing file during a deploy, an answer without a content type, a
+    /// redirect and the gateway's own answers keep the route's no-cache. Both
+    /// forms of the head filter are run: without and with functions and
+    /// public routes.
     #[test]
     #[ignore = "requires a Lua 5.2 or later interpreter"]
-    fn only_a_200_from_the_host_gets_the_long_lived_header_when_run() {
+    fn only_a_200_non_html_answer_from_the_host_gets_the_long_lived_header_when_run() {
         for text in [
             with_hashed_assets(FIXTURE, "/apply/", "/apply/assets/"),
             with_hashed_assets(&public_fixture_text(), "/apply/", "/apply/assets/"),
@@ -3225,23 +3237,31 @@ end
                 .expect("Lua")
                 .to_owned();
             script.push_str(ANSWER_DRIVER);
-            for (hashed, status) in [
-                ("true", "200"),
-                ("true", "404"),
-                ("true", "302"),
-                ("true", "503"),
-                ("nil", "200"),
+            for (hashed, status, content_type) in [
+                ("true", "200", "'text/javascript'"),
+                ("true", "200", "'text/css; charset=utf-8'"),
+                ("true", "200", "'text/html; charset=utf-8'"),
+                ("true", "200", "' Text/HTML'"),
+                ("true", "200", "nil"),
+                ("true", "404", "'text/plain'"),
+                ("true", "302", "nil"),
+                ("true", "503", "'text/plain'"),
+                ("nil", "200", "'text/javascript'"),
             ] {
-                script.push_str(&format!("answer({hashed}, '{status}')\n"));
+                script.push_str(&format!("answer({hashed}, '{status}', {content_type})\n"));
             }
             assert_eq!(
                 run_lua(&lua(), &script),
                 [
-                    "true 200 private, max-age=31536000, immutable",
-                    "true 404 no-cache",
-                    "true 302 no-cache",
-                    "true 503 no-cache",
-                    "nil 200 no-cache",
+                    "true 200 text/javascript | private, max-age=31536000, immutable",
+                    "true 200 text/css; charset=utf-8 | private, max-age=31536000, immutable",
+                    "true 200 text/html; charset=utf-8 | no-cache",
+                    "true 200  Text/HTML | no-cache",
+                    "true 200 nil | no-cache",
+                    "true 404 text/plain | no-cache",
+                    "true 302 nil | no-cache",
+                    "true 503 text/plain | no-cache",
+                    "nil 200 text/javascript | no-cache",
                 ]
             );
         }

@@ -656,6 +656,11 @@ pub struct SessionPage {
     pub public: bool,
     #[serde(default, rename = "upstream")]
     _upstream: Option<serde::de::IgnoredAny>,
+    /// Session checks a signed-in page's content-hashed asset prefix. It
+    /// lies strictly below the page and changes no route's sign-in, so this
+    /// reader only accepts it.
+    #[serde(default, rename = "hashedAssetPrefix")]
+    _hashed_asset_prefix: Option<serde::de::IgnoredAny>,
 }
 
 /// Reachability of a declared public page without sign-in under Session's
@@ -1054,6 +1059,23 @@ pages:
             .decode::<SessionView>()
             .unwrap_err();
         assert_eq!(report.diagnostics()[0].code, "config.unknown-key");
+    }
+
+    /// Session's own reader accepts a signed-in page's hashed asset prefix,
+    /// so this reader of the same file must too.
+    #[test]
+    fn session_view_reads_a_page_with_a_hashed_asset_prefix() {
+        let text = "apiVersion: id.registrystack.org/formats/platform/session-runtime/v1alpha1\nkind: PlatformSessionRuntimeConfig\npages:\n  - prefix: /apply/\n    signIn: citizen\n    hashedAssetPrefix: /apply/assets/\n    upstream: {cluster: pages}\n";
+        let view = registry_platform_yaml::Reader::new("session.yaml")
+            .read(
+                text.as_bytes(),
+                &registry_platform_yaml::Expect::one(&SESSION_RUNTIME_FORMAT),
+            )
+            .unwrap()
+            .decode::<SessionView>()
+            .expect("a page with a hashed asset prefix decodes");
+        assert_eq!(view.pages.len(), 1);
+        assert_eq!(view.pages[0].prefix, "/apply/");
     }
 
     #[test]
