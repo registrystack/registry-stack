@@ -137,6 +137,128 @@ pub(crate) fn validate(
     validate_target_entries(project, actions, entities, hook_profiles, errors);
     validate_source_writes(project, actions, entities, errors);
     validate_source_key_writes(project, actions, entities, errors);
+    validate_within_action_moves(project, actions, entities, errors);
+}
+
+fn validate_within_action_moves(
+    project: &RegistryProject,
+    actions: &BTreeMap<String, crate::immediate_actions::CollectedActionSource>,
+    entities: &BTreeMap<String, EntitySource>,
+    errors: &mut Vec<Diagnostic>,
+) {
+    let mut within_fields: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    for entity in entities.values() {
+        for profile in &entity.access_profiles {
+            for boundary in &profile.membership_boundaries {
+                if boundary.entry().within.is_none() {
+                    continue;
+                }
+                for field in boundary.target_fields() {
+                    if field != CANONICAL_ID {
+                        within_fields
+                            .entry(entity.id.as_str())
+                            .or_default()
+                            .insert(field);
+                    }
+                }
+            }
+        }
+    }
+    for profile in &project.access_profiles {
+        let targets = profile
+            .permissions
+            .actions
+            .iter()
+            .flat_map(|grant| &grant.targets)
+            .map(|target| {
+                (
+                    target.entity.as_str(),
+                    target.membership_row_boundaries.as_slice(),
+                )
+            })
+            .chain(
+                profile
+                    .permissions
+                    .proposals
+                    .iter()
+                    .flat_map(|grant| &grant.targets)
+                    .map(|target| {
+                        (
+                            target.record_type.as_str(),
+                            target.membership_row_boundaries.as_slice(),
+                        )
+                    }),
+            );
+        for (entity_id, boundaries) in targets {
+            for entry in boundaries {
+                if entry.within.is_none() {
+                    continue;
+                }
+                let fields: &[String] = if !entry.fields.is_empty() {
+                    &entry.fields
+                } else {
+                    std::slice::from_ref(&entry.field)
+                };
+                for field in fields {
+                    if field != CANONICAL_ID {
+                        within_fields
+                            .entry(entity_id)
+                            .or_default()
+                            .insert(field.as_str());
+                    }
+                }
+            }
+        }
+    }
+    if within_fields.is_empty() {
+        return;
+    }
+    for (action_id, collected) in actions {
+        let crate::contract::ActionExecutionSource::Proposal { proposal } =
+            &collected.source.execution
+        else {
+            continue;
+        };
+        if matches!(
+            proposal.application,
+            crate::contract::ProposalApplicationSource::Manual {}
+        ) {
+            continue;
+        }
+        let mutates_within_field = match &collected.source.plan {
+            ActionPlanSource::Fixed { effects } => effects.iter().any(|effect| {
+                effect.operation == Operation::Patch
+                    && within_fields.iter().any(|(entity_id, fields)| {
+                        writes_target(&collected.source, &effect.target, entity_id)
+                            && (effect
+                                .set
+                                .keys()
+                                .any(|field| fields.contains(field.as_str()))
+                                || effect
+                                    .clear
+                                    .iter()
+                                    .any(|field| fields.contains(field.as_str())))
+                    })
+            }),
+            ActionPlanSource::Function { writes, .. } => writes.iter().any(|ceiling| {
+                ceiling.operation == Operation::Patch
+                    && within_fields.iter().any(|(entity_id, fields)| {
+                        writes_target(&collected.source, &ceiling.target, entity_id)
+                            && ceiling
+                                .fields
+                                .iter()
+                                .any(|field| fields.contains(field.as_str()))
+                    })
+            }),
+        };
+        if mutates_within_field {
+            errors.push(Diagnostic::error(
+                "breg.action.within-field-requires-manual-apply",
+                format!("actions[id={action_id}].execution.proposal.application"),
+                "A Proposal Action that may change a field in a within row boundary must use manual application.",
+            ));
+        }
+    }
 }
 
 /// Check whole grants after boundary sets and Action target uses have been
@@ -2150,15 +2272,41 @@ pub(super) fn append_target_probes(
     let predicate = boundaries
         .iter()
         .map(|boundary| {
-            format!(
-                "registry_context.{}({})",
-                quote_identifier(&target_function_name(profile, &boundary.membership_entity)),
-                if boundary.field == CANONICAL_ID {
-                    "record_id".to_owned()
+            if boundary.is_within() {
+                let fn_name = quote_identifier(&within_target_function_name(
+                    profile,
+                    &boundary.membership_entity,
+                ));
+                let terms = boundary
+                    .target_fields()
+                    .into_iter()
+                    .map(|field_id| {
+                        let col = if field_id == CANONICAL_ID {
+                            "record_id".to_owned()
+                        } else {
+                            quote_identifier(&entity.fields[field_id].physical_name)
+                        };
+                        format!(
+                            "{col} IN (SELECT r.node FROM registry_context.{fn_name}() AS r(node))"
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                if terms.len() == 1 {
+                    terms.into_iter().next().expect("single within term")
                 } else {
-                    quote_identifier(&entity.fields[&boundary.field].physical_name)
+                    format!("({})", terms.join(" OR "))
                 }
-            )
+            } else {
+                format!(
+                    "registry_context.{}({})",
+                    quote_identifier(&target_function_name(profile, &boundary.membership_entity)),
+                    if boundary.field == CANONICAL_ID {
+                        "record_id".to_owned()
+                    } else {
+                        quote_identifier(&entity.fields[&boundary.field].physical_name)
+                    }
+                )
+            }
         })
         .collect::<Vec<_>>()
         .join(" AND ");
