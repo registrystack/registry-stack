@@ -494,7 +494,7 @@ def collect(args: argparse.Namespace) -> None:
                     ]
                 )
                 if name == "registry-service-runtime":
-                    run_command(
+                    verification = run_command(
                         [
                             sys.executable,
                             str(ROOT / "release/scripts/verify-service-runtime-image.py"),
@@ -509,8 +509,14 @@ def collect(args: argparse.Namespace) -> None:
                             "--binary-sha256",
                             staged_binary_sha256(name),
                             "--smoke",
-                        ]
+                        ],
+                        check=False,
                     )
+                    if verification.returncode:
+                        reason = verification.stderr.strip().partition("\n")[0][:400] or "no diagnostic"
+                        raise EvidenceError(
+                            f"{name} verifier exited {verification.returncode}: {reason}"
+                        )
                 tag_ref = f"{address}/{name}:review"
                 run_command(
                     [
