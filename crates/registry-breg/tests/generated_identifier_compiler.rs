@@ -724,6 +724,16 @@ fn identifier_allocation_defaults_to_submit_and_binds_timing_and_generators() {
 
     policy(&mut project)["allocateIdentifiers"] = json!("apply");
     let apply = compile(&project).expect("defer both identifiers");
+    // OpenAPI and Action responses contribute to the registry digest.
+    // Existing projects must not gain a new status reason by default.
+    for (registry, deferred) in [(&omitted, false), (&submit, false), (&apply, true)] {
+        for path in ["generated/openapi.json", "generated/action-contracts.json"] {
+            let artifact = registry.artifacts().get(path).unwrap();
+            let json = std::str::from_utf8(&artifact.bytes).unwrap();
+            assert!(json.contains("attempts-exhausted"), "{path}");
+            assert_eq!(json.contains("identifier-exhausted"), deferred, "{path}");
+        }
+    }
     let revision = &apply.actions().actions[0].definition_revision;
     assert_ne!(revision, &submit.actions().actions[0].definition_revision);
     let review_schema = |registry: &registry_breg::CompiledRegistry| {
