@@ -1659,7 +1659,7 @@ async fn build_custom_issuer_page_with(
          secretProviders:\n  file:\n    root: {secrets}\n\
          signIn:\n  issuer: {issuer}\n  clientId: {CLIENT_ID}\n  clientKeyRef: secret:file/client-key.jwk\n  scopes: [\"{SCOPE}\"]\n\
          registry:\n  baseUrl: {registry_base}\n  resource: {RESOURCE}\n  action: {ACTION}\n  targetInput: {TARGET_FIELD}\n  accessProfile: {PROFILE}\n\
-         audit:\n  path: {audit}\n  hashKeyRef: secret:file/audit-key\n",
+         audit:\n  path: {audit}\n  retentionDays: 90\n  hashKeyRef: secret:file/audit-key\n",
         secrets = secrets.display(),
         audit = audit_path.display(),
         public_origin = match posture {

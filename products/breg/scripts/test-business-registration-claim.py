@@ -531,7 +531,11 @@ def check_runtime(ctl, breg, project, scratch):
                     authentication=dict(
                         authorityClaims=dict(principal="sub"), oidc=dict(issuers=dict(primary=auth))
                     ),
-                    audit=dict(hashKeyRef=audit_key, path=str(scratch / f"{name}-audit.jsonl")),
+                    audit=dict(
+                        hashKeyRef=audit_key,
+                        path=str(scratch / f"{name}-audit.jsonl"),
+                        retentionDays=90,
+                    ),
                     cursor=dict(secretRef=cursor_key, maximumAgeSeconds=300),
                     destinations=dict(hooks={}),
                     operationalTimeouts=dict(

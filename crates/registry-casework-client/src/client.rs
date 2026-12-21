@@ -2693,9 +2693,12 @@ mod tests {
         assert!(validate_page(None, Some(101)).is_err());
         assert!(validate_identifier(&"x".repeat(128), "profile").is_ok());
         assert!(validate_identifier(&"x".repeat(129), "profile").is_err());
-        assert!(validate_idempotency_key(&"x".repeat(MAXIMUM_CASEWORK_IDEMPOTENCY_KEY_BYTES)).is_ok());
         assert!(
-            validate_idempotency_key(&"x".repeat(MAXIMUM_CASEWORK_IDEMPOTENCY_KEY_BYTES + 1)).is_err()
+            validate_idempotency_key(&"x".repeat(MAXIMUM_CASEWORK_IDEMPOTENCY_KEY_BYTES)).is_ok()
+        );
+        assert!(
+            validate_idempotency_key(&"x".repeat(MAXIMUM_CASEWORK_IDEMPOTENCY_KEY_BYTES + 1))
+                .is_err()
         );
     }
 

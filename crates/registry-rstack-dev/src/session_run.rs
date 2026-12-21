@@ -233,6 +233,7 @@ impl SessionRuntime<'_> {
             "audit": {
                 "hashKeyRef": format!("secret:file/{AUDIT_KEY}"),
                 "path": run.join("session-audit.jsonl"),
+                "retentionDays": 90,
             },
         });
         if let Some(functions) = self.functions {

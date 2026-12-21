@@ -134,7 +134,7 @@ test('submit refuses a key outside the header grammar before any request', async
   const { MessagingClient, MessagingClientError } = require('../client');
   const client = new MessagingClient({ baseUrl });
 
-  for (const key of ['', 'two words', 'café', 'k'.repeat(129)]) {
+  for (const key of ['', 'two words', 'café', 'k'.repeat(257)]) {
     await assert.rejects(client.submit('one-call-secret', key, SUBMISSION), (error) => {
       assert.ok(error instanceof MessagingClientError);
       assert.equal(error.kind, 'invalid-request');

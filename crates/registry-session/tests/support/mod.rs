@@ -1495,7 +1495,7 @@ signIns:\n\
 \x20 staff:\n    clientId: {STAFF_CLIENT}\n    clientSecretRef: secret:file/staff-secret\n    scopes: [registry:read, casework:work]\n\
 session:\n  store:\n    database:\n      runtimeUrlRef: secret:file/session-store-runtime-url\n      migrationUrlRef: secret:file/session-store-migration-url\n    \
 sealingKeys:\n      current:\n        version: 1\n        keyRef: secret:file/session-sealing-key\n\
-audit:\n  hashKeyRef: secret:file/audit-key\n  path: {audit}\n",
+audit:\n  hashKeyRef: secret:file/audit-key\n  path: {audit}\n  retentionDays: 90\n",
         secrets = secrets.display(),
         audit = audit.display(),
     )

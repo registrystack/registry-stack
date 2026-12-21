@@ -396,6 +396,7 @@ audit:
   hashKeyRef: secret:file/audit-key
   destination: file
   path: {audit}
+  retentionDays: 90
 rateLimits:
   perCitizen:
     requestsPerMinute: 1

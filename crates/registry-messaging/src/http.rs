@@ -48,9 +48,9 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use registry_messaging_core::{
     type_uri, ActsAs, Caller, ContentRefusal, MessageView, Package, ProblemCode, TemplatePreview,
-    TemplatePreviewRequest, HEALTH_PATH, MESSAGES_PATH,
-    MESSAGE_CANCEL_PATH, MESSAGE_PATH, MESSAGE_RECEIPT_PATH, METRICS_PATH, PROVIDER_CALLBACK_PATH,
-    PROVIDER_CALLBACK_TOKEN_PATH, READY_PATH, TEMPLATE_PREVIEW_PATH,
+    TemplatePreviewRequest, HEALTH_PATH, MESSAGES_PATH, MESSAGE_CANCEL_PATH, MESSAGE_PATH,
+    MESSAGE_RECEIPT_PATH, METRICS_PATH, PROVIDER_CALLBACK_PATH, PROVIDER_CALLBACK_TOKEN_PATH,
+    READY_PATH, TEMPLATE_PREVIEW_PATH,
 };
 use registry_platform_authcommon::{
     parse_bearer_token, record_refusal, BearerParseError, DeclaredScope, FailedCheck, RefusalClass,
@@ -72,8 +72,8 @@ use crate::auth::{AuthenticationError, MessagingAuthenticator, RequestRefusal};
 use crate::callbacks;
 use crate::limits::{CallbackLimits, CallerLimits, LimitRefusal};
 use crate::messages::{
-    prepare_submission, MessageService, SubmissionAnswer, SubmissionRefusal,
-    MESSAGE_REFUSED_EVENT, MESSAGE_REPLAYED_EVENT,
+    prepare_submission, MessageService, SubmissionAnswer, SubmissionRefusal, MESSAGE_REFUSED_EVENT,
+    MESSAGE_REPLAYED_EVENT,
 };
 use crate::metrics::{count_requests, serve_metrics, LimitKind, Metrics, MetricsState};
 use crate::providers::CallbackReceivers;

@@ -135,6 +135,7 @@ authentication:
   apiKeyRef: secret:file/api.key
 audit:
   path: $here/audit/render.jsonl
+  retentionDays: 90
 EOF
 registry-render check --posture development --runtime-config "$here/deploy/runtime.yaml"
 ```

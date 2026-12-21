@@ -331,6 +331,7 @@ signer:
   privateKeyRef: secret:file/signing-key
 audit:
   path: {audit}
+  retentionDays: 90
 outboundTls:
   systemRoots: true
   trustProfiles: {{}}
@@ -917,7 +918,7 @@ fn configured_private_thunderid_is_discovered_on_an_owned_docker_network() {
             "database":{"runtimeUrlRef":"secret:file/runtime-database-url","migrationUrlRef":"secret:file/migration-database-url","pool":{"maximumConnections":1,"waitTimeoutMilliseconds":1000,"createTimeoutMilliseconds":1000,"recycleTimeoutMilliseconds":1000},"roles":{"migration":"registry_migration","runtime":"registry_runtime"}},
             "package":{"root":"/probe/package"},
             "authentication":{"oidc":{"issuers":{"primary":{"issuer":"http://thunderid:8090","allowInsecureHttp":true,"audience":"urn:private-network-proof","allowedAlgorithm":"RS256","accessTokenType":"at+jwt","scopeClaim":"scope","scopeSeparator":" ","allowedClients":["private-network-client"],"maximumTokenLifetimeSeconds":3600,"leewayMilliseconds":60000,"jwksSource":{"type":"discovery"}}}},"authorityClaims":{"principal":"sub","purpose":"registry_purpose"}},
-            "audit":{"hashKeyRef":"secret:file/audit-key","path":"/probe/audit.jsonl"},
+            "audit":{"hashKeyRef":"secret:file/audit-key","path":"/probe/audit.jsonl", "retentionDays": 90},
             "cursor":{"secretRef":"secret:file/cursor-key"}
         }))
         .unwrap(),
@@ -1302,7 +1303,7 @@ async fn fixture(
                 "audience": CASEWORK_RESOURCE,
                 "allowedClients": ["human-client", "task-agent", "evidence-task-agent", "breg-status"]
             }}}},
-            "audit": {"path": runtime_root.join("audit.jsonl"), "hashKeyRef": "secret:file/audit-key"},
+            "audit": {"path": runtime_root.join("audit.jsonl"), "hashKeyRef": "secret:file/audit-key", "retentionDays": 90},
             "taskAuthority": {
                 "issuer": AUTHORITY,
                 "exchangeAudience": issuer.url(),

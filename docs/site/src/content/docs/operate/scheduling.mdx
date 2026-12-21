@@ -351,7 +351,7 @@ The built-in retention sweep enforces three keys under `retention` (each default
 - `claimOwnerRetentionDays`: how long the caller's issuer and subject remain on an ended appointment or lapsed hold.
 - `hookPayloadRetentionDays`: how long hook event payloads stay stored for retries and dead-letter inspection.
 
-`audit.retentionDays` (default 90) removes rotated audit files.
+`audit.retentionDays` (required for `destination: file`, 1 to 36,500) removes rotated audit files.
 
 :::danger
 Once `claimOwnerRetentionDays` passes, the appointment no longer belongs to anyone: its former owner can no longer read, list, or recover it, and no receipt for it can be replayed.

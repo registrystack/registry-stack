@@ -155,6 +155,7 @@ database:
 taskGrantStatus: unchecked-final-fifteen-minutes
 audit:
   path: {audit}
+  retentionDays: 90
   hashKeyRef: secret:file/audit-key
 retention:
   receiptRetentionDays: 2

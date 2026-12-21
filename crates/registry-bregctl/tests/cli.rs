@@ -4224,7 +4224,7 @@ fn issuer_set_runtime(scratch: &TestProject, entries: &str) -> PathBuf {
              database:\n  runtimeUrlRef: secret:file/runtime-database-url\n  migrationUrlRef: secret:file/migration-database-url\n  pool:\n    maximumConnections: 4\n  roles:\n    migration: breg_migration\n    runtime: breg_runtime\n\
              package:\n  root: /var/lib/breg/package\n\
              authentication:\n  oidc:\n    issuers:\n{entries}  authorityClaims:\n    principal: registry_principal\n    purpose: registry_purpose\n\
-             audit:\n  hashKeyRef: secret:file/audit-key\n  path: /var/log/breg/audit.jsonl\n\
+             audit:\n  hashKeyRef: secret:file/audit-key\n  path: /var/log/breg/audit.jsonl\n  retentionDays: 90\n\
              cursor:\n  secretRef: secret:file/cursor-key\n"
         ),
     )
@@ -12961,6 +12961,7 @@ authentication:
 audit:
   hashKeyRef: secret:file/{PACKAGE_VALUE_CANARY}
   path: {audit_path}
+  retentionDays: 90
 cursor:
   secretRef: secret:file/{PACKAGE_VALUE_CANARY}
   maximumAgeSeconds: 300

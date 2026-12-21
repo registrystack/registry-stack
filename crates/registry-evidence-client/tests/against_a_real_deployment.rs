@@ -3286,6 +3286,7 @@ signer:
   privateKeyRef: secret:file/signing-key
 audit:
   path: {audit}
+  retentionDays: 90
 outboundTls:
   systemRoots: true
   trustProfiles: {{}}

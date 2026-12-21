@@ -184,7 +184,7 @@ async fn observe(package_root: PathBuf, case: FixtureCase, posture: Posture) -> 
                 "migrationUrlRef": "secret:env/MESSAGING_MIGRATION_URL"
             },
             "authentication": {"oidc": {"issuers": {"main": entry}}},
-            "audit": {"path": root.path().join("audit"), "hashKeyRef": "secret:file/audit-hash-key"}
+            "audit": {"path": root.path().join("audit"), "hashKeyRef": "secret:file/audit-hash-key", "retentionDays": 90}
         }))
         .expect("a runtime document"),
     )

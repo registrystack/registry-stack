@@ -379,7 +379,7 @@ mod tests {
                 "allowedClients": "unrestricted",
                 "jwksSource": {"type": "static", "documentRef": document_ref}
             }}}},
-            "audit": {"path": "/var/log/casework/audit.jsonl", "hashKeyRef": supporting_reference}
+            "audit": {"path": "/var/log/casework/audit.jsonl", "hashKeyRef": supporting_reference, "retentionDays": 90}
         })
     }
 

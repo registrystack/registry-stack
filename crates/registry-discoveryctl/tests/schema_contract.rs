@@ -493,12 +493,82 @@ fn runtime_response_and_listener_boundaries_match_the_closed_rust_parser() {
         );
     }
 
+    for address in ["127.0.0.1:00080", "[::1]:8080"] {
+        let mut document = positive_document("runtime");
+        set_pointer(
+            &mut document,
+            "/listener/bind",
+            Value::String(address.to_owned()),
+        );
+        assert!(
+            validator.is_valid(&document),
+            "schema rejected valid loopback SocketAddr {address}"
+        );
+        assert!(
+            accepted_by_rust("runtime", &document),
+            "Rust rejected valid loopback SocketAddr {address}"
+        );
+    }
+
+    for address in ["10.0.0.1:8080", "[fd00::1]:443"] {
+        let mut document = positive_document("runtime");
+        set_pointer(
+            &mut document,
+            "/listener/tlsTermination",
+            Value::String("operator-controlled-upstream".to_owned()),
+        );
+        set_pointer(
+            &mut document,
+            "/listener/bind",
+            Value::String(address.to_owned()),
+        );
+        assert!(
+            validator.is_valid(&document),
+            "schema rejected valid private SocketAddr {address}"
+        );
+        assert!(
+            accepted_by_rust("runtime", &document),
+            "Rust rejected valid private SocketAddr {address}"
+        );
+    }
+
+    for address in ["0.0.0.0:0", "[::]:0"] {
+        let mut document = positive_document("runtime");
+        set_pointer(
+            &mut document,
+            "/listener/tlsTermination",
+            Value::String("operator-controlled-upstream".to_owned()),
+        );
+        set_pointer(
+            &mut document,
+            "/listener/bind",
+            Value::String(address.to_owned()),
+        );
+        assert!(
+            validator.is_valid(&document),
+            "schema rejected wildcard SocketAddr {address}"
+        );
+        assert!(
+            !accepted_by_rust("runtime", &document),
+            "Rust accepted wildcard SocketAddr {address} under private-address"
+        );
+        set_pointer(
+            &mut document,
+            "/listener/networkExposure",
+            Value::String("container-private".to_owned()),
+        );
+        assert!(
+            validator.is_valid(&document),
+            "schema rejected wildcard SocketAddr {address} under container-private"
+        );
+        assert!(
+            accepted_by_rust("runtime", &document),
+            "Rust rejected wildcard SocketAddr {address} under container-private"
+        );
+    }
+
     for address in [
-        "0.0.0.0:0",
-        "127.0.0.1:00080",
         "255.255.255.255:65535",
-        "[::]:0",
-        "[::1]:8080",
         "[2001:db8:0:1::1]:443",
         "[::ffff:192.0.2.128]:65535",
         "[2001:db8::192.0.2.128]:443",
@@ -511,11 +581,11 @@ fn runtime_response_and_listener_boundaries_match_the_closed_rust_parser() {
         );
         assert!(
             validator.is_valid(&document),
-            "schema rejected valid SocketAddr {address}"
+            "schema rejected syntactically valid SocketAddr {address}"
         );
         assert!(
-            accepted_by_rust("runtime", &document),
-            "Rust rejected valid SocketAddr {address}"
+            !accepted_by_rust("runtime", &document),
+            "Rust accepted non-private SocketAddr {address}"
         );
     }
 

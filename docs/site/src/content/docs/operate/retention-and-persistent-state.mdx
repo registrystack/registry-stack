@@ -41,7 +41,7 @@ Operator-owned packages, runtime files, checkpoints, exports, backups, and secre
 
 ## Audit retention
 
-Evidence, Render, BReg, Casework, Scheduling, and the Adapter facade share the per-process audit writer (`audit.rotateBytes` and `audit.retentionDays`, 1 to 36,500 days, default 90).
+Evidence, Render, BReg, Casework, Scheduling, and the Adapter facade share the per-process audit writer (`audit.rotateBytes`, default 100 MiB, and required `audit.retentionDays`, 1 to 36,500 days, for `destination: file`).
 A `stdout` destination delegates rotation and retention to your log collector.
 
 File writer rules:

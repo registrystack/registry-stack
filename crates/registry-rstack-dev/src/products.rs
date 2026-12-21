@@ -4321,6 +4321,7 @@ impl<'a> ProductRunner<'a> {
                     "migration": url::Url::parse(&urls.migration)?.username(),
                 });
                 config["audit"]["destination"] = json!("file");
+                config["audit"]["retentionDays"] = json!(90);
                 config["listener"] = json!({"bind": bind});
                 if name == entry.resource_name() && authority.requires_postgis {
                     config["listener"]["publicOrigin"] = json!(format!("http://{bind}"));
@@ -4410,9 +4411,7 @@ impl<'a> ProductRunner<'a> {
                 .pointer_mut("/authentication/oidc/issuers/main")
                 .and_then(Value::as_object_mut)
             {
-                if let Some(allowed) = oidc
-                    .get_mut("allowedClients")
-                    .and_then(Value::as_array_mut)
+                if let Some(allowed) = oidc.get_mut("allowedClients").and_then(Value::as_array_mut)
                 {
                     let mut clients: BTreeSet<String> = allowed
                         .iter()
