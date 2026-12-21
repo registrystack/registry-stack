@@ -235,6 +235,7 @@ signer:
 audit:
   path: {}
   rotateBytes: 10485760
+  retentionDays: 90
 authority:
   root: {}
   target: local

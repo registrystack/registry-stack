@@ -2814,7 +2814,7 @@ mod tests {
             "secretProviders":{"file":{"root":directory.join("secrets")}},
             "database":{"runtimeUrlRef":"secret:file/runtime-url","migrationUrlRef":"secret:file/migration-url"},
             "authentication":{"oidc":{"issuers":{"main":{"issuer":"https://identity.example.test","audience":"urn:example:casework","allowedClients":"unrestricted"}}}},
-            "audit":{"path":directory.join("audit.ndjson"),"hashKeyRef":"secret:file/audit-key"}
+            "audit":{"path":directory.join("audit.ndjson"),"retentionDays":90,"hashKeyRef":"secret:file/audit-key"}
         })
     }
 
@@ -6266,7 +6266,8 @@ fn audit_field(error: &AuditDestinationError) -> &'static str {
             field: "rotateBytes",
         }
         | AuditDestinationError::RotateBytesOutOfRange { .. } => "audit.rotateBytes",
-        AuditDestinationError::FileOnlyField {
+        AuditDestinationError::MissingRetainDays
+        | AuditDestinationError::FileOnlyField {
             field: "retainDays",
         }
         | AuditDestinationError::RetainDaysOutOfRange { .. } => "audit.retentionDays",
@@ -6308,9 +6309,14 @@ fn audit_action(error: &AuditDestinationError) -> &'static str {
         AuditDestinationError::FileOnlyField { .. } => {
             "Remove the member, or set audit.destination: file."
         }
-        AuditDestinationError::RotateBytesOutOfRange { .. }
-        | AuditDestinationError::RetainDaysOutOfRange { .. } => {
+        AuditDestinationError::MissingRetainDays => {
+            "Add audit.retentionDays (1 to 36500), or set audit.destination: stdout."
+        }
+        AuditDestinationError::RotateBytesOutOfRange { .. } => {
             "Write a value within the range the message names, or remove the member to use its default."
+        }
+        AuditDestinationError::RetainDaysOutOfRange { .. } => {
+            "Write a value within the range the message names."
         }
         _ => "Correct the audit block as the message describes.",
     }

@@ -2281,7 +2281,7 @@ mod tests {
              credentialIssuer: https://wallet.example.org\n\
              listener:\n  bind: 127.0.0.1:{port}\n\
              secretProviders:\n  file:\n    root: {root}\n\
-             audit:\n  destination: file\n  path: {root}/audit.jsonl\n  hashKeyRef: secret:file/audit-hash-key\n\
+             audit:\n  destination: file\n  path: {root}/audit.jsonl\n  retentionDays: 90\n  hashKeyRef: secret:file/audit-hash-key\n\
              evidence:\n  baseUrl: https://evidence.example.org\n\
              tokenClient:\n  tokenEndpoint: https://mint.example.org/token\n  clientId: evidence-oid4vci\n  privateKeyRef: secret:file/delivery-client.jwk.json\n  clientAssertionAudience: https://mint.example.org\n\
              offers:\n  issuers:\n    primary:\n      issuer: https://mint.example.org\n      jwksSource: {{type: uri, uri: https://mint.example.org/.well-known/jwks.json}}\n      audience: https://wallet.example.org\n      allowedClients: [adopter-front-end]\n  requiredScopes: [oid4vci:offer]\n",

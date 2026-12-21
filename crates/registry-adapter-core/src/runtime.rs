@@ -122,7 +122,7 @@ pub struct EndpointBinding {
     /// or lower its pack default under the acquisition's remaining deadline;
     /// facade and job admit only a lower value within their ten-second policy.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub attempt_timeout_milliseconds: Option<BoundedU64<1, { u64::MAX }>>,
+    pub attempt_timeout_milliseconds: Option<BoundedU64<1, 300_000>>,
     /// A lower response bound than the pack declares, in bytes (1 to
     /// 16777216, the largest bound a pack endpoint may declare); absent, the
     /// declared one applies. A value above the declared one is refused when
@@ -393,8 +393,8 @@ pub struct AdapterAudit {
     /// `file` destination. Omitted, the file rotates at 100 MiB.
     #[serde(default)]
     pub rotate_bytes: Option<BoundedU64<{ MIN_AUDIT_ROTATE_BYTES }, { u32::MAX as u64 }>>,
-    /// Days a rotated file is retained, accepted only with the `file`
-    /// destination. Omitted, a rotated file is retained for 90 days.
+    /// Days a rotated file is retained; required for, and accepted only with,
+    /// the `file` destination.
     #[serde(default)]
     pub retention_days: Option<registry_platform_yaml::BoundedU32<1, { MAX_AUDIT_RETAIN_DAYS }>>,
 }
@@ -772,6 +772,7 @@ pub(crate) fn test_audit() -> AdapterAudit {
     serde_json::from_value(serde_json::json!({
         "registry-platform-yaml/shared-block/audit-key": { "hashKeyRef": "secret:env/AUDIT_KEY" },
         "path": "/var/lib/registry-adapter/audit.jsonl",
+        "retentionDays": 90,
         "retentionDays": 90
     }))
     .expect("audit")
@@ -1183,7 +1184,8 @@ authentication:
             "oidc": {"registry-platform-yaml/shared-block/oidc-issuers": {"issuers": {"primary": {"registry-platform-yaml/shared-block/oidc-issuer-core": {"registry-platform-yaml/shared-block/oidc-issuer": {"issuer": "https://issuer.example.invalid", "audience": "case-api"}, "allowedClients": ["case-portal"]}}}}},
             "audit": {
                 "registry-platform-yaml/shared-block/audit-key": { "hashKeyRef": "secret:env/AUDIT_KEY" },
-                "path": "/var/lib/registry-adapter/audit.jsonl"
+                "path": "/var/lib/registry-adapter/audit.jsonl",
+                "retentionDays": 90
             }
         });
         let read: AdapterRuntimeConfig =

@@ -18,6 +18,22 @@
     "AuditConfig": {
       "additionalProperties": false,
       "description": "Where the audit journal is written and the key its hashes are made with.",
+      "else": {
+        "required": [
+          "path",
+          "retentionDays"
+        ]
+      },
+      "if": {
+        "properties": {
+          "destination": {
+            "const": "stdout"
+          }
+        },
+        "required": [
+          "destination"
+        ]
+      },
       "properties": {
         "destination": {
           "$ref": "#/$defs/AuditDestinationKind",
@@ -41,14 +57,14 @@
           "type": "string"
         },
         "retentionDays": {
-          "description": "How many days a rotated audit file is kept.",
+          "description": "How many days a rotated audit file is kept; required for `destination: file`.",
           "format": "uint32",
           "maximum": 36500,
           "minimum": 1,
           "type": "integer"
         },
         "rotateBytes": {
-          "description": "The size at which the active file is rotated and a new one begun.",
+          "description": "The size at which the active file is rotated and a new one begun, for\n`destination: file` (100 MiB when omitted).",
           "format": "uint64",
           "maximum": 4294967295,
           "minimum": 1048576,
@@ -58,6 +74,27 @@
       "required": [
         "hashKeyRef"
       ],
+      "then": {
+        "not": {
+          "anyOf": [
+            {
+              "required": [
+                "path"
+              ]
+            },
+            {
+              "required": [
+                "rotateBytes"
+              ]
+            },
+            {
+              "required": [
+                "retentionDays"
+              ]
+            }
+          ]
+        }
+      },
       "type": "object"
     },
     "AuditDestinationKind": {

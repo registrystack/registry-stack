@@ -410,7 +410,7 @@ fn set_audit_destination_constraints(schema: &mut Value) {
         {"required": ["rotateBytes"]},
         {"required": ["retentionDays"]}
     ]}});
-    audit["else"] = json!({"required": ["path"]});
+    audit["else"] = json!({"required": ["path", "retentionDays"]});
 }
 
 /// A route's prefix and its upstream's `prefixRewrite` both end with `/`, or
@@ -1435,7 +1435,7 @@ mod tests {
                 false,
             ),
             (
-                "path: /var/lib/session/audit.jsonl",
+                "path: /var/lib/session/audit.jsonl\n  retentionDays: 90",
                 "destination: stdout",
                 true,
             ),

@@ -327,6 +327,7 @@ secretProviders:
 audit:
   destination: file
   path: {audit}
+  retentionDays: 90
   hashKeyRef: secret:file/audit-hash-key
 applicantTokens:
   issuers:

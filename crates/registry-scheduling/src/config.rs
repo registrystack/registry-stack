@@ -2511,7 +2511,8 @@ fn audit_field(error: &AuditDestinationError) -> &'static str {
             field: "rotateBytes",
         }
         | AuditDestinationError::RotateBytesOutOfRange { .. } => "audit.rotateBytes",
-        AuditDestinationError::FileOnlyField {
+        AuditDestinationError::MissingRetainDays
+        | AuditDestinationError::FileOnlyField {
             field: "retainDays",
         }
         | AuditDestinationError::RetainDaysOutOfRange { .. } => "audit.retentionDays",
@@ -2557,9 +2558,14 @@ fn audit_action(error: &AuditDestinationError) -> &'static str {
         AuditDestinationError::FileOnlyField { .. } => {
             "Remove the member, or set audit.destination: file."
         }
-        AuditDestinationError::RotateBytesOutOfRange { .. }
-        | AuditDestinationError::RetainDaysOutOfRange { .. } => {
+        AuditDestinationError::MissingRetainDays => {
+            "Add audit.retentionDays (1 to 36500), or set audit.destination: stdout."
+        }
+        AuditDestinationError::RotateBytesOutOfRange { .. } => {
             "Write a value within the range the message names, or remove the member to use its default."
+        }
+        AuditDestinationError::RetainDaysOutOfRange { .. } => {
+            "Write a value within the range the message names."
         }
         _ => "Correct the audit block as the message describes.",
     }
@@ -2745,7 +2751,7 @@ holdPolicy:
                 "allowedClients": ["scheduling-booking-agent"]
             }}}},
             "taskGrantStatus": "unchecked-final-fifteen-minutes",
-            "audit": {"path": root.join("audit.ndjson"), "hashKeyRef": "secret:file/audit"},
+            "audit": {"path": root.join("audit.ndjson"), "retentionDays": 90, "hashKeyRef": "secret:file/audit"},
             "destinations": {},
             "retention": {"receiptRetentionDays": 7}
         })
@@ -3926,12 +3932,17 @@ holdPolicy:
                 "/audit/path",
             ),
             (
-                serde_json::json!({"path": "audit.ndjson"}),
+                serde_json::json!({"path": audit_file}),
+                "scheduling.runtime.invalid-audit",
+                "/audit/retentionDays",
+            ),
+            (
+                serde_json::json!({"path": "audit.ndjson", "retentionDays": 90}),
                 "scheduling.runtime.relative-path",
                 "/audit/path",
             ),
             (
-                serde_json::json!({"path": audit_file, "rotateBytes": 1024}),
+                serde_json::json!({"path": audit_file, "retentionDays": 90, "rotateBytes": 1024}),
                 "config.out-of-range",
                 "/audit/rotateBytes",
             ),

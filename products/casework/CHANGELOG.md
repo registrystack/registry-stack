@@ -29,6 +29,9 @@
 - Review requests accept an optional `changedInputs` list of input names,
   never values. Leaving it out keeps existing submission digests unchanged.
 
+- BREAKING: `audit.retentionDays` (1 to 36500) is now required whenever
+  `audit.destination` is `file` (or omitted).
+
 - BREAKING: `Idempotency-Key` now accepts 1 to 256 visible ASCII bytes
   (`0x21..=0x7e`), rejects duplicate headers even when identical, and answers
   `400 idempotency.key-invalid` for missing, repeated, or malformed keys.

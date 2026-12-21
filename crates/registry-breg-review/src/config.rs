@@ -1080,6 +1080,7 @@ registry:
 audit:
   hashKeyRef: secret:env/BREG_REVIEW_AUDIT_KEY
   path: /var/lib/breg-review/audit.jsonl
+  retentionDays: 90
 "#
         .to_owned()
     }
