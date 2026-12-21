@@ -9,6 +9,7 @@ from importlib import import_module
 import io
 import json
 from pathlib import Path, PurePosixPath
+import re
 import subprocess
 import sys
 import tarfile
@@ -180,6 +181,8 @@ def smoke(application, media_type, config, layers, version):
 
 
 def verify(args):
+    if not re.fullmatch(r"[0-9a-f]{64}", args.binary_sha256):
+        raise ValueError("expected one staged executable SHA-256")
     metadata = layouts.read_json(args.metadata)
     digest = metadata["containerimage.digest"]
     if not isinstance(digest, str):

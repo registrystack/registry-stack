@@ -518,6 +518,16 @@ class CollectRehearsalAdvisoryEvidenceTest(TestCase):
             self.assertLess(commands.index(verify), commands.index(transfer))
             self.assertTrue((args.output / "exposure/registry-service-runtime.json").is_file())
 
+    def test_verifier_diagnostic_limits_output_and_names_uncaught_errors(self) -> None:
+        traceback = "Traceback (most recent call last):\n  internal path\nRuntimeError: container output\n"
+        self.assertEqual(MODULE.verifier_diagnostic(traceback), "RuntimeError")
+        self.assertEqual(
+            MODULE.verifier_diagnostic(traceback + "some_output\n"),
+            "unexpected verifier exception",
+        )
+        self.assertEqual(MODULE.verifier_diagnostic("x" * 500 + "\nprivate"), "x" * 400)
+        self.assertEqual(MODULE.verifier_diagnostic(" \n"), "no diagnostic")
+
     def test_service_runtime_verification_failure_stops_before_registry_copy(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

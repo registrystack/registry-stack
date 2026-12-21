@@ -377,6 +377,17 @@ def staged_binary_sha256(name: str) -> str:
     return digest
 
 
+def verifier_diagnostic(stderr: str) -> str:
+    lines = stderr.strip().splitlines()
+    if not lines:
+        return "no diagnostic"
+    if lines[0] == "Traceback (most recent call last):":
+        # Report the exception type without forwarding paths or subprocess output.
+        exception = re.match(r"([A-Z]\w*(?:Error|Exception)):", lines[-1])
+        return exception[1][:400] if exception else "unexpected verifier exception"
+    return lines[0][:400]
+
+
 def collect(args: argparse.Namespace) -> None:
     require_identity(args.version, args.source, args.revision)
     if re.search(r"@sha256:[0-9a-f]{64}$", args.registry_image) is None:
@@ -513,7 +524,7 @@ def collect(args: argparse.Namespace) -> None:
                         check=False,
                     )
                     if verification.returncode:
-                        reason = verification.stderr.strip().partition("\n")[0][:400] or "no diagnostic"
+                        reason = verifier_diagnostic(verification.stderr)
                         raise EvidenceError(
                             f"{name} verifier exited {verification.returncode}: {reason}"
                         )

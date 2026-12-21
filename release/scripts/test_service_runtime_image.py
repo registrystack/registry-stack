@@ -191,6 +191,15 @@ class ServiceRuntimeImageTests(unittest.TestCase):
                     self.assertEqual(0, result.returncode, result.stderr)
                     self.assertIn(self.image_id, result.stdout)
 
+    def test_requires_one_staged_executable_checksum(self):
+        self.build()
+        digest = hashlib.sha256(b"candidate").hexdigest()
+        for value in ("", f"{digest}\n{digest}", "z" * 64):
+            with self.subTest(value=value):
+                result = self.verify("--binary-sha256", value, "--smoke")
+                self.assertEqual(1, result.returncode)
+                self.assertIn("expected one staged executable SHA-256", result.stderr)
+
     def test_rejects_repacked_binary_extra_tool_and_missing_notice(self):
         original = self.files.copy()
         for path, data in (
