@@ -117,9 +117,16 @@ Key configuration rules:
   path and segment-boundary descendants (`path_separated_prefix`). `/a/b` and `/a/b/` collide, and
   prefixes at or under `/session` are refused. To serve a signed-in page at `/`, set `match: exact`
   on `prefix: /`.
+- A signed-in page answers `no-cache`. A page whose build names files after a hash of their content
+  can set `hashedAssetPrefix`, such as `/apply/assets/` on `/apply/`. The prefix lies strictly below
+  the page and ends with `/`. Under it, only a `200` answer whose content type is not HTML gets
+  `private, max-age=31536000, immutable`. Every other answer keeps `no-cache`. Public pages refuse
+  the key. The page host must answer a missing file under the prefix with `404`, never with a
+  fallback page.
 
 {/* Evidence: crates/registry-session/src/config.rs; crates/registry-session/src/runtime.rs;
     crates/registry-session/src/cookies.rs; crates/registry-platform-config/src/session_functions.rs;
+    crates/registry-session/src/gateway.rs;
     crates/registry-session/tests/public.rs; crates/registry-session/tests/binary.rs. */}
 
 ### Set up the Session database
