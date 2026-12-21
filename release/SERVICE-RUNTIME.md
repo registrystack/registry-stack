@@ -92,6 +92,13 @@ Use a fresh checkout to repeat the build without overwriting prior outputs.
 
 ## Check serving and rollback
 
+The v0.61 advisory rehearsal runs the verified local image by its full Docker
+image ID in a disposable internal network. It checks signed Evidence over HTTP,
+authorization denials, audit and clean shutdown. The value-free receipt at
+`service-runtime/signed-evidence.json` binds that result to the source revision,
+canonical image digest and local image ID. Review it with the OCI and scan
+evidence, and renew it from the final release source.
+
 Before admitting traffic, compare native and common renders. Check the
 workload count, product arguments, endpoints, probes, network policies,
 secrets, mounts and native operation images. Verify a BReg-only deployment

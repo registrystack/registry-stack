@@ -138,7 +138,16 @@ class FakeCommands:
         elif command[:3] == ["crane", "digest", "--insecure"]:
             stdout = self.digest + "\n"
         elif command[:3] == ["docker", "image", "inspect"]:
-            stdout = json.dumps([command[-1]]) + "\n"
+            stdout = (
+                "sha256:" + "d" * 64 + "\n"
+                if "{{.Id}}" in command
+                else json.dumps([command[-1]]) + "\n"
+            )
+        elif any(Path(part).name == "production_image.py" for part in command):
+            stdout = (
+                "Signed Evidence, access and release audit, denials and clean "
+                "shutdown verified.\n"
+            )
         elif executable == "build-release-image.sh":
             metadata = Path(command[-1])
             metadata.parent.mkdir(parents=True, exist_ok=True)
@@ -486,7 +495,91 @@ class CollectRehearsalAdvisoryEvidenceTest(TestCase):
         digest = hashlib.sha256(binary.read_bytes()).hexdigest()
         sums = staged / "SHA256SUMS"
         sums.write_text(f"{digest}  {name}\n", encoding="utf-8")
+        args.service_fixture_image = "sha256:" + "e" * 64
+        args.service_python_root = root / "python"
+        args.service_binaries = root / "service-binaries"
+        python = args.service_python_root / "cpython-test/bin/python3.13"
+        python.parent.mkdir(parents=True)
+        python.write_text("fixture", encoding="utf-8")
         return fake, args, digest, sums
+
+    def test_service_runtime_proves_signed_response_from_verified_local_image(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            fake, args, _, _ = self.service_runtime_fixture(root)
+            with (
+                mock.patch.object(MODULE, "ROOT", root),
+                mock.patch.object(MODULE, "run_command", side_effect=fake),
+            ):
+                MODULE.collect(args)
+            commands = [command for command, _ in fake.calls]
+            config = next(
+                command for command in commands
+                if command[:3] == ["crane", "config", "--insecure"]
+            )
+            local_id = next(
+                command for command in commands
+                if command[:3] == ["docker", "image", "inspect"]
+                and "{{.Id}}" in command
+            )
+            probe = next(
+                command for command in commands
+                if any(Path(part).name == "production_image.py" for part in command)
+            )
+            self.assertLess(commands.index(config), commands.index(local_id))
+            self.assertLess(commands.index(local_id), commands.index(probe))
+            self.assertIn("--image", probe)
+            self.assertEqual("sha256:" + "d" * 64, probe[probe.index("--image") + 1])
+            self.assertEqual(args.service_fixture_image, probe[probe.index("--fixture-image") + 1])
+            self.assertNotIn("--reviewed-notice-receipt", probe)
+            probe_details = fake.calls[commands.index(probe)][1]
+            self.assertEqual(
+                str(args.service_python_root / "lib"), probe_details["env"]["PYTHONPATH"]
+            )
+            receipt = json.loads(
+                (args.output / "service-runtime/signed-evidence.json").read_text()
+            )
+            self.assertEqual(receipt["image_digest"], fake.digest)
+            self.assertEqual(receipt["image_id"], "sha256:" + "d" * 64)
+            self.assertEqual(receipt["revision"], fake.revision)
+            self.assertEqual(receipt["signed_evidence_status"], 200)
+            self.assertEqual(receipt["signed_evidence_content_type"], "application/jose+json")
+
+    def test_service_runtime_probe_failure_cleans_exact_image_without_receipt(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            fake, args, _, _ = self.service_runtime_fixture(root)
+            fake.fail_tool = "python3.13"
+            with (
+                mock.patch.object(MODULE, "ROOT", root),
+                mock.patch.object(MODULE, "run_command", side_effect=fake),
+                self.assertRaisesRegex(MODULE.EvidenceError, "signed Evidence image exercise failed"),
+            ):
+                MODULE.collect(args)
+            self.assertFalse((args.output / "service-runtime/signed-evidence.json").exists())
+            self.assertFalse((args.output / "collection.json").exists())
+            self.assertTrue(
+                any(command[:3] == ["docker", "image", "rm"] for command, _ in fake.calls)
+            )
+
+    def test_service_runtime_refuses_live_probe_before_oci_identity_validation(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            fake, args, _, _ = self.service_runtime_fixture(root)
+            fake.wrong_source = True
+            with (
+                mock.patch.object(MODULE, "ROOT", root),
+                mock.patch.object(MODULE, "run_command", side_effect=fake),
+                self.assertRaisesRegex(MODULE.EvidenceError, "org.opencontainers.image.source"),
+            ):
+                MODULE.collect(args)
+            self.assertFalse(
+                any(
+                    any(Path(part).name == "production_image.py" for part in command)
+                    for command, _ in fake.calls
+                )
+            )
+            self.assertFalse((args.output / "service-runtime/signed-evidence.json").exists())
 
     def test_service_runtime_verifies_staged_bytes_before_registry_copy(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

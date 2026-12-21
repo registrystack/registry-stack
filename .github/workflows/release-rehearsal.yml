@@ -594,6 +594,66 @@ jobs:
             -C "${HOME}/.local/bin" oras
           echo "${HOME}/.local/bin" >> "${GITHUB_PATH}"
 
+      - name: Install uv for signed Evidence fixture
+        if: ${{ inputs.unit == 'stack' && inputs.advisory_evidence }}
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.11.16"
+
+      - name: Stage signed Evidence fixture
+        if: ${{ inputs.unit == 'stack' && inputs.advisory_evidence }}
+        env:
+          REHEARSAL_VERSION: ${{ inputs.version }}
+          POSTGRES_FIXTURE: docker.io/library/postgres:17.11@sha256:67f41722b7a8cbdb868a44a4995c846eddfdc2973bccb291ce937dce88ad5675
+        shell: bash
+        run: |
+          set -euo pipefail
+          stage="${RUNNER_TEMP}/service-runtime-probe"
+          python_root="${stage}/python"
+          binaries="${stage}/bins"
+          mkdir -p "${python_root}/lib" "${binaries}"
+          docker pull --platform linux/amd64 "${POSTGRES_FIXTURE}"
+          fixture_id="$(docker image inspect --format '{{.Id}}' "${POSTGRES_FIXTURE}")"
+          [[ "${fixture_id}" =~ ^sha256:[0-9a-f]{64}$ ]]
+          [[ "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "${fixture_id}")" == linux/amd64 ]]
+          expected_ref="docker.io/library/postgres@${POSTGRES_FIXTURE##*@}"
+          docker image inspect --format '{{json .RepoDigests}}' "${fixture_id}" |
+            jq -e --arg ref "${expected_ref}" 'index($ref) != null'
+          docker run --rm --pull=never --network=none --read-only \
+            --cap-drop=ALL --security-opt=no-new-privileges \
+            --entrypoint=/bin/sh "${fixture_id}" -eu -c \
+            '. /etc/os-release; test "$ID" = debian; test "$(id -u postgres)" = 999; test "$(id -g postgres)" = 999'
+
+          uv python install --no-bin --install-dir "${python_root}" \
+            cpython-3.13.13-linux-x86_64-gnu
+          shopt -s nullglob
+          interpreters=("${python_root}"/*/bin/python3.13)
+          [[ "${#interpreters[@]}" == 1 && ! -L "${interpreters[0]}" ]]
+          python_home="${interpreters[0]%/bin/python3.13}"
+          lab="${GITHUB_WORKSPACE}/prototypes/compact"
+          uv export --project "${lab}" --frozen --no-dev --no-emit-project \
+            --format requirements.txt -o "${stage}/requirements.txt"
+          uv pip install --python "${interpreters[0]}" \
+            --python-platform x86_64-manylinux_2_28 --target "${python_root}/lib" \
+            --require-hashes --no-deps --only-binary :all: --link-mode copy \
+            -r "${stage}/requirements.txt"
+          for name in evidence evidencectl; do
+            install -m 0755 \
+              "${GITHUB_WORKSPACE}/dist/bin/${name}-v${REHEARSAL_VERSION}-linux-amd64" \
+              "${binaries}/${name}"
+          done
+          docker run --rm --pull=never --network=none --read-only \
+            --cap-drop=ALL --security-opt=no-new-privileges --user=65532:65532 \
+            --mount "type=bind,src=${python_home},dst=/py,readonly" \
+            --mount "type=bind,src=${python_root}/lib,dst=/deps,readonly" \
+            --mount "type=bind,src=${binaries}/evidence,dst=/bins/evidence,readonly" \
+            --mount "type=bind,src=${binaries}/evidencectl,dst=/bins/evidencectl,readonly" \
+            -e PYTHONPATH=/deps --entrypoint=/py/bin/python3.13 \
+            "${fixture_id}" -B -c \
+            'import cffi, pycparser, ssl, yaml; from cryptography import x509'
+          printf 'SERVICE_FIXTURE_IMAGE=%s\nSERVICE_PYTHON_ROOT=%s\nSERVICE_BINARIES=%s\n' \
+            "${fixture_id}" "${python_root}" "${binaries}" >> "${GITHUB_ENV}"
+
       - name: Collect exact advisory review evidence
         if: ${{ inputs.unit == 'stack' && inputs.advisory_evidence }}
         env:
@@ -610,6 +670,9 @@ jobs:
             --revision "${REHEARSAL_REVISION}" \
             --buildx-builder "${REHEARSAL_BUILDX_BUILDER}" \
             --registry-image "${REHEARSAL_REGISTRY_IMAGE}" \
+            --service-fixture-image "${SERVICE_FIXTURE_IMAGE}" \
+            --service-python-root "${SERVICE_PYTHON_ROOT}" \
+            --service-binaries "${SERVICE_BINARIES}" \
             --output "${RUNNER_TEMP}/release-advisory-evidence"
 
       - name: Upload advisory review evidence
