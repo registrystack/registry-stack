@@ -178,9 +178,6 @@ forms:
       - id: health_linked
         title:
           en: Health service context
-        visibleWhen:
-          field: supportType
-          equals: health_linked
     fields:
       - id: support_type
         name: supportType

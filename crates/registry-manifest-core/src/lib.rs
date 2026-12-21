@@ -993,8 +993,6 @@ pub struct FormSectionManifest {
     #[serde(default)]
     pub max_occurs: Option<u32>,
     #[serde(default)]
-    pub visible_when: Option<FormVisibilityManifest>,
-    #[serde(default)]
     pub fields: Vec<FormFieldManifest>,
 }
 
@@ -1022,17 +1020,7 @@ pub struct FormFieldManifest {
     #[serde(default)]
     pub max_occurs: Option<u32>,
     #[serde(default)]
-    pub visible_when: Option<FormVisibilityManifest>,
-    #[serde(default)]
     pub fulfillment: Option<FormFulfillmentManifest>,
-}
-
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct FormVisibilityManifest {
-    pub field: String,
-    pub equals: String,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
@@ -1634,8 +1622,6 @@ pub struct CompiledFormSection {
     pub min_occurs: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_occurs: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub visible_when: Option<FormVisibilityManifest>,
     pub fields: Vec<CompiledFormField>,
 }
 
@@ -1657,8 +1643,6 @@ pub struct CompiledFormField {
     pub min_occurs: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_occurs: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub visible_when: Option<FormVisibilityManifest>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fulfillment: Option<FormFulfillmentManifest>,
 }
@@ -4434,9 +4418,6 @@ fn validate_service_catalog<'a>(
                 format!("{section_path}.minOccurs"),
                 errors,
             );
-            if let Some(visible_when) = section.visible_when.as_ref() {
-                validate_visibility(visible_when, format!("{section_path}.visibleWhen"), errors);
-            }
             for (field_index, field) in section.fields.iter().enumerate() {
                 let field_path = format!("{section_path}.fields[{field_index}]");
                 validate_form_field(
@@ -4528,9 +4509,6 @@ fn validate_form_field<'a>(
         format!("{path}.minOccurs"),
         errors,
     );
-    if let Some(visible_when) = field.visible_when.as_ref() {
-        validate_visibility(visible_when, format!("{path}.visibleWhen"), errors);
-    }
     if let Some(fulfillment) = field.fulfillment.as_ref() {
         for (index, mode) in fulfillment.modes.iter().enumerate() {
             validate_fulfillment_mode(mode, format!("{path}.fulfillment.modes[{index}]"), errors);
@@ -4569,16 +4547,6 @@ fn validate_occurs(
             ));
         }
     }
-}
-
-fn validate_visibility(
-    visible_when: &FormVisibilityManifest,
-    path: impl Into<String>,
-    errors: &mut Vec<ValidationError>,
-) {
-    let path = path.into();
-    validate_non_empty(&visible_when.field, format!("{path}.field"), errors);
-    validate_non_empty(&visible_when.equals, format!("{path}.equals"), errors);
 }
 
 fn validate_fulfillment_mode(
@@ -5567,7 +5535,6 @@ fn compile_form(manifest: &MetadataManifest, base_url: &str, form: &FormManifest
                 repeatable: section.repeatable,
                 min_occurs: section.min_occurs,
                 max_occurs: section.max_occurs,
-                visible_when: section.visible_when.clone(),
                 fields: section
                     .fields
                     .iter()
@@ -5601,7 +5568,6 @@ fn compile_form_field(manifest: &MetadataManifest, field: &FormFieldManifest) ->
         required: field.required,
         min_occurs: field.min_occurs,
         max_occurs: field.max_occurs,
-        visible_when: field.visible_when.clone(),
         fulfillment: field.fulfillment.clone(),
     }
 }
@@ -6614,10 +6580,6 @@ fn form_node(compiled: &CompiledMetadata, form: &CompiledForm) -> Value {
                     if let Some(max_occurs) = section.max_occurs {
                         section_node["registry_manifest:maxOccurs"] = json!(max_occurs);
                     }
-                    if let Some(visible_when) = section.visible_when.as_ref() {
-                        section_node["registry_manifest:visibleWhen"] =
-                            visibility_node(visible_when);
-                    }
                     if !section.fields.is_empty() {
                         section_node["registry_manifest:hasField"] = Value::Array(
                             section
@@ -6688,9 +6650,6 @@ fn form_field_node(
     if let Some(max_occurs) = field.max_occurs {
         node["registry_manifest:maxOccurs"] = json!(max_occurs);
     }
-    if let Some(visible_when) = field.visible_when.as_ref() {
-        node["registry_manifest:visibleWhen"] = visibility_node(visible_when);
-    }
     if let Some(fulfillment) = field.fulfillment.as_ref() {
         if !fulfillment.modes.is_empty() {
             node["registry_manifest:fulfillmentMode"] = json!(fulfillment.modes);
@@ -6700,13 +6659,6 @@ fn form_field_node(
         }
     }
     node
-}
-
-fn visibility_node(visible_when: &FormVisibilityManifest) -> Value {
-    json!({
-        "registry_manifest:field": visible_when.field,
-        "registry_manifest:equals": visible_when.equals,
-    })
 }
 
 fn cpsv_output_dataset_node(compiled: &CompiledMetadata, dataset: &CompiledDataset) -> Value {

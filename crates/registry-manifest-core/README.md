@@ -59,9 +59,8 @@ that Registry Manifest relies on. This is not a replacement for official SEMIC
 CPSV-AP SHACL/profile validation, which remains an external conformance check.
 
 The service-first form profile is intentionally local. It supports validation
-references, sections, repeatable sections, field cardinality, one-level
-conditional visibility, fulfillment modes, and generated JSON Schema artifacts
-for smoke-test payload validation.
+references, sections, repeatable sections, field cardinality, fulfillment modes,
+and generated JSON Schema artifacts for smoke-test payload validation.
 
 ## License
 
