@@ -2793,6 +2793,8 @@ pub enum MutationError {
     /// Action uses; a stale Record revision is never this error.
     #[error("mutation precondition failed")]
     ProposalGuardFailed(Box<ProposalGuardFailure>),
+    #[error("proposal submission was frozen under a retired evaluation contract")]
+    ProposalEvaluationContractRetired,
     #[error("the current review result does not match the retained approval")]
     ProposalReviewResultMismatch,
     #[error("mutation conflicts with current state")]
@@ -2950,6 +2952,7 @@ impl MutationError {
             Self::MembershipWriteOutsideBoundary | Self::ActingForNotHeld => {
                 Some(FailedCheck::Membership)
             }
+            Self::ProposalEvaluationContractRetired => None,
             Self::FieldGuardFailed { .. } | Self::ProposalGuardFailed(_) => {
                 Some(FailedCheck::ActionGuard)
             }

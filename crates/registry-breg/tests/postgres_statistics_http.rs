@@ -4993,7 +4993,7 @@ journeys:
     let mut changed_source = source.clone();
     if !legacy_order {
         changed_source["statisticalDatasets"]["records-by-category"]["population"] =
-            json!("active eq false");
+            json!({"field": "active", "equals": false});
     }
     if scenario == StatisticalSuccessor::LegacySorted {
         // Make the successor an observable metadata change while keeping its definition.
@@ -5685,7 +5685,7 @@ fn statistics_registry_source() -> Value {
             }}
         },
         "vocabularies":{"category": {"values":["a","b"]}, "jurisdiction": {"values":["north","south"]}},
-        "statisticalDatasets":{"records-by-category": {"recordType":"record","population":"active eq true",
+        "statisticalDatasets":{"records-by-category": {"recordType":"record","population":{"field":"active","equals":true},
             "period":{"type":"flow","field":"event-date","granularity":"month","firstPeriod":"2025-01"},
             "dimensions":["category"],"disclosure":{"type":"minimum-count-and-rounding","minimumCount":5,"roundingBase":5,"contributor":{"type":"each-record"}}
         }}
@@ -5729,7 +5729,7 @@ fn cap_registry() -> registry_breg::CompiledRegistry {
             }}
         },
         "vocabularies":{"category": {"values":codes}},
-        "statisticalDatasets":{"daily-by-category": {"recordType":"record","population":"active eq true",
+        "statisticalDatasets":{"daily-by-category": {"recordType":"record","population":{"field":"active","equals":true},
             "period":{"type":"flow","field":"event-date","granularity":"day","firstPeriod":"2025-01-01"},
             "dimensions":["category"],"disclosure":{"type":"minimum-count-and-rounding","minimumCount":5,"roundingBase":5,"contributor":{"type":"each-record"}}
         }}
@@ -8353,7 +8353,7 @@ async fn table_not_published_404_metadata_disclosure_cell_cap_and_denied_access(
     });
     source["statisticalDatasets"]["public-counts"] = json!({
         "recordType": "public-item",
-        "population": "active eq true",
+        "population": {"field": "active", "equals": true},
         "period": {"type":"flow","field":"event-date","granularity":"month","firstPeriod":"2025-01"},
         "dimensions": ["category"],
         "disclosure": {"type":"exact-public-values"}

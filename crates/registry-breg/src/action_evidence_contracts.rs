@@ -8,9 +8,10 @@ use crate::{
     model::CompiledActionInventory,
 };
 use registry_evidence_client::{
-    DefinitionResponseFormat, EvidenceDefinition, ExpectedFormDocument, ExpectedScalarFormDocument,
-    ReviewedContracts, SelectorValueOrigin,
+    DefinitionResponseFormat, EvidenceDefinition, ReviewedContracts, SelectorValueOrigin,
 };
+#[cfg(test)]
+use registry_evidence_client::{ExpectedFormDocument, ExpectedScalarFormDocument};
 use registry_evidence_verifier::model::SubjectBindingMode;
 use registry_evidence_verifier::AssuranceProfile;
 use serde::{Deserialize, Serialize};
@@ -145,17 +146,16 @@ pub(crate) fn compile_commit_evidence(
         .collect::<Vec<_>>();
     let definition = definitions.first().copied().ok_or(())?;
     let outputs = source
-        .requires
-        .iter()
-        .map(|requirement| requirement.output.clone())
-        .collect::<Vec<_>>();
-    let output_ids = outputs.iter().collect::<BTreeSet<_>>();
+        .when
+        .as_ref()
+        .map(registry_platform_predicate::PredicateExpr::subjects)
+        .map(|subjects| subjects.into_iter().collect::<Vec<_>>())
+        .unwrap_or_default();
     let valid = valid_evidence_id(&source.id)
         && valid_evidence_id(&provider.id)
         && definitions.len() == 1
         && (1..=MAX_EVIDENCE_AGE_SECONDS).contains(&source.maximum_observation_age_seconds)
         && !outputs.is_empty()
-        && output_ids.len() == outputs.len()
         && definition
             .subject_binding_mode
             .unwrap_or(SubjectBindingMode::AudienceScoped)
@@ -167,39 +167,10 @@ pub(crate) fn compile_commit_evidence(
             .subjects
             .iter()
             .all(|subject| subject.selector.value_origin == SelectorValueOrigin::Request)
-        && source.requires.iter().all(|requirement| {
-            let choices = usize::from(requirement.equals.is_some())
-                + usize::from(requirement.equals_from_input.is_some())
-                + usize::from(requirement.at_least.is_some())
-                + usize::from(requirement.at_most.is_some());
-            choices == 1
-                && requirement
-                    .at_least
-                    .or(requirement.at_most)
-                    .is_none_or(|value| {
-                        registry_evidence_verifier::model::safe_json_integer(
-                            &serde_json::Number::from(value),
-                        )
-                        .is_some()
-                    })
-                && definition.concepts.iter().any(|concept| {
-                    concept.handle == requirement.output
-                        && concept.scalar_expected_output().is_some_and(|expected| {
-                            requirement.equals.as_ref().is_none_or(|value| {
-                                evidence_requirement_value_valid(value, &expected.form)
-                            }) && if requirement.at_least.is_some() || requirement.at_most.is_some()
-                            {
-                                matches!(
-                                    expected.form,
-                                    ExpectedFormDocument::Scalar(
-                                        ExpectedScalarFormDocument::Integer
-                                    )
-                                )
-                            } else {
-                                true
-                            }
-                        })
-                })
+        && outputs.iter().all(|output| {
+            definition.concepts.iter().any(|concept| {
+                &concept.handle == output && concept.scalar_expected_output().is_some()
+            })
         });
     if !valid {
         return Err(());
@@ -227,6 +198,7 @@ pub(crate) fn compile_commit_evidence(
     })
 }
 
+#[cfg(test)]
 fn evidence_requirement_value_valid(
     value: &serde_json::Value,
     form: &ExpectedFormDocument,
@@ -259,43 +231,6 @@ fn evidence_requirement_value_valid(
         ExpectedFormDocument::Scalar(ExpectedScalarFormDocument::Structured)
         | ExpectedFormDocument::List(_) => false,
     }
-}
-
-pub(crate) fn evidence_output_matches_field_type(
-    capability: &CompiledEvidenceCapability,
-    output: &str,
-    field_type: &FieldTypeSource,
-) -> bool {
-    capability
-        .definition
-        .concepts
-        .iter()
-        .find(|concept| concept.handle == output)
-        .and_then(|concept| concept.scalar_expected_output())
-        .is_some_and(|expected| {
-            matches!(
-                (&expected.form, field_type),
-                (
-                    ExpectedFormDocument::Scalar(ExpectedScalarFormDocument::Boolean),
-                    FieldTypeSource::Boolean,
-                ) | (
-                    ExpectedFormDocument::Scalar(ExpectedScalarFormDocument::Integer),
-                    FieldTypeSource::Int64,
-                ) | (
-                    ExpectedFormDocument::Scalar(ExpectedScalarFormDocument::String),
-                    FieldTypeSource::Text { .. }
-                        | FieldTypeSource::Uuid
-                        | FieldTypeSource::Reference { .. }
-                        | FieldTypeSource::Timestamp,
-                )
-            ) || matches!(
-                (&expected.form, field_type),
-                (
-                    ExpectedFormDocument::Scalar(ExpectedScalarFormDocument::String),
-                    FieldTypeSource::String { min_length, .. },
-                ) if *min_length <= registry_evidence_verifier::contracts::MAX_PUBLIC_STRING_LENGTH
-            )
-        })
 }
 
 pub(crate) fn selector_field_matches_field_type(

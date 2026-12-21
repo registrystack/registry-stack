@@ -34,8 +34,7 @@ fn project_value() -> Value {
                 "trigger": "created",
                 "projection": ["label", "region"],
                 "when": {
-                    "type": "fields",
-                    "afterEquals": {"region": "north"}
+                    "after": {"field": "region", "equals": "north"}
                 },
                 "handler": {
                     "type": "url",
@@ -410,8 +409,7 @@ fn webhook_projection_is_closed_and_classification_is_derived() {
     condition_observes_restricted["recordTypes"]["case"]["hooks"][0]["projection"] =
         json!(["label"]);
     condition_observes_restricted["recordTypes"]["case"]["hooks"][0]["when"] = json!({
-        "type": "fields",
-        "afterEquals": {"secret": "eligible"}
+        "after": {"field": "secret", "equals": "eligible"}
     });
     assert_eq!(
         compile(&condition_observes_restricted)
@@ -555,31 +553,28 @@ fn changed_any_is_validated_like_changed_and_has_one_spelling() {
         source
     };
     compile(&patched_with(json!({
-        "type": "fields",
         "changedAny": ["label", "region"],
-        "afterEquals": {"region": "north"}
+        "after": {"field": "region", "equals": "north"}
     })))
     .expect("changedAny is valid on a patched hook with another test");
 
     assert_compile_code(
-        &patched_with(json!({"type": "fields", "changedAny": ["label", "unknown"]})),
+        &patched_with(json!({"changedAny": ["label", "unknown"]})),
         "breg.event.when-field-unknown",
     );
     for trigger in ["created", "tombstoned"] {
         let mut incompatible = patched_with(json!({
-            "type": "fields",
             "changedAny": ["label", "region"]
         }));
         incompatible["recordTypes"]["case"]["hooks"][0]["trigger"] = json!(trigger);
         assert_compile_code(&incompatible, "breg.event.when-trigger-incompatible");
     }
     assert_compile_code(
-        &patched_with(json!({"type": "fields", "changedAny": ["label"]})),
+        &patched_with(json!({"changedAny": ["label"]})),
         "breg.event.when-changed-any-single",
     );
     assert_compile_code(
         &patched_with(json!({
-            "type": "fields",
             "changed": ["label"],
             "changedAny": ["label", "region"]
         })),
@@ -587,7 +582,6 @@ fn changed_any_is_validated_like_changed_and_has_one_spelling() {
     );
     let duplicate = parse_project_yaml(
         &serde_json::to_vec(&patched_with(json!({
-            "type": "fields",
             "changedAny": ["label", "label"]
         })))
         .expect("test project serializes"),
@@ -600,23 +594,21 @@ fn field_conditions_are_typed_nonempty_and_trigger_compatible() {
     let mut patched = project_value();
     patched["recordTypes"]["case"]["hooks"][0]["trigger"] = json!("patched");
     patched["recordTypes"]["case"]["hooks"][0]["when"] = json!({
-        "type": "fields",
         "changed": ["region"],
-        "beforeIsNull": ["region"],
-        "afterEquals": {"region": "north"}
+        "before": {"field": "region", "isNull": true},
+        "after": {"field": "region", "equals": "north"}
     });
     compile(&patched).expect("patched events support all Version 1 field predicates");
-    // An unset value is stated with `beforeIsNull` or `afterIsNull`; `null`
-    // is never a comparison literal (CFG-EMPTY-1).
+    // An unset value is stated with `isNull`; `null` is never a comparison literal (CFG-EMPTY-1).
     assert_eq!(
         parse_project_yaml(&serde_json::to_vec(&patched).expect("test project serializes"))
-            .expect("the reader accepts beforeIsNull"),
+            .expect("the reader accepts isNull"),
         parse_project(&patched)
     );
-    for member in ["beforeEquals", "afterEquals"] {
+    for member in ["before", "after"] {
         let mut null_literal = patched.clone();
         null_literal["recordTypes"]["case"]["hooks"][0]["when"] =
-            json!({"type": "fields", member: {"region": null}});
+            json!({member: {"field": "region", "equals": null}});
         let refused = parse_project_yaml(
             &serde_json::to_vec(&null_literal).expect("test project serializes"),
         )
@@ -626,27 +618,26 @@ fn field_conditions_are_typed_nonempty_and_trigger_compatible() {
             "{member}: {refused:?}"
         );
     }
-    for (trigger, member) in [("created", "beforeIsNull"), ("tombstoned", "afterIsNull")] {
+    for (trigger, member) in [("created", "before"), ("tombstoned", "after")] {
         let mut incompatible = project_value();
         incompatible["recordTypes"]["case"]["hooks"][0]["trigger"] = json!(trigger);
         incompatible["recordTypes"]["case"]["hooks"][0]["when"] =
-            json!({"type": "fields", member: ["region"]});
+            json!({member: {"field": "region", "isNull": true}});
         assert_compile_code(&incompatible, "breg.event.when-trigger-incompatible");
     }
-    for member in ["beforeIsNull", "afterIsNull"] {
+    for member in ["before", "after"] {
         let mut unknown = patched.clone();
         unknown["recordTypes"]["case"]["hooks"][0]["when"] =
-            json!({"type": "fields", member: ["unknown"]});
-        assert_compile_code(&unknown, "breg.event.when-field-unknown");
+            json!({member: {"field": "unknown", "isNull": true}});
+        assert_compile_code(&unknown, "predicate.field-unknown");
     }
 
     let mut empty = project_value();
-    empty["recordTypes"]["case"]["hooks"][0]["when"] = json!({"type": "fields"});
+    empty["recordTypes"]["case"]["hooks"][0]["when"] = json!({});
     assert_compile_code(&empty, "breg.event.when-empty");
 
     let mut incompatible_created = project_value();
     incompatible_created["recordTypes"]["case"]["hooks"][0]["when"] = json!({
-        "type": "fields",
         "changed": ["region"]
     });
     assert_compile_code(
@@ -657,49 +648,55 @@ fn field_conditions_are_typed_nonempty_and_trigger_compatible() {
     let mut incompatible_tombstone = project_value();
     incompatible_tombstone["recordTypes"]["case"]["hooks"][0]["trigger"] = json!("tombstoned");
     incompatible_tombstone["recordTypes"]["case"]["hooks"][0]["when"] = json!({
-        "type": "fields",
-        "afterEquals": {"region": "north"}
+        "after": {"field": "region", "equals": "north"}
     });
     assert_compile_code(
         &incompatible_tombstone,
         "breg.event.when-trigger-incompatible",
     );
 
-    for when in [
-        json!({"type": "fields", "changed": ["unknown"]}),
-        json!({"type": "fields", "beforeEquals": {"unknown": "value"}}),
-        json!({"type": "fields", "afterEquals": {"unknown": "value"}}),
+    for (when, code) in [
+        (
+            json!({"changed": ["unknown"]}),
+            "breg.event.when-field-unknown",
+        ),
+        (
+            json!({"before": {"field": "unknown", "equals": "value"}}),
+            "predicate.field-unknown",
+        ),
+        (
+            json!({"after": {"field": "unknown", "equals": "value"}}),
+            "predicate.field-unknown",
+        ),
     ] {
         let mut source = patched.clone();
         source["recordTypes"]["case"]["hooks"][0]["when"] = when;
-        assert_compile_code(&source, "breg.event.when-field-unknown");
+        assert_compile_code(&source, code);
     }
 
     let mut wrong_type = patched;
     wrong_type["recordTypes"]["case"]["hooks"][0]["when"] = json!({
-        "type": "fields",
-        "afterEquals": {"region": 7}
+        "after": {"field": "region", "equals": 7}
     });
-    assert_compile_code(&wrong_type, "breg.event.when-value-invalid");
+    assert_compile_code(&wrong_type, "predicate.literal-type");
 
     let mut structured = project_value();
     structured["recordTypes"]["case"]["hooks"][0]["when"] = json!({
-        "type": "fields",
-        "afterEquals": {"region": {"unexpected": true}}
+        "after": {"field": "region", "equals": {"unexpected": true}}
     });
     let failure = parse_project_json(
         &serde_json::to_vec(&structured).expect("structured predicate source serializes"),
     )
     .expect_err("comparison values are scalar or null");
-    assert_eq!(failure.diagnostics()[0].code, "config.invalid-type");
+    assert_eq!(failure.diagnostics()[0].code, "config.invalid-value");
     let failure = parse_project_yaml(
         &serde_json::to_vec(&structured).expect("structured predicate source serializes"),
     )
     .expect_err("the reader refuses a mapping as a comparison literal");
-    assert_eq!(failure.diagnostics()[0].code, "config.invalid-type");
+    assert_eq!(failure.diagnostics()[0].code, "config.invalid-value");
     assert_eq!(
         failure.diagnostics()[0].path,
-        "project.recordTypes.case.hooks[0].when.afterEquals.region"
+        "project.recordTypes.case.hooks[0].when.after.equals"
     );
 }
 

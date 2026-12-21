@@ -166,7 +166,7 @@ fn timer_source() -> Value {
     record["timers"] = json!([{
         "id":"activate",
         "at":"activates-at",
-        "when":{"type":"fields", "equals":{"active":false}},
+        "when":{"field":"active", "equals":false},
         "invoke":"activate-entry",
         "input":{
             "entry":{"fromRecordId":true},

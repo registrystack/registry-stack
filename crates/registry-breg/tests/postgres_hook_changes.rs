@@ -2799,7 +2799,7 @@ async fn real_postgres_a_proposal_failing_a_commit_guard_settles_as_refused() {
     // refusal on its first attempt, not hold its lease as an uncertain apply.
     let receiver = HttpsReceiver::start().await;
     let registry = tally_proposal_registry_with_commit_guards(Some(json!({
-        "targets": [{"input": "tally", "field": "label", "equals": "ready"}]
+        "targets": [{"input": "tally", "when": {"field": "label", "equals": "ready"}}]
     })));
     let setup = setup(registry, &receiver, false).await;
     let mut mutation_client = setup

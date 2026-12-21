@@ -4338,7 +4338,7 @@ fn timer_preview_project_bytes(at_field: &str) -> Vec<u8> {
             "timers":[{
                 "id":"activate", "at":at_field, "notAfter":"window-end",
                 "rearmOn":"activation-revision",
-                "when":{"type":"fields","equals":{"active":false}},
+                "when":{"field":"active","equals":false},
                 "invoke":"activate-contact",
                 "input":{"contact":{"fromRecordId":true}}
             }]

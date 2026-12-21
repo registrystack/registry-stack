@@ -5151,20 +5151,96 @@ fn decimal_difference_within(
 }
 
 /// Use the record query's typed conversion for a reviewed statistical
-/// population. The count grant supplies the same fields and operators.
+/// population predicate. The count grant supplies the same fields and operators.
 pub(crate) fn compile_statistics_population(
     entity: &CompiledEntity,
     operation: &CompiledQueryOperation,
-    population: &str,
+    population: &registry_platform_predicate::PredicateExpr,
 ) -> Result<Option<ReadFilterExpr>, ReadServiceError> {
-    if population.trim().is_empty() {
-        return Ok(None);
-    }
-    let parsed =
-        strict_query::parse_filter(population).map_err(|_| ReadServiceError::Unavailable)?;
-    read_filter_expr(entity, operation, &parsed)
+    predicate_expr_to_read_filter(entity, operation, population)
         .map(Some)
         .map_err(|_| ReadServiceError::Unavailable)
+}
+
+fn predicate_expr_to_read_filter(
+    entity: &CompiledEntity,
+    operation: &CompiledQueryOperation,
+    expr: &registry_platform_predicate::PredicateExpr,
+) -> Result<ReadFilterExpr, ReadQueryError> {
+    use registry_platform_predicate::{FieldOperator, Operand, PredicateExpr, ScalarValue};
+    match expr {
+        PredicateExpr::AllOf(items) | PredicateExpr::AnyOf(items) => {
+            let op = if matches!(expr, PredicateExpr::AllOf(_)) {
+                ReadLogicalOp::And
+            } else {
+                ReadLogicalOp::Or
+            };
+            let mut iter = items.iter();
+            let first = iter.next().ok_or(ReadQueryError::Invalid)?;
+            let mut acc = predicate_expr_to_read_filter(entity, operation, first)?;
+            for item in iter {
+                let rhs = predicate_expr_to_read_filter(entity, operation, item)?;
+                acc = ReadFilterExpr::Binary {
+                    op,
+                    left: Box::new(acc),
+                    right: Box::new(rhs),
+                };
+            }
+            Ok(acc)
+        }
+        PredicateExpr::Not(inner) => Ok(ReadFilterExpr::Not(Box::new(
+            predicate_expr_to_read_filter(entity, operation, inner)?,
+        ))),
+        PredicateExpr::Test(test) => {
+            let field_id = test.subject.clone();
+            let field_type =
+                query_field_type(entity, operation, &field_id).ok_or(ReadQueryError::Invalid)?;
+            let capability = operation
+                .filter_fields
+                .iter()
+                .find(|candidate| candidate.field == field_id)
+                .ok_or(ReadQueryError::Invalid)?;
+            let scalar_text = |s: &ScalarValue| match s {
+                ScalarValue::Boolean(b) => b.to_string(),
+                ScalarValue::Integer(n) => n.to_string(),
+                ScalarValue::String(s) => s.clone(),
+            };
+            let operand_text = |o: &Operand| match o {
+                Operand::Literal(s) => Ok(scalar_text(s)),
+                _ => Err(ReadQueryError::Invalid),
+            };
+            let (operator, values) = match &test.operator {
+                FieldOperator::IsNull(true) => (ReadFilterOperator::IsNull, vec!["true".to_owned()]),
+                FieldOperator::IsNull(false) => {
+                    (ReadFilterOperator::IsNotNull, vec!["true".to_owned()])
+                }
+                FieldOperator::Equals(o) => (ReadFilterOperator::Eq, vec![operand_text(o)?]),
+                FieldOperator::AtLeast(o) => (ReadFilterOperator::Ge, vec![operand_text(o)?]),
+                FieldOperator::AtMost(o) => (ReadFilterOperator::Le, vec![operand_text(o)?]),
+                FieldOperator::LessThan(o) => (ReadFilterOperator::Lt, vec![operand_text(o)?]),
+                FieldOperator::GreaterThan(o) => (ReadFilterOperator::Gt, vec![operand_text(o)?]),
+                FieldOperator::In(vals) => (
+                    ReadFilterOperator::In,
+                    vals.iter().map(scalar_text).collect(),
+                ),
+                FieldOperator::StartsWith(p) => (ReadFilterOperator::StartsWith, vec![p.clone()]),
+                FieldOperator::Contains(n) => (ReadFilterOperator::Contains, vec![n.clone()]),
+                FieldOperator::Within(_) => return Err(ReadQueryError::Invalid),
+            };
+            if !capability
+                .operators
+                .contains(&operator.compiled_capability())
+            {
+                return Err(ReadQueryError::Invalid);
+            }
+            Ok(ReadFilterExpr::Predicate(ReadFilterPredicate {
+                field_id,
+                field_type,
+                operator,
+                values,
+            }))
+        }
+    }
 }
 
 fn read_filter_expr(
@@ -7169,6 +7245,9 @@ fn mutation_problem_response(error: MutationError) -> Response {
         | MutationError::FieldGuardFailed { .. }
         | MutationError::ProposalGuardFailed(_)
         | MutationError::TimerGenerationUnsupported => precondition_failed(),
+        MutationError::ProposalEvaluationContractRetired => {
+            fixed_problem(ProblemCode::ProposalEvaluationContractRetired)
+        }
         MutationError::MembershipWriteOutsideBoundary => {
             refusal_problem(ProblemCode::WriteOutsideBoundary, FailedCheck::Membership)
         }

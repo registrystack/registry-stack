@@ -2124,6 +2124,7 @@ async fn guard_failure_response(
     ) else {
         return concealed_guard();
     };
+    let guard_fields = guard.referenced_fields();
     let observed = super::actions::availability::observe_target(
         service,
         authority.common.access_profile(),
@@ -2132,7 +2133,7 @@ async fn guard_failure_response(
         authority.common.acting_for(),
         entity,
         &failure.record_id.to_string(),
-        &BTreeSet::from([guard.field.clone()]),
+        &guard_fields,
         boundaries,
         authority.target_membership(&guard.entity_id),
         correlation,
@@ -2141,19 +2142,12 @@ async fn guard_failure_response(
     let Ok(Some(observed)) = observed else {
         return concealed_guard();
     };
-    let is_timestamp = entity.fields.get(&guard.field).is_some_and(|field| {
-        matches!(
-            field.field_type,
-            crate::contract::FieldTypeSource::Timestamp
-        )
-    });
     if crate::commit_guard::guard_matches(
         guard,
         &failure.input,
         &observed.current,
         &service.registry,
         time::OffsetDateTime::now_utc(),
-        is_timestamp,
     ) {
         return concealed_guard();
     }

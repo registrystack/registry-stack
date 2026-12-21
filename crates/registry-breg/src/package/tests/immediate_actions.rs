@@ -540,7 +540,7 @@ fn reference_target_actions_publish_bounded_availability_contracts() {
     guarded_encrypted["actions"]["rename-item"]["plan"]["effects"][0]["set"]["secret"] =
         json!({"fromInput": "secret"});
     guarded_encrypted["actions"]["rename-item"]["commitGuards"] = json!({
-        "targets": [{"input": "item", "field": "label", "equals": "draft"}]
+        "targets": [{"input": "item", "when": {"field": "label", "equals": "draft"}}]
     });
     guarded_encrypted["accessProfiles"]["operator"]["permissions"]["records"] = json!([{
         "recordType": "item",
@@ -1160,7 +1160,7 @@ fn proposal_handler_evidence_source() -> Value {
             "profile": "farmer-number-v1",
             "selectors": {"farmer-number": {"type": "input", "input": "label"}},
         }},
-        "requires": [{"output": "active", "equals": true}],
+        "when": {"output": "active", "equals": true},
         "maximumObservationAgeSeconds": 60,
     }]});
     value["actions"]["rename-item"]["plan"] = json!({
@@ -1381,7 +1381,7 @@ fn commit_evidence_source() -> Value {
             "profile": "farmer-number-v1",
             "selectors": {"farmer-number": {"type": "input", "input": "label"}},
         }},
-        "requires": [{"output": "active", "equals": true}],
+        "when": {"output": "active", "equals": true},
         "maximumObservationAgeSeconds": 60,
     }]});
     value
@@ -2775,8 +2775,7 @@ type SourceMutationCase = (&'static str, fn(&mut Value));
 fn commit_guard_target_changes_require_migration_review_while_guard_labels_do_not() {
     let field_guard = json!({
         "input": "item",
-        "field": "label",
-        "equals": "draft",
+        "when": {"field": "label", "equals": "draft"},
         "reason": "item-not-draft",
         "label": "Only draft items can be renamed."
     });
@@ -2802,14 +2801,12 @@ fn commit_guard_target_changes_require_migration_review_while_guard_labels_do_no
 
     let target_condition_cases: &[SourceMutationCase] = &[
         ("changing commitGuards.targets equals literal", |s| {
-            s["actions"]["rename-item"]["commitGuards"]["targets"][0]["equals"] = json!("open");
+            s["actions"]["rename-item"]["commitGuards"]["targets"][0]["when"]["equals"] =
+                json!("open");
         }),
-        ("switching commitGuards.targets to equalsFromInput", |s| {
-            let guard = s["actions"]["rename-item"]["commitGuards"]["targets"][0]
-                .as_object_mut()
-                .unwrap();
-            guard.remove("equals");
-            guard.insert("equalsFromInput".to_owned(), json!("label"));
+        ("switching commitGuards.targets to equals input", |s| {
+            s["actions"]["rename-item"]["commitGuards"]["targets"][0]["when"]["equals"] =
+                json!({"input": "label"});
         }),
         ("changing commitGuards.targets reason code", |s| {
             s["actions"]["rename-item"]["commitGuards"]["targets"][0]["reason"] =
@@ -2953,8 +2950,8 @@ fn commit_guard_evidence_changes_require_migration_review() {
         (
             "changing commitGuards.evidence predicate expected value",
             |s| {
-                s["actions"]["rename-item"]["commitGuards"]["evidence"][0]["requires"][0]
-                    ["equals"] = json!(false);
+                s["actions"]["rename-item"]["commitGuards"]["evidence"][0]["when"]["equals"] =
+                    json!(false);
             },
         ),
         ("changing commitGuards.evidence observation age", |s| {
@@ -2974,7 +2971,7 @@ fn commit_guard_evidence_changes_require_migration_review() {
             |s| {
                 let guard = &mut s["actions"]["rename-item"]["commitGuards"]["evidence"][0];
                 guard["requirement"] = json!("urn:example:farmer:category-v1");
-                guard["requires"] = json!([{"output": "category", "equals": "smallholder"}]);
+                guard["when"] = json!({"output": "category", "equals": "smallholder"});
             },
         ),
         ("adding a second commitGuards.evidence condition", |s| {
@@ -2989,7 +2986,7 @@ fn commit_guard_evidence_changes_require_migration_review() {
                         "profile": "farmer-number-v1",
                         "selectors": {"farmer-number": {"type": "input", "input": "label"}}
                     }},
-                    "requires": [{"output": "category", "equals": "smallholder"}],
+                    "when": {"output": "category", "equals": "smallholder"},
                     "maximumObservationAgeSeconds": 60
                 }));
         }),
@@ -3060,7 +3057,7 @@ fn commit_guard_evidence_changes_require_migration_review() {
 
     let proposal_cases: &[SourceMutationCase] = &[
         ("changing Proposal commitGuards.evidence predicate", |s| {
-            s["actions"]["rename-item"]["commitGuards"]["evidence"][0]["requires"][0]["equals"] =
+            s["actions"]["rename-item"]["commitGuards"]["evidence"][0]["when"]["equals"] =
                 json!(false);
         }),
         ("changing Proposal commitGuards.evidence selector", |s| {

@@ -3386,27 +3386,69 @@ fn filter_sql(
     filter: &ReadFilterExpr,
     values: &mut Vec<BoundValue>,
 ) -> Result<String, ReadServiceError> {
+    filter_sql_nnf(entity, relations, filter, false, values)
+}
+
+fn filter_sql_nnf(
+    entity: &CompiledEntity,
+    relations: &ReadRelations,
+    filter: &ReadFilterExpr,
+    negated: bool,
+    values: &mut Vec<BoundValue>,
+) -> Result<String, ReadServiceError> {
     match filter {
         ReadFilterExpr::Binary { op, left, right } => {
-            let operator = match op {
-                ReadLogicalOp::And => "AND",
-                ReadLogicalOp::Or => "OR",
+            let operator = match (op, negated) {
+                (ReadLogicalOp::And, false) | (ReadLogicalOp::Or, true) => "AND",
+                (ReadLogicalOp::Or, false) | (ReadLogicalOp::And, true) => "OR",
             };
             Ok(format!(
                 "({} {operator} {})",
-                filter_sql(entity, relations, left, values)?,
-                filter_sql(entity, relations, right, values)?
+                filter_sql_nnf(entity, relations, left, negated, values)?,
+                filter_sql_nnf(entity, relations, right, negated, values)?
             ))
         }
-        ReadFilterExpr::Not(expr) => Ok(format!(
-            "(NOT {})",
-            filter_sql(entity, relations, expr, values)?
-        )),
+        ReadFilterExpr::Not(expr) => filter_sql_nnf(entity, relations, expr, !negated, values),
         ReadFilterExpr::Group(expr) => Ok(format!(
             "({})",
-            filter_sql(entity, relations, expr, values)?
+            filter_sql_nnf(entity, relations, expr, negated, values)?
         )),
-        ReadFilterExpr::Predicate(predicate) => predicate_sql(entity, relations, predicate, values),
+        ReadFilterExpr::Predicate(predicate) => {
+            predicate_sql_nnf(entity, relations, predicate, negated, values)
+        }
+    }
+}
+
+fn predicate_sql_nnf(
+    entity: &CompiledEntity,
+    relations: &ReadRelations,
+    predicate: &ReadFilterPredicate,
+    negated: bool,
+    values: &mut Vec<BoundValue>,
+) -> Result<String, ReadServiceError> {
+    if !negated {
+        return predicate_sql(entity, relations, predicate, values);
+    }
+    let field = relations.field_expression(entity, &predicate.field_id)?;
+    if field.field_type != predicate.field_type || field.encrypted {
+        return Err(ReadServiceError::Unavailable);
+    }
+    let cast = postgres_cast(&field.field_type);
+    match predicate.operator {
+        ReadFilterOperator::IsNull => Ok(format!("{} IS NOT NULL", field.sql)),
+        ReadFilterOperator::IsNotNull => Ok(format!("{} IS NULL", field.sql)),
+        ReadFilterOperator::Eq => {
+            let parameter = push_value(values, &predicate.values[0]);
+            Ok(format!("{} IS DISTINCT FROM ${parameter}::text::{cast}", field.sql))
+        }
+        ReadFilterOperator::Ne => {
+            let parameter = push_value(values, &predicate.values[0]);
+            Ok(format!("{} = ${parameter}::text::{cast}", field.sql))
+        }
+        _ => {
+            let positive = predicate_sql(entity, relations, predicate, values)?;
+            Ok(format!("NOT coalesce({positive}, false)"))
+        }
     }
 }
 
@@ -3433,7 +3475,10 @@ fn predicate_sql(
         }
         ReadFilterOperator::Ne => {
             let parameter = push_value(values, &predicate.values[0]);
-            Ok(format!("{} <> ${parameter}::text::{cast}", field.sql))
+            Ok(format!(
+                "{} IS DISTINCT FROM ${parameter}::text::{cast}",
+                field.sql
+            ))
         }
         ReadFilterOperator::Lt => {
             let parameter = push_value(values, &predicate.values[0]);

@@ -21,10 +21,6 @@ use crate::diagnostics::Diagnostic;
 use crate::generated_ddl::DdlInventory;
 use crate::physical_names::PhysicalNameInventory;
 
-pub(crate) fn is_zero_i32(value: &i32) -> bool {
-    *value == 0
-}
-
 fn is_false(value: &bool) -> bool {
     !*value
 }
@@ -224,7 +220,7 @@ pub struct CompiledStatisticalDataset {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) measure_display: BTreeMap<String, crate::contract::PresentationSource>,
     pub unit_entity_id: String,
-    pub population: String,
+    pub population: registry_platform_predicate::PredicateExpr,
     pub period: CompiledStatisticalPeriod,
     pub dimensions: Vec<CompiledStatisticalDimension>,
     /// The declared measures, or the one `count` measure when none is declared.
@@ -397,19 +393,20 @@ pub enum CompiledCurrentDateRelation {
 pub struct CompiledCommitEvidence {
     pub capability: crate::action_evidence_contracts::CompiledEvidenceCapability,
     pub subjects: BTreeMap<String, CompiledCommitEvidenceSubject>,
-    pub requires: Vec<CompiledCommitEvidenceRequirement>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub when: Option<registry_platform_predicate::PredicateExpr>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub when_output_types: BTreeMap<String, registry_platform_predicate::NeutralType>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub when_input_ids: BTreeSet<String>,
 }
 
 impl CompiledCommitEvidence {
-    /// The inputs the requirements of `guards` compare an output with.
+    /// The inputs the `when` predicate of `guards` references.
     pub(crate) fn requirement_inputs(guards: &[Self]) -> BTreeSet<&str> {
         guards
             .iter()
-            .flat_map(|guard| &guard.requires)
-            .filter_map(|requirement| match &requirement.expected {
-                CompiledCommitEvidenceExpected::FromInput { input } => Some(input.as_str()),
-                _ => None,
-            })
+            .flat_map(|guard| guard.when_input_ids.iter().map(String::as_str))
             .collect()
     }
 }
@@ -866,29 +863,12 @@ pub struct CompiledCommitGuard {
     pub label: Option<String>,
     #[serde(rename = "recordType")]
     pub entity_id: String,
-    pub field: String,
-    #[serde(
-        default,
-        deserialize_with = "crate::contract::present_json_value",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub equals: Option<serde_json::Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub equals_input: Option<String>,
     pub revision_unchanged: bool,
-    pub at_least: Option<i64>,
-    pub at_most: Option<i64>,
-    pub current_date: Option<CompiledCurrentDateRelation>,
-    #[serde(default, skip_serializing_if = "is_zero_i32")]
-    pub current_date_offset_days: i32,
-    #[serde(default, skip_serializing_if = "is_zero_i32")]
-    pub current_date_offset_months: i32,
-    /// Keeps the stored field at or above the named action input.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub at_least_input: Option<String>,
-    /// Keeps the stored field at or below the named action input.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub at_most_input: Option<String>,
+    pub when: Option<registry_platform_predicate::PredicateExpr>,
+    /// Declared field types for every field referenced by `when`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub field_types: BTreeMap<String, FieldTypeSource>,
 }
 
 /// The guards without their authored labels. A label is presentation copy, so
@@ -904,12 +884,27 @@ pub(crate) fn without_labels(guards: &[CompiledCommitGuard]) -> Vec<CompiledComm
 }
 
 impl CompiledCommitGuard {
-    /// The action input this guard compares the stored field with, if any.
-    pub fn compared_input(&self) -> Option<&str> {
-        self.equals_input
-            .as_deref()
-            .or(self.at_least_input.as_deref())
-            .or(self.at_most_input.as_deref())
+    /// All record field IDs read by this guard's predicate.
+    pub fn referenced_fields(&self) -> BTreeSet<String> {
+        self.when
+            .as_ref()
+            .map(registry_platform_predicate::PredicateExpr::subjects)
+            .unwrap_or_default()
+    }
+
+    /// All `{input: <id>}` names read by this guard's predicate.
+    pub fn referenced_inputs(&self) -> BTreeSet<String> {
+        self.when
+            .as_ref()
+            .map(registry_platform_predicate::PredicateExpr::inputs)
+            .unwrap_or_default()
+    }
+
+    /// Whether this guard references `{today: ...}`.
+    pub fn uses_today(&self) -> bool {
+        self.when
+            .as_ref()
+            .is_some_and(registry_platform_predicate::PredicateExpr::uses_today)
     }
 }
 
@@ -1353,7 +1348,7 @@ pub(crate) fn leading_field_indexed(
         || constraints.values().any(|constraint| {
             matches!(
                 constraint,
-                crate::contract::ConstraintSource::Unique { fields, when: None, .. }
+                crate::contract::ConstraintSource::Unique { fields, active_only: false, when: None, .. }
                     if fields.first().is_some_and(|first| first == field)
             )
         })
@@ -1375,10 +1370,8 @@ pub(crate) fn leading_field_indexed_for_list_finding(
         || constraints.values().any(|constraint| {
             matches!(
                 constraint,
-                crate::contract::ConstraintSource::Unique { fields, when: Some(when), .. }
+                crate::contract::ConstraintSource::Unique { fields, active_only: true, when: None, .. }
                     if fields.first().is_some_and(|first| first == field)
-                        && when.as_slice()
-                            == [crate::contract::UniqueWhenPredicate::ActiveLifecycle {}]
             )
         })
 }
@@ -1499,6 +1492,7 @@ where
                 ConstraintSource::Unique {
                     id,
                     fields,
+                    active_only: false,
                     when: None,
                 } if fields.last().is_some_and(|last| last == field) => {
                     *id = Some(key.clone());
@@ -1516,8 +1510,8 @@ where
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CompiledDisclosureCondition {
     pub id: String,
-    /// ANDed tests of the record's current values.
-    pub when: Vec<crate::contract::DisclosureWhenPredicate>,
+    /// Unified predicate over the record's current values.
+    pub when: registry_platform_predicate::PredicateExpr,
     pub withhold: DisclosureWithhold,
     /// The access profiles the condition never applies to.
     pub exempt_profiles: BTreeSet<String>,
@@ -1813,37 +1807,30 @@ pub struct CompiledTimer {
     pub definition_revision: String,
 }
 
-/// Typed conjunction over the locked current anchor image.
+/// Compiled predicate over the locked current anchor image.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CompiledTimerPredicate {
-    pub equals: BTreeMap<String, serde_json::Value>,
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub timestamp_fields: BTreeSet<String>,
+    pub expr: registry_platform_predicate::PredicateExpr,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub field_types: BTreeMap<String, FieldTypeSource>,
 }
 
 impl CompiledTimerPredicate {
-    /// A missing or unequal current field holds the same pending generation.
+    /// A missing, null, or unequal current field holds the same pending generation.
     #[must_use]
     pub fn matches(&self, record: &serde_json::Map<String, serde_json::Value>) -> bool {
-        self.equals.iter().all(|(field, expected)| {
-            let Some(actual) = record.get(field) else {
-                return false;
-            };
-            if !self.timestamp_fields.contains(field) {
-                return actual == expected;
-            }
-            let (Some(actual), Some(expected)) = (actual.as_str(), expected.as_str()) else {
-                return false;
-            };
-            match (
-                crate::contract::postgres_timestamp_micros(actual),
-                crate::contract::postgres_timestamp_micros(expected),
-            ) {
-                (Some(actual), Some(expected)) => actual == expected,
-                _ => false,
-            }
-        })
+        let subject_types = self
+            .field_types
+            .iter()
+            .map(|(k, v)| (k.clone(), crate::predicate::breg_neutral_type(v)))
+            .collect();
+        registry_platform_predicate::evaluate_expr(
+            &self.expr,
+            &subject_types,
+            record,
+            &registry_platform_predicate::EvalContext::empty(),
+        )
     }
 }
 

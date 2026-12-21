@@ -14,7 +14,6 @@ use registry_platform_yaml::{
 pub use registry_platform_yaml::{Decoded, Report};
 use serde::{de::DeserializeOwned, Deserialize, Deserializer, Serialize};
 use serde_json::Value;
-use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 
 use crate::diagnostics::{CompileFailure, Diagnostic};
 pub use crate::unique_set::UniqueSet;
@@ -1484,7 +1483,7 @@ pub struct StatisticalDatasetSource {
     // Set only when replaying sealed sources whose measure lists defined order.
     #[serde(skip)]
     pub(crate) historical_statistics: bool,
-    pub population: String,
+    pub population: registry_platform_predicate::PredicateExpr,
     pub period: StatisticalPeriodSource,
     /// Unit Record fields used to group every measure. Each field must be boolean or
     /// vocabulary-code, and each may appear once. `period`, `measure`, `value`,
@@ -3345,7 +3344,7 @@ pub struct TimerSource {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rearm_on: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub when: Option<TimerPredicateSource>,
+    pub when: Option<registry_platform_predicate::PredicateExpr>,
     pub invoke: String,
     #[serde(deserialize_with = "local_id_map")]
     #[cfg_attr(
@@ -3360,24 +3359,6 @@ impl registry_platform_yaml::Identified for TimerSource {
         &self.id
     }
 }
-
-/// A bounded conjunction of equality checks over current stored fields.
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(remote = "Self", deny_unknown_fields, rename_all = "kebab-case")]
-#[cfg_attr(feature = "schema", schemars(!remote, tag = "type"))]
-pub enum TimerPredicateSource {
-    Fields {
-        #[serde(deserialize_with = "local_id_map")]
-        #[cfg_attr(
-            feature = "schema",
-            schemars(schema_with = "local_id_map_schema::<EventScalarValue>")
-        )]
-        equals: BTreeMap<String, EventScalarValue>,
-    },
-}
-registry_platform_yaml::tagged_union!(TimerPredicateSource);
-serialize_tagged_union!(TimerPredicateSource, tag = "type");
 
 /// One complete mapping into one ordinary Action input. Exactly one member is
 /// selected by compilation; the flat shape preserves authored source positions.
@@ -3487,8 +3468,8 @@ pub struct CommitEvidenceSource {
         schemars(schema_with = "external_id_map_schema::<CommitEvidenceSubjectSource>")
     )]
     pub subjects: BTreeMap<String, CommitEvidenceSubjectSource>,
-    #[serde(default)]
-    pub requires: Vec<CommitEvidenceRequirementSource>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub when: Option<registry_platform_predicate::PredicateExpr>,
     #[serde(
         deserialize_with = "bounded_u64::<_, 1, { crate::action_evidence_contracts::MAX_EVIDENCE_AGE_SECONDS }>"
     )]
@@ -3652,10 +3633,8 @@ pub struct ActionRequirementSource {
     #[cfg_attr(feature = "schema", schemars(with = "Option<LocalId>"))]
     pub reason: Option<String>,
     /// Authored refusal text, a constant of at most 256 bytes that requires
-    /// `reason`. It is returned as the Problem `detail` and as the availability
-    /// `guardLabel` exactly where `reason` is returned, so it is disclosed only
-    /// when every guard and boundary fact is readable. It never replaces the
-    /// generic precondition refusal.
+    /// `reason`. Returned as the Problem `detail` and availability `label`
+    /// only when every guard and boundary fact is readable.
     #[serde(
         default,
         deserialize_with = "registry_platform_yaml::optional_display_text",
@@ -3666,69 +3645,12 @@ pub struct ActionRequirementSource {
         schemars(with = "Option<registry_platform_yaml::DisplayText>")
     )]
     pub label: Option<String>,
-    #[serde(default)]
-    pub field: String,
-    #[serde(
-        default,
-        deserialize_with = "present_scalar_literal",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[cfg_attr(feature = "schema", schemars(with = "EventScalarValue"))]
-    pub equals: Option<Value>,
-    /// Requires the stored value to be unset. Only `true` is read.
-    #[serde(
-        default,
-        deserialize_with = "only_true",
-        skip_serializing_if = "std::ops::Not::not"
-    )]
-    #[cfg_attr(feature = "schema", schemars(schema_with = "only_true_schema"))]
-    pub is_null: bool,
+    /// Predicate over the referenced target record's fields (#3522).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[serde(rename = "equalsFromInput")]
-    pub equals_input: Option<String>,
-    #[serde(default)]
+    pub when: Option<registry_platform_predicate::PredicateExpr>,
+    /// Revision precondition (`revision: unchanged`), kept separate from `when`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revision: Option<GuardRevisionSource>,
-    #[serde(default)]
-    #[cfg_attr(feature = "schema", schemars(range(min = i64::MIN, max = i64::MAX)))]
-    pub at_least: Option<i64>,
-    #[serde(default)]
-    #[cfg_attr(feature = "schema", schemars(range(min = i64::MIN, max = i64::MAX)))]
-    pub at_most: Option<i64>,
-    #[serde(default)]
-    pub current_date: Option<CurrentDatePredicateSource>,
-    /// Whole calendar days added to the registry-local date before applying
-    /// `currentDate`. Zero preserves the unshifted comparison.
-    #[serde(default, skip_serializing_if = "crate::model::is_zero_i32")]
-    #[cfg_attr(feature = "schema", schemars(range(min = -365000, max = 365000)))]
-    pub current_date_offset_days: i32,
-    /// Whole calendar months added to the registry-local date before applying
-    /// `currentDate`, clamping to the last day of a shorter month (January 31
-    /// plus one month is February 28 or 29). Requires `currentDate`, is
-    /// exclusive with `currentDateOffsetDays`, and zero preserves the
-    /// unshifted comparison.
-    #[serde(default, skip_serializing_if = "crate::model::is_zero_i32")]
-    #[cfg_attr(feature = "schema", schemars(range(min = -12000, max = 12000)))]
-    pub current_date_offset_months: i32,
-    /// Requires the stored value to be at or above the named required action
-    /// input of the same date, instant, or integer type.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub at_least_from_input: Option<String>,
-    /// Requires the stored value to be at or below the named required action
-    /// input of the same date, instant, or integer type.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub at_most_from_input: Option<String>,
-}
-
-impl ActionRequirementSource {
-    /// The literal the stored value is compared with: `null` when `isNull`
-    /// is written, else the `equals` literal.
-    pub(crate) fn literal(&self) -> Option<Value> {
-        if self.is_null {
-            Some(Value::Null)
-        } else {
-            self.equals.clone()
-        }
-    }
 }
 
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -5549,29 +5471,6 @@ pub(crate) fn valid_decimal_value(
     true
 }
 
-/// The instant PostgreSQL's `timestamptz` input assigns to an RFC 3339 value,
-/// in microseconds since the Unix epoch. PostgreSQL keeps microseconds and
-/// rounds a longer fraction as `rint(strtod(fraction) * 1e6)`, which is
-/// mirrored here. It reads second 60 as the start of the next minute, where
-/// `time` reads it as the last nanosecond of second 59.
-pub(crate) fn postgres_timestamp_micros(value: &str) -> Option<i128> {
-    let parsed = OffsetDateTime::parse(value, &Rfc3339).ok()?;
-    // RFC 3339 fixes the date and time digits, so the seconds are bytes 17
-    // and 18 and any fraction starts at byte 19.
-    let leap_second = value.get(17..19) == Some("60");
-    let micros = match value.get(19..)?.strip_prefix('.') {
-        Some(rest) => {
-            let digits = rest
-                .find(|character: char| !character.is_ascii_digit())
-                .map_or(rest, |end| &rest[..end]);
-            let fraction = format!("0.{digits}").parse::<f64>().ok()?;
-            (fraction * 1_000_000.0).round_ties_even() as i128
-        }
-        None => 0,
-    };
-    Some((i128::from(parsed.unix_timestamp()) + i128::from(leap_second)) * 1_000_000 + micros)
-}
-
 #[cfg_attr(not(feature = "runtime"), allow(dead_code))]
 pub(crate) fn parsed_bbox(bbox: &Crs84BboxSource, precision: u8) -> Option<(f64, f64, f64, f64)> {
     if precision > 9 {
@@ -5868,8 +5767,10 @@ pub enum ConstraintSource {
         )]
         id: Option<String>,
         fields: Vec<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        active_only: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        when: Option<Vec<UniqueWhenPredicate>>,
+        when: Option<registry_platform_predicate::PredicateExpr>,
     },
     Compare {
         #[serde(default)]
@@ -5933,54 +5834,8 @@ pub enum ConstraintSource {
 registry_platform_yaml::tagged_union!(ConstraintSource);
 serialize_tagged_union!(ConstraintSource, tag = "type");
 
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(
-    remote = "Self",
-    deny_unknown_fields,
-    rename_all = "kebab-case",
-    rename_all_fields = "camelCase"
-)]
-#[cfg_attr(feature = "schema", schemars(!remote, tag = "type"))]
-pub enum UniqueWhenPredicate {
-    FieldEquals { field: String, value: Value },
-    FieldIsNull { field: String },
-    FieldIsNotNull { field: String },
-    ActiveLifecycle {},
-}
-registry_platform_yaml::tagged_union!(UniqueWhenPredicate);
-serialize_tagged_union!(UniqueWhenPredicate, tag = "type");
-
-/// One literal test of a record's current values. Predicates in a condition
-/// are ANDed, and an absent member counts as null.
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(
-    remote = "Self",
-    deny_unknown_fields,
-    rename_all = "kebab-case",
-    rename_all_fields = "camelCase"
-)]
-#[cfg_attr(feature = "schema", schemars(!remote, tag = "type"))]
-pub enum DisclosureWhenPredicate {
-    FieldEquals {
-        field: String,
-        value: Value,
-    },
-    /// The field equals one of 1 to 32 literals.
-    FieldIn {
-        field: String,
-        values: Vec<Value>,
-    },
-    FieldIsNull {
-        field: String,
-    },
-    FieldIsNotNull {
-        field: String,
-    },
-}
-registry_platform_yaml::tagged_union!(DisclosureWhenPredicate);
-serialize_tagged_union!(DisclosureWhenPredicate, tag = "type");
+    // Removed legacy UniqueWhenPredicate and DisclosureWhenPredicate enums;
+    // replaced by registry_platform_predicate::PredicateExpr (#3522).
 
 /// What a matching disclosure condition withholds from a profile it does not
 /// exempt.
@@ -6007,8 +5862,8 @@ pub struct DisclosureConditionSource {
     #[serde(deserialize_with = "local_id")]
     #[cfg_attr(feature = "schema", schemars(with = "registry_platform_yaml::LocalId"))]
     pub id: String,
-    /// One to four literal tests of the record's current values, ANDed.
-    pub when: Vec<DisclosureWhenPredicate>,
+    /// A predicate over the record's current values in the unified predicate language.
+    pub when: registry_platform_predicate::PredicateExpr,
     pub withhold: DisclosureWithholdSource,
     /// The optional stored fields to omit. Required for `withhold: fields` and refused otherwise.
     #[serde(default, skip_serializing_if = "UniqueSet::is_empty")]
@@ -6523,92 +6378,22 @@ pub struct HookSource {
 /// position (CFG-SCHEMA-8). An unset value is named in `beforeIsNull` or
 /// `afterIsNull`; `null` is never a comparison literal (CFG-EMPTY-1).
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[derive(Clone, Debug, Eq, PartialEq, Deserialize)]
-#[serde(
-    remote = "Self",
-    deny_unknown_fields,
-    rename_all = "kebab-case",
-    rename_all_fields = "camelCase"
-)]
-#[cfg_attr(feature = "schema", schemars(!remote, tag = "type"))]
-pub enum EventConditionSource {
-    Fields {
-        /// Fields whose values must change. Only valid with the patched trigger.
-        #[serde(default)]
-        changed: UniqueSet<String>,
-        /// Fields of which at least one must change. Lists two or more fields and
-        /// excludes `changed`. Only valid with the patched trigger.
-        #[serde(default)]
-        changed_any: UniqueSet<String>,
-        /// Required values before the change. Valid with patched and tombstoned triggers.
-        #[serde(default)]
-        #[serde(deserialize_with = "local_id_map")]
-        #[cfg_attr(
-            feature = "schema",
-            schemars(schema_with = "local_id_map_schema::<EventScalarValue>")
-        )]
-        before_equals: BTreeMap<String, EventScalarValue>,
-        /// Required values after the change. Valid with created and patched triggers.
-        #[serde(default)]
-        #[serde(deserialize_with = "local_id_map")]
-        #[cfg_attr(
-            feature = "schema",
-            schemars(schema_with = "local_id_map_schema::<EventScalarValue>")
-        )]
-        after_equals: BTreeMap<String, EventScalarValue>,
-        /// Fields that must be unset before the change. Valid with patched and tombstoned triggers.
-        #[serde(default)]
-        before_is_null: UniqueSet<String>,
-        /// Fields that must be unset after the change. Valid with created and patched triggers.
-        #[serde(default)]
-        after_is_null: UniqueSet<String>,
-    },
-}
-registry_platform_yaml::tagged_union!(EventConditionSource);
-
-/// The serialized form of [`EventConditionSource`], kept byte-identical to
-/// the shape module digests are computed over.
-#[derive(Serialize)]
-#[serde(
-    tag = "type",
-    rename_all = "kebab-case",
-    rename_all_fields = "camelCase"
-)]
-enum EventConditionWire<'a> {
-    Fields {
-        changed: &'a BTreeSet<String>,
-        #[serde(skip_serializing_if = "BTreeSet::is_empty")]
-        changed_any: &'a BTreeSet<String>,
-        before_equals: &'a BTreeMap<String, EventScalarValue>,
-        after_equals: &'a BTreeMap<String, EventScalarValue>,
-        #[serde(skip_serializing_if = "BTreeSet::is_empty")]
-        before_is_null: &'a BTreeSet<String>,
-        #[serde(skip_serializing_if = "BTreeSet::is_empty")]
-        after_is_null: &'a BTreeSet<String>,
-    },
-}
-
-impl Serialize for EventConditionSource {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        match self {
-            Self::Fields {
-                changed,
-                changed_any,
-                before_equals,
-                after_equals,
-                before_is_null,
-                after_is_null,
-            } => EventConditionWire::Fields {
-                changed,
-                changed_any,
-                before_equals,
-                after_equals,
-                before_is_null,
-                after_is_null,
-            },
-        }
-        .serialize(serializer)
-    }
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct EventConditionSource {
+    /// Fields whose values must change. Only valid with the patched trigger.
+    #[serde(default, skip_serializing_if = "UniqueSet::is_empty")]
+    pub changed: UniqueSet<String>,
+    /// Fields of which at least one must change. Lists two or more fields and
+    /// excludes `changed`. Only valid with the patched trigger.
+    #[serde(default, skip_serializing_if = "UniqueSet::is_empty")]
+    pub changed_any: UniqueSet<String>,
+    /// Predicate tested against the snapshot before the change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<registry_platform_predicate::PredicateExpr>,
+    /// Predicate tested against the snapshot after the change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<registry_platform_predicate::PredicateExpr>,
 }
 
 /// A comparison literal: a boolean, a number, or text.
@@ -7156,7 +6941,7 @@ const CHANGE_CONTROL_REPLACEMENT: &str = "Replace `changeControl.requiredFor` wi
 const REQUEST_VISIBILITY_REPLACEMENT: &str = "Move Proposal authority into the profile's `permissions.proposals` entry for the Action. Use `party: owner` for owner-only access, and explicitly retain the required `operations` and target `rowBoundaries`. See https://docs.registrystack.org/configure/breg-proposals/.";
 const READABLE_REQUEST_FIELDS_REPLACEMENT: &str = "Declare the profile's `permissions.proposals` entry for the Action with explicit `readableInputs`, `readableAttachments`, and `readableContextFields` for the disclosure it needs. Review status uses the separate `get-review-status` operation; do not widen Record or Proposal grants. See https://docs.registrystack.org/configure/breg-proposals/.";
 const EQUALS_INPUT_REPLACEMENT: &str =
-    "Rename `equalsInput` to `equalsFromInput`, keeping the same input reference.";
+    "Replace `equalsInput` with `when: {field: <field>, equals: {input: <input>}}`.";
 const FROM_FIELD_REPLACEMENT: &str =
     "Rename `fromField` to `fromInput`, keeping the same input reference.";
 const PLAN_CAPABILITIES_REPLACEMENT: &str = "Remove `plan.capabilities`. Declare the Action's Evidence dependencies in `evidence`; a named Action Plan's `capabilities` list is only its ceiling.";
@@ -7701,6 +7486,94 @@ fn read_project(
 }
 
 // Package replay starts from source bytes that have already passed integrity
+// checks. Translate legacy string `statisticalDatasets.*.population` filters
+// into the unified PredicateExpr shape (#3522).
+fn normalize_sealed_populations(value: &mut Value) -> bool {
+    let Some(root) = value.as_object_mut() else {
+        return false;
+    };
+    let mut api_to_id = std::collections::BTreeMap::<String, std::collections::BTreeMap<String, String>>::new();
+    if let Some(entities) = root.get("recordTypes").and_then(Value::as_object) {
+        for (entity_id, entity) in entities {
+            let mut map = std::collections::BTreeMap::new();
+            if let Some(fields) = entity.get("fields").and_then(Value::as_array) {
+                for field in fields {
+                    if let Some(id) = field.get("id").and_then(Value::as_str) {
+                        map.insert(id.to_owned(), id.to_owned());
+                        if let Some(api) = field.get("apiName").and_then(Value::as_str) {
+                            map.insert(api.to_owned(), id.to_owned());
+                        } else {
+                            let mut camel = String::new();
+                            let mut upper = false;
+                            for ch in id.chars() {
+                                if ch == '-' {
+                                    upper = true;
+                                } else if upper {
+                                    camel.extend(ch.to_uppercase());
+                                    upper = false;
+                                } else {
+                                    camel.push(ch);
+                                }
+                            }
+                            map.insert(camel, id.to_owned());
+                        }
+                    }
+                }
+            }
+            api_to_id.insert(entity_id.clone(), map);
+        }
+    }
+    let mut translated = false;
+    if let Some(datasets) = root.get_mut("statisticalDatasets").and_then(Value::as_object_mut) {
+        for dataset in datasets.values_mut() {
+            let Some(obj) = dataset.as_object_mut() else {
+                continue;
+            };
+            let entity_id = obj
+                .get("recordType")
+                .or_else(|| obj.get("unit"))
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            let Some(pop_str) = obj.get("population").and_then(Value::as_str).map(str::to_owned) else {
+                continue;
+            };
+            if let Ok(mut expr) = registry_platform_predicate::parse_filter(&pop_str) {
+                if let Some(map) = entity_id.as_deref().and_then(|e| api_to_id.get(e)) {
+                    rewrite_predicate_subjects(&mut expr, map);
+                }
+                if let Ok(serialized) = serde_json::to_value(&expr) {
+                    obj.insert("population".to_owned(), serialized);
+                    translated = true;
+                }
+            }
+        }
+    }
+    translated
+}
+
+fn rewrite_predicate_subjects(
+    expr: &mut registry_platform_predicate::PredicateExpr,
+    api_to_id: &std::collections::BTreeMap<String, String>,
+) {
+    match expr {
+        registry_platform_predicate::PredicateExpr::AllOf(items)
+        | registry_platform_predicate::PredicateExpr::AnyOf(items) => {
+            for item in items {
+                rewrite_predicate_subjects(item, api_to_id);
+            }
+        }
+        registry_platform_predicate::PredicateExpr::Not(inner) => {
+            rewrite_predicate_subjects(inner, api_to_id);
+        }
+        registry_platform_predicate::PredicateExpr::Test(test) => {
+            if let Some(id) = api_to_id.get(&test.subject) {
+                test.subject = id.clone();
+            }
+        }
+    }
+}
+
+// Package replay starts from source bytes that have already passed integrity
 // checks. Translate their historical Action Plan keys before typed decode.
 fn normalize_sealed_action_plans(value: &mut Value, document: &Document) -> Result<bool, Report> {
     let Some(root) = value.as_object_mut() else {
@@ -8206,7 +8079,8 @@ fn read_with_value_types<T: DeserializeOwned>(
     let mut translated = if sealed {
         let action_plans = normalize_sealed_action_plans(&mut value, &document)?;
         let proposal_parties = normalize_sealed_proposal_parties(&mut value, &document)?;
-        action_plans || proposal_parties
+        let populations = normalize_sealed_populations(&mut value);
+        action_plans || proposal_parties || populations
     } else {
         // The key `type` is still valid. The removed-key table can only
         // refuse members, so report the retired tag at its value here.
@@ -8954,14 +8828,6 @@ pub(crate) fn present_json_value<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<Value>, D::Error> {
     Value::deserialize(deserializer).map(Some)
-}
-
-// An equality literal is a boolean, a number, or text. `null` is refused
-// (CFG-EMPTY-1): an unset value is stated with `isNull`.
-pub(crate) fn present_scalar_literal<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Option<Value>, D::Error> {
-    EventScalarValue::deserialize(deserializer).map(|literal| Some(literal.into()))
 }
 
 // A member that states a fact by being written reads only `true`: leaving the

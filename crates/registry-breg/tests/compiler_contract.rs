@@ -19,7 +19,7 @@ use registry_breg::contract::{
     ConstraintSource, DerivedFieldSource, DerivedSource, FieldTypeSource,
     ManifestProjectionEntitySource, ModuleAssetSource, ModuleLockSource, Operation,
     PackageIdentitySource, ReferenceDelete, RegistryModule, ReviewAuthoritySource,
-    UniqueWhenPredicate, MODULE_API_VERSION, MODULE_KIND,
+    MODULE_API_VERSION, MODULE_KIND,
 };
 use registry_breg::diagnostics::{CompileFailure, DiagnosticSeverity};
 use registry_breg::generated_ddl::DdlStatementKind;
@@ -1723,13 +1723,13 @@ fn constraint_unions_refuse_at_the_member_inside_the_form() {
         ),
         (
             r#"{"type":"unique","fields":["left"],"when":[{"type":"active-lifecycle","field":"left"}]}"#,
-            "config.unknown-key",
-            format!("{constraint}.when[0].field"),
+            "config.invalid-type",
+            format!("{constraint}.when"),
         ),
         (
-            r#"{"type":"unique","fields":["left"],"when":[{"type":"field_is_empty","field":"left"}]}"#,
-            "config.unknown-variant",
-            format!("{constraint}.when[0].type"),
+            r#"{"type":"unique","fields":["left"],"when":{"field":"left","sql":"x"}}"#,
+            "config.unknown-key",
+            format!("{constraint}.when.sql"),
         ),
         (
             r#"{"fields":["left"]}"#,
@@ -3537,7 +3537,7 @@ fn module_extension_hook_diagnostics_keep_the_second_hook_and_member_paths() {
             "hooks":[
               {"id":"module-first","phase":"after","trigger":"created","projection":["code"],"handler":{"type":"url","destinationId":"events"}},
               {"id":"module-second","phase":"before","trigger":"patched","projection":[],
-               "when":{"type":"fields","changed":["no-such-field"]},
+               "when":{"changed":["no-such-field"]},
                "handler":{"type":"rhai","script":"hooks/second.rhai","abi":"registry.hook-handler/v2"}},
               {"id":"module-third","phase":"after","trigger":"created","projection":["secret"],
                "handler":{"type":"url","destinationId":"Invalid Destination"}}
@@ -6360,11 +6360,10 @@ fn closed_constraint_grammar_compiles_typed_checks_and_refuses_expression_escape
               "temporal":{"startField":"valid-from","endField":"valid-to"},
               "constraints":[
                 {"id":"composite-key","type":"unique","fields":["jurisdiction","code"]},
-                {"id":"active-code","type":"unique","fields":["code"],"when":[
-                  {"type":"field-equals","field":"status","value":"active"},
-                  {"type":"field-is-null","field":"revoked-at"},
-                  {"type":"active-lifecycle"}
-                ]},
+                {"id":"active-code","type":"unique","fields":["code"],"activeOnly":true,"when":{"allOf":[
+                  {"field":"status","equals":"active"},
+                  {"field":"revoked-at","isNull":true}
+                ]}},
                 {"id":"int-less","type":"compare","left":"count","operator":"less-than","right":"capacity"},
                 {"id":"date-less-or-equal","type":"compare","left":"starts-on","operator":"less-than-or-equal","right":"ends-on"},
                 {"id":"timestamp-greater","type":"compare","left":"expires-at","operator":"greater-than","right":"observed-at"},
@@ -6415,8 +6414,8 @@ fn closed_constraint_grammar_compiles_typed_checks_and_refuses_expression_escape
     ));
     assert!(matches!(
         &record.constraints["active-code"],
-        ConstraintSource::Unique { fields, when: Some(when), .. }
-            if fields == &["code".to_owned()] && when.len() == 3
+        ConstraintSource::Unique { fields, active_only: true, when: Some(registry_platform_predicate::PredicateExpr::AllOf(items)), .. }
+            if fields == &["code".to_owned()] && items.len() == 2
     ));
 
     let comparison_operators = record
@@ -6595,7 +6594,7 @@ fn partial_unique_when_predicates_are_strictly_tagged_and_closed() {
             ],
             "constraints":[{
               "type":"unique","fields":["code"],
-              "when":[{"type":"field-equals","field":"status","value":"active","sql":"record_lifecycle = 'active'"}]
+              "when":{"field":"status","equals":"active","sql":"record_lifecycle = 'active'"}
             }]
           }},
           "vocabularies":{"status": {"values":["active","closed"]}}
@@ -6607,7 +6606,7 @@ fn partial_unique_when_predicates_are_strictly_tagged_and_closed() {
         .expect("diagnostic serializes")
         .contains("record_lifecycle"));
 
-    let arbitrary_lifecycle = parse_project_json(
+    let legacy_list = parse_project_json(
         br#"{"datasets":{"test-dataset": {}},
           "apiVersion":"id.registrystack.org/formats/breg/project/v1",
           "kind":"BRegProject",
@@ -6621,11 +6620,8 @@ fn partial_unique_when_predicates_are_strictly_tagged_and_closed() {
           }}
         }"#,
     )
-    .expect_err("lifecycle predicates have no caller-provided value");
-    assert_eq!(
-        arbitrary_lifecycle.diagnostics()[0].code,
-        "config.unknown-key"
-    );
+    .expect_err("when predicates use the unified mapping shape, not a list");
+    assert_eq!(legacy_list.diagnostics()[0].code, "config.invalid-type");
 }
 
 #[test]
@@ -6647,15 +6643,15 @@ fn partial_unique_typed_literals_are_canonical_for_each_supported_field_type() {
         ],
         "constraints":[{
           "type":"unique","fields":["code"],
-          "when":[
-            {"type":"field-equals","field":"flag","value":true},
-            {"type":"field-equals","field":"count","value":42},
-            {"type":"field-equals","field":"amount","value":"12.30"},
-            {"type":"field-equals","field":"day","value":"2026-08-29"},
-            {"type":"field-equals","field":"seen-at","value":"2026-08-29T10:20:30Z"},
-            {"type":"field-equals","field":"owner","value":"123e4567-e89b-12d3-a456-426614174000"},
-            {"type":"field-equals","field":"status","value":"active"}
-          ]
+          "when":{"allOf":[
+            {"field":"flag","equals":true},
+            {"field":"count","equals":42},
+            {"field":"amount","equals":"12.30"},
+            {"field":"day","equals":"2026-08-29"},
+            {"field":"seen-at","equals":"2026-08-29T10:20:30Z"},
+            {"field":"owner","equals":"123e4567-e89b-12d3-a456-426614174000"},
+            {"field":"status","equals":"active"}
+          ]}
         }]
       }},
       "vocabularies":{"status": {"values":["active","closed"]}}
@@ -6664,7 +6660,7 @@ fn partial_unique_typed_literals_are_canonical_for_each_supported_field_type() {
     let ddl = compiled.ddl().script();
     assert!(ddl.contains("'true'::boolean"));
     assert!(ddl.contains("'42'::bigint"));
-    assert!(ddl.contains("'12.30'::numeric(6,2)"));
+    assert!(ddl.contains("'12.30'::numeric"));
     assert!(ddl.contains("'2026-08-29'::date"));
     assert!(ddl.contains("'2026-08-29T10:20:30Z'::timestamptz"));
     assert!(ddl.contains("'123e4567-e89b-12d3-a456-426614174000'::uuid"));
@@ -6675,28 +6671,28 @@ fn partial_unique_rejects_invalid_literals_and_json_predicate_fields() {
     let cases = [
         (
             r#"{"id":"amount","type":"decimal","precision":6,"scale":2,"classification":"internal"}"#,
-            r#"{"type":"field-equals","field":"amount","value":"1.2"}"#,
-            "breg.constraint.unique-when-literal-invalid",
+            r#"{"field":"amount","equals":"1.2x"}"#,
+            "predicate.literal-type",
         ),
         (
             r#"{"id":"seen-at","type":"timestamp","classification":"internal"}"#,
-            r#"{"type":"field-equals","field":"seen-at","value":"2026-08-29T10:20:30+00:00"}"#,
-            "breg.constraint.unique-when-literal-invalid",
+            r#"{"field":"seen-at","equals":"not-a-timestamp"}"#,
+            "predicate.literal-type",
         ),
         (
             r#"{"id":"owner","type":"uuid","classification":"internal"}"#,
-            r#"{"type":"field-equals","field":"owner","value":"123E4567-E89B-12D3-A456-426614174000"}"#,
-            "breg.constraint.unique-when-literal-invalid",
+            r#"{"field":"owner","equals":"123E4567-E89B-12D3-A456-426614174000"}"#,
+            "predicate.literal-type",
         ),
         (
             r#"{"id":"shape","type":"crs84-point","precision":4,"classification":"internal"}"#,
-            r#"{"type":"field-is-not-null","field":"shape"}"#,
-            "breg.constraint.unique-when-field-unsupported",
+            r#"{"field":"shape","isNull":false}"#,
+            "predicate.test-type",
         ),
         (
             r#"{"id":"payload","type":"structured","maximumBytes":256,"classification":"internal","schema":{"type":"object","additionalProperties":false}}"#,
-            r#"{"type":"field-equals","field":"payload","value":{}}"#,
-            "breg.constraint.unique-when-field-unsupported",
+            r#"{"field":"payload","equals":"x"}"#,
+            "predicate.test-type",
         ),
     ];
 
@@ -6711,41 +6707,37 @@ fn partial_unique_rejects_invalid_literals_and_json_predicate_fields() {
                   {{"id":"code","type":"string","maximumLength":32,"required":true,"classification":"internal"}},
                   {field}
                 ],
-                "constraints":[{{"type":"unique","fields":["code"],"when":[{predicate}]}}]
+                "constraints":[{{"type":"unique","fields":["code"],"when":{predicate}}}]
               }}}}
             }}"#
         );
         let failure = compile_json(source.as_bytes()).expect_err("invalid partial predicate fails");
-        assert!(failure
-            .diagnostics()
-            .iter()
-            .any(|diagnostic| diagnostic.code == code));
+        assert!(
+            failure
+                .diagnostics()
+                .iter()
+                .any(|diagnostic| diagnostic.code == code),
+            "missing {code}: {:?}",
+            failure.diagnostics()
+        );
     }
 }
 
 #[test]
 fn partial_unique_rejects_empty_unknown_duplicate_and_contradictory_when_predicates() {
     let cases = [
-        ("[]", "breg.constraint.unique-when-empty"),
+        (r#"{"allOf":[]}"#, "predicate.group-size"),
         (
-            r#"[{"type":"active-lifecycle"},{"type":"active-lifecycle"}]"#,
-            "breg.constraint.unique-when-duplicate",
+            r#"{"field":"missing","equals":"one"}"#,
+            "predicate.field-unknown",
         ),
         (
-            r#"[{"type":"field-is-null","field":"optional"},{"type":"field-is-not-null","field":"optional"}]"#,
-            "breg.constraint.unique-when-contradiction",
+            r#"{"not":{"field":"optional","isNull":true}}"#,
+            "predicate.negation-redundant",
         ),
         (
-            r#"[{"type":"field-equals","field":"optional","value":"one"},{"type":"field-equals","field":"optional","value":"two"}]"#,
-            "breg.constraint.unique-when-contradiction",
-        ),
-        (
-            r#"[{"type":"field-is-not-null","field":"required"}]"#,
-            "breg.constraint.unique-when-null-invalid",
-        ),
-        (
-            r#"[{"type":"field-equals","field":"missing","value":"one"}]"#,
-            "breg.constraint.unique-when-field-unknown",
+            r#"{"field":"optional","in":["one","one"]}"#,
+            "predicate.in-size",
         ),
     ];
 
@@ -6786,12 +6778,11 @@ fn partial_unique_ddl_is_quoted_and_deterministic_across_predicate_order() {
           {"id":"marker","type":"string","maximumLength":96,"classification":"internal"}
         ],
         "constraints":[{
-          "type":"unique","fields":["code"],
-          "when":[
-            {"type":"active-lifecycle"},
-            {"type":"field-equals","field":"marker","value":"O'Hare'); DROP TABLE registry_data.x; --"},
-            {"type":"field-is-null","field":"ended-on"}
-          ]
+          "type":"unique","fields":["code"],"activeOnly":true,
+          "when":{"allOf":[
+            {"field":"marker","equals":"O'Hare'); DROP TABLE registry_data.x; --"},
+            {"field":"ended-on","isNull":true}
+          ]}
         }]
       }}
     }"#;
@@ -6806,12 +6797,11 @@ fn partial_unique_ddl_is_quoted_and_deterministic_across_predicate_order() {
           {"id":"marker","type":"string","maximumLength":96,"classification":"internal"}
         ],
         "constraints":[{
-          "type":"unique","fields":["code"],
-          "when":[
-            {"type":"field-is-null","field":"ended-on"},
-            {"type":"field-equals","field":"marker","value":"O'Hare'); DROP TABLE registry_data.x; --"},
-            {"type":"active-lifecycle"}
-          ]
+          "type":"unique","fields":["code"],"activeOnly":true,
+          "when":{"allOf":[
+            {"field":"ended-on","isNull":true},
+            {"field":"marker","equals":"O'Hare'); DROP TABLE registry_data.x; --"}
+          ]}
         }]
       }}
     }"#;
@@ -6846,7 +6836,7 @@ fn partial_unique_ddl_is_quoted_and_deterministic_across_predicate_order() {
         .sql
         .contains("'O''Hare''); DROP TABLE registry_data.x; --'"));
     assert!(statement.sql.contains(" IS NULL"));
-    assert!(statement.sql.ends_with("record_lifecycle = 'active'"));
+    assert!(statement.sql.contains("record_lifecycle = 'active'"));
 }
 
 #[test]
@@ -6865,13 +6855,13 @@ fn equivalent_partial_unique_extension_constraints_merge_deterministically() {
     .expect("project parses");
     let a = parse_module_json(
         br#"{"apiVersion":"id.registrystack.org/formats/breg/module/v1","kind":"BRegModule","id":"a","version":"1","extendRecordTypes":{"entry": {"constraints":[{
-          "type":"unique","fields":["code"],"when":[{"type":"active-lifecycle"},{"type":"field-is-null","field":"ended-on"}]
+          "type":"unique","fields":["code"],"activeOnly":true,"when":{"field":"ended-on","isNull":true}
         }]}}}"#,
     )
     .expect("module parses");
     let b = parse_module_json(
         br#"{"apiVersion":"id.registrystack.org/formats/breg/module/v1","kind":"BRegModule","id":"b","version":"1","extendRecordTypes":{"entry": {"constraints":[{
-          "type":"unique","fields":["code"],"when":[{"type":"field-is-null","field":"ended-on"},{"type":"active-lifecycle"}]
+          "type":"unique","fields":["code"],"when":{"field":"ended-on","isNull":true},"activeOnly":true
         }]}}}"#,
     )
     .expect("module parses");
@@ -6909,7 +6899,7 @@ fn authenticated_profiles_may_process_governed_non_public_constraint_fields() {
         "temporal":{"startField":"temporal-start","endField":"temporal-end"},
         "constraints":[
           {"type":"unique","fields":["unique-field"]},
-          {"type":"unique","fields":["partial-field"],"when":[{"type":"field-is-not-null","field":"predicate-field"}]},
+          {"type":"unique","fields":["partial-field"],"when":{"field":"predicate-field","isNull":false}},
           {"type":"compare","left":"compare-left","operator":"less-than","right":"compare-right"},
           {"type":"int-range","field":"range-field","minimum":0,"maximum":10},
           {"type":"vocabulary","field":"vocabulary-field","values":["active"]},
@@ -6961,7 +6951,8 @@ fn compiled_partial_unique_constraint_keeps_closed_predicates_in_the_model() {
         ],
         "constraints":[{
           "type":"unique","fields":["code"],
-          "when":[{"type":"active-lifecycle"},{"type":"field-equals","field":"status","value":"active"}]
+          "activeOnly":true,
+          "when":{"field":"status","equals":"active"}
         }]
       }},
       "accessProfiles":{"reader": {"principalClaim":"principal","requiredScopes":["entries.read"],"default":true,"permissions":{"records":[{
@@ -6984,15 +6975,20 @@ fn compiled_partial_unique_constraint_keeps_closed_predicates_in_the_model() {
     assert!(matches!(
         constraint,
         ConstraintSource::Unique {
+            active_only: true,
             when: Some(when),
             ..
-        } if when == &[
-            UniqueWhenPredicate::FieldEquals {
-                field: "status".to_owned(),
-                value: Value::String("active".to_owned()),
-            },
-            UniqueWhenPredicate::ActiveLifecycle {},
-        ]
+        } if when == &registry_platform_predicate::PredicateExpr::Test(
+            registry_platform_predicate::FieldTest {
+                subject_kind: registry_platform_predicate::SubjectKind::Field,
+                subject: "status".to_owned(),
+                operator: registry_platform_predicate::FieldOperator::Equals(
+                    registry_platform_predicate::Operand::Literal(
+                        registry_platform_predicate::ScalarValue::String("active".to_owned())
+                    )
+                ),
+            }
+        )
     ));
 }
 
@@ -7354,6 +7350,7 @@ fn generated_openapi_routes_and_physical_names_share_one_compiled_inventory() {
             "authentication.refused",
             "call-context.invalid",
             "call-context.required",
+            "field.rule-failed",
             "idempotency.expired",
             "idempotency.key-reused",
             "ingestion.chunk-mismatch",
@@ -7367,6 +7364,7 @@ fn generated_openapi_routes_and_physical_names_share_one_compiled_inventory() {
             "precondition.failed",
             "precondition.required",
             "profile.not-authorized",
+            "proposal.evaluation-contract-retired",
             "proposal.form-limit-reached",
             "proposal.form-undeclared",
             "proposal.message-limit-reached",
@@ -10353,14 +10351,6 @@ fn a_union_variant_is_named_in_kebab_case_and_refused_in_snake_case() {
     }
 
     check::<ConstraintSource>("type", "int-range", json!({"field": "count", "minimum": 0}));
-    check::<UniqueWhenPredicate>(
-        "type",
-        "field-equals",
-        json!({"field": "state", "value": "a"}),
-    );
-    check::<UniqueWhenPredicate>("type", "field-is-null", json!({"field": "state"}));
-    check::<UniqueWhenPredicate>("type", "field-is-not-null", json!({"field": "state"}));
-    check::<UniqueWhenPredicate>("type", "active-lifecycle", json!({}));
     check::<CompiledPlanValue>("kind", "from-input", json!({"input": "a"}));
     check::<CompiledPlanValue>(
         "kind",
@@ -10392,56 +10382,48 @@ fn an_unset_value_is_stated_explicitly_and_a_null_literal_is_refused() {
         );
     }
 
-    reads::<ActionRequirementSource>(json!({"input": "subject", "field": "note", "isNull": true}));
-    reads::<ActionRequirementSource>(json!({"input": "subject", "field": "note", "equals": 3}));
+    reads::<ActionRequirementSource>(json!({"input": "subject", "when": {"field": "note", "isNull": true}}));
+    reads::<ActionRequirementSource>(json!({"input": "subject", "when": {"field": "note", "isNull": false}}));
+    reads::<ActionRequirementSource>(json!({"input": "subject", "when": {"field": "note", "equals": 3}}));
     reads::<EventConditionSource>(json!({
-        "type": "fields",
-        "beforeIsNull": ["note"],
-        "afterIsNull": ["closed-on"],
-        "afterEquals": {"state": true}
+        "before": {"field": "note", "isNull": true},
+        "after": {"allOf": [
+            {"field": "closed-on", "isNull": true},
+            {"field": "state", "equals": true}
+        ]}
     }));
 
     refuses::<ActionRequirementSource>(
-        json!({"input": "subject", "field": "note", "equals": null}),
+        json!({"input": "subject", "when": {"field": "note", "equals": null}}),
     );
     refuses::<ActionRequirementSource>(
-        json!({"input": "subject", "field": "note", "isNull": false}),
+        json!({"input": "subject", "when": {"field": "note", "isNull": "yes"}}),
     );
-    refuses::<EventConditionSource>(json!({"type": "fields", "beforeEquals": {"note": null}}));
-    refuses::<EventConditionSource>(json!({"type": "fields", "afterEquals": {"note": null}}));
-    refuses::<EventConditionSource>(json!({"type": "fields", "afterEquals": {"note": {"a": 1}}}));
-    refuses::<EventConditionSource>(json!({"type": "fields", "afterIsNull": ["note", "note"]}));
+    refuses::<EventConditionSource>(json!({"before": {"field": "note", "equals": null}}));
+    refuses::<EventConditionSource>(json!({"after": {"field": "note", "equals": null}}));
+    refuses::<EventConditionSource>(json!({"after": {"field": "note", "equals": {"a": 1}}}));
+    refuses::<EventConditionSource>(json!({"changedAny": ["a", "a"]}));
 
-    reads::<EventConditionSource>(json!({"type": "fields", "changedAny": ["a", "b"]}));
-    refuses::<EventConditionSource>(json!({"type": "fields", "changedAny": ["a", "a"]}));
-    // `changedAny` is omitted when empty so earlier module digests hold.
+    reads::<EventConditionSource>(json!({"changedAny": ["a", "b"]}));
     let any = serde_json::to_value(
-        serde_json::from_value::<EventConditionSource>(
-            json!({"type": "fields", "changedAny": ["a", "b"]}),
-        )
-        .expect("a fields condition is read"),
+        serde_json::from_value::<EventConditionSource>(json!({"changedAny": ["a", "b"]}))
+            .expect("a fields condition is read"),
     )
     .expect("a condition serializes");
     assert_eq!(any["changedAny"], json!(["a", "b"]));
 
-    // A condition that names no unset field is written as it was, so the
-    // digest of a module that never compared with null does not move.
     let written = serde_json::to_value(
-        serde_json::from_value::<EventConditionSource>(
-            json!({"type": "fields", "afterEquals": {"state": "open"}}),
-        )
+        serde_json::from_value::<EventConditionSource>(json!({
+            "after": {"field": "state", "equals": "open"}
+        }))
         .expect("a fields condition is read"),
     )
     .expect("a condition serializes");
-    assert_eq!(
-        written,
-        json!({"type": "fields", "changed": [], "beforeEquals": {}, "afterEquals": {"state": "open"}})
-    );
+    assert_eq!(written, json!({"after": {"field": "state", "equals": "open"}}));
 }
 
 #[test]
 fn a_union_is_tagged_by_type_and_refused_under_its_earlier_tag() {
-    use registry_breg::contract::EventConditionSource;
     fn check<T: serde::de::DeserializeOwned>(earlier: &str, word: &str, rest: Value) {
         let name = std::any::type_name::<T>();
         let document = |tag: &str| {
@@ -10478,15 +10460,6 @@ fn a_union_is_tagged_by_type_and_refused_under_its_earlier_tag() {
         "temporal-non-overlap",
         json!({"scopeFields": ["code"], "startField": "valid_from", "endField": "valid_to"}),
     );
-    check::<UniqueWhenPredicate>(
-        "kind",
-        "field-equals",
-        json!({"field": "state", "value": "a"}),
-    );
-    check::<UniqueWhenPredicate>("kind", "field-is-null", json!({"field": "state"}));
-    check::<UniqueWhenPredicate>("kind", "field-is-not-null", json!({"field": "state"}));
-    check::<UniqueWhenPredicate>("kind", "active-lifecycle", json!({}));
-    check::<EventConditionSource>("kind", "fields", json!({"changed": ["state"]}));
 }
 
 #[test]
@@ -10495,7 +10468,7 @@ fn an_identifier_is_read_in_the_local_grammar_and_refused_outside_it() {
     use registry_breg::contract::{
         AccessLogSource, ActionEffectSource, ActionHandlerWriteSource, ActionInputSource,
         ActionSource, AttachmentSlotSource, DerivedFieldSource, DerivedSource, EntitySource,
-        EventConditionSource, FieldSource, HookSource, IndexSource, LookupPermissionSource,
+        FieldSource, HookSource, IndexSource, LookupPermissionSource,
         ManifestProjectionApplicationProfileSource, ManifestProjectionDataServiceSource,
         ManifestProjectionDatasetSource, ManifestProjectionDistributionSource,
         ManifestProjectionEntitySource, ManifestProjectionFieldSource,
@@ -10583,8 +10556,6 @@ fn an_identifier_is_read_in_the_local_grammar_and_refused_outside_it() {
 
     check::<AccessLogSource>(|id| json!({"exemptions": {id: {}}}));
     check::<ActionEffectSource>(|id| json!({"set": {id: {}}}));
-    check::<EventConditionSource>(|id| json!({"type": "fields", "beforeEquals": {id: true}}));
-    check::<EventConditionSource>(|id| json!({"type": "fields", "afterEquals": {id: true}}));
     check::<LookupPermissionSource>(|id| json!({"claimMapping": {id: "claim"}}));
 
     // The project identity is a platform shared block: only the positioned

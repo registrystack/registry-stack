@@ -106,11 +106,10 @@ recordTypes:
     constraints:
       - type: unique
         fields: [business]
+        activeOnly: true
         when:
-          - type: active-lifecycle
-          - type: field-equals
-            field: active
-            value: true
+          field: active
+          equals: true
 
 actionPlans:
   register-business-plan:
@@ -189,11 +188,13 @@ actions:
     commitGuards:
       targets:
         - input: business
-          field: claimed
-          equals: false
+          when:
+            field: claimed
+            equals: false
         - input: business
-          field: claim-proof
-          equalsFromInput: proof
+          when:
+            field: claim-proof
+            equals: {input: proof}
     plan:
       type: fixed
       effects:
@@ -239,8 +240,9 @@ actions:
     commitGuards:
       targets:
         - input: business
-          field: claimed
-          isNull: true
+          when:
+            field: claimed
+            isNull: true
     plan:
       type: fixed
       effects:
@@ -276,14 +278,17 @@ actions:
     commitGuards:
       targets:
         - input: membership
-          field: business
-          equalsFromInput: business
+          when:
+            field: business
+            equals: {input: business}
         - input: membership
-          field: active
-          equals: true
+          when:
+            field: active
+            equals: true
         - input: business
-          field: claimed
-          equals: true
+          when:
+            field: claimed
+            equals: true
     plan:
       type: fixed
       effects:

@@ -1648,7 +1648,7 @@ mod tests {
 
         let mut withheld = project();
         withheld["recordTypes"][ENTITY]["disclosureConditions"] = serde_json::json!({
-            "hide-protected": {"when": [{"type": "field-equals", "field": "protected", "value": true}],
+            "hide-protected": {"when": {"field": "protected", "equals": true},
                                "withhold": "record", "exemptProfiles": ["officer"]}
         });
         assert_eq!(
@@ -1680,7 +1680,7 @@ mod tests {
         // model.
         let mut withheld = project();
         withheld["recordTypes"][ENTITY]["disclosureConditions"] = serde_json::json!({
-            "hide-state": {"when": [{"type": "field-equals", "field": "protected", "value": true}],
+            "hide-state": {"when": {"field": "protected", "equals": true},
                            "withhold": "fields", "fields": ["state"], "exemptProfiles": ["officer"]}
         });
         assert!(
@@ -1760,7 +1760,7 @@ mod tests {
         let mut conditional = project();
         conditional["recordTypes"][ENTITY]["constraints"] = serde_json::json!([{
             "type": "unique", "id": "code-key", "fields": ["code"],
-            "when": [{"type": "field-is-not-null", "field": "region"}]
+            "when": {"field": "region", "isNull": false}
         }]);
         assert_eq!(
             refused(&conditional, &["code"]),

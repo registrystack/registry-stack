@@ -1947,8 +1947,7 @@ mod tests {
             action.commit_guards.targets.push(
                 serde_json::from_value(serde_json::json!({
                     "input": "household",
-                    "field": "household-code",
-                    "equals": "HH-001",
+                    "when": {"field": "household-code", "equals": "HH-001"},
                     "reason": "wrong-household"
                 }))
                 .unwrap(),

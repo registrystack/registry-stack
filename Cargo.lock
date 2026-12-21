@@ -6064,6 +6064,7 @@ dependencies = [
  "registry-platform-httpsec",
  "registry-platform-httputil",
  "registry-platform-oidc",
+ "registry-platform-predicate",
  "registry-platform-provision",
  "registry-platform-testing",
  "registry-platform-yaml",

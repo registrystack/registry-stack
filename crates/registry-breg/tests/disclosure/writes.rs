@@ -131,7 +131,7 @@ fn tied_source() -> Value {
         record["constraints"] = json!([
             {"id": "group-phone", "type": "unique", "fields": ["group-code", "phone-number"]},
             {"id": "active-email", "type": "unique", "fields": ["email-address"],
-             "when": [{"type": "field-equals", "field": "status", "value": "active"}]},
+             "when": {"field": "status", "equals": "active"}},
             {"id": "listed-before-contact", "type": "compare", "left": "listed-on",
              "operator": "less-than-or-equal", "right": "contact-since"}]);
     }

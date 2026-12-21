@@ -19,7 +19,6 @@ use crate::model::{
     CompiledStatisticalExactReads, CompiledStatisticalPeriod, CompiledStatisticalReleases,
     CompiledStatisticalValidity,
 };
-use crate::query::{ComparisonOp, FilterExpr, FilterPredicate, Literal};
 use crate::statistics::{
     maximum_measure_characters, period_for_code, uses_row_cube, Contributor, DisclosureDocument,
     DisclosureMethod, Measure, PeriodGranularity, SumDisclosure,
@@ -72,20 +71,8 @@ pub(super) fn compile(
             continue;
         };
 
-        let parsed_population = match crate::query::parse_filter(&source.population) {
-            Ok(filter) => Some(filter),
-            Err(_) => {
-                errors.push(error(
-                    "breg.statistical-dataset.population-invalid",
-                    &format!("{root}.population"),
-                    &source.id,
-                    "write population with the supported $filter grammar",
-                ));
-                None
-            }
-        };
         let (mut referenced_fields, population_field_bindings) =
-            validate_population(source, unit, parsed_population.as_ref(), &root, &mut errors);
+            validate_population(source, unit, &root, &mut errors);
 
         let (period, period_fields) = compile_period(source, unit, &root, &mut errors);
         referenced_fields.extend(period_fields);
@@ -746,7 +733,11 @@ fn maximum_release_document_bytes(
             "measures": measures,
             "periodKind": period_kind,
             "granularity": granularity,
-            "population": source.population,
+            "population": String::from_utf8(
+                canonicalize_json(&json!(source.population))
+                    .expect("statistical dataset population canonicalizes"),
+            )
+            .expect("canonical statistical dataset population is UTF-8"),
             "definitionDigest": definition_digest,
         },
         "periods": [{
@@ -2123,163 +2114,31 @@ fn validate_permission_datasets(project: &RegistryProject, errors: &mut Vec<Diag
 fn validate_population(
     source: &crate::contract::StatisticalDatasetSource,
     entity: &CompiledEntity,
-    filter: Option<&FilterExpr>,
     root: &str,
     errors: &mut Vec<Diagnostic>,
 ) -> (BTreeSet<String>, BTreeMap<String, String>) {
-    let Some(filter) = filter else {
+    let mut derived_specs = BTreeMap::new();
+    for (id, derived) in &entity.derived_fields {
+        derived_specs.insert(
+            id.clone(),
+            crate::predicate::breg_subject_spec(&derived.logical.field_type),
+        );
+    }
+    let Some(checked) = crate::predicate::check_statistics_population(
+        &source.population,
+        &entity.fields,
+        &derived_specs,
+        &format!("{root}.population"),
+        errors,
+    ) else {
         return (BTreeSet::new(), BTreeMap::new());
     };
-    let mut fields = BTreeSet::new();
     let mut field_bindings = BTreeMap::new();
-    validate_population_expr(
-        source,
-        entity,
-        filter,
-        root,
-        &mut fields,
-        &mut field_bindings,
-        errors,
-    );
-    (fields, field_bindings)
-}
-
-fn validate_population_expr(
-    source: &crate::contract::StatisticalDatasetSource,
-    entity: &CompiledEntity,
-    filter: &FilterExpr,
-    root: &str,
-    fields: &mut BTreeSet<String>,
-    field_bindings: &mut BTreeMap<String, String>,
-    errors: &mut Vec<Diagnostic>,
-) {
-    match filter {
-        FilterExpr::Binary { left, right, .. } => {
-            validate_population_expr(source, entity, left, root, fields, field_bindings, errors);
-            validate_population_expr(source, entity, right, root, fields, field_bindings, errors);
-        }
-        FilterExpr::Not(filter) | FilterExpr::Group(filter) => {
-            validate_population_expr(source, entity, filter, root, fields, field_bindings, errors);
-        }
-        FilterExpr::Predicate(predicate) => {
-            let api_field = match predicate {
-                FilterPredicate::Compare { field, .. }
-                | FilterPredicate::In { field, .. }
-                | FilterPredicate::Function { field, .. } => field.as_str(),
-            };
-            let Some((field_id, field_type)) = field_by_api_name(entity, api_field) else {
-                errors.push(error(
-                    "breg.statistical-dataset.population-field-unknown",
-                    &format!("{root}.population"),
-                    &source.id,
-                    &format!(
-                        "use a declared API field name instead of `{api_field}` in the population filter"
-                    ),
-                ));
-                return;
-            };
-            fields.insert(field_id.to_owned());
-            field_bindings.insert(api_field.to_owned(), field_id.to_owned());
-            if !population_predicate_valid(predicate, field_type) {
-                errors.push(error(
-                    "breg.statistical-dataset.population-invalid",
-                    &format!("{root}.population"),
-                    &source.id,
-                    &format!(
-                        "use an operator and literal supported by population field `{api_field}`"
-                    ),
-                ));
-            }
-        }
+    for id in &checked.referenced_subjects {
+        let api_name = entity.api_field_name(id).unwrap_or(id.as_str());
+        field_bindings.insert(api_name.to_owned(), id.clone());
     }
-}
-
-fn field_by_api_name<'a>(
-    entity: &'a CompiledEntity,
-    api_name: &str,
-) -> Option<(&'a str, &'a FieldTypeSource)> {
-    entity
-        .stored_fields
-        .iter()
-        .find(|field| field.logical.api_name == api_name)
-        .map(|field| (field.logical.id.as_str(), &field.logical.field_type))
-        .or_else(|| {
-            entity
-                .derived_fields
-                .values()
-                .find(|field| field.logical.api_name == api_name)
-                .map(|field| (field.logical.id.as_str(), &field.logical.field_type))
-        })
-}
-
-fn population_predicate_valid(predicate: &FilterPredicate, field_type: &FieldTypeSource) -> bool {
-    match predicate {
-        FilterPredicate::Compare { op, literal, .. } => {
-            if matches!(literal, Literal::Null) {
-                return matches!(op, ComparisonOp::Eq | ComparisonOp::Ne);
-            }
-            let operator_valid = matches!(op, ComparisonOp::Eq | ComparisonOp::Ne)
-                || matches!(
-                    field_type,
-                    FieldTypeSource::Int64
-                        | FieldTypeSource::Decimal { .. }
-                        | FieldTypeSource::Date
-                        | FieldTypeSource::Timestamp
-                );
-            operator_valid && population_literal_valid(literal, field_type)
-        }
-        FilterPredicate::In { values, .. } => {
-            // The runtime refuses a list that repeats a value, comparing the
-            // text of each literal.
-            let unique = values
-                .iter()
-                .filter_map(population_literal_text)
-                .collect::<BTreeSet<_>>();
-            !values.is_empty()
-                && values
-                    .iter()
-                    .all(|literal| !matches!(literal, Literal::Null))
-                && values
-                    .iter()
-                    .all(|literal| population_literal_valid(literal, field_type))
-                && unique.len() == values.len()
-        }
-        FilterPredicate::Function { literal, .. } => {
-            let Literal::String(value) = literal else {
-                return false;
-            };
-            crate::data::valid_text_search_term(value, field_type)
-        }
-    }
-}
-
-fn population_literal_text(literal: &Literal) -> Option<String> {
-    match literal {
-        Literal::Boolean(value) => Some(value.to_string()),
-        Literal::String(value) | Literal::Integer(value) | Literal::Decimal(value) => {
-            Some(value.clone())
-        }
-        Literal::Null => None,
-    }
-}
-
-fn population_literal_valid(literal: &Literal, field_type: &FieldTypeSource) -> bool {
-    let Some(text) = population_literal_text(literal) else {
-        return false;
-    };
-    let value = match field_type {
-        FieldTypeSource::Boolean => match text.as_str() {
-            "true" => serde_json::Value::Bool(true),
-            "false" => serde_json::Value::Bool(false),
-            _ => return false,
-        },
-        FieldTypeSource::Int64 => match text.parse::<i64>() {
-            Ok(value) if value.to_string() == text => serde_json::Value::Number(value.into()),
-            _ => return false,
-        },
-        _ => serde_json::Value::String(text),
-    };
-    crate::data::validate_field_value(crate::data::FieldValue::Json(&value), field_type)
+    (checked.referenced_subjects, field_bindings)
 }
 
 fn field<'a>(entity: &'a CompiledEntity, id: &str) -> Option<(&'a FieldTypeSource, bool)> {

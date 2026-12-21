@@ -63,7 +63,6 @@ recordTypes:
         projection:
           - facility-code
         when:
-          type: fields
           changed:
             - owner
         handler:
@@ -151,8 +150,9 @@ actions:
     commitGuards:
       targets:
         - input: operator
-          field: status
-          equals: active
+          when:
+            field: status
+            equals: active
   transfer-facility:
     inputs:
       - id: facility

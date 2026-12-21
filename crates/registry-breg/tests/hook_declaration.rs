@@ -42,7 +42,7 @@ fn url_hook() -> Value {
         "phase": "after",
         "trigger": "created",
         "projection": ["label", "region"],
-        "when": {"type": "fields", "afterEquals": {"region": "north"}},
+        "when": {"after": {"field": "region", "equals": "north"}},
         "handler": {"type": "url", "destinationId": "case-operations"}
     })
 }

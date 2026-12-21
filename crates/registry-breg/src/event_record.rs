@@ -428,11 +428,12 @@ impl Checker<'_> {
                 ConstraintSource::Unique {
                     id: Some(candidate),
                     fields,
+                    active_only,
                     when,
-                } if candidate == id => Some((fields, when)),
+                } if candidate == id => Some((fields, *active_only, when)),
                 _ => None,
             });
-        let Some((fields, when)) = unique else {
+        let Some((fields, active_only, when)) = unique else {
             self.error(
                 "breg.event-record.source-event-constraint",
                 path,
@@ -448,7 +449,7 @@ impl Checker<'_> {
         let covers = fields.iter().map(String::as_str).collect::<BTreeSet<_>>()
             == expected.iter().copied().collect::<BTreeSet<_>>()
             && fields.len() == expected.len();
-        if when.is_some() || !covers {
+        if active_only || when.is_some() || !covers {
             let listed = expected
                 .iter()
                 .map(|field| format!("\"{field}\""))
@@ -457,7 +458,9 @@ impl Checker<'_> {
             self.error(
                 "breg.event-record.source-event-constraint",
                 path,
-                format!("constraint \"{id}\" must cover exactly {listed} without \"when\""),
+                format!(
+                    "constraint \"{id}\" must cover exactly {listed} without \"activeOnly\" or \"when\""
+                ),
             );
         }
     }

@@ -139,7 +139,7 @@ fn with_actions(mut project: Value) -> Value {
             "execution":{"mode":"immediate","concurrency":"current-revision"},
             "inputs":[{"id":"membership","type":"reference","target":"membership","required":true,
                        "classification":"internal"}],
-            "commitGuards":{"targets":[{"input":"membership","field":"active","equals":true,
+            "commitGuards":{"targets":[{"input":"membership","when":{"field":"active","equals":true},
                                            "reason":"membership-inactive"}]},
             "plan":{"type":"fixed","effects":[{
                 "id":"membership","target":{"fromInput":"membership"},"operation":"patch",

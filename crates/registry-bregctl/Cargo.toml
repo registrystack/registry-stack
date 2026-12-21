@@ -58,6 +58,7 @@ rcgen.workspace = true
 registry-platform-canonical-json.workspace = true
 registry-platform-config.workspace = true
 registry-platform-oidc.workspace = true
+registry-platform-predicate.workspace = true
 registry-platform-yaml.workspace = true
 registry-rstack-dev.workspace = true
 registry-platform-hooks.workspace = true

@@ -3212,7 +3212,7 @@ mod tests {
             "recordTypes":{"entry": {"primaryDataset":"context-test","route":"entries","mutationMode":"mutable",
                 "fields":[
                     {"id":"level","type":"string","maximumLength":16,"classification":"internal"}],
-                "disclosureConditions":{"hide": {"when":[{"type":"field-equals","field":"level","value":"secret"}],
+                "disclosureConditions":{"hide": {"when":{"field":"level","equals":"secret"},
                     "withhold":"record","exemptProfiles":["officer"]}}}},
             "accessProfiles":{
                 "clerk": {"default":true,"principalClaim":"registry_principal","requiredScopes":["records:write"],

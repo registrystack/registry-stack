@@ -2567,22 +2567,25 @@ fn profile_has_observable_action_target(
             .requires
             .iter()
             .filter(|guard| guard.input == input.id && !guard.revision_unchanged)
-            .map(|guard| guard.field.as_str())
-            .chain(
-                target_lock
-                    .row_boundaries
+            .all(|guard| {
+                guard
+                    .referenced_fields()
                     .iter()
-                    .filter(|boundary| boundary.field != entity.canonical_id.id)
-                    .map(|boundary| boundary.field.as_str()),
-            )
-            .chain(
-                target_lock
-                    .membership_boundaries
-                    .iter()
-                    .filter(|boundary| boundary.field != entity.canonical_id.id)
-                    .map(|boundary| boundary.field.as_str()),
-            )
-            .all(|field| get_profile.readable_fields.contains(field));
+                    .all(|field| get_profile.readable_fields.contains(field))
+            })
+            && target_lock
+                .row_boundaries
+                .iter()
+                .filter(|boundary| boundary.field != entity.canonical_id.id)
+                .map(|boundary| boundary.field.as_str())
+                .chain(
+                    target_lock
+                        .membership_boundaries
+                        .iter()
+                        .filter(|boundary| boundary.field != entity.canonical_id.id)
+                        .map(|boundary| boundary.field.as_str()),
+                )
+                .all(|field| get_profile.readable_fields.contains(field));
         observable && predicate(input, entity, get_profile)
     })
 }

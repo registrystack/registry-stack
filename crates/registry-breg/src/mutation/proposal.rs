@@ -3325,27 +3325,18 @@ impl MutationTransaction {
                 .and_then(|id| Uuid::parse_str(id).ok())
                 .ok_or(MutationError::InvalidRequest)?;
             let (revision, row) = rows[&(guard.entity_id.clone(), id)].clone();
-            let timestamp = registry
-                .entities()
-                .get(&guard.entity_id)
-                .and_then(|entity| entity.fields.get(&guard.field))
-                .is_some_and(|field| {
-                    matches!(
-                        field.field_type,
-                        crate::contract::FieldTypeSource::Timestamp
-                    )
-                });
-            verify_guard(
+            verify_guard_sql(
+                tx,
+                entity_ref_for_guard(registry, &guard.entity_id)?,
                 guard,
                 id,
                 input,
-                &row,
-                timestamp,
                 revision,
                 Some(revision),
                 registry,
                 trusted_now,
-            )?;
+            )
+            .await?;
             guards.insert(guard.input.clone(), (id, revision, row));
         }
         for input_id in crate::commit_evidence::target_fields(&action.commit_evidence).keys() {
@@ -3811,6 +3802,9 @@ impl MutationTransaction {
         frozen: &crate::proposal_workflow::ProposalSnapshot,
         admission: Option<crate::proposal_retention::SubmissionAdmission>,
     ) -> Result<(), MutationError> {
+        if !frozen.requires_current_evaluation_contract() {
+            return Err(MutationError::ProposalEvaluationContractRetired);
+        }
         let trusted_now = time::OffsetDateTime::now_utc();
         let preconditions = frozen.application_preconditions();
         admit_frozen_rules(
@@ -3863,23 +3857,18 @@ impl MutationTransaction {
                 if guard.revision_unchanged && row.record_revision != target.expected_revision {
                     return Err(MutationError::ProposalTargetChanged);
                 }
-                let timestamp = entity.fields.get(&guard.field).is_some_and(|field| {
-                    matches!(
-                        field.field_type,
-                        crate::contract::FieldTypeSource::Timestamp
-                    )
-                });
-                verify_guard(
+                verify_guard_sql(
+                    tx,
+                    entity,
                     guard,
                     id,
                     &input,
-                    &row.data,
-                    timestamp,
                     row.record_revision,
                     Some(target.expected_revision),
                     registry,
                     trusted_now,
                 )
+                .await
                 .map_err(|error| restore_guard_label(error, action))?;
             }
             if let Some(fields) =
@@ -6405,13 +6394,23 @@ fn verify_apply_binding(
     }
     Ok(())
 }
+fn entity_ref_for_guard<'a>(
+    registry: &'a CompiledRegistry,
+    entity_id: &str,
+) -> Result<&'a CompiledEntity, MutationError> {
+    registry
+        .entities()
+        .get(entity_id)
+        .ok_or(MutationError::PreconditionFailed)
+}
+
 #[allow(clippy::too_many_arguments)]
-fn verify_guard(
+async fn verify_guard_sql(
+    tx: &Transaction<'_>,
+    entity: &CompiledEntity,
     guard: &crate::model::CompiledCommitGuard,
     record_id: Uuid,
     input: &Map<String, Value>,
-    row: &Map<String, Value>,
-    timestamp: bool,
     actual_revision: i64,
     expected_revision: Option<i64>,
     registry: &CompiledRegistry,
@@ -6424,7 +6423,11 @@ fn verify_guard(
             Err(MutationError::PreconditionFailed)
         };
     }
-    if crate::commit_guard::guard_matches(guard, input, row, registry, now, timestamp) {
+    if crate::commit_guard::guard_matches_sql_on_locked_row(
+        tx, entity, record_id, guard, input, registry, now, true,
+    )
+    .await?
+    {
         Ok(())
     } else {
         Err(MutationError::ProposalGuardFailed(Box::new(
@@ -6446,7 +6449,7 @@ fn restore_guard_label(error: MutationError, action: &CompiledAction) -> Mutatio
     failure.guard.label = action
         .requires
         .iter()
-        .find(|guard| guard.input == failure.guard.input && guard.field == failure.guard.field)
+        .find(|guard| guard.input == failure.guard.input && guard.when == failure.guard.when)
         .and_then(|guard| guard.label.clone());
     MutationError::ProposalGuardFailed(failure)
 }
@@ -6461,8 +6464,8 @@ fn proposal_read_fields(action: &CompiledAction, entity_id: &str) -> BTreeSet<St
             action
                 .requires
                 .iter()
-                .filter(|guard| guard.entity_id == entity_id && !guard.field.is_empty())
-                .map(|guard| guard.field.clone()),
+                .filter(|guard| guard.entity_id == entity_id)
+                .flat_map(crate::model::CompiledCommitGuard::referenced_fields),
         )
         .collect()
 }
@@ -7910,40 +7913,34 @@ mod commit_guard_date_tests {
         let guard = crate::model::CompiledCommitGuard {
             input: "target".into(),
             reason: None,
-            entity_id: "target".into(),
-            field: "opens-on".into(),
-            equals: None,
-            equals_input: None,
-            revision_unchanged: false,
-            at_least: None,
-            at_most: None,
-            current_date: Some(crate::model::CompiledCurrentDateRelation::OnOrAfter),
             label: None,
-            current_date_offset_days: 0,
-            current_date_offset_months: 0,
-            at_least_input: None,
-            at_most_input: None,
+            entity_id: "target".into(),
+            revision_unchanged: false,
+            when: Some(
+                serde_json::from_value(json!({
+                    "field": "opens-on",
+                    "atLeast": { "today": {} }
+                }))
+                .expect("guard predicate parses"),
+            ),
+            field_types: BTreeMap::from([(
+                "opens-on".to_owned(),
+                crate::contract::FieldTypeSource::Date,
+            )]),
         };
         let late_evening_utc = time::macros::datetime!(2026-10-30 23:30 UTC);
         let check = |opens_on: &str| {
-            verify_guard(
+            crate::commit_guard::guard_matches(
                 &guard,
-                Uuid::nil(),
                 &Map::new(),
                 json!({"opens-on": opens_on}).as_object().unwrap(),
-                false,
-                1,
-                None,
                 &registry,
                 late_evening_utc,
             )
         };
-        assert!(check("2026-10-31").is_ok());
+        assert!(check("2026-10-31"));
         // Colombo is already on 31 October at 23:30 UTC.
-        assert!(matches!(
-            check("2026-10-30"),
-            Err(MutationError::ProposalGuardFailed(_))
-        ));
+        assert!(!check("2026-10-30"));
     }
 }
 

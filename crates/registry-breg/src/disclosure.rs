@@ -15,11 +15,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Map, Value};
 
-use crate::contract::{
-    ConstraintSource, DisclosureWhenPredicate, FieldTypeSource, UniqueWhenPredicate,
-};
-use crate::generated_ddl::{quote_identifier, quote_literal, typed_literal_sql};
+use crate::contract::{ConstraintSource, FieldTypeSource};
+use crate::generated_ddl::{quote_identifier, quote_literal};
 use crate::model::{CompiledDisclosureCondition, CompiledEntity, DisclosureWithhold};
+use crate::predicate::breg_neutral_type;
+use crate::predicate::sql::{render_select_bool_sql, SqlColumnResolver};
+use registry_platform_predicate::{evaluate_expr, EvalContext, PredicateExpr};
 
 /// The profile the record timer runs under. It is never withheld from, so a
 /// timer keeps firing on a record a protected state hides from people.
@@ -89,13 +90,7 @@ impl DisclosurePlan<'_> {
     ) -> Result<bool, DisclosureError> {
         for condition in &self.conditions {
             if matches!(condition.withhold, DisclosureWithhold::Record)
-                && condition.when.iter().all(|predicate| {
-                    let field = match predicate {
-                        DisclosureWhenPredicate::FieldEquals { field, .. }
-                        | DisclosureWhenPredicate::FieldIn { field, .. }
-                        | DisclosureWhenPredicate::FieldIsNull { field }
-                        | DisclosureWhenPredicate::FieldIsNotNull { field } => field,
-                    };
+                && condition.when.subjects().iter().all(|field| {
                     self.entity
                         .fields
                         .get(field)
@@ -198,7 +193,7 @@ impl DisclosurePlan<'_> {
                         || (before.get(field).unwrap_or(&Value::Null) != value
                             && ties.iter().any(|tie| {
                                 tie.contains(field.as_str())
-                                    && tie.iter().any(|member| fields.contains(*member))
+                                    && tie.iter().any(|member| fields.contains(member))
                             }))
                 }),
             };
@@ -239,46 +234,31 @@ impl DisclosurePlan<'_> {
 /// sides, a temporal non-overlap its scope and the valid-time fields, and the
 /// temporal order check the valid-time fields. A single-field constraint, an
 /// encrypted field's unique lookup included, ties nothing to another field.
-fn constraint_ties(entity: &CompiledEntity) -> Vec<BTreeSet<&str>> {
+fn constraint_ties(entity: &CompiledEntity) -> Vec<BTreeSet<String>> {
     let valid_time = || {
         entity
             .fields
             .values()
             .filter(|field| field.valid_time_role.is_some())
-            .map(|field| field.id.as_str())
+            .map(|field| field.id.clone())
     };
     let mut ties = entity
         .constraints
         .values()
         .filter_map(|constraint| match constraint {
-            ConstraintSource::Unique { fields, when, .. } => Some(
-                fields
-                    .iter()
-                    .map(String::as_str)
-                    .chain(
-                        when.iter()
-                            .flatten()
-                            .filter_map(|predicate| match predicate {
-                                UniqueWhenPredicate::FieldEquals { field, .. }
-                                | UniqueWhenPredicate::FieldIsNull { field }
-                                | UniqueWhenPredicate::FieldIsNotNull { field } => {
-                                    Some(field.as_str())
-                                }
-                                UniqueWhenPredicate::ActiveLifecycle {} => None,
-                            }),
-                    )
-                    .collect(),
-            ),
-            ConstraintSource::Compare { left, right, .. } => {
-                Some(BTreeSet::from([left.as_str(), right.as_str()]))
+            ConstraintSource::Unique { fields, when, .. } => {
+                let mut set = fields.iter().cloned().collect::<BTreeSet<_>>();
+                if let Some(expr) = when {
+                    set.extend(expr.subjects());
+                }
+                Some(set)
             }
-            ConstraintSource::TemporalNonOverlap { scope_fields, .. } => Some(
-                scope_fields
-                    .iter()
-                    .map(String::as_str)
-                    .chain(valid_time())
-                    .collect(),
-            ),
+            ConstraintSource::Compare { left, right, .. } => {
+                Some(BTreeSet::from([left.clone(), right.clone()]))
+            }
+            ConstraintSource::TemporalNonOverlap { scope_fields, .. } => {
+                Some(scope_fields.iter().cloned().chain(valid_time()).collect())
+            }
             ConstraintSource::IntRange { .. } | ConstraintSource::Vocabulary { .. } => None,
         })
         .collect::<Vec<_>>();
@@ -288,86 +268,31 @@ fn constraint_ties(entity: &CompiledEntity) -> Vec<BTreeSet<&str>> {
     ties
 }
 
-/// Whether every predicate holds for `state`. A predicate on an absent or null
-/// member is false, except `field-is-null`.
+/// Whether `when` holds for `state`. A test on an absent or null member is
+/// false, except `isNull: true`.
 pub fn when_matches(
     entity: &CompiledEntity,
-    when: &[DisclosureWhenPredicate],
+    when: &PredicateExpr,
     state: &Map<String, Value>,
 ) -> Result<bool, DisclosureError> {
-    for predicate in when {
-        let holds = match predicate {
-            DisclosureWhenPredicate::FieldEquals { field, value } => {
-                match state_value(entity, field, state)? {
-                    Some(actual) => literal_equals(entity, field, &actual, value)?,
-                    None => false,
-                }
-            }
-            DisclosureWhenPredicate::FieldIn { field, values } => {
-                match state_value(entity, field, state)? {
-                    Some(actual) => {
-                        let mut found = false;
-                        for value in values {
-                            if literal_equals(entity, field, &actual, value)? {
-                                found = true;
-                                break;
-                            }
-                        }
-                        found
-                    }
-                    None => false,
-                }
-            }
-            DisclosureWhenPredicate::FieldIsNull { field } => {
-                state_value(entity, field, state)?.is_none()
-            }
-            DisclosureWhenPredicate::FieldIsNotNull { field } => {
-                state_value(entity, field, state)?.is_some()
-            }
+    let mut subject_types = BTreeMap::new();
+    for field in when.subjects() {
+        let Some(compiled) = entity.fields.get(&field) else {
+            return Err(DisclosureError::InvalidState { field });
         };
-        if !holds {
-            return Ok(false);
-        }
-    }
-    Ok(true)
-}
-
-/// The value of `field` in `state`, or `None` when it is absent or null.
-fn state_value(
-    entity: &CompiledEntity,
-    field: &str,
-    state: &Map<String, Value>,
-) -> Result<Option<Value>, DisclosureError> {
-    let invalid = || DisclosureError::InvalidState {
-        field: field.to_owned(),
-    };
-    let Some(compiled) = entity.fields.get(field) else {
-        return Err(invalid());
-    };
-    match state.get(field) {
-        None | Some(Value::Null) => Ok(None),
-        Some(value) => {
-            if literal_matches_type(value, &compiled.field_type) {
-                Ok(Some(value.clone()))
-            } else {
-                Err(invalid())
+        if let Some(value) = state.get(&field) {
+            if !value.is_null() && !literal_matches_type(value, &compiled.field_type) {
+                return Err(DisclosureError::InvalidState { field });
             }
         }
+        subject_types.insert(field, breg_neutral_type(&compiled.field_type));
     }
-}
-
-fn literal_equals(
-    entity: &CompiledEntity,
-    field: &str,
-    actual: &Value,
-    literal: &Value,
-) -> Result<bool, DisclosureError> {
-    if !entity.fields.contains_key(field) {
-        return Err(DisclosureError::InvalidState {
-            field: field.to_owned(),
-        });
-    }
-    Ok(actual == literal)
+    Ok(evaluate_expr(
+        when,
+        &subject_types,
+        state,
+        &EvalContext::empty(),
+    ))
 }
 
 /// Whether `value` has the JSON shape a stored value of `field_type` has.
@@ -397,33 +322,21 @@ fn literal_matches_type(value: &Value, field_type: &FieldTypeSource) -> bool {
 /// panics rather than producing SQL that matches nothing.
 pub fn when_sql(
     entity: &CompiledEntity,
-    when: &[DisclosureWhenPredicate],
+    when: &PredicateExpr,
     column: &dyn Fn(&str) -> String,
 ) -> String {
-    let predicates = when
-        .iter()
-        .map(|predicate| match predicate {
-            DisclosureWhenPredicate::FieldEquals { field, value } => format!(
-                "{} = {}",
-                column(field),
-                typed_literal_sql(value, &entity.fields[field].field_type)
-            ),
-            DisclosureWhenPredicate::FieldIn { field, values } => format!(
-                "{} IN ({})",
-                column(field),
-                values
-                    .iter()
-                    .map(|value| typed_literal_sql(value, &entity.fields[field].field_type))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ),
-            DisclosureWhenPredicate::FieldIsNull { field } => format!("{} IS NULL", column(field)),
-            DisclosureWhenPredicate::FieldIsNotNull { field } => {
-                format!("{} IS NOT NULL", column(field))
-            }
-        })
-        .collect::<Vec<_>>();
-    format!("COALESCE(({}), false)", predicates.join(" AND "))
+    let resolve = |field: &str| {
+        let compiled = entity.fields.get(field)?;
+        Some((column(field), compiled.field_type.clone()))
+    };
+    let resolver = SqlColumnResolver {
+        resolve: &resolve,
+        inputs: None,
+        today: None,
+    };
+    render_select_bool_sql(when, &resolver, 0, true)
+        .expect("validated disclosure condition renders to SQL")
+        .sql
 }
 
 /// The `USING` expression of the restrictive row policy for one `record`
@@ -478,11 +391,11 @@ mod tests {
                         {"id":"age","type":"int64","classification":"internal"},
                         {"id":"phone","type":"string","maximumLength":16,"classification":"internal"}],
               "disclosureConditions":{
-                "hide-record": {"when":[{"type":"field-equals","field":"level","value":"secret"}],
+                "hide-record": {"when":{"field":"level","equals":"secret"},
                  "withhold":"record","exemptProfiles":["officer"]},
-                "hide-history": {"when":[{"type":"field-is-not-null","field":"age"}],
+                "hide-history": {"when":{"field":"age","isNull":false},
                  "withhold":"history","exemptProfiles":["officer"]},
-                "hide-phone": {"when":[{"type":"field-in","field":"level","values":["a","b"]}],
+                "hide-phone": {"when":{"field":"level","in":["a","b"]},
                  "withhold":"fields","fields":["phone"],"exemptProfiles":["officer"]}}}},
             "accessProfiles":{
               "registrar": {"default":true,"principalClaim":"p","requiredScopes":"unrestricted","permissions":{"records":[
@@ -613,7 +526,7 @@ mod tests {
         let mut constraints = vec![
             json!({"id":"group-phone","type":"unique","fields":["group","phone"]}),
             json!({"id":"active-phone","type":"unique","fields":["phone"],
-                "when":[{"type":"field-equals","field":"status","value":"active"}]}),
+                "when":{"field":"status","equals":"active"}}),
             json!({"id":"floor-ceiling","type":"compare","left":"floor","operator":"less-than","right":"ceiling"}),
         ];
         if non_overlap {
@@ -639,7 +552,7 @@ mod tests {
               "temporal":{"startField":"valid-from","endField":"valid-to"},
               "constraints":constraints,
               "disclosureConditions":{
-                "hide-contact": {"when":[{"type":"field-equals","field":"level","value":"a"}],
+                "hide-contact": {"when":{"field":"level","equals":"a"},
                  "withhold":"fields","fields":["phone","ceiling","valid-to"],"exemptProfiles":["officer"]}}}},
             "accessProfiles":{
               "registrar": {"default":true,"principalClaim":"p","requiredScopes":"unrestricted","permissions":{"records":[grant.clone()]}},
@@ -740,10 +653,7 @@ mod tests {
             .expect("the unit project declares hide-record")
             .when;
         let sql = when_sql(&entity, when, &|field| format!("\"{field}\""));
-        assert!(
-            sql.starts_with("COALESCE((") && sql.ends_with("), false)"),
-            "{sql}"
-        );
+        assert!(sql.starts_with('(') && sql.ends_with(") IS TRUE"), "{sql}");
     }
 
     #[cfg(feature = "runtime")]

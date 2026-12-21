@@ -112,10 +112,10 @@ pub fn project_source() -> Value {
                 {"id": "email-address", "type": "string", "maximumLength": 128, "classification": "internal"},
                 {"id": "phone-number", "type": "string", "maximumLength": 32, "classification": "internal"}],
              "disclosureConditions": {
-                "hide-contacts": {"when": [{"type": "field-in", "field": "protection-level", "values": ["protected", "substitute-address"]}],
+                "hide-contacts": {"when": {"field": "protection-level", "in": ["protected", "substitute-address"]},
                  "withhold": "fields", "fields": ["email-address", "phone-number"],
                  "exemptProfiles": [PROTECTION_OFFICER, EMERGENCY_REGISTRAR]},
-                "hide-history": {"when": [{"type": "field-equals", "field": "history-protected", "value": true}],
+                "hide-history": {"when": {"field": "history-protected", "equals": true},
                  "withhold": "history", "exemptProfiles": [PROTECTION_OFFICER]}}},
             "residence": {"primaryDataset": "test-dataset", "route": "residences",
              "mutationMode": "mutable", "classification": "internal",
@@ -124,7 +124,7 @@ pub fn project_source() -> Value {
                 {"id": "protection-level", "type": "string", "maximumLength": 32, "classification": "internal"},
                 {"id": "address", "type": "string", "maximumLength": 128, "classification": "internal"}],
              "disclosureConditions": {
-                "hide-residence": {"when": [{"type": "field-in", "field": "protection-level", "values": ["protected", "substitute-address"]}],
+                "hide-residence": {"when": {"field": "protection-level", "in": ["protected", "substitute-address"]},
                  "withhold": "record",
                  "exemptProfiles": [PROTECTION_OFFICER, EMERGENCY_REGISTRAR]}}},
             "name-usage": {"primaryDataset": "test-dataset", "route": "name-usages",
@@ -135,8 +135,8 @@ pub fn project_source() -> Value {
                 {"id": "old-name", "type": "string", "maximumLength": 64, "classification": "internal"},
                 {"id": "closed-on", "type": "date", "classification": "internal"}],
              "disclosureConditions": {
-                "hide-closed-name": {"when": [{"type": "field-is-not-null", "field": "closed-on"},
-                          {"type": "field-in", "field": "protection-level", "values": ["protected", "substitute-address"]}],
+                "hide-closed-name": {"when": {"allOf": [{"field": "closed-on", "isNull": false},
+                          {"field": "protection-level", "in": ["protected", "substitute-address"]}]},
                  "withhold": "record", "exemptProfiles": [PROTECTION_OFFICER]}}}},
         "accessProfiles": {
             REGISTRAR: profile(true, false),

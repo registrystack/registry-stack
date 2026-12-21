@@ -492,7 +492,9 @@ accessProfiles:
 statisticalDatasets:
   monthly-discharge-reports:
     recordType: discharge-report
-    population: substanceCode ne null
+    population:
+      field: substance-code
+      isNull: false
     period:
       type: flow
       field: period-start
@@ -509,7 +511,9 @@ statisticalDatasets:
         type: each-record
   monthly-valid-permits-temporal:
     recordType: permit
-    population: permitType ne null
+    population:
+      field: permit-type
+      isNull: false
     period:
       type: stock
       granularity: month
@@ -526,7 +530,9 @@ statisticalDatasets:
         type: each-record
   monthly-valid-permits-fields:
     recordType: permit
-    population: permitType ne null
+    population:
+      field: permit-type
+      isNull: false
     period:
       type: stock
       granularity: month

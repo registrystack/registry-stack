@@ -231,20 +231,25 @@ actions:
     commitGuards:
       targets:
         - input: invitation
-          field: status
-          equals: open
+          when:
+            field: status
+            equals: open
         - input: invitation
-          field: code-digest
-          equalsFromInput: code-digest
+          when:
+            field: code-digest
+            equals: {input: code-digest}
         - input: invitation
-          field: party
-          equalsFromInput: party
+          when:
+            field: party
+            equals: {input: party}
         - input: invitation
-          field: mandate-until
-          equalsFromInput: mandate-until
+          when:
+            field: mandate-until
+            equals: {input: mandate-until}
         - input: invitation
-          field: redeemable-until
-          currentDate: on-or-after
+          when:
+            field: redeemable-until
+            atLeast: {today: {}}
     plan:
       type: fixed
       effects:
@@ -284,8 +289,9 @@ actions:
     commitGuards:
       targets:
         - input: invitation
-          field: status
-          equals: open
+          when:
+            field: status
+            equals: open
     plan:
       type: fixed
       effects:
@@ -312,8 +318,9 @@ actions:
     commitGuards:
       targets:
         - input: delegation
-          field: active
-          equals: true
+          when:
+            field: active
+            equals: true
     plan:
       type: fixed
       effects:

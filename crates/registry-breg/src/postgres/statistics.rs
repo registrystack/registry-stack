@@ -3153,6 +3153,12 @@ fn document_for_tables(
     exact: Option<ExactDocument>,
 ) -> Result<StatisticsDocument, StatisticsServiceError> {
     let domains = dimensions(dataset);
+    let population_value = serde_json::to_value(&dataset.population)
+        .map_err(|_| StatisticsServiceError::Unavailable)?;
+    let population_bytes =
+        canonicalize_json(&population_value).map_err(|_| StatisticsServiceError::Unavailable)?;
+    let population = String::from_utf8(population_bytes)
+        .map_err(|_| StatisticsServiceError::Unavailable)?;
     Ok(StatisticsDocument {
         format: STATISTICS_DOCUMENT_FORMAT_V2.to_owned(),
         dataset: DatasetDocument {
@@ -3161,7 +3167,7 @@ fn document_for_tables(
             measures: dataset.measures.clone(),
             period_kind: period_kind(dataset),
             granularity: granularity(dataset),
-            population: dataset.population.clone(),
+            population,
             definition_digest: dataset.definition_digest.clone(),
         },
         periods: periods.iter().map(PeriodDocument::from).collect(),

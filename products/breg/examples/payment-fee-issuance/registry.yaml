@@ -419,51 +419,55 @@ actions:
     commitGuards:
       targets:
         - input: bill
-          field: payment-state
-          equals: due-unbound
+          when:
+            field: payment-state
+            equals: due-unbound
           reason: bill-not-due-unbound
         - input: bill
-          field: bill-version
-          equalsFromInput: bill-version
-        - input: bill
-          field: bill-digest
-          equalsFromInput: bill-digest
-        - input: bill
-          field: institution-id
-          equalsFromInput: institution-id
-        - input: bill
-          field: service-id
-          equalsFromInput: service-id
-        - input: bill
-          field: request-id
-          equalsFromInput: request-id
-        - input: bill
-          field: tariff-id
-          equalsFromInput: tariff-id
-        - input: bill
-          field: tariff-version
-          equalsFromInput: tariff-version
-        - input: bill
-          field: tariff-digest
-          equalsFromInput: tariff-digest
-        - input: bill
-          field: payer-id
-          equalsFromInput: payer-id
-        - input: bill
-          field: payer-financial-address
-          equalsFromInput: payer-financial-address
-        - input: bill
-          field: amount-minor
-          equalsFromInput: amount-minor
-        - input: bill
-          field: currency
-          equalsFromInput: currency
-        - input: bill
-          field: currency-scale
-          equalsFromInput: currency-scale
-        - input: bill
-          field: simulation
-          equalsFromInput: simulation
+          when:
+            allOf:
+              - field: bill-version
+                equals:
+                  input: bill-version
+              - field: bill-digest
+                equals:
+                  input: bill-digest
+              - field: institution-id
+                equals:
+                  input: institution-id
+              - field: service-id
+                equals:
+                  input: service-id
+              - field: request-id
+                equals:
+                  input: request-id
+              - field: tariff-id
+                equals:
+                  input: tariff-id
+              - field: tariff-version
+                equals:
+                  input: tariff-version
+              - field: tariff-digest
+                equals:
+                  input: tariff-digest
+              - field: payer-id
+                equals:
+                  input: payer-id
+              - field: payer-financial-address
+                equals:
+                  input: payer-financial-address
+              - field: amount-minor
+                equals:
+                  input: amount-minor
+              - field: currency
+                equals:
+                  input: currency
+              - field: currency-scale
+                equals:
+                  input: currency-scale
+              - field: simulation
+                equals:
+                  input: simulation
     plan:
       type: fixed
       effects:
@@ -524,29 +528,33 @@ actions:
     commitGuards:
       targets:
         - input: bill
-          field: payment-state
-          equals: attempt-bound
+          when:
+            field: payment-state
+            equals: attempt-bound
           reason: bill-not-attempt-bound
         - input: bill
-          field: bill-version
-          equalsFromInput: bill-version
+          when:
+            allOf:
+              - field: bill-version
+                equals:
+                  input: bill-version
+              - field: bill-digest
+                equals:
+                  input: bill-digest
+              - field: payment-attempt-id
+                equals:
+                  input: payment-attempt-id
+              - field: provider-binding-revision
+                equals:
+                  input: provider-binding-revision
+              - field: simulation
+                equals: true
         - input: bill
-          field: bill-digest
-          equalsFromInput: bill-digest
-        - input: bill
-          field: payment-attempt-id
-          equalsFromInput: payment-attempt-id
-        - input: bill
-          field: provider-binding-revision
-          equalsFromInput: provider-binding-revision
-        - input: bill
-          field: payer-decision
-          isNull: true
+          when:
+            field: payer-decision
+            isNull: true
           reason: decision-already-recorded
           label: A payer decision is already recorded. Read the bound bill before retrying.
-        - input: bill
-          field: simulation
-          equals: true
     plan:
       type: fixed
       effects:
@@ -678,65 +686,72 @@ actions:
     commitGuards:
       targets:
         - input: bill
-          field: payment-state
-          equals: attempt-bound
+          when:
+            field: payment-state
+            equals: attempt-bound
           reason: bill-not-attempt-bound
         - input: bill
-          field: bill-version
-          equalsFromInput: bill-version
+          when:
+            allOf:
+              - field: bill-version
+                equals:
+                  input: bill-version
+              - field: bill-digest
+                equals:
+                  input: bill-digest
+              - field: institution-id
+                equals:
+                  input: institution-id
+              - field: service-id
+                equals:
+                  input: service-id
+              - field: request-id
+                equals:
+                  input: request-id
+              - field: tariff-id
+                equals:
+                  input: tariff-id
+              - field: tariff-version
+                equals:
+                  input: tariff-version
+              - field: tariff-digest
+                equals:
+                  input: tariff-digest
+              - field: payer-id
+                equals:
+                  input: payer-id
+              - field: payer-financial-address
+                equals:
+                  input: payer-financial-address
+              - field: amount-minor
+                equals:
+                  input: amount-minor
+              - field: currency
+                equals:
+                  input: currency
+              - field: currency-scale
+                equals:
+                  input: currency-scale
+              - field: simulation
+                equals:
+                  input: simulation
+              - field: payment-attempt-id
+                equals:
+                  input: payment-attempt-id
+              - field: provider-binding-revision
+                equals:
+                  input: provider-binding-revision
         - input: bill
-          field: bill-digest
-          equalsFromInput: bill-digest
-        - input: bill
-          field: institution-id
-          equalsFromInput: institution-id
-        - input: bill
-          field: service-id
-          equalsFromInput: service-id
-        - input: bill
-          field: request-id
-          equalsFromInput: request-id
-        - input: bill
-          field: tariff-id
-          equalsFromInput: tariff-id
-        - input: bill
-          field: tariff-version
-          equalsFromInput: tariff-version
-        - input: bill
-          field: tariff-digest
-          equalsFromInput: tariff-digest
-        - input: bill
-          field: payer-id
-          equalsFromInput: payer-id
-        - input: bill
-          field: payer-financial-address
-          equalsFromInput: payer-financial-address
-        - input: bill
-          field: amount-minor
-          equalsFromInput: amount-minor
-        - input: bill
-          field: currency
-          equalsFromInput: currency
-        - input: bill
-          field: currency-scale
-          equalsFromInput: currency-scale
-        - input: bill
-          field: simulation
-          equalsFromInput: simulation
-        - input: bill
-          field: payment-attempt-id
-          equalsFromInput: payment-attempt-id
-        - input: bill
-          field: provider-binding-revision
-          equalsFromInput: provider-binding-revision
-        - input: bill
-          field: payer-decision
-          equalsFromInput: payer-decision
+          when:
+            field: payer-decision
+            equals:
+              input: payer-decision
           reason: payer-decision-required
           label: Check the recorded cancellation or decline for this attempt before requesting a successor.
         - input: bill
-          field: successor-bill
-          isNull: true
+          when:
+            field: successor-bill
+            isNull: true
           reason: successor-already-exists
           label: Read the linked successor and resume that bill.
     plan:
@@ -924,60 +939,65 @@ actions:
     commitGuards:
       targets:
         - input: bill
-          field: payment-state
-          equals: attempt-bound
+          when:
+            field: payment-state
+            equals: attempt-bound
           reason: bill-not-attempt-bound
         - input: bill
-          field: bill-version
-          equalsFromInput: bill-version
+          when:
+            allOf:
+              - field: bill-version
+                equals:
+                  input: bill-version
+              - field: bill-digest
+                equals:
+                  input: bill-digest
+              - field: institution-id
+                equals:
+                  input: institution-id
+              - field: service-id
+                equals:
+                  input: service-id
+              - field: request-id
+                equals:
+                  input: request-id
+              - field: tariff-id
+                equals:
+                  input: tariff-id
+              - field: tariff-version
+                equals:
+                  input: tariff-version
+              - field: tariff-digest
+                equals:
+                  input: tariff-digest
+              - field: payer-id
+                equals:
+                  input: payer-id
+              - field: payer-financial-address
+                equals:
+                  input: payer-financial-address
+              - field: amount-minor
+                equals:
+                  input: amount-minor
+              - field: currency
+                equals:
+                  input: currency
+              - field: currency-scale
+                equals:
+                  input: currency-scale
+              - field: simulation
+                equals:
+                  input: simulation
+              - field: payment-attempt-id
+                equals:
+                  input: payment-attempt-id
+              - field: provider-binding-revision
+                equals:
+                  input: provider-binding-revision
         - input: bill
-          field: bill-digest
-          equalsFromInput: bill-digest
-        - input: bill
-          field: institution-id
-          equalsFromInput: institution-id
-        - input: bill
-          field: service-id
-          equalsFromInput: service-id
-        - input: bill
-          field: request-id
-          equalsFromInput: request-id
-        - input: bill
-          field: tariff-id
-          equalsFromInput: tariff-id
-        - input: bill
-          field: tariff-version
-          equalsFromInput: tariff-version
-        - input: bill
-          field: tariff-digest
-          equalsFromInput: tariff-digest
-        - input: bill
-          field: payer-id
-          equalsFromInput: payer-id
-        - input: bill
-          field: payer-financial-address
-          equalsFromInput: payer-financial-address
-        - input: bill
-          field: amount-minor
-          equalsFromInput: amount-minor
-        - input: bill
-          field: currency
-          equalsFromInput: currency
-        - input: bill
-          field: currency-scale
-          equalsFromInput: currency-scale
-        - input: bill
-          field: simulation
-          equalsFromInput: simulation
-        - input: bill
-          field: payment-attempt-id
-          equalsFromInput: payment-attempt-id
-        - input: bill
-          field: provider-binding-revision
-          equalsFromInput: provider-binding-revision
-        - input: bill
-          field: payer-decision
-          isNull: true
+          when:
+            field: payer-decision
+            isNull: true
           reason: decision-already-recorded
           label: A payer decision is already recorded. Read the bound bill before retrying.
     plan:
@@ -1036,39 +1056,36 @@ actions:
     commitGuards:
       targets:
         - input: bill
-          field: payment-state
-          equals: paid
+          when:
+            field: payment-state
+            equals: paid
           reason: exact-receipt-required
         - input: bill
-          field: bill-version
-          equalsFromInput: bill-version
-        - input: bill
-          field: request-id
-          equalsFromInput: request-id
-        - input: bill
-          field: payment-receipt-id
-          equalsFromInput: payment-receipt-id
-        - input: bill
-          field: tariff-id
-          equals: synthetic-licence-fee
-        - input: bill
-          field: tariff-version
-          equals: 1
-        - input: bill
-          field: tariff-digest
-          equals: cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
-        - input: bill
-          field: amount-minor
-          equals: 2500
-        - input: bill
-          field: currency
-          equals: USD
-        - input: bill
-          field: currency-scale
-          equals: 2
-        - input: bill
-          field: simulation
-          equals: true
+          when:
+            allOf:
+              - field: bill-version
+                equals:
+                  input: bill-version
+              - field: request-id
+                equals:
+                  input: request-id
+              - field: payment-receipt-id
+                equals:
+                  input: payment-receipt-id
+              - field: tariff-id
+                equals: synthetic-licence-fee
+              - field: tariff-version
+                equals: 1
+              - field: tariff-digest
+                equals: cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+              - field: amount-minor
+                equals: 2500
+              - field: currency
+                equals: USD
+              - field: currency-scale
+                equals: 2
+              - field: simulation
+                equals: true
     plan:
       type: fixed
       effects:

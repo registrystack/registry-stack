@@ -1384,7 +1384,7 @@ fn compiled_bound_writer_registry() -> CompiledRegistry {
                 {"id": "family-name", "type": "string", "maximumLength": 64, "classification": "internal"},
                 {"id": "protected", "type": "boolean", "classification": "internal"},
                 {"id": "phone", "type": "string", "maximumLength": 32, "classification": "internal"}],
-            "disclosureConditions": {"hide-phone": {"when": [{"type": "field-equals", "field": "protected", "value": true}],
+            "disclosureConditions": {"hide-phone": {"when": {"field": "protected", "equals": true},
                 "withhold": "fields", "fields": ["phone"], "exemptProfiles": ["officer"]}}}},
         "actions": {
             "set-person-phone": {"inputs": inputs, "plan": plan,
@@ -1574,7 +1574,7 @@ fn compiled_record_condition_writer_registry(
     });
     if bound_condition {
         source["recordTypes"]["person"]["disclosureConditions"] = json!({
-            "hide-protected": {"when": [{"type": "field-equals", "field": "protected", "value": true}],
+            "hide-protected": {"when": {"field": "protected", "equals": true},
                 "withhold": "record", "exemptProfiles": ["officer"]}
         });
     }
@@ -2590,7 +2590,7 @@ fn availability_400_documents_access_reason_required_only_when_reachable() {
 
     // Positive vs negative on non-revision commit guard field readability.
     let email_guard = Some(json!({
-        "targets": [{"input": "contact", "field": "email", "equals": "old@example.gov"}]
+        "targets": [{"input": "contact", "when": {"field": "email", "equals": "old@example.gov"}}]
     }));
     let readable_guard = compile_availability_access_reason_registry(
         "reason-editor",
@@ -2925,7 +2925,7 @@ fn jurisdiction_row_boundary() -> Value {
 }
 
 fn email_commit_guard() -> Value {
-    json!({"targets": [{"input": "contact", "field": "email", "equals": "old@example.gov"}]})
+    json!({"targets": [{"input": "contact", "when": {"field": "email", "equals": "old@example.gov"}}]})
 }
 
 fn encrypted_contact_source() -> Value {
@@ -3156,7 +3156,7 @@ fn immediate_action_412_documents_guard_failed_only_for_observable_field_guards(
             "required": true, "classification": "internal"
         }));
     two_target["actions"]["update-contact-email"]["commitGuards"] = json!({
-        "targets": [{"input": "audit", "field": "status", "equals": "open"}]
+        "targets": [{"input": "audit", "when": {"field": "status", "equals": "open"}}]
     });
     two_target["accessProfiles"]["directory-editor"]["permissions"]["actions"][0]["targets"]
         .as_array_mut()
@@ -3190,7 +3190,7 @@ fn timer_contact_source(
         ]);
     source["recordTypes"]["contact"]["timers"] = json!([{
         "id": "activate", "at": "activates-at",
-        "when": {"type": "fields", "equals": {predicate_field: "ready"}},
+        "when": {"field": predicate_field, "equals": "ready"},
         "invoke": "activate-contact", "input": {"contact": {"fromRecordId": true}}
     }]);
     source["timerGrants"] = json!([{"recordType": "contact", "timer": "activate"}]);

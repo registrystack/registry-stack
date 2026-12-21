@@ -105,7 +105,7 @@ pub(super) fn project() -> Value {
         "close-facility": {
             "execution":{"mode":"immediate","concurrency":"current-revision"},
             "inputs":[reference("facility","facility",true)],
-            "commitGuards":{"targets":[{"input":"facility","field":"label","equals":"open",
+            "commitGuards":{"targets":[{"input":"facility","when":{"field":"label","equals":"open"},
                 "reason":"facility-not-open"}]},
             "plan":{"type":"fixed","effects":[{"id":"close","target":{"fromInput":"facility"},
                 "operation":"patch","set":{"label":{"value":"closed"}}}]}
@@ -131,7 +131,7 @@ pub(super) fn project() -> Value {
     project["actions"]["retire-membership-and-register"] = json!({
         "execution":{"mode":"immediate","concurrency":"current-revision"},
         "inputs":[reference("organization","organization",true), reference("membership","membership",true), label()],
-        "commitGuards":{"targets":[{"input":"membership","field":"active","equals":true}]},
+        "commitGuards":{"targets":[{"input":"membership","when":{"field":"active","equals":true}}]},
         "plan":{"type":"fixed","effects":[
             {"id":"register","target":{"recordType":"facility"},"operation":"create",
              "set":{"organization":{"fromInput":"organization"},"label":{"fromInput":"label"}}},
@@ -325,7 +325,7 @@ pub(super) fn steward_project() -> Value {
         "execution":{"mode":"immediate","concurrency":"current-revision"},
         "inputs":[{"id":"membership","type":"reference","target":"membership","required":true,
                    "classification":"internal"}],
-        "commitGuards":{"targets":[{"input":"membership","field":"active","equals":true,
+        "commitGuards":{"targets":[{"input":"membership","when":{"field":"active","equals":true},
                                            "reason":"membership-inactive"}]},
         "plan":{"type":"fixed","effects":[{
             "id":"membership","target":{"fromInput":"membership"},"operation":"patch",

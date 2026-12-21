@@ -767,7 +767,7 @@ fn check_refuses_invalid_disclosure_conditions_with_a_next_step() {
         .unwrap()
         .to_json_value();
     source["recordTypes"]["contact"]["disclosureConditions"] = json!({"hide-contact": {
-        "when": [{"type": "field-equals", "field": "jurisdiction", "value": "protected"}],
+        "when": {"field": "jurisdiction", "equals": "protected"},
         "withhold": "fields",
         "fields": ["email"],
         "exemptProfiles": ["no-such-profile"]
@@ -808,7 +808,7 @@ fn check_refuses_a_record_condition_on_a_consent_record_with_a_next_step() {
         .unwrap()
         .to_json_value();
     source["recordTypes"]["consent-decision"]["disclosureConditions"] = json!({"hide-withdrawn": {
-        "when": [{"type": "field-equals", "field": "decision", "value": "withdrawn"}],
+        "when": {"field": "decision", "equals": "withdrawn"},
         "withhold": "record",
         "exemptProfiles": ["steward"]
     }});
@@ -890,7 +890,7 @@ fn check_warns_of_a_unique_withheld_field_and_accepts_it() {
     }));
     contact["constraints"] = json!([{"type": "unique", "fields": ["phone"]}]);
     contact["disclosureConditions"] = json!({"hide-phone": {
-        "when": [{"type": "field-equals", "field": "jurisdiction", "value": "protected"}],
+        "when": {"field": "jurisdiction", "equals": "protected"},
         "withhold": "fields",
         "fields": ["phone"],
         "exemptProfiles": ["directory-editor"]
@@ -988,7 +988,7 @@ fn check_warns_when_a_record_condition_binds_a_refresh_profile() {
     assert!(licence.get("disclosureConditions").is_none());
     licence["disclosureConditions"] = json!({
         "hide-protected": {
-            "when": [{"type": "field-equals", "field": "jurisdiction", "value": "protected"}],
+            "when": {"field": "jurisdiction", "equals": "protected"},
             "withhold": "record",
             "exemptProfiles": ["fixture-editor", "staff-refresh"]
         }
@@ -2090,7 +2090,7 @@ recordTypes:
     timers:
       - id: activate
         at: activates-at
-        when: {type: fields, equals: {active: false}}
+        when: {field: active, equals: false}
         invoke: activate-entry
         input:
           entry: {fromRecordId: true}
@@ -2674,8 +2674,23 @@ fn bregctl(arguments: &[&str]) -> Output {
 
 #[cfg(unix)]
 fn bregctl_with_umask(mask: &str, arguments: &[&str]) -> Output {
-    Command::new("/bin/sh")
-        .args(["-c", r#"umask "$1"; shift; exec "$@""#, "bregctl", mask])
+    let mut command = Command::new("/bin/sh");
+    #[cfg(target_os = "macos")]
+    {
+        let dyld = std::env::var("DYLD_LIBRARY_PATH").unwrap_or_default();
+        let dyld_fallback = std::env::var("DYLD_FALLBACK_LIBRARY_PATH").unwrap_or_default();
+        command.args([
+            "-c",
+            r#"umask "$1"; d="$2"; f="$3"; shift 3; if [ -n "$d" ]; then export DYLD_LIBRARY_PATH="$d"; fi; if [ -n "$f" ]; then export DYLD_FALLBACK_LIBRARY_PATH="$f"; fi; exec "$@""#,
+            "bregctl",
+            mask,
+            &dyld,
+            &dyld_fallback,
+        ]);
+    }
+    #[cfg(not(target_os = "macos"))]
+    command.args(["-c", r#"umask "$1"; shift; exec "$@""#, "bregctl", mask]);
+    command
         .arg(env!("CARGO_BIN_EXE_bregctl"))
         .args(arguments)
         .env_remove("REGISTRY_STACK_POSTURE")
@@ -7655,8 +7670,7 @@ fn explain_actions_reports_reference_acceptance_conditions() {
     let requirement = &action["commitGuards"][0];
     assert_eq!(requirement["input"], "register");
     assert_eq!(requirement["recordType"], "register");
-    assert_eq!(requirement["field"], "active");
-    assert_eq!(requirement["equals"], true);
+    assert_eq!(requirement["when"], serde_json::json!({"field": "active", "equals": true}));
     assert_eq!(action["plan"]["actionPlan"]["kind"], "rhai");
     assert!(action["plan"]["actionPlan"].get("scriptSource").is_none());
     assert!(!String::from_utf8(output.stdout)

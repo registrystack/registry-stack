@@ -5,8 +5,8 @@ use crate::contract::{ActionInputSource, FieldTypeSource};
 use crate::diagnostics::Diagnostic;
 use crate::model::{CompiledEntity, CompiledField};
 use registry_platform_predicate::{
-    typecheck, CheckedPredicate, InputSpec, NeutralType, PredicateDiagnostic, PredicateExpr,
-    SiteProfile, SubjectCatalog, SubjectSpec,
+    typecheck, CheckedPredicate, FieldOperator, InputSpec, NeutralType, Operand,
+    PredicateDiagnostic, PredicateExpr, SiteProfile, SubjectCatalog, SubjectSpec,
 };
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -159,6 +159,83 @@ fn map_diagnostics(diags: Vec<PredicateDiagnostic>, errors: &mut Vec<Diagnostic>
     }
 }
 
+fn check_input_domain_compatibility(
+    expr: &PredicateExpr,
+    fields: &BTreeMap<String, CompiledField>,
+    inputs: &[ActionInputSource],
+    base_path: &str,
+    errors: &mut Vec<Diagnostic>,
+) {
+    match expr {
+        PredicateExpr::AllOf(items) | PredicateExpr::AnyOf(items) => {
+            for item in items {
+                check_input_domain_compatibility(item, fields, inputs, base_path, errors);
+            }
+        }
+        PredicateExpr::Not(inner) => {
+            check_input_domain_compatibility(inner, fields, inputs, base_path, errors);
+        }
+        PredicateExpr::Test(test) => {
+            let input_id = match &test.operator {
+                FieldOperator::Equals(Operand::Input(id))
+                | FieldOperator::AtLeast(Operand::Input(id))
+                | FieldOperator::AtMost(Operand::Input(id))
+                | FieldOperator::LessThan(Operand::Input(id))
+                | FieldOperator::GreaterThan(Operand::Input(id)) => id,
+                _ => return,
+            };
+            let Some(field) = fields.get(&test.subject) else {
+                return;
+            };
+            let Some(input) = inputs.iter().find(|entry| entry.id == *input_id) else {
+                return;
+            };
+            match (&field.field_type, &input.field_type) {
+                (
+                    FieldTypeSource::Reference {
+                        target: f_target, ..
+                    },
+                    FieldTypeSource::Reference {
+                        target: i_target, ..
+                    },
+                ) if f_target != i_target => {
+                    errors.push(Diagnostic::error(
+                        "predicate.input-type",
+                        base_path,
+                        "reference input must target the same record type as the guarded field",
+                    ));
+                }
+                (
+                    FieldTypeSource::VocabularyCode {
+                        vocabulary: f_vocab,
+                        values: f_values,
+                    },
+                    FieldTypeSource::VocabularyCode {
+                        vocabulary: i_vocab,
+                        values: i_values,
+                    },
+                ) if f_vocab != i_vocab || !i_values.iter().all(|v| f_values.contains(v)) => {
+                    errors.push(Diagnostic::error(
+                        "predicate.input-type",
+                        base_path,
+                        "vocabulary input must share the guarded field's vocabulary and values",
+                    ));
+                }
+                (FieldTypeSource::VocabularyCode { .. }, other)
+                    if !matches!(other, FieldTypeSource::VocabularyCode { .. }) =>
+                {
+                    errors.push(Diagnostic::error(
+                        "predicate.input-type",
+                        base_path,
+                        "vocabulary field must be compared with a vocabulary input",
+                    ));
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
 pub fn check_guard_when(
     expr: &PredicateExpr,
     entity: &CompiledEntity,
@@ -176,6 +253,13 @@ pub fn check_guard_when(
                 &checked,
                 &entity.fields,
                 &derived,
+                base_path,
+                errors,
+            );
+            check_input_domain_compatibility(
+                &checked.expr,
+                &entity.fields,
+                inputs,
                 base_path,
                 errors,
             );

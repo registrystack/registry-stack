@@ -2539,7 +2539,7 @@ fn disclosure_harness() -> Harness {
     let source = PROJECT
         .replace(
             "      - {id: jurisdiction, type: string, required: true, maximumLength: 32, classification: internal}\n  protected-note:",
-            "      - {id: jurisdiction, type: string, required: true, maximumLength: 32, classification: internal}\n      - {id: memo, type: string, maximumLength: 100, classification: internal}\n    disclosureConditions:\n      hide-memo:\n        when: [{type: field-equals, field: label, value: sealed}]\n        withhold: fields\n        fields: [memo]\n        exemptProfiles: [caseworker]\n      hide-case:\n        when: [{type: field-equals, field: label, value: closed}]\n        withhold: record\n        exemptProfiles: [caseworker]\n  protected-note:",
+            "      - {id: jurisdiction, type: string, required: true, maximumLength: 32, classification: internal}\n      - {id: memo, type: string, maximumLength: 100, classification: internal}\n    disclosureConditions:\n      hide-memo:\n        when: {field: label, equals: sealed}\n        withhold: fields\n        fields: [memo]\n        exemptProfiles: [caseworker]\n      hide-case:\n        when: {field: label, equals: closed}\n        withhold: record\n        exemptProfiles: [caseworker]\n  protected-note:",
         )
         .replace(
             "          readableFields: [label]\n          filterableFields: [label]\n          sortableFields: [label]",
@@ -4463,7 +4463,7 @@ recordTypes:
 statisticalDatasets:
   entries-by-bucket:
     recordType: entry
-    population: "active eq true"
+    population: {field: active, equals: true}
     period: {type: flow, field: valid-from, granularity: month, firstPeriod: "2025-01"}
     dimensions: [bucket]
     disclosure: {type: minimum-count-and-rounding, minimumCount: 5, roundingBase: 5, contributor: {type: each-record}}

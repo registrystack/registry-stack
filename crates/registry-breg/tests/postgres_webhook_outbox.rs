@@ -741,10 +741,9 @@ fn compiled_registry() -> registry_breg::CompiledRegistry {
               "phase": "after",
               "id":"case-label-changed","trigger":"patched","projection":["label"],
               "when":{
-                "type":"fields",
                 "changed":["label"],
-                "beforeEquals":{"label":"first"},
-                "afterEquals":{"restricted_note":"restricted-projection-canary"}
+                "before":{"field":"label","equals":"first"},
+                "after":{"field":"restricted_note","equals":"restricted-projection-canary"}
               },
               "handler":{"type":"url","destinationId":"case-operations"}
             }]

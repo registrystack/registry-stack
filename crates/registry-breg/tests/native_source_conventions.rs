@@ -1351,8 +1351,8 @@ fn resource_bounds_and_signed_comparison_thresholds_have_distinct_semantics() {
     }
     let mut source = facility();
     source["actions"]["correct-address"]["commitGuards"]["targets"] = json!([
-        {"input":"facility","field":"signed-value","atLeast":i64::MIN},
-        {"input":"facility","field":"signed-value","atMost":i64::MAX}
+        {"input":"facility","when":{"field":"signed-value","atLeast":i64::MIN}},
+        {"input":"facility","when":{"field":"signed-value","atMost":i64::MAX}}
     ]);
     read_project_yaml("registry.yaml", &bytes(&source)).unwrap();
 }
@@ -1416,8 +1416,8 @@ fn schema_and_reader_agree_on_bounds_native_tags_and_public_context_names() {
     assert!(!schema.is_valid(&source));
     source = facility();
     source["actions"]["correct-address"]["commitGuards"]["targets"] = json!([
-        {"input":"facility","field":"signed-value","atLeast":i64::MIN},
-        {"input":"facility","field":"signed-value","atMost":i64::MAX}
+        {"input":"facility","when":{"field":"signed-value","atLeast":i64::MIN}},
+        {"input":"facility","when":{"field":"signed-value","atMost":i64::MAX}}
     ]);
     assert!(schema.is_valid(&source));
 }

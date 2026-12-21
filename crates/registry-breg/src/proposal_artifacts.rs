@@ -148,7 +148,10 @@ pub(crate) fn append_proposal_openapi(
                     }));
             apply_may_fill_written_slot |=
                 permitted(ProposalOperation::Apply) && !proposal.promotions.is_empty();
-            let field_guard = action.requires.iter().any(|guard| !guard.field.is_empty());
+            let field_guard = action
+                .requires
+                .iter()
+                .any(|guard| !guard.referenced_fields().is_empty());
             if permitted(ProposalOperation::Apply) {
                 if field_guard {
                     apply_problems.insert(ProblemCode::ActionGuardFailed);

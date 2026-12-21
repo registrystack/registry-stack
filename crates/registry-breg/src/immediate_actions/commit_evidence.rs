@@ -9,8 +9,8 @@ use crate::contract::{
 use crate::diagnostics::Diagnostic;
 use crate::model::{
     CompiledActionInput, CompiledActionTargetUse, CompiledActionTargetUseSource,
-    CompiledCommitEvidence, CompiledCommitEvidenceExpected, CompiledCommitEvidenceRequirement,
-    CompiledCommitEvidenceSelector, CompiledCommitEvidenceSubject, CompiledEntity,
+    CompiledCommitEvidence, CompiledCommitEvidenceSelector, CompiledCommitEvidenceSubject,
+    CompiledEntity,
 };
 
 pub(super) fn compile(
@@ -27,7 +27,7 @@ pub(super) fn compile(
     if sources.len() > crate::action_evidence_contracts::MAX_EVIDENCE_CAPABILITIES
         || sources
             .iter()
-            .map(|item| item.requires.len())
+            .map(|item| item.when.as_ref().map_or(0, |expr| expr.leaf_count()))
             .sum::<usize>()
             > usize::from(crate::plan::MAX_PLAN_FIELD_MUTATIONS)
         || serde_json::to_vec(sources).map_or(true, |bytes| {
@@ -155,56 +155,61 @@ pub(super) fn compile(
                 },
             );
         }
-        let mut requirements = Vec::new();
-        for requirement in &source.requires {
-            let expected = match (
-                &requirement.equals,
-                &requirement.equals_from_input,
-                requirement.at_least,
-                requirement.at_most,
-            ) {
-                (Some(value), None, None, None) => Some(CompiledCommitEvidenceExpected::Literal {
-                    value: value.clone(),
-                }),
-                (None, Some(input), None, None)
-                    if inputs.get(input.as_str()).is_some_and(|field| {
-                        field.required
-                            && crate::action_evidence_contracts::evidence_output_matches_field_type(
-                                &capability,
-                                &requirement.output,
-                                &field.field_type,
-                            )
-                    }) =>
-                {
-                    Some(CompiledCommitEvidenceExpected::FromInput {
-                        input: input.clone(),
-                    })
-                }
-                (None, None, Some(value), None) => {
-                    Some(CompiledCommitEvidenceExpected::AtLeast { value })
-                }
-                (None, None, None, Some(value)) => {
-                    Some(CompiledCommitEvidenceExpected::AtMost { value })
-                }
-                _ => None,
-            };
-            let Some(expected) = expected else {
-                errors.push(Diagnostic::error(
-                    "breg.action.commit-evidence-predicate",
-                    format!("{path}.requires[output={}]", requirement.output),
-                    "require one typed scalar literal, required Action input, or integer threshold",
-                ));
+        let mut output_types = BTreeMap::new();
+        for concept in &capability.definition.concepts {
+            let Some(expected) = concept.scalar_expected_output() else {
                 continue;
             };
-            requirements.push(CompiledCommitEvidenceRequirement {
-                output: requirement.output.clone(),
-                expected,
-            });
+            let ty = match &expected.form {
+                registry_evidence_client::ExpectedFormDocument::Scalar(
+                    registry_evidence_client::ExpectedScalarFormDocument::Boolean,
+                ) => registry_platform_predicate::NeutralType::Boolean,
+                registry_evidence_client::ExpectedFormDocument::Scalar(
+                    registry_evidence_client::ExpectedScalarFormDocument::Integer,
+                ) => registry_platform_predicate::NeutralType::Int64,
+                registry_evidence_client::ExpectedFormDocument::Scalar(
+                    registry_evidence_client::ExpectedScalarFormDocument::String,
+                ) => registry_platform_predicate::NeutralType::String,
+                registry_evidence_client::ExpectedFormDocument::Scalar(
+                    registry_evidence_client::ExpectedScalarFormDocument::DateBucket
+                    | registry_evidence_client::ExpectedScalarFormDocument::TimeBucket
+                    | registry_evidence_client::ExpectedScalarFormDocument::EntityReference
+                    | registry_evidence_client::ExpectedScalarFormDocument::Structured,
+                )
+                | registry_evidence_client::ExpectedFormDocument::List(_) => {
+                    registry_platform_predicate::NeutralType::Structured
+                }
+            };
+            output_types.insert(
+                concept.handle.clone(),
+                registry_platform_predicate::SubjectSpec::simple(ty),
+            );
         }
+        let (when, when_output_types, when_input_ids) = if let Some(expr) = &source.when {
+            let when_path = format!("{path}.when");
+            match crate::predicate::check_evidence_when(
+                expr,
+                &output_types,
+                &action.inputs,
+                &when_path,
+                errors,
+            ) {
+                Some(checked) => (
+                    Some(checked.expr),
+                    checked.subject_types,
+                    checked.referenced_inputs,
+                ),
+                None => continue,
+            }
+        } else {
+            (None, BTreeMap::new(), BTreeSet::new())
+        };
         compiled.push(CompiledCommitEvidence {
             capability,
             subjects,
-            requires: requirements,
+            when,
+            when_output_types,
+            when_input_ids,
         });
     }
     compiled

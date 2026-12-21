@@ -412,7 +412,7 @@ fn proposal_observer_declarations_refuse_authority_projection_and_unknown_transi
         ("trigger", json!("request-lifecycle")),
         ("principal", json!("clerk")),
         ("projection", json!(["value"])),
-        ("when", json!({"type":"fields"})),
+        ("when", json!({"changed":["value"]})),
     ] {
         let mut hook = model::url_hook();
         hook[key] = value;

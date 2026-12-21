@@ -2434,8 +2434,7 @@ async fn timestamp_predicate_matches_equivalent_offset_and_database_projection()
     let offset = chrono::FixedOffset::east_opt(7 * 60 * 60).unwrap();
     let mut source = timer_project_source();
     source["recordTypes"]["service"]["timers"][0]["when"] = json!({
-        "type":"fields",
-        "equals":{"activates-at":due.with_timezone(&offset).to_rfc3339_opts(SecondsFormat::Micros, false)}
+        "field":"activates-at","equals":due.with_timezone(&offset).to_rfc3339_opts(SecondsFormat::Micros, false)
     });
     let harness =
         timer_outcome_harness(compile_registry(source), "record-timer-offset-gate", 0x6a).await;
@@ -3331,7 +3330,7 @@ async fn technical_fault_rolls_back_effects_and_exhausts_five_bounded_attempts()
 async fn business_guard_refusal_is_terminal_and_consumes_one_attempt() {
     let mut source = timer_project_source();
     source["actions"]["activate-service"]["commitGuards"] = json!({"targets":[{
-        "input":"service","field":"status","equals":"active"
+        "input":"service","when":{"field":"status","equals":"active"}
     }]});
     let harness = timer_outcome_harness(
         compile_registry(source),
@@ -7446,7 +7445,7 @@ fn compiled_registry() -> registry_breg::CompiledRegistry {
 fn compiled_changed_predicate_registry() -> registry_breg::CompiledRegistry {
     let mut source = timer_project_source();
     source["recordTypes"]["service"]["timers"][0]["when"] =
-        json!({"type":"fields","equals":{"status":"reviewed"}});
+        json!({"field":"status","equals":"reviewed"});
     compile_registry(source)
 }
 
@@ -7507,7 +7506,7 @@ fn timer_project_source() -> Value {
             ],
             "timers":[{
                 "id":"activate","at":"activates-at","notAfter":"activation-window-end","rearmOn":"activation-revision",
-                "when":{"type":"fields","equals":{"status":"scheduled"}},
+                "when":{"field":"status","equals":"scheduled"},
                 "invoke":"activate-service",
                 "input":{
                     "service":{"fromRecordId":true},
@@ -7516,7 +7515,7 @@ fn timer_project_source() -> Value {
                 }
             }],
             "hooks":[{"phase":"after","id":"service-patched","trigger":"patched","projection":["status","note"],
-                "when":{"type":"fields","afterEquals":{"status":"active"}}}]
+                "when":{"after":{"field":"status","equals":"active"}}}]
         }},
         "timerGrants":[{"recordType":"service","timer":"activate"}],
         "actions":{"activate-service": {"execution":{"mode":"immediate"},
@@ -7659,7 +7658,7 @@ fn compiled_secondary_get_registry_for(mapping_field: &str) -> registry_breg::Co
             "classification":"internal"
         }));
     source["actions"]["activate-service"]["commitGuards"] = json!({
-        "targets":[{"input":"approval","field":"status","equals":"approved"}]
+        "targets":[{"input":"approval","when":{"field":"status","equals":"approved"}}]
     });
     source["accessProfiles"]["service-editor"]["permissions"]["records"]
         .as_array_mut()
@@ -7694,7 +7693,7 @@ fn compiled_missing_literal_secondary_get_registry() -> registry_breg::CompiledR
             "classification":"internal"
         }));
     source["actions"]["activate-service"]["commitGuards"] = json!({
-        "targets":[{"input":"approval","field":"status","equals":"approved"}]
+        "targets":[{"input":"approval","when":{"field":"status","equals":"approved"}}]
     });
     source["accessProfiles"]["service-editor"]["permissions"]["records"]
         .as_array_mut()
@@ -7782,7 +7781,7 @@ fn compiled_same_type_get_registry() -> registry_breg::CompiledRegistry {
             "classification":"internal"
         }));
     source["actions"]["activate-service"]["commitGuards"] = json!({
-        "targets":[{"input":"related-service","field":"status","equals":"approved"}]
+        "targets":[{"input":"related-service","when":{"field":"status","equals":"approved"}}]
     });
     compile_registry(source)
 }
@@ -7863,11 +7862,11 @@ fn compiled_terminal_lifecycle_registry(
         .expect("the activates-at field is an object")
         .remove("required");
     source["actions"]["activate-service"]["commitGuards"] = json!({"targets":[{
-        "input":"service","field":"note","equals":"allow"
+        "input":"service","when":{"field":"note","equals":"allow"}
     }]});
     if successor_predicate {
         source["recordTypes"]["service"]["timers"][0]["when"] =
-            json!({"type":"fields","equals":{"status":"reviewed"}});
+            json!({"field":"status","equals":"reviewed"});
     }
     compile_registry(source)
 }
@@ -7900,7 +7899,7 @@ fn compiled_cross_timer_rearming_registry() -> registry_breg::CompiledRegistry {
         .expect("service timers are an array")
         .push(json!({
             "id":"activate-followup","at":"followup-at",
-            "when":{"type":"fields","equals":{"status":"active"}},
+            "when":{"field":"status","equals":"active"},
             "invoke":"activate-service",
             "input":{
                 "service":{"fromRecordId":true},
@@ -7937,7 +7936,7 @@ fn compiled_created_record_timer_rearming_registry() -> registry_breg::CompiledR
             ],
             "timers":[{
                 "id":"dispatch","at":"activates-at",
-                "when":{"type":"fields","equals":{"status":"scheduled"}},
+                "when":{"field":"status","equals":"scheduled"},
                 "invoke":"dispatch-task",
                 "input":{
                     "task":{"fromRecordId":true},

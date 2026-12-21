@@ -5,14 +5,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::contract::{
-    ConstraintSource, DisclosureConditionSource, DisclosureWhenPredicate, DisclosureWithholdSource,
+    ConstraintSource, DisclosureConditionSource, DisclosureWithholdSource,
     EntitySource, EventTrigger, FieldTypeSource, Operation, ProjectAccessProfileSource, UniqueSet,
-    UniqueWhenPredicate,
 };
 use crate::diagnostics::Diagnostic;
 use crate::model::{CompiledDisclosureCondition, CompiledEntity, DisclosureWithhold};
-
-use super::canonical_field_literal;
 
 mod reach;
 
@@ -23,10 +20,6 @@ pub(super) use reach::{
 
 /// The most conditions one record type declares.
 const MAX_CONDITIONS: usize = 8;
-/// The most predicates one condition ANDs.
-const MAX_PREDICATES: usize = 4;
-/// The most literals a `field-in` predicate lists.
-const MAX_IN_VALUES: usize = 32;
 
 /// The compiled form of an entity's conditions, by id. A condition
 /// that fails validation is still compiled, because the compile result is
@@ -223,71 +216,56 @@ fn validate_when(
     root: &str,
     errors: &mut Vec<Diagnostic>,
 ) {
-    if condition.when.is_empty() || condition.when.len() > MAX_PREDICATES {
-        errors.push(Diagnostic::error(
-            "breg.disclosure.when-value-invalid",
-            format!("{root}.when"),
-            &format!("a disclosure condition tests one to {MAX_PREDICATES} predicates"),
-        ));
+    let mut catalog = registry_platform_predicate::SubjectCatalog::default();
+    let mut encrypted = BTreeSet::new();
+    for field in &entity.fields {
+        catalog.fields.insert(
+            field.id.clone(),
+            crate::predicate::breg_subject_spec(&field.field_type),
+        );
+        if field.encrypted {
+            encrypted.insert(field.id.as_str());
+        }
     }
-    for (index, predicate) in condition.when.iter().enumerate() {
-        let path = format!("{root}.when[{index}]");
-        let field = match predicate {
-            DisclosureWhenPredicate::FieldEquals { field, .. }
-            | DisclosureWhenPredicate::FieldIn { field, .. }
-            | DisclosureWhenPredicate::FieldIsNull { field }
-            | DisclosureWhenPredicate::FieldIsNotNull { field } => field,
-        };
-        let Some(source) = entity.fields.iter().find(|source| source.id == *field) else {
-            errors.push(Diagnostic::error(
-                "breg.disclosure.when-field-invalid",
-                format!("{path}.field"),
-                "a disclosure predicate names a stored field of its record type",
-            ));
+    let checked = match registry_platform_predicate::typecheck(
+        &condition.when,
+        &catalog,
+        &crate::predicate::BregSite::DisclosureWhen.profile(),
+        &format!("{root}.when"),
+    ) {
+        Ok(checked) => checked,
+        Err(diags) => {
+            for d in diags {
+                errors.push(Diagnostic::error(d.code, d.path, &d.message));
+            }
+            return;
+        }
+    };
+    for field_id in &checked.referenced_subjects {
+        let Some(source) = entity.fields.iter().find(|s| s.id == *field_id) else {
             continue;
         };
-        if source.encrypted
-            || !matches!(
-                source.field_type,
-                FieldTypeSource::Boolean
-                    | FieldTypeSource::String { .. }
-                    | FieldTypeSource::Text { .. }
-                    | FieldTypeSource::VocabularyCode { .. }
-                    | FieldTypeSource::Int64
-                    | FieldTypeSource::Date
-                    | FieldTypeSource::Uuid
-            )
-        {
+        if source.encrypted {
+            errors.push(Diagnostic::error(
+                "breg.predicate.field-encrypted",
+                format!("{root}.when"),
+                &format!("disclosure predicate cannot read encrypted field `{field_id}`"),
+            ));
+        } else if !matches!(
+            source.field_type,
+            FieldTypeSource::Boolean
+                | FieldTypeSource::String { .. }
+                | FieldTypeSource::Text { .. }
+                | FieldTypeSource::VocabularyCode { .. }
+                | FieldTypeSource::Int64
+                | FieldTypeSource::Date
+                | FieldTypeSource::Uuid
+        ) {
             errors.push(Diagnostic::error(
                 "breg.disclosure.when-field-invalid",
-                format!("{path}.field"),
+                format!("{root}.when"),
                 "a disclosure predicate tests an unencrypted boolean, string, text, vocabulary-code, int64, date or uuid field",
             ));
-            continue;
-        }
-        let literals: &[serde_json::Value] = match predicate {
-            DisclosureWhenPredicate::FieldEquals { value, .. } => std::slice::from_ref(value),
-            DisclosureWhenPredicate::FieldIn { values, .. } => {
-                if values.is_empty() || values.len() > MAX_IN_VALUES {
-                    errors.push(Diagnostic::error(
-                        "breg.disclosure.when-value-invalid",
-                        format!("{path}.values"),
-                        &format!("a field-in predicate lists one to {MAX_IN_VALUES} values"),
-                    ));
-                }
-                values
-            }
-            DisclosureWhenPredicate::FieldIsNull { .. }
-            | DisclosureWhenPredicate::FieldIsNotNull { .. } => &[],
-        };
-        for literal in literals {
-            if canonical_field_literal(literal, &source.field_type).is_none() {
-                errors.push(Diagnostic::error(
-                    "breg.disclosure.when-value-invalid",
-                    path.clone(),
-                    "a disclosure literal must be non-null and canonical for the field type",
-                ));
-            }
         }
     }
 }
@@ -378,12 +356,9 @@ fn constrained_across_records(entity: &EntitySource, field: &str) -> bool {
             // record's `when` field meets the predicate.
             ConstraintSource::Unique { fields, when, .. } => {
                 fields.iter().any(|id| id == field)
-                    || when.iter().flatten().any(|predicate| match predicate {
-                        UniqueWhenPredicate::FieldEquals { field: id, .. }
-                        | UniqueWhenPredicate::FieldIsNull { field: id }
-                        | UniqueWhenPredicate::FieldIsNotNull { field: id } => id == field,
-                        UniqueWhenPredicate::ActiveLifecycle {} => false,
-                    })
+                    || when
+                        .as_ref()
+                        .is_some_and(|expr| expr.subjects().contains(field))
             }
             ConstraintSource::TemporalNonOverlap { scope_fields, .. } => {
                 valid_time || scope_fields.iter().any(|id| id == field)

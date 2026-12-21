@@ -1162,7 +1162,7 @@ fn compiled_disclosure_registry() -> registry_breg::CompiledRegistry {
     let project = history_project("date").replace(
         r#""temporal":"#,
         r#""disclosureConditions":{"hide-sealed":{
-          "when":[{"type":"field-equals","field":"case-note","value":"sealed"}],
+          "when":{"field":"case-note","equals":"sealed"},
           "withhold":"record","exemptProfiles":["archivist"]}},
         "temporal":"#,
     );

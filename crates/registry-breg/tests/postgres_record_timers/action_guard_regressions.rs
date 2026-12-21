@@ -141,7 +141,7 @@ fn create_only_guard_source(field: &str, expected: &str) -> Value {
                 "projection":["operation-id"]}]
         }));
     source["actions"]["activate-service"]["commitGuards"] = json!({"targets":[{
-        "input":"service","field":field,"equals":expected
+        "input":"service","when":{"field":field,"equals":expected}
     }]});
     source["actions"]["activate-service"]["plan"] = json!({"type":"fixed","effects":[{
         "id":"activation-log","target":{"recordType":"activation-log"},"operation":"create",

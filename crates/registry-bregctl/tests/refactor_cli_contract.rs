@@ -479,7 +479,7 @@ fn statistical_route_inspection_matches_generated_client_contract() {
         }
     }));
     source["project"]["timezone"] = json!("UTC");
-    source["statisticalDatasets"] = json!({"contacts-by-active": {"recordType":"contact","population":"active eq true",
+    source["statisticalDatasets"] = json!({"contacts-by-active": {"recordType":"contact","population":{"field":"active","equals":true},
         "period":{"type":"flow","field":"event-date","granularity":"month","firstPeriod":"2025-01"},
         "dimensions":["active"],"disclosure":{"type":"minimum-count-and-rounding","minimumCount":5,"roundingBase":5,"contributor":{"type":"each-record"}}
     }});
@@ -515,8 +515,11 @@ fn human_inspection_summarizes_governed_behavior_without_dumping_documents() {
         let human = String::from_utf8(output.stdout).unwrap();
         assert!(human.contains(expected), "{subject}: {human}");
         if matches!(subject, "actions" | "access") {
+            let normalized = human.split_whitespace().collect::<Vec<_>>().join(" ");
             assert!(
-                human.contains("commit guard operator.jurisdiction: equals input jurisdiction"),
+                normalized.contains(
+                    "commit guard operator: status is active, and jurisdiction equals the jurisdiction input"
+                ),
                 "{subject}: {human}"
             );
         }

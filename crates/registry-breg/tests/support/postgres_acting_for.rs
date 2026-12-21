@@ -7571,7 +7571,7 @@ async fn delegate_cannot_end_another_delegates_row() {
         "execution": {"mode": "immediate", "concurrency": "current-revision"},
         "inputs": [{"id": "membership", "type": "reference", "target": "membership",
                     "required": true, "classification": "internal"}],
-        "commitGuards": {"targets": [{"input": "membership", "field": "active", "equals": true}]},
+        "commitGuards": {"targets": [{"input": "membership", "when": {"field": "active", "equals": true}}]},
         "plan": {"type": "fixed", "effects": [{
             "id": "end", "operation": "patch", "target": {"fromInput": "membership"},
             "set": {"active": {"value": false}}

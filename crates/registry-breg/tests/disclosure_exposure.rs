@@ -21,9 +21,9 @@ fn source() -> Value {
                     {"id":"protected","type":"boolean","classification":"internal"},
                     {"id":"phone","type":"string","maximumLength":32,"classification":"internal"}],
           "disclosureConditions":{
-            "hide-protected": {"when":[{"type":"field-equals","field":"protected","value":true}],
-             "withhold":"record","exemptProfiles":["officer"]},
-            "hide-phone": {"when":[{"type":"field-equals","field":"protected","value":true}],
+            "hide-protected": {"when": {"field": "protected", "equals": true},
+             "withhold": "record","exemptProfiles":["officer"]},
+            "hide-phone": {"when": {"field": "protected", "equals": true},
              "withhold":"fields","fields":["phone"],"exemptProfiles":["officer"]}}}},
         "accessProfiles":{
           "reader": {"default":true,"principalClaim":"registry_principal","requiredScopes":["registry.read"],
@@ -56,9 +56,9 @@ fn person(explanation: &Value) -> &Value {
 fn author_inspection_lists_the_conditions_in_full() {
     let registry = compiled();
     let expected = json!([
-        {"id":"hide-phone","when":[{"type":"field-equals","field":"protected","value":true}],
+        {"id":"hide-phone","when":{"field":"protected","equals":true},
          "withhold":{"fields":["phone"]},"exemptProfiles":["officer"]},
-        {"id":"hide-protected","when":[{"type":"field-equals","field":"protected","value":true}],
+        {"id":"hide-protected","when":{"field":"protected","equals":true},
          "withhold":"record","exemptProfiles":["officer"]}]);
     let access = serde_json::to_value(explain_access(&registry)).unwrap();
     assert_eq!(person(&access)["disclosureConditions"], expected);

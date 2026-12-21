@@ -457,7 +457,7 @@ fn reviewed_migration_plan_names_a_disclosure_change_no_descriptor_claims() {
         .replace(
             site,
             &format!(
-                r#"{site}"disclosureConditions":{{"hide-history":{{"when":[{{"type":"field-equals","field":"code","value":"sealed"}}],"withhold":"history","exemptProfiles":["reader"]}}}},"#
+                r#"{site}"disclosureConditions":{{"hide-history":{{"when":{{"field":"code","equals":"sealed"}},"withhold":"history","exemptProfiles":["reader"]}}}},"#
             ),
         )
         .into_bytes();
@@ -2659,15 +2659,15 @@ fn timer_migration_source_with_required_fields(
     asset["accessProfiles"]["reader"]["writableFields"] =
         asset["accessProfiles"]["reader"]["readableFields"].clone();
     let (at, not_after, rearm_on, predicate) = timer_fields.fields();
-    let mut equals = serde_json::Map::new();
-    equals.insert(predicate.to_owned(), serde_json::json!(false));
-    equals.insert("secret".to_owned(), serde_json::json!("ready"));
     asset["timers"] = serde_json::json!([{
         "id":"activate",
         "at":at,
         "notAfter":not_after,
         "rearmOn":rearm_on,
-        "when":{"type":"fields","equals":equals},
+        "when":{"allOf":[
+            {"field":predicate,"equals":false},
+            {"field":"secret","equals":"ready"}
+        ]},
         "invoke":"activate-asset",
         "input":{"asset":{"fromRecordId":true}}
     }]);

@@ -2941,7 +2941,7 @@ fn code_lists_for_dataset_records_vocabulary_dimensions_in_declaration_order_and
         }},
         "statisticalDatasets": {"counts": {
             "recordType": "unit",
-            "population": "active eq true",
+            "population": {"field": "active", "equals": true},
             "period": {"type": "flow", "field": "reported-on", "granularity": "month", "firstPeriod": "2025-01"},
             "dimensions": ["district", "active"],
             "disclosure": {
