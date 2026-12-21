@@ -799,6 +799,12 @@ class CiChangesTest(unittest.TestCase):
             "adapter-live-postgres": (
                 "needs.changes.outputs.adapter_contracts == 'true'"
             ),
+            "adapter-native-boundaries": (
+                "needs.changes.outputs.adapter_native_boundaries == 'true'"
+            ),
+            "adapter-native-payment": (
+                "needs.changes.outputs.adapter_native_payment == 'true'"
+            ),
             "adapter-openbao": "needs.changes.outputs.adapter_openbao == 'true'",
             "evidence-postgres": (
                 "needs.changes.outputs.evidence_postgres == 'true'"
@@ -975,6 +981,8 @@ class CiChangesTest(unittest.TestCase):
             "adapter-contracts",
             "adapter-job-postgres",
             "adapter-live-postgres",
+            "adapter-native-boundaries",
+            "adapter-native-payment",
             "adapter-openbao",
             "coordinator-postgres",
             "session-gateway",
@@ -1032,6 +1040,8 @@ class CiChangesTest(unittest.TestCase):
                 "adapter-contracts",
                 "adapter-job-postgres",
                 "adapter-live-postgres",
+                "adapter-native-boundaries",
+                "adapter-native-payment",
                 "adapter-openbao",
                 "coordinator-postgres",
                 "session-gateway",
@@ -1069,6 +1079,8 @@ class CiChangesTest(unittest.TestCase):
                 "adapter-contracts",
                 "adapter-job-postgres",
                 "adapter-live-postgres",
+                "adapter-native-boundaries",
+                "adapter-native-payment",
                 "adapter-openbao",
                 "coordinator-postgres",
                 "session-gateway",
@@ -2071,6 +2083,50 @@ class CiChangesTest(unittest.TestCase):
             postgres["env"]["CARGO_TARGET_DIR"],
             "${{ github.workspace }}/target",
         )
+
+    def test_native_adapter_and_payment_jobs_run_real_suites(self) -> None:
+        boundary = self.workflow_jobs["adapter-native-boundaries"]
+        payment = self.workflow_jobs["adapter-native-payment"]
+        for path in (
+            "products/adapter/scripts/test-source-tls-tunnel.py",
+            "products/platform/scripts/test-rstack-dev.py",
+            "crates/registry-mcp/tests/native_adapter.rs",
+        ):
+            with self.subTest(path=path):
+                selected = classify(self.workspace, (path,))
+                self.assertTrue(selected["adapter_native_boundaries"])
+        for path in (
+            "products/adapter/scripts/test-payment-native.mjs",
+            "products/breg/examples/payment-fee-issuance/run-native.sh",
+            "tools/payment-simulator/src/payment_simulator/api.py",
+        ):
+            with self.subTest(path=path):
+                selected = classify(self.workspace, (path,))
+                self.assertTrue(selected["adapter_native_payment"])
+        unrelated = classify(self.workspace, ("docs/site/src/content/docs/index.mdx",))
+        self.assertFalse(unrelated["adapter_native_boundaries"])
+        self.assertFalse(unrelated["adapter_native_payment"])
+        combined = "\n".join(
+            step.get("run", "")
+            for job in (boundary, payment)
+            for step in job["steps"]
+        )
+        for command in (
+            "--test native_adapter",
+            "test-source-tls-tunnel.py",
+            "--production-checks adapter",
+        ):
+            self.assertIn(command, combined)
+        self.assertIn(
+            "products/adapter/scripts/test-payment-native-ci.sh", combined
+        )
+        payment_runner = Path(
+            "products/adapter/scripts/test-payment-native-ci.sh"
+        ).read_text(encoding="utf-8")
+        self.assertIn("test-payment-native.mjs", payment_runner)
+        ci_result = self.workflow_jobs["ci-result"]
+        self.assertIn("adapter-native-boundaries", self.normalized_needs(ci_result))
+        self.assertIn("adapter-native-payment", self.normalized_needs(ci_result))
 
     def test_evidence_status_store_and_dependencies_select_the_postgres_job(
         self,
