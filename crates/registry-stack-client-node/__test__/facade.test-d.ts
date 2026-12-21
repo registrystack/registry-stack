@@ -1,4 +1,4 @@
-import { breg, casework, discovery, evidence, messaging, scheduling } from '..'
+import { breg, casework, discovery, documents, evidence, messaging, scheduling } from '..'
 
 const bregClient = new breg.BaseRegistryClient({ baseUrl: 'https://registry.example.invalid/' })
 const discoveryClient = new discovery.DiscoveryClient({
@@ -305,3 +305,12 @@ void caseworkClient.listReviewTaskGrants('token', 'staff', { taskId: 'task-1' })
 void caseworkClient.previewReviewTaskTemplates('token', 'staff', 'source-reviewer', 'task-1')
 // @ts-expect-error the unified facade rejects the old positional source profile/task ID read
 void caseworkClient.listReviewTaskGrants('token', 'staff', 'source-reviewer', 'task-1')
+
+const documentsClient = new documents.DocumentsClient({
+  baseUrl: 'https://documents.example.invalid/',
+  maximumDownloadBytes: 1_048_576,
+})
+void documentsClient.listDocuments('holder-token', { cursor: 'next' })
+void documentsClient.downloadContent('recipient-token', 'documentId', 'versionId', 'expectedDigest')
+// @ts-expect-error downloads require the digest of the selected version
+void documentsClient.downloadContent('recipient-token', 'documentId', 'versionId')

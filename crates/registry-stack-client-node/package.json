@@ -43,6 +43,10 @@
     "./coordinator": {
       "types": "./coordinator/client.d.ts",
       "default": "./coordinator/client.js"
+    },
+    "./documents": {
+      "types": "./documents/client.d.ts",
+      "default": "./documents/client.js"
     }
   },
   "files": [
@@ -57,7 +61,8 @@
     "messaging",
     "scheduling",
     "render",
-    "coordinator"
+    "coordinator",
+    "documents"
   ],
   "engines": {
     "node": ">=24.11.0"

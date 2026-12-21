@@ -105,6 +105,7 @@ SHARDS = {
         "registry-documents",
         "registry-documentsctl",
         "registry-documents-client",
+        "registry-documents-client-node",
     ),
     "adapter": (
         "registry-adapter-transform",
@@ -819,6 +820,7 @@ NATIVE_BINDING_PACKAGES = (
     | MESSAGING_BINDING_PACKAGES
     | SCHEDULING_BINDING_PACKAGES
     | COORDINATOR_BINDING_PACKAGES
+    | frozenset({"registry-documents-client-node"})
     | frozenset({"registry-render-client-node", "registry-render-client-py"})
 )
 

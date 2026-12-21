@@ -89,6 +89,7 @@ require_path "registry-documents core crate" "${stack_root}/crates/registry-docu
 require_path "registry-documents runtime crate" "${stack_root}/crates/registry-documents"
 require_path "registry-documentsctl crate" "${stack_root}/crates/registry-documentsctl"
 require_path "registry-documents client crate" "${stack_root}/crates/registry-documents-client"
+require_path "registry-documents Node client binding" "${stack_root}/crates/registry-documents-client-node"
 require_path "registry-documents runtime schema" "${stack_root}/products/documents/generated/runtime/runtime.schema.json"
 require_path "registry-documents HTTP contract" "${stack_root}/products/documents/generated/registry-documents.openapi.json"
 require_path "registry-caseworkctl crate" "${stack_root}/crates/registry-caseworkctl"

@@ -205,6 +205,7 @@ class MonorepoSourceModelTest(unittest.TestCase):
             ("crates/registry-documents", "registry-documents runtime crate"),
             ("crates/registry-documentsctl", "registry-documentsctl crate"),
             ("crates/registry-documents-client", "registry-documents client crate"),
+            ("crates/registry-documents-client-node", "registry-documents Node client binding"),
             (
                 "products/documents/generated/runtime/runtime.schema.json",
                 "registry-documents runtime schema",
@@ -455,6 +456,7 @@ class MonorepoFixture:
             "crates/registry-documents",
             "crates/registry-documentsctl",
             "crates/registry-documents-client",
+            "crates/registry-documents-client-node",
         ):
             (stack_root / crate_dir).mkdir(parents=True)
             (stack_root / crate_dir / ".keep").write_text("", encoding="utf-8")

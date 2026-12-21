@@ -1141,6 +1141,11 @@ class GateInventoryTest(unittest.TestCase):
                 "Render Node client binding coverage",
             ),
             (
+                "registry-render-client-node registry-documents-client-node",
+                "registry-render-client-node",
+                "Document Store Node client binding coverage",
+            ),
+            (
                 "registry-scheduling-client-py registry-coordinator-client-py",
                 "registry-scheduling-client-py",
                 "Coordinator Python client binding coverage",
@@ -1469,7 +1474,7 @@ class GateInventoryTest(unittest.TestCase):
         # Both the build loop and the copy loop must include every binding.
         self.assertEqual(
             proof.count(
-                "for client in discovery evidence breg casework messaging scheduling coordinator render; do"
+                "for client in discovery evidence breg casework messaging scheduling coordinator render documents; do"
             ),
             2,
         )

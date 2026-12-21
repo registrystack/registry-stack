@@ -70,6 +70,21 @@ class AssembleClientPackagesTest(unittest.TestCase):
                 self.assertFalse(any("--include-render" in step.argv for step in steps))
 
 
+    def test_documents_candidate_only_changes_node_assembly(self) -> None:
+        args = (ROOT, "0.61.0", "darwin-arm64", "all", "maturin", Path("/work"), Path("/out"))
+        default = self.module.plan(*args)
+        self.assertFalse(any("documents-client" in step.render() or "--include-documents" in step.argv for step in default))
+        candidate = self.module.plan(*args, include_documents=True)
+        binding = next(step for step in candidate if "bind-optional-deps" in step.argv)
+        self.assertIn("--include-documents", binding.argv)
+        self.assertNotIn("--include-render", binding.argv)
+        addon = "documents-client.darwin-arm64.node"
+        self.assertTrue(any(step.argv[0] == "cp" and addon in step.render() for step in candidate))
+        bundle = next(step for step in candidate if "--library-directory" in step.argv)
+        self.assertIn(f"/work/node-root/npm/darwin-arm64/{addon}", bundle.argv)
+        python = self.module.plan(*args[:3], "python", *args[4:])
+        self.assertEqual(candidate[-len(python):], python)
+
     def test_the_checked_in_manifest_is_never_bound_in_place(self) -> None:
         facade_manifest = str(
             ROOT / "crates" / "registry-stack-client-node" / "package.json"

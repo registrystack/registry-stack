@@ -6713,6 +6713,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "registry-documents-client-node"
+version = "0.61.0"
+dependencies = [
+ "napi",
+ "napi-build",
+ "napi-derive",
+ "registry-documents-client",
+ "serde",
+ "serde_json",
+ "url",
+]
+
+[[package]]
 name = "registry-documents-core"
 version = "0.61.0"
 dependencies = [

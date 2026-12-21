@@ -107,6 +107,7 @@ members = [
     "crates/registry-documents",
     "crates/registry-documentsctl",
     "crates/registry-documents-client",
+    "crates/registry-documents-client-node",
     "crates/registry-adapter-core",
     "crates/registry-adapter-transform",
     "crates/registry-transform",

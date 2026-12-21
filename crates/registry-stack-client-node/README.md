@@ -61,6 +61,31 @@ const workflows = new coordinator.CoordinatorClient({
 Each product remains in its own namespace because its routing,
 authentication, errors, and verification rules are different.
 
+## Document Store in local builds
+
+The source tree also includes a `documents` namespace. It is available in
+local candidates assembled with `--include-documents`. No published version
+has been selected yet. See [the build guide](https://github.com/registrystack/registry-stack/blob/main/crates/CLIENTS.md)
+for the native prerequisites and assembly steps.
+
+```js
+const { documents } = require('@registrystack/client-node');
+
+const store = new documents.DocumentsClient({
+  baseUrl: 'https://documents.example.invalid/',
+});
+
+async function listForHolder(token, cursor) {
+  const page = await store.listDocuments(token, cursor ? { cursor } : {});
+  return page.value;
+}
+```
+
+Pass each caller's token to the operation on the server. A page contains
+`items` and, when another page exists, `nextCursor`. A grant names one
+recipient and one version. When downloading, supply the expected digest
+for that exact version. The client checks it before returning any bytes.
+
 ## Compatibility metadata
 
 The package includes the tested server baseline and compatible patch line for

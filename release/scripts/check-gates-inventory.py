@@ -412,6 +412,10 @@ REQUIRED_GATES: tuple[tuple[str, str], ...] = (
         "registry-coordinator-client-node registry-render-client-node",
     ),
     (
+        "Document Store Node client binding coverage",
+        "registry-render-client-node registry-documents-client-node",
+    ),
+    (
         "Coordinator Python client binding coverage",
         "registry-scheduling-client-py registry-coordinator-client-py",
     ),
