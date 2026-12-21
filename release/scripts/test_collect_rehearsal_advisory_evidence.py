@@ -112,8 +112,12 @@ class FakeCommands:
                 self.fail_prefix is not None
                 and command[: len(self.fail_prefix)] == list(self.fail_prefix)
             )
-        ) and check:
-            raise subprocess.CalledProcessError(17, command, stderr="synthetic failure")
+        ):
+            if check:
+                raise subprocess.CalledProcessError(17, command, stderr="synthetic failure")
+            return subprocess.CompletedProcess(
+                command, 17, stdout="", stderr="synthetic failure\nextra container output"
+            )
 
         stdout = ""
         if command[:3] == ["git", "rev-parse", "HEAD"]:
@@ -522,10 +526,12 @@ class CollectRehearsalAdvisoryEvidenceTest(TestCase):
             with (
                 mock.patch.object(MODULE, "ROOT", root),
                 mock.patch.object(MODULE, "run_command", side_effect=fake),
-                self.assertRaises(subprocess.CalledProcessError) as failure,
+                mock.patch.object(MODULE, "parse_args", return_value=args),
+                mock.patch.object(sys, "stderr", new_callable=io.StringIO) as diagnostic,
             ):
-                MODULE.collect(args)
-            self.assertEqual(17, failure.exception.returncode)
+                self.assertEqual(MODULE.main([]), 1)
+            self.assertIn("registry-service-runtime verifier exited 17: synthetic failure", diagnostic.getvalue())
+            self.assertNotIn("extra container output", diagnostic.getvalue())
             self.assertFalse(any(cmd[0] == "oras" for cmd, _ in fake.calls))
             self.assertFalse((args.output / "collection.json").exists())
 
