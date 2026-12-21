@@ -616,9 +616,11 @@ jobs:
           fixture_id="$(docker image inspect --format '{{.Id}}' "${POSTGRES_FIXTURE}")"
           [[ "${fixture_id}" =~ ^sha256:[0-9a-f]{64}$ ]]
           [[ "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "${fixture_id}")" == linux/amd64 ]]
-          expected_ref="docker.io/library/postgres@${POSTGRES_FIXTURE##*@}"
+          fixture_digest="${POSTGRES_FIXTURE##*@}"
           docker image inspect --format '{{json .RepoDigests}}' "${fixture_id}" |
-            jq -e --arg ref "${expected_ref}" 'index($ref) != null'
+            jq -e --arg short "postgres@${fixture_digest}" \
+              --arg full "docker.io/library/postgres@${fixture_digest}" \
+              'any(.[]; . == $short or . == $full)'
           docker run --rm --pull=never --network=none --read-only \
             --cap-drop=ALL --security-opt=no-new-privileges \
             --entrypoint=/bin/sh "${fixture_id}" -eu -c \
