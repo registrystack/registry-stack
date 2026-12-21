@@ -128,11 +128,19 @@ const SUBJECT_ACCESS_LOG_EXPIRY: &str = "registry_internal.expire_subject_access
 ///
 /// Construction is deliberately closed to one compiler-produced Registry and
 /// an explicit product-owned inventory. There is no ambient-catalog mode.
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+struct ManagedTrigger {
+    table: String,
+    name: String,
+    function: String,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ExpectedManagedCatalog {
     objects: BTreeSet<ManagedObject>,
     column_privileges: BTreeSet<ManagedColumnPrivilege>,
     policies: BTreeSet<ManagedPolicy>,
+    triggers: BTreeSet<ManagedTrigger>,
     membership_locks: MembershipLocks,
     /// Qualified names of the indexes the package declares, to tell a
     /// declared index from a stray one when naming a repair. The schema
@@ -675,6 +683,25 @@ impl ExpectedManagedCatalog {
                 });
             }
         }
+        for table in &ddl.derived_tables {
+            catalog.table(
+                &format!("{}.{}", table.schema, table.name),
+                table
+                    .runtime_privileges
+                    .iter()
+                    .copied()
+                    .map(TablePrivilege::as_sql),
+                std::iter::empty::<&str>(),
+                Some((false, false)),
+            );
+        }
+        for trigger in &ddl.triggers {
+            catalog.triggers.insert(ManagedTrigger {
+                table: trigger.table.clone(),
+                name: trigger.name.clone(),
+                function: trigger.function.clone(),
+            });
+        }
         for view in &ddl.views {
             catalog.view(
                 &format!("{}.{}", view.schema, view.name),
@@ -778,6 +805,7 @@ impl ExpectedManagedCatalog {
             objects: BTreeSet::new(),
             column_privileges: BTreeSet::new(),
             policies: BTreeSet::new(),
+            triggers: BTreeSet::new(),
             membership_locks,
             declared_indexes: BTreeSet::new(),
         };
@@ -1710,6 +1738,25 @@ async fn verify_closed_ambient_catalog(
         })
         .map(|object| object.name.as_str())
         .collect();
+    let hierarchy_fn_identities: Vec<_> = expected_catalog
+        .objects
+        .iter()
+        .filter(|object| {
+            object.kind == ManagedObjectKind::Function
+                && object.name.starts_with("registry_internal.breg_h_")
+        })
+        .map(|object| object.name.as_str())
+        .collect();
+    let trigger_tables: Vec<&str> = expected_catalog
+        .triggers
+        .iter()
+        .map(|t| t.table.as_str())
+        .collect();
+    let trigger_names: Vec<&str> = expected_catalog
+        .triggers
+        .iter()
+        .map(|t| t.name.as_str())
+        .collect();
     let lock_returns_rows = expected_catalog.membership_locks == MembershipLocks::Current;
     let row = client
         .query_one(
@@ -1728,6 +1775,12 @@ async fn verify_closed_ambient_catalog(
                      JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
                      WHERE n.nspname = ANY($1::text[])
                        AND NOT t.tgisinternal
+                       AND NOT EXISTS (
+                           SELECT 1
+                           FROM unnest($9::text[], $10::text[]) AS allowed(tbl, trig)
+                           WHERE allowed.tbl = (n.nspname || '.' || c.relname)
+                             AND allowed.trig = t.tgname
+                       )
                  ),
                  EXISTS (
                      SELECT 1
@@ -1866,6 +1919,24 @@ async fn verify_closed_ambient_catalog(
                                AND p.provolatile = 'v'
                                AND p.prolang = (SELECT oid FROM pg_catalog.pg_language WHERE lanname = 'sql')
                                AND p.proconfig = ARRAY['search_path=pg_catalog, registry_internal'])
+                           OR (n.nspname = 'registry_internal'
+                               AND p.proname ~ '^breg_h_(ins|upd)_[0-9a-f]{16}$'
+                               AND ('registry_internal.' || p.proname || '()') = ANY($8::text[])
+                               AND pg_catalog.pg_get_function_identity_arguments(p.oid) = ''
+                               AND p.prorettype = 'trigger'::regtype
+                               AND NOT p.proretset AND p.prosecdef
+                               AND p.provolatile = 'v'
+                               AND p.prolang = (SELECT oid FROM pg_catalog.pg_language WHERE lanname = 'plpgsql')
+                               AND p.proconfig = ARRAY['search_path=pg_catalog'])
+                           OR (n.nspname = 'registry_internal'
+                               AND p.proname ~ '^breg_h_cnt_[0-9a-f]{16}$'
+                               AND ('registry_internal.' || p.proname || '(uuid)') = ANY($8::text[])
+                               AND pg_catalog.pg_get_function_identity_arguments(p.oid) = 'uuid'
+                               AND p.prorettype = 'bigint'::regtype
+                               AND NOT p.proretset AND p.prosecdef
+                               AND p.provolatile = 'v'
+                               AND p.prolang = (SELECT oid FROM pg_catalog.pg_language WHERE lanname = 'plpgsql')
+                               AND p.proconfig = ARRAY['search_path=pg_catalog'])
                        )
                  ),
                  EXISTS (
@@ -1890,6 +1961,9 @@ async fn verify_closed_ambient_catalog(
                 &projection_definers,
                 &membership_identities,
                 &lock_returns_rows,
+                &hierarchy_fn_identities,
+                &trigger_tables,
+                &trigger_names,
             ],
         )
         .await?;
@@ -2662,6 +2736,33 @@ pub(super) async fn fingerprint_catalog(
         }
         hash_bool(&mut hasher, row.get(4));
     }
+    let trigger_rows = client
+        .query(
+            "WITH deparse_context AS MATERIALIZED (
+                 SELECT pg_catalog.set_config('search_path', 'pg_catalog', true)
+             )
+             SELECT n.nspname,
+                    c.relname,
+                    t.tgname,
+                    pg_catalog.pg_get_triggerdef(t.oid)
+             FROM deparse_context
+             CROSS JOIN pg_catalog.pg_trigger t
+             JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid
+             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+             WHERE n.nspname = ANY($1::text[])
+               AND NOT t.tgisinternal
+             ORDER BY n.nspname, c.relname, t.tgname",
+            &[&MANAGED_SCHEMAS],
+        )
+        .await?;
+    if !trigger_rows.is_empty() {
+        hasher.update(b"breg/catalog/v1/triggers");
+        for row in trigger_rows {
+            for index in 0..4 {
+                hash_text(&mut hasher, &row.get::<_, String>(index));
+            }
+        }
+    }
     let digest = hasher.finalize();
     let mut fingerprint = String::with_capacity(7 + digest.len() * 2);
     fingerprint.push_str("sha256:");
@@ -2938,6 +3039,7 @@ mod tests {
             objects: expected_objects,
             column_privileges: compiled.column_privileges.clone(),
             policies: compiled.policies.clone(),
+            triggers: compiled.triggers.clone(),
             membership_locks: MembershipLocks::Current,
             declared_indexes: compiled.declared_indexes.clone(),
         };

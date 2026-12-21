@@ -850,6 +850,7 @@ mod tests {
             classification: Classification::Restricted,
             access_requirements: None,
             membership: None,
+            hierarchy: None,
             access_log: None,
             disclosure_conditions: Vec::new(),
             geojson: None,

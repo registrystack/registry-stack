@@ -433,6 +433,9 @@ pub struct MutationPlan {
     /// The physical table of each Record type a reference field of this
     /// Record type names, for the referenced-record read check.
     reference_tables: BTreeMap<String, String>,
+    /// When this Record type declares a hierarchy, each referencing Record type
+    /// paired with the profiles that may read its count.
+    hierarchy_ref_entities: Vec<(String, BTreeSet<String>)>,
 }
 
 impl MutationPlan {
@@ -503,6 +506,11 @@ impl MutationPlan {
             .collect::<Result<BTreeMap<_, _>, _>>()?;
         let temporal_exclusion_constraints =
             temporal_exclusion_constraints(registry, entity, inventory)?;
+        let hierarchy_ref_entities = if entity.hierarchy.is_some() {
+            crate::hierarchy::collect_move_ref_entities(registry.entities(), &entity.id)
+        } else {
+            Vec::new()
+        };
         Ok(Self {
             registry_id: registry.registry_id().to_owned(),
             route: route.clone(),
@@ -513,6 +521,7 @@ impl MutationPlan {
             imported_item: false,
             external_refresh_enabled: crate::postgres::external_projection::enabled(registry),
             reference_tables,
+            hierarchy_ref_entities,
         })
     }
 
@@ -577,6 +586,7 @@ impl MutationPlan {
             imported_item: self.route.operation == Operation::Import,
             external_refresh_enabled: self.external_refresh_enabled,
             reference_tables: self.reference_tables.clone(),
+            hierarchy_ref_entities: self.hierarchy_ref_entities.clone(),
         })
     }
 }
@@ -1392,6 +1402,7 @@ impl MutationTransaction {
                     field_set_reference: None,
                     acting_for: request.claims.acting_for(),
                     memberships: Vec::new(),
+                    hierarchy_move: None,
                     correlation: request.correlation.clone(),
                 },
             )?;
@@ -1556,7 +1567,39 @@ impl MutationTransaction {
             },
         )
         .await?;
-        let held = self.held_response(request, &current)?;
+        let hierarchy_move = if request.plan.route.operation == Operation::Patch
+            && crate::hierarchy::parent_changed(
+                &request.plan.entity,
+                current.before_data.as_ref(),
+                &current.data,
+            ) {
+            let ref_ids: Vec<String> = request
+                .plan
+                .hierarchy_ref_entities
+                .iter()
+                .map(|(id, _)| id.clone())
+                .collect();
+            Some(
+                crate::hierarchy::measure_hierarchy_move_by_refs(
+                    transaction.transaction(),
+                    &request.plan.entity.id,
+                    &ref_ids,
+                    current.record_uuid,
+                )
+                .await
+                .map_err(map_database_error)?,
+            )
+        } else {
+            None
+        };
+        let response_move = hierarchy_move.as_ref().map(|summary| {
+            crate::hierarchy::filter_move_summary(
+                summary,
+                &request.plan.hierarchy_ref_entities,
+                request.claims.access_profile(),
+            )
+        });
+        let held = self.held_response(request, &current, response_move.as_ref())?;
         fault.fail_at(MutationFaultPoint::BeforeTerminalAudit)?;
         let entry = terminal_entry(
             self.audit.profile(),
@@ -1579,6 +1622,7 @@ impl MutationTransaction {
                 memberships: membership
                     .as_ref()
                     .map_or_else(Vec::new, RecordMembership::audited_memberships),
+                hierarchy_move,
                 correlation: request.correlation.clone(),
             },
         )?;
@@ -2036,6 +2080,7 @@ impl MutationTransaction {
                     field_set_reference: None,
                     acting_for: request.claims.acting_for(),
                     memberships: Vec::new(),
+                    hierarchy_move: None,
                     correlation: request.correlation.clone(),
                 },
             )?;
@@ -2311,6 +2356,7 @@ impl MutationTransaction {
                 memberships: membership
                     .as_ref()
                     .map_or_else(Vec::new, RecordMembership::audited_memberships),
+                hierarchy_move: None,
                 correlation: request.correlation.clone(),
             },
         )?;
@@ -2482,6 +2528,7 @@ impl MutationTransaction {
         &self,
         request: &MutationRequest<'_>,
         current: &CurrentRow,
+        hierarchy_move: Option<&crate::hierarchy::HierarchyMoveSummary>,
     ) -> Result<HeldResponse, MutationError> {
         let data = response_data(
             &request.plan.entity,
@@ -2496,13 +2543,19 @@ impl MutationTransaction {
             Map::new(),
         )
         .map_err(|_| MutationError::Unavailable)?;
-        let body = record_profile::single_response(
+        let mut body = record_profile::single_response(
             &request.plan.registry_id,
             &request.plan.entity,
             member,
             request.representation,
         )
         .map_err(|_| MutationError::Unavailable)?;
+        if let (Some(summary), Some(object)) = (hierarchy_move, body.as_object_mut()) {
+            object.insert(
+                "hierarchyMove".to_owned(),
+                serde_json::to_value(summary).map_err(|_| MutationError::Unavailable)?,
+            );
+        }
         let etag = strong_record_etag_for_representation(
             self.audit.profile(),
             request.claims,
@@ -2851,6 +2904,12 @@ pub enum MutationError {
     Conflict,
     #[error("membership validity window overlaps an active row")]
     MembershipValidityOverlap,
+    #[error("hierarchy write would create a cycle")]
+    HierarchyCycle,
+    #[error("hierarchy exceeds maximum depth")]
+    HierarchyTooDeep,
+    #[error("hierarchy move exceeds closure row limit")]
+    HierarchyMoveTooLarge,
     /// A Proposal application reached a PostgreSQL unique constraint. The
     /// public problem stays the generic value-free mutation conflict, while
     /// the Proposal controller may durably close this exact Apply attempt.
@@ -3030,6 +3089,9 @@ impl MutationError {
             | Self::ProposalReviewResultMismatch
             | Self::Conflict
             | Self::MembershipValidityOverlap
+            | Self::HierarchyCycle
+            | Self::HierarchyTooDeep
+            | Self::HierarchyMoveTooLarge
             | Self::ProposalUniqueConflict
             | Self::ProposalIdentifierExhausted
             | Self::ProposalRejected
@@ -3894,6 +3956,11 @@ async fn insert_current_row(
         columns.join(", "),
         placeholders.join(", ")
     );
+    if entity.hierarchy.is_some() {
+        crate::hierarchy::acquire_hierarchy_lock(transaction, &entity.id)
+            .await
+            .map_err(map_database_error)?;
+    }
     let row = transaction
         .query_one(&sql, &parameters)
         .await
@@ -3980,6 +4047,11 @@ async fn update_current_row(
          RETURNING {returning}",
         assignments.join(", ")
     );
+    if entity.hierarchy.is_some() {
+        crate::hierarchy::acquire_hierarchy_lock(transaction, &entity.id)
+            .await
+            .map_err(map_database_error)?;
+    }
     let row = transaction
         .query_opt(&sql, &parameters)
         .await
@@ -4077,6 +4149,11 @@ async fn apply_tombstone_row(
         .record_revision
         .checked_add(1)
         .ok_or(MutationError::Unavailable)?;
+    if request.plan.entity.hierarchy.is_some() {
+        crate::hierarchy::acquire_hierarchy_lock(transaction, &request.plan.entity.id)
+            .await
+            .map_err(map_database_error)?;
+    }
     let changed = transaction
         .execute(
             &format!(
@@ -4113,6 +4190,11 @@ async fn load_current_row_for_update(
     if !valid_uuid(record_id) {
         return Err(MutationError::InvalidRequest);
     }
+    if request.plan.entity.hierarchy.is_some() {
+        crate::hierarchy::acquire_hierarchy_lock(transaction, &request.plan.entity.id)
+            .await
+            .map_err(map_database_error)?;
+    }
     let table = quote_identifier(&request.plan.entity.physical_table);
     let returning = returning_projection(&request.plan.entity);
     let sql = format!(
@@ -4137,6 +4219,11 @@ async fn load_tombstone_row_for_update(
     let record_id = request.record_id.ok_or(MutationError::InvalidRequest)?;
     if !valid_uuid(record_id) {
         return Err(MutationError::InvalidRequest);
+    }
+    if request.plan.entity.hierarchy.is_some() {
+        crate::hierarchy::acquire_hierarchy_lock(transaction, &request.plan.entity.id)
+            .await
+            .map_err(map_database_error)?;
     }
     let table = quote_identifier(&request.plan.entity.physical_table);
     let returning = returning_projection(&request.plan.entity);
@@ -5458,6 +5545,20 @@ fn map_field_database_error(
     }
     if error.code() == Some(&SqlState::CHECK_VIOLATION) {
         if let Some(constraint) = error.as_db_error().and_then(|error| error.constraint()) {
+            if entity.hierarchy.is_some() {
+                match crate::hierarchy::classify_constraint(&entity.id, constraint) {
+                    Some(crate::hierarchy::HierarchyConstraintKind::Cycle) => {
+                        return MutationError::HierarchyCycle;
+                    }
+                    Some(crate::hierarchy::HierarchyConstraintKind::TooDeep) => {
+                        return MutationError::HierarchyTooDeep;
+                    }
+                    Some(crate::hierarchy::HierarchyConstraintKind::MoveTooLarge) => {
+                        return MutationError::HierarchyMoveTooLarge;
+                    }
+                    None => {}
+                }
+            }
             for field in entity.fields.values() {
                 if field.pattern.is_some()
                     && constraint

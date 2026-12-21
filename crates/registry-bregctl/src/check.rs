@@ -1907,6 +1907,7 @@ fn action_for(code: &str, severity: Severity) -> &'static str {
         "breg.access.profile-higher-classification" => "Remove the field from readableFields, or confirm that the profile scopes and purposes admit only callers cleared for this classification.",
         "breg.access.profile-unrestricted-collection" | "breg.access.profile-unrestricted-rows" => "Add claim-bound or membership row boundaries, or restrict the profile scopes and purposes to callers authorized for registry-wide access.",
         "breg.access.profile-create-required-field-not-writable" => "Add the required field to writableFields, or remove create and import from this permission.",
+        "breg.hierarchy.move-reason-not-kept" => "Declare accessLog with a subjectField on the Record type to keep the reason for each move. The log also records who reads each Record of the type. Otherwise accept this finding.",
         "breg.field.valid-time-start-required" => "Set required: true on the temporal start field, or remove its role and the temporal binding.",
         "breg.query.temporal-field-not-readable" => "Add the temporal boundary fields to this profile's readableFields if these callers may see them; otherwise remove list and snapshot from its operations.",
         "breg.record-type.api-name-invalid" => "Set apiName to a unique upper camel case name using only ASCII letters and digits.",
@@ -1942,7 +1943,7 @@ fn action_for(code: &str, severity: Severity) -> &'static str {
         "breg.disclosure.withheld-field-exposed" => "Remove the withheld field from the profile's filterableFields, sortableFields, lookups, data export, hook projections or statistical dataset, or add the profile to exemptProfiles.",
         "breg.disclosure.withheld-field-probe" => "Keep the field out of uniqueness constraints, unique encrypted lookups and temporal non-overlap keys, or accept this finding if the profiles that can create records of this type are trusted.",
         "breg.disclosure.read-hook-access-log-required" => "Declare accessLog on the record type, so each logged read raises its alert, or remove the read hook.",
-        "breg.access-profile.access-reason-operation-unsupported" => "Remove import, invoke and start grants, allowDataExport, and the actions, proposals, datasets, externalViews, mandateChecks and refreshExternalProjections permissions from this profile, or drop requireAccessReason. The reason is checked on record reads and direct writes only.",
+        "breg.access-profile.access-reason-operation-unsupported" => "Remove import grants, allowDataExport, and the datasets, externalViews, mandateChecks and refreshExternalProjections permissions from this profile, or drop requireAccessReason. The reason is checked on record reads, direct writes, Actions and Proposals.",
         "breg.disclosure.spatial-query-withheld-geometry" => "Remove spatialQueries from the profile, or add the profile to exemptProfiles of the condition that withholds the geometry field.",
         "breg.disclosure.derived-reads-withheld-field" => "Remove the derived fields from the profile's readableFields, filterableFields and sortableFields, and from its read path grants, stop the derived SQL reading the withheld field, or add the profile to exemptProfiles.",
         "breg.disclosure.derived-reads-unreadable-source" => "Grant the profile get on the record type the derived SQL reads, with only its link fields readable and the rowBoundaries of the profile's grant on the record type that owns the derived field. Or remove the derived field from the profile.",
@@ -2397,11 +2398,7 @@ mod tests {
         );
         for setting in [
             "import",
-            "invoke",
-            "start",
             "allowDataExport",
-            "actions",
-            "proposals",
             "datasets",
             "externalViews",
             "refreshExternalProjections",
@@ -2454,6 +2451,16 @@ mod tests {
             "exemptProfiles",
         ] {
             assert!(action.contains(setting), "{code}: {action}");
+        }
+        assert!(matches!(finding_rank_for_code(code), FindingRank::Hygiene));
+    }
+
+    #[test]
+    fn unkept_move_reason_finding_names_the_member_and_its_cost() {
+        let code = "breg.hierarchy.move-reason-not-kept";
+        let action = action_for(code, Severity::Warning);
+        for named in ["accessLog", "subjectField", "reads", "accept"] {
+            assert!(action.contains(named), "{code}: {action}");
         }
         assert!(matches!(finding_rank_for_code(code), FindingRank::Hygiene));
     }

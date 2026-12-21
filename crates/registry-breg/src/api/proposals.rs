@@ -297,6 +297,16 @@ pub(crate) fn external_recovery_actor_allowed(
         })
 }
 
+fn proposal_requires_access_reason(action: &CompiledAction, profile_id: &str) -> bool {
+    let crate::model::CompiledActionExecution::Proposal { proposal } = &action.execution else {
+        return false;
+    };
+    proposal
+        .permissions
+        .iter()
+        .any(|p| p.profile_id == profile_id && p.require_access_reason)
+}
+
 pub(crate) fn authorize(
     registry: &CompiledRegistry,
     action: &CompiledAction,
@@ -1647,6 +1657,18 @@ pub(super) async fn authorize_target<'a>(
     if let Some(binding) = authority.common.party_binding() {
         acting_for::mark_acting_for_binding(binding.party, binding.stated_actor());
     }
+    if proposal_requires_access_reason(action, authority.common.access_profile())
+        && crate::subject_access_log::access_reason(headers).is_err()
+    {
+        return Err(admitted_http_refusal(
+            mutations,
+            &authority,
+            method,
+            correlation,
+            fixed_problem(ProblemCode::RequestAccessReasonRequired),
+        )
+        .await);
+    }
     Ok((action, authority))
 }
 
@@ -1719,6 +1741,18 @@ pub(super) async fn start(
         .await;
     }
     let authority = candidate.authority;
+    if proposal_requires_access_reason(action, authority.common.access_profile())
+        && crate::subject_access_log::access_reason(&headers).is_err()
+    {
+        return admitted_http_refusal(
+            mutations,
+            &authority,
+            HttpMethod::Post,
+            &correlation,
+            fixed_problem(ProblemCode::RequestAccessReasonRequired),
+        )
+        .await;
+    }
     if !single_content_type(&headers, "application/json") {
         return admitted_http_refusal(
             mutations,
@@ -2977,6 +3011,25 @@ pub(super) async fn list(
             )
             .await;
         }
+    }
+    if authorities.iter().any(|authority| {
+        service
+            .registry
+            .actions()
+            .actions
+            .iter()
+            .find(|action| action.id == authority.common.action_id())
+            .is_some_and(|action| {
+                proposal_requires_access_reason(action, authority.common.access_profile())
+            })
+    }) && crate::subject_access_log::access_reason(&headers).is_err()
+    {
+        return refuse(
+            selected,
+            acting_for,
+            fixed_problem(ProblemCode::RequestAccessReasonRequired),
+        )
+        .await;
     }
     let query = match parse_proposal_list_query(raw_query.as_deref()) {
         Ok(query) => query,

@@ -126,10 +126,11 @@ pub async fn execute_compiled_ddl_statement_for_test(
     .await
 }
 pub(crate) use interlock::{
-    covered_field_encryption_fields, field_plaintext_string, lock_wait_ended,
-    prepare_unique_blind_index_preflight, prior_plaintext_projection, read_activation_status,
-    record_unique_blind_index_page, recursive_member_path, reindexed_blind_index_fields,
-    scan_blind_index_reindex, set_force_row_security, ActivationStatusRead,
+    check_existing_hierarchies_in, covered_field_encryption_fields, field_plaintext_string,
+    hierarchy_fill_entities, lock_wait_ended, prepare_unique_blind_index_preflight,
+    prior_plaintext_projection, read_activation_status, record_unique_blind_index_page,
+    recursive_member_path, reindexed_blind_index_fields, scan_blind_index_reindex,
+    set_force_row_security, ActivationStatusRead,
     DedicatedApplyConnection as VerifiedPackageApplyConnection, FieldEncryptionCoveredField,
     MaintenanceSnapshot, MaintenanceTransition, PackageDdlStatement, ReviewedExecutionOutcome,
     ReviewedFieldEncryptionContext, ReviewedMigrationProgress, ReviewedPackageExecutionRequest,
@@ -514,6 +515,13 @@ pub enum PostgresKernelError {
     /// Authored identifiers only; timestamp values never cross this boundary.
     #[error("existing active membership rows have a validity start at or after validity end")]
     MembershipInvalidValidityWindow { entity_id: String },
+    /// Authored identifiers only; record ids never cross this boundary.
+    #[error("existing rows of hierarchy `{entity_id}` contain a cycle")]
+    HierarchyCycle { entity_id: String },
+    #[error("existing rows of hierarchy `{entity_id}` exceed maximum depth")]
+    HierarchyTooDeep { entity_id: String },
+    #[error("existing rows of hierarchy `{entity_id}` exceed the closure row limit")]
+    HierarchyMoveTooLarge { entity_id: String },
     /// Authored record identifiers only; field values never cross this boundary.
     #[error("field-encryption backfill would collide blind indexes of existing records")]
     FieldEncryptionBlindCollision {

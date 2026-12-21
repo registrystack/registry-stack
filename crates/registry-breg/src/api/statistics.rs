@@ -873,6 +873,7 @@ async fn serve(
                     field_set_reference: None,
                     acting_for: None,
                     memberships: Vec::new(),
+                    hierarchy_move: None,
                     correlation: correlation.clone(),
                 },
                 query_reference,

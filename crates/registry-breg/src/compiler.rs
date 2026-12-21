@@ -607,6 +607,13 @@ fn compile_with_source_rules(
         &statistical_datasets,
     ));
     validate_manifest_projection(project, &entities, &mut diagnostics);
+    validate_hierarchies(
+        project,
+        &entities,
+        &action_inventory,
+        &mut diagnostics,
+        &mut findings,
+    );
     if !diagnostics.is_empty() {
         findings.push(stopped_stage_finding(
             "Manifest projection validation",
@@ -2669,6 +2676,182 @@ fn reserved_production_iri(value: &str) -> bool {
     };
     let host = host.trim_end_matches('.');
     host == "invalid" || host.ends_with(".invalid")
+}
+
+fn validate_hierarchies(
+    project: &RegistryProject,
+    entities: &BTreeMap<String, CompiledEntity>,
+    action_inventory: &crate::model::CompiledActionInventory,
+    diagnostics: &mut Vec<Diagnostic>,
+    findings: &mut Vec<Diagnostic>,
+) {
+    let profile_requires_reason: BTreeMap<&str, bool> = project
+        .access_profiles
+        .iter()
+        .map(|profile| (profile.id.as_str(), profile.require_access_reason))
+        .collect();
+
+    for entity in entities.values() {
+        let Some(hierarchy) = entity.hierarchy.as_ref() else {
+            continue;
+        };
+        let path = format!("recordTypes.{}.hierarchy", entity.id);
+        if entity.membership.is_some() {
+            diagnostics.push(Diagnostic::error(
+                "breg.hierarchy.membership-source",
+                &path,
+                "a membership source cannot declare a hierarchy",
+            ));
+        }
+        let parent_id = hierarchy.parent.as_str();
+        let Some(parent_field) = entity.fields.get(parent_id) else {
+            diagnostics.push(Diagnostic::error(
+                "breg.hierarchy.parent-invalid",
+                format!("{path}.parent"),
+                &format!(
+                    "parent field `{parent_id}` does not exist on Record type `{}`",
+                    entity.id
+                ),
+            ));
+            continue;
+        };
+        let is_self_reference = matches!(
+            &parent_field.field_type,
+            FieldTypeSource::Reference { target, .. } if target == &entity.id
+        );
+        if !is_self_reference || parent_field.required {
+            diagnostics.push(Diagnostic::error(
+                "breg.hierarchy.parent-invalid",
+                format!("{path}.parent"),
+                &format!(
+                    "parent field `{parent_id}` must be a nullable reference to `{}`",
+                    entity.id
+                ),
+            ));
+        }
+        if parent_field.encryption.is_some()
+            || parent_field.classification > Classification::Internal
+        {
+            diagnostics.push(Diagnostic::error(
+                "breg.hierarchy.parent-protected",
+                format!("{path}.parent"),
+                &format!(
+                    "parent field `{parent_id}` cannot be encrypted or classified above internal"
+                ),
+            ));
+        }
+
+        // Any profile able to change `parent` directly or through an Action or
+        // Proposal must require an access reason. The reason is stored only in
+        // the access log of the Record type, which also logs its reads, so
+        // keeping it is the author's choice.
+        let mut parent_can_change = false;
+        for profile in entity.access_profiles.values() {
+            let can_direct_patch = profile.operations.contains(&Operation::Patch)
+                && profile.writable_fields.contains(parent_id);
+            parent_can_change |= can_direct_patch;
+            if can_direct_patch && !profile.require_access_reason {
+                diagnostics.push(Diagnostic::error(
+                    "breg.hierarchy.parent-write-reason-required",
+                    format!(
+                        "recordTypes.{}.accessProfiles.{}.requireAccessReason",
+                        entity.id, profile.id
+                    ),
+                    &format!(
+                        "profile `{}` can change hierarchy parent `{}.{parent_id}` and must set requireAccessReason: true",
+                        profile.id, entity.id
+                    ),
+                ));
+            }
+        }
+        for action in &action_inventory.actions {
+            let action_changes_parent = if action.handler.is_some() {
+                action
+                    .target_uses
+                    .iter()
+                    .any(|t| t.entity_id == entity.id && t.operation == Operation::Patch)
+            } else {
+                action.effects.iter().any(|effect| {
+                    effect.target.entity_id == entity.id
+                        && effect.operation == Operation::Patch
+                        && effect.mutations.iter().any(|m| match m {
+                            crate::model::CompiledPlanMutation::Set { field, .. }
+                            | crate::model::CompiledPlanMutation::Clear { field } => {
+                                field == parent_id
+                            }
+                        })
+                })
+            };
+            if !action_changes_parent {
+                continue;
+            }
+            match &action.execution {
+                crate::model::CompiledActionExecution::Immediate => {
+                    for perm in &action.permissions {
+                        let writes_parent = perm.operations.contains(&Operation::Invoke);
+                        parent_can_change |= writes_parent;
+                        if writes_parent
+                            && !profile_requires_reason
+                                .get(perm.profile_id.as_str())
+                                .copied()
+                                .unwrap_or(false)
+                        {
+                            diagnostics.push(Diagnostic::error(
+                                "breg.hierarchy.parent-write-reason-required",
+                                format!(
+                                    "accessProfiles.{}.requireAccessReason",
+                                    perm.profile_id
+                                ),
+                                &format!(
+                                    "profile `{}` can invoke Action `{}` changing hierarchy parent `{}.{parent_id}` and must set requireAccessReason: true",
+                                    perm.profile_id, action.id, entity.id
+                                ),
+                            ));
+                        }
+                    }
+                }
+                crate::model::CompiledActionExecution::Proposal { proposal } => {
+                    for perm in &proposal.permissions {
+                        let writes_parent = perm
+                            .operations
+                            .contains(&crate::contract::ProposalOperation::Submit)
+                            || perm
+                                .operations
+                                .contains(&crate::contract::ProposalOperation::Apply);
+                        parent_can_change |= writes_parent;
+                        if writes_parent
+                            && !profile_requires_reason
+                                .get(perm.profile_id.as_str())
+                                .copied()
+                                .unwrap_or(false)
+                        {
+                            diagnostics.push(Diagnostic::error(
+                                "breg.hierarchy.parent-write-reason-required",
+                                format!(
+                                    "accessProfiles.{}.requireAccessReason",
+                                    perm.profile_id
+                                ),
+                                &format!(
+                                    "profile `{}` can submit or apply Proposal Action `{}` changing hierarchy parent `{}.{parent_id}` and must set requireAccessReason: true",
+                                    perm.profile_id, action.id, entity.id
+                                ),
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        if parent_can_change && entity.access_log.is_none() {
+            findings.push(Diagnostic::finding(
+                "breg.hierarchy.move-reason-not-kept",
+                &path,
+                &format!(
+                    "a move in the hierarchy of Record type `{}` asks for an access reason, but the reason is not kept unless the type declares accessLog, which also logs reads",
+                    entity.id
+                ),
+            ));
+        }
+    }
 }
 
 fn validate_manifest_projection(
@@ -8802,6 +8985,7 @@ fn compile_entities(
                 classification: source.classification,
                 access_requirements: source.access_requirements.clone(),
                 membership: source.membership.clone(),
+                hierarchy: source.hierarchy.clone(),
                 access_log: source.access_log.clone(),
                 disclosure_conditions: disclosure::compile_conditions(source),
                 geojson: source

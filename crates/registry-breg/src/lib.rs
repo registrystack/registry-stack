@@ -90,6 +90,7 @@ pub mod fixtures;
 pub mod generated_ddl;
 #[cfg(feature = "runtime")]
 pub(crate) mod generated_identifiers;
+pub mod hierarchy;
 #[cfg(feature = "runtime")]
 pub(crate) mod history_commit;
 #[cfg(feature = "runtime")]

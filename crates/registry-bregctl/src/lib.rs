@@ -2825,6 +2825,8 @@ struct PlanSuccessReport {
     field_rule_impacts: Vec<registry_breg::migration::FieldRuleImpact>,
     open_proposals: Vec<OpenProposalImpact>,
     prepared_indexes: Vec<registry_breg::migration::PlannedIndexPreparation>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    hierarchy_fills: Vec<registry_breg::migration::PlannedHierarchyFill>,
 }
 
 /// The activation `bregctl apply` would report, or `none` when the package is
@@ -5587,6 +5589,13 @@ fn history_erasure_lifecycle_failure(error: HistoryErasureLifecycleError) -> Fai
             SuggestedAction::VerifyMigrationAuthority,
         ),
         HistoryErasureLifecycleError::Erasure(error) => match error {
+            registry_breg::history_erasure::HistoryErasureError::HierarchyNodeRefused => (
+                "history-erasure.hierarchy-node",
+                "requestFile",
+                "history erasure is refused on a hierarchy node so past parent changes remain derivable",
+                DiagnosticArtifact::HistoryErasure,
+                SuggestedAction::PrepareHistoryErasureRequest,
+            ),
             registry_breg::history_erasure::HistoryErasureError::InvalidInput
             | registry_breg::history_erasure::HistoryErasureError::TargetUnavailable => (
                 "history.erase.target.refused",
@@ -6190,6 +6199,13 @@ fn field_encryption_erase_history_failure(
             registry_breg::field_encryption_backfill::FieldEncryptionHistoryErasureError::Erasure(
                 error,
             ) => match error {
+                registry_breg::history_erasure::HistoryErasureError::HierarchyNodeRefused => (
+                    "history-erasure.hierarchy-node",
+                    "history",
+                    "history erasure is refused on a hierarchy node so past parent changes remain derivable",
+                    DiagnosticArtifact::FieldEncryption,
+                    SuggestedAction::ReviewRetainedHistory,
+                ),
                 registry_breg::history_erasure::HistoryErasureError::InvalidInput
                 | registry_breg::history_erasure::HistoryErasureError::TargetUnavailable => (
                     "field-encryption.erase-history.target.refused",
@@ -7788,6 +7804,7 @@ fn plan(posture: DeclaredPosture, args: &PlanArgs) -> Result<PlanSuccessReport, 
         field_rule_impacts: outcome.plan.field_rule_impacts,
         open_proposals: outcome.plan.open_proposals,
         prepared_indexes: outcome.plan.prepared_indexes,
+        hierarchy_fills: outcome.plan.hierarchy_fills,
     })
 }
 
@@ -8746,6 +8763,42 @@ fn lifecycle_failure(command: &'static str, error: ApplyLifecycleError) -> Failu
                     ),
                     DiagnosticArtifact::DatabaseMigration,
                     SuggestedAction::CorrectAuthoringSource,
+                );
+            }
+            registry_breg::migration::MigrationError::HierarchyCycle { entity_id } => {
+                return source_failure(
+                    command,
+                    diagnostic(
+                        "migration.hierarchy-cycle",
+                        &format!("recordTypes[{entity_id}].hierarchy"),
+                        "Existing rows of this hierarchy contain a cycle. Repair the parent links before activating this hierarchy.",
+                    ),
+                    DiagnosticArtifact::DatabaseMigration,
+                    SuggestedAction::ReconcileFailedMigration,
+                );
+            }
+            registry_breg::migration::MigrationError::HierarchyTooDeep { entity_id } => {
+                return source_failure(
+                    command,
+                    diagnostic(
+                        "migration.hierarchy-too-deep",
+                        &format!("recordTypes[{entity_id}].hierarchy"),
+                        "Existing rows of this hierarchy exceed the maximum depth of 12. Shorten the parent chains before activating this hierarchy.",
+                    ),
+                    DiagnosticArtifact::DatabaseMigration,
+                    SuggestedAction::ReconcileFailedMigration,
+                );
+            }
+            registry_breg::migration::MigrationError::HierarchyMoveTooLarge { entity_id } => {
+                return source_failure(
+                    command,
+                    diagnostic(
+                        "migration.hierarchy-move-too-large",
+                        &format!("recordTypes[{entity_id}].hierarchy"),
+                        "Filling the hierarchy closure table for existing rows would exceed the 100,000 closure row limit.",
+                    ),
+                    DiagnosticArtifact::DatabaseMigration,
+                    SuggestedAction::ReconcileFailedMigration,
                 );
             }
             registry_breg::migration::MigrationError::MembershipDuplicateLiveRows {
@@ -14363,6 +14416,7 @@ fn push_access_explanation(
     explain_report::actions(&explanation["actions"]["actions"], lines);
     push_timer_access_explanation(&explanation["timers"], lines);
     push_membership_sources(&explanation["membershipSources"], lines);
+    push_hierarchies(&explanation["hierarchies"], lines);
     push_mandate_checks(&explanation["mandateChecks"], lines);
     push_row_reach(&explanation["rowReach"], lines);
     explain_report::datasets(&explanation["statisticalDatasets"], lines);
@@ -14402,6 +14456,32 @@ fn push_membership_sources(sources: &Value, lines: &mut report::Lines) {
             pairs.push(("valid until", until.to_owned()));
         }
         lines.pairs_at(2, &pairs);
+    }
+}
+
+fn push_hierarchies(hierarchies: &Value, lines: &mut report::Lines) {
+    let Some(items) = hierarchies.as_array().filter(|items| !items.is_empty()) else {
+        return;
+    };
+    lines.heading("Hierarchies:");
+    for item in items {
+        let entity = item["recordType"].as_str().unwrap_or("unknown");
+        let parent = item["parentField"].as_str().unwrap_or("unknown");
+        let max_depth = item["maxDepth"].as_i64().unwrap_or(12);
+        let max_rows = item["maxClosureRewriteRows"].as_i64().unwrap_or(100_000);
+        let writers = item["parentWriteProfiles"]
+            .as_array()
+            .map(|list| {
+                list.iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            })
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "none".to_owned());
+        lines.item(&format!(
+            "{entity} (parent: {parent}, max depth: {max_depth}, max closure rows: {max_rows}; parent writers: {writers})"
+        ));
     }
 }
 
@@ -16135,6 +16215,16 @@ fn write_plan_success(
         }
         push_open_proposals(&report.open_proposals, &mut lines);
         push_prepared_indexes(&report.prepared_indexes, &mut lines);
+        if !report.hierarchy_fills.is_empty() {
+            lines.blank();
+            lines.item("hierarchy closure fills");
+            for fill in &report.hierarchy_fills {
+                lines.item_at(
+                    1,
+                    &format!("{}: {} closure rows", fill.entity_id, fill.closure_rows),
+                );
+            }
+        }
         if !report.required_backups.is_empty() {
             lines.blank();
             lines.item("apply requires --backup for");

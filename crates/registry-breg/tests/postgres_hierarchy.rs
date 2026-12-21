@@ -1,0 +1,1572 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Real PostgreSQL tests for record hierarchies (`#3525` tree invariants).
+//!
+//! Uses a non-place organisational-unit fixture (`org-unit`: ministry ->
+//! department -> unit) plus referencing `budget-item` (countable by
+//! `org-admin`) and `audit-note` (not readable/countable by `org-admin`).
+
+#![cfg(all(feature = "postgres-test", feature = "tooling", unix))]
+
+#[path = "support/postgres_harness.rs"]
+#[allow(dead_code)]
+mod postgres_harness;
+
+#[path = "support/client_http.rs"]
+#[allow(dead_code)]
+mod client_http;
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::body::{to_bytes, Body};
+use axum::http::{Method, Request, StatusCode};
+use postgres_harness::TestDatabase;
+use registry_breg::access::explain_access;
+use registry_breg::api::VerifiedRequestClaims;
+use registry_breg::compiler::{compile_project, module_digest, CompileProfile};
+use registry_breg::contract::{parse_module_yaml, parse_project_json, parse_project_yaml};
+use registry_breg::hierarchy::{closure_table_name, MAX_CLOSURE_REWRITE_ROWS, MAX_HIERARCHY_DEPTH};
+use registry_breg::history_erasure::{
+    erase_record_history, preview_record_history, HistoryErasureError, HistoryErasureRequest,
+    HistoryErasureTimeouts, RecordHistoryErasureTarget,
+};
+use registry_breg::migration::{
+    apply_verified_package, plan_verified_package, ActivationDeployment, ApplyPrecondition,
+    ApplyRoles, ApplyTimeouts, ApplyVerifiedPackageRequest, MigrationError,
+};
+use registry_breg::package::{
+    load_package, prepare_package, PackageBuildRequest, PackageLoadContext,
+    PackageMigrationPlanInput, PackageModuleSource, PackageSourceFile, VerifiedPackage,
+};
+use registry_breg::postgres::{
+    managed_schema_fingerprint, ExpectedManagedCatalog, ExpectedRegistryIdentity,
+};
+use registry_breg::CompiledRegistry;
+use registry_platform_audit::AuditProfile;
+use serde_json::{json, Value};
+use tokio::sync::Barrier;
+use tower::Service;
+use uuid::Uuid;
+
+const ENVIRONMENT: &str = "local";
+const INSTANCE: &str = "hier-instance";
+const DATABASE: &str = "hier-database";
+const SOURCE_REVISION: &str = "hier-source";
+const APPLY_STATEMENT_TIMEOUT: Duration = Duration::from_secs(30);
+const ACCESS_REASON_HEADER: &str = "registry-access-reason";
+const ACCESS_REASON_B64: &str = "cmV2aWV3";
+
+const FIXTURE_JOURNEYS: &[u8] = br#"apiVersion: id.registrystack.org/formats/breg/journeys/v1
+kind: BRegJourneys
+journeys:
+  - id: org-unit-list
+    steps:
+      - id: list-org-units
+        recordType: org-unit
+        accessProfile: org-admin
+        claims: {sub: org-admin-user}
+        request: {type: list}
+        expect: {outcome: success, status: 200, count: 0}
+"#;
+
+fn module_json(with_hierarchy: bool) -> Value {
+    let mut org_unit = json!({
+        "primaryDataset": "org-dataset",
+        "route": "org-units",
+        "mutationMode": "mutable",
+        "tombstone": true,
+        "classification": "internal",
+        "fields": [
+            {
+                "id": "name",
+                "type": "string",
+                "maximumLength": 64,
+                "required": true,
+                "classification": "internal"
+            },
+            {
+                "id": "parent-unit",
+                "type": "reference",
+                "target": "org-unit",
+                "required": false,
+                "classification": "internal"
+            }
+        ]
+    });
+    if with_hierarchy {
+        org_unit["hierarchy"] = json!({"parent": "parent-unit"});
+    }
+    json!({
+        "apiVersion": "id.registrystack.org/formats/breg/module/v1",
+        "kind": "BRegModule",
+        "id": "org",
+        "version": "1",
+        "recordTypes": {
+            "org-unit": org_unit,
+            "budget-item": {
+                "primaryDataset": "org-dataset",
+                "route": "budget-items",
+                "mutationMode": "mutable",
+                "classification": "internal",
+                "fields": [
+                    {
+                        "id": "label",
+                        "type": "string",
+                        "maximumLength": 64,
+                        "required": true,
+                        "classification": "internal"
+                    },
+                    {
+                        "id": "unit",
+                        "type": "reference",
+                        "target": "org-unit",
+                        "required": true,
+                        "classification": "internal"
+                    }
+                ]
+            },
+            "audit-note": {
+                "primaryDataset": "org-dataset",
+                "route": "audit-notes",
+                "mutationMode": "mutable",
+                "classification": "internal",
+                "fields": [
+                    {
+                        "id": "note",
+                        "type": "string",
+                        "maximumLength": 64,
+                        "required": true,
+                        "classification": "internal"
+                    },
+                    {
+                        "id": "unit",
+                        "type": "reference",
+                        "target": "org-unit",
+                        "required": true,
+                        "classification": "internal"
+                    }
+                ]
+            }
+        },
+        "actions": {
+            "move-org-unit": {
+                "execution": {"mode": "immediate"},
+                "inputs": [
+                    {
+                        "id": "target",
+                        "apiName": "target",
+                        "type": "reference",
+                        "target": "org-unit",
+                        "required": true,
+                        "classification": "internal"
+                    },
+                    {
+                        "id": "parent-unit",
+                        "apiName": "parentUnit",
+                        "type": "reference",
+                        "target": "org-unit",
+                        "required": false,
+                        "classification": "internal"
+                    }
+                ],
+                "plan": {
+                    "type": "fixed",
+                    "effects": [{
+                        "id": "set-parent",
+                        "target": {"fromInput": "target"},
+                        "operation": "patch",
+                        "set": {"parent-unit": {"fromInput": "parent-unit"}}
+                    }]
+                }
+            }
+        }
+    })
+}
+
+fn project_json(digest: &str) -> Value {
+    json!({
+        "apiVersion": "id.registrystack.org/formats/breg/project/v1",
+        "kind": "BRegProject",
+        "project": {
+            "id": "org-registry",
+            "version": "1",
+            "defaultLanguage": "en",
+            "canonicalBaseIri": "https://org.example.test"
+        },
+        "package": {"sourceRevision": SOURCE_REVISION},
+        "manifestProjection": {
+            "accessProfile": "org-admin",
+            "classificationCeiling": "internal",
+            "catalog": {
+                "baseUrl": "https://org.example.test",
+                "title": "Org Registry",
+                "publisher": {"id": "org-authority", "name": "Org Publisher"}
+            },
+            "authorities": [{"id": "org-authority", "name": "Org Publisher"}],
+            "publicServices": [{
+                "id": "org-service",
+                "title": "Org Registry",
+                "competentAuthority": "org-authority"
+            }],
+            "datasets": [{
+                "id": "org-dataset",
+                "title": "Org Dataset",
+                "owner": "Org Publisher",
+                "status": "active"
+            }],
+            "dataServices": [{
+                "id": "org-data-service",
+                "title": "Org Registry",
+                "endpointUrl": "https://org.example.test",
+                "servesDatasets": ["org-dataset"]
+            }]
+        },
+        "datasets": {"org-dataset": {}},
+        "modules": {"org": {"version": "1", "digest": digest}},
+        "accessProfiles": {
+            "org-admin": {
+                "default": true,
+                "requiredScopes": ["org:write"],
+                "principalClaim": "sub",
+                "requireAccessReason": true,
+                "permissions": {
+                    "records": [
+                        {
+                            "recordType": "org-unit",
+                            "operations": ["get", "list", "create", "patch", "tombstone"],
+                            "rowBoundaries": "unrestricted",
+                            "readableFields": ["name", "parent-unit"],
+                            "writableFields": ["name", "parent-unit"],
+                            "allowCount": true
+                        },
+                        {
+                            "recordType": "budget-item",
+                            "operations": ["get", "list", "create"],
+                            "rowBoundaries": "unrestricted",
+                            "readableFields": ["label", "unit"],
+                            "writableFields": ["label", "unit"],
+                            "allowCount": true
+                        }
+                    ],
+                    "actions": [
+                        {
+                            "action": "move-org-unit",
+                            "operations": ["invoke"],
+                            "targets": [
+                                {
+                                    "recordType": "org-unit",
+                                    "rowBoundaries": "unrestricted"
+                                }
+                            ],
+                            "results": ["set-parent"]
+                        }
+                    ]
+                }
+            },
+            "org-reader": {
+                "requiredScopes": ["org:read"],
+                "principalClaim": "sub",
+                "permissions": {
+                    "records": [
+                        {
+                            "recordType": "org-unit",
+                            "operations": ["get", "list"],
+                            "rowBoundaries": "unrestricted",
+                            "readableFields": ["name", "parent-unit"]
+                        }
+                    ]
+                }
+            }
+        }
+    })
+}
+
+fn compile_org_registry(with_hierarchy: bool) -> CompiledRegistry {
+    compile_org(&module_json(with_hierarchy), &|_| {})
+}
+
+fn compile_org(module: &Value, edit_project: &dyn Fn(&mut Value)) -> CompiledRegistry {
+    let mb = serde_json::to_vec(module).expect("module JSON");
+    let module = parse_module_yaml(&mb).expect("module parses");
+    let mut project = project_json(&module_digest(&module));
+    edit_project(&mut project);
+    let pb = serde_json::to_vec(&project).expect("project JSON");
+    let project = parse_project_yaml(&pb).expect("project parses");
+    compile_project(&project, &[module], CompileProfile::Production).expect("org registry compiles")
+}
+
+fn admin_claims() -> VerifiedRequestClaims {
+    VerifiedRequestClaims::authenticated_with_actor_kind(
+        "sub",
+        "org-admin-user",
+        BTreeSet::from(["org:write".to_owned()]),
+        None,
+        Default::default(),
+        registry_platform_oidc::ActorKind::Human,
+    )
+    .expect("claims")
+}
+
+async fn measure_fingerprint(registry: &CompiledRegistry) -> String {
+    let temp = TestDatabase::create(1).await;
+    let (client, task) = temp.connect_migration().await;
+    registry_breg::postgres::install_compiled_schema(&client, registry, &temp.runtime_role)
+        .await
+        .expect("schema installs");
+    let catalog = ExpectedManagedCatalog::compiled(registry);
+    let fp = managed_schema_fingerprint(&client, &temp.runtime_role, &catalog)
+        .await
+        .expect("fingerprint measures");
+    drop(client);
+    task.abort();
+    temp.cleanup().await;
+    fp
+}
+
+fn build_package(
+    with_hierarchy: bool,
+    prior: Option<(&CompiledRegistry, &str)>,
+    fingerprint: &str,
+) -> (VerifiedPackage, tempfile::TempDir) {
+    build_org_package(&module_json(with_hierarchy), &|_| {}, prior, fingerprint)
+}
+
+fn build_org_package(
+    module: &Value,
+    edit_project: &dyn Fn(&mut Value),
+    prior: Option<(&CompiledRegistry, &str)>,
+    fingerprint: &str,
+) -> (VerifiedPackage, tempfile::TempDir) {
+    let mb = serde_json::to_vec(module).expect("module JSON");
+    let module = parse_module_yaml(&mb).expect("module parses");
+    let mut project = project_json(&module_digest(&module));
+    edit_project(&mut project);
+    let pb = serde_json::to_vec(&project).expect("project JSON");
+    let (from_digest, plan_input) = match prior {
+        None => (None, PackageMigrationPlanInput::InitialCompiledDdl),
+        Some((prior_reg, prior_digest)) => (
+            Some(prior_digest.to_owned()),
+            PackageMigrationPlanInput::Successor {
+                prior_registry: Box::new(prior_reg.clone()),
+            },
+        ),
+    };
+    let prepared = prepare_package(PackageBuildRequest {
+        from_package_digest: from_digest,
+        compiler_source_revision: SOURCE_REVISION.to_owned(),
+        schema_fingerprint: fingerprint.to_owned(),
+        project: PackageSourceFile {
+            path: "source/registry.yaml".to_owned(),
+            bytes: pb,
+        },
+        modules: vec![PackageModuleSource {
+            id: "org".to_owned(),
+            path: "source/modules/org/module.yaml".to_owned(),
+            bytes: mb,
+            assets: Vec::new(),
+        }],
+        fixture_journeys: PackageSourceFile {
+            path: "tests/journeys.yaml".to_owned(),
+            bytes: FIXTURE_JOURNEYS.to_vec(),
+        },
+        migration_plan: plan_input,
+    })
+    .expect("package prepares");
+    let temp = tempfile::Builder::new()
+        .prefix("breg-hier-pkg-")
+        .tempdir_in(
+            std::env::temp_dir()
+                .canonicalize()
+                .expect("canonical temp dir"),
+        )
+        .expect("tempdir creates");
+    let dir = temp.path().join("pkg");
+    prepared.publish_to_directory(&dir).expect("publishes");
+    let loaded = load_package(
+        &dir,
+        &PackageLoadContext {
+            posture: registry_platform_config::Posture::Development,
+        },
+    )
+    .expect("loads");
+    (loaded, temp)
+}
+
+async fn apply_pkg(
+    database: &TestDatabase,
+    package: &VerifiedPackage,
+    precondition: ApplyPrecondition<'_>,
+) -> Result<ExpectedRegistryIdentity, MigrationError> {
+    let audit = database.activation_audit();
+    apply_verified_package(ApplyVerifiedPackageRequest::new(
+        &database.migration_config,
+        package,
+        ActivationDeployment::new(ENVIRONMENT, INSTANCE, DATABASE),
+        precondition,
+        ApplyRoles::new(&database.migration_role, &database.runtime_role),
+        ApplyTimeouts::new(Duration::from_secs(10), APPLY_STATEMENT_TIMEOUT).expect("timeouts"),
+        audit,
+    ))
+    .await
+}
+
+async fn plan_pkg(
+    database: &TestDatabase,
+    package: &VerifiedPackage,
+    precondition: ApplyPrecondition<'_>,
+) -> Result<registry_breg::migration::ActivationPlan, MigrationError> {
+    plan_verified_package(ApplyVerifiedPackageRequest::plan(
+        &database.migration_config,
+        package,
+        ActivationDeployment::new(ENVIRONMENT, INSTANCE, DATABASE),
+        precondition,
+        ApplyRoles::new(&database.migration_role, &database.runtime_role),
+        ApplyTimeouts::new(Duration::from_secs(10), APPLY_STATEMENT_TIMEOUT).expect("timeouts"),
+    ))
+    .await
+}
+
+struct Reply {
+    status: StatusCode,
+    etag: Option<String>,
+    body: Value,
+}
+
+async fn send(
+    router: &mut axum::Router,
+    method: Method,
+    path: &str,
+    if_match: Option<&str>,
+    body: Option<Value>,
+) -> Reply {
+    let content_type = if method == Method::PATCH {
+        "application/json-patch+json"
+    } else {
+        "application/json"
+    };
+    let mut req = Request::builder()
+        .method(method)
+        .uri(format!("{path}?accessProfile=org-admin"))
+        .header("idempotency-key", Uuid::new_v4().to_string())
+        .header(ACCESS_REASON_HEADER, ACCESS_REASON_B64);
+    if body.is_some() {
+        req = req.header("content-type", content_type);
+    }
+    if let Some(etag) = if_match {
+        req = req.header("if-match", etag);
+    }
+    let mut req = req
+        .body(Body::from(body.map(|v| v.to_string()).unwrap_or_default()))
+        .expect("request");
+    req.extensions_mut().insert(admin_claims());
+    let resp = router.call(req).await.expect("router call");
+    let status = resp.status();
+    let etag = resp
+        .headers()
+        .get("etag")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
+    let bytes = to_bytes(resp.into_body(), usize::MAX).await.expect("body");
+    let body = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    Reply { status, etag, body }
+}
+
+async fn create_unit(
+    router: &mut axum::Router,
+    name: &str,
+    parent: Option<&str>,
+) -> (String, String) {
+    let mut data = json!({"name": name});
+    if let Some(parent_id) = parent {
+        data["parentUnit"] = json!(parent_id);
+    }
+    let reply = send(
+        router,
+        Method::POST,
+        "/v1/records/org-units",
+        None,
+        Some(json!({"data": data})),
+    )
+    .await;
+    assert_eq!(
+        reply.status,
+        StatusCode::CREATED,
+        "create {name} failed: {}",
+        reply.body
+    );
+    let id = reply.body["data"]["recordId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("missing recordId in {}", reply.body))
+        .to_owned();
+    let etag = reply.etag.expect("etag");
+    (id, etag)
+}
+
+async fn patch_parent(
+    router: &mut axum::Router,
+    id: &str,
+    etag: &str,
+    parent: Option<&str>,
+) -> Reply {
+    let value = parent.map_or(Value::Null, |p| json!(p));
+    let body = json!([{
+        "op": "replace",
+        "path": "/data/parentUnit",
+        "value": value
+    }]);
+    send(
+        router,
+        Method::PATCH,
+        &format!("/v1/records/org-units/{id}"),
+        Some(etag),
+        Some(body),
+    )
+    .await
+}
+
+async fn start_fixture(pool_size: usize) -> (client_http::ClientFixture, axum::Router) {
+    let registry = compile_org_registry(true);
+    let fixture =
+        client_http::ClientFixture::start_with_pool(registry, admin_claims(), pool_size, |m| m)
+            .await;
+    let router = registry_breg::api::router(fixture.service());
+    (fixture, router)
+}
+
+#[test]
+fn compiler_rejects_invalid_hierarchy_declarations_and_missing_reason() {
+    let compile = |mutate: &dyn Fn(&mut Value)| {
+        let mut src = json!({
+            "apiVersion": "id.registrystack.org/formats/breg/project/v1",
+            "kind": "BRegProject",
+            "project": {
+                "id": "diag-test",
+                "version": "1",
+                "defaultLanguage": "en",
+                "canonicalBaseIri": "https://diag.example.test"
+            },
+            "datasets": {"d": {}},
+            "recordTypes": {
+                "org-unit": {
+                    "primaryDataset": "d",
+                    "route": "org-units",
+                    "mutationMode": "mutable",
+                    "classification": "internal",
+                    "hierarchy": {"parent": "parent-unit"},
+                    "accessLog": {"subjectField": "name"},
+                    "fields": [
+                        {"id": "name", "type": "string", "maximumLength": 32, "classification": "internal"},
+                        {"id": "parent-unit", "type": "reference", "target": "org-unit", "required": false, "classification": "internal"},
+                        {"id": "is-active", "type": "boolean", "required": true, "classification": "internal"}
+                    ]
+                }
+            },
+            "accessProfiles": {
+                "admin": {
+                    "requiredScopes": ["org:write"],
+                    "principalClaim": "sub",
+                    "requireAccessReason": true,
+                    "permissions": {
+                        "records": [{
+                            "recordType": "org-unit",
+                            "operations": ["get", "create", "patch"],
+                            "rowBoundaries": "unrestricted",
+                            "readableFields": ["name", "parent-unit"],
+                            "writableFields": ["name", "parent-unit"]
+                        }]
+                    }
+                }
+            }
+        });
+        mutate(&mut src);
+        let project = parse_project_json(&serde_json::to_vec(&src).unwrap()).expect("parses");
+        compile_project(&project, &[], CompileProfile::Authoring)
+    };
+    let base = |mutate: &dyn Fn(&mut Value)| {
+        compile(mutate)
+            .expect_err("must fail")
+            .diagnostics()
+            .iter()
+            .map(|d| d.code.clone())
+            .collect::<Vec<_>>()
+    };
+
+    let codes = base(&|src| {
+        src["recordTypes"]["org-unit"]["membership"] = json!({
+            "key": "parent-unit",
+            "principal": "name",
+            "active": "is-active",
+            "profiles": ["admin"]
+        });
+    });
+    assert!(
+        codes
+            .iter()
+            .any(|c| c == "breg.hierarchy.membership-source"),
+        "expected membership-source, got {codes:?}"
+    );
+
+    let codes = base(&|src| {
+        src["recordTypes"]["org-unit"]["fields"][1]["required"] = json!(true);
+    });
+    assert!(
+        codes.iter().any(|c| c == "breg.hierarchy.parent-invalid"),
+        "expected parent-invalid for required parent, got {codes:?}"
+    );
+
+    let codes = base(&|src| {
+        src["recordTypes"]["org-unit"]["fields"][1]["classification"] = json!("restricted");
+    });
+    assert!(
+        codes.iter().any(|c| c == "breg.hierarchy.parent-protected"),
+        "expected parent-protected for restricted parent, got {codes:?}"
+    );
+
+    let codes = base(&|src| {
+        src["accessProfiles"]["admin"]["requireAccessReason"] = json!(false);
+    });
+    assert!(
+        codes
+            .iter()
+            .any(|c| c == "breg.hierarchy.parent-write-reason-required"),
+        "expected parent-write-reason-required for direct patch, got {codes:?}"
+    );
+
+    let codes = base(&|src| {
+        src["accessProfiles"]["admin"]["permissions"]["records"][0]["operations"] = json!(["get"]);
+        src["accessProfiles"]["admin"]["permissions"]["records"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("writableFields");
+        src["accessProfiles"]["admin"]["requireAccessReason"] = json!(false);
+        src["actions"] = json!({
+            "move-unit": {
+                "execution": {"mode": "immediate"},
+                "inputs": [
+                    {"id": "target", "apiName": "target", "type": "reference", "target": "org-unit", "required": true, "classification": "internal"},
+                    {"id": "parent-unit", "apiName": "parentUnit", "type": "reference", "target": "org-unit", "required": false, "classification": "internal"}
+                ],
+                "plan": {
+                    "type": "fixed",
+                    "effects": [{
+                        "id": "set-parent",
+                        "target": {"fromInput": "target"},
+                        "operation": "patch",
+                        "set": {"parent-unit": {"fromInput": "parent-unit"}}
+                    }]
+                }
+            }
+        });
+        src["accessProfiles"]["admin"]["permissions"]["actions"] = json!([{
+            "action": "move-unit",
+            "operations": ["invoke"],
+            "targets": [{"recordType": "org-unit", "rowBoundaries": "unrestricted"}],
+            "results": ["set-parent"]
+        }]);
+    });
+    assert!(
+        codes
+            .iter()
+            .any(|c| c == "breg.hierarchy.parent-write-reason-required"),
+        "expected parent-write-reason-required for immediate action, got {codes:?}"
+    );
+
+    let codes = base(&|src| {
+        src["accessProfiles"]["admin"]["permissions"]["records"][0]["operations"] = json!(["get"]);
+        src["accessProfiles"]["admin"]["permissions"]["records"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("writableFields");
+        src["accessProfiles"]["admin"]["requireAccessReason"] = json!(false);
+        src["actions"] = json!({
+            "propose-move-unit": {
+                "execution": {
+                    "mode": "proposal",
+                    "proposal": {
+                        "review": {"type": "none"},
+                        "application": {"mode": "manual"},
+                        "retention": {"mode": "operator-erase"}
+                    }
+                },
+                "inputs": [
+                    {"id": "target", "apiName": "target", "type": "reference", "target": "org-unit", "required": true, "classification": "internal"},
+                    {"id": "parent-unit", "apiName": "parentUnit", "type": "reference", "target": "org-unit", "required": false, "classification": "internal"}
+                ],
+                "plan": {
+                    "type": "fixed",
+                    "effects": [{
+                        "id": "set-parent",
+                        "target": {"fromInput": "target"},
+                        "operation": "patch",
+                        "set": {"parent-unit": {"fromInput": "parent-unit"}}
+                    }]
+                }
+            }
+        });
+        src["accessProfiles"]["admin"]["permissions"]["actions"] = json!([{
+            "action": "propose-move-unit",
+            "operations": ["start"],
+            "targets": [{"recordType": "org-unit", "rowBoundaries": "unrestricted"}]
+        }]);
+        src["accessProfiles"]["admin"]["permissions"]["proposals"] = json!([{
+            "action": "propose-move-unit",
+            "operations": ["submit", "apply"],
+            "targets": [{"recordType": "org-unit", "rowBoundaries": "unrestricted"}]
+        }]);
+    });
+    assert!(
+        codes
+            .iter()
+            .any(|c| c == "breg.hierarchy.parent-write-reason-required"),
+        "expected parent-write-reason-required for proposal action, got {codes:?}"
+    );
+
+    // A move asks for a reason, and only the access log of the type keeps it.
+    const NOT_KEPT: &str = "breg.hierarchy.move-reason-not-kept";
+    let without_log = |src: &mut Value| {
+        src["recordTypes"]["org-unit"]
+            .as_object_mut()
+            .unwrap()
+            .remove("accessLog");
+    };
+    let unkept = |mutate: &dyn Fn(&mut Value)| {
+        compile(mutate)
+            .expect("the project compiles")
+            .findings()
+            .iter()
+            .filter(|finding| finding.code == NOT_KEPT)
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    let findings = unkept(&without_log);
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert_eq!(findings[0].path, "recordTypes.org-unit.hierarchy");
+    for named in ["`org-unit`", "reason", "accessLog", "reads"] {
+        assert!(findings[0].message.contains(named), "{findings:?}");
+    }
+    assert_eq!(unkept(&|_| {}), [], "an access log keeps the reason");
+    let parent_is_fixed = |src: &mut Value| {
+        without_log(src);
+        let grant = &mut src["accessProfiles"]["admin"]["permissions"]["records"][0];
+        grant["writableFields"] = json!(["name"]);
+        grant["operations"] = json!(["get", "patch"]);
+    };
+    assert_eq!(unkept(&parent_is_fixed), [], "no profile moves a unit");
+}
+
+#[test]
+fn explain_access_lists_hierarchy_and_parent_writers() {
+    let registry = compile_org_registry(true);
+    let explanation = explain_access(&registry);
+    assert_eq!(explanation.hierarchies.len(), 1);
+    let item = &explanation.hierarchies[0];
+    assert_eq!(item.entity, "org-unit");
+    assert_eq!(item.parent_field, "parent-unit");
+    assert_eq!(item.max_depth, MAX_HIERARCHY_DEPTH);
+    assert_eq!(item.max_closure_rewrite_rows, MAX_CLOSURE_REWRITE_ROWS);
+    assert_eq!(item.parent_write_profiles, vec!["org-admin".to_owned()]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn depth_limit_cycles_and_isolation_are_enforced() {
+    let (fixture, mut router) = start_fixture(4).await;
+    let entity = &fixture.registry.entities()["org-unit"];
+    let table = &entity.physical_table;
+    let parent_col = &entity.fields["parent-unit"].physical_name;
+
+    // Build a chain of depth 12 (13 nodes: 0..=12).
+    let (mut prev, mut _prev_etag) = create_unit(&mut router, "level-0", None).await;
+    let root_id = prev.clone();
+    let mut level_etags = vec![(prev.clone(), _prev_etag.clone())];
+    for depth in 1..=12 {
+        let (id, etag) = create_unit(&mut router, &format!("level-{depth}"), Some(&prev)).await;
+        level_etags.push((id.clone(), etag));
+        prev = id;
+    }
+
+    // Depth 13 must fail with 409 hierarchy.too-deep.
+    let too_deep = send(
+        &mut router,
+        Method::POST,
+        "/v1/records/org-units",
+        None,
+        Some(json!({"data": {"name": "level-13", "parentUnit": prev}})),
+    )
+    .await;
+    assert_eq!(too_deep.status, StatusCode::CONFLICT, "{}", too_deep.body);
+    assert_eq!(too_deep.body["code"], "hierarchy.too-deep");
+
+    // Self-parent cycle must fail with 409 hierarchy.cycle.
+    let (root_id_str, root_etag) = &level_etags[0];
+    let self_cycle = patch_parent(&mut router, root_id_str, root_etag, Some(root_id_str)).await;
+    assert_eq!(
+        self_cycle.status,
+        StatusCode::CONFLICT,
+        "{}",
+        self_cycle.body
+    );
+    assert_eq!(self_cycle.body["code"], "hierarchy.cycle");
+
+    // Ancestor-to-descendant cycle must fail with 409 hierarchy.cycle.
+    let anc_cycle = patch_parent(&mut router, &root_id, root_etag, Some(&prev)).await;
+    assert_eq!(anc_cycle.status, StatusCode::CONFLICT, "{}", anc_cycle.body);
+    assert_eq!(anc_cycle.body["code"], "hierarchy.cycle");
+
+    // Trigger must refuse writes outside READ COMMITTED (SQLSTATE 25001).
+    fixture
+        .database
+        .admin
+        .batch_execute("BEGIN ISOLATION LEVEL REPEATABLE READ")
+        .await
+        .unwrap();
+    let err = fixture
+        .database
+        .admin
+        .execute(
+            &format!(
+                "INSERT INTO registry_data.\"{table}\" (record_id, active_package_revision, \"{}\", \"{parent_col}\") VALUES ($1, 'test', 'rr-node', NULL)",
+                entity.fields["name"].physical_name
+            ),
+            &[&Uuid::new_v4()],
+        )
+        .await
+        .expect_err("REPEATABLE READ must be refused by hierarchy trigger");
+    assert_eq!(
+        err.code().map(|c| c.code()),
+        Some("25001"),
+        "expected SQLSTATE 25001, got {err:?}"
+    );
+    let _ = fixture.database.admin.batch_execute("ROLLBACK").await;
+
+    fixture.database.cleanup().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_writes_cannot_create_cycle_or_exceed_depth() {
+    let (fixture, mut router) = start_fixture(8).await;
+    let entity = &fixture.registry.entities()["org-unit"];
+    let closure = closure_table_name(&entity.id);
+
+    // 1. Concurrent cycle race: A.parent = B and B.parent = A simultaneously.
+    let (a_id, a_etag) = create_unit(&mut router, "node-a", None).await;
+    let (b_id, b_etag) = create_unit(&mut router, "node-b", None).await;
+    let barrier = Arc::new(Barrier::new(2));
+    let mut r1 = router.clone();
+    let mut r2 = router.clone();
+    let (a_id_1, b_id_1, a_etag_1, bar1) = (
+        a_id.clone(),
+        b_id.clone(),
+        a_etag.clone(),
+        Arc::clone(&barrier),
+    );
+    let (a_id_2, b_id_2, b_etag_2, bar2) = (
+        a_id.clone(),
+        b_id.clone(),
+        b_etag.clone(),
+        Arc::clone(&barrier),
+    );
+    let (res1, res2) = tokio::join!(
+        async move {
+            bar1.wait().await;
+            patch_parent(&mut r1, &a_id_1, &a_etag_1, Some(&b_id_1)).await
+        },
+        async move {
+            bar2.wait().await;
+            patch_parent(&mut r2, &b_id_2, &b_etag_2, Some(&a_id_2)).await
+        }
+    );
+    let ok_count =
+        usize::from(res1.status == StatusCode::OK) + usize::from(res2.status == StatusCode::OK);
+    let cycle_count = usize::from(res1.body["code"] == "hierarchy.cycle")
+        + usize::from(res2.body["code"] == "hierarchy.cycle");
+    assert_eq!(ok_count, 1, "res1={} res2={}", res1.body, res2.body);
+    assert_eq!(cycle_count, 1, "res1={} res2={}", res1.body, res2.body);
+
+    // 2. Concurrent depth race: chain1 (depth 6) and chain2 (depth 6).
+    // Moving chain2 under chain1 gives depth 13 (>12), moving chain1 under chain2 gives 13 (>12).
+    let (mut c1_tail, _) = create_unit(&mut router, "c1-0", None).await;
+    let c1_root_etag;
+    let c1_root = c1_tail.clone();
+    {
+        let get = send(
+            &mut router,
+            Method::GET,
+            &format!("/v1/records/org-units/{c1_root}"),
+            None,
+            None,
+        )
+        .await;
+        c1_root_etag = get.etag.unwrap();
+    }
+    for d in 1..=6 {
+        let (id, _) = create_unit(&mut router, &format!("c1-{d}"), Some(&c1_tail)).await;
+        c1_tail = id;
+    }
+    let (mut c2_tail, c2_root_etag) = create_unit(&mut router, "c2-0", None).await;
+    let c2_root = c2_tail.clone();
+    for d in 1..=5 {
+        let (id, _) = create_unit(&mut router, &format!("c2-{d}"), Some(&c2_tail)).await;
+        c2_tail = id;
+    }
+    // Reparenting c1 (height 6) under c2_tail (depth 5) gives depth 12 (OK).
+    // Simultaneously reparenting c2 (height 5) under c1_tail (depth 6) gives depth 12 (OK)
+    // alone, but together they would form a cycle AND exceed depth 12.
+    let barrier = Arc::new(Barrier::new(2));
+    let mut r1 = router.clone();
+    let mut r2 = router.clone();
+    let bar1 = Arc::clone(&barrier);
+    let bar2 = Arc::clone(&barrier);
+    let (d1, d2) = tokio::join!(
+        async move {
+            bar1.wait().await;
+            patch_parent(&mut r1, &c1_root, &c1_root_etag, Some(&c2_tail)).await
+        },
+        async move {
+            bar2.wait().await;
+            patch_parent(&mut r2, &c2_root, &c2_root_etag, Some(&c1_tail)).await
+        }
+    );
+    let ok_d = usize::from(d1.status == StatusCode::OK) + usize::from(d2.status == StatusCode::OK);
+    let conflict_d = usize::from(d1.status == StatusCode::CONFLICT)
+        + usize::from(d2.status == StatusCode::CONFLICT);
+    assert_eq!(ok_d, 1, "d1={} d2={}", d1.body, d2.body);
+    assert_eq!(conflict_d, 1, "d1={} d2={}", d1.body, d2.body);
+
+    // 3. Non-cycle concurrent depth-12 race: chain dA (depth 6), dB (depth 6), node dC (depth 0).
+    // Moving dC under dA_tail (depth 6->7) while moving dB under dC (depth 6+1+6=13) cannot leave depth > 12.
+    let (mut da_tail, _) = create_unit(&mut router, "da-0", None).await;
+    for d in 1..=6 {
+        let (id, _) = create_unit(&mut router, &format!("da-{d}"), Some(&da_tail)).await;
+        da_tail = id;
+    }
+    let (mut db_tail, db_root_etag) = create_unit(&mut router, "db-0", None).await;
+    let db_root = db_tail.clone();
+    for d in 1..=6 {
+        let (id, _) = create_unit(&mut router, &format!("db-{d}"), Some(&db_tail)).await;
+        db_tail = id;
+    }
+    let (dc_id, dc_etag) = create_unit(&mut router, "dc-0", None).await;
+    let barrier = Arc::new(Barrier::new(2));
+    let mut r1 = router.clone();
+    let mut r2 = router.clone();
+    let bar1 = Arc::clone(&barrier);
+    let bar2 = Arc::clone(&barrier);
+    let dc_for_db = dc_id.clone();
+    let (nd1, nd2) = tokio::join!(
+        async move {
+            bar1.wait().await;
+            patch_parent(&mut r1, &dc_id, &dc_etag, Some(&da_tail)).await
+        },
+        async move {
+            bar2.wait().await;
+            patch_parent(&mut r2, &db_root, &db_root_etag, Some(&dc_for_db)).await
+        }
+    );
+    let ok_nd =
+        usize::from(nd1.status == StatusCode::OK) + usize::from(nd2.status == StatusCode::OK);
+    let too_deep_nd = usize::from(nd1.body["code"] == "hierarchy.too-deep")
+        + usize::from(nd2.body["code"] == "hierarchy.too-deep");
+    assert_eq!(ok_nd, 1, "nd1={} nd2={}", nd1.body, nd2.body);
+    assert_eq!(too_deep_nd, 1, "nd1={} nd2={}", nd1.body, nd2.body);
+
+    let max_depth: i16 = fixture
+        .database
+        .admin
+        .query_one(
+            &format!("SELECT MAX(depth) FROM registry_derived.\"{closure}\""),
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert!(max_depth <= MAX_HIERARCHY_DEPTH, "max_depth={max_depth}");
+
+    fixture.database.cleanup().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn move_above_closure_row_limit_is_refused_and_changes_nothing() {
+    let (fixture, mut router) = start_fixture(4).await;
+    let entity = &fixture.registry.entities()["org-unit"];
+    let table = &entity.physical_table;
+    let name_col = &entity.fields["name"].physical_name;
+    let parent_col = &entity.fields["parent-unit"].physical_name;
+    let closure = closure_table_name(&entity.id);
+
+    // Build a depth-5 target chain (leaf has 6 ancestors including itself).
+    let (mut target_leaf, _) = create_unit(&mut router, "chain-0", None).await;
+    for d in 1..=5 {
+        let (id, _) = create_unit(&mut router, &format!("chain-{d}"), Some(&target_leaf)).await;
+        target_leaf = id;
+    }
+
+    // Build a subtree with 20,001 nodes (root + 20,000 flat children).
+    let (sub_root, sub_root_etag) = create_unit(&mut router, "sub-root", None).await;
+    let sub_root_uuid = Uuid::parse_str(&sub_root).unwrap();
+    fixture
+        .database
+        .admin
+        .execute(
+            &format!(
+                "INSERT INTO registry_data.\"{table}\" (record_id, active_package_revision, \"{name_col}\", \"{parent_col}\")
+                 SELECT md5('hier-bulk-' || g)::uuid, 'test', 'leaf-' || g, $1
+                 FROM generate_series(1, 20000) AS g"
+            ),
+            &[&sub_root_uuid],
+        )
+        .await
+        .expect("bulk insert of 20k flat children succeeds");
+
+    let closure_before: i64 = fixture
+        .database
+        .admin
+        .query_one(
+            &format!("SELECT COUNT(*)::bigint FROM registry_derived.\"{closure}\""),
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+
+    // Moving 20,001 nodes under depth 5 (6 ancestors) inserts 20,001 * 6 = 120,006 rows > 100,000.
+    let refused = patch_parent(&mut router, &sub_root, &sub_root_etag, Some(&target_leaf)).await;
+    assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.body);
+    assert_eq!(refused.body["code"], "hierarchy.move-too-large");
+
+    let closure_after: i64 = fixture
+        .database
+        .admin
+        .query_one(
+            &format!("SELECT COUNT(*)::bigint FROM registry_derived.\"{closure}\""),
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(closure_before, closure_after);
+
+    let after_get = send(
+        &mut router,
+        Method::GET,
+        &format!("/v1/records/org-units/{sub_root}"),
+        None,
+        None,
+    )
+    .await;
+    assert!(after_get.body["data"]["domainData"]["parentUnit"].is_null());
+
+    fixture.database.cleanup().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn move_summary_filters_response_counts_audits_all_and_tombstone_keeps_closure() {
+    let (fixture, mut router) = start_fixture(4).await;
+    let org_entity = &fixture.registry.entities()["org-unit"];
+    let audit_entity = &fixture.registry.entities()["audit-note"];
+    let closure = closure_table_name(&org_entity.id);
+
+    let (ministry, _) = create_unit(&mut router, "Ministry", None).await;
+    let (dept_a, dept_a_etag) = create_unit(&mut router, "Dept A", Some(&ministry)).await;
+    let (dept_b, _) = create_unit(&mut router, "Dept B", Some(&ministry)).await;
+    let (unit_x, _) = create_unit(&mut router, "Unit X", Some(&dept_a)).await;
+    let unit_x_uuid = Uuid::parse_str(&unit_x).unwrap();
+
+    // Seed 2 budget-items (countable by org-admin) under unit_x via HTTP.
+    for label in ["Budget 1", "Budget 2"] {
+        let r = send(
+            &mut router,
+            Method::POST,
+            "/v1/records/budget-items",
+            None,
+            Some(json!({"data": {"label": label, "unit": unit_x}})),
+        )
+        .await;
+        assert_eq!(r.status, StatusCode::CREATED, "{}", r.body);
+    }
+
+    // Seed 3 audit-notes (NOT readable/countable by org-admin) directly as admin.
+    let note_col = &audit_entity.fields["note"].physical_name;
+    let unit_col = &audit_entity.fields["unit"].physical_name;
+    fixture
+        .database
+        .admin
+        .execute(
+            &format!(
+                "INSERT INTO registry_data.\"{}\" (record_id, active_package_revision, \"{note_col}\", \"{unit_col}\")
+                 SELECT md5('audit-note-' || g)::uuid, 'test', 'note-' || g, $1
+                 FROM generate_series(1, 3) AS g",
+                audit_entity.physical_table
+            ),
+            &[&unit_x_uuid],
+        )
+        .await
+        .unwrap();
+
+    // Non-parent PATCH omits hierarchyMove.
+    let rename = send(
+        &mut router,
+        Method::PATCH,
+        &format!("/v1/records/org-units/{dept_a}"),
+        Some(&dept_a_etag),
+        Some(json!([{"op": "replace", "path": "/data/name", "value": "Dept A Renamed"}])),
+    )
+    .await;
+    assert_eq!(rename.status, StatusCode::OK, "{}", rename.body);
+    assert!(rename.body.get("hierarchyMove").is_none());
+
+    // Parent PATCH returns hierarchyMove with budget-item=2 and WITHOUT audit-note.
+    let moved = patch_parent(
+        &mut router,
+        &dept_a,
+        rename.etag.as_deref().unwrap(),
+        Some(&dept_b),
+    )
+    .await;
+    assert_eq!(moved.status, StatusCode::OK, "{}", moved.body);
+    let hm = &moved.body["hierarchyMove"];
+    assert_eq!(hm["movedNodes"], 2);
+    assert_eq!(hm["records"]["budget-item"], 2);
+    assert!(
+        hm["records"].get("audit-note").is_none(),
+        "response must hide uncountable audit-note: {hm}"
+    );
+    assert!(hm["closureRows"].as_u64().unwrap() > 0);
+
+    // Terminal audit entry carries ALL referencing counts (both budget-item=2 and audit-note=3).
+    let audited = fixture
+        .audit_capture
+        .entries()
+        .into_iter()
+        .find(|e| e["record"].get("hierarchyMove").is_some())
+        .expect("terminal audit entry carries hierarchyMove");
+    assert_eq!(
+        audited["record"]["hierarchyMove"]["records"]["budget-item"],
+        2
+    );
+    assert_eq!(
+        audited["record"]["hierarchyMove"]["records"]["audit-note"],
+        3
+    );
+
+    // Immediate Action without Registry-Access-Reason fails with 400 request.access-reason-required.
+    let mut no_reason_req = Request::builder()
+        .method(Method::POST)
+        .uri("/v1/actions/move-org-unit?accessProfile=org-admin")
+        .header("idempotency-key", Uuid::new_v4().to_string())
+        .header("content-type", "application/json")
+        .body(Body::from(
+            json!({"input": {"target": dept_a, "parentUnit": ministry}}).to_string(),
+        ))
+        .unwrap();
+    no_reason_req.extensions_mut().insert(admin_claims());
+    let no_reason_resp = router.call(no_reason_req).await.unwrap();
+    let no_reason_status = no_reason_resp.status();
+    let no_reason_bytes = to_bytes(no_reason_resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let no_reason_body: Value = serde_json::from_slice(&no_reason_bytes).unwrap();
+    assert_eq!(
+        no_reason_status,
+        StatusCode::BAD_REQUEST,
+        "{no_reason_body}"
+    );
+    assert_eq!(no_reason_body["code"], "request.access-reason-required");
+
+    // Immediate Action moving dept_a back to ministry also returns filtered hierarchyMove.
+    let cond_route = fixture
+        .registry
+        .actions()
+        .actions
+        .iter()
+        .find(|a| a.id == "move-org-unit")
+        .and_then(|a| a.condition_route.as_deref())
+        .expect("move-org-unit condition route")
+        .to_owned();
+    let cond_reply = send(
+        &mut router,
+        Method::POST,
+        &cond_route,
+        None,
+        Some(json!({
+            "input": {
+                "target": dept_a
+            }
+        })),
+    )
+    .await;
+    assert_eq!(cond_reply.status, StatusCode::OK, "{}", cond_reply.body);
+    let cond_tag = cond_reply.body["preconditions"]["target"]["ifMatch"]
+        .as_str()
+        .unwrap_or_else(|| panic!("missing ifMatch in {}", cond_reply.body))
+        .to_owned();
+    let action_move = send(
+        &mut router,
+        Method::POST,
+        "/v1/actions/move-org-unit",
+        None,
+        Some(json!({
+            "input": {
+                "target": dept_a,
+                "parentUnit": ministry
+            },
+            "preconditions": {
+                "target": {
+                    "ifMatch": cond_tag
+                }
+            }
+        })),
+    )
+    .await;
+    assert_eq!(action_move.status, StatusCode::OK, "{}", action_move.body);
+    assert_eq!(action_move.body["hierarchyMove"]["movedNodes"], 2);
+    assert_eq!(
+        action_move.body["hierarchyMove"]["records"]["budget-item"],
+        2
+    );
+    assert!(action_move.body["hierarchyMove"]["records"]
+        .get("audit-note")
+        .is_none());
+
+    // Tombstoning a node with active children (ministry) or referencing records (unit_x) fails.
+    let ministry_get = send(
+        &mut router,
+        Method::GET,
+        &format!("/v1/records/org-units/{ministry}"),
+        None,
+        None,
+    )
+    .await;
+    let del_parent = send(
+        &mut router,
+        Method::DELETE,
+        &format!("/v1/records/org-units/{ministry}"),
+        ministry_get.etag.as_deref(),
+        None,
+    )
+    .await;
+    assert!(
+        !del_parent.status.is_success(),
+        "tombstoning parent with active children must fail: {}",
+        del_parent.body
+    );
+
+    let unit_x_get = send(
+        &mut router,
+        Method::GET,
+        &format!("/v1/records/org-units/{unit_x}"),
+        None,
+        None,
+    )
+    .await;
+    let del_referenced = send(
+        &mut router,
+        Method::DELETE,
+        &format!("/v1/records/org-units/{unit_x}"),
+        unit_x_get.etag.as_deref(),
+        None,
+    )
+    .await;
+    assert!(!del_referenced.status.is_success());
+
+    // Tombstoning an unreferenced leaf node succeeds and KEEPS its closure rows.
+    let (leaf, leaf_etag) = create_unit(&mut router, "Temp Leaf", Some(&dept_b)).await;
+    let leaf_uuid = Uuid::parse_str(&leaf).unwrap();
+    let del_leaf = send(
+        &mut router,
+        Method::DELETE,
+        &format!("/v1/records/org-units/{leaf}"),
+        Some(&leaf_etag),
+        None,
+    )
+    .await;
+    assert_eq!(del_leaf.status, StatusCode::OK, "{}", del_leaf.body);
+    let kept_rows: i64 = fixture
+        .database
+        .admin
+        .query_one(
+            &format!(
+                "SELECT COUNT(*)::bigint FROM registry_derived.\"{closure}\" WHERE descendant = $1"
+            ),
+            &[&leaf_uuid],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert!(
+        kept_rows >= 2,
+        "expected leaf closure rows retained, got {kept_rows}"
+    );
+
+    // history erase is refused both by package target check and DB to_regclass check.
+    let target_err = RecordHistoryErasureTarget::new("org-unit", leaf_uuid, 1)
+        .with_erase_files(&fixture.registry, &[])
+        .expect_err("package-level history erase check must refuse hierarchy node");
+    assert_eq!(target_err, HistoryErasureError::HierarchyNodeRefused);
+
+    let (mut mig_client, mig_task) = fixture.database.connect_migration().await;
+    let lock_key =
+        registry_breg::postgres::RegistryLockKey::derive(fixture.registry.registry_id()).unwrap();
+    let audit_profile =
+        AuditProfile::production_from_secret_bytes(vec![0x42; 32].into()).expect("audit profile");
+    let target = RecordHistoryErasureTarget::new("org-unit", leaf_uuid, 1);
+    let preview_err = preview_record_history(
+        &mut mig_client,
+        HistoryErasureRequest {
+            expected: &fixture.identity,
+            migration_role: &fixture.database.migration_role,
+            lock_key,
+            timeouts: HistoryErasureTimeouts::new(Duration::from_secs(5), Duration::from_secs(10))
+                .unwrap(),
+            audit: &audit_profile,
+            operator_reference: "operator:hier-test",
+            reason: "test refusal",
+            target: target.clone(),
+        },
+    )
+    .await
+    .expect_err("preview must refuse hierarchy node");
+    assert_eq!(preview_err, HistoryErasureError::HierarchyNodeRefused);
+
+    let audit = fixture.database.audit(audit_profile);
+    let erase_err = erase_record_history(
+        &mut mig_client,
+        HistoryErasureRequest {
+            expected: &fixture.identity,
+            migration_role: &fixture.database.migration_role,
+            lock_key,
+            timeouts: HistoryErasureTimeouts::new(Duration::from_secs(5), Duration::from_secs(10))
+                .unwrap(),
+            audit: &audit,
+            operator_reference: "operator:hier-test",
+            reason: "test refusal",
+            target,
+        },
+    )
+    .await
+    .expect_err("erase must refuse hierarchy node");
+    assert_eq!(erase_err, HistoryErasureError::HierarchyNodeRefused);
+    drop(mig_client);
+    mig_task.abort();
+
+    fixture.database.cleanup().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn successor_plan_reports_fill_size_refuses_cycles_and_apply_fills_closure() {
+    let base_reg = compile_org_registry(false);
+    let next_reg = compile_org_registry(true);
+    let base_fp = measure_fingerprint(&base_reg).await;
+    let next_fp = measure_fingerprint(&next_reg).await;
+
+    let (base_pkg, _base_dir) = build_package(false, None, &base_fp);
+    let (next_pkg, _next_dir) =
+        build_package(true, Some((&base_reg, base_pkg.package_digest())), &next_fp);
+
+    let database = TestDatabase::create(4).await;
+    let base_identity = apply_pkg(&database, &base_pkg, ApplyPrecondition::InitialActivation)
+        .await
+        .expect("base applies");
+
+    let org_entity = &base_reg.entities()["org-unit"];
+    let table = &org_entity.physical_table;
+    let name_col = &org_entity.fields["name"].physical_name;
+    let parent_col = &org_entity.fields["parent-unit"].physical_name;
+    let a = Uuid::new_v4();
+    let b = Uuid::new_v4();
+    let c = Uuid::new_v4();
+
+    // Seed a cycle: a -> b -> a.
+    database
+        .admin
+        .execute(
+            &format!(
+                "INSERT INTO registry_data.\"{table}\" (record_id, active_package_revision, \"{name_col}\", \"{parent_col}\") VALUES ($1, 'v1', 'A', NULL), ($2, 'v1', 'B', $1)"
+            ),
+            &[&a, &b],
+        )
+        .await
+        .unwrap();
+    database
+        .admin
+        .execute(
+            &format!(
+                "UPDATE registry_data.\"{table}\" SET \"{parent_col}\" = $2 WHERE record_id = $1"
+            ),
+            &[&a, &b],
+        )
+        .await
+        .unwrap();
+
+    // plan must refuse existing cycle.
+    let cycle_plan = plan_pkg(
+        &database,
+        &next_pkg,
+        ApplyPrecondition::Successor {
+            current: &base_identity,
+        },
+    )
+    .await
+    .expect_err("plan must refuse existing cycle");
+    assert_eq!(
+        cycle_plan,
+        MigrationError::HierarchyCycle {
+            entity_id: "org-unit".to_owned()
+        }
+    );
+
+    // Repair to a valid 3-node chain: a (root) <- b <- c.
+    // Expected closure rows: 3 self + 2 (a->b, b->c) + 1 (a->c) = 6.
+    database
+        .admin
+        .execute(
+            &format!(
+                "UPDATE registry_data.\"{table}\" SET \"{parent_col}\" = NULL WHERE record_id = $1"
+            ),
+            &[&a],
+        )
+        .await
+        .unwrap();
+    database
+        .admin
+        .execute(
+            &format!(
+                "INSERT INTO registry_data.\"{table}\" (record_id, active_package_revision, \"{name_col}\", \"{parent_col}\") VALUES ($1, 'v1', 'C', $2)"
+            ),
+            &[&c, &b],
+        )
+        .await
+        .unwrap();
+
+    let plan = plan_pkg(
+        &database,
+        &next_pkg,
+        ApplyPrecondition::Successor {
+            current: &base_identity,
+        },
+    )
+    .await
+    .expect("plan succeeds on valid chain");
+    assert_eq!(plan.hierarchy_fills.len(), 1);
+    assert_eq!(plan.hierarchy_fills[0].entity_id, "org-unit");
+    assert_eq!(plan.hierarchy_fills[0].closure_rows, 6);
+
+    // Apply successor and verify closure table was populated with exact 6 rows.
+    apply_pkg(
+        &database,
+        &next_pkg,
+        ApplyPrecondition::Successor {
+            current: &base_identity,
+        },
+    )
+    .await
+    .expect("successor apply succeeds and verifies catalog");
+
+    let closure = closure_table_name("org-unit");
+    let count: i64 = database
+        .admin
+        .query_one(
+            &format!("SELECT COUNT(*)::bigint FROM registry_derived.\"{closure}\""),
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(count, 6);
+
+    database.cleanup().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_package_adds_the_parent_field_and_the_hierarchy_to_existing_records() {
+    // Neither package moves units, so both leave the move Actions out.
+    let module = |hierarchy: bool| {
+        let mut module = module_json(hierarchy);
+        module.as_object_mut().unwrap().remove("actions");
+        if !hierarchy {
+            module["recordTypes"]["org-unit"]["fields"]
+                .as_array_mut()
+                .unwrap()
+                .remove(1);
+        }
+        module
+    };
+    let edit = |hierarchy: bool| {
+        move |project: &mut Value| {
+            let profiles = &mut project["accessProfiles"];
+            profiles["org-admin"]["permissions"]
+                .as_object_mut()
+                .unwrap()
+                .remove("actions");
+            // A new column in a list needs a reviewed migration, so neither
+            // package lists the parent.
+            for profile in ["org-admin", "org-reader"] {
+                profiles[profile]["permissions"]["records"][0]["readableFields"] = json!(["name"]);
+            }
+            if !hierarchy {
+                profiles["org-admin"]["permissions"]["records"][0]["writableFields"] =
+                    json!(["name"]);
+            }
+        }
+    };
+    let base_reg = compile_org(&module(false), &edit(false));
+    let next_reg = compile_org(&module(true), &edit(true));
+    let base_fp = measure_fingerprint(&base_reg).await;
+    let next_fp = measure_fingerprint(&next_reg).await;
+    let (base_pkg, _base_dir) = build_org_package(&module(false), &edit(false), None, &base_fp);
+    let (next_pkg, _next_dir) = build_org_package(
+        &module(true),
+        &edit(true),
+        Some((&base_reg, base_pkg.package_digest())),
+        &next_fp,
+    );
+    let database = TestDatabase::create(4).await;
+    let current = apply_pkg(&database, &base_pkg, ApplyPrecondition::InitialActivation)
+        .await
+        .expect("base applies");
+    let org_entity = &base_reg.entities()["org-unit"];
+    database
+        .admin
+        .execute(
+            &format!(
+                "INSERT INTO registry_data.\"{}\" (record_id, active_package_revision, \"{}\")
+                 SELECT gen_random_uuid(), 'v1', 'unit-' || g FROM generate_series(1, 3) AS g",
+                org_entity.physical_table, org_entity.fields["name"].physical_name
+            ),
+            &[],
+        )
+        .await
+        .unwrap();
+
+    // No record has a parent yet, so each is a tree of its own.
+    let plan = plan_pkg(
+        &database,
+        &next_pkg,
+        ApplyPrecondition::Successor { current: &current },
+    )
+    .await
+    .expect("plan reads a tree whose parent field does not exist yet");
+    assert_eq!(plan.hierarchy_fills[0].closure_rows, 3);
+    apply_pkg(
+        &database,
+        &next_pkg,
+        ApplyPrecondition::Successor { current: &current },
+    )
+    .await
+    .expect("apply adds the field and fills the tree");
+    let filled: i64 = database
+        .admin
+        .query_one(
+            &format!(
+                "SELECT COUNT(*)::bigint FROM registry_derived.\"{}\"",
+                closure_table_name("org-unit")
+            ),
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(filled, 3);
+    database.cleanup().await;
+}

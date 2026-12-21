@@ -2789,6 +2789,7 @@ struct ImmediateActionProblemCapabilities {
     acting_for_mode: ActingForHeaderMode,
     may_transfer_acting_for: bool,
     may_overlap_membership_validity: bool,
+    may_fail_hierarchy: bool,
     may_require_access_reason: bool,
     may_fail_guard: bool,
     may_fail_field_encryption: bool,
@@ -2815,6 +2816,13 @@ fn immediate_action_problem_capabilities(
             .effects
             .iter()
             .any(|effect| effect.operation == Operation::Patch);
+    let may_fail_hierarchy = route.kind == ActionRouteKind::Invoke
+        && action.effects.iter().any(|effect| {
+            matches!(effect.operation, Operation::Create | Operation::Patch)
+                && entities
+                    .get(&effect.target.entity_id)
+                    .is_some_and(|entity| entity.hierarchy.is_some())
+        });
     let may_overlap_membership_validity = route.kind == ActionRouteKind::Invoke
         && action.effects.iter().any(|effect| {
             matches!(effect.operation, Operation::Create | Operation::Patch)
@@ -2827,14 +2835,16 @@ fn immediate_action_problem_capabilities(
                             .is_some_and(|membership| membership.validity.is_some())
                     })
         });
-    let may_require_access_reason = route.kind == ActionRouteKind::Availability
+    let may_require_access_reason = (route.kind == ActionRouteKind::Availability
         && any_observable_action_target(
             route,
             action,
             entities,
             access_profiles,
             |_, _, get_profile| get_profile.require_access_reason,
-        );
+        ))
+        || (route.kind == ActionRouteKind::Invoke
+            && action.permissions.iter().any(|p| p.require_access_reason));
     let may_fail_guard = route.kind == ActionRouteKind::Invoke
         && any_observable_action_target(route, action, entities, access_profiles, |input, _, _| {
             action
@@ -2865,6 +2875,7 @@ fn immediate_action_problem_capabilities(
         acting_for_mode,
         may_transfer_acting_for,
         may_overlap_membership_validity,
+        may_fail_hierarchy,
         may_require_access_reason,
         may_fail_guard,
         may_fail_field_encryption,
@@ -3128,6 +3139,12 @@ fn action_operation_responses(
         let mut document = json!({"operationId":route.id,"responses":responses});
         proposal_artifacts::append_operation_problems(&mut document, "post");
         proposal_artifacts::append_acting_for_problems(&mut document, capabilities.acting_for_mode);
+        let proposal_requires_reason = matches!(
+            &action.execution,
+            crate::model::CompiledActionExecution::Proposal { proposal }
+                if proposal.permissions.iter().any(|p| p.require_access_reason)
+        );
+        proposal_artifacts::append_access_reason_problems(&mut document, proposal_requires_reason);
         return document["responses"].take();
     }
 
@@ -3235,7 +3252,11 @@ fn action_problem_responses(
                 ProblemCode::RequestActingForStatementRequired,
             ));
     }
-    if kind == ActionRouteKind::Availability && capabilities.may_require_access_reason {
+    if matches!(
+        kind,
+        ActionRouteKind::Availability | ActionRouteKind::Invoke
+    ) && capabilities.may_require_access_reason
+    {
         responses
             .entry("400")
             .or_default()
@@ -3287,6 +3308,15 @@ fn action_problem_responses(
             conflict_problems.push(ProblemExample::from_code(
                 ProblemCode::MembershipValidityOverlap,
             ));
+        }
+        if capabilities.may_fail_hierarchy {
+            for code in [
+                ProblemCode::HierarchyCycle,
+                ProblemCode::HierarchyTooDeep,
+                ProblemCode::HierarchyMoveTooLarge,
+            ] {
+                conflict_problems.push(ProblemExample::from_code(code));
+            }
         }
         if !action.execution.is_proposal() && !action.attachments.is_empty() {
             conflict_problems.push(ProblemExample::from_code(
@@ -7721,6 +7751,7 @@ fn operation_responses(spec: OpenApiOperationSpec<'_>) -> Value {
         operation_may_refuse_write(spec),
         required_filters.is_some(),
         operation_may_require_proposal(spec),
+        spec.entity.hierarchy.is_some(),
     ) {
         let examples = problems
             .iter()
@@ -8545,6 +8576,7 @@ fn problem_responses(
     may_refuse_write: bool,
     may_require_filter: bool,
     may_require_proposal: bool,
+    is_hierarchy: bool,
 ) -> BTreeMap<&'static str, Vec<ProblemExample>> {
     let mut responses = BTreeMap::from([
         (
@@ -8623,19 +8655,31 @@ fn problem_responses(
                 detail: "The Registry mutation service is unavailable.",
             }],
         );
-        responses.insert(
-            "409",
-            vec![
-                ProblemExample {
-                    code: "mutation.conflict",
-                    detail: "The mutation conflicts with current state.",
-                },
-                ProblemExample {
-                    code: "idempotency.key-reused",
-                    detail: "The idempotency key is bound to another request.",
-                },
-            ],
-        );
+        let mut conflicts = vec![
+            ProblemExample {
+                code: "mutation.conflict",
+                detail: "The mutation conflicts with current state.",
+            },
+            ProblemExample {
+                code: "idempotency.key-reused",
+                detail: "The idempotency key is bound to another request.",
+            },
+        ];
+        if is_hierarchy
+            && matches!(
+                operation,
+                Operation::Create | Operation::Patch | Operation::Batch
+            )
+        {
+            for code in [
+                crate::problem::ProblemCode::HierarchyCycle,
+                crate::problem::ProblemCode::HierarchyTooDeep,
+                crate::problem::ProblemCode::HierarchyMoveTooLarge,
+            ] {
+                conflicts.push(ProblemExample::from_code(code));
+            }
+        }
+        responses.insert("409", conflicts);
         responses.insert(
             "410",
             vec![ProblemExample {

@@ -571,6 +571,7 @@ impl PostgresSnapshotReadService {
                     field_set_reference: Some(field_set_reference),
                     acting_for: claims.acting_for(),
                     memberships: Vec::new(),
+                    hierarchy_move: None,
                     correlation: request.correlation.clone(),
                 },
                 query_reference: binding.map(|binding| binding.query_reference.clone()),

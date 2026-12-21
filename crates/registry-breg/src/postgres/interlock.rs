@@ -494,6 +494,17 @@ impl DedicatedApplyConnection {
                 transaction.rollback().await?;
                 return Err(error);
             }
+            if statement.kind == DdlStatementKind::Table {
+                if let Some(entity_id) = hierarchy_closure_table_entity_id(registry, statement.sql)
+                {
+                    if let Err(error) =
+                        fill_existing_hierarchy_in(&transaction, registry, entity_id).await
+                    {
+                        transaction.rollback().await?;
+                        return Err(error);
+                    }
+                }
+            }
         }
         let verified = async {
             reconcile_runtime_acl_in(&transaction, registry, runtime_role).await?;
@@ -623,6 +634,7 @@ impl DedicatedApplyConnection {
         transaction.commit().await?;
 
         self.execute_reviewed_compiler_steps(
+            registry,
             compiler_statements,
             ledger,
             compiler_lock_timeout,
@@ -823,6 +835,7 @@ impl DedicatedApplyConnection {
 
         if post_manual_compiler_steps {
             self.execute_reviewed_compiler_steps(
+                registry,
                 compiler_statements,
                 ledger,
                 compiler_lock_timeout,
@@ -894,8 +907,10 @@ impl DedicatedApplyConnection {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn execute_reviewed_compiler_steps(
         &mut self,
+        registry: &CompiledRegistry,
         statements: &[PackageDdlStatement<'_>],
         ledger: &MigrationLedgerEntry,
         lock_timeout: Duration,
@@ -962,6 +977,12 @@ impl DedicatedApplyConnection {
                     runtime_role,
                 )
                 .await?;
+            }
+            if statement.kind == DdlStatementKind::Table {
+                if let Some(entity_id) = hierarchy_closure_table_entity_id(registry, statement.sql)
+                {
+                    fill_existing_hierarchy_in(&transaction, registry, entity_id).await?;
+                }
             }
             if !complete {
                 record_step_complete(&transaction, ledger, ledger_step, 0).await?;
@@ -4838,6 +4859,110 @@ async fn record_field_encryption_flip(
     if changed != 1 {
         return Err(PostgresKernelError::RegistryUnavailable);
     }
+    Ok(())
+}
+
+/// Returns the Record types present in `predecessor` whose `hierarchy`
+/// declaration is added or changed in `candidate`.
+pub(crate) fn hierarchy_fill_entities(
+    predecessor: &crate::package::CompiledRegistryMigrationBaseline,
+    candidate: &CompiledRegistry,
+) -> Vec<String> {
+    candidate
+        .entities()
+        .iter()
+        .filter_map(|(id, candidate_entity)| {
+            let prev_entity = predecessor.entities.get(id)?;
+            if candidate_entity.hierarchy.is_some()
+                && prev_entity.hierarchy != candidate_entity.hierarchy
+            {
+                Some(id.clone())
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+fn hierarchy_closure_table_entity_id<'a>(
+    registry: &'a CompiledRegistry,
+    sql: &str,
+) -> Option<&'a str> {
+    let prefix = "CREATE TABLE registry_derived.\"";
+    let rest = sql.strip_prefix(prefix)?;
+    let table_name = rest.split('"').next()?;
+    registry
+        .entities()
+        .values()
+        .find(|entity| {
+            entity.hierarchy.is_some()
+                && crate::hierarchy::closure_table_name(&entity.id) == table_name
+        })
+        .map(|entity| entity.id.as_str())
+}
+
+/// Checks existing rows of each hierarchy entity inside the caller's
+/// transaction, temporarily lifting and restoring `FORCE ROW LEVEL SECURITY`.
+/// Returns `(entity_id, closure_rows)` for each checked entity.
+pub(crate) async fn check_existing_hierarchies_in(
+    transaction: &tokio_postgres::Transaction<'_>,
+    registry: &CompiledRegistry,
+    entity_ids: &[String],
+) -> Result<Vec<(String, u64)>> {
+    let mut results = Vec::with_capacity(entity_ids.len());
+    for entity_id in entity_ids {
+        let Some(entity) = registry.entities().get(entity_id) else {
+            continue;
+        };
+        let table = entity.physical_table.clone();
+        set_force_row_security(transaction, std::slice::from_ref(&table), false).await?;
+        let check = crate::hierarchy::check_existing_hierarchy(transaction, entity).await;
+        let restore = set_force_row_security(transaction, &[table], true).await;
+        let check = check.map_err(|_| PostgresKernelError::Connection)?;
+        restore?;
+        if check.has_cycle {
+            return Err(PostgresKernelError::HierarchyCycle {
+                entity_id: entity.id.clone(),
+            });
+        }
+        if check.max_depth > i32::from(crate::hierarchy::MAX_HIERARCHY_DEPTH) {
+            return Err(PostgresKernelError::HierarchyTooDeep {
+                entity_id: entity.id.clone(),
+            });
+        }
+        if check.closure_rows > crate::hierarchy::MAX_CLOSURE_REWRITE_ROWS {
+            return Err(PostgresKernelError::HierarchyMoveTooLarge {
+                entity_id: entity.id.clone(),
+            });
+        }
+        results.push((
+            entity.id.clone(),
+            u64::try_from(check.closure_rows.max(0)).unwrap_or(0),
+        ));
+    }
+    Ok(results)
+}
+
+async fn fill_existing_hierarchy_in(
+    transaction: &tokio_postgres::Transaction<'_>,
+    registry: &CompiledRegistry,
+    entity_id: &str,
+) -> Result<()> {
+    let Some(entity) = registry.entities().get(entity_id) else {
+        return Ok(());
+    };
+    let Some(parent_id) = crate::hierarchy::parent_field_id(entity) else {
+        return Ok(());
+    };
+    check_existing_hierarchies_in(transaction, registry, std::slice::from_ref(&entity.id)).await?;
+    let table = entity.physical_table.clone();
+    let parent_col = entity.fields[parent_id].physical_name.as_str();
+    let fill_sql = crate::hierarchy::fill_closure_sql(entity, parent_col);
+    set_force_row_security(transaction, std::slice::from_ref(&table), false).await?;
+    let filled = transaction.batch_execute(&fill_sql).await;
+    let restore = set_force_row_security(transaction, &[table], true).await;
+    filled.map_err(|_| PostgresKernelError::Connection)?;
+    restore?;
     Ok(())
 }
 

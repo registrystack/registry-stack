@@ -347,6 +347,17 @@ pub fn record_guard_sql(
     entity: &CompiledEntity,
     condition: &CompiledDisclosureCondition,
 ) -> String {
+    record_guard_sql_with_hierarchy_counts(entity, condition, &[])
+}
+
+/// Same as [`record_guard_sql`], additionally admitting rows during a
+/// hierarchy move-count helper when `MOVE_COUNT_ENTITY_SETTING` names one of
+/// `hierarchy_ids`.
+pub fn record_guard_sql_with_hierarchy_counts(
+    entity: &CompiledEntity,
+    condition: &CompiledDisclosureCondition,
+    hierarchy_ids: &[String],
+) -> String {
     let when = when_sql(entity, &condition.when, &|field| {
         quote_identifier(&entity.fields[field].physical_name)
     });
@@ -358,8 +369,19 @@ pub fn record_guard_sql(
         .map(quote_literal)
         .collect::<Vec<_>>()
         .join(", ");
+    if hierarchy_ids.is_empty() {
+        return format!(
+            "NOT {when} OR NULLIF(current_setting('registry.access_profile', true), '') IN ({exempt})"
+        );
+    }
+    let hierarchies = hierarchy_ids
+        .iter()
+        .map(|id| quote_literal(id))
+        .collect::<Vec<_>>()
+        .join(", ");
     format!(
-        "NOT {when} OR NULLIF(current_setting('registry.access_profile', true), '') IN ({exempt})"
+        "NOT {when} OR NULLIF(current_setting('registry.access_profile', true), '') IN ({exempt}) OR NULLIF(pg_catalog.current_setting({}, true), '') IN ({hierarchies})",
+        quote_literal(crate::hierarchy::MOVE_COUNT_ENTITY_SETTING),
     )
 }
 

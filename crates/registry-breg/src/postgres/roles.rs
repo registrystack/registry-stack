@@ -840,8 +840,8 @@ pub async fn find_runtime_write_authority(
             table: table.get(0),
         }));
     }
-    // The compiled migrations create no trigger, so every trigger PostgreSQL
-    // did not create for a constraint is foreign.
+    // Only compiler-owned triggers (executing migration-role-owned functions
+    // in registry_internal with pinned search_path=pg_catalog) are allowed.
     if let Some(trigger) = client
         .query_opt(
             "SELECT pg_catalog.quote_ident(t.tgname),
@@ -849,11 +849,21 @@ pub async fn find_runtime_write_authority(
                FROM pg_catalog.pg_trigger t
                JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid
                JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+               LEFT JOIN pg_catalog.pg_proc p ON p.oid = t.tgfoid
+               LEFT JOIN pg_catalog.pg_namespace pn ON pn.oid = p.pronamespace
+               LEFT JOIN pg_catalog.pg_roles pr ON pr.oid = p.proowner
               WHERE n.nspname = ANY($1::text[])
                 AND NOT t.tgisinternal
+                AND NOT (
+                    n.nspname = 'registry_data'
+                    AND t.tgname ~ '^breg_(h_(ins|upd)|within_upd|self_grant)_[0-9a-f]{16}$'
+                    AND pn.nspname = 'registry_internal'
+                    AND pr.rolname = $2
+                    AND p.proconfig = ARRAY['search_path=pg_catalog']
+                )
               ORDER BY 2, 1
               LIMIT 1",
-            &[&MANAGED_SCHEMAS],
+            &[&MANAGED_SCHEMAS, &migration],
         )
         .await?
     {

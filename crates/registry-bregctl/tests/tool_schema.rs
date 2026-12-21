@@ -696,10 +696,10 @@ fn the_reader_accepts_every_word_the_migration_descriptor_schema_enumerates() {
             checked += 1;
         }
     }
-    // 3 change classes, 79 change codes, 16 target kinds, 1 recovery,
+    // 3 change classes, 82 change codes, 16 target kinds, 1 recovery,
     // 2 history choices, 4 object kinds, 1 cursor protocol, and 3 open-work
     // modes.
-    assert_eq!(checked, 109);
+    assert_eq!(checked, 112);
 
     let steps = &definitions["ReviewedMigrationStepDescriptor"]["oneOf"];
     let types: Vec<&str> = steps

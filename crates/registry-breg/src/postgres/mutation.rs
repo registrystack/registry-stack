@@ -2273,6 +2273,9 @@ impl PostgresRecordMutationService {
                     | MutationError::ProposalReviewResultMismatch
                     | MutationError::Conflict
                     | MutationError::MembershipValidityOverlap
+                    | MutationError::HierarchyCycle
+                    | MutationError::HierarchyTooDeep
+                    | MutationError::HierarchyMoveTooLarge
                     | MutationError::ProposalUniqueConflict
                     | MutationError::ProposalIdentifierExhausted
                     | MutationError::ProposalRejected

@@ -844,6 +844,7 @@ impl MutationTransaction {
                 field_set_reference: disclosure.field_set_reference.map(str::to_owned),
                 acting_for: authority.common.acting_for(),
                 memberships: Vec::new(),
+                hierarchy_move: None,
                 correlation: correlation.clone(),
             },
         )?;
@@ -1635,6 +1636,7 @@ impl MutationTransaction {
                 None,
                 None,
                 Vec::new(),
+                None,
             )?;
             check_current_proposal_grant(input.authority)?;
             guarded
@@ -1883,6 +1885,7 @@ impl MutationTransaction {
                 None,
                 None,
                 Vec::new(),
+                None,
             )?;
             check_current_proposal_grant(input.authority)?;
             guarded
@@ -1905,6 +1908,8 @@ impl MutationTransaction {
         let mut changed_inputs = Vec::new();
         let mut added_form_entry = None;
         let mut terminal_error = None;
+        let mut hierarchy_move: Option<crate::hierarchy::HierarchyMoveSummary> = None;
+        let mut hierarchy_move_refs: Vec<(String, BTreeSet<String>)> = Vec::new();
         let mut bound_subject = None;
         let mut message_id = None;
         // How the active Action admitted the Apply's frozen submission; the
@@ -2807,7 +2812,11 @@ impl MutationTransaction {
                         }
                         .await;
                         match application {
-                            Ok((observed, links)) => {
+                            Ok((observed, links, moved)) => {
+                                if let Some((summary, refs)) = moved {
+                                    hierarchy_move = Some(summary);
+                                    hierarchy_move_refs = refs;
+                                }
                                 tx.batch_execute("RELEASE SAVEPOINT proposal_application_effects")
                                     .await
                                     .map_err(map_database_error)?;
@@ -2910,6 +2919,7 @@ impl MutationTransaction {
                 None,
                 None,
                 Vec::new(),
+                None,
             )?;
             if tokio::time::Instant::now() >= deadline {
                 return Err(MutationError::Unavailable);
@@ -2994,6 +3004,15 @@ impl MutationTransaction {
         if let Some((entry, _)) = &added_form_entry {
             value["formEntryId"] = json!(entry);
         }
+        if let Some(summary) = hierarchy_move.as_ref() {
+            let filtered = crate::hierarchy::filter_move_summary(
+                summary,
+                &hierarchy_move_refs,
+                input.authority.common.access_profile(),
+            );
+            value["hierarchyMove"] =
+                serde_json::to_value(filtered).map_err(|_| MutationError::Unavailable)?;
+        }
         let mut headers = BTreeMap::from([
             (
                 PermittedResponseHeader::ContentType,
@@ -3056,6 +3075,7 @@ impl MutationTransaction {
                 || write_audited_memberships.clone(),
                 ProposalMembershipLocks::audited_memberships,
             ),
+            hierarchy_move,
         )?;
         // A write records which message and which side, never its text.
         let entry = match message_id {
@@ -3139,6 +3159,7 @@ impl MutationTransaction {
         bound_subject: Option<&str>,
         added_form_entry: Option<(Uuid, Vec<String>)>,
         memberships: Vec<crate::audit::AuditedMembershipRow>,
+        hierarchy_move: Option<crate::hierarchy::HierarchyMoveSummary>,
     ) -> Result<AuditEntry, MutationError> {
         let terminal = TerminalAudit {
             context: input.authority.common.audit_context().cloned(),
@@ -3161,6 +3182,7 @@ impl MutationTransaction {
             field_set_reference: disclosure.field_set_reference.map(str::to_owned),
             acting_for: input.authority.common.acting_for(),
             memberships,
+            hierarchy_move,
             correlation: input.correlation.clone(),
         };
         let entry = if outcome == TerminalAuditOutcome::Refused {
@@ -4000,12 +4022,23 @@ impl MutationTransaction {
         application_id: Uuid,
         timer_staging: Option<&RecordTimerStaging>,
         membership: Option<&ProposalMembershipLocks>,
-    ) -> Result<(Vec<ObservedTarget>, Vec<ApplicationResultLink>), MutationError> {
+    ) -> Result<
+        (
+            Vec<ObservedTarget>,
+            Vec<ApplicationResultLink>,
+            Option<(
+                crate::hierarchy::HierarchyMoveSummary,
+                Vec<(String, BTreeSet<String>)>,
+            )>,
+        ),
+        MutationError,
+    > {
         let action = proposal_action(registry, &document.action_id)?;
         let mut observed = Vec::new();
         let mut links = Vec::new();
         let mut rows = Vec::new();
         let mut timer_rows = Vec::new();
+        let mut hierarchy_move = None;
         // Effect id to the record revision it wrote, for promotions.
         let mut applied = BTreeMap::<String, (String, Uuid, i64)>::new();
         let CompiledActionExecution::Proposal { proposal: policy } = &action.execution else {
@@ -4191,6 +4224,26 @@ impl MutationTransaction {
             if let Some(locks) = membership.filter(|locks| locks.sources.contains(&entity.id)) {
                 locks.recheck(tx).await?;
             }
+            if target.operation == Operation::Patch
+                && crate::hierarchy::parent_changed(
+                    entity,
+                    current.before_data.as_ref(),
+                    &current.data,
+                )
+            {
+                let ref_entities =
+                    crate::hierarchy::collect_move_ref_entities(registry.entities(), &entity.id);
+                let ref_ids: Vec<String> = ref_entities.iter().map(|(id, _)| id.clone()).collect();
+                let summary = crate::hierarchy::measure_hierarchy_move_by_refs(
+                    tx,
+                    &entity.id,
+                    &ref_ids,
+                    current.record_uuid,
+                )
+                .await
+                .map_err(map_database_error)?;
+                hierarchy_move = Some((summary, ref_entities));
+            }
             let reference = record_reference(
                 self.audit.profile(),
                 &self.expected.activation_id,
@@ -4324,7 +4377,7 @@ impl MutationTransaction {
             },
         )
         .await?;
-        Ok((observed, links))
+        Ok((observed, links, hierarchy_move))
     }
 
     /// Fill the record slots the Action's effects promote into. Each slot

@@ -2958,6 +2958,19 @@
       ],
       "type": "string"
     },
+    "HierarchyDeclarationSource": {
+      "additionalProperties": false,
+      "description": "Declares a Record type as a tree whose parent link is stored in `parent`.",
+      "properties": {
+        "parent": {
+          "$ref": "#/$defs/LocalId"
+        }
+      },
+      "required": [
+        "parent"
+      ],
+      "type": "object"
+    },
     "HookHandlerSource": {
       "description": "Where a hook's handler runs.\n\nA `rhai` handler requires `script` and `abi`. A `url` handler requires only\n`destinationId`. Each kind refuses extra fields. [`crate::validate_hooks`]\nchecks the required ABI at compile time.",
       "oneOf": [
@@ -7209,6 +7222,9 @@
           },
           "geojson": {
             "$ref": "#/$defs/GeoJsonSource"
+          },
+          "hierarchy": {
+            "$ref": "#/$defs/HierarchyDeclarationSource"
           },
           "hooks": {
             "default": [],

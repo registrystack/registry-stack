@@ -294,7 +294,8 @@ fn recognised_unattended_statement(statement: &DdlStatement) -> bool {
         | DdlStatementKind::Constraint
         | DdlStatementKind::Index
         | DdlStatementKind::RowSecurity
-        | DdlStatementKind::Grant => false,
+        | DdlStatementKind::Grant
+        | DdlStatementKind::Trigger => false,
     }
 }
 
@@ -617,6 +618,9 @@ fn change_reason(
         | Code::EntityDatasetChanged
         | Code::EntityBatchChanged
         | Code::EntityMembershipChanged
+        | Code::EntityHierarchyAdded
+        | Code::EntityHierarchyChanged
+        | Code::EntityHierarchyRemoved
         | Code::EntityConsentRequirementsChanged
         | Code::EntityLookupsChanged
         | Code::EntityReadPathsChanged
