@@ -63,6 +63,8 @@ pub use pseudonym::{
     HolderKeyDigest, HolderKeyThumbprint, PseudonymError, StatusPseudonym, StatusSubject,
 };
 pub use publish::{encode_status_list, ListSnapshot};
+#[cfg(test)]
+pub(crate) use publisher::PublishOutcome;
 pub use publisher::{
     PublicationReport, PublicationSettings, ServedList, StatusListClaim, StatusListClaims,
     StatusListPublisher,

@@ -13,13 +13,16 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
+use std::task::Poll;
 use std::time::Duration;
 
 use bytes::Bytes;
 use chrono::{DateTime, Utc};
 use serde::Serialize;
-use tokio::sync::Notify;
+use tokio::sync::{Mutex, Notify};
 
 use super::error::StatusError;
 use super::ledger::{StatusLedger, StatusListId};
@@ -32,6 +35,53 @@ use crate::signing::EvidenceSigner;
 const PUBLISHED_BITS: u8 = 2;
 
 const SECONDS_PER_HOUR: u64 = 3600;
+
+/// Dedicated periodic publication slots that notifications cannot steal.
+const MAX_PERIODIC_PASSES: usize = 2;
+
+/// Periodic cadences per publication interval (`MAX_PERIODIC_PASSES + 1`).
+/// With two dedicated periodic slots plus one separate notification slot, any
+/// full pass (DB reads, encoding, signing across all lists, swap and scheduler
+/// wake) completing within two thirds of `publication_interval` meets the
+/// interval on both unnotified and notified readers.
+const CADENCE_DIVISOR: u32 = 3;
+
+type PassFuture<'a> = Pin<Box<dyn Future<Output = ()> + Send + 'a>>;
+
+fn periodic_cadence(publication_interval: Duration) -> Duration {
+    if publication_interval.is_zero() {
+        return Duration::from_millis(1);
+    }
+    (publication_interval / CADENCE_DIVISOR).max(Duration::from_millis(1))
+}
+
+async fn next_completed(
+    periodic: &mut [Option<PassFuture<'_>>; MAX_PERIODIC_PASSES],
+    notify: &mut Option<PassFuture<'_>>,
+) {
+    std::future::poll_fn(|cx| {
+        let mut completed = false;
+        for slot in periodic.iter_mut() {
+            if let Some(pass) = slot.as_mut() {
+                if pass.as_mut().poll(cx).is_ready() {
+                    *slot = None;
+                    completed = true;
+                }
+            }
+        }
+        if let Some(pass) = notify.as_mut() {
+            if pass.as_mut().poll(cx).is_ready() {
+                *notify = None;
+                completed = true;
+            }
+        }
+        if completed {
+            return Poll::Ready(());
+        }
+        Poll::Pending
+    })
+    .await;
+}
 
 /// The claims of one Status List Token (status-list-profile.yaml, token).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -154,14 +204,35 @@ pub struct PublicationReport {
     pub failed: usize,
 }
 
+/// Outcome of signing and swapping one list snapshot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PublishOutcome {
+    Published,
+    Stale,
+    Discarded,
+}
+
+struct SnapshotToPublish<'a> {
+    sequence: u64,
+    list_id: &'a StatusListId,
+    snapshot: &'a ListSnapshot,
+    now: DateTime<Utc>,
+    oldest_observation: Option<DateTime<Utc>>,
+}
+
 struct PublishedList {
     token: Bytes,
     ttl_seconds: u64,
     expires_at: i64,
+    sequence: u64,
 }
 
 #[derive(Default)]
 struct PublishedState {
+    /// Sequence of the newest ledger listing applied to `known`.
+    listing_sequence: u64,
+    /// Sequence of the newest coherent ledger read applied to `oldest_observation`.
+    observation_sequence: u64,
     /// The lists the last successful ledger read found, or `None` before
     /// the first one. Before that, no identifier is known to be absent.
     known: Option<BTreeSet<StatusListId>>,
@@ -175,6 +246,11 @@ pub struct StatusListPublisher {
     pool: ReservedPool,
     settings: PublicationSettings,
     state: RwLock<PublishedState>,
+    /// Serializes only short ledger reads (never signing) so sequence numbers
+    /// match actual PostgreSQL READ COMMITTED snapshot order.
+    read_gate: Mutex<()>,
+    next_sequence: AtomicU64,
+    notify_epoch: AtomicU64,
     changed: Notify,
 }
 
@@ -200,6 +276,9 @@ impl StatusListPublisher {
             pool,
             settings,
             state: RwLock::default(),
+            read_gate: Mutex::new(()),
+            next_sequence: AtomicU64::new(0),
+            notify_epoch: AtomicU64::new(0),
             changed: Notify::new(),
         }
     }
@@ -212,7 +291,12 @@ impl StatusListPublisher {
     /// Say that a list changed, so the publication task republishes before
     /// the interval ends. Several calls before the task wakes coalesce.
     pub fn notify_changed(&self) {
+        self.notify_epoch.fetch_add(1, Ordering::Release);
         self.changed.notify_one();
+    }
+
+    fn next_sequence(&self) -> u64 {
+        self.next_sequence.fetch_add(1, Ordering::AcqRel) + 1
     }
 
     /// Read, encode, sign and swap in every list. A failed ledger read of
@@ -223,28 +307,72 @@ impl StatusListPublisher {
         signer: &EvidenceSigner,
         now: DateTime<Utc>,
     ) -> Result<PublicationReport, StatusError> {
-        let oldest_observation = self
-            .ledger
-            .oldest_source_observation(&self.pool)
-            .await?
-            .map(|observed| observed.instant());
-        let list_ids = self.ledger.status_list_ids(&self.pool).await?;
-        self.record_listing(&list_ids, oldest_observation);
+        self.publish_all_inner(signer, Some(now), None).await
+    }
+
+    async fn publish_all_live(
+        &self,
+        signer: &EvidenceSigner,
+    ) -> Result<PublicationReport, StatusError> {
+        self.publish_all_inner(signer, None, Some(&Utc::now)).await
+    }
+
+    async fn publish_all_inner(
+        &self,
+        signer: &EvidenceSigner,
+        fixed_now: Option<DateTime<Utc>>,
+        clock: Option<&(dyn Fn() -> DateTime<Utc> + Sync)>,
+    ) -> Result<PublicationReport, StatusError> {
+        let list_ids = {
+            let _read = self.read_gate.lock().await;
+            let (list_ids, oldest_observation) =
+                self.ledger.publication_listing(&self.pool).await?;
+            let oldest_observation = oldest_observation.map(|observed| observed.instant());
+            let listing_sequence = self.next_sequence();
+            self.record_listing_at(listing_sequence, &list_ids, oldest_observation);
+            list_ids
+        };
         let mut report = PublicationReport::default();
         for list_id in list_ids {
-            let snapshot = match self.ledger.status_list_snapshot(&self.pool, &list_id).await {
-                Ok(Some(snapshot)) => snapshot,
-                Ok(None) | Err(_) => {
-                    report.failed += 1;
-                    continue;
-                }
+            let (snapshot_sequence, snapshot, oldest_observation, snapshot_now) = {
+                let _read = self.read_gate.lock().await;
+                let (snapshot, oldest_observation) =
+                    match self.ledger.publication_snapshot(&self.pool, &list_id).await {
+                        Ok(Some(found)) => found,
+                        Ok(None) | Err(_) => {
+                            report.failed += 1;
+                            continue;
+                        }
+                    };
+                let oldest_observation = oldest_observation.map(|observed| observed.instant());
+                let snapshot_sequence = self.next_sequence();
+                self.record_observation_at(snapshot_sequence, oldest_observation);
+                let snapshot_now =
+                    fixed_now.unwrap_or_else(|| clock.map_or_else(Utc::now, |now| now()));
+                (
+                    snapshot_sequence,
+                    snapshot,
+                    oldest_observation,
+                    snapshot_now,
+                )
             };
             match self
-                .publish_snapshot(signer, &list_id, &snapshot, now, oldest_observation)
+                .publish_snapshot_checked(
+                    signer,
+                    SnapshotToPublish {
+                        sequence: snapshot_sequence,
+                        list_id: &list_id,
+                        snapshot: &snapshot,
+                        now: snapshot_now,
+                        oldest_observation,
+                    },
+                    clock,
+                )
                 .await
             {
-                Ok(true) => report.published += 1,
-                Ok(false) => report.stale += 1,
+                Ok(PublishOutcome::Published) => report.published += 1,
+                Ok(PublishOutcome::Stale) => report.stale += 1,
+                Ok(PublishOutcome::Discarded) => {}
                 Err(_) => report.failed += 1,
             }
         }
@@ -261,19 +389,50 @@ impl StatusListPublisher {
     /// Record what one successful ledger read found: the lists that exist
     /// and the oldest source observation. A list no longer in the ledger is
     /// no longer served.
+    #[cfg(test)]
     pub(crate) fn record_listing(
         &self,
         list_ids: &[StatusListId],
         oldest_observation: Option<DateTime<Utc>>,
     ) {
+        self.record_listing_at(self.next_sequence(), list_ids, oldest_observation);
+    }
+
+    pub(crate) fn record_listing_at(
+        &self,
+        sequence: u64,
+        list_ids: &[StatusListId],
+        oldest_observation: Option<DateTime<Utc>>,
+    ) {
         let mut state = self.write_state();
-        state.known = Some(list_ids.iter().cloned().collect());
-        state.oldest_observation = oldest_observation;
-        state.lists.retain(|list_id, _| list_ids.contains(list_id));
+        if sequence >= state.listing_sequence {
+            state.listing_sequence = sequence;
+            state.known = Some(list_ids.iter().cloned().collect());
+            state.lists.retain(|list_id, published| {
+                list_ids.contains(list_id) || published.sequence > sequence
+            });
+        }
+        if sequence >= state.observation_sequence {
+            state.observation_sequence = sequence;
+            state.oldest_observation = oldest_observation;
+        }
+    }
+
+    pub(crate) fn record_observation_at(
+        &self,
+        sequence: u64,
+        oldest_observation: Option<DateTime<Utc>>,
+    ) {
+        let mut state = self.write_state();
+        if sequence >= state.observation_sequence {
+            state.observation_sequence = sequence;
+            state.oldest_observation = oldest_observation;
+        }
     }
 
     /// Encode, sign and swap in one list. `Ok(false)` when the staleness cap
     /// has passed and nothing was signed.
+    #[cfg(test)]
     pub(crate) async fn publish_snapshot(
         &self,
         signer: &EvidenceSigner,
@@ -282,26 +441,119 @@ impl StatusListPublisher {
         now: DateTime<Utc>,
         oldest_observation: Option<DateTime<Utc>>,
     ) -> Result<bool, PublicationError> {
-        let lst = snapshot.encode().map_err(PublicationError::Encoding)?;
-        let Some(claims) =
-            self.settings
-                .claims(self.ledger.list_uri(list_id), lst, now, oldest_observation)
-        else {
-            return Ok(false);
+        Ok(matches!(
+            self.publish_snapshot_at(
+                self.next_sequence(),
+                signer,
+                list_id,
+                snapshot,
+                now,
+                oldest_observation,
+            )
+            .await?,
+            PublishOutcome::Published
+        ))
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn publish_snapshot_at(
+        &self,
+        sequence: u64,
+        signer: &EvidenceSigner,
+        list_id: &StatusListId,
+        snapshot: &ListSnapshot,
+        now: DateTime<Utc>,
+        oldest_observation: Option<DateTime<Utc>>,
+    ) -> Result<PublishOutcome, PublicationError> {
+        self.publish_snapshot_checked(
+            signer,
+            SnapshotToPublish {
+                sequence,
+                list_id,
+                snapshot,
+                now,
+                oldest_observation,
+            },
+            None,
+        )
+        .await
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn publish_snapshot_with_swap_time(
+        &self,
+        sequence: u64,
+        signer: &EvidenceSigner,
+        list_id: &StatusListId,
+        snapshot: &ListSnapshot,
+        now: DateTime<Utc>,
+        swap_now: DateTime<Utc>,
+    ) -> Result<PublishOutcome, PublicationError> {
+        let swap_clock = move || swap_now;
+        self.publish_snapshot_checked(
+            signer,
+            SnapshotToPublish {
+                sequence,
+                list_id,
+                snapshot,
+                now,
+                oldest_observation: None,
+            },
+            Some(&swap_clock),
+        )
+        .await
+    }
+
+    async fn publish_snapshot_checked(
+        &self,
+        signer: &EvidenceSigner,
+        item: SnapshotToPublish<'_>,
+        swap_clock: Option<&(dyn Fn() -> DateTime<Utc> + Sync)>,
+    ) -> Result<PublishOutcome, PublicationError> {
+        let lst = item.snapshot.encode().map_err(PublicationError::Encoding)?;
+        let Some(claims) = self.settings.claims(
+            self.ledger.list_uri(item.list_id),
+            lst,
+            item.now,
+            item.oldest_observation,
+        ) else {
+            return Ok(PublishOutcome::Stale);
         };
         let token = signer
             .sign_status_list(&claims)
             .await
             .map_err(|_| PublicationError::Signing)?;
-        self.write_state().lists.insert(
-            list_id.clone(),
+        if let Some(swap_now) = swap_clock.map(|clock| clock()) {
+            if claims.exp <= swap_now.timestamp() {
+                return Ok(PublishOutcome::Discarded);
+            }
+        }
+        let mut state = self.write_state();
+        if state.listing_sequence > item.sequence
+            && state
+                .known
+                .as_ref()
+                .is_some_and(|known| !known.contains(item.list_id))
+        {
+            return Ok(PublishOutcome::Discarded);
+        }
+        if state
+            .lists
+            .get(item.list_id)
+            .is_some_and(|current| current.sequence > item.sequence)
+        {
+            return Ok(PublishOutcome::Discarded);
+        }
+        state.lists.insert(
+            item.list_id.clone(),
             PublishedList {
                 token: Bytes::from(token),
                 ttl_seconds: claims.ttl,
                 expires_at: claims.exp,
+                sequence: item.sequence,
             },
         );
-        Ok(true)
+        Ok(PublishOutcome::Published)
     }
 
     /// What the route serves for `list_id` at `now`. A token is served only
@@ -342,25 +594,67 @@ impl StatusListPublisher {
             .is_some_and(|age| age >= self.settings.staleness_bound.as_secs())
     }
 
+    async fn publish_pass(&self, signer: &EvidenceSigner) {
+        if let Err(error) = self.publish_all_live(signer).await {
+            tracing::warn!(
+                error = %error,
+                "status list publication could not read the ledger; served lists keep their tokens until each expires"
+            );
+        }
+    }
+
     /// Publish now, then again every publication interval and whenever a
-    /// change is notified, until `shutdown` completes. A failed run is
-    /// retried at the next wake; what is served stays bounded by each
-    /// token's `exp`.
+    /// change is notified, until `shutdown` completes. Two dedicated periodic
+    /// slots run on the periodic cadence so notification bursts cannot steal
+    /// periodic capacity, while one separate notification slot serves prompt
+    /// local wakes. Listing and per-list swaps follow actual snapshot order so
+    /// a late older pass never
+    /// overwrites a newer one. A failed run is retried at the next wake; what
+    /// is served stays bounded by each token's `exp`.
     pub async fn run<F>(&self, signer: &EvidenceSigner, shutdown: F)
     where
         F: Future<Output = ()>,
     {
         tokio::pin!(shutdown);
+        let cadence = periodic_cadence(self.settings.publication_interval);
+        let mut periodic_slots: [Option<PassFuture<'_>>; MAX_PERIODIC_PASSES] = [None, None];
+        let mut notify_slot: Option<PassFuture<'_>> = None;
+        let mut periodic_pending = true;
+        let mut started_notify_epoch = 0_u64;
+        let mut next_tick = tokio::time::Instant::now() + cadence;
+
         loop {
-            if let Err(error) = self.publish_all(signer, Utc::now()).await {
-                tracing::warn!(
-                    error = %error,
-                    "status list publication could not read the ledger; served lists keep their tokens until each expires"
-                );
+            if periodic_pending {
+                if let Some(slot) = periodic_slots.iter_mut().find(|slot| slot.is_none()) {
+                    periodic_pending = false;
+                    let epoch = self.notify_epoch.load(Ordering::Acquire);
+                    started_notify_epoch = started_notify_epoch.max(epoch);
+                    *slot = Some(Box::pin(self.publish_pass(signer)));
+                }
             }
+            if notify_slot.is_none() {
+                let epoch = self.notify_epoch.load(Ordering::Acquire);
+                if epoch > started_notify_epoch {
+                    started_notify_epoch = epoch;
+                    notify_slot = Some(Box::pin(self.publish_pass(signer)));
+                }
+            }
+
+            let sleep = tokio::time::sleep_until(next_tick);
+            tokio::pin!(sleep);
+
             tokio::select! {
+                biased;
                 () = &mut shutdown => return,
-                () = tokio::time::sleep(self.settings.publication_interval) => {}
+                () = next_completed(&mut periodic_slots, &mut notify_slot) => {}
+                () = &mut sleep => {
+                    let now = tokio::time::Instant::now();
+                    next_tick = next_tick
+                        .checked_add(cadence)
+                        .filter(|&next| next > now)
+                        .unwrap_or_else(|| now + cadence);
+                    periodic_pending = true;
+                }
                 () = self.changed.notified() => {}
             }
         }
@@ -386,4 +680,26 @@ pub(crate) enum PublicationError {
     Encoding(#[source] StatusError),
     #[error("the status list token could not be signed")]
     Signing,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn periodic_cadence_scales_to_one_third_with_nonzero_floor() {
+        assert_eq!(
+            periodic_cadence(Duration::from_secs(60)),
+            Duration::from_secs(20)
+        );
+        assert_eq!(
+            periodic_cadence(Duration::from_secs(300)),
+            Duration::from_secs(100)
+        );
+        assert_eq!(
+            periodic_cadence(Duration::from_millis(1)),
+            Duration::from_millis(1)
+        );
+        assert_eq!(periodic_cadence(Duration::ZERO), Duration::from_millis(1));
+    }
 }

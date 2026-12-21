@@ -117,6 +117,29 @@ fn failed(error: &tokio_postgres::Error) -> StatusError {
     StatusError::database(error)
 }
 
+fn snapshot_from_rows(rows: &[tokio_postgres::Row]) -> Result<Option<ListSnapshot>, StatusError> {
+    let Some(first) = rows.first() else {
+        return Ok(None);
+    };
+    let entry_count = u32::try_from(first.get::<_, i32>(0))
+        .map_err(|_| StatusError::InvalidInput("stored entry count is not a size"))?;
+    let mut entries = Vec::with_capacity(rows.len());
+    for row in rows {
+        let (Some(index), Some(status)) =
+            (row.get::<_, Option<i32>>(1), row.get::<_, Option<i16>>(2))
+        else {
+            continue;
+        };
+        let index = u32::try_from(index)
+            .map_err(|_| StatusError::InvalidInput("stored index is not an index"))?;
+        entries.push((index, entry_status_column(status)?));
+    }
+    Ok(Some(ListSnapshot {
+        entry_count,
+        entries,
+    }))
+}
+
 impl StatusLedger {
     /// Every status list identifier, in identifier order.
     pub async fn status_list_ids(
@@ -162,26 +185,7 @@ impl StatusLedger {
             .await
             .map_err(|error| failed(&error))?;
         transaction.commit().await.map_err(|error| failed(&error))?;
-        let Some(first) = rows.first() else {
-            return Ok(None);
-        };
-        let entry_count = u32::try_from(first.get::<_, i32>(0))
-            .map_err(|_| StatusError::InvalidInput("stored entry count is not a size"))?;
-        let mut entries = Vec::with_capacity(rows.len());
-        for row in &rows {
-            let (Some(index), Some(status)) =
-                (row.get::<_, Option<i32>>(1), row.get::<_, Option<i16>>(2))
-            else {
-                continue;
-            };
-            let index = u32::try_from(index)
-                .map_err(|_| StatusError::InvalidInput("stored index is not an index"))?;
-            entries.push((index, entry_status_column(status)?));
-        }
-        Ok(Some(ListSnapshot {
-            entry_count,
-            entries,
-        }))
+        snapshot_from_rows(&rows)
     }
 
     /// The oldest last successful source observation the staleness clock
@@ -208,6 +212,70 @@ impl StatusLedger {
         transaction.commit().await.map_err(|error| failed(&error))?;
         let oldest: Option<DateTime<Utc>> = row.get(0);
         Ok(oldest.map(SourceObservationTime::new))
+    }
+
+    /// Read the staleness clock and list identifiers in one `REPEATABLE READ`
+    /// read-only transaction so listing and readiness share one committed
+    /// PostgreSQL snapshot.
+    pub(crate) async fn publication_listing(
+        &self,
+        pool: &ReservedPool,
+    ) -> Result<(Vec<StatusListId>, Option<SourceObservationTime>), StatusError> {
+        let mut client = pool.client().await?;
+        let transaction = client
+            .build_transaction()
+            .isolation_level(IsolationLevel::RepeatableRead)
+            .read_only(true)
+            .start()
+            .await
+            .map_err(|error| failed(&error))?;
+        let oldest: Option<DateTime<Utc>> = transaction
+            .query_one(&self.statements.oldest_staleness_clock, &[])
+            .await
+            .map_err(|error| failed(&error))?
+            .get(0);
+        let rows = transaction
+            .query(&self.statements.list_ids, &[])
+            .await
+            .map_err(|error| failed(&error))?;
+        transaction.commit().await.map_err(|error| failed(&error))?;
+        let list_ids = rows
+            .iter()
+            .map(|row| StatusListId::parse(row.get(0)))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok((list_ids, oldest.map(SourceObservationTime::new)))
+    }
+
+    /// Read the staleness clock and one list's entries in one `REPEATABLE READ`
+    /// read-only transaction so pre-suspension bits can never be capped with a
+    /// later reconciliation observation.
+    pub(crate) async fn publication_snapshot(
+        &self,
+        pool: &ReservedPool,
+        list_id: &StatusListId,
+    ) -> Result<Option<(ListSnapshot, Option<SourceObservationTime>)>, StatusError> {
+        let mut client = pool.client().await?;
+        let transaction = client
+            .build_transaction()
+            .isolation_level(IsolationLevel::RepeatableRead)
+            .read_only(true)
+            .start()
+            .await
+            .map_err(|error| failed(&error))?;
+        let oldest: Option<DateTime<Utc>> = transaction
+            .query_one(&self.statements.oldest_staleness_clock, &[])
+            .await
+            .map_err(|error| failed(&error))?
+            .get(0);
+        let rows = transaction
+            .query(&self.statements.list_entries, &[&list_id.as_str()])
+            .await
+            .map_err(|error| failed(&error))?;
+        transaction.commit().await.map_err(|error| failed(&error))?;
+        let Some(snapshot) = snapshot_from_rows(&rows)? else {
+            return Ok(None);
+        };
+        Ok(Some((snapshot, oldest.map(SourceObservationTime::new))))
     }
 }
 
