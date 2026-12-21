@@ -1395,8 +1395,17 @@ fn snapshot_where_sql(
         }
     }
     for probe in crate::membership::row_probes(entity, claims.access_profile()) {
-        let field = fields.field(&probe.field)?;
-        predicates.push(probe.sql(&field_typed_sql(field)?));
+        if probe.fields.len() <= 1 {
+            let field = fields.field(&probe.fields[0])?;
+            predicates.push(probe.sql(&field_typed_sql(field)?));
+        } else {
+            let mut exprs = Vec::with_capacity(probe.fields.len());
+            for field_id in &probe.fields {
+                let field = fields.field(field_id)?;
+                exprs.push(probe.sql(&field_typed_sql(field)?));
+            }
+            predicates.push(format!("({})", exprs.join(" OR ")));
+        }
     }
     // A record whose latest revision matches a `record` or `history` condition
     // is absent from every snapshot, and from its count.

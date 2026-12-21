@@ -226,13 +226,30 @@ fn row_boundary_schema(
     let mut shape = if supports_membership {
         let local_id = generator.subschema_for::<LocalId>();
         properties["membership"] = json!(local_id);
+        properties["within"] = json!(local_id);
+        properties["fields"] = json!({
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true,
+            "items": local_id
+        });
         json!({
-            "required": ["field"],
-            "if": {"required": ["membership"]},
-            "then": {"properties": {
-                "field": local_id, "claim": false, "operator": false, "value": false
-            }},
-            "else": direct
+            "if": {"required": ["within"]},
+            "then": {
+                "required": ["within", "fields", "membership"],
+                "properties": {
+                    "field": false, "claim": false, "operator": false, "value": false
+                }
+            },
+            "else": {
+                "required": ["field"],
+                "if": {"required": ["membership"]},
+                "then": {"properties": {
+                    "field": local_id, "claim": false, "operator": false, "value": false,
+                    "within": false, "fields": false
+                }},
+                "else": direct
+            }
         })
     } else {
         direct
@@ -271,6 +288,10 @@ impl<'de> Deserialize<'de> for RowBoundaryEntry {
             operator: Option<BoundaryOperator>,
             #[serde(default, deserialize_with = "present")]
             membership: Option<LocalId>,
+            #[serde(default, deserialize_with = "present")]
+            within: Option<LocalId>,
+            #[serde(default, deserialize_with = "present")]
+            fields: Option<Vec<String>>,
         }
         fn present<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
             deserializer: D,
@@ -278,9 +299,43 @@ impl<'de> Deserialize<'de> for RowBoundaryEntry {
             T::deserialize(deserializer).map(Some)
         }
         let entry = Entry::deserialize(deserializer)?;
-        match (entry.field, entry.claim, entry.value, entry.operator, entry.membership) {
+        if let Some(within) = entry.within {
+            let fields = entry.fields.unwrap_or_default();
+            let invalid_anchor = entry.membership.is_none()
+                || entry.claim.is_some()
+                || entry.value.is_some()
+                || entry.operator.is_some()
+                || entry.field.is_some();
+            let first_field = fields.first().cloned().unwrap_or_default();
+            return Ok(Self::Membership(MembershipRowBoundarySource {
+                field: first_field,
+                membership: entry
+                    .membership
+                    .map(LocalId::into_string)
+                    .unwrap_or_default(),
+                within: Some(within.into_string()),
+                fields,
+                invalid_anchor,
+            }));
+        }
+        if entry.fields.is_some() {
+            return Err(Invalid::expected(
+                "a claim, fixed-value, membership, or within row boundary",
+                "Use fields only with within and membership.",
+            )
+            .into_error());
+        }
+        match (
+            entry.field,
+            entry.claim,
+            entry.value,
+            entry.operator,
+            entry.membership,
+        ) {
             (Some(field), Some(claim), None, Some(operator), None) => {
-                Ok(Self::Direct(RowBoundarySource::for_claim(field, claim, operator)))
+                Ok(Self::Direct(RowBoundarySource::for_claim(
+                    field, claim, operator,
+                )))
             }
             (Some(field), None, Some(value), Some(BoundaryOperator::Equals), None) => {
                 Ok(Self::Direct(RowBoundarySource {
@@ -295,11 +350,14 @@ impl<'de> Deserialize<'de> for RowBoundaryEntry {
                         .map_err(Invalid::into_error)?
                         .into_string(),
                     membership: membership.into_string(),
+                    within: None,
+                    fields: Vec::new(),
+                    invalid_anchor: false,
                 }))
             }
             _ => Err(Invalid::expected(
-                "a claim, fixed-value, or membership row boundary",
-                "Write exactly one of claim, value, and membership. Use operator: equals for a fixed value.",
+                "a claim, fixed-value, membership, or within row boundary",
+                "Write exactly one of claim, value, membership, or within+fields+membership. Use operator: equals for a fixed value.",
             )
             .into_error()),
         }
@@ -842,6 +900,9 @@ impl From<AccessProfileSource> for AuthoredModuleProfile {
                         MembershipBoundarySource::Expanded(entry) => MembershipRowBoundarySource {
                             field: entry.field,
                             membership: entry.membership_entity,
+                            within: entry.within_hierarchy,
+                            fields: entry.fields,
+                            invalid_anchor: false,
                         },
                     })
                     .collect(),

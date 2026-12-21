@@ -150,6 +150,7 @@ postgres_targets=(
   postgres_migration
   postgres_index_preparation
   postgres_hierarchy
+  postgres_within
   postgres_generated_identifier_migration
   postgres_spatial_migration
   postgres_reference_indexes

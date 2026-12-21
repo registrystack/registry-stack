@@ -8839,7 +8839,7 @@ fn compile_entities(
         // index on exactly these fields already has this shape. It is
         // emitted before reference indexes, so a boundary on a reference
         // field needs no second index on that column.
-        let boundary_field_sets = source
+        let mut boundary_field_sets = source
             .access_profiles
             .iter()
             .filter(|access| access.operations.contains(&Operation::List))
@@ -8859,6 +8859,22 @@ fn compile_entities(
                         .all(|field| source.fields.iter().any(|stored| &stored.id == field))
             })
             .collect::<BTreeSet<_>>();
+        // Each listed field of a `within` boundary gets its own compiler-owned
+        // boundary index so the repeated `uuid[]` query filter uses an index.
+        for access in &source.access_profiles {
+            for entry in &access.membership_boundaries {
+                let declared = entry.entry();
+                if declared.within.is_some() {
+                    for field_id in &declared.fields {
+                        if field_id != crate::membership::CANONICAL_ID
+                            && source.fields.iter().any(|stored| &stored.id == field_id)
+                        {
+                            boundary_field_sets.insert(vec![field_id.clone()]);
+                        }
+                    }
+                }
+            }
+        }
         for fields in boundary_field_sets {
             if source.indexes.iter().any(|index| index.fields == fields) {
                 continue;

@@ -570,22 +570,43 @@ impl PostgresRecordMutationService {
         let predicates = memberships
             .iter()
             .map(|boundary| {
+                let is_within = boundary.is_within();
                 let probe = crate::membership::RowProbe {
-                    function: crate::membership::target_function_name(
-                        claims.access_profile(),
-                        &boundary.membership_entity,
-                    ),
-                    field: boundary.field.clone(),
-                    form: crate::membership::RowProbeForm::PerKey,
+                    kind: if is_within {
+                        crate::membership::RowProbeKind::Within
+                    } else {
+                        crate::membership::RowProbeKind::Membership
+                    },
+                    function: if is_within {
+                        crate::membership::within_target_function_name(
+                            claims.access_profile(),
+                            &boundary.membership_entity,
+                        )
+                    } else {
+                        crate::membership::target_function_name(
+                            claims.access_profile(),
+                            &boundary.membership_entity,
+                        )
+                    },
+                    fields: boundary
+                        .target_fields()
+                        .into_iter()
+                        .map(str::to_owned)
+                        .collect(),
+                    source: Some(boundary.membership_entity.clone()),
+                    form: if is_within {
+                        crate::membership::RowProbeForm::WithinReach
+                    } else {
+                        crate::membership::RowProbeForm::PerKey
+                    },
                 };
-                if probe.field == entity.canonical_id.id {
-                    probe.sql("record_id")
-                } else {
-                    probe.sql(&format!(
-                        "\"{}\"",
-                        entity.fields[&probe.field].physical_name
-                    ))
-                }
+                probe.sql_for(|field_id| {
+                    if field_id == entity.canonical_id.id {
+                        "record_id".to_owned()
+                    } else {
+                        format!("\"{}\"", entity.fields[field_id].physical_name)
+                    }
+                })
             })
             .collect::<Vec<_>>()
             .join(" AND ");

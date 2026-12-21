@@ -616,16 +616,18 @@ fn revision_sql(
         }
     }
     for probe in crate::membership::row_probes(entity, request.context.selected_profile()) {
-        let key = if probe.field == entity.canonical_id.id {
-            "record_id".to_owned()
-        } else {
-            parameters.push(Box::new(probe.field.clone()));
-            format!(
-                "(convert_from(snapshot, 'UTF8')::jsonb ->> ${}::text)::uuid",
-                parameters.len()
-            )
-        };
-        predicates.push(probe.sql(&key));
+        let expr = probe.sql_for(|field_id| {
+            if field_id == entity.canonical_id.id {
+                "record_id".to_owned()
+            } else {
+                parameters.push(Box::new(field_id.to_owned()));
+                format!(
+                    "(convert_from(snapshot, 'UTF8')::jsonb ->> ${}::text)::uuid",
+                    parameters.len()
+                )
+            }
+        });
+        predicates.push(expr);
     }
     let limit =
         i64::try_from(request.maximum_records).map_err(|_| ReadServiceError::Unavailable)?;
@@ -1092,19 +1094,22 @@ async fn row_probes_authorized(
     entity: &CompiledEntity,
 ) -> Result<bool, ReadServiceError> {
     for probe in crate::membership::row_probes(entity, context.selected_profile()) {
-        let Some(value) = decoded
-            .by_field_id
-            .get(&probe.field)
-            .and_then(Value::as_str)
-        else {
-            return Ok(false);
-        };
-        let key = Uuid::parse_str(value).map_err(|_| ReadServiceError::Unavailable)?;
-        let row = transaction
-            .query_one(&format!("SELECT {}", probe.sql("$1::uuid")), &[&key])
-            .await
-            .map_err(|_| ReadServiceError::Unavailable)?;
-        if !row.get::<_, bool>(0) {
+        let mut matched = false;
+        for field_id in &probe.fields {
+            let Some(value) = decoded.by_field_id.get(field_id).and_then(Value::as_str) else {
+                continue;
+            };
+            let key = Uuid::parse_str(value).map_err(|_| ReadServiceError::Unavailable)?;
+            let row = transaction
+                .query_one(&format!("SELECT {}", probe.sql("$1::uuid")), &[&key])
+                .await
+                .map_err(|_| ReadServiceError::Unavailable)?;
+            if row.get::<_, bool>(0) {
+                matched = true;
+                break;
+            }
+        }
+        if !matched {
             return Ok(false);
         }
     }

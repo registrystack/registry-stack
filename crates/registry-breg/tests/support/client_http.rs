@@ -265,10 +265,24 @@ impl ClientFixture {
             identity.clone(),
             lock_key,
             Duration::from_secs(2),
-            audit,
+            audit.clone(),
             cursors.clone(),
         );
-        let service = HttpService::new(
+        let statistics = if registry.statistical_datasets().is_empty() {
+            None
+        } else {
+            Some(Arc::new(
+                registry_breg::postgres::PostgresStatisticsService::new(
+                    pool.clone(),
+                    registry.clone(),
+                    identity.clone(),
+                    lock_key,
+                    Duration::from_secs(5),
+                    audit,
+                ),
+            ))
+        };
+        let mut service = HttpService::new(
             registry.clone(),
             ReadRuntimeIdentity {
                 package_revision: identity.activation_id.clone(),
@@ -281,6 +295,9 @@ impl ClientFixture {
         .with_postgres_mutations(Arc::clone(&mutations))
         .with_postgres_revisions(Arc::new(revisions))
         .with_snapshots(Arc::new(snapshots));
+        if let Some(statistics) = statistics {
+            service = service.with_statistics(statistics);
+        }
         let service = Arc::new(service);
         let http = ClientHttp::start(registry_breg::api::router(service.clone()), claims).await;
         Self {

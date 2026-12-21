@@ -4838,6 +4838,9 @@ mod membership_target_tests {
         MembershipRowBoundarySource {
             field: "organization".into(),
             membership: "membership".into(),
+            within: None,
+            fields: Vec::new(),
+            invalid_anchor: false,
         }
     }
 

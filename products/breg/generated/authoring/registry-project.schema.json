@@ -5597,31 +5597,53 @@
       "additionalProperties": false,
       "else": {
         "else": {
+          "else": {
+            "required": [
+              "claim"
+            ]
+          },
+          "if": {
+            "required": [
+              "value"
+            ]
+          },
           "required": [
-            "claim"
-          ]
+            "field",
+            "operator"
+          ],
+          "then": {
+            "properties": {
+              "claim": false,
+              "operator": {
+                "const": "equals"
+              }
+            }
+          }
         },
         "if": {
           "required": [
-            "value"
+            "membership"
           ]
         },
         "required": [
-          "field",
-          "operator"
+          "field"
         ],
         "then": {
           "properties": {
             "claim": false,
-            "operator": {
-              "const": "equals"
-            }
+            "field": {
+              "$ref": "#/$defs/LocalId"
+            },
+            "fields": false,
+            "operator": false,
+            "value": false,
+            "within": false
           }
         }
       },
       "if": {
         "required": [
-          "membership"
+          "within"
         ]
       },
       "properties": {
@@ -5631,6 +5653,14 @@
         "field": {
           "type": "string"
         },
+        "fields": {
+          "items": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        },
         "membership": {
           "$ref": "#/$defs/LocalId"
         },
@@ -5639,20 +5669,23 @@
         },
         "value": {
           "$ref": "#/$defs/RowBoundaryValue"
+        },
+        "within": {
+          "$ref": "#/$defs/LocalId"
         }
       },
-      "required": [
-        "field"
-      ],
       "then": {
         "properties": {
           "claim": false,
-          "field": {
-            "$ref": "#/$defs/LocalId"
-          },
+          "field": false,
           "operator": false,
           "value": false
-        }
+        },
+        "required": [
+          "within",
+          "fields",
+          "membership"
+        ]
       },
       "type": "object"
     },

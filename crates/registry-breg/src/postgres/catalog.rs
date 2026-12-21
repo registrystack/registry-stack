@@ -1734,7 +1734,8 @@ async fn verify_closed_ambient_catalog(
         .iter()
         .filter(|object| {
             object.kind == ManagedObjectKind::Function
-                && object.name.starts_with("registry_context.membership_")
+                && (object.name.starts_with("registry_context.membership_")
+                    || object.name.starts_with("registry_context.within_"))
         })
         .map(|object| object.name.as_str())
         .collect();
@@ -1743,7 +1744,10 @@ async fn verify_closed_ambient_catalog(
         .iter()
         .filter(|object| {
             object.kind == ManagedObjectKind::Function
-                && object.name.starts_with("registry_internal.breg_h_")
+                && (object.name.starts_with("registry_internal.breg_h_")
+                    || object
+                        .name
+                        .starts_with("registry_internal.breg_within_upd_"))
         })
         .map(|object| object.name.as_str())
         .collect();
@@ -1818,7 +1822,7 @@ async fn verify_closed_ambient_catalog(
                                     AND p.proisstrict AND NOT p.proleakproof
                                     AND p.prolang = (SELECT oid FROM pg_catalog.pg_language WHERE lanname = 'plpgsql')
                                     AND p.proconfig = ARRAY['search_path=pg_catalog'])
-                                OR (p.proname ~ '^membership_lock_[0-9a-f]{24}$'
+                                OR (p.proname ~ '^(membership|within)_lock_[0-9a-f]{24}$'
                                     AND ('registry_context.' || p.proname || '(uuid)') = ANY($6::text[])
                                     AND pg_catalog.pg_get_function_identity_arguments(p.oid) = 'uuid'
                                     AND p.prorettype = CASE WHEN $7::boolean THEN 'record'::regtype ELSE 'boolean'::regtype END
@@ -1853,6 +1857,17 @@ async fn verify_closed_ambient_catalog(
                                     AND p.proisstrict AND NOT p.proleakproof
                                     AND p.prolang = (SELECT oid FROM pg_catalog.pg_language WHERE lanname = 'plpgsql')
                                     AND p.proconfig IS NOT DISTINCT FROM ARRAY['search_path=pg_catalog'])
+                                OR (p.proname ~ '^within_(target_)?[0-9a-f]{24}$'
+                                    AND ('registry_context.' || p.proname || '()') = ANY($6::text[])
+                                    AND pg_catalog.pg_get_function_identity_arguments(p.oid) = ''
+                                    AND p.prorettype = 'uuid'::regtype
+                                    AND p.proretset
+                                    AND NOT p.prosecdef
+                                    AND p.provolatile = 's'
+                                    AND p.prokind = 'f'
+                                    AND NOT p.proleakproof
+                                    AND p.prolang = (SELECT oid FROM pg_catalog.pg_language WHERE lanname = 'plpgsql')
+                                    AND p.proconfig = ARRAY['search_path=pg_catalog'])
                                 OR (p.proname ~ '^consent_[0-9a-f]{24}$'
                                     AND pg_catalog.pg_get_function_identity_arguments(p.oid) = ''
                                     AND p.prorettype = 'uuid'::regtype
@@ -1925,6 +1940,15 @@ async fn verify_closed_ambient_catalog(
                                AND pg_catalog.pg_get_function_identity_arguments(p.oid) = ''
                                AND p.prorettype = 'trigger'::regtype
                                AND NOT p.proretset AND p.prosecdef
+                               AND p.provolatile = 'v'
+                               AND p.prolang = (SELECT oid FROM pg_catalog.pg_language WHERE lanname = 'plpgsql')
+                               AND p.proconfig = ARRAY['search_path=pg_catalog'])
+                           OR (n.nspname = 'registry_internal'
+                               AND p.proname ~ '^breg_within_upd_[0-9a-f]{16}$'
+                               AND ('registry_internal.' || p.proname || '()') = ANY($8::text[])
+                               AND pg_catalog.pg_get_function_identity_arguments(p.oid) = ''
+                               AND p.prorettype = 'trigger'::regtype
+                               AND NOT p.proretset AND NOT p.prosecdef
                                AND p.provolatile = 'v'
                                AND p.prolang = (SELECT oid FROM pg_catalog.pg_language WHERE lanname = 'plpgsql')
                                AND p.proconfig = ARRAY['search_path=pg_catalog'])

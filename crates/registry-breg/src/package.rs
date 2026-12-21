@@ -3535,6 +3535,114 @@ fn additive_migration_plan(
         }
     }
 
+    // Add, drop, or replace multi-field `within` write guard triggers and functions.
+    {
+        let prev_within_trigs: BTreeMap<(&str, &str), &crate::generated_ddl::DdlTrigger> =
+            previous_ddl
+                .triggers
+                .iter()
+                .filter(|t| t.name.starts_with("breg_within_upd_"))
+                .map(|t| ((t.table.as_str(), t.name.as_str()), t))
+                .collect();
+        let prev_within_fns: BTreeMap<&str, &str> = previous_ddl
+            .functions
+            .iter()
+            .filter(|f| f.schema == "registry_internal" && f.name.starts_with("breg_within_upd_"))
+            .map(|f| (f.id.as_str(), f.name.as_str()))
+            .collect();
+        let cand_within_fns: BTreeMap<&str, &DdlStatement> = candidate
+            .ddl()
+            .statements
+            .iter()
+            .filter(|s| {
+                s.kind == DdlStatementKind::Function && s.id.ends_with(".within.update-function")
+            })
+            .map(|s| (s.id.as_str(), s))
+            .collect();
+        let prev_within_stmts: BTreeMap<&str, &DdlStatement> = previous_ddl
+            .statements
+            .iter()
+            .filter(|s| {
+                s.kind == DdlStatementKind::Function && s.id.ends_with(".within.update-function")
+            })
+            .map(|s| (s.id.as_str(), s))
+            .collect();
+        let cand_within_trigs: BTreeMap<&str, &DdlStatement> = candidate
+            .ddl()
+            .statements
+            .iter()
+            .filter(|s| {
+                s.kind == DdlStatementKind::Trigger && s.id.ends_with(".within.update-trigger")
+            })
+            .map(|s| (s.id.as_str(), s))
+            .collect();
+        let cand_fn_ids: BTreeSet<&str> = candidate
+            .ddl()
+            .functions
+            .iter()
+            .filter(|f| f.schema == "registry_internal" && f.name.starts_with("breg_within_upd_"))
+            .map(|f| f.id.as_str())
+            .collect();
+        for (table, name) in prev_within_trigs.keys() {
+            let still_exists = candidate
+                .ddl()
+                .triggers
+                .iter()
+                .any(|t| t.table == *table && t.name == *name);
+            let fn_id = format!("registry_internal.{name}");
+            let prev_sql = prev_within_stmts
+                .values()
+                .find(|s| s.sql.contains(name))
+                .map(|s| s.sql.as_str());
+            let cand_sql = cand_within_fns
+                .values()
+                .find(|s| s.sql.contains(name))
+                .map(|s| s.sql.as_str());
+            if !still_exists || prev_sql != cand_sql {
+                let table_name = table.strip_prefix("registry_data.").unwrap_or(table);
+                removed_dependency_statements.push(DdlStatement {
+                    id: format!("{fn_id}.trigger.drop"),
+                    kind: DdlStatementKind::Trigger,
+                    sql: format!(
+                        "DROP TRIGGER IF EXISTS {} ON registry_data.{}",
+                        quote_identifier(name),
+                        quote_identifier(table_name)
+                    ),
+                });
+            }
+        }
+        for (id, name) in &prev_within_fns {
+            let prev_sql = prev_within_stmts
+                .values()
+                .find(|s| s.sql.contains(name))
+                .map(|s| s.sql.as_str());
+            let cand_sql = cand_within_fns
+                .values()
+                .find(|s| s.sql.contains(name))
+                .map(|s| s.sql.as_str());
+            if !cand_fn_ids.contains(id) || prev_sql != cand_sql {
+                removed_dependency_statements.push(DdlStatement {
+                    id: format!("{id}.drop"),
+                    kind: DdlStatementKind::Function,
+                    sql: format!(
+                        "DROP FUNCTION IF EXISTS registry_internal.{}()",
+                        quote_identifier(name)
+                    ),
+                });
+            }
+        }
+        for (id, stmt) in &cand_within_fns {
+            let prev_sql = prev_within_stmts.get(id).map(|s| s.sql.as_str());
+            if prev_sql != Some(stmt.sql.as_str()) {
+                new_statement_ids.insert((*id).to_owned());
+                let trig_id = id.replace(".update-function", ".update-trigger");
+                if cand_within_trigs.contains_key(trig_id.as_str()) {
+                    new_statement_ids.insert(trig_id);
+                }
+            }
+        }
+    }
+
     // PostgreSQL can replace a view only when its existing columns keep their
     // positions. An insertion or reordering needs the candidate's exact
     // projection, including in the derived views that read the source views.

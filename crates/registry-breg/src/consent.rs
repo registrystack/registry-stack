@@ -1186,8 +1186,10 @@ pub(crate) fn row_probes(entity: &CompiledEntity, profile: &str) -> Vec<RowProbe
         .iter()
         .enumerate()
         .map(|(index, requirement)| RowProbe {
+            kind: crate::membership::RowProbeKind::Consent,
             function: function_name(&entity.id, profile, index),
-            field: requirement.on.clone(),
+            fields: vec![requirement.on.clone()],
+            source: Some(requirement.record.clone()),
             form: RowProbeForm::KeySet,
         })
         .collect()

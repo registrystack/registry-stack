@@ -1474,6 +1474,8 @@ fn row_reach(
                         .validity
                         .as_ref()
                         .and_then(|validity| validity.until.clone()),
+                    within_hierarchy: entry.within_hierarchy.clone(),
+                    fields: entry.fields.clone(),
                 })
             })
             .collect()

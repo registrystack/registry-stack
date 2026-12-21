@@ -726,3 +726,8 @@ required-features = ["postgres-test", "tooling"]
 name = "postgres_hierarchy"
 path = "tests/postgres_hierarchy.rs"
 required-features = ["postgres-test", "tooling"]
+
+[[test]]
+name = "postgres_within"
+path = "tests/postgres_within.rs"
+required-features = ["postgres-test", "tooling"]
