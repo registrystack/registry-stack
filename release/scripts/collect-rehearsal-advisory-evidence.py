@@ -388,6 +388,24 @@ def verifier_diagnostic(stderr: str) -> str:
     return lines[0][:400]
 
 
+def service_probe_failure(result: subprocess.CompletedProcess[str]) -> str:
+    if result.returncode == 0:
+        return "completion marker mismatch"
+    stages = {
+        "fixture failed during Evidence package preparation": "fixture preparation",
+        "fixture failed during signed Evidence answers": "signed Evidence answers",
+        "Missing signed Evidence answers": "signed Evidence answer mismatch",
+        "Evidence failed to drain": "Evidence drain",
+        "Evidence audit or fixture teardown failed": "fixture audit or teardown",
+        "missing private fixture volume": "fixture volume",
+    }
+    for line in reversed((result.stderr or "").splitlines()):
+        stage = stages.get(line.strip().removeprefix("RuntimeError: "))
+        if line.strip().startswith("RuntimeError: ") and stage:
+            return f"probe exit {result.returncode}; {stage}"
+    return f"probe exit {result.returncode}"
+
+
 def prove_service_runtime(
     args: argparse.Namespace, *, digest_ref: str, digest: str
 ) -> None:
@@ -430,7 +448,9 @@ def prove_service_runtime(
         or result.stdout.strip()
         != "Signed Evidence, access and release audit, denials and clean shutdown verified."
     ):
-        raise EvidenceError("signed Evidence image exercise failed")
+        raise EvidenceError(
+            f"signed Evidence image exercise failed ({service_probe_failure(result)})"
+        )
     receipt = {
         "schema_version": "registry-stack.service-runtime-signed-evidence.v1",
         "purpose": "review_only",
