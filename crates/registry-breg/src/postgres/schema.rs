@@ -414,7 +414,7 @@ pub(crate) fn compiled_membership_source<'a>(
 /// stop the live-row index or exclusion constraint from building, and existing
 /// active rows with `from >= until` stop the validity-order check constraint.
 /// Name the source, never the values.
-fn map_membership_index_error(
+pub(crate) fn map_membership_index_error(
     error: &tokio_postgres::Error,
     membership_source: Option<&str>,
 ) -> Option<PostgresKernelError> {

@@ -174,12 +174,10 @@ impl JobTable {
                          AND expired_at IS NULL)"
     }
 
-    /// The DDL for a job table with every column, check, and index the core
-    /// relies on, for a consumer that does not already own an equivalent
-    /// table. The consumer runs the statements in its own migration and may
-    /// add its own columns and foreign keys beside them.
+    /// The DDL for the job table alone, without its indexes. Consumers that
+    /// manage indexes separately pair this with [`Self::index_specs`].
     #[must_use]
-    pub fn create_statements(&self) -> Vec<String> {
+    pub fn table_statement(&self) -> String {
         let Self {
             schema,
             table,
@@ -187,9 +185,8 @@ impl JobTable {
             part_column: part,
         } = self;
         let shape = Self::shape_predicate();
-        vec![
-            format!(
-                "CREATE TABLE IF NOT EXISTS {schema}.{table} (
+        format!(
+            "CREATE TABLE IF NOT EXISTS {schema}.{table} (
                  {id} uuid NOT NULL,
                  {part} text NOT NULL
                      CHECK ({part} <> '' AND octet_length({part}) <= {MAX_JOB_PART_BYTES}),
@@ -213,7 +210,57 @@ impl JobTable {
                      {shape}
                  )
              );"
-            ),
+        )
+    }
+
+    /// The job table's work indexes declared as data, without `IF NOT EXISTS`.
+    #[must_use]
+    pub fn index_specs(&self) -> Vec<JobIndexSpec> {
+        let Self {
+            schema,
+            table,
+            id_column: id,
+            part_column: part,
+        } = self;
+        let qualified_table = format!("{schema}.{table}");
+        vec![
+            JobIndexSpec {
+                schema: schema.clone(),
+                name: format!("{table}_due_idx"),
+                table: qualified_table.clone(),
+                statement: format!(
+                    "CREATE INDEX {table}_due_idx
+                     ON {schema}.{table} (next_attempt_at, {id}, {part})
+                     WHERE state = 'pending'"
+                ),
+            },
+            JobIndexSpec {
+                schema: schema.clone(),
+                name: format!("{table}_lease_idx"),
+                table: qualified_table,
+                statement: format!(
+                    "CREATE INDEX {table}_lease_idx
+                     ON {schema}.{table} (lease_expires_at, {id}, {part})
+                     WHERE state = 'leased'"
+                ),
+            },
+        ]
+    }
+
+    /// The DDL for a job table with every column, check, and index the core
+    /// relies on, for a consumer that does not already own an equivalent
+    /// table. The consumer runs the statements in its own migration and may
+    /// add its own columns and foreign keys beside them.
+    #[must_use]
+    pub fn create_statements(&self) -> Vec<String> {
+        let Self {
+            schema,
+            table,
+            id_column: id,
+            part_column: part,
+        } = self;
+        vec![
+            self.table_statement(),
             format!(
                 "CREATE INDEX IF NOT EXISTS {table}_due_idx
                  ON {schema}.{table} (next_attempt_at, {id}, {part})
@@ -226,6 +273,15 @@ impl JobTable {
             ),
         ]
     }
+}
+
+/// One job-table index declared as data, without `IF NOT EXISTS`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct JobIndexSpec {
+    pub schema: String,
+    pub name: String,
+    pub table: String,
+    pub statement: String,
 }
 
 /// The key of one job: a `uuid` naming the product's work item and a

@@ -113,6 +113,28 @@ const TOMBSTONE_CURSOR: &str = "registry_tombstone_current";
 ///
 /// The schema is intentionally product-owned here. PostgreSQL catalog closure
 /// consumes these exact objects rather than independently defining them.
+pub(crate) const INDEXES: &[crate::postgres::prepared_indexes::StaticInternalIndexSpec] = &[
+    crate::postgres::prepared_indexes::InternalIndexSpec::static_ref(
+        "registry_internal",
+        "registry_idempotency_caller_key",
+        "registry_internal.registry_idempotency",
+        "CREATE UNIQUE INDEX registry_idempotency_caller_key
+             ON registry_internal.registry_idempotency
+                 (caller_issuer, caller_subject, key_scope, idempotency_key)",
+    ),
+];
+
+pub(crate) const IMMEDIATE_ACTION_RESULT_TARGET_INDEX_SPEC:
+    crate::postgres::prepared_indexes::StaticInternalIndexSpec =
+    crate::postgres::prepared_indexes::InternalIndexSpec::static_ref(
+        "registry_internal",
+        "registry_immediate_action_results_target_idx",
+        "registry_internal.registry_immediate_action_results",
+        "CREATE INDEX registry_immediate_action_results_target_idx
+             ON registry_internal.registry_immediate_action_results
+                 (target_entity_id, target_record_id, target_record_revision)",
+    );
+
 pub async fn install_mutation_schema(
     migration: &impl GenericClient,
     runtime_role: &SqlIdentifier,
@@ -151,7 +173,20 @@ pub async fn install_mutation_schema(
         ))
         .await
         .map_err(|_| MutationError::Unavailable)?;
-    registry_platform_hooks::delivery_schema::install(migration, crate::hooks::DELIVERY_SCHEMA)
+    for statement in
+        registry_platform_hooks::delivery_schema::table_statements(crate::hooks::DELIVERY_SCHEMA)
+    {
+        migration
+            .batch_execute(&statement)
+            .await
+            .map_err(|_| MutationError::Unavailable)?;
+    }
+    let delivery_indexes: Vec<crate::postgres::prepared_indexes::InternalIndexSpec> =
+        registry_platform_hooks::delivery_schema::index_specs(crate::hooks::DELIVERY_SCHEMA)
+            .into_iter()
+            .map(Into::into)
+            .collect();
+    crate::postgres::prepared_indexes::ensure_internal_indexes(migration, &delivery_indexes)
         .await
         .map_err(|_| MutationError::Unavailable)?;
 
@@ -234,9 +269,6 @@ pub async fn install_mutation_schema(
                          AND submission_version IS NULL)
                  )
              );
-             CREATE UNIQUE INDEX IF NOT EXISTS registry_idempotency_caller_key
-                 ON registry_internal.registry_idempotency
-                     (caller_issuer, caller_subject, key_scope, idempotency_key);
              CREATE TABLE IF NOT EXISTS registry_internal.registry_immediate_action_results (
                  key_reference text NOT NULL
                      REFERENCES registry_internal.registry_idempotency(key_reference)
@@ -290,6 +322,9 @@ pub async fn install_mutation_schema(
         ))
         .await
         .map_err(|_| MutationError::Unavailable)?;
+    crate::postgres::prepared_indexes::ensure_static_internal_indexes(migration, INDEXES)
+        .await
+        .map_err(|_| MutationError::Unavailable)?;
     let role = runtime_role.as_str();
     let runtime_revoke = crate::postgres::RuntimeRevoke::detect(migration, runtime_role)
         .await
@@ -325,6 +360,9 @@ pub async fn install_mutation_schema(
         .await
         .map_err(|_| MutationError::Unavailable)?;
     crate::postgres::install_hook_retention(migration, runtime_role)
+        .await
+        .map_err(|_| MutationError::Unavailable)?;
+    crate::postgres::prepared_indexes::install_prepared_indexes_table(migration, runtime_role)
         .await
         .map_err(|_| MutationError::Unavailable)?;
     crate::proposal_store::install(migration, runtime_role).await?;
@@ -363,16 +401,21 @@ pub async fn install_mutation_schema(
 pub(crate) async fn reconcile_action_result_target_index(
     migration: &impl GenericClient,
     declares_immediate_actions: bool,
-) -> Result<(), tokio_postgres::Error> {
-    migration
-        .batch_execute(if declares_immediate_actions {
-            "CREATE INDEX IF NOT EXISTS registry_immediate_action_results_target_idx
-                 ON registry_internal.registry_immediate_action_results
-                 (target_entity_id, target_record_id, target_record_revision)"
-        } else {
-            "DROP INDEX IF EXISTS registry_internal.registry_immediate_action_results_target_idx"
-        })
+) -> crate::postgres::Result<()> {
+    if declares_immediate_actions {
+        crate::postgres::prepared_indexes::ensure_static_internal_indexes(
+            migration,
+            &[IMMEDIATE_ACTION_RESULT_TARGET_INDEX_SPEC],
+        )
         .await
+    } else {
+        migration
+            .batch_execute(
+                "DROP INDEX IF EXISTS registry_internal.registry_immediate_action_results_target_idx",
+            )
+            .await?;
+        Ok(())
+    }
 }
 
 #[derive(Clone)]

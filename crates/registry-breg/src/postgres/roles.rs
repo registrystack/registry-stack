@@ -870,6 +870,7 @@ const LEDGER_AND_STATE_TABLES: &[&str] = &[
     "registry_state",
     "registry_migrations",
     "registry_migration_steps",
+    "registry_prepared_indexes",
 ];
 
 async fn verify_schema_owner(

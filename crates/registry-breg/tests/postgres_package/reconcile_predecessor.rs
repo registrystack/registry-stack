@@ -2164,7 +2164,10 @@ fn sealed_proposal_package(schema_fingerprint: String, release: &str) -> Package
 
 async fn restore_v059_hook_privileges(migration: &impl GenericClient, runtime_role: &str) {
     migration
-        .batch_execute(&format!("DROP FUNCTION {HOOK_RETENTION_FUNCTION};"))
+        .batch_execute(&format!(
+            "DROP TABLE registry_internal.registry_prepared_indexes;
+             DROP FUNCTION {HOOK_RETENTION_FUNCTION};"
+        ))
         .await
         .unwrap();
     grant_runtime_hook_delete(migration, runtime_role).await;
@@ -2321,7 +2324,8 @@ async fn install_v051_predecessor(
 async fn restore_v051_proposal_storage(migration: &impl GenericClient) {
     migration
         .batch_execute(
-            "DROP TABLE registry_internal.registry_proposal_review_ask_form_entries;
+            "DROP TABLE registry_internal.registry_prepared_indexes;
+             DROP TABLE registry_internal.registry_proposal_review_ask_form_entries;
              DROP TABLE registry_internal.registry_proposal_form_entries;
              DROP TABLE registry_internal.registry_proposal_messages;
              ALTER TABLE registry_internal.registry_proposal_state

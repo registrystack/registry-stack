@@ -124,56 +124,6 @@ enum ManagedPolicyRole {
 const SUBJECT_ACCESS_LOG_TABLE: &str = "registry_internal.registry_subject_access_log";
 const SUBJECT_ACCESS_LOG_EXPIRY: &str = "registry_internal.expire_subject_access_log()";
 
-/// Product-owned indexes installed outside compiler-generated entity DDL.
-///
-/// The pristine-catalog diagnostic test compares this inventory with the
-/// actual installed catalog, so a new installer-owned index cannot silently
-/// fall out of drift localization.
-const MANAGED_INTERNAL_INDEXES: &[&str] = &[
-    "registry_internal.registry_action_evidence_uses_expiry",
-    "registry_internal.registry_addition_live_references",
-    "registry_internal.registry_attachment_live_references",
-    "registry_internal.registry_attachment_verification_jobs_due_idx",
-    "registry_internal.registry_attachment_verification_jobs_lease_idx",
-    "registry_internal.registry_field_encryption_lifecycle_progress_idx",
-    "registry_internal.registry_idempotency_caller_key",
-    "registry_internal.registry_import_authorities_one_open",
-    "registry_internal.registry_ingestion_run_chunk_records_erased_record",
-    "registry_internal.registry_migrations_one_open_activation_per_digest",
-    "registry_internal.registry_proposal_evidence_uses_expiry",
-    "registry_internal.registry_proposal_form_entries_form",
-    "registry_internal.registry_proposal_idempotency_by_request",
-    "registry_internal.registry_proposal_input_targets",
-    "registry_internal.registry_proposal_pending_targets",
-    "registry_internal.registry_proposal_queue",
-    "registry_internal.registry_proposal_results_by_target",
-    "registry_internal.registry_proposal_review_ask_announcements_expiry",
-    "registry_internal.registry_proposal_review_ask_answer_jobs",
-    "registry_internal.registry_proposal_review_ask_feed_events_observed",
-    "registry_internal.registry_proposal_review_asks_version",
-    "registry_internal.registry_proposal_review_completion_reconcile",
-    "registry_internal.registry_proposal_review_submission_jobs",
-    "registry_internal.registry_proposal_review_submissions_request",
-    "registry_internal.registry_proposal_subject",
-    "registry_internal.registry_record_attachment_live_references",
-    super::timer::TIMER_BINDINGS_OPEN_INDEX,
-    super::timer::TIMER_DUE_INDEX,
-    super::timer::TIMER_HISTORY_INDEX,
-    super::timer::TIMER_LIVE_LEASE_INDEX,
-    super::timer::TIMER_STATE_BLOCK_INDEX,
-    super::timer::TIMER_ACTIVATION_PREVIEW_INDEX,
-    super::timer_retention::TIMER_ATTEMPT_RETENTION_INDEX,
-    super::timer_retention::TIMER_TERMINAL_RETENTION_INDEX,
-    "registry_internal.registry_revision_commit_members_lookup_idx",
-    "registry_internal.registry_revision_commit_members_position_idx",
-    "registry_internal.registry_subject_access_log_expiry",
-    "registry_internal.registry_subject_access_log_record",
-    "registry_internal.registry_webhook_delivery_state_due_idx",
-    "registry_internal.registry_webhook_delivery_state_expired_idx",
-];
-const IMMEDIATE_ACTION_RESULT_TARGET_INDEX: &str =
-    "registry_internal.registry_immediate_action_results_target_idx";
-
 /// Exact managed PostgreSQL inventory accepted by catalog verification.
 ///
 /// Construction is deliberately closed to one compiler-produced Registry and
@@ -232,7 +182,7 @@ pub async fn catalog_drift_objects(
         differences.insert(name.clone());
     }
 
-    let mut expected_indexes: BTreeSet<String> = registry
+    let expected_indexes: BTreeSet<String> = registry
         .ddl()
         .statements
         .iter()
@@ -244,26 +194,15 @@ pub async fn catalog_drift_objects(
             Some(format!("{schema}.{name}"))
         })
         .chain(
-            MANAGED_INTERNAL_INDEXES
-                .iter()
-                .map(|name| (*name).to_owned()),
+            super::prepared_indexes::expected_internal_indexes(registry)
+                .into_iter()
+                .map(|spec| spec.qualified_name()),
         )
         .collect();
-    if !registry.actions().actions.is_empty() {
-        expected_indexes.insert(IMMEDIATE_ACTION_RESULT_TARGET_INDEX.to_owned());
+    for invalid in super::prepared_indexes::invalid_managed_indexes(client).await? {
+        differences.insert(invalid);
     }
-    if super::external_projection::enabled(registry) {
-        expected_indexes.extend(
-            super::external_projection::INDEXES
-                .iter()
-                .map(|name| (*name).to_owned()),
-        );
-        expected_indexes.extend(
-            super::external_refresh_queue::INDEXES
-                .iter()
-                .map(|name| (*name).to_owned()),
-        );
-    }
+    let accepted_prepared = super::prepared_indexes::verified_prepared_index_names(client).await?;
     let index_rows = client
         .query(
             "SELECT n.nspname || '.' || i.relname
@@ -276,7 +215,11 @@ pub async fn catalog_drift_objects(
             &[&MANAGED_SCHEMAS],
         )
         .await?;
-    let actual_indexes: BTreeSet<String> = index_rows.into_iter().map(|row| row.get(0)).collect();
+    let actual_indexes: BTreeSet<String> = index_rows
+        .into_iter()
+        .map(|row| row.get::<_, String>(0))
+        .filter(|name| !accepted_prepared.contains(name))
+        .collect();
     for name in actual_indexes.symmetric_difference(&expected_indexes) {
         differences.insert(name.clone());
     }
@@ -801,6 +744,7 @@ impl ExpectedManagedCatalog {
                     "registry_internal.registry_proposal_messages"
                         | "registry_internal.registry_proposal_form_entries"
                         | "registry_internal.registry_proposal_review_ask_form_entries"
+                        | "registry_internal.registry_prepared_indexes"
                 ))
         });
         self
@@ -812,7 +756,9 @@ impl ExpectedManagedCatalog {
     pub(crate) fn v059_predecessor(mut self) -> Self {
         self.objects.retain(|object| {
             !(object.kind == ManagedObjectKind::Function
-                && object.name == super::hook_retention::HOOK_RETENTION_FUNCTION)
+                && object.name == super::hook_retention::HOOK_RETENTION_FUNCTION
+                || object.kind == ManagedObjectKind::Table
+                    && object.name == super::prepared_indexes::PREPARED_INDEXES_TABLE)
         });
         for (name, _) in DELIVERY_TABLE_PRIVILEGES {
             let Some(existing) = self
@@ -858,6 +804,12 @@ impl ExpectedManagedCatalog {
         catalog.table(
             "registry_internal.registry_migration_steps",
             std::iter::empty::<&str>(),
+            std::iter::empty::<&str>(),
+            Some((false, false)),
+        );
+        catalog.table(
+            super::prepared_indexes::PREPARED_INDEXES_TABLE,
+            ["SELECT"],
             std::iter::empty::<&str>(),
             Some((false, false)),
         );
@@ -1647,6 +1599,7 @@ pub(crate) async fn verify_managed_catalog(
     migration_role: &SqlIdentifier,
     runtime_role: &SqlIdentifier,
 ) -> Result<()> {
+    super::prepared_indexes::verify_managed_indexes_valid(client).await?;
     verify_managed_owners_for_catalog(client, migration_role, runtime_role, expected_catalog)
         .await?;
     verify_closed_ambient_catalog(client, expected_catalog).await?;
@@ -1659,7 +1612,8 @@ pub(crate) async fn verify_managed_catalog(
     .await?;
     verify_row_security(client, expected_catalog).await?;
     verify_policies(client, expected_catalog, runtime_role).await?;
-    let measured = fingerprint_catalog(client, runtime_role).await?;
+    let accepted_prepared = super::prepared_indexes::verified_prepared_index_names(client).await?;
+    let measured = fingerprint_catalog(client, runtime_role, &accepted_prepared).await?;
     if measured != expected.schema_fingerprint {
         return Err(PostgresKernelError::SchemaFingerprintMismatch {
             declared: expected.schema_fingerprint.clone(),
@@ -2351,6 +2305,7 @@ pub async fn managed_schema_fingerprint(
     expected_catalog: &ExpectedManagedCatalog,
 ) -> Result<String> {
     let migration_role = current_role(client).await?;
+    super::prepared_indexes::verify_managed_indexes_valid(client).await?;
     verify_managed_owners_for_catalog(client, &migration_role, runtime_role, expected_catalog)
         .await?;
     verify_closed_ambient_catalog(client, expected_catalog).await?;
@@ -2363,12 +2318,14 @@ pub async fn managed_schema_fingerprint(
     .await?;
     verify_row_security(client, expected_catalog).await?;
     verify_policies(client, expected_catalog, runtime_role).await?;
-    fingerprint_catalog(client, runtime_role).await
+    let accepted_prepared = super::prepared_indexes::verified_prepared_index_names(client).await?;
+    fingerprint_catalog(client, runtime_role, &accepted_prepared).await
 }
 
 pub(super) async fn fingerprint_catalog(
     client: &impl GenericClient,
     runtime_role: &SqlIdentifier,
+    accepted_prepared: &BTreeSet<String>,
 ) -> Result<String> {
     let prior_search_path: String = client
         .query_one("SELECT pg_catalog.current_setting('search_path')", &[])
@@ -2600,6 +2557,11 @@ pub(super) async fn fingerprint_catalog(
     }
     hasher.update(b"breg/catalog/v3/indexes");
     for row in index_rows {
+        let schema: String = row.get(0);
+        let index_name: String = row.get(2);
+        if accepted_prepared.contains(&format!("{schema}.{index_name}")) {
+            continue;
+        }
         for index in 0..4 {
             hash_text(&mut hasher, &row.get::<_, String>(index));
         }
@@ -2863,15 +2825,22 @@ mod tests {
         assert_eq!(predecessor.policies, compiled.policies);
 
         // Derive the exact v0.59 catalog from compiled(): drop only the hook
-        // retention function and restore runtime DELETE only on the three
-        // delivery tables, keeping every other object, owner, ACL, spatial
-        // privilege set, and row-security setting identical.
+        // retention function and the prepared-indexes ledger, and restore
+        // runtime DELETE only on the three delivery tables, keeping every other
+        // object, owner, ACL, spatial privilege set, and row-security setting
+        // identical.
+        let prepared_indexes_table = crate::postgres::prepared_indexes::PREPARED_INDEXES_TABLE;
         let mut removed_functions = 0usize;
+        let mut removed_prepared_table = 0usize;
         let mut restored_tables = BTreeSet::new();
         let mut expected_objects = BTreeSet::new();
         for object in &compiled.objects {
             if object.kind == ManagedObjectKind::Function && object.name == hook_function_name {
                 removed_functions += 1;
+                continue;
+            }
+            if object.kind == ManagedObjectKind::Table && object.name == prepared_indexes_table {
+                removed_prepared_table += 1;
                 continue;
             }
             let mut expected = object.clone();
@@ -2891,6 +2860,10 @@ mod tests {
             removed_functions, 1,
             "compiled inventory must list the hook retention function once"
         );
+        assert_eq!(
+            removed_prepared_table, 1,
+            "compiled inventory must list the prepared-indexes ledger once"
+        );
         let expected_tables: BTreeSet<String> = delivery_tables
             .iter()
             .map(|name| (*name).to_owned())
@@ -2908,12 +2881,18 @@ mod tests {
         };
         assert_eq!(predecessor, expected_predecessor);
 
-        assert_eq!(predecessor.objects.len() + 1, compiled.objects.len());
+        assert_eq!(predecessor.objects.len() + 2, compiled.objects.len());
         assert!(
             !predecessor.objects.iter().any(|object| {
                 object.kind == ManagedObjectKind::Function && object.name == hook_function_name
             }),
             "v0.59 predecessor inventory must omit {hook_function_name}"
+        );
+        assert!(
+            !predecessor.objects.iter().any(|object| {
+                object.kind == ManagedObjectKind::Table && object.name == prepared_indexes_table
+            }),
+            "v0.59 predecessor inventory must omit {prepared_indexes_table}"
         );
         for (table, expected_privileges) in [
             (

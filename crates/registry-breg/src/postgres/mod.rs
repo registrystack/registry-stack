@@ -19,6 +19,7 @@ mod hook_retention;
 mod interlock;
 mod migration_ledger;
 mod mutation;
+pub(crate) mod prepared_indexes;
 mod read;
 #[cfg(all(feature = "runtime", feature = "tooling"))]
 mod rehearsal;
@@ -140,6 +141,47 @@ pub(crate) use migration_ledger::{
     MigrationLedgerEntry, MigrationLedgerStep, MigrationLedgerStepKind,
 };
 pub use migration_ledger::{ActivationPlanKind, RoleMode};
+pub use prepared_indexes::{
+    IndexPreparationEvent, IndexPreparationStatus, PlannedIndexPreparation,
+};
+#[cfg(feature = "postgres-test")]
+#[doc(hidden)]
+pub async fn prepare_successor_indexes_for_test(
+    config: &ConnectionConfig,
+    registry: &crate::model::CompiledRegistry,
+    package_digest: &str,
+    statements: &[crate::generated_ddl::DdlStatement],
+    migration_role: &SqlIdentifier,
+    lock_timeout: std::time::Duration,
+    on_event: Option<std::sync::Arc<dyn Fn(IndexPreparationEvent) + Send + Sync>>,
+) -> Result<()> {
+    let prep = prepared_indexes::PreparationConnection::acquire(
+        config,
+        registry.registry_id(),
+        migration_role,
+        lock_timeout,
+    )
+    .await?;
+    let rewritten = std::collections::BTreeSet::new();
+    let res = prepared_indexes::prepare_successor_indexes(
+        config,
+        &prep,
+        registry,
+        package_digest,
+        statements,
+        &rewritten,
+        lock_timeout,
+        on_event,
+    )
+    .await;
+    let _ = prep.release().await;
+    res
+}
+#[cfg(feature = "postgres-test")]
+#[doc(hidden)]
+pub fn index_preparation_lock_key_for_test(registry_id: &str) -> Result<i64> {
+    Ok(RegistryLockKey::derive_index_preparation(registry_id)?.get())
+}
 pub(crate) use mutation::{api_boundary, ActionTargetMembershipObservation};
 pub use mutation::{
     IngestionChunkSubmitInput, IngestionRunCreateInput, IngestionRunListQuery,
@@ -480,6 +522,21 @@ pub enum PostgresKernelError {
     RoleInvariant(&'static str),
     #[error("PostgreSQL catalog invariant failed: {0}")]
     CatalogInvariant(&'static str),
+    /// An index in a managed schema is not valid, ready, and live.
+    #[error("managed index `{index}` is invalid")]
+    IndexInvalid { index: String },
+    /// A prepared index exists with a different definition or statement checksum.
+    #[error("prepared index `{index}` does not match the expected definition")]
+    PreparedIndexMismatch { index: String },
+    /// Another session holds the index preparation advisory lock.
+    #[error("another session is already preparing indexes for this registry")]
+    PreparationInProgress,
+    /// Building or dropping a prepared index failed before activation began.
+    #[error("preparing index `{index}` failed: {failure}")]
+    IndexPreparationFailed {
+        index: String,
+        failure: PostgresFailure,
+    },
     #[error(
         "the package declares schema fingerprint {declared}, but the catalog measures {measured}"
     )]

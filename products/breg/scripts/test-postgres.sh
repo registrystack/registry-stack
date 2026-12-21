@@ -148,6 +148,7 @@ postgres_targets=(
   postgres_generated_identifier_batch_import
   postgres_package
   postgres_migration
+  postgres_index_preparation
   postgres_generated_identifier_migration
   postgres_spatial_migration
   postgres_reference_indexes

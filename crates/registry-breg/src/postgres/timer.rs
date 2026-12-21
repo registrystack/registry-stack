@@ -35,18 +35,56 @@ pub(super) const TIMER_GENERATIONS_TABLE: &str =
 pub(super) const TIMER_BINDINGS_TABLE: &str = "registry_internal.registry_record_timer_bindings";
 pub(super) const TIMER_CURRENT_TABLE: &str = "registry_internal.registry_record_timer_current";
 pub(super) const TIMER_ATTEMPTS_TABLE: &str = "registry_internal.registry_record_timer_attempts";
-pub(super) const TIMER_DUE_INDEX: &str =
-    "registry_internal.registry_record_timer_generations_due_idx";
-pub(super) const TIMER_HISTORY_INDEX: &str =
-    "registry_internal.registry_record_timer_generations_history_idx";
-pub(super) const TIMER_LIVE_LEASE_INDEX: &str =
-    "registry_internal.registry_record_timer_generations_live_lease_idx";
-pub(super) const TIMER_STATE_BLOCK_INDEX: &str =
-    "registry_internal.registry_record_timer_generations_state_block_idx";
-pub(super) const TIMER_ACTIVATION_PREVIEW_INDEX: &str =
-    "registry_internal.registry_record_timer_generations_activation_preview_idx";
-pub(super) const TIMER_BINDINGS_OPEN_INDEX: &str =
-    "registry_internal.registry_record_timer_bindings_open_idx";
+pub(crate) const INDEXES: &[super::prepared_indexes::StaticInternalIndexSpec] = &[
+    super::prepared_indexes::InternalIndexSpec::static_ref(
+        "registry_internal",
+        "registry_record_timer_bindings_open_idx",
+        "registry_internal.registry_record_timer_bindings",
+        "CREATE UNIQUE INDEX registry_record_timer_bindings_open_idx
+             ON registry_internal.registry_record_timer_bindings (record_type,timer_id)
+             WHERE removed_activation_id IS NULL",
+    ),
+    super::prepared_indexes::InternalIndexSpec::static_ref(
+        "registry_internal",
+        "registry_record_timer_generations_due_idx",
+        "registry_internal.registry_record_timer_generations",
+        "CREATE INDEX registry_record_timer_generations_due_idx
+             ON registry_internal.registry_record_timer_generations (due_at,retry_at,occurrence_id)
+             WHERE gate_open AND state IN ('pending','leased')",
+    ),
+    super::prepared_indexes::InternalIndexSpec::static_ref(
+        "registry_internal",
+        "registry_record_timer_generations_history_idx",
+        "registry_internal.registry_record_timer_generations",
+        "CREATE INDEX registry_record_timer_generations_history_idx
+             ON registry_internal.registry_record_timer_generations (created_at,occurrence_id)",
+    ),
+    super::prepared_indexes::InternalIndexSpec::static_ref(
+        "registry_internal",
+        "registry_record_timer_generations_live_lease_idx",
+        "registry_internal.registry_record_timer_generations",
+        "CREATE INDEX registry_record_timer_generations_live_lease_idx
+             ON registry_internal.registry_record_timer_generations
+                (claim_until,claim_owner_id,occurrence_id)
+             WHERE state='leased'",
+    ),
+    super::prepared_indexes::InternalIndexSpec::static_ref(
+        "registry_internal",
+        "registry_record_timer_generations_state_block_idx",
+        "registry_internal.registry_record_timer_generations",
+        "CREATE INDEX registry_record_timer_generations_state_block_idx
+             ON registry_internal.registry_record_timer_generations (state,block_kind)",
+    ),
+    super::prepared_indexes::InternalIndexSpec::static_ref(
+        "registry_internal",
+        "registry_record_timer_generations_activation_preview_idx",
+        "registry_internal.registry_record_timer_generations",
+        "CREATE INDEX registry_record_timer_generations_activation_preview_idx
+             ON registry_internal.registry_record_timer_generations
+                (record_type,timer_id,binding_incarnation,due_at,occurrence_id)
+             WHERE state IN ('pending','leased','blocked')",
+    ),
+];
 pub(crate) const SUPPORTED_TIMER_PROTOCOL_VERSION: i32 = 1;
 pub(crate) const RECORD_TIMER_MAINTENANCE_AUDIT_SCHEMA: &str =
     "breg-record-timer-maintenance-audit/v1";
@@ -407,9 +445,6 @@ pub(super) async fn install_record_timer_schema(
                  CHECK ((removed_activation_id IS NULL) = (removed_at IS NULL)),
                  CHECK ((removed_activation_id IS NULL) = (current_policy_activation_id IS NOT NULL))
              );
-             CREATE UNIQUE INDEX IF NOT EXISTS registry_record_timer_bindings_open_idx
-                 ON registry_internal.registry_record_timer_bindings (record_type,timer_id)
-                 WHERE removed_activation_id IS NULL;
              CREATE TABLE IF NOT EXISTS registry_internal.registry_record_timer_generations (
                  record_type text NOT NULL CHECK (record_type <> ''),
                  record_id uuid NOT NULL,
@@ -495,21 +530,6 @@ pub(super) async fn install_record_timer_schema(
                  CHECK ((finished_at IS NULL) = (outcome_code IS NULL AND technical_code IS NULL)),
                  CHECK ((finished_at IS NULL) = (detail_expires_at IS NULL))
              );
-             CREATE INDEX IF NOT EXISTS registry_record_timer_generations_due_idx
-                 ON registry_internal.registry_record_timer_generations (due_at,retry_at,occurrence_id)
-                 WHERE gate_open AND state IN ('pending','leased');
-             CREATE INDEX IF NOT EXISTS registry_record_timer_generations_history_idx
-                 ON registry_internal.registry_record_timer_generations (created_at,occurrence_id);
-             CREATE INDEX IF NOT EXISTS registry_record_timer_generations_live_lease_idx
-                 ON registry_internal.registry_record_timer_generations
-                    (claim_until,claim_owner_id,occurrence_id)
-                 WHERE state='leased';
-             CREATE INDEX IF NOT EXISTS registry_record_timer_generations_state_block_idx
-                 ON registry_internal.registry_record_timer_generations (state,block_kind);
-             CREATE INDEX IF NOT EXISTS registry_record_timer_generations_activation_preview_idx
-                 ON registry_internal.registry_record_timer_generations
-                    (record_type,timer_id,binding_incarnation,due_at,occurrence_id)
-                 WHERE state IN ('pending','leased','blocked');
              REVOKE ALL ON TABLE registry_internal.registry_record_timer_control,
                  registry_internal.registry_record_timer_bindings,
                  registry_internal.registry_record_timer_generations,
@@ -517,6 +537,7 @@ pub(super) async fn install_record_timer_schema(
                  registry_internal.registry_record_timer_attempts FROM PUBLIC;",
         )
         .await?;
+    super::prepared_indexes::ensure_static_internal_indexes(migration, INDEXES).await?;
     let revoke = RuntimeRevoke::detect(migration, runtime_role).await?;
     migration
         .batch_execute(&format!(

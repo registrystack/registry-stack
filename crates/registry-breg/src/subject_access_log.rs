@@ -153,10 +153,27 @@ fn valid_value(value: &str) -> bool {
         && !value.chars().any(char::is_control)
 }
 
+pub(crate) const INDEXES: &[crate::postgres::prepared_indexes::StaticInternalIndexSpec] = &[
+    crate::postgres::prepared_indexes::InternalIndexSpec::static_ref(
+        "registry_internal",
+        "registry_subject_access_log_record",
+        "registry_internal.registry_subject_access_log",
+        "CREATE INDEX registry_subject_access_log_record
+             ON registry_internal.registry_subject_access_log (entity_id, record_id, accessed_at DESC, event_id DESC)",
+    ),
+    crate::postgres::prepared_indexes::InternalIndexSpec::static_ref(
+        "registry_internal",
+        "registry_subject_access_log_expiry",
+        "registry_internal.registry_subject_access_log",
+        "CREATE INDEX registry_subject_access_log_expiry
+             ON registry_internal.registry_subject_access_log (expires_at)",
+    ),
+];
+
 pub(crate) async fn install(
     migration: &impl GenericClient,
     runtime_role: &SqlIdentifier,
-) -> Result<(), tokio_postgres::Error> {
+) -> crate::postgres::Result<()> {
     let revoke = RuntimeRevoke::detect(migration, runtime_role)
         .await?
         .with_public();
@@ -186,10 +203,6 @@ pub(crate) async fn install(
              ALTER TABLE registry_internal.registry_subject_access_log
                 ADD COLUMN IF NOT EXISTS access_kind text NOT NULL DEFAULT 'read'
                 CHECK (access_kind IN ('read', 'write'));
-             CREATE INDEX IF NOT EXISTS registry_subject_access_log_record
-                ON registry_internal.registry_subject_access_log (entity_id, record_id, accessed_at DESC, event_id DESC);
-             CREATE INDEX IF NOT EXISTS registry_subject_access_log_expiry
-                ON registry_internal.registry_subject_access_log (expires_at);
              REVOKE ALL ON registry_internal.registry_subject_access_log FROM {revoke};
              GRANT SELECT, INSERT ON registry_internal.registry_subject_access_log TO {role};
              CREATE OR REPLACE FUNCTION registry_internal.expire_subject_access_log()
@@ -208,7 +221,8 @@ pub(crate) async fn install(
              GRANT EXECUTE ON FUNCTION registry_internal.expire_subject_access_log() TO {role};",
             role = runtime_role.quoted(),
         ))
-        .await
+        .await?;
+    crate::postgres::prepared_indexes::ensure_static_internal_indexes(migration, INDEXES).await
 }
 
 /// Called inside the authorized source transaction, after paging has discarded

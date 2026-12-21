@@ -258,7 +258,7 @@ impl From<PostgresKernelError> for ReconcileError {
     fn from(error: PostgresKernelError) -> Self {
         match error {
             PostgresKernelError::RoleInvariant(_) => Self::MigrationAuthority,
-            PostgresKernelError::MigrationLockHeld => {
+            PostgresKernelError::MigrationLockHeld | PostgresKernelError::PreparationInProgress => {
                 Self::NotExecutable(ReconcileOutcome::InProgress)
             }
             PostgresKernelError::Configuration(_)
@@ -280,7 +280,10 @@ impl From<PostgresKernelError> for ReconcileError {
             | PostgresKernelError::HistoryCoverageIncomplete
             | PostgresKernelError::RetainedLocalHooks(_)
             | PostgresKernelError::RetainedHookBindings
-            | PostgresKernelError::ConflictingImportRuns => Self::Unavailable,
+            | PostgresKernelError::ConflictingImportRuns
+            | PostgresKernelError::IndexInvalid { .. }
+            | PostgresKernelError::PreparedIndexMismatch { .. }
+            | PostgresKernelError::IndexPreparationFailed { .. } => Self::Unavailable,
         }
     }
 }
@@ -295,7 +298,9 @@ impl From<MigrationError> for ReconcileError {
             MigrationError::PostureMismatch { recorded, declared } => {
                 Self::PostureMismatch { recorded, declared }
             }
-            MigrationError::MigrationLockHeld => Self::NotExecutable(ReconcileOutcome::InProgress),
+            MigrationError::MigrationLockHeld | MigrationError::PreparationInProgress => {
+                Self::NotExecutable(ReconcileOutcome::InProgress)
+            }
             MigrationError::ApplyFailed
             | MigrationError::SchemaFingerprintMismatchAfterMaintenance { .. }
             | MigrationError::StatementFailed(_)
@@ -327,7 +332,10 @@ impl From<MigrationError> for ReconcileError {
             | MigrationError::UnrecognizedDatabase
             | MigrationError::Pre1_0Schema
             | MigrationError::PrerequisiteMissing(_)
-            | MigrationError::CatalogRefused(_) => Self::Unavailable,
+            | MigrationError::CatalogRefused(_)
+            | MigrationError::IndexInvalid { .. }
+            | MigrationError::PreparedIndexMismatch { .. }
+            | MigrationError::IndexPreparationFailed { .. } => Self::Unavailable,
             MigrationError::OperatorReference
             | MigrationError::LockKeyRefused
             | MigrationError::DatabaseConfigurationRefused(_) => Self::InvalidInput,

@@ -200,6 +200,17 @@ impl ImportAuthorityCloseRequest<'_> {
 
 /// Creates `registry_internal.registry_import_authorities` with its runtime
 /// grants and row-level policies. Idempotent.
+pub(crate) const INDEXES: &[crate::postgres::prepared_indexes::StaticInternalIndexSpec] = &[
+    crate::postgres::prepared_indexes::InternalIndexSpec::static_ref(
+        "registry_internal",
+        "registry_import_authorities_one_open",
+        "registry_internal.registry_import_authorities",
+        "CREATE UNIQUE INDEX registry_import_authorities_one_open
+             ON registry_internal.registry_import_authorities (entity_id)
+             WHERE status = 'open'",
+    ),
+];
+
 pub(crate) async fn install(
     migration: &impl tokio_postgres::GenericClient,
     runtime_role: &SqlIdentifier,
@@ -250,9 +261,6 @@ pub(crate) async fn install(
                          ~ '^([0-9a-f]{{64}}(,[0-9a-f]{{64}})*)?$'
                  )
              );
-             CREATE UNIQUE INDEX IF NOT EXISTS registry_import_authorities_one_open
-                 ON registry_internal.registry_import_authorities (entity_id)
-                 WHERE status = 'open';
              REVOKE ALL ON registry_internal.registry_import_authorities FROM PUBLIC;
              {runtime_revoke}
              GRANT SELECT ON registry_internal.registry_import_authorities TO \"{role}\";
@@ -275,6 +283,9 @@ pub(crate) async fn install(
             role = runtime_role.as_str(),
             runtime_revoke = runtime_revoke.revoke_all_on("registry_internal.registry_import_authorities"),
         ))
+        .await
+        .map_err(|_| ImportAuthorityError::Unavailable)?;
+    crate::postgres::prepared_indexes::ensure_static_internal_indexes(migration, INDEXES)
         .await
         .map_err(|_| ImportAuthorityError::Unavailable)?;
     Ok(())

@@ -513,6 +513,56 @@ fn execute(
             unattended_reasons,
         })));
     }
+    let apply = apply.with_index_preparation_observer(std::sync::Arc::new(|event| {
+        use registry_breg::migration::IndexPreparationEvent as Event;
+        match event {
+            Event::DroppingAbandoned { index_name } => {
+                eprintln!("dropping abandoned prepared index {index_name}");
+            }
+            Event::DroppedAbandoned { index_name } => {
+                eprintln!("dropped abandoned prepared index {index_name}");
+            }
+            Event::DroppingInvalid { index_name } => {
+                eprintln!("dropping invalid index {index_name} before rebuilding");
+            }
+            Event::ReusingPrepared { index_name } => {
+                eprintln!("reusing prepared index {index_name}");
+            }
+            Event::Building {
+                index_name,
+                table_name,
+            } => {
+                eprintln!("building index {index_name} on {table_name} concurrently");
+            }
+            Event::Progress {
+                index_name,
+                phase,
+                blocks_done,
+                blocks_total,
+                tuples_done,
+                tuples_total,
+                waiting_sessions,
+                oldest_transaction_seconds,
+            } => {
+                if let (Some(sessions), Some(age)) = (waiting_sessions, oldest_transaction_seconds)
+                {
+                    eprintln!(
+                        "index {index_name}: {phase} ({sessions} waiting session(s), oldest transaction {age}s)"
+                    );
+                } else {
+                    eprintln!(
+                        "index {index_name}: {phase} (blocks {blocks_done}/{blocks_total}, tuples {tuples_done}/{tuples_total})"
+                    );
+                }
+            }
+            Event::Built { index_name } => {
+                eprintln!("prepared index {index_name}");
+            }
+            Event::Failed { index_name } => {
+                eprintln!("failed preparing index {index_name}");
+            }
+        }
+    }));
     let AppliedActivation {
         identity: activated,
         open_proposals,

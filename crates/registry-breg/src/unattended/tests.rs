@@ -168,6 +168,7 @@ fn plan(activation: PlannedActivation) -> ActivationPlan {
         statistical_release_impacts: Vec::new(),
         field_rule_impacts: Vec::new(),
         open_proposals: Vec::new(),
+        prepared_indexes: Vec::new(),
         active_catalog_finding: None,
         checks: &[],
     }

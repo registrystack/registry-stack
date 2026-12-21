@@ -2,10 +2,11 @@
 //! Verified package apply coordinator.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs::File,
     io::Read as _,
     path::{Path, PathBuf},
+    sync::Arc,
     time::Duration,
 };
 
@@ -38,6 +39,7 @@ use crate::postgres::{
     ReviewedPackageExecutionRequest, RoleMode, SqlIdentifier, SuccessorCatalogCheck,
     VerifiedPackageApplyConnection,
 };
+pub use crate::postgres::{IndexPreparationEvent, IndexPreparationStatus, PlannedIndexPreparation};
 use crate::proposal_retention::RecordReads;
 use crate::timer_activation_preview::{
     timer_activation_preview_definitions, TimerActivationPreview,
@@ -350,6 +352,21 @@ pub enum MigrationError {
     SuccessorRolesDiffer {
         role_mode: String,
         runtime_role: String,
+    },
+    /// An index in a managed schema is invalid, unready, or not live.
+    #[error("managed index `{index}` is invalid")]
+    IndexInvalid { index: String },
+    /// A prepared index exists with a different definition or statement checksum.
+    #[error("prepared index `{index}` does not match the expected definition")]
+    PreparedIndexMismatch { index: String },
+    /// Another session holds the index preparation advisory lock.
+    #[error("another session is already preparing indexes for this registry")]
+    PreparationInProgress,
+    /// Preparing (building or dropping) a concurrent index failed before activation began.
+    #[error("preparing index `{index}` failed: {failure}")]
+    IndexPreparationFailed {
+        index: String,
+        failure: PostgresFailure,
     },
 }
 
@@ -991,6 +1008,24 @@ fn named_refusal(error: crate::postgres::PostgresKernelError) -> Option<Migratio
         crate::postgres::PostgresKernelError::CatalogInvariant(reason) => {
             Some(MigrationError::CatalogRefused(reason))
         }
+        crate::postgres::PostgresKernelError::IndexInvalid { index } => {
+            Some(MigrationError::IndexInvalid { index })
+        }
+        crate::postgres::PostgresKernelError::PreparedIndexMismatch { index } => {
+            Some(MigrationError::PreparedIndexMismatch { index })
+        }
+        crate::postgres::PostgresKernelError::PreparationInProgress => {
+            Some(MigrationError::PreparationInProgress)
+        }
+        crate::postgres::PostgresKernelError::IndexPreparationFailed { index, failure } => {
+            Some(MigrationError::IndexPreparationFailed { index, failure })
+        }
+        crate::postgres::PostgresKernelError::MembershipDuplicateLiveRows { entity_id } => {
+            Some(MigrationError::MembershipDuplicateLiveRows { entity_id })
+        }
+        crate::postgres::PostgresKernelError::MembershipInvalidValidityWindow { entity_id } => {
+            Some(MigrationError::MembershipInvalidValidityWindow { entity_id })
+        }
         _ => None,
     }
 }
@@ -1049,6 +1084,7 @@ pub struct ApplyVerifiedPackageRequest<'a> {
     fault_before_activation: bool,
     audit: Option<RegistryAudit>,
     operator_reference: Option<&'a str>,
+    on_index_preparation_event: Option<Arc<dyn Fn(IndexPreparationEvent) + Send + Sync>>,
 }
 
 /// The key source one apply resolves field-encryption data keys through. It
@@ -1098,7 +1134,19 @@ impl<'a> ApplyVerifiedPackageRequest<'a> {
             fault_before_activation: false,
             audit: Some(audit),
             operator_reference: None,
+            on_index_preparation_event: None,
         }
+    }
+
+    /// Attach a callback receiving progress updates while concurrent indexes
+    /// are prepared before activation takes its exclusive lock.
+    #[must_use]
+    pub fn with_index_preparation_observer(
+        mut self,
+        observer: Arc<dyn Fn(IndexPreparationEvent) + Send + Sync>,
+    ) -> Self {
+        self.on_index_preparation_event = Some(observer);
+        self
     }
 
     /// A request [`plan_verified_package`] reads. It carries no audit: a plan
@@ -1130,6 +1178,7 @@ impl<'a> ApplyVerifiedPackageRequest<'a> {
             fault_before_activation: false,
             audit: None,
             operator_reference: None,
+            on_index_preparation_event: None,
         }
     }
 
@@ -1337,6 +1386,7 @@ fn already_active_plan(
         statistical_release_impacts: Vec::new(),
         open_proposals: Vec::new(),
         field_rule_impacts: Vec::new(),
+        prepared_indexes: Vec::new(),
         active_catalog_finding,
         checks: PlannedActivation::AlreadyActive.checks(),
     }
@@ -1388,6 +1438,9 @@ pub struct ActivationPlan {
     /// Existing-row violation counts for new or changed conditional field rules
     /// (`requiredWhen` / `allowedWhen`, #3523 D12).
     pub field_rule_impacts: Vec<FieldRuleImpact>,
+    /// Added or tracked indexes classified for concurrent preparation or
+    /// in-activation execution.
+    pub prepared_indexes: Vec<PlannedIndexPreparation>,
     /// With nothing pending, the managed-catalog invariant the live database
     /// breaks for this release's engine, which startup would refuse: for
     /// example an engine-owned index this release adds and the database
@@ -1508,6 +1561,58 @@ impl PlannedActivation {
 }
 
 async fn activate(request: ApplyVerifiedPackageRequest<'_>, mode: ApplyMode) -> Result<Activated> {
+    let role_change = matches!(request.precondition, ApplyPrecondition::RoleChange { .. });
+    let prep_conn = if mode == ApplyMode::Activate
+        && matches!(request.precondition, ApplyPrecondition::Successor { .. })
+        && !role_change
+    {
+        let manifest = request.package.manifest();
+        if let ApplyPrecondition::Successor { current } = request.precondition {
+            verify_successor_package_binding(
+                request.package,
+                request.deployment.database_id(),
+                current,
+            )?;
+        }
+        let prep = crate::postgres::prepared_indexes::PreparationConnection::acquire(
+            request.config,
+            &manifest.package_id,
+            request.roles.migration,
+            request.timeouts.lock,
+        )
+        .await
+        .map_err(refusal_before_maintenance)?;
+        let rewritten = rewritten_physical_tables(&request);
+        let prepare_result = crate::postgres::prepared_indexes::prepare_successor_indexes(
+            request.config,
+            &prep,
+            request.package.registry(),
+            request.package.package_digest(),
+            &manifest.migration_plan.statements,
+            &rewritten,
+            request.timeouts.lock,
+            request.on_index_preparation_event.clone(),
+        )
+        .await;
+        if let Err(error) = prepare_result {
+            let _ = prep.release().await;
+            return Err(refusal_before_maintenance(error));
+        }
+        Some(prep)
+    } else {
+        None
+    };
+    let result = activate_inner(request, mode).await;
+    if let Some(prep) = prep_conn {
+        let _ = prep.release().await;
+    }
+    result
+}
+
+async fn activate_inner(
+    request: ApplyVerifiedPackageRequest<'_>,
+    mode: ApplyMode,
+) -> Result<Activated> {
     let manifest = request.package.manifest();
     let installs_record_timer_store = installs_record_timer_store(request.package);
     let role_change = matches!(request.precondition, ApplyPrecondition::RoleChange { .. });
@@ -2064,6 +2169,20 @@ async fn activate(request: ApplyVerifiedPackageRequest<'_>, mode: ApplyMode) -> 
         } else {
             Vec::new()
         };
+        let prepared_indexes = if current.is_some() && !role_change {
+            let rewritten = rewritten_physical_tables(&request);
+            crate::postgres::prepared_indexes::classify_successor_indexes(
+                connection.client_for_activation_inspection(),
+                request.package.registry(),
+                &manifest.migration_plan.statements,
+                &rewritten,
+            )
+            .await
+            .map(|plan| plan.planned())
+            .map_err(refusal_before_maintenance)?
+        } else {
+            Vec::new()
+        };
         let released = connection.release().await;
         released.map_err(|_| MigrationError::ApplyFailed)?;
         let activation = match current {
@@ -2080,6 +2199,7 @@ async fn activate(request: ApplyVerifiedPackageRequest<'_>, mode: ApplyMode) -> 
             statistical_release_impacts,
             open_proposals,
             field_rule_impacts,
+            prepared_indexes,
             active_catalog_finding: None,
             checks: activation.checks(),
         }));
@@ -2478,6 +2598,34 @@ async fn guard_open_proposals_reading_targets(
 
 /// Run the Proposal activation guard, then count what the activation does to
 /// the open submitted Proposals it lets through.
+fn rewritten_physical_tables(request: &ApplyVerifiedPackageRequest<'_>) -> BTreeSet<String> {
+    let registry = request.package.registry();
+    let Some(plan) = request.package.reviewed_migration_plan() else {
+        return BTreeSet::new();
+    };
+    let mut entities = plan.rewritten_record_types();
+    for migration in plan.migrations() {
+        for step in &migration.steps {
+            if let crate::migration_plan::ReviewedMigrationStepDescriptor::FieldEncryptionBackfill {
+                entity_id,
+                ..
+            } = &step.descriptor
+            {
+                entities.insert(entity_id.clone());
+            }
+        }
+    }
+    entities
+        .into_iter()
+        .filter_map(|entity_id| {
+            registry
+                .entities()
+                .get(&entity_id)
+                .map(|entity| format!("registry_data.{}", entity.physical_table))
+        })
+        .collect()
+}
+
 async fn guard_open_proposals(
     client: &impl tokio_postgres::GenericClient,
     request: &ApplyVerifiedPackageRequest<'_>,
@@ -3022,6 +3170,18 @@ async fn fail_with_error_and_release<T>(
         },
         crate::postgres::PostgresKernelError::Statement(failure) => {
             MigrationError::StatementFailed(failure)
+        }
+        crate::postgres::PostgresKernelError::IndexInvalid { index } => {
+            MigrationError::IndexInvalid { index }
+        }
+        crate::postgres::PostgresKernelError::PreparedIndexMismatch { index } => {
+            MigrationError::PreparedIndexMismatch { index }
+        }
+        crate::postgres::PostgresKernelError::PreparationInProgress => {
+            MigrationError::PreparationInProgress
+        }
+        crate::postgres::PostgresKernelError::IndexPreparationFailed { index, failure } => {
+            MigrationError::IndexPreparationFailed { index, failure }
         }
         _ => MigrationError::ApplyFailed,
     })

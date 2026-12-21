@@ -455,6 +455,17 @@ pub enum IngestionRefusal {
     ReceiptErased,
 }
 
+pub(crate) const INDEXES: &[crate::postgres::prepared_indexes::StaticInternalIndexSpec] = &[
+    crate::postgres::prepared_indexes::InternalIndexSpec::static_ref(
+        "registry_internal",
+        "registry_ingestion_run_chunk_records_erased_record",
+        "registry_internal.registry_ingestion_run_chunk_records",
+        "CREATE INDEX registry_ingestion_run_chunk_records_erased_record
+             ON registry_internal.registry_ingestion_run_chunk_records
+                 (record_id, record_revision)",
+    ),
+];
+
 pub(crate) async fn install(
     migration: &impl GenericClient,
     runtime_role: &SqlIdentifier,
@@ -548,9 +559,6 @@ pub(crate) async fn install(
                  record_revision bigint NOT NULL CHECK (record_revision > 0),
                  PRIMARY KEY (run_id, chunk_index, record_id)
              );
-             CREATE INDEX IF NOT EXISTS registry_ingestion_run_chunk_records_erased_record
-                 ON registry_internal.registry_ingestion_run_chunk_records
-                     (record_id, record_revision);
              REVOKE ALL ON registry_internal.registry_ingestion_runs,
                  registry_internal.registry_ingestion_run_chunks,
                  registry_internal.registry_ingestion_run_chunk_records FROM PUBLIC;
@@ -562,6 +570,9 @@ pub(crate) async fn install(
                  ON registry_internal.registry_ingestion_run_chunk_records TO \"{role}\";",
             role = runtime_role.as_str(),
         ))
+        .await
+        .map_err(|_| IngestionStoreError::Unavailable)?;
+    crate::postgres::prepared_indexes::ensure_static_internal_indexes(migration, INDEXES)
         .await
         .map_err(|_| IngestionStoreError::Unavailable)?;
     Ok(())

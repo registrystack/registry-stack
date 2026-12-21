@@ -24,19 +24,33 @@ pub(crate) const EXPIRY_FUNCTION: &str = "registry_internal.expire_action_eviden
 /// Schema shared by manual and runtime Evidence erasure.
 pub const EVIDENCE_RETENTION_AUDIT_SCHEMA: &str = "breg-evidence-retention-audit/v2";
 
+pub(crate) const INDEXES: &[crate::postgres::prepared_indexes::StaticInternalIndexSpec] = &[
+    crate::postgres::prepared_indexes::InternalIndexSpec::static_ref(
+        "registry_internal",
+        "registry_action_evidence_uses_expiry",
+        "registry_internal.registry_action_evidence_uses",
+        "CREATE INDEX registry_action_evidence_uses_expiry
+             ON registry_internal.registry_action_evidence_uses (expires_at)",
+    ),
+    crate::postgres::prepared_indexes::InternalIndexSpec::static_ref(
+        "registry_internal",
+        "registry_proposal_evidence_uses_expiry",
+        "registry_internal.registry_proposal_evidence_uses",
+        "CREATE INDEX registry_proposal_evidence_uses_expiry
+             ON registry_internal.registry_proposal_evidence_uses (expires_at)",
+    ),
+];
+
 pub(crate) async fn install(
     migration: &impl GenericClient,
     runtime_role: &SqlIdentifier,
-) -> Result<(), tokio_postgres::Error> {
+) -> crate::postgres::Result<()> {
     let revoke = RuntimeRevoke::detect(migration, runtime_role)
         .await?
         .with_public();
+    crate::postgres::prepared_indexes::ensure_static_internal_indexes(migration, INDEXES).await?;
     migration.batch_execute(&format!(
-        "CREATE INDEX IF NOT EXISTS registry_action_evidence_uses_expiry
-             ON registry_internal.registry_action_evidence_uses (expires_at);
-         CREATE INDEX IF NOT EXISTS registry_proposal_evidence_uses_expiry
-             ON registry_internal.registry_proposal_evidence_uses (expires_at);
-         CREATE OR REPLACE FUNCTION {EXPIRY_FUNCTION}
+        "CREATE OR REPLACE FUNCTION {EXPIRY_FUNCTION}
              RETURNS bigint LANGUAGE sql SECURITY DEFINER
              SET search_path = pg_catalog, registry_internal AS $body$
              WITH action_due AS (
@@ -60,7 +74,8 @@ pub(crate) async fn install(
          REVOKE ALL ON FUNCTION {EXPIRY_FUNCTION} FROM {revoke};
          GRANT EXECUTE ON FUNCTION {EXPIRY_FUNCTION} TO {role};",
         role=runtime_role.quoted(),
-    )).await
+    )).await?;
+    Ok(())
 }
 
 /// Runtime-only authority: no migration credential or access to retained assertions.

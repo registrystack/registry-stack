@@ -36,7 +36,7 @@ pub use store::{
     TargetAction, Transition, TransitionAudit, TransitionCode, TransitionOutcome,
 };
 pub use table::{
-    cancel_unattempted, enqueue, JobKey, JobState, JobTable, MAX_JOB_PART_BYTES,
+    cancel_unattempted, enqueue, JobIndexSpec, JobKey, JobState, JobTable, MAX_JOB_PART_BYTES,
     MAX_TABLE_NAME_BYTES,
 };
 pub use worker::{DispatchWorker, MaintenanceCadence, WorkerConfig, DEFAULT_MAINTENANCE_INTERVAL};

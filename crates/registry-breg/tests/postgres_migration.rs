@@ -10727,37 +10727,18 @@ async fn duplicate_live_membership_rows_refuse_the_unique_index_by_name_until_re
             entity_id: "link".to_owned(),
         },
     );
-    assert_non_ready_target(&database, &active, &successor, "failed").await;
-    let failed_activation = activation_at(&database, 2).await;
-    let failed = durable_snapshot(&database).await;
+    // Concurrent index preparation fails before maintenance starts, so the
+    // database stays ready with no failed activation ledger row.
+    assert_ready_target(&database, &active).await;
+    let before_repair = durable_snapshot(&database).await;
     assert_eq!(
-        failed.0,
-        [
-            (
-                active.package_digest.clone(),
-                "initial".to_owned(),
-                "applied".to_owned()
-            ),
-            (
-                successor.package_digest().to_owned(),
-                "successor".to_owned(),
-                "failed".to_owned()
-            ),
-        ]
+        before_repair.0,
+        [(
+            active.package_digest.clone(),
+            "initial".to_owned(),
+            "applied".to_owned()
+        )]
     );
-    let assessment = reconcile_with_catalog(&database, &successor, &active, &active_catalog, false)
-        .await
-        .expect("read-only reconciliation assesses the pinned successor");
-    assert_eq!(
-        assessment.outcome,
-        ReconcileOutcome::Revertible,
-        "{assessment:?}"
-    );
-    assert!(assessment.active_catalog_finding.is_none());
-    assert!(assessment.target_catalog_finding.is_some());
-    assert_eq!(assessment.plan_kind, "compiled-additive");
-    assert!(!assessment.executed);
-    assert_eq!(durable_snapshot(&database).await, failed);
     database
         .admin
         .execute(
@@ -10776,7 +10757,7 @@ async fn duplicate_live_membership_rows_refuse_the_unique_index_by_name_until_re
     )
     .await
     .expect("repaired rows admit the exact pinned successor");
-    assert_eq!(active.activation_id, failed_activation);
+    assert_eq!(active.activation_id, activation_at(&database, 2).await);
     assert_ready_target(&database, &active).await;
     // The index now refuses a second live row for the same key and principal.
     let error = database

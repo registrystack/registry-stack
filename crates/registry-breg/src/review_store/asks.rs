@@ -6,6 +6,55 @@ mod feed;
 pub(super) use delivery::deliver_one;
 pub(super) use feed::consume_feed;
 
+pub(crate) const INDEXES: &[crate::postgres::prepared_indexes::StaticInternalIndexSpec] = &[
+    crate::postgres::prepared_indexes::InternalIndexSpec::static_ref(
+        "registry_internal",
+        "registry_proposal_review_asks_version",
+        "registry_internal.registry_proposal_review_asks",
+        "CREATE INDEX registry_proposal_review_asks_version
+             ON registry_internal.registry_proposal_review_asks(action_id,proposal_id,submission_version,asked_at DESC,ask_id)",
+    ),
+    crate::postgres::prepared_indexes::InternalIndexSpec::static_ref(
+        "registry_internal",
+        "registry_proposal_review_ask_answer_jobs",
+        "registry_internal.registry_proposal_review_ask_answers",
+        "CREATE INDEX registry_proposal_review_ask_answer_jobs
+             ON registry_internal.registry_proposal_review_ask_answers(next_attempt_at,answered_at)
+             WHERE delivery_state='pending'",
+    ),
+    crate::postgres::prepared_indexes::InternalIndexSpec::static_ref(
+        "registry_internal",
+        "registry_proposal_review_submissions_request",
+        "registry_internal.registry_proposal_review_submissions",
+        "CREATE INDEX registry_proposal_review_submissions_request
+             ON registry_internal.registry_proposal_review_submissions
+                 (authority, producer_id, (accepted_binding->>'requestId'))
+             WHERE accepted_binding IS NOT NULL",
+    ),
+    crate::postgres::prepared_indexes::InternalIndexSpec::static_ref(
+        "registry_internal",
+        "registry_proposal_review_ask_announcements_expiry",
+        "registry_internal.registry_proposal_review_ask_announcements",
+        "CREATE INDEX registry_proposal_review_ask_announcements_expiry
+             ON registry_internal.registry_proposal_review_ask_announcements(authority,expires_at)",
+    ),
+    crate::postgres::prepared_indexes::InternalIndexSpec::static_ref(
+        "registry_internal",
+        "registry_proposal_review_ask_feed_events_observed",
+        "registry_internal.registry_proposal_review_ask_feed_events",
+        "CREATE INDEX registry_proposal_review_ask_feed_events_observed
+             ON registry_internal.registry_proposal_review_ask_feed_events(observed_at)",
+    ),
+    crate::postgres::prepared_indexes::InternalIndexSpec::static_ref(
+        "registry_internal",
+        "registry_proposal_form_entries_form",
+        "registry_internal.registry_proposal_form_entries",
+        "CREATE INDEX registry_proposal_form_entries_form
+             ON registry_internal.registry_proposal_form_entries
+                 (action_id,proposal_id,submission_version,form_id)",
+    ),
+];
+
 pub(super) async fn install(client: &impl GenericClient) -> Result<(), MutationError> {
     client.batch_execute(
         "CREATE TABLE IF NOT EXISTS registry_internal.registry_proposal_review_asks (
@@ -35,8 +84,6 @@ pub(super) async fn install(client: &impl GenericClient) -> Result<(), MutationE
             CHECK (last_feed_changed_at_wire IS NULL OR octet_length(last_feed_changed_at_wire)<=64);
         ALTER TABLE registry_internal.registry_proposal_review_asks
             ADD COLUMN IF NOT EXISTS last_feed_event_id uuid;
-        CREATE INDEX IF NOT EXISTS registry_proposal_review_asks_version
-            ON registry_internal.registry_proposal_review_asks(action_id,proposal_id,submission_version,asked_at DESC,ask_id);
         CREATE TABLE IF NOT EXISTS registry_internal.registry_proposal_review_ask_answers (
             authority text NOT NULL,
             review_request_id uuid NOT NULL,
@@ -63,9 +110,6 @@ pub(super) async fn install(client: &impl GenericClient) -> Result<(), MutationE
                 REFERENCES registry_internal.registry_proposal_review_asks
                     (authority,review_request_id,ask_id,action_id,proposal_id,submission_version)
         );
-        CREATE INDEX IF NOT EXISTS registry_proposal_review_ask_answer_jobs
-            ON registry_internal.registry_proposal_review_ask_answers(next_attempt_at,answered_at)
-            WHERE delivery_state='pending';
         CREATE TABLE IF NOT EXISTS registry_internal.registry_proposal_review_ask_files (
             authority text NOT NULL,
             review_request_id uuid NOT NULL,
@@ -82,10 +126,6 @@ pub(super) async fn install(client: &impl GenericClient) -> Result<(), MutationE
                 REFERENCES registry_internal.registry_proposal_additions
                     (action_id,proposal_id,submission_version,addition_id)
         );
-        CREATE INDEX IF NOT EXISTS registry_proposal_review_submissions_request
-            ON registry_internal.registry_proposal_review_submissions
-                (authority, producer_id, (accepted_binding->>'requestId'))
-            WHERE accepted_binding IS NOT NULL;
         CREATE TABLE IF NOT EXISTS registry_internal.registry_proposal_review_ask_announcements (
             authority text NOT NULL CHECK (octet_length(authority) BETWEEN 1 AND 128),
             producer_id text NOT NULL CHECK (octet_length(producer_id) BETWEEN 1 AND 128),
@@ -96,8 +136,6 @@ pub(super) async fn install(client: &impl GenericClient) -> Result<(), MutationE
             expires_at timestamptz NOT NULL,
             PRIMARY KEY (authority,review_request_id,ask_id)
         );
-        CREATE INDEX IF NOT EXISTS registry_proposal_review_ask_announcements_expiry
-            ON registry_internal.registry_proposal_review_ask_announcements(authority,expires_at);
         CREATE TABLE IF NOT EXISTS registry_internal.registry_proposal_review_ask_feed_checkpoints (
             authority text PRIMARY KEY CHECK (octet_length(authority) BETWEEN 1 AND 128),
             cursor uuid,
@@ -117,11 +155,12 @@ pub(super) async fn install(client: &impl GenericClient) -> Result<(), MutationE
         -- New receipts store the configured authority window explicitly.
         ALTER TABLE registry_internal.registry_proposal_review_ask_feed_events
             ADD COLUMN IF NOT EXISTS recovery_days integer NOT NULL DEFAULT 3650
-            CHECK (recovery_days BETWEEN 1 AND 3650);
-        CREATE INDEX IF NOT EXISTS registry_proposal_review_ask_feed_events_observed
-            ON registry_internal.registry_proposal_review_ask_feed_events(observed_at);"
+            CHECK (recovery_days BETWEEN 1 AND 3650);"
     ).await.map_err(|_| MutationError::Unavailable)?;
-    install_form_entries(client).await
+    install_form_entries(client).await?;
+    crate::postgres::prepared_indexes::ensure_static_internal_indexes(client, INDEXES)
+        .await
+        .map_err(|_| MutationError::Unavailable)
 }
 
 pub(crate) async fn install_form_entries(client: &impl GenericClient) -> Result<(), MutationError> {
@@ -143,9 +182,6 @@ pub(crate) async fn install_form_entries(client: &impl GenericClient) -> Result<
                 REFERENCES registry_internal.registry_proposal_review_submissions,
             CHECK ((detail_erased_at IS NULL) = (input IS NOT NULL))
         );
-        CREATE INDEX IF NOT EXISTS registry_proposal_form_entries_form
-            ON registry_internal.registry_proposal_form_entries
-                (action_id,proposal_id,submission_version,form_id);
         -- Keep the ask-files automatic constraint names stable on fresh installs.
         CREATE TABLE IF NOT EXISTS registry_internal.registry_proposal_review_ask_form_entries (
             authority text NOT NULL,

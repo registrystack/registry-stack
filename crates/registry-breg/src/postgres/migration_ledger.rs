@@ -297,6 +297,16 @@ pub(crate) struct MigrationStepProgress {
 /// `apply_order`. At most one activation of a package digest is open at a
 /// time, so a retry of a failed target resumes the row its first attempt
 /// recorded; a reverted target frees its digest for a later activation.
+pub(crate) const INDEXES: &[super::prepared_indexes::StaticInternalIndexSpec] =
+    &[super::prepared_indexes::InternalIndexSpec::static_ref(
+        "registry_internal",
+        "registry_migrations_one_open_activation_per_digest",
+        "registry_internal.registry_migrations",
+        "CREATE UNIQUE INDEX registry_migrations_one_open_activation_per_digest
+             ON registry_internal.registry_migrations (package_digest)
+             WHERE outcome IN ('applying', 'failed')",
+    )];
+
 pub(crate) async fn install_migration_ledger(
     migration: &impl GenericClient,
     runtime_role: &SqlIdentifier,
@@ -381,9 +391,6 @@ pub(crate) async fn install_migration_ledger(
                      {statement_checksums_bounded}
                  )
              );
-             CREATE UNIQUE INDEX IF NOT EXISTS registry_migrations_one_open_activation_per_digest
-                 ON registry_internal.registry_migrations (package_digest)
-                 WHERE outcome IN ('applying', 'failed');
              CREATE TABLE IF NOT EXISTS registry_internal.registry_migration_steps (
                  activation_id uuid NOT NULL,
                  migration_ordinal integer NOT NULL CHECK (migration_ordinal >= 0),
@@ -424,6 +431,8 @@ pub(crate) async fn install_migration_ledger(
             revoke.revoke_all_on("TABLE registry_internal.registry_migration_steps"),
         ))
         .await?;
+    super::prepared_indexes::ensure_static_internal_indexes(migration, INDEXES).await?;
+    super::prepared_indexes::install_prepared_indexes_table(migration, runtime_role).await?;
     Ok(())
 }
 

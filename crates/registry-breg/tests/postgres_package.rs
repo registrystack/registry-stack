@@ -1835,7 +1835,8 @@ async fn reviewed_metadata_only_query_access_change(exact_target: bool) {
         // engine-owned DDL to roll back on a fingerprint refusal.
         migration
             .batch_execute(
-                "DROP TABLE registry_internal.registry_proposal_review_ask_form_entries;
+                "DROP TABLE registry_internal.registry_prepared_indexes;
+                 DROP TABLE registry_internal.registry_proposal_review_ask_form_entries;
                  DROP TABLE registry_internal.registry_proposal_form_entries;
                  DROP TABLE registry_internal.registry_proposal_messages;
                  ALTER TABLE registry_internal.registry_proposal_state
