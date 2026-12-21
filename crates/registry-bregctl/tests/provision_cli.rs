@@ -94,6 +94,7 @@ authentication:
 audit:
   hashKeyRef: secret:file/audit-key
   path: {audit}
+  retentionDays: 90
 cursor:
   secretRef: secret:file/cursor-key
 ",

@@ -224,6 +224,7 @@ authentication:
 audit:
   hashKeyRef: secret:file/audit-key
   path: {audit_path}
+  retentionDays: 90
 cursor:
   secretRef: secret:file/cursor-key
   maximumAgeSeconds: 300
@@ -1976,8 +1977,7 @@ fn runtime_document_identity_is_required_and_exact() {
 #[test]
 fn audit_destination_defaults_to_a_rotated_file_and_refuses_incomplete_settings() {
     use registry_platform_audit::{
-        AuditDestination, AuditDestinationKind, DEFAULT_AUDIT_RETAIN_DAYS,
-        DEFAULT_AUDIT_ROTATE_BYTES,
+        AuditDestination, AuditDestinationKind, DEFAULT_AUDIT_ROTATE_BYTES,
     };
 
     let fixture = RuntimeFixture::new();
@@ -1987,19 +1987,20 @@ fn audit_destination_defaults_to_a_rotated_file_and_refuses_incomplete_settings(
         .with_file_name("audit")
         .join("audit.jsonl");
     let path_line = format!("  path: {}\n", audit_path.display());
-    assert!(base.contains(&path_line));
+    let audit_lines = format!("{path_line}  retentionDays: 90\n");
+    assert!(base.contains(&audit_lines));
 
     let config = parse_runtime_config_with_env(&base, env_lookup, PRODUCTION_POSTURE)
-        .expect("a file destination with only a path validates");
+        .expect("a file destination with path and retentionDays validates");
     let AuditDestination::File(file) = config.audit().destination() else {
         panic!("the audit destination defaults to a file");
     };
     assert_eq!(file.path(), audit_path);
     assert_eq!(file.rotate_bytes(), DEFAULT_AUDIT_ROTATE_BYTES);
-    assert_eq!(file.retain_days(), DEFAULT_AUDIT_RETAIN_DAYS);
+    assert_eq!(file.retain_days(), 90);
 
     let tuned = base.replace(
-        &path_line,
+        &audit_lines,
         &format!("{path_line}  rotateBytes: 2097152\n  retentionDays: 7\n"),
     );
     let config = parse_runtime_config_with_env(&tuned, env_lookup, PRODUCTION_POSTURE)
@@ -2010,7 +2011,7 @@ fn audit_destination_defaults_to_a_rotated_file_and_refuses_incomplete_settings(
     assert_eq!(file.rotate_bytes(), 2_097_152);
     assert_eq!(file.retain_days(), 7);
 
-    let stdout = base.replace(&path_line, "  destination: stdout\n");
+    let stdout = base.replace(&audit_lines, "  destination: stdout\n");
     assert_eq!(
         parse_runtime_config_with_env(&stdout, env_lookup, PRODUCTION_POSTURE)
             .expect("stdout needs no path")
@@ -2022,19 +2023,23 @@ fn audit_destination_defaults_to_a_rotated_file_and_refuses_incomplete_settings(
 
     for (document, reason) in [
         (
-            base.replace(&path_line, ""),
+            base.replace(&audit_lines, ""),
             "a file destination needs a path",
+        ),
+        (
+            base.replace(&audit_lines, &path_line),
+            "a file destination needs retentionDays",
         ),
         (
             base.replace(&path_line, "  path: relative/audit.jsonl\n"),
             "the path is absolute",
         ),
         (
-            base.replace(&path_line, &format!("  destination: stdout\n{path_line}")),
+            base.replace(&audit_lines, &format!("  destination: stdout\n{path_line}")),
             "stdout refuses a file path",
         ),
         (
-            base.replace(&path_line, "  destination: stdout\n  retentionDays: 7\n"),
+            base.replace(&audit_lines, "  destination: stdout\n  retentionDays: 7\n"),
             "stdout refuses file retention",
         ),
     ] {
@@ -2047,11 +2052,11 @@ fn audit_destination_defaults_to_a_rotated_file_and_refuses_incomplete_settings(
     }
     for (document, pointer) in [
         (
-            base.replace(&path_line, &format!("{path_line}  rotateBytes: 1\n")),
+            base.replace(&audit_lines, &format!("{audit_lines}  rotateBytes: 1\n")),
             "/audit/rotateBytes",
         ),
         (
-            base.replace(&path_line, &format!("{path_line}  retentionDays: 0\n")),
+            base.replace(&audit_lines, &format!("{path_line}  retentionDays: 0\n")),
             "/audit/retentionDays",
         ),
     ] {
@@ -2062,7 +2067,7 @@ fn audit_destination_defaults_to_a_rotated_file_and_refuses_incomplete_settings(
     assert_eq!(
         refusal(
             parse_runtime_config_with_env(
-                &base.replace(&path_line, "  destination: syslog\n"),
+                &base.replace(&audit_lines, "  destination: syslog\n"),
                 env_lookup,
                 PRODUCTION_POSTURE
             )
@@ -3240,7 +3245,10 @@ fn bounds_timeouts_and_retention_are_read_under_the_shared_spellings() {
             "      attemptTimeoutMilliseconds: 5000\n",
             "      attemptTimeoutMilliseconds: 5001\n",
         )
-        .replace("cursor:\n", "  retentionDays: 7\ncursor:\n");
+        .replace(
+            "  retentionDays: 90\ncursor:\n",
+            "  retentionDays: 7\ncursor:\n",
+        );
     let current = format!(
         "{base}fieldEncryption:\n  provider:\n    type: transit\n    unixSocketPath: /run/transit/proxy.sock\n    mount: transit\n    keyName: breg-field-dek\n    attemptTimeoutMilliseconds: 5002\n\
          attachmentStorage:\n  type: s3\n  url: https://storage.example\n  bucket: test-bucket\n  region: us-east-1\n  accessKeyIdRef: secret:file/access\n  secretAccessKeyRef: secret:file/key\n  attemptTimeoutMilliseconds: 5003\n\

@@ -210,7 +210,7 @@ fn doctor_passes_a_stdout_audit_destination_without_inspecting_a_file() {
     fs::write(
         project.join("runtime.yaml"),
         runtime_document(LOCAL_SIGNER).replace(
-            "audit:\n  path: audit/evidence.jsonl\n",
+            "audit:\n  path: audit/evidence.jsonl\n  retentionDays: 90\n",
             "audit:\n  destination: stdout\n",
         ),
     )
@@ -237,15 +237,15 @@ fn doctor_passes_a_stdout_audit_destination_without_inspecting_a_file() {
 
 #[test]
 fn doctor_refuses_audit_settings_the_service_refuses() {
-    let file = "audit:\n  path: audit/evidence.jsonl\n";
+    let file = "audit:\n  path: audit/evidence.jsonl\n  retentionDays: 90\n";
     for audit in [
         "audit:\n  destination: stdout\n  path: audit/evidence.jsonl\n",
         "audit:\n  destination: stdout\n  rotateBytes: 1048576\n",
         "audit:\n  destination: stdout\n  retentionDays: 1\n",
         "audit:\n  destination: file\n",
         "audit:\n  destination: syslog\n  path: audit/evidence.jsonl\n",
-        "audit:\n  path: audit/evidence.jsonl\n  rotateBytes: 1024\n",
-        "audit:\n  path: audit/evidence.jsonl\n  rotateBytes: 4294967296\n",
+        "audit:\n  path: audit/evidence.jsonl\n  retentionDays: 90\n  rotateBytes: 1024\n",
+        "audit:\n  path: audit/evidence.jsonl\n  retentionDays: 90\n  rotateBytes: 4294967296\n",
         "audit:\n  path: audit/evidence.jsonl\n  retentionDays: 0\n",
         "audit:\n  path: audit/evidence.jsonl\n  retentionDays: 36501\n",
     ] {
@@ -809,7 +809,7 @@ const LOCAL_SIGNER: &str =
 const TRANSIT_SIGNER: &str = "signer:\n  type: transit\n  unixSocketPath: /run/registry-evidence/transit-proxy.sock\n  mount: transit\n  keyName: evidence-signing\n  keyVersion: 1\n  attemptTimeoutMilliseconds: 2000\n";
 
 fn runtime_document(signer: &str) -> String {
-    format!("package:\n  root: bundle\nsecretProviders:\n  file:\n    root: secrets\n{signer}audit:\n  path: audit/evidence.jsonl\n")
+    format!("package:\n  root: bundle\nsecretProviders:\n  file:\n    root: secrets\n{signer}audit:\n  path: audit/evidence.jsonl\n  retentionDays: 90\n")
 }
 
 fn rewrite_runtime(project: &Path, signer: &str) {

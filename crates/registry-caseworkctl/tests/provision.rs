@@ -121,7 +121,7 @@ fn deployment(urls: &DatabaseUrls<'_>) -> Deployment {
         "authentication":{"oidc":{"issuers":{"main":{"issuer":"https://identity.example.test","audience":"urn:example:casework",
             "jwksSource":{"type":"static","documentRef":"secret:file/jwks"},
             "allowedClients":["provision-test"]}}}},
-        "audit":{"path":root.join("audit.ndjson"),"hashKeyRef":"secret:file/audit-key"},
+        "audit":{"path":root.join("audit.ndjson"),"hashKeyRef":"secret:file/audit-key", "retentionDays": 90},
         "destinations":{"hooks":{"coordinator":{
             "url":"http://127.0.0.1:9300/v1/review-completions",
             "hmacSha256KeyRef":"secret:file/completion-key",

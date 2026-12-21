@@ -76,3 +76,4 @@ session:
 audit:
   hashKeyRef: secret:file/audit-key
   path: /var/lib/session/audit.jsonl
+  retentionDays: 90

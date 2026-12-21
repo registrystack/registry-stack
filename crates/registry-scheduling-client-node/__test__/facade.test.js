@@ -387,7 +387,7 @@ test('createHold carries the caller idempotency key and answers the hold', async
 
 test('mutations refuse a key outside the header grammar before any request', async (context) => {
   const calls = [];
-  for (const key of ['', 'two words', 'café', 'k'.repeat(129)]) {
+  for (const key of ['', 'two words', 'café', 'k'.repeat(257)]) {
     calls.push((scheduling) => scheduling.createHold('one-call-secret', key, ADMISSION));
     calls.push((scheduling) => scheduling.createAppointment('one-call-secret', key, { hold: HOLD_ID }));
     calls.push((scheduling) => scheduling.rescheduleAppointment(

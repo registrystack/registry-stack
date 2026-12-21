@@ -372,7 +372,8 @@ mod tests {
             },
             "audit": {
                 "hashKeyRef": "secret:file/audit-key",
-                "path": "/var/lib/breg/audit/audit.jsonl"
+                "path": "/var/lib/breg/audit/audit.jsonl",
+                "retentionDays": 90
             },
             "cursor": {
                 "secretRef": "secret:file/cursor-key"

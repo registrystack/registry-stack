@@ -71,6 +71,7 @@ secretProviders:
 audit:
   destination: file
   path: /var/lib/registry-evidence-oid4vp/audit.jsonl
+  retentionDays: 90
   hashKeyRef: secret:file/audit-hash-key
 applicantTokens:
   issuers:

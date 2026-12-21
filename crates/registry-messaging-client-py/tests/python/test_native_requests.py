@@ -269,7 +269,7 @@ class NativeRequestTests(unittest.TestCase):
         self.assertEqual(json.loads(observed["body"]), SUBMISSION)
 
     def test_submit_refuses_a_key_outside_the_header_grammar_before_io(self) -> None:
-        for key in ("", "two words", "café", "line\nbreak", "k" * 129):
+        for key in ("", "two words", "café", "line\nbreak", "k" * 257):
             with self.subTest(key=key[:12]):
                 with self.assertRaises(MessagingClientError) as raised:
                     self.client.submit("one-call-token", key, SUBMISSION)

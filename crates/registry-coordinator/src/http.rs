@@ -2048,8 +2048,9 @@ pub(crate) fn single_header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'
 }
 
 pub(crate) fn idempotency_key(headers: &HeaderMap) -> Result<&str> {
-    registry_platform_httpsec::extract_idempotency_key(headers)
-        .map_err(|_| CoordinatorError::new("start-key-invalid", "supply one bounded Idempotency-Key"))
+    registry_platform_httpsec::extract_idempotency_key(headers).map_err(|_| {
+        CoordinatorError::new("start-key-invalid", "supply one bounded Idempotency-Key")
+    })
 }
 
 async fn start(State(s): State<HttpState>, headers: HeaderMap, body: BoundedBody) -> Response {

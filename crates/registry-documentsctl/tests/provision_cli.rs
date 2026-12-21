@@ -74,6 +74,7 @@ authentication:
 audit:
   destination: file
   path: {audit}
+  retentionDays: 90
   hashKeyRef: secret:file/documents-audit-key
 storage:
   type: database

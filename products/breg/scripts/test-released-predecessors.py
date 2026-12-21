@@ -244,7 +244,7 @@ def runtime(root, database, postgres_port, package, listener=0):
                 },
                 "authorityClaims": {"principal": "registry_principal"},
             },
-            "audit": {"hashKeyRef": "secret:file/audit-key", "path": str(root / "audit.jsonl")},
+            "audit": {"hashKeyRef": "secret:file/audit-key", "path": str(root / "audit.jsonl"), "retentionDays": 90},
             "cursor": {"secretRef": "secret:file/cursor-key"},
         },
     )

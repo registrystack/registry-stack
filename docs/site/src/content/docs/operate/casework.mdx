@@ -80,6 +80,7 @@ authentication:
         scopeClaim: scope
 audit:
   path: /var/lib/registry-casework/audit/casework.ndjson
+  retentionDays: 90
   hashKeyRef: secret:file/casework-audit-key
 ```
 

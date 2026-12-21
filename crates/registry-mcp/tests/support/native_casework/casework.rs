@@ -141,7 +141,7 @@ impl Casework {
                         }
                     }
                 }},
-                "audit":{"path":audit_path,"hashKeyRef":"secret:file/audit-key"},
+                "audit":{"path":audit_path,"hashKeyRef":"secret:file/audit-key", "retentionDays": 90},
                 "contextProviders":{"facility-registry":{
                     "baseUrl":breg_origin.as_str(),"statusProfile":"casework-review-status","tokenEndpoint":issuer.token_endpoint(),
                     "clientAssertionAudience":issuer.issuer(),

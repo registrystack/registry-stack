@@ -35,4 +35,5 @@ providers:
 audit:
   destination: file
   path: /var/lib/messaging/audit.jsonl
+  retentionDays: 90
   hashKeyRef: secret:file/audit-key
