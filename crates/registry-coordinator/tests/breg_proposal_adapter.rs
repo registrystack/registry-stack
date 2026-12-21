@@ -980,6 +980,7 @@ async fn each_follow_turns_the_current_proposal_into_the_contract_observation() 
         value["turn"] = json!("party");
         value
     };
+    let changes_requested = decided(returned_to_party.clone(), "changes-requested");
     let unassigned = {
         let mut value = proposal("submitted", 1, 3);
         value["turn"] = json!("nobody");
@@ -993,6 +994,11 @@ async fn each_follow_turns_the_current_proposal_into_the_contract_observation() 
     let another_actions = {
         let mut value = proposal("submitted", 1, 3);
         value["actionId"] = json!("another-action");
+        value
+    };
+    let unknown_blocked = {
+        let mut value = package_blocked(1);
+        value["blockedReason"] = json!("unknown-block");
         value
     };
     let cases: Vec<(&str, Current, [&str; 3])> = vec![
@@ -1023,6 +1029,31 @@ async fn each_follow_turns_the_current_proposal_into_the_contract_observation() 
             ["pending", "pending", "settled \"returned\""],
         ),
         (
+            "changes requested",
+            Current::Proposal(changes_requested),
+            ["pending", "pending", "settled \"returned\""],
+        ),
+        (
+            "pending scheduled retry",
+            Current::Proposal(retry_progress(1, "nobody", "pending", "dependency-outage")),
+            ["pending"; 3],
+        ),
+        (
+            "applying scheduled retry",
+            Current::Proposal(retry_progress(1, "nobody", "applying", "lease-expired")),
+            ["pending"; 3],
+        ),
+        (
+            "pending retry on party turn",
+            Current::Proposal(retry_progress(1, "party", "pending", "dependency-outage")),
+            ["pending", "pending", "settled \"returned\""],
+        ),
+        (
+            "applying retry newer submission",
+            Current::Proposal(retry_progress(2, "nobody", "applying", "lease-expired")),
+            ["pending", "pending", "settled \"returned\""],
+        ),
+        (
             "draft",
             Current::Proposal(proposal("draft", 1, 3)),
             ["pending", "pending", "settled \"returned\""],
@@ -1036,6 +1067,86 @@ async fn each_follow_turns_the_current_proposal_into_the_contract_observation() 
             "hand-off refused",
             Current::Proposal(refused_handoff),
             ["pending", "pending", "hold proposal-handoff-refused"],
+        ),
+        (
+            "package-blocked party",
+            Current::Proposal(package_blocked(1)),
+            ["hold proposal-package-changed"; 3],
+        ),
+        (
+            "package-blocked approved",
+            Current::Proposal(decided(package_blocked(1), "approved")),
+            ["hold proposal-package-changed"; 3],
+        ),
+        (
+            "package-blocked status only",
+            Current::Proposal(app_blocked(1, "party", "package-changed", "rebase", false)),
+            ["hold proposal-package-changed"; 3],
+        ),
+        (
+            "package-blocked newer submission",
+            Current::Proposal(package_blocked(2)),
+            ["hold proposal-package-changed"; 3],
+        ),
+        (
+            "application-refused blocked",
+            Current::Proposal(app_blocked(
+                1,
+                "party",
+                "application-refused",
+                "revise",
+                false,
+            )),
+            ["hold proposal-application-blocked"; 3],
+        ),
+        (
+            "attempts-exhausted blocked",
+            Current::Proposal(app_blocked(
+                1,
+                "party",
+                "attempts-exhausted",
+                "correct-input",
+                true,
+            )),
+            ["hold proposal-application-blocked"; 3],
+        ),
+        (
+            "dependency-outage blocked",
+            Current::Proposal(app_blocked(
+                1,
+                "official",
+                "dependency-outage",
+                "retry",
+                true,
+            )),
+            ["hold proposal-application-blocked"; 3],
+        ),
+        (
+            "target-outside-party blocked",
+            Current::Proposal(app_blocked(
+                1,
+                "party",
+                "target-outside-party",
+                "cancel",
+                true,
+            )),
+            ["hold proposal-application-blocked"; 3],
+        ),
+        (
+            "application-blocked newer submission",
+            Current::Proposal(app_blocked(
+                2,
+                "party",
+                "application-refused",
+                "correct-input",
+                true,
+            )),
+            ["hold proposal-application-blocked"; 3],
+        ),
+        (
+            "unknown blockedReason",
+            Current::Proposal(unknown_blocked),
+            ["hold invalid-response"; 3],
         ),
         (
             "401",
@@ -1194,6 +1305,15 @@ async fn a_settled_follow_carries_the_decision_and_the_disclosed_input() {
     fixture.issuer.stop().await;
 }
 
+fn seen(state: &str, turn: &str, refusal: Option<&str>) -> ProposalObservation {
+    ProposalObservation {
+        state: state.into(),
+        turn: Some(turn.into()),
+        submission_version: 1,
+        handoff_refusal: refusal.map(Into::into),
+    }
+}
+
 /// Every read BReg answers records what the Proposal showed, so the wait can
 /// keep it; a read BReg refuses or conceals records nothing.
 #[tokio::test]
@@ -1203,12 +1323,6 @@ async fn each_answered_follow_read_records_what_the_proposal_showed() {
         let mut value = proposal("submitted", 1, 3);
         value["handoffRefusal"] = json!({"code":"review.initiator-required"});
         value
-    };
-    let seen = |state: &str, turn: &str, refusal: Option<&str>| ProposalObservation {
-        state: state.into(),
-        turn: Some(turn.into()),
-        submission_version: 1,
-        handoff_refusal: refusal.map(Into::into),
     };
     let cases: Vec<(Current, Operation, Option<ProposalObservation>, &str)> = vec![
         (
@@ -1296,5 +1410,262 @@ async fn proposal_get_uses_the_separate_metadata_budget_and_retains_its_business
         .unwrap()
         .iter()
         .all(|request| request.method == "GET"));
+    fixture.issuer.stop().await;
+}
+
+const PROPOSAL_FOLLOWS: [Operation; 3] = [
+    Operation::ReadProposal,
+    Operation::StartProposal,
+    Operation::SubmitProposal,
+];
+
+async fn follow_first_version(fixture: &Fixture, operation: Operation) -> CompletionObservation {
+    let (request, accepted) = match operation {
+        Operation::ReadProposal => (
+            command(operation, json!({"proposalId": ID}), None),
+            receipt("submitted", 1),
+        ),
+        Operation::StartProposal => (
+            command(operation, start_input(), Some(KEY)),
+            receipt("draft", 1),
+        ),
+        Operation::SubmitProposal => (
+            command(operation, start_input(), Some(KEY)),
+            receipt("submitted", 1),
+        ),
+        _ => unreachable!("only Proposal follows"),
+    };
+    fixture
+        .adapters
+        .observe_completion(&request, &accepted, &completion())
+        .await
+}
+
+fn submitted_status(version: u32, turn: &str, status: &str, application_status: Value) -> Value {
+    let mut document = proposal("submitted", version, 3);
+    document["turn"] = json!(turn);
+    document["status"] = json!(status);
+    document["applicationStatus"] = application_status;
+    document
+}
+
+fn package_blocked(version: u32) -> Value {
+    let mut document = app_blocked(version, "party", "package-changed", "rebase", false);
+    document["blockedReason"] = json!("package-changed");
+    document
+}
+
+fn app_blocked(version: u32, turn: &str, reason: &str, recovery: &str, automatic: bool) -> Value {
+    let mut status = json!({
+        "mode": if automatic { "automatic" } else { "manual" },
+        "state": "blocked",
+        "reason": reason,
+        "recovery": recovery
+    });
+    if automatic {
+        status["automaticRetry"] = json!({
+            "scheduled": false,
+            "attempts": if reason == "attempts-exhausted" { 3 } else { 1 },
+            "maximumAttempts": 3
+        });
+    }
+    let stage = if turn == "party" {
+        "awaiting-party"
+    } else {
+        "approved"
+    };
+    submitted_status(version, turn, stage, status)
+}
+
+fn retry_progress(version: u32, turn: &str, state: &str, reason: &str) -> Value {
+    let stage = if state == "applying" {
+        "processing"
+    } else {
+        "approved"
+    };
+    decided(
+        submitted_status(
+            version,
+            turn,
+            stage,
+            json!({
+                "mode": "automatic",
+                "state": state,
+                "reason": reason,
+                "recovery": "retry",
+                "automaticRetry": {"scheduled": true, "attempts": 1, "maximumAttempts": 3}
+            }),
+        ),
+        "approved",
+    )
+}
+
+#[tokio::test]
+async fn blocked_proposal_reads_and_observations_preserve_contract_payloads() {
+    use registry_breg_client::{
+        BRegProposal, BRegProposalApplicationReason, BRegProposalApplicationState,
+    };
+
+    let fixture = Fixture::start().await;
+    let initial = command(Operation::ReadProposal, json!({"proposalId": ID}), None);
+
+    for (case, document, version, marker, reason, expected_code) in [
+        (
+            "package-changed marker",
+            package_blocked(1),
+            1_u32,
+            Some("package-changed"),
+            BRegProposalApplicationReason::PackageChanged,
+            "proposal-package-changed",
+        ),
+        (
+            "package-changed status only v2",
+            app_blocked(2, "party", "package-changed", "rebase", false),
+            2_u32,
+            None,
+            BRegProposalApplicationReason::PackageChanged,
+            "proposal-package-changed",
+        ),
+        (
+            "application-refused manual",
+            app_blocked(1, "party", "application-refused", "revise", false),
+            1_u32,
+            None,
+            BRegProposalApplicationReason::ApplicationRefused,
+            "proposal-application-blocked",
+        ),
+        (
+            "attempts-exhausted automatic v2",
+            app_blocked(2, "party", "attempts-exhausted", "correct-input", true),
+            2_u32,
+            None,
+            BRegProposalApplicationReason::AttemptsExhausted,
+            "proposal-application-blocked",
+        ),
+    ] {
+        let parsed = BRegProposal::from_slice(&serde_json::to_vec(&document).unwrap())
+            .unwrap_or_else(|_| panic!("{case}: client refused fixture"));
+        assert_eq!(parsed.blocked_reason(), marker, "{case}");
+        assert_eq!(
+            parsed.application_status().map(|s| (s.state, s.reason)),
+            Some((BRegProposalApplicationState::Blocked, Some(reason))),
+            "{case}"
+        );
+        fixture.answer(Current::Proposal(document));
+        for caller in [AttemptCaller::Service, party_lease(1)] {
+            assert!(
+                matches!(
+                    fixture
+                        .adapters
+                        .call_attempt_as(&initial, None, false, caller)
+                        .await,
+                    CallOutcome::Refused { code } if code == expected_code
+                ),
+                "{case}: initial read must hold with {expected_code}"
+            );
+        }
+        let expected_obs = ProposalObservation {
+            state: "submitted".into(),
+            turn: Some("party".into()),
+            submission_version: u64::from(version),
+            handoff_refusal: None,
+        };
+        for operation in PROPOSAL_FOLLOWS {
+            let CompletionObservation::Followed {
+                proposal: observed,
+                read,
+            } = follow_first_version(&fixture, operation).await
+            else {
+                panic!("{case}: missing observation for {operation:?}");
+            };
+            assert_eq!(observed, expected_obs, "{case}: {operation:?}");
+            assert!(
+                matches!(read.as_ref(), CompletionObservation::Hold { code } if code == expected_code),
+                "{case}: expected {expected_code} for {operation:?}, got {}",
+                describe(read.as_ref())
+            );
+        }
+    }
+
+    // Active scheduled retries succeed on initial read and preserve observation.
+    let retry_doc = retry_progress(1, "nobody", "pending", "dependency-outage");
+    assert!(BRegProposal::from_slice(&serde_json::to_vec(&retry_doc).unwrap()).is_ok());
+    fixture.answer(Current::Proposal(retry_doc));
+    assert!(matches!(
+        fixture.adapters.call(&initial).await,
+        CallOutcome::Success(value) if value == receipt("submitted", 1)
+    ));
+    let CompletionObservation::Followed {
+        proposal: observed,
+        read,
+    } = follow_first_version(&fixture, Operation::StartProposal).await
+    else {
+        panic!("pending retry: missing observation");
+    };
+    assert_eq!(observed, seen("submitted", "nobody", None));
+    assert!(matches!(
+        read.as_ref(),
+        CompletionObservation::Pending { retry_after: None }
+    ));
+
+    // Real human changes-requested return preserves its disclosed decision payload.
+    let mut changes_requested = proposal("submitted", 1, 3);
+    changes_requested["turn"] = json!("party");
+    changes_requested["status"] = json!("awaiting-party");
+    let changes_requested = decided(changes_requested, "changes-requested");
+    let expected_returned = json!({
+        "outcome": "returned",
+        "proposalId": ID,
+        "submissionVersion": 1,
+        "actionRevision": FINGERPRINT,
+        "decision": changes_requested["decision"].clone(),
+        "input": {"label": "Original"}
+    });
+    fixture.answer(Current::Proposal(changes_requested));
+    assert!(matches!(
+        fixture.adapters.call(&initial).await,
+        CallOutcome::Success(value) if value == receipt("submitted", 1)
+    ));
+    let CompletionObservation::Followed {
+        proposal: observed,
+        read,
+    } = follow_first_version(&fixture, Operation::SubmitProposal).await
+    else {
+        panic!("changes-requested: missing observation");
+    };
+    assert_eq!(observed, seen("submitted", "party", None));
+    assert!(matches!(
+        read.as_ref(),
+        CompletionObservation::Settled(value) if value == &expected_returned
+    ));
+
+    for (outcome, document) in [
+        ("applied", decided(proposal("applied", 1, 4), "approved")),
+        ("rejected", decided(proposal("rejected", 1, 4), "rejected")),
+        ("cancelled", proposal("cancelled", 1, 4)),
+    ] {
+        fixture.answer(Current::Proposal(document));
+        assert!(
+            matches!(
+                fixture.adapters.call(&initial).await,
+                CallOutcome::Success(value) if value == receipt(outcome, 1)
+            ),
+            "initial read for terminal {outcome}"
+        );
+    }
+
+    let mut unknown = package_blocked(1);
+    unknown["blockedReason"] = json!("unknown-block");
+    assert!(BRegProposal::from_slice(&serde_json::to_vec(&unknown).unwrap()).is_err());
+    fixture.answer(Current::Proposal(unknown));
+    for caller in [AttemptCaller::Service, party_lease(1)] {
+        assert!(matches!(
+            fixture
+                .adapters
+                .call_attempt_as(&initial, None, false, caller)
+                .await,
+            CallOutcome::Refused { code } if code == "invalid-response"
+        ));
+    }
     fixture.issuer.stop().await;
 }
