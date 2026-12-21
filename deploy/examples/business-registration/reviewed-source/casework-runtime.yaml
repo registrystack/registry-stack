@@ -25,6 +25,7 @@ authentication:
         allowedClients: [staff, review-admin, registry-producer]
 audit:
   path: /var/lib/casework/audit.jsonl
+  retentionDays: 90
   hashKeyRef: secret:file/audit-key
 # Casework uses the review door for human disclosure and the direct BReg
 # address for service-identity status reads.

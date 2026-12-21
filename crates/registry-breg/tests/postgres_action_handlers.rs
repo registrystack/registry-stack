@@ -1761,7 +1761,7 @@ fn event_destinations(
             },
             "authorityClaims":{"principal":"registry_principal", "purpose":"purpose"}
         },
-        "audit":{"hashKeyRef":"secret:file/audit-key","path":root.join("audit").join("audit.jsonl")},
+        "audit":{"hashKeyRef":"secret:file/audit-key","path":root.join("audit").join("audit.jsonl"), "retentionDays": 90},
         "cursor":{"secretRef":"secret:file/cursor-key", "maximumAgeSeconds":300},
         "destinations":{"hooks":{"person-events":{
             "origin":"https://consumer.example/", "path":"/events", "networkProfile":"production-https", "dnsFamily":"dual-stack-strict",

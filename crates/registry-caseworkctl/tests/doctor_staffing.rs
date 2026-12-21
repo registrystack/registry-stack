@@ -82,7 +82,7 @@ async fn deployment(policy_edit: impl FnOnce(&mut Value), issuer: Value) -> Depl
         "secretProviders":{"file":{"root":secrets}},
         "database":{"runtimeUrlRef":"secret:file/database","migrationUrlRef":"secret:file/database","transport": "loopback-plaintext"},
         "authentication":{"oidc":{"issuers":{"main":issuer}}},
-        "audit":{"path":root_path.join("audit.ndjson"),"hashKeyRef":"secret:file/audit-key"}
+        "audit":{"path":root_path.join("audit.ndjson"),"hashKeyRef":"secret:file/audit-key", "retentionDays": 90}
     });
     let runtime = root_path.join("runtime.yaml");
     fs::write(&runtime, serde_norway::to_string(&config).unwrap()).unwrap();

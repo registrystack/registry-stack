@@ -105,7 +105,7 @@ a `secret:` reference. Key settings (see the
 | `contentVerification` | `type: http` (`url`, `authorizationRef`, `policyId`). `type: disabled` works only on a development loopback listener. |
 | `destinations.hooks` | One entry per hook `destinationId` (`url`, `hmacSha256KeyRef`, optional `previousHmacSha256KeyRef`). See [Events](#events). |
 | `retention.receiptRetentionDays` and `retention.hookPayloadRetentionDays` | Idempotency window (default 7 days) and event-delivery retention (1 to 30 days, default 7). |
-| `audit.rotateBytes` and `audit.retentionDays` | File journal rotation size (default 100 MiB) and sealed-file retention (default 90 days). Ship audit logs off the host before deletion. |
+| `audit.rotateBytes` and `audit.retentionDays` | File journal rotation size (default 100 MiB) and sealed-file retention (required for `destination: file`, 1 to 36,500 days). Ship audit logs off the host before deletion. |
 
 Uploads, downloads, and verification attempts buffer whole versions in memory under one shared
 256 MiB transfer budget (or `storage.maximumDocumentBytes` if larger). Hashing and copy overhead

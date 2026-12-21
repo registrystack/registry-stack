@@ -530,7 +530,7 @@ class NativeRequestTests(unittest.TestCase):
 
     def test_mutations_refuse_a_key_outside_the_header_grammar_before_io(self) -> None:
         calls = []
-        for key in ("", "two words", "café", "line\nbreak", "k" * 129):
+        for key in ("", "two words", "café", "line\nbreak", "k" * 257):
             calls.append(lambda key=key: self.client.create_hold("one-call-token", key, ADMISSION))
             calls.append(lambda key=key: self.client.create_appointment("one-call-token", key, {"hold": HOLD_ID}))
             calls.append(lambda key=key: self.client.reschedule_appointment(

@@ -2378,7 +2378,7 @@ class EvidencePackageTest(unittest.TestCase):
                     "sourceExtracts": {"record-status": {
                         "path": str(evidence.work / "record-status.sqlite")}},
                     "authority": {"root": str(authority)},
-                    "audit": {"path": str(evidence.audit / "evidence.jsonl")}})
+                    "audit": {"path": str(evidence.audit / "evidence.jsonl"), "retentionDays": 90}})
                 (candidate / "compiled-authority.yaml").write_text("complete authority")
                 return unittest.mock.Mock(stdout="")
             if args[:2] == ("authority", "history"):
@@ -2482,7 +2482,7 @@ class EvidencePackageTest(unittest.TestCase):
                                           "accessTokenType": "at+jwt"}}
         target = {"authentication": {"oidc": oidc}, "listener": {"bind": "127.0.0.1:1"},
                   "package": {"root": str(evidence.installed / "bundle")},
-                  "audit": {"path": str(evidence.audit / "evidence.jsonl")},
+                  "audit": {"path": str(evidence.audit / "evidence.jsonl"), "retentionDays": 90},
                   "authority": "authority.yaml", "connections": {"source": {}},
                   "secretProviders": {"file": {"root": str(evidence.project / ".generated/secrets")}}}
         profile = "selectorProfile" if legacy else "lookup"

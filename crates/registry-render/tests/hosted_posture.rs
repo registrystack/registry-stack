@@ -50,6 +50,7 @@ authentication:
           documentRef: secret:file/jwks.json
 audit:
   path: /var/lib/render/audit/render.jsonl
+  retentionDays: 90
 ",
             package.display(),
             root.path().display()

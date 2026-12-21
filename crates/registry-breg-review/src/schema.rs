@@ -92,7 +92,10 @@ fn set_audit_destination_constraints(schema: &mut Value) {
                 ]}
             }),
         );
-        audit.insert("else".to_owned(), json!({"required": ["path", "retentionDays"]}));
+        audit.insert(
+            "else".to_owned(),
+            json!({"required": ["path", "retentionDays"]}),
+        );
     }
 }
 
@@ -322,23 +325,23 @@ mod tests {
                 false,
             ),
             (
-                "path: /var/lib/breg-review/audit.jsonl\n",
-                "path: /var/lib/breg-review/audit.jsonl\nrateLimits:\n  perCitizen: { requestsPerMinute: 1000000, burst: 1 }\n",
+                "path: /var/lib/breg-review/audit.jsonl\n  retentionDays: 90\n",
+                "path: /var/lib/breg-review/audit.jsonl\n  retentionDays: 90\nrateLimits:\n  perCitizen: { requestsPerMinute: 1000000, burst: 1 }\n",
                 true,
             ),
             (
-                "path: /var/lib/breg-review/audit.jsonl\n",
-                "path: /var/lib/breg-review/audit.jsonl\nrateLimits:\n  perCitizen: { requestsPerMinute: 1000001, burst: 1 }\n",
+                "path: /var/lib/breg-review/audit.jsonl\n  retentionDays: 90\n",
+                "path: /var/lib/breg-review/audit.jsonl\n  retentionDays: 90\nrateLimits:\n  perCitizen: { requestsPerMinute: 1000001, burst: 1 }\n",
                 false,
             ),
             (
-                "path: /var/lib/breg-review/audit.jsonl\n",
-                "path: /var/lib/breg-review/audit.jsonl\nsession:\n  signInLifetimeSeconds: 59\n",
+                "path: /var/lib/breg-review/audit.jsonl\n  retentionDays: 90\n",
+                "path: /var/lib/breg-review/audit.jsonl\n  retentionDays: 90\nsession:\n  signInLifetimeSeconds: 59\n",
                 false,
             ),
             (
-                "path: /var/lib/breg-review/audit.jsonl\n",
-                "path: /var/lib/breg-review/audit.jsonl\nsession:\n  maximumLifetimeSeconds: 86400\n",
+                "path: /var/lib/breg-review/audit.jsonl\n  retentionDays: 90\n",
+                "path: /var/lib/breg-review/audit.jsonl\n  retentionDays: 90\nsession:\n  maximumLifetimeSeconds: 86400\n",
                 true,
             ),
         ] {

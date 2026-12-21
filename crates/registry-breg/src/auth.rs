@@ -2091,10 +2091,14 @@ mod tests {
             .expect("payload"),
         );
         let signing_input = format!("{header}.{payload}");
-        let signature = URL_SAFE_NO_PAD
-            .encode(registry_platform_crypto::sign(signing_input.as_bytes(), &private).expect("sign"));
+        let signature = URL_SAFE_NO_PAD.encode(
+            registry_platform_crypto::sign(signing_input.as_bytes(), &private).expect("sign"),
+        );
         let token = format!("{signing_input}.{signature}");
         let refusal = issuer_set.verify(&token).await.expect_err("must refuse");
-        assert!(matches!(refusal.error, OidcError::AssertionIssuerNotAllowed));
+        assert!(matches!(
+            refusal.error,
+            OidcError::AssertionIssuerNotAllowed
+        ));
     }
 }

@@ -197,7 +197,7 @@ impl Scheduling {
                     "scopeClaim":"scope","allowedClients":[CLIENT],
                     "jwksSource":{"type":"static","documentRef":"secret:file/jwks"}}}}},
                 "taskGrantStatus":"unchecked-final-fifteen-minutes",
-                "audit":{"destination":"file","path":root.path().join("audit/scheduling.ndjson"),"hashKeyRef":"secret:file/audit-key"},
+                "audit":{"destination":"file","path":root.path().join("audit/scheduling.ndjson"),"hashKeyRef":"secret:file/audit-key", "retentionDays": 90},
                 "destinations":destinations,
                 "retention":{"receiptRetentionDays":7,"claimOwnerRetentionDays":7,"hookPayloadRetentionDays":7}
             }))

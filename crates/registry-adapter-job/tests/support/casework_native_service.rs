@@ -292,7 +292,7 @@ impl Casework {
                     "allowedClients": [PRODUCER_CLIENT, STAFF_CLIENT, ADMIN_CLIENT],
                     "jwksSource": {"type": "static", "documentRef": "secret:file/jwks"}
                 }}}},
-                "audit": {"path": root.path().join("audit.ndjson"), "hashKeyRef": "secret:file/audit-key"},
+                "audit": {"path": root.path().join("audit.ndjson"), "hashKeyRef": "secret:file/audit-key", "retentionDays": 90},
                 "contextProviders": {},
                 "destinations": {"hooks": {"coordinator": {
                     "url": format!("{coordinator_origin}/v1/review-completions"),

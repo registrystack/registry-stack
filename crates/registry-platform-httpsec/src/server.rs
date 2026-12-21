@@ -47,7 +47,10 @@ pub fn single_header<'a>(
     if values.next().is_some() {
         return Err(SingleHeaderError::Duplicate);
     }
-    first.to_str().map(Some).map_err(|_| SingleHeaderError::InvalidUtf8)
+    first
+        .to_str()
+        .map(Some)
+        .map_err(|_| SingleHeaderError::InvalidUtf8)
 }
 
 /// Why an `Idempotency-Key` header was refused.
@@ -1493,23 +1496,50 @@ mod tests {
         let headers = |values: &[&str]| {
             let mut map = HeaderMap::new();
             for value in values {
-                map.append(IDEMPOTENCY_KEY_HEADER, HeaderValue::from_str(value).unwrap());
+                map.append(
+                    IDEMPOTENCY_KEY_HEADER,
+                    HeaderValue::from_str(value).unwrap(),
+                );
             }
             map
         };
-        assert_eq!(extract_idempotency_key(&HeaderMap::new()), Err(IdempotencyKeyError::Missing));
+        assert_eq!(
+            extract_idempotency_key(&HeaderMap::new()),
+            Err(IdempotencyKeyError::Missing)
+        );
         assert_eq!(optional_idempotency_key(&HeaderMap::new()), Ok(None));
         assert_eq!(extract_idempotency_key(&headers(&["a"])), Ok("a"));
         let max = "k".repeat(MAXIMUM_IDEMPOTENCY_KEY_BYTES);
         assert_eq!(extract_idempotency_key(&headers(&[&max])), Ok(max.as_str()));
-        assert_eq!(extract_idempotency_key(&headers(&["a,b;c=1"])), Ok("a,b;c=1"));
-        assert_eq!(extract_idempotency_key(&headers(&[""])), Err(IdempotencyKeyError::Invalid));
+        assert_eq!(
+            extract_idempotency_key(&headers(&["a,b;c=1"])),
+            Ok("a,b;c=1")
+        );
+        assert_eq!(
+            extract_idempotency_key(&headers(&[""])),
+            Err(IdempotencyKeyError::Invalid)
+        );
         let too_long = "k".repeat(MAXIMUM_IDEMPOTENCY_KEY_BYTES + 1);
-        assert_eq!(extract_idempotency_key(&headers(&[&too_long])), Err(IdempotencyKeyError::Invalid));
-        assert_eq!(extract_idempotency_key(&headers(&["has space"])), Err(IdempotencyKeyError::Invalid));
-        assert_eq!(extract_idempotency_key(&headers(&["a", "a"])), Err(IdempotencyKeyError::Duplicate));
+        assert_eq!(
+            extract_idempotency_key(&headers(&[&too_long])),
+            Err(IdempotencyKeyError::Invalid)
+        );
+        assert_eq!(
+            extract_idempotency_key(&headers(&["has space"])),
+            Err(IdempotencyKeyError::Invalid)
+        );
+        assert_eq!(
+            extract_idempotency_key(&headers(&["a", "a"])),
+            Err(IdempotencyKeyError::Duplicate)
+        );
         let mut non_utf8 = HeaderMap::new();
-        non_utf8.insert(IDEMPOTENCY_KEY_HEADER, HeaderValue::from_bytes(&[0xff]).unwrap());
-        assert_eq!(extract_idempotency_key(&non_utf8), Err(IdempotencyKeyError::Invalid));
+        non_utf8.insert(
+            IDEMPOTENCY_KEY_HEADER,
+            HeaderValue::from_bytes(&[0xff]).unwrap(),
+        );
+        assert_eq!(
+            extract_idempotency_key(&non_utf8),
+            Err(IdempotencyKeyError::Invalid)
+        );
     }
 }

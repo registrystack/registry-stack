@@ -1106,7 +1106,7 @@ async fn configured_completion_worker_retries_a_development_response() {
                 "allowedClients": ["test-client"],
                 "jwksSource": {"type": "static", "documentRef": "secret:file/issuer-jwks"}
             }}}},
-            "audit": {"path": root.path().join("audit.ndjson"), "hashKeyRef": "secret:file/audit"},
+            "audit": {"path": root.path().join("audit.ndjson"), "hashKeyRef": "secret:file/audit", "retentionDays": 90},
             "destinations": {"hooks": {"registry-completion": {
                 "url": format!("http://{receiver_address}/completion"),
                 "hmacSha256KeyRef": "secret:file/hook",

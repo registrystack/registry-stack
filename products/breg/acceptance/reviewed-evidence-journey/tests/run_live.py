@@ -222,8 +222,7 @@ def breg_runtime(h, name, package, origin, casework):
         },
         "audit": {
             "hashKeyRef": "secret:file/audit-key",
-            "path": str(h.output / (name + "-audit/audit.jsonl")),
-        },
+            "path": str(h.output / (name + "-audit/audit.jsonl")), "retentionDays": 90},
         "cursor": {"secretRef": "secret:file/cursor-key", "maximumAgeSeconds": 300},
         "destinations": {
             "hooks": {
@@ -379,7 +378,7 @@ def activate_casework(h, source_package, source, origin):
                 }
             }
         },
-        "audit": {"path": str(h.output / "review-audit/audit.ndjson"), "hashKeyRef": "secret:file/audit-key"},
+        "audit": {"path": str(h.output / "review-audit/audit.ndjson"), "hashKeyRef": "secret:file/audit-key", "retentionDays": 90},
         "contextProviders": {
             "registry": {
                 "humanSourceAuthentication": {"audience": "urn:journey:breg"},

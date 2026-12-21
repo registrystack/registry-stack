@@ -173,6 +173,7 @@ service:
 audit:
   destination: file
   path: /var/lib/breg-mcp/audit/audit.jsonl
+  retentionDays: 90
   hashKeyRef: secret:file/audit-key
 rateLimits:
   perCitizen:
@@ -221,6 +222,7 @@ registry:
 audit:
   destination: file
   path: /var/lib/breg-review/audit/audit.jsonl
+  retentionDays: 90
   hashKeyRef: secret:file/audit-key
 ```
 

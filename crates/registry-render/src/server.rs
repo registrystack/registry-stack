@@ -3890,7 +3890,7 @@ pub(crate) mod tests {
         std::fs::write(
             &runtime_path,
             format!(
-                "apiVersion: {}\nkind: {}\nlistener:\n  bind: {}:0\npackage:\n  root: {}\nsecretProviders:\n  file:\n    root: {}\nauthentication:\n{authentication}\naudit:\n  path: {}\n",
+                "apiVersion: {}\nkind: {}\nlistener:\n  bind: {}:0\npackage:\n  root: {}\nsecretProviders:\n  file:\n    root: {}\nauthentication:\n{authentication}\naudit:\n  path: {}\n  retentionDays: 90\n",
                 crate::runtime::RUNTIME_API_VERSION,
                 crate::runtime::RUNTIME_KIND,
                 std::net::Ipv4Addr::LOCALHOST,

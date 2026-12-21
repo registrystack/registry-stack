@@ -461,7 +461,7 @@ fn refused_requests_change_nothing() {
 
         let no_key = operator.post(SUSPENSIONS_ROUTE).json(&body).await;
         assert_eq!(no_key.status_code(), 400);
-        assert_eq!(problem_code(&no_key), "evidence.invalid-request");
+        assert_eq!(problem_code(&no_key), "idempotency.key-invalid");
         let not_json = operator
             .post(SUSPENSIONS_ROUTE)
             .add_header("idempotency-key", "k-2")

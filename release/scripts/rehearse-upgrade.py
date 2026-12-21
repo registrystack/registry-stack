@@ -1244,7 +1244,7 @@ class Messaging:
                          database_ca_bundle_key(side.release): "secret:file/postgres-ca.pem"},
             "authentication": {"oidc": oidc},
             "audit": {"path": str(self.audit / MESSAGING_AUDIT),
-                      "hashKeyRef": "secret:file/messaging-audit-key"},
+                      "hashKeyRef": "secret:file/messaging-audit-key", "retentionDays": 90},
         })
 
     def rename_database_ca_bundle(self, side: Side) -> None:
@@ -2093,7 +2093,7 @@ def rehearse_casework(work: Path, keys: Keys, postgres: Postgres, old: Side, new
                      "migrationUrlRef": "secret:file/migration-database-url",
                      "caBundleRef": "secret:file/postgres-ca.pem"},
         "audit": {"path": str(audit),
-                  "hashKeyRef": "secret:file/audit-key"},
+                  "hashKeyRef": "secret:file/audit-key", "retentionDays": 90},
         "authentication": {"oidc": {"issuers": {"main": {
             "issuer": issuer, "audience": audience,
             "allowedClients": ["requester", "administrator", "staff"], "scopeClaim": "scope",
@@ -2257,7 +2257,7 @@ def rehearse_scheduling(work: Path, keys: Keys, postgres: Postgres, old: Side, n
             }}}},
             "taskGrantStatus": "unchecked-final-fifteen-minutes",
             "audit": {"path": str(work / "scheduling-audit.ndjson"),
-                      "hashKeyRef": "secret:file/audit-key"},
+                      "hashKeyRef": "secret:file/audit-key", "retentionDays": 90},
             "retention": {},
             "destinations": {"hooks": {}},
         })

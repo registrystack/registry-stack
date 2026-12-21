@@ -187,6 +187,7 @@ def activate(ctl, root, address, admin, port):
                 audit=dict(
                     hashKeyRef=secret(name + "-audit", secrets.token_hex(32)),
                     path=str(root / f"{name}-audit.jsonl"),
+                    retentionDays=90,
                 ),
                 cursor=dict(secretRef=secret(name + "-cursor", secrets.token_hex(32))),
             ),

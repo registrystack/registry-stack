@@ -449,7 +449,7 @@ def cmd_breg_runtime(args: argparse.Namespace) -> None:
             },
             "authorityClaims": {"principal": "sub", "purpose": "registry_purpose"},
         },
-        "audit": {"hashKeyRef": "secret:file/comp-breg-audit-key", "path": args.audit},
+        "audit": {"hashKeyRef": "secret:file/comp-breg-audit-key", "path": args.audit, "retentionDays": 90},
         "cursor": {"secretRef": "secret:file/comp-breg-cursor-key"},
     }
     if args.with_review:
@@ -646,7 +646,7 @@ def cmd_casework_runtime(args: argparse.Namespace) -> None:
                 }
             }
         },
-        "audit": {"path": args.audit, "hashKeyRef": "secret:file/comp-casework-audit-key"},
+        "audit": {"path": args.audit, "hashKeyRef": "secret:file/comp-casework-audit-key", "retentionDays": 90},
         "contextProviders": {
             "applications": {
                 "baseUrl": f"http://127.0.0.1:{args.breg_port}",
@@ -860,8 +860,7 @@ def cmd_scheduling_runtime(args: argparse.Namespace) -> None:
         "audit": {
             "destination": "file",
             "path": args.audit,
-            "hashKeyRef": "secret:file/comp-sched-audit-key",
-        },
+            "hashKeyRef": "secret:file/comp-sched-audit-key", "retentionDays": 90},
         "destinations": {
             "hooks": {
                 "appointment-events": {

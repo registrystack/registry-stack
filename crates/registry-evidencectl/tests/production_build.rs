@@ -2395,7 +2395,7 @@ fn target_document() -> Value {
         "secretProviders":{"file":{"root":"/run/secrets/evidence"}},
         "signer":{"type":"transit","algorithm":"ES256","publicJwkFile":"public-keys/active.jwk.json","unixSocketPath":"/run/registry-evidence/transit-proxy.sock","mount":"transit","keyName":"evidence-signing","keyVersion":7,"attemptTimeoutMilliseconds":2000},
         "listener":{"bind":"127.0.0.1:8080","tlsTermination":"operator-controlled-upstream","trustProxyIdentityHeaders":false,"maximumRequestBytes":65536,"maximumConcurrentRequests":8,"requestTimeoutMilliseconds":10000,"shutdownGraceMilliseconds":10000},
-        "audit":{"path":"/var/lib/evidence/audit.jsonl","hashKeyRef":"secret:file/audit-hmac-key","hashKeyVersion":1},
+        "audit":{"path":"/var/lib/evidence/audit.jsonl","hashKeyRef":"secret:file/audit-hmac-key","hashKeyVersion":1, "retentionDays": 90},
         "subjectBinding":{"secretRef":"secret:file/subject-binding-hmac-key","keyVersion":1},
         "rateLimits":{"requestsPerPrincipalPerMinute":60,"burstPerPrincipal":10,"failedSelectorAttemptsPerPrincipalAuthorityPerMinute":10},
         "responseFormats":["signed-jws"],"outboundTls":{"systemRoots":true,"trustProfiles":{}}

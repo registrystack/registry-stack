@@ -980,7 +980,7 @@ async fn copied_config_checks_starts_and_completes_the_real_binary_journey() {
         &live_config_path,
         adopter_config().replace(
             "  destination: stdout",
-            &format!("  destination: file\n  path: {quoted_audit_path}"),
+            &format!("  destination: file\n  path: {quoted_audit_path}\n  retentionDays: 90"),
         ),
     )
     .expect("write the file-audit live configuration");

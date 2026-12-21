@@ -2235,7 +2235,7 @@ async fn serve_refuses_an_unapplied_database_before_listening_or_writing() {
                 "audience": "urn:example:casework",
                 "allowedClients": ["test-client"]
             }}}},
-            "audit": {"path": root.path().join("audit.ndjson"), "hashKeyRef": "secret:file/audit"},
+            "audit": {"path": root.path().join("audit.ndjson"), "hashKeyRef": "secret:file/audit", "retentionDays": 90},
             "contextProviders": {}
         }))
         .expect("render the runtime configuration"),

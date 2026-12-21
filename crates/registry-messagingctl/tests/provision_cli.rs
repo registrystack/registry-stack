@@ -94,6 +94,7 @@ authentication:
 audit:
   destination: file
   path: {audit}
+  retentionDays: 90
   hashKeyRef: secret:file/audit-key
 ",
             package = package.display(),

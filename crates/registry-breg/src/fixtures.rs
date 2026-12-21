@@ -9453,6 +9453,7 @@ authentication:
 audit:
   hashKeyRef: secret:file/audit-key
   path: /var/log/breg/audit.jsonl
+  retentionDays: 90
 cursor:
   secretRef: secret:file/cursor-key
 "#,
