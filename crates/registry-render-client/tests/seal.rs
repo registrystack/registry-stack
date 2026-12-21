@@ -114,7 +114,7 @@ async fn serve(
 async fn seal_with(
     status: u16,
     body: Value,
-    key: Option<&str>,
+    _key: Option<&str>,
     echo: Option<&str>,
 ) -> Result<registry_render_client::SealedDocument, RenderClientError> {
     let (client, task) = serve("/v1/seal/receipt", status, body, echo, |_| {}).await;
@@ -123,7 +123,6 @@ async fn seal_with(
             &BearerToken::new("canary-render-token").unwrap(),
             "receipt",
             &json!({"issuedAt":"2026-10-23T00:00:00Z","data":{"number":"R-1"}}),
-            key,
         )
         .await;
     task.abort();
@@ -141,20 +140,6 @@ async fn a_sealed_document_serializes_with_the_wire_names() {
         }
         let sealed = seal_with(200, body.clone(), None, None).await.unwrap();
         assert_eq!(serde_json::to_value(&sealed).unwrap(), body, "{level}");
-    }
-}
-
-#[test]
-fn a_correlation_key_is_validated_without_an_exchange() {
-    for key in [None, Some("k"), Some("~!"), Some(&*"k".repeat(128))] {
-        assert!(
-            RenderClient::validate_correlation_key(key).is_ok(),
-            "{key:?}"
-        );
-    }
-    for key in ["", "has space", "caf\u{e9}", &"k".repeat(129)] {
-        let error = RenderClient::validate_correlation_key(Some(key)).unwrap_err();
-        assert_eq!(error.kind, "invalid-request", "{key:?}");
     }
 }
 
@@ -423,7 +408,6 @@ async fn seal_problems_are_not_render_problems() {
             &BearerToken::new("canary-render-token").unwrap(),
             "receipt",
             &json!({"issuedAt":"2026-10-23T00:00:00Z","data":{}}),
-            None,
         )
         .await
         .unwrap_err();
@@ -441,7 +425,6 @@ async fn absent_route_is_a_not_found_problem() {
             &BearerToken::new("canary-render-token").unwrap(),
             "receipt",
             &json!({"issuedAt":"2026-10-23T00:00:00Z","data":{}}),
-            None,
         )
         .await
         .unwrap_err();
@@ -472,99 +455,11 @@ async fn oversize_body_is_bounded() {
             &BearerToken::new("canary-render-token").unwrap(),
             "receipt",
             &json!({"issuedAt":"2026-10-23T00:00:00Z","data":{"number":"R-1"}}),
-            None,
         )
         .await
         .unwrap_err();
     assert_eq!(error.kind, "transport");
     task.abort();
-}
-
-#[tokio::test]
-async fn correlation_key_is_sent_and_must_be_echoed() {
-    let sealed = seal_with(200, sealed_body("B-T"), Some("key-1"), Some("key-1")).await;
-    assert!(sealed.is_ok());
-    for echo in [None, Some("other")] {
-        let error = seal_with(200, sealed_body("B-T"), Some("key-1"), echo)
-            .await
-            .unwrap_err();
-        assert_eq!(error.kind, "protocol");
-    }
-    for key in ["", "has space", &"k".repeat(129)] {
-        let client =
-            RenderClient::new_without_peer_policy(RenderClientConfig::new("http://127.0.0.1:1"))
-                .unwrap();
-        let error = client
-            .seal(
-                &BearerToken::new("canary-render-token").unwrap(),
-                "receipt",
-                &json!({"issuedAt":"2026-10-23T00:00:00Z","data":{}}),
-                Some(key),
-            )
-            .await
-            .unwrap_err();
-        assert_eq!(error.kind, "invalid-request");
-    }
-}
-
-/// `render` takes the same optional correlation key as `seal`: it is sent as
-/// `Idempotency-Key`, must come back exactly, and is checked before any
-/// exchange.
-#[tokio::test]
-async fn render_takes_the_same_correlation_key() {
-    type Received = std::sync::Arc<std::sync::Mutex<Vec<Option<String>>>>;
-    async fn echoing(State(received): State<Received>, headers: HeaderMap) -> Response {
-        let pdf = b"%PDF-fixture";
-        let body = json!({"pdfBase64":base64::engine::general_purpose::STANDARD.encode(pdf),"pdfDigest":sha(pdf),"dataDigest":digest_of("0"),"documentVersion":"receipt v1","warnings":[]});
-        let mut response = (
-            StatusCode::OK,
-            Body::from(serde_json::to_vec(&body).unwrap()),
-        )
-            .into_response();
-        let h = response.headers_mut();
-        h.insert("content-type", "application/json".parse().unwrap());
-        h.insert(
-            "traceparent",
-            format!("00-{TRACE}-1234567890abcdef-01").parse().unwrap(),
-        );
-        let key = headers.get("idempotency-key");
-        received
-            .lock()
-            .unwrap()
-            .push(key.map(|key| key.to_str().unwrap().to_owned()));
-        if let Some(key) = key {
-            h.insert("idempotency-key", key.clone());
-        }
-        response
-    }
-    let received = Received::default();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base = format!("http://{}", listener.local_addr().unwrap());
-    let app = Router::new()
-        .route("/v1/render/receipt", post(echoing))
-        .with_state(received.clone());
-    let task = tokio::spawn(async move {
-        axum::serve(listener, app).await.unwrap();
-    });
-    let client = RenderClient::new_without_peer_policy(RenderClientConfig::new(base)).unwrap();
-    let token = BearerToken::new("canary-render-token").unwrap();
-    let request = json!({"issuedAt":"2026-10-23T00:00:00Z","data":{}});
-    for key in [Some("key-1"), None] {
-        let rendered = client.render(&token, "receipt", &request, key).await;
-        assert!(rendered.is_ok(), "{key:?}: {rendered:?}");
-    }
-    task.abort();
-    assert_eq!(*received.lock().unwrap(), [Some("key-1".to_owned()), None]);
-    for key in ["", "has space", &"k".repeat(129)] {
-        let client =
-            RenderClient::new_without_peer_policy(RenderClientConfig::new("http://127.0.0.1:1"))
-                .unwrap();
-        let error = client
-            .render(&token, "receipt", &request, Some(key))
-            .await
-            .unwrap_err();
-        assert_eq!(error.kind, "invalid-request");
-    }
 }
 
 #[tokio::test]
@@ -593,7 +488,6 @@ async fn a_broken_exchange_is_not_resent() {
             &BearerToken::new("canary-render-token").unwrap(),
             "receipt",
             &json!({"issuedAt":"2026-10-23T00:00:00Z","data":{}}),
-            Some("key-1"),
         )
         .await
         .unwrap_err();

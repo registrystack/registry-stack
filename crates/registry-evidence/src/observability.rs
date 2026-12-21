@@ -177,6 +177,7 @@ pub(crate) fn is_refusal_code(code: ProblemCode) -> bool {
         | ProblemCode::DependencyUnavailable
         | ProblemCode::ServiceUnavailable
         | ProblemCode::ResourceNotFound
+        | ProblemCode::IdempotencyKeyInvalid
         | ProblemCode::IdempotencyKeyReused
         | ProblemCode::StatusTransitionRefused => false,
     }

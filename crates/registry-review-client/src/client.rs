@@ -38,7 +38,7 @@ use crate::{
 const JSON_MEDIA_TYPE: &str = "application/json";
 const PROBLEM_MEDIA_TYPE: &str = "application/problem+json";
 const IDEMPOTENCY_KEY_HEADER: &str = "idempotency-key";
-const MAXIMUM_IDEMPOTENCY_KEY_BYTES: usize = 128;
+const MAXIMUM_IDEMPOTENCY_KEY_BYTES: usize = 256;
 const MAXIMUM_PROBLEM_BYTES: u64 = 8 * 1024;
 
 trait ClientResponse: Sized {

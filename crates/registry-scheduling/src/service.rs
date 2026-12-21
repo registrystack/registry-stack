@@ -347,7 +347,7 @@ impl SchedulingService {
         limit: Option<usize>,
         now: DateTime<Utc>,
     ) -> Result<PageDocument<ServiceDocument>, ServiceError> {
-        let limit = page_limit(limit);
+        let limit = page_limit(limit)?;
         let position = self.resolve_position(cursor, "services", now).await?;
         let mut services: Vec<_> = self
             .policy
@@ -368,7 +368,7 @@ impl SchedulingService {
         limit: Option<usize>,
         now: DateTime<Utc>,
     ) -> Result<PageDocument<OfferingDocument>, ServiceError> {
-        let limit = page_limit(limit);
+        let limit = page_limit(limit)?;
         let position = self.resolve_position(cursor, "offerings", now).await?;
         let (facts, _) = self.store.facts().await?;
         let mut offerings: Vec<_> = self
@@ -387,7 +387,7 @@ impl SchedulingService {
         limit: Option<usize>,
         now: DateTime<Utc>,
     ) -> Result<PageDocument<ResourceDocument>, ServiceError> {
-        let limit = page_limit(limit);
+        let limit = page_limit(limit)?;
         let position = self.resolve_position(cursor, "resources", now).await?;
         let after = id_position(position)?;
         let rows = self
@@ -425,7 +425,7 @@ impl SchedulingService {
         limit: Option<usize>,
         now: DateTime<Utc>,
     ) -> Result<PageDocument<registry_scheduling_core::LocationDocument>, ServiceError> {
-        let limit = page_limit(limit);
+        let limit = page_limit(limit)?;
         let position = self.resolve_position(cursor, "locations", now).await?;
         let after = id_position(position)?;
         let rows = self
@@ -620,7 +620,7 @@ impl SchedulingService {
         selection: &AvailabilitySelection,
         now: DateTime<Utc>,
     ) -> Result<PageDocument<AvailabilityEntry>, ServiceError> {
-        let limit = page_limit(limit);
+        let limit = page_limit(limit)?;
         let offering = self.published_offering(offering_id)?;
         if offering.exact_time.is_none()
             && (selection.duration_minutes.is_some() || selection.resource.is_some())
@@ -1725,7 +1725,7 @@ impl SchedulingService {
             .map(|value| Uuid::parse_str(&value))
             .transpose()
             .map_err(|_| ServiceError::Problem(ProblemCode::CursorInvalid))?;
-        let limit = page_limit(limit);
+        let limit = page_limit(limit)?;
         let mut claims = self
             .store
             .list_appointments_by_external_reference(
@@ -1781,7 +1781,7 @@ impl SchedulingService {
             Some(_) => return Err(ServiceError::Problem(ProblemCode::CursorInvalid)),
             None => None,
         };
-        let limit = page_limit(limit);
+        let limit = page_limit(limit)?;
         let mut rows = self
             .store
             .list_operational_appointments(
@@ -2182,7 +2182,7 @@ impl SchedulingService {
         limit: Option<usize>,
         now: DateTime<Utc>,
     ) -> Result<PageDocument<AppointmentHistoryEntryDocument>, ServiceError> {
-        let limit = page_limit(limit);
+        let limit = page_limit(limit)?;
         self.owned_booking(caller, appointment_id)
             .await?
             .ok_or_else(ServiceError::not_visible)?;
@@ -3762,10 +3762,12 @@ fn entry_instant(entry: &AvailabilityEntry) -> DateTime<Utc> {
     }
 }
 
-fn page_limit(limit: Option<usize>) -> usize {
-    limit
-        .unwrap_or(DEFAULT_PAGE_LIMIT)
-        .clamp(1, MAXIMUM_PAGE_LIMIT)
+fn page_limit(limit: Option<usize>) -> Result<usize, ServiceError> {
+    let limit = limit.unwrap_or(DEFAULT_PAGE_LIMIT);
+    (1..=MAXIMUM_PAGE_LIMIT)
+        .contains(&limit)
+        .then_some(limit)
+        .ok_or(ServiceError::Problem(ProblemCode::RequestLimitOutOfRange))
 }
 
 /// The `after` id of a position a by-id listing carries, or the invalid-cursor
@@ -4808,10 +4810,25 @@ mod tests {
     }
 
     #[test]
-    fn page_limits_clamp_to_the_published_bound() {
-        assert_eq!(page_limit(None), DEFAULT_PAGE_LIMIT);
-        assert_eq!(page_limit(Some(0)), 1);
-        assert_eq!(page_limit(Some(10_000)), MAXIMUM_PAGE_LIMIT);
+    fn page_limits_refuse_values_outside_the_published_bound() {
+        assert!(matches!(page_limit(None), Ok(DEFAULT_PAGE_LIMIT)));
+        assert!(matches!(page_limit(Some(1)), Ok(1)));
+        assert!(matches!(
+            page_limit(Some(MAXIMUM_PAGE_LIMIT)),
+            Ok(MAXIMUM_PAGE_LIMIT)
+        ));
+        assert!(matches!(
+            page_limit(Some(0)),
+            Err(ServiceError::Problem(ProblemCode::RequestLimitOutOfRange))
+        ));
+        assert!(matches!(
+            page_limit(Some(MAXIMUM_PAGE_LIMIT + 1)),
+            Err(ServiceError::Problem(ProblemCode::RequestLimitOutOfRange))
+        ));
+        assert!(matches!(
+            page_limit(Some(10_000)),
+            Err(ServiceError::Problem(ProblemCode::RequestLimitOutOfRange))
+        ));
     }
 
     #[test]

@@ -22,11 +22,8 @@ invalid protocol response may follow a completed render. Rendering remains a
 pure calculation and establishes no issuance authority. Retain the exact
 inputs when deciding whether to repeat it.
 
-The method performs one exchange. Its optional `correlation_key` (1 to 128
-visible ASCII characters) is sent as `Idempotency-Key` and must be echoed
-exactly. Render's correlation key offers no durable idempotency, so this
-client adds no mutation retry. Pure CLI and library rendering require neither
-this client nor an issuer.
+The method performs one exchange and adds no mutation retry. Pure CLI and
+library rendering require neither this client nor an issuer.
 
 ## Sealing
 
@@ -56,15 +53,12 @@ timestamp token; that stays with the relying party.
 
 Sealing is never resent. A second seal is a second valid file with another
 signing time, so after an uncertain exchange (`is_outcome_unknown()`) the
-caller decides. The optional `correlation_key` is the same as `render`'s: sent
-as `Idempotency-Key`, echoed exactly, and not a deduplication promise. The
-seal route's problem codes are `render.signing-unavailable`
+caller decides. The seal route's problem codes are `render.signing-unavailable`
 and `render.seal-certificate-invalid` (503), `render.timestamp-failed` (502),
 `render.document-not-sealable` (400) and `render.seal-client-not-allowed` (403).
 
 The Node and Python bindings call `seal` too. They return the sealed document
 as JSON with the server's member names (the PDF as `pdfBase64`), which is how
-`SealedDocument` serializes, and check the correlation key with
-`RenderClient::validate_correlation_key` before acquiring a token.
+`SealedDocument` serializes.
 
 Run `cargo test --locked -p registry-render-client` for the HTTP boundary tests.

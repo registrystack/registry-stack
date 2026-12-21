@@ -70,8 +70,7 @@ fn(async state => {
       authorization: `Bearer ${renderAccessToken}`,
       'content-type': 'application/json',
       accept: 'application/json',               // pdfBase64 for transport
-      'idempotency-key': state.eventEffectId,   // correlation only; rendering
-    },                                           // is idempotent by construction
+    },                                           // rendering is deterministic
     body: {
       issuedAt: transition.at,
       data: receiptData,

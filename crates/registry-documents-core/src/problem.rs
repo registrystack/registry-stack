@@ -35,6 +35,7 @@ pub const DOCUMENT_VERSION_NOT_RELEASABLE_PROBLEM: &str = "document-version.not-
 pub const DOCUMENT_CONTENT_TYPE_NOT_ALLOWED_PROBLEM: &str = "document.content-type-not-allowed";
 pub const DOCUMENT_TOO_LARGE_PROBLEM: &str = "document.too-large";
 pub const IDEMPOTENCY_EXPIRED_PROBLEM: &str = "idempotency.expired";
+pub const IDEMPOTENCY_KEY_INVALID_PROBLEM: &str = "idempotency.key-invalid";
 pub const IDEMPOTENCY_KEY_REUSED_PROBLEM: &str = "idempotency.key-reused";
 pub const MANDATE_REFUSED_PROBLEM: &str = "mandate.refused";
 pub const MANDATE_UNAVAILABLE_PROBLEM: &str = "mandate.unavailable";
@@ -72,6 +73,7 @@ pub enum ProblemCode {
     DocumentContentTypeNotAllowed,
     DocumentTooLarge,
     IdempotencyExpired,
+    IdempotencyKeyInvalid,
     IdempotencyKeyReused,
     MandateRefused,
     MandateUnavailable,
@@ -110,6 +112,7 @@ impl ProblemCode {
         Self::DocumentContentTypeNotAllowed,
         Self::DocumentTooLarge,
         Self::IdempotencyExpired,
+        Self::IdempotencyKeyInvalid,
         Self::IdempotencyKeyReused,
         Self::MandateRefused,
         Self::MandateUnavailable,
@@ -148,6 +151,7 @@ impl ProblemCode {
             Self::DocumentContentTypeNotAllowed => DOCUMENT_CONTENT_TYPE_NOT_ALLOWED_PROBLEM,
             Self::DocumentTooLarge => DOCUMENT_TOO_LARGE_PROBLEM,
             Self::IdempotencyExpired => IDEMPOTENCY_EXPIRED_PROBLEM,
+            Self::IdempotencyKeyInvalid => IDEMPOTENCY_KEY_INVALID_PROBLEM,
             Self::IdempotencyKeyReused => IDEMPOTENCY_KEY_REUSED_PROBLEM,
             Self::MandateRefused => MANDATE_REFUSED_PROBLEM,
             Self::MandateUnavailable => MANDATE_UNAVAILABLE_PROBLEM,
@@ -196,6 +200,7 @@ impl ProblemCode {
             Self::DocumentContentTypeNotAllowed => 422,
             Self::DocumentTooLarge => 422,
             Self::IdempotencyExpired => 410,
+            Self::IdempotencyKeyInvalid => 400,
             Self::IdempotencyKeyReused => 409,
             Self::MandateRefused => 403,
             Self::MandateUnavailable => 503,
@@ -236,6 +241,7 @@ impl ProblemCode {
             Self::DocumentContentTypeNotAllowed => "Content type not allowed",
             Self::DocumentTooLarge => "Document too large",
             Self::IdempotencyExpired => "Idempotency window expired",
+            Self::IdempotencyKeyInvalid => "Idempotency key invalid",
             Self::IdempotencyKeyReused => "Idempotency key reused",
             Self::MandateRefused => "Mandate refused",
             Self::MandateUnavailable => "Mandate check unavailable",
@@ -280,6 +286,9 @@ impl ProblemCode {
             Self::IdempotencyExpired => {
                 "The stored response for this idempotency key has expired. Reconcile the original submission before choosing a new key."
             }
+            Self::IdempotencyKeyInvalid => {
+                "Supply one Idempotency-Key header of 1 to 256 visible ASCII bytes."
+            }
             Self::IdempotencyKeyReused => {
                 "This idempotency key was used for a different request."
             }
@@ -321,7 +330,7 @@ mod tests {
 
     #[test]
     fn the_vocabulary_is_complete_and_closed() {
-        assert_eq!(ProblemCode::ALL.len(), 33);
+        assert_eq!(ProblemCode::ALL.len(), 34);
         for code in ProblemCode::ALL {
             assert_eq!(ProblemCode::from_code(code.code()), Some(*code));
         }

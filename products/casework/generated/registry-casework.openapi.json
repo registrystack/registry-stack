@@ -2098,6 +2098,32 @@
           }
         ]
       },
+      "ProblemIdempotencyKeyInvalid": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Problem"
+          },
+          {
+            "properties": {
+              "code": {
+                "const": "idempotency.key-invalid"
+              },
+              "detail": {
+                "const": "Supply one Idempotency-Key header of 1 to 256 visible ASCII bytes."
+              },
+              "status": {
+                "const": 400
+              },
+              "title": {
+                "const": "Idempotency key invalid"
+              },
+              "type": {
+                "const": "https://id.registrystack.org/problems/registry-casework/idempotency/key-invalid"
+              }
+            }
+          }
+        ]
+      },
       "ProblemIdempotencyKeyReused": {
         "allOf": [
           {
@@ -8816,7 +8842,7 @@
             "name": "Idempotency-Key",
             "required": true,
             "schema": {
-              "maxLength": 128,
+              "maxLength": 256,
               "minLength": 1,
               "pattern": "^[!-~]+$",
               "type": "string"
@@ -8861,6 +8887,9 @@
                       "$ref": "#/components/schemas/ProblemCallContextInvalid"
                     },
                     {
+                      "$ref": "#/components/schemas/ProblemIdempotencyKeyInvalid"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemRequestInvalid"
                     },
                     {
@@ -8873,7 +8902,7 @@
                 }
               }
             },
-            "description": "Problem: access-profile.ambiguous, call-context.invalid, request.invalid, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, call-context.invalid, idempotency.key-invalid, request.invalid, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -9236,7 +9265,7 @@
             "name": "Idempotency-Key",
             "required": true,
             "schema": {
-              "maxLength": 128,
+              "maxLength": 256,
               "minLength": 1,
               "pattern": "^[!-~]+$",
               "type": "string"
@@ -9264,6 +9293,9 @@
                       "$ref": "#/components/schemas/ProblemCallContextInvalid"
                     },
                     {
+                      "$ref": "#/components/schemas/ProblemIdempotencyKeyInvalid"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemRequestInvalid"
                     },
                     {
@@ -9276,7 +9308,7 @@
                 }
               }
             },
-            "description": "Problem: access-profile.ambiguous, call-context.invalid, request.invalid, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, call-context.invalid, idempotency.key-invalid, request.invalid, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -9624,7 +9656,7 @@
             "name": "Idempotency-Key",
             "required": true,
             "schema": {
-              "maxLength": 128,
+              "maxLength": 256,
               "minLength": 1,
               "pattern": "^[!-~]+$",
               "type": "string"
@@ -9669,6 +9701,9 @@
                       "$ref": "#/components/schemas/ProblemCallContextInvalid"
                     },
                     {
+                      "$ref": "#/components/schemas/ProblemIdempotencyKeyInvalid"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemRequestInvalid"
                     },
                     {
@@ -9681,7 +9716,7 @@
                 }
               }
             },
-            "description": "Problem: access-profile.ambiguous, call-context.invalid, request.invalid, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, call-context.invalid, idempotency.key-invalid, request.invalid, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -10034,7 +10069,7 @@
             "name": "Idempotency-Key",
             "required": true,
             "schema": {
-              "maxLength": 128,
+              "maxLength": 256,
               "minLength": 1,
               "pattern": "^[!-~]+$",
               "type": "string"
@@ -10079,6 +10114,9 @@
                       "$ref": "#/components/schemas/ProblemCallContextInvalid"
                     },
                     {
+                      "$ref": "#/components/schemas/ProblemIdempotencyKeyInvalid"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemRequestInvalid"
                     },
                     {
@@ -10091,7 +10129,7 @@
                 }
               }
             },
-            "description": "Problem: access-profile.ambiguous, call-context.invalid, request.invalid, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, call-context.invalid, idempotency.key-invalid, request.invalid, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -10491,6 +10529,9 @@
                       "$ref": "#/components/schemas/ProblemCallContextInvalid"
                     },
                     {
+                      "$ref": "#/components/schemas/ProblemIdempotencyKeyInvalid"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemRequestInvalid"
                     },
                     {
@@ -10503,7 +10544,7 @@
                 }
               }
             },
-            "description": "Problem: access-profile.ambiguous, call-context.invalid, request.invalid, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, call-context.invalid, idempotency.key-invalid, request.invalid, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -10903,6 +10944,9 @@
                       "$ref": "#/components/schemas/ProblemCallContextInvalid"
                     },
                     {
+                      "$ref": "#/components/schemas/ProblemIdempotencyKeyInvalid"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemRequestInvalid"
                     },
                     {
@@ -10915,7 +10959,7 @@
                 }
               }
             },
-            "description": "Problem: access-profile.ambiguous, call-context.invalid, request.invalid, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, call-context.invalid, idempotency.key-invalid, request.invalid, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -11315,6 +11359,9 @@
                       "$ref": "#/components/schemas/ProblemCallContextInvalid"
                     },
                     {
+                      "$ref": "#/components/schemas/ProblemIdempotencyKeyInvalid"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemRequestInvalid"
                     },
                     {
@@ -11327,7 +11374,7 @@
                 }
               }
             },
-            "description": "Problem: access-profile.ambiguous, call-context.invalid, request.invalid, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, call-context.invalid, idempotency.key-invalid, request.invalid, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -11727,6 +11774,9 @@
                       "$ref": "#/components/schemas/ProblemCallContextInvalid"
                     },
                     {
+                      "$ref": "#/components/schemas/ProblemIdempotencyKeyInvalid"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemRequestInvalid"
                     },
                     {
@@ -11739,7 +11789,7 @@
                 }
               }
             },
-            "description": "Problem: access-profile.ambiguous, call-context.invalid, request.invalid, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, call-context.invalid, idempotency.key-invalid, request.invalid, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -12082,7 +12132,7 @@
             "name": "Idempotency-Key",
             "required": true,
             "schema": {
-              "maxLength": 128,
+              "maxLength": 256,
               "minLength": 1,
               "pattern": "^[!-~]+$",
               "type": "string"
@@ -12127,6 +12177,9 @@
                       "$ref": "#/components/schemas/ProblemCallContextInvalid"
                     },
                     {
+                      "$ref": "#/components/schemas/ProblemIdempotencyKeyInvalid"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemRequestInvalid"
                     },
                     {
@@ -12139,7 +12192,7 @@
                 }
               }
             },
-            "description": "Problem: access-profile.ambiguous, call-context.invalid, request.invalid, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, call-context.invalid, idempotency.key-invalid, request.invalid, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -13173,7 +13226,7 @@
             "name": "Idempotency-Key",
             "required": true,
             "schema": {
-              "maxLength": 128,
+              "maxLength": 256,
               "minLength": 1,
               "pattern": "^[!-~]+$",
               "type": "string"
@@ -13218,6 +13271,9 @@
                       "$ref": "#/components/schemas/ProblemCallContextInvalid"
                     },
                     {
+                      "$ref": "#/components/schemas/ProblemIdempotencyKeyInvalid"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemRequestInvalid"
                     },
                     {
@@ -13230,7 +13286,7 @@
                 }
               }
             },
-            "description": "Problem: access-profile.ambiguous, call-context.invalid, request.invalid, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, call-context.invalid, idempotency.key-invalid, request.invalid, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -14102,7 +14158,7 @@
             "name": "Idempotency-Key",
             "required": true,
             "schema": {
-              "maxLength": 128,
+              "maxLength": 256,
               "minLength": 1,
               "pattern": "^[!-~]+$",
               "type": "string"
@@ -14140,6 +14196,9 @@
                       "$ref": "#/components/schemas/ProblemCallContextInvalid"
                     },
                     {
+                      "$ref": "#/components/schemas/ProblemIdempotencyKeyInvalid"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemRequestInvalid"
                     },
                     {
@@ -14149,7 +14208,7 @@
                 }
               }
             },
-            "description": "Problem: access-profile.ambiguous, call-context.invalid, request.invalid, source-profile.not-applicable",
+            "description": "Problem: access-profile.ambiguous, call-context.invalid, idempotency.key-invalid, request.invalid, source-profile.not-applicable",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -16103,7 +16162,7 @@
             "name": "Idempotency-Key",
             "required": true,
             "schema": {
-              "maxLength": 128,
+              "maxLength": 256,
               "minLength": 1,
               "pattern": "^[!-~]+$",
               "type": "string"
@@ -16181,6 +16240,9 @@
                       "$ref": "#/components/schemas/ProblemCallContextInvalid"
                     },
                     {
+                      "$ref": "#/components/schemas/ProblemIdempotencyKeyInvalid"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemRequestInvalid"
                     },
                     {
@@ -16193,7 +16255,7 @@
                 }
               }
             },
-            "description": "Problem: access-profile.ambiguous, call-context.invalid, request.invalid, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, call-context.invalid, idempotency.key-invalid, request.invalid, source-profile.not-applicable, source-profile.required",
             "headers": {
               "Registry-Review-Validation-Path": {
                 "description": "Bounded value-free JSON path; present together with the validation reason.",
@@ -17190,7 +17252,7 @@
             "name": "Idempotency-Key",
             "required": true,
             "schema": {
-              "maxLength": 128,
+              "maxLength": 256,
               "minLength": 1,
               "pattern": "^[!-~]+$",
               "type": "string"
@@ -17235,13 +17297,16 @@
                       "$ref": "#/components/schemas/ProblemCallContextInvalid"
                     },
                     {
+                      "$ref": "#/components/schemas/ProblemIdempotencyKeyInvalid"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemRequestInvalid"
                     }
                   ]
                 }
               }
             },
-            "description": "Problem: access-profile.ambiguous, call-context.invalid, request.invalid",
+            "description": "Problem: access-profile.ambiguous, call-context.invalid, idempotency.key-invalid, request.invalid",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -17492,7 +17557,7 @@
             "name": "Idempotency-Key",
             "required": true,
             "schema": {
-              "maxLength": 128,
+              "maxLength": 256,
               "minLength": 1,
               "pattern": "^[!-~]+$",
               "type": "string"
@@ -17537,6 +17602,9 @@
                       "$ref": "#/components/schemas/ProblemCallContextInvalid"
                     },
                     {
+                      "$ref": "#/components/schemas/ProblemIdempotencyKeyInvalid"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemRequestInvalid"
                     },
                     {
@@ -17549,7 +17617,7 @@
                 }
               }
             },
-            "description": "Problem: access-profile.ambiguous, call-context.invalid, request.invalid, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, call-context.invalid, idempotency.key-invalid, request.invalid, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -18592,7 +18660,7 @@
             "name": "Idempotency-Key",
             "required": true,
             "schema": {
-              "maxLength": 128,
+              "maxLength": 256,
               "minLength": 1,
               "pattern": "^[!-~]+$",
               "type": "string"
@@ -18637,6 +18705,9 @@
                       "$ref": "#/components/schemas/ProblemCallContextInvalid"
                     },
                     {
+                      "$ref": "#/components/schemas/ProblemIdempotencyKeyInvalid"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemRequestInvalid"
                     },
                     {
@@ -18649,7 +18720,7 @@
                 }
               }
             },
-            "description": "Problem: access-profile.ambiguous, call-context.invalid, request.invalid, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, call-context.invalid, idempotency.key-invalid, request.invalid, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -22095,7 +22166,7 @@
             "name": "Idempotency-Key",
             "required": true,
             "schema": {
-              "maxLength": 128,
+              "maxLength": 256,
               "minLength": 1,
               "pattern": "^[!-~]+$",
               "type": "string"
@@ -22140,6 +22211,9 @@
                       "$ref": "#/components/schemas/ProblemCallContextInvalid"
                     },
                     {
+                      "$ref": "#/components/schemas/ProblemIdempotencyKeyInvalid"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemRequestInvalid"
                     },
                     {
@@ -22152,7 +22226,7 @@
                 }
               }
             },
-            "description": "Problem: access-profile.ambiguous, call-context.invalid, request.invalid, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, call-context.invalid, idempotency.key-invalid, request.invalid, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -22524,7 +22598,7 @@
             "name": "Idempotency-Key",
             "required": true,
             "schema": {
-              "maxLength": 128,
+              "maxLength": 256,
               "minLength": 1,
               "pattern": "^[!-~]+$",
               "type": "string"
@@ -22569,6 +22643,9 @@
                       "$ref": "#/components/schemas/ProblemCallContextInvalid"
                     },
                     {
+                      "$ref": "#/components/schemas/ProblemIdempotencyKeyInvalid"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemRequestInvalid"
                     },
                     {
@@ -22581,7 +22658,7 @@
                 }
               }
             },
-            "description": "Problem: access-profile.ambiguous, call-context.invalid, request.invalid, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, call-context.invalid, idempotency.key-invalid, request.invalid, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -22969,7 +23046,7 @@
             "name": "Idempotency-Key",
             "required": true,
             "schema": {
-              "maxLength": 128,
+              "maxLength": 256,
               "minLength": 1,
               "pattern": "^[!-~]+$",
               "type": "string"
@@ -23004,6 +23081,9 @@
                       "$ref": "#/components/schemas/ProblemCallContextInvalid"
                     },
                     {
+                      "$ref": "#/components/schemas/ProblemIdempotencyKeyInvalid"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemRequestInvalid"
                     },
                     {
@@ -23016,7 +23096,7 @@
                 }
               }
             },
-            "description": "Problem: access-profile.ambiguous, call-context.invalid, request.invalid, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, call-context.invalid, idempotency.key-invalid, request.invalid, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -23713,7 +23793,7 @@
             "name": "Idempotency-Key",
             "required": true,
             "schema": {
-              "maxLength": 128,
+              "maxLength": 256,
               "minLength": 1,
               "pattern": "^[!-~]+$",
               "type": "string"
@@ -23751,6 +23831,9 @@
                       "$ref": "#/components/schemas/ProblemCallContextInvalid"
                     },
                     {
+                      "$ref": "#/components/schemas/ProblemIdempotencyKeyInvalid"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemRequestInvalid"
                     },
                     {
@@ -23763,7 +23846,7 @@
                 }
               }
             },
-            "description": "Problem: access-profile.ambiguous, call-context.invalid, request.invalid, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, call-context.invalid, idempotency.key-invalid, request.invalid, source-profile.not-applicable, source-profile.required",
             "headers": {
               "Registry-Casework-Validation-Allowed": {
                 "description": "Comma-separated outcome identifiers available at the current stage, or the single outcome chosen by an earlier approval in that stage. Present when outcome-not-declared or approval-outcome-differs can name an allowed choice.",
@@ -24175,7 +24258,7 @@
             "name": "Idempotency-Key",
             "required": true,
             "schema": {
-              "maxLength": 128,
+              "maxLength": 256,
               "minLength": 1,
               "pattern": "^[!-~]+$",
               "type": "string"
@@ -24220,6 +24303,9 @@
                       "$ref": "#/components/schemas/ProblemCallContextInvalid"
                     },
                     {
+                      "$ref": "#/components/schemas/ProblemIdempotencyKeyInvalid"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemRequestInvalid"
                     },
                     {
@@ -24232,7 +24318,7 @@
                 }
               }
             },
-            "description": "Problem: access-profile.ambiguous, call-context.invalid, request.invalid, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, call-context.invalid, idempotency.key-invalid, request.invalid, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -24620,7 +24706,7 @@
             "name": "Idempotency-Key",
             "required": true,
             "schema": {
-              "maxLength": 128,
+              "maxLength": 256,
               "minLength": 1,
               "pattern": "^[!-~]+$",
               "type": "string"
@@ -24648,6 +24734,9 @@
                       "$ref": "#/components/schemas/ProblemCallContextInvalid"
                     },
                     {
+                      "$ref": "#/components/schemas/ProblemIdempotencyKeyInvalid"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemRequestInvalid"
                     },
                     {
@@ -24660,7 +24749,7 @@
                 }
               }
             },
-            "description": "Problem: access-profile.ambiguous, call-context.invalid, request.invalid, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, call-context.invalid, idempotency.key-invalid, request.invalid, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -25354,7 +25443,7 @@
             "name": "Idempotency-Key",
             "required": true,
             "schema": {
-              "maxLength": 128,
+              "maxLength": 256,
               "minLength": 1,
               "pattern": "^[!-~]+$",
               "type": "string"
@@ -25399,6 +25488,9 @@
                       "$ref": "#/components/schemas/ProblemCallContextInvalid"
                     },
                     {
+                      "$ref": "#/components/schemas/ProblemIdempotencyKeyInvalid"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemRequestInvalid"
                     },
                     {
@@ -25411,7 +25503,7 @@
                 }
               }
             },
-            "description": "Problem: access-profile.ambiguous, call-context.invalid, request.invalid, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, call-context.invalid, idempotency.key-invalid, request.invalid, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -25774,7 +25866,7 @@
             "name": "Idempotency-Key",
             "required": true,
             "schema": {
-              "maxLength": 128,
+              "maxLength": 256,
               "minLength": 1,
               "pattern": "^[!-~]+$",
               "type": "string"
@@ -25809,6 +25901,9 @@
                       "$ref": "#/components/schemas/ProblemCallContextInvalid"
                     },
                     {
+                      "$ref": "#/components/schemas/ProblemIdempotencyKeyInvalid"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemRequestInvalid"
                     },
                     {
@@ -25818,7 +25913,7 @@
                 }
               }
             },
-            "description": "Problem: access-profile.ambiguous, call-context.invalid, request.invalid, source-profile.not-applicable",
+            "description": "Problem: access-profile.ambiguous, call-context.invalid, idempotency.key-invalid, request.invalid, source-profile.not-applicable",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -26481,7 +26576,7 @@
             "name": "Idempotency-Key",
             "required": true,
             "schema": {
-              "maxLength": 128,
+              "maxLength": 256,
               "minLength": 1,
               "pattern": "^[!-~]+$",
               "type": "string"
@@ -26526,6 +26621,9 @@
                       "$ref": "#/components/schemas/ProblemCallContextInvalid"
                     },
                     {
+                      "$ref": "#/components/schemas/ProblemIdempotencyKeyInvalid"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemTaskGrantRequestInvalid"
                     },
                     {
@@ -26538,7 +26636,7 @@
                 }
               }
             },
-            "description": "Problem: access-profile.ambiguous, call-context.invalid, request.invalid, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, call-context.invalid, idempotency.key-invalid, request.invalid, source-profile.not-applicable, source-profile.required",
             "headers": {
               "Registry-Casework-Validation-Path": {
                 "description": "Bounded value-free JSON path; present together with the validation reason.",
@@ -26936,6 +27034,9 @@
                       "$ref": "#/components/schemas/ProblemCallContextInvalid"
                     },
                     {
+                      "$ref": "#/components/schemas/ProblemIdempotencyKeyInvalid"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemRequestInvalid"
                     },
                     {
@@ -26948,7 +27049,7 @@
                 }
               }
             },
-            "description": "Problem: access-profile.ambiguous, call-context.invalid, request.invalid, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, call-context.invalid, idempotency.key-invalid, request.invalid, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -27616,6 +27717,9 @@
                       "$ref": "#/components/schemas/ProblemCallContextInvalid"
                     },
                     {
+                      "$ref": "#/components/schemas/ProblemIdempotencyKeyInvalid"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemRequestInvalid"
                     },
                     {
@@ -27628,7 +27732,7 @@
                 }
               }
             },
-            "description": "Problem: call-context.invalid, request.invalid, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: call-context.invalid, idempotency.key-invalid, request.invalid, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"

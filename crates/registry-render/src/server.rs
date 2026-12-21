@@ -1277,10 +1277,8 @@ fn trace_id(headers: &HeaderMap) -> Option<String> {
     }
 }
 
-fn correlation_id(headers: &HeaderMap) -> Option<String> {
-    let value = headers.get("idempotency-key")?.to_str().ok()?;
-    let bounded: String = value.chars().take(128).collect();
-    (!bounded.is_empty()).then_some(bounded)
+fn correlation_id(_headers: &HeaderMap) -> Option<String> {
+    None
 }
 
 async fn render_route(
@@ -1407,17 +1405,7 @@ async fn render_route(
         return problem_response(&audit_problem, trace.as_deref());
     }
     match outcome {
-        Ok(mut response) => {
-            if let Some(correlation) = correlation
-                .as_ref()
-                .and_then(|c| header::HeaderValue::from_str(c).ok())
-            {
-                response
-                    .headers_mut()
-                    .insert("idempotency-key", correlation);
-            }
-            response
-        }
+        Ok(response) => response,
         Err(problem) => problem_response(&problem, trace.as_deref()),
     }
 }
@@ -1645,18 +1633,7 @@ async fn seal_route(
         return problem_response(&audit_problem, call.trace.as_deref());
     }
     match outcome {
-        Ok(mut response) => {
-            if let Some(correlation) = call
-                .correlation
-                .as_ref()
-                .and_then(|c| header::HeaderValue::from_str(c).ok())
-            {
-                response
-                    .headers_mut()
-                    .insert("idempotency-key", correlation);
-            }
-            response
-        }
+        Ok(response) => response,
         Err(problem) => problem_response(&problem, call.trace.as_deref()),
     }
 }
@@ -2840,7 +2817,7 @@ pub(crate) mod tests {
         );
         assert_eq!(record["bundleHash"], service.bundle.bundle_hash.as_str());
         assert_eq!(record["caller"], "caller-fingerprint");
-        assert_eq!(record["correlationId"], "effect-1234");
+        assert!(record.get("correlationId").is_none());
         assert_eq!(record["rendererVersion"], crate::display_version());
         assert_eq!(record["typstPin"], crate::TYPST_PIN);
     }
@@ -3016,7 +2993,7 @@ pub(crate) mod tests {
         assert_eq!(accepted.len(), 1, "{accepted:?}");
         assert_eq!(accepted[0]["phase"], "response");
         assert_ne!(accepted[0]["correlation"], "effect-5678");
-        assert_eq!(accepted[0]["record"]["correlationId"], "effect-5678");
+        assert!(accepted[0]["record"].get("correlationId").is_none());
         assert_eq!(accepted[0]["record"]["outcome"], "refused");
         assert_eq!(accepted[0]["record"]["problem"], "issued-at-missing");
     }
@@ -3080,7 +3057,7 @@ pub(crate) mod tests {
         assert_eq!(entry["phase"], "response");
         assert_eq!(entry["correlation"], accepted[0]["correlation"]);
         let record = &entry["record"];
-        assert_eq!(record["correlationId"], "effect-9012");
+        assert!(record.get("correlationId").is_none());
         assert_eq!(record["outcome"], "refused");
         assert_eq!(record["problem"], "internal");
         assert_eq!(record["documentId"], "receipt");
@@ -3163,7 +3140,7 @@ pub(crate) mod tests {
         assert_eq!(accepted.len(), 4, "{accepted:?}");
         let mut correlations = std::collections::BTreeMap::<String, Vec<String>>::new();
         for entry in &accepted {
-            assert_eq!(entry["record"]["correlationId"], "shared-key");
+            assert!(entry["record"].get("correlationId").is_none());
             correlations
                 .entry(
                     entry["correlation"]

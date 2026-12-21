@@ -134,7 +134,7 @@ pub const OPERATOR_HOOK_DELIVERY_DISCARD_PATH: &str =
 /// The header a creating request names its idempotency key in.
 pub const IDEMPOTENCY_KEY_HEADER: &str = "idempotency-key";
 /// The longest idempotency key accepted.
-pub const MAXIMUM_IDEMPOTENCY_KEY_BYTES: usize = 128;
+pub const MAXIMUM_IDEMPOTENCY_KEY_BYTES: usize = 256;
 
 #[cfg(test)]
 mod tests {
@@ -270,6 +270,6 @@ mod tests {
             "/v1/operator/hook-deliveries/{eventId}/{deliveryId}/discard"
         );
         assert_eq!(IDEMPOTENCY_KEY_HEADER, "idempotency-key");
-        assert_eq!(MAXIMUM_IDEMPOTENCY_KEY_BYTES, 128);
+        assert_eq!(MAXIMUM_IDEMPOTENCY_KEY_BYTES, 256);
     }
 }

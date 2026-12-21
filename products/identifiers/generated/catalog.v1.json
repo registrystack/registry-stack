@@ -1523,7 +1523,7 @@
       "description": "Choose cover assignments that do not return to an earlier person during a shared period.",
       "source": {
         "path": "crates/registry-casework/src/problem.rs",
-        "sha256": "0d9081fe2c7307a538d21b6e9474e8f26eef017190109b518b146361ada35a41"
+        "sha256": "7be32d91c52663786c7a09b16108a8be556385700a0902936eab25b7ccc83155"
       },
       "problem": {
         "code": "absence.cover-cycle",
@@ -1542,7 +1542,7 @@
       "description": "Set until later than from.",
       "source": {
         "path": "crates/registry-casework/src/problem.rs",
-        "sha256": "0d9081fe2c7307a538d21b6e9474e8f26eef017190109b518b146361ada35a41"
+        "sha256": "7be32d91c52663786c7a09b16108a8be556385700a0902936eab25b7ccc83155"
       },
       "problem": {
         "code": "absence.invalid-period",
@@ -1561,7 +1561,7 @@
       "description": "Adjust the period so this person has no overlapping absence.",
       "source": {
         "path": "crates/registry-casework/src/problem.rs",
-        "sha256": "0d9081fe2c7307a538d21b6e9474e8f26eef017190109b518b146361ada35a41"
+        "sha256": "7be32d91c52663786c7a09b16108a8be556385700a0902936eab25b7ccc83155"
       },
       "problem": {
         "code": "absence.overlap",
@@ -1580,7 +1580,7 @@
       "description": "Choose a different staff member as cover.",
       "source": {
         "path": "crates/registry-casework/src/problem.rs",
-        "sha256": "0d9081fe2c7307a538d21b6e9474e8f26eef017190109b518b146361ada35a41"
+        "sha256": "7be32d91c52663786c7a09b16108a8be556385700a0902936eab25b7ccc83155"
       },
       "problem": {
         "code": "absence.self-cover",
@@ -1599,7 +1599,7 @@
       "description": "Multiple access profiles admit this request on this route; select one with accessProfile.",
       "source": {
         "path": "crates/registry-casework/src/problem.rs",
-        "sha256": "0d9081fe2c7307a538d21b6e9474e8f26eef017190109b518b146361ada35a41"
+        "sha256": "7be32d91c52663786c7a09b16108a8be556385700a0902936eab25b7ccc83155"
       },
       "problem": {
         "code": "access-profile.ambiguous",
@@ -1618,7 +1618,7 @@
       "description": "Casework does not support acting for a party. Retry without a represented party.",
       "source": {
         "path": "crates/registry-casework/src/problem.rs",
-        "sha256": "0d9081fe2c7307a538d21b6e9474e8f26eef017190109b518b146361ada35a41"
+        "sha256": "7be32d91c52663786c7a09b16108a8be556385700a0902936eab25b7ccc83155"
       },
       "problem": {
         "code": "acting-for.unsupported",
@@ -1637,7 +1637,7 @@
       "description": "The bearer credential is missing, invalid, or expired. Sign in again.",
       "source": {
         "path": "crates/registry-casework/src/problem.rs",
-        "sha256": "0d9081fe2c7307a538d21b6e9474e8f26eef017190109b518b146361ada35a41"
+        "sha256": "7be32d91c52663786c7a09b16108a8be556385700a0902936eab25b7ccc83155"
       },
       "problem": {
         "code": "authentication.refused",
@@ -1656,7 +1656,7 @@
       "description": "The call context is invalid. Obtain a fresh context for this bearer and audience.",
       "source": {
         "path": "crates/registry-casework/src/problem.rs",
-        "sha256": "0d9081fe2c7307a538d21b6e9474e8f26eef017190109b518b146361ada35a41"
+        "sha256": "7be32d91c52663786c7a09b16108a8be556385700a0902936eab25b7ccc83155"
       },
       "problem": {
         "code": "call-context.invalid",
@@ -1675,7 +1675,7 @@
       "description": "Create a new recompute preview and review it before applying.",
       "source": {
         "path": "crates/registry-casework/src/problem.rs",
-        "sha256": "0d9081fe2c7307a538d21b6e9474e8f26eef017190109b518b146361ada35a41"
+        "sha256": "7be32d91c52663786c7a09b16108a8be556385700a0902936eab25b7ccc83155"
       },
       "problem": {
         "code": "clock.recompute-preview-expired",
@@ -1694,7 +1694,7 @@
       "description": "This cursor has expired. Start again without a cursor and deduplicate entries by eventId.",
       "source": {
         "path": "crates/registry-casework/src/problem.rs",
-        "sha256": "0d9081fe2c7307a538d21b6e9474e8f26eef017190109b518b146361ada35a41"
+        "sha256": "7be32d91c52663786c7a09b16108a8be556385700a0902936eab25b7ccc83155"
       },
       "problem": {
         "code": "cursor.expired",
@@ -1713,7 +1713,7 @@
       "description": "The cursor is invalid for this request.",
       "source": {
         "path": "crates/registry-casework/src/problem.rs",
-        "sha256": "0d9081fe2c7307a538d21b6e9474e8f26eef017190109b518b146361ada35a41"
+        "sha256": "7be32d91c52663786c7a09b16108a8be556385700a0902936eab25b7ccc83155"
       },
       "problem": {
         "code": "cursor.invalid",
@@ -1732,12 +1732,31 @@
       "description": "The stored response for this idempotency key has expired. Reconcile the original operation before choosing a new key.",
       "source": {
         "path": "crates/registry-casework/src/problem.rs",
-        "sha256": "0d9081fe2c7307a538d21b6e9474e8f26eef017190109b518b146361ada35a41"
+        "sha256": "7be32d91c52663786c7a09b16108a8be556385700a0902936eab25b7ccc83155"
       },
       "problem": {
         "code": "idempotency.expired",
         "httpStatuses": [
           410
+        ]
+      }
+    },
+    {
+      "uri": "https://id.registrystack.org/problems/registry-casework/idempotency/key-invalid",
+      "kind": "problem",
+      "status": "active",
+      "compatibilityLine": "v1alpha1",
+      "owner": "casework",
+      "title": "Idempotency key invalid",
+      "description": "Supply one Idempotency-Key header of 1 to 256 visible ASCII bytes.",
+      "source": {
+        "path": "crates/registry-casework/src/problem.rs",
+        "sha256": "7be32d91c52663786c7a09b16108a8be556385700a0902936eab25b7ccc83155"
+      },
+      "problem": {
+        "code": "idempotency.key-invalid",
+        "httpStatuses": [
+          400
         ]
       }
     },
@@ -1751,7 +1770,7 @@
       "description": "This idempotency key was used for a different request.",
       "source": {
         "path": "crates/registry-casework/src/problem.rs",
-        "sha256": "0d9081fe2c7307a538d21b6e9474e8f26eef017190109b518b146361ada35a41"
+        "sha256": "7be32d91c52663786c7a09b16108a8be556385700a0902936eab25b7ccc83155"
       },
       "problem": {
         "code": "idempotency.key-reused",
@@ -1770,7 +1789,7 @@
       "description": "Your current Casework authority does not allow this operation.",
       "source": {
         "path": "crates/registry-casework/src/problem.rs",
-        "sha256": "0d9081fe2c7307a538d21b6e9474e8f26eef017190109b518b146361ada35a41"
+        "sha256": "7be32d91c52663786c7a09b16108a8be556385700a0902936eab25b7ccc83155"
       },
       "problem": {
         "code": "operation.not-authorized",
@@ -1789,7 +1808,7 @@
       "description": "The item or directory changed since you loaded it. Reload and try again.",
       "source": {
         "path": "crates/registry-casework/src/problem.rs",
-        "sha256": "0d9081fe2c7307a538d21b6e9474e8f26eef017190109b518b146361ada35a41"
+        "sha256": "7be32d91c52663786c7a09b16108a8be556385700a0902936eab25b7ccc83155"
       },
       "problem": {
         "code": "precondition.failed",
@@ -1808,7 +1827,7 @@
       "description": "This mutation requires the revision that you loaded.",
       "source": {
         "path": "crates/registry-casework/src/problem.rs",
-        "sha256": "0d9081fe2c7307a538d21b6e9474e8f26eef017190109b518b146361ada35a41"
+        "sha256": "7be32d91c52663786c7a09b16108a8be556385700a0902936eab25b7ccc83155"
       },
       "problem": {
         "code": "precondition.required",
@@ -1827,7 +1846,7 @@
       "description": "The selected Casework profile does not authorize this request.",
       "source": {
         "path": "crates/registry-casework/src/problem.rs",
-        "sha256": "0d9081fe2c7307a538d21b6e9474e8f26eef017190109b518b146361ada35a41"
+        "sha256": "7be32d91c52663786c7a09b16108a8be556385700a0902936eab25b7ccc83155"
       },
       "problem": {
         "code": "profile.not-authorized",
@@ -1846,7 +1865,7 @@
       "description": "This action is reserved for a human session.",
       "source": {
         "path": "crates/registry-casework/src/problem.rs",
-        "sha256": "0d9081fe2c7307a538d21b6e9474e8f26eef017190109b518b146361ada35a41"
+        "sha256": "7be32d91c52663786c7a09b16108a8be556385700a0902936eab25b7ccc83155"
       },
       "problem": {
         "code": "profile.not-human",
@@ -1865,7 +1884,7 @@
       "description": "The request body exceeds the one MiB limit.",
       "source": {
         "path": "crates/registry-casework/src/problem.rs",
-        "sha256": "0d9081fe2c7307a538d21b6e9474e8f26eef017190109b518b146361ada35a41"
+        "sha256": "7be32d91c52663786c7a09b16108a8be556385700a0902936eab25b7ccc83155"
       },
       "problem": {
         "code": "request.body-too-large",
@@ -1884,7 +1903,7 @@
       "description": "The Casework request is invalid.",
       "source": {
         "path": "crates/registry-casework/src/problem.rs",
-        "sha256": "0d9081fe2c7307a538d21b6e9474e8f26eef017190109b518b146361ada35a41"
+        "sha256": "7be32d91c52663786c7a09b16108a8be556385700a0902936eab25b7ccc83155"
       },
       "problem": {
         "code": "request.invalid",
@@ -1903,7 +1922,7 @@
       "description": "The limit query parameter must be from 1 to 100, or from 1 to 1000 on the directory absence list. Omit it for the default page size.",
       "source": {
         "path": "crates/registry-casework/src/problem.rs",
-        "sha256": "0d9081fe2c7307a538d21b6e9474e8f26eef017190109b518b146361ada35a41"
+        "sha256": "7be32d91c52663786c7a09b16108a8be556385700a0902936eab25b7ccc83155"
       },
       "problem": {
         "code": "request.limit-out-of-range",
@@ -1922,7 +1941,7 @@
       "description": "This route does not accept that HTTP method.",
       "source": {
         "path": "crates/registry-casework/src/problem.rs",
-        "sha256": "0d9081fe2c7307a538d21b6e9474e8f26eef017190109b518b146361ada35a41"
+        "sha256": "7be32d91c52663786c7a09b16108a8be556385700a0902936eab25b7ccc83155"
       },
       "problem": {
         "code": "request.method-not-allowed",
@@ -1941,7 +1960,7 @@
       "description": "The requested Casework route does not exist.",
       "source": {
         "path": "crates/registry-casework/src/problem.rs",
-        "sha256": "0d9081fe2c7307a538d21b6e9474e8f26eef017190109b518b146361ada35a41"
+        "sha256": "7be32d91c52663786c7a09b16108a8be556385700a0902936eab25b7ccc83155"
       },
       "problem": {
         "code": "request.not-found",
@@ -1960,7 +1979,7 @@
       "description": "The request body does not match the Casework contract.",
       "source": {
         "path": "crates/registry-casework/src/problem.rs",
-        "sha256": "0d9081fe2c7307a538d21b6e9474e8f26eef017190109b518b146361ada35a41"
+        "sha256": "7be32d91c52663786c7a09b16108a8be556385700a0902936eab25b7ccc83155"
       },
       "problem": {
         "code": "request.unprocessable",
@@ -1979,7 +1998,7 @@
       "description": "Send a JSON request body with Content-Type application/json.",
       "source": {
         "path": "crates/registry-casework/src/problem.rs",
-        "sha256": "0d9081fe2c7307a538d21b6e9474e8f26eef017190109b518b146361ada35a41"
+        "sha256": "7be32d91c52663786c7a09b16108a8be556385700a0902936eab25b7ccc83155"
       },
       "problem": {
         "code": "request.unsupported-media-type",
@@ -1998,7 +2017,7 @@
       "description": "Wait for the open ask on this request to be answered or closed before asking again.",
       "source": {
         "path": "crates/registry-casework/src/problem.rs",
-        "sha256": "0d9081fe2c7307a538d21b6e9474e8f26eef017190109b518b146361ada35a41"
+        "sha256": "7be32d91c52663786c7a09b16108a8be556385700a0902936eab25b7ccc83155"
       },
       "problem": {
         "code": "review.ask-already-open",
@@ -2017,7 +2036,7 @@
       "description": "Wait for the applicant to answer this task's required ask before approving. You can still reject the request or return it for changes.",
       "source": {
         "path": "crates/registry-casework/src/problem.rs",
-        "sha256": "0d9081fe2c7307a538d21b6e9474e8f26eef017190109b518b146361ada35a41"
+        "sha256": "7be32d91c52663786c7a09b16108a8be556385700a0902936eab25b7ccc83155"
       },
       "problem": {
         "code": "review.ask-answer-required",
@@ -2036,7 +2055,7 @@
       "description": "Report the time the applicant's answer was committed: not before the ask was made and no more than five minutes ahead of Casework's clock.",
       "source": {
         "path": "crates/registry-casework/src/problem.rs",
-        "sha256": "0d9081fe2c7307a538d21b6e9474e8f26eef017190109b518b146361ada35a41"
+        "sha256": "7be32d91c52663786c7a09b16108a8be556385700a0902936eab25b7ccc83155"
       },
       "problem": {
         "code": "review.ask-answer-time-invalid",
@@ -2055,7 +2074,7 @@
       "description": "The review source does not declare the requested form.",
       "source": {
         "path": "crates/registry-casework/src/problem.rs",
-        "sha256": "0d9081fe2c7307a538d21b6e9474e8f26eef017190109b518b146361ada35a41"
+        "sha256": "7be32d91c52663786c7a09b16108a8be556385700a0902936eab25b7ccc83155"
       },
       "problem": {
         "code": "review.ask-form-unknown",
@@ -2074,7 +2093,7 @@
       "description": "This review request has reached its limit of 50 asks. Continue the review without opening another ask.",
       "source": {
         "path": "crates/registry-casework/src/problem.rs",
-        "sha256": "0d9081fe2c7307a538d21b6e9474e8f26eef017190109b518b146361ada35a41"
+        "sha256": "7be32d91c52663786c7a09b16108a8be556385700a0902936eab25b7ccc83155"
       },
       "problem": {
         "code": "review.ask-limit-reached",
@@ -2093,7 +2112,7 @@
       "description": "The active stage of this review policy does not let a reviewer ask the applicant.",
       "source": {
         "path": "crates/registry-casework/src/problem.rs",
-        "sha256": "0d9081fe2c7307a538d21b6e9474e8f26eef017190109b518b146361ada35a41"
+        "sha256": "7be32d91c52663786c7a09b16108a8be556385700a0902936eab25b7ccc83155"
       },
       "problem": {
         "code": "review.ask-not-offered",
@@ -2112,7 +2131,7 @@
       "description": "This ask was already answered or closed, or the applicant answered after its due date.",
       "source": {
         "path": "crates/registry-casework/src/problem.rs",
-        "sha256": "0d9081fe2c7307a538d21b6e9474e8f26eef017190109b518b146361ada35a41"
+        "sha256": "7be32d91c52663786c7a09b16108a8be556385700a0902936eab25b7ccc83155"
       },
       "problem": {
         "code": "review.ask-not-open",
@@ -2131,7 +2150,7 @@
       "description": "The producer of this request does not read asks, so the reviewer cannot ask the applicant.",
       "source": {
         "path": "crates/registry-casework/src/problem.rs",
-        "sha256": "0d9081fe2c7307a538d21b6e9474e8f26eef017190109b518b146361ada35a41"
+        "sha256": "7be32d91c52663786c7a09b16108a8be556385700a0902936eab25b7ccc83155"
       },
       "problem": {
         "code": "review.ask-producer-unsupported",
@@ -2150,7 +2169,7 @@
       "description": "Ask from a task at the active stage of a request that is still under review.",
       "source": {
         "path": "crates/registry-casework/src/problem.rs",
-        "sha256": "0d9081fe2c7307a538d21b6e9474e8f26eef017190109b518b146361ada35a41"
+        "sha256": "7be32d91c52663786c7a09b16108a8be556385700a0902936eab25b7ccc83155"
       },
       "problem": {
         "code": "review.ask-task-inactive",
@@ -2169,7 +2188,7 @@
       "description": "Each approval in this stage must be supplied by a different reviewer.",
       "source": {
         "path": "crates/registry-casework/src/problem.rs",
-        "sha256": "0d9081fe2c7307a538d21b6e9474e8f26eef017190109b518b146361ada35a41"
+        "sha256": "7be32d91c52663786c7a09b16108a8be556385700a0902936eab25b7ccc83155"
       },
       "problem": {
         "code": "review.distinct-approver-required",
@@ -2188,7 +2207,7 @@
       "description": "You submitted this request, and this review stage excludes the person who submitted it. Another reviewer must take it.",
       "source": {
         "path": "crates/registry-casework/src/problem.rs",
-        "sha256": "0d9081fe2c7307a538d21b6e9474e8f26eef017190109b518b146361ada35a41"
+        "sha256": "7be32d91c52663786c7a09b16108a8be556385700a0902936eab25b7ccc83155"
       },
       "problem": {
         "code": "review.initiator-excluded",
@@ -2207,7 +2226,7 @@
       "description": "This review policy excludes the person who submitted the request, so the request must name its initiator.",
       "source": {
         "path": "crates/registry-casework/src/problem.rs",
-        "sha256": "0d9081fe2c7307a538d21b6e9474e8f26eef017190109b518b146361ada35a41"
+        "sha256": "7be32d91c52663786c7a09b16108a8be556385700a0902936eab25b7ccc83155"
       },
       "problem": {
         "code": "review.initiator-required",
@@ -2226,7 +2245,7 @@
       "description": "The expected review policy binding does not match the active policy.",
       "source": {
         "path": "crates/registry-casework/src/problem.rs",
-        "sha256": "0d9081fe2c7307a538d21b6e9474e8f26eef017190109b518b146361ada35a41"
+        "sha256": "7be32d91c52663786c7a09b16108a8be556385700a0902936eab25b7ccc83155"
       },
       "problem": {
         "code": "review.policy-mismatch",
@@ -2245,7 +2264,7 @@
       "description": "Narrow the queue or exact subject query to complete it within the configured read budget.",
       "source": {
         "path": "crates/registry-casework/src/problem.rs",
-        "sha256": "0d9081fe2c7307a538d21b6e9474e8f26eef017190109b518b146361ada35a41"
+        "sha256": "7be32d91c52663786c7a09b16108a8be556385700a0902936eab25b7ccc83155"
       },
       "problem": {
         "code": "review.query-too-broad",
@@ -2264,7 +2283,7 @@
       "description": "The retained review result is no longer available. Reconcile through the producer's retained source correlation.",
       "source": {
         "path": "crates/registry-casework/src/problem.rs",
-        "sha256": "0d9081fe2c7307a538d21b6e9474e8f26eef017190109b518b146361ada35a41"
+        "sha256": "7be32d91c52663786c7a09b16108a8be556385700a0902936eab25b7ccc83155"
       },
       "problem": {
         "code": "review.result-expired",
@@ -2283,7 +2302,7 @@
       "description": "The same producer, source subject, version, and policy were already submitted with different canonical content.",
       "source": {
         "path": "crates/registry-casework/src/problem.rs",
-        "sha256": "0d9081fe2c7307a538d21b6e9474e8f26eef017190109b518b146361ada35a41"
+        "sha256": "7be32d91c52663786c7a09b16108a8be556385700a0902936eab25b7ccc83155"
       },
       "problem": {
         "code": "review.submission-conflict",
@@ -2302,7 +2321,7 @@
       "description": "Claim the review task before deciding it, and decide only while the claim remains current.",
       "source": {
         "path": "crates/registry-casework/src/problem.rs",
-        "sha256": "0d9081fe2c7307a538d21b6e9474e8f26eef017190109b518b146361ada35a41"
+        "sha256": "7be32d91c52663786c7a09b16108a8be556385700a0902936eab25b7ccc83155"
       },
       "problem": {
         "code": "review.task-not-held",
@@ -2321,7 +2340,7 @@
       "description": "Casework could not complete the request.",
       "source": {
         "path": "crates/registry-casework/src/problem.rs",
-        "sha256": "0d9081fe2c7307a538d21b6e9474e8f26eef017190109b518b146361ada35a41"
+        "sha256": "7be32d91c52663786c7a09b16108a8be556385700a0902936eab25b7ccc83155"
       },
       "problem": {
         "code": "runtime.failure",
@@ -2340,7 +2359,7 @@
       "description": "Casework storage is unavailable. Try again after the service recovers.",
       "source": {
         "path": "crates/registry-casework/src/problem.rs",
-        "sha256": "0d9081fe2c7307a538d21b6e9474e8f26eef017190109b518b146361ada35a41"
+        "sha256": "7be32d91c52663786c7a09b16108a8be556385700a0902936eab25b7ccc83155"
       },
       "problem": {
         "code": "service.unavailable",
@@ -2359,7 +2378,7 @@
       "description": "Send a separate source bearer token in the Registry-Source-Authorization header along with Registry-Source-Profile.",
       "source": {
         "path": "crates/registry-casework/src/problem.rs",
-        "sha256": "0d9081fe2c7307a538d21b6e9474e8f26eef017190109b518b146361ada35a41"
+        "sha256": "7be32d91c52663786c7a09b16108a8be556385700a0902936eab25b7ccc83155"
       },
       "problem": {
         "code": "source-authorization.required",
@@ -2378,7 +2397,7 @@
       "description": "Omit the Registry-Source-Profile header for this request.",
       "source": {
         "path": "crates/registry-casework/src/problem.rs",
-        "sha256": "0d9081fe2c7307a538d21b6e9474e8f26eef017190109b518b146361ada35a41"
+        "sha256": "7be32d91c52663786c7a09b16108a8be556385700a0902936eab25b7ccc83155"
       },
       "problem": {
         "code": "source-profile.not-applicable",
@@ -2397,7 +2416,7 @@
       "description": "Send the Registry-Source-Profile header to select the source profile for this request.",
       "source": {
         "path": "crates/registry-casework/src/problem.rs",
-        "sha256": "0d9081fe2c7307a538d21b6e9474e8f26eef017190109b518b146361ada35a41"
+        "sha256": "7be32d91c52663786c7a09b16108a8be556385700a0902936eab25b7ccc83155"
       },
       "problem": {
         "code": "source-profile.required",
@@ -2416,7 +2435,7 @@
       "description": "The source returned a response that does not match its registered contract.",
       "source": {
         "path": "crates/registry-casework/src/problem.rs",
-        "sha256": "0d9081fe2c7307a538d21b6e9474e8f26eef017190109b518b146361ada35a41"
+        "sha256": "7be32d91c52663786c7a09b16108a8be556385700a0902936eab25b7ccc83155"
       },
       "problem": {
         "code": "source.bad-gateway",
@@ -2435,7 +2454,7 @@
       "description": "Deploy the same Registry Stack version for Casework and its source.",
       "source": {
         "path": "crates/registry-casework/src/problem.rs",
-        "sha256": "0d9081fe2c7307a538d21b6e9474e8f26eef017190109b518b146361ada35a41"
+        "sha256": "7be32d91c52663786c7a09b16108a8be556385700a0902936eab25b7ccc83155"
       },
       "problem": {
         "code": "source.version-mismatch",
@@ -2454,7 +2473,7 @@
       "description": "The source did not report its engine version. Deploy matching Registry Stack versions.",
       "source": {
         "path": "crates/registry-casework/src/problem.rs",
-        "sha256": "0d9081fe2c7307a538d21b6e9474e8f26eef017190109b518b146361ada35a41"
+        "sha256": "7be32d91c52663786c7a09b16108a8be556385700a0902936eab25b7ccc83155"
       },
       "problem": {
         "code": "source.version-unavailable",
@@ -2473,7 +2492,7 @@
       "description": "This operation does not accept Registry-Acting-For or Registry-Acting-For-Actor headers.",
       "source": {
         "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "85bc4b6629b0366b28ef145f40d185c6d494064129c29d2c903443875d17926e"
+        "sha256": "fb81c16ec8a5b56241aba6d6a1d2c03f9cdffaabd25fb5af22de6501fadfe63b"
       },
       "problem": {
         "code": "acting-for.unsupported",
@@ -2492,7 +2511,7 @@
       "description": "Starts stay held after a restore until an operator releases the admission hold.",
       "source": {
         "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "85bc4b6629b0366b28ef145f40d185c6d494064129c29d2c903443875d17926e"
+        "sha256": "fb81c16ec8a5b56241aba6d6a1d2c03f9cdffaabd25fb5af22de6501fadfe63b"
       },
       "problem": {
         "code": "admission.held",
@@ -2511,7 +2530,7 @@
       "description": "This instance runs in recovery-only mode and admits no runs. Send starts to the ordinary service.",
       "source": {
         "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "85bc4b6629b0366b28ef145f40d185c6d494064129c29d2c903443875d17926e"
+        "sha256": "fb81c16ec8a5b56241aba6d6a1d2c03f9cdffaabd25fb5af22de6501fadfe63b"
       },
       "problem": {
         "code": "admission.recovery-only",
@@ -2530,7 +2549,7 @@
       "description": "The operation may have completed, but its audited result could not be released. Inspect the run before repeating the operation.",
       "source": {
         "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "85bc4b6629b0366b28ef145f40d185c6d494064129c29d2c903443875d17926e"
+        "sha256": "fb81c16ec8a5b56241aba6d6a1d2c03f9cdffaabd25fb5af22de6501fadfe63b"
       },
       "problem": {
         "code": "audit.response-unavailable",
@@ -2549,7 +2568,7 @@
       "description": "The caller credential or completion signature is missing, invalid, or expired.",
       "source": {
         "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "85bc4b6629b0366b28ef145f40d185c6d494064129c29d2c903443875d17926e"
+        "sha256": "fb81c16ec8a5b56241aba6d6a1d2c03f9cdffaabd25fb5af22de6501fadfe63b"
       },
       "problem": {
         "code": "authentication.refused",
@@ -2568,7 +2587,7 @@
       "description": "The run's original connection settings differ from this service's runtime configuration.",
       "source": {
         "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "85bc4b6629b0366b28ef145f40d185c6d494064129c29d2c903443875d17926e"
+        "sha256": "fb81c16ec8a5b56241aba6d6a1d2c03f9cdffaabd25fb5af22de6501fadfe63b"
       },
       "problem": {
         "code": "binding.conflict",
@@ -2587,7 +2606,7 @@
       "description": "Connection settings that runs in progress use differ from this service's runtime configuration.",
       "source": {
         "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "85bc4b6629b0366b28ef145f40d185c6d494064129c29d2c903443875d17926e"
+        "sha256": "fb81c16ec8a5b56241aba6d6a1d2c03f9cdffaabd25fb5af22de6501fadfe63b"
       },
       "problem": {
         "code": "binding.live-conflict",
@@ -2606,7 +2625,7 @@
       "description": "The call context could not be verified for this request.",
       "source": {
         "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "85bc4b6629b0366b28ef145f40d185c6d494064129c29d2c903443875d17926e"
+        "sha256": "fb81c16ec8a5b56241aba6d6a1d2c03f9cdffaabd25fb5af22de6501fadfe63b"
       },
       "problem": {
         "code": "call-context.invalid",
@@ -2625,7 +2644,7 @@
       "description": "Starting this workflow requires a verified call context naming the party.",
       "source": {
         "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "85bc4b6629b0366b28ef145f40d185c6d494064129c29d2c903443875d17926e"
+        "sha256": "fb81c16ec8a5b56241aba6d6a1d2c03f9cdffaabd25fb5af22de6501fadfe63b"
       },
       "problem": {
         "code": "call-context.required",
@@ -2644,7 +2663,7 @@
       "description": "That step is not waiting.",
       "source": {
         "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "85bc4b6629b0366b28ef145f40d185c6d494064129c29d2c903443875d17926e"
+        "sha256": "fb81c16ec8a5b56241aba6d6a1d2c03f9cdffaabd25fb5af22de6501fadfe63b"
       },
       "problem": {
         "code": "check.not-waiting",
@@ -2663,7 +2682,7 @@
       "description": "The workflow's workflow definition, one of its mappings or one of its Transforms refused the request.",
       "source": {
         "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "85bc4b6629b0366b28ef145f40d185c6d494064129c29d2c903443875d17926e"
+        "sha256": "fb81c16ec8a5b56241aba6d6a1d2c03f9cdffaabd25fb5af22de6501fadfe63b"
       },
       "problem": {
         "code": "definition.refused",
@@ -2682,7 +2701,7 @@
       "description": "An apply changed the active packages after this service started. Restart it with the runtime file that apply used.",
       "source": {
         "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "85bc4b6629b0366b28ef145f40d185c6d494064129c29d2c903443875d17926e"
+        "sha256": "fb81c16ec8a5b56241aba6d6a1d2c03f9cdffaabd25fb5af22de6501fadfe63b"
       },
       "problem": {
         "code": "deployment.activation-changed",
@@ -2701,7 +2720,7 @@
       "description": "The deployment's activation, runtime configuration or state key custody check failed.",
       "source": {
         "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "85bc4b6629b0366b28ef145f40d185c6d494064129c29d2c903443875d17926e"
+        "sha256": "fb81c16ec8a5b56241aba6d6a1d2c03f9cdffaabd25fb5af22de6501fadfe63b"
       },
       "problem": {
         "code": "deployment.refused",
@@ -2720,7 +2739,7 @@
       "description": "An evaluation may have completed at its provider, so the run is never evaluated again.",
       "source": {
         "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "85bc4b6629b0366b28ef145f40d185c6d494064129c29d2c903443875d17926e"
+        "sha256": "fb81c16ec8a5b56241aba6d6a1d2c03f9cdffaabd25fb5af22de6501fadfe63b"
       },
       "problem": {
         "code": "evaluation.uncertain",
@@ -2739,7 +2758,7 @@
       "description": "The signed event must satisfy the accepted canonical envelope and typed event contract.",
       "source": {
         "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "85bc4b6629b0366b28ef145f40d185c6d494064129c29d2c903443875d17926e"
+        "sha256": "fb81c16ec8a5b56241aba6d6a1d2c03f9cdffaabd25fb5af22de6501fadfe63b"
       },
       "problem": {
         "code": "event.invalid",
@@ -2758,7 +2777,7 @@
       "description": "The signed event exceeds the event value profile: 131072 canonical bytes, 32 levels of nesting, 4096 values, 256 items per array, 256 members per object, and 16384 bytes per string. Have the producer project fewer or smaller fields into the event.",
       "source": {
         "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "85bc4b6629b0366b28ef145f40d185c6d494064129c29d2c903443875d17926e"
+        "sha256": "fb81c16ec8a5b56241aba6d6a1d2c03f9cdffaabd25fb5af22de6501fadfe63b"
       },
       "problem": {
         "code": "event.too-large",
@@ -2777,7 +2796,7 @@
       "description": "Send a fresh signed delivery from the exact configured source to its accepted trigger.",
       "source": {
         "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "85bc4b6629b0366b28ef145f40d185c6d494064129c29d2c903443875d17926e"
+        "sha256": "fb81c16ec8a5b56241aba6d6a1d2c03f9cdffaabd25fb5af22de6501fadfe63b"
       },
       "problem": {
         "code": "event.unauthenticated",
@@ -2796,7 +2815,7 @@
       "description": "Execution is under restore hold until an operator releases it.",
       "source": {
         "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "85bc4b6629b0366b28ef145f40d185c6d494064129c29d2c903443875d17926e"
+        "sha256": "fb81c16ec8a5b56241aba6d6a1d2c03f9cdffaabd25fb5af22de6501fadfe63b"
       },
       "problem": {
         "code": "execution.held",
@@ -2812,10 +2831,10 @@
       "compatibilityLine": "v1alpha1",
       "owner": "coordinator",
       "title": "Idempotency key invalid",
-      "description": "Supply an Idempotency-Key header of 1 to 256 bytes.",
+      "description": "Supply an Idempotency-Key header of 1 to 256 visible ASCII bytes.",
       "source": {
         "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "85bc4b6629b0366b28ef145f40d185c6d494064129c29d2c903443875d17926e"
+        "sha256": "fb81c16ec8a5b56241aba6d6a1d2c03f9cdffaabd25fb5af22de6501fadfe63b"
       },
       "problem": {
         "code": "idempotency.key-invalid",
@@ -2834,7 +2853,7 @@
       "description": "This request does not match the start recorded for this key. To recover the run, use the original caller, workflow, revision, input and idempotency key. If acting for a party, use the same actor and party. A new key can start a second run.",
       "source": {
         "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "85bc4b6629b0366b28ef145f40d185c6d494064129c29d2c903443875d17926e"
+        "sha256": "fb81c16ec8a5b56241aba6d6a1d2c03f9cdffaabd25fb5af22de6501fadfe63b"
       },
       "problem": {
         "code": "idempotency.key-reused",
@@ -2853,7 +2872,7 @@
       "description": "The start input does not satisfy the workflow's declared input schema and value bounds.",
       "source": {
         "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "85bc4b6629b0366b28ef145f40d185c6d494064129c29d2c903443875d17926e"
+        "sha256": "fb81c16ec8a5b56241aba6d6a1d2c03f9cdffaabd25fb5af22de6501fadfe63b"
       },
       "problem": {
         "code": "input.invalid",
@@ -2872,7 +2891,7 @@
       "description": "A mutation may have completed at its provider, so the run never sends it again. Reconcile it when its operation offers a read-only receipt lookup; otherwise inspect or cancel the run.",
       "source": {
         "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "85bc4b6629b0366b28ef145f40d185c6d494064129c29d2c903443875d17926e"
+        "sha256": "fb81c16ec8a5b56241aba6d6a1d2c03f9cdffaabd25fb5af22de6501fadfe63b"
       },
       "problem": {
         "code": "mutation.uncertain",
@@ -2891,7 +2910,7 @@
       "description": "The caller's policy does not allow this operation.",
       "source": {
         "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "85bc4b6629b0366b28ef145f40d185c6d494064129c29d2c903443875d17926e"
+        "sha256": "fb81c16ec8a5b56241aba6d6a1d2c03f9cdffaabd25fb5af22de6501fadfe63b"
       },
       "problem": {
         "code": "operation.not-authorized",
@@ -2910,7 +2929,7 @@
       "description": "The original command's receipt can no longer be recovered. This is not evidence that the command was not sent.",
       "source": {
         "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "85bc4b6629b0366b28ef145f40d185c6d494064129c29d2c903443875d17926e"
+        "sha256": "fb81c16ec8a5b56241aba6d6a1d2c03f9cdffaabd25fb5af22de6501fadfe63b"
       },
       "problem": {
         "code": "receipt.expired",
@@ -2929,7 +2948,7 @@
       "description": "The run's progress changed while it was being reconciled. Inspect it again.",
       "source": {
         "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "85bc4b6629b0366b28ef145f40d185c6d494064129c29d2c903443875d17926e"
+        "sha256": "fb81c16ec8a5b56241aba6d6a1d2c03f9cdffaabd25fb5af22de6501fadfe63b"
       },
       "problem": {
         "code": "reconcile.raced",
@@ -2948,7 +2967,7 @@
       "description": "Reconcile applies only to a held mutation with a prepared command, its original binding and no active lease.",
       "source": {
         "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "85bc4b6629b0366b28ef145f40d185c6d494064129c29d2c903443875d17926e"
+        "sha256": "fb81c16ec8a5b56241aba6d6a1d2c03f9cdffaabd25fb5af22de6501fadfe63b"
       },
       "problem": {
         "code": "reconcile.refused",
@@ -2967,7 +2986,7 @@
       "description": "The held operation has no original-result lookup.",
       "source": {
         "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "85bc4b6629b0366b28ef145f40d185c6d494064129c29d2c903443875d17926e"
+        "sha256": "fb81c16ec8a5b56241aba6d6a1d2c03f9cdffaabd25fb5af22de6501fadfe63b"
       },
       "problem": {
         "code": "reconcile.unsupported",
@@ -2986,7 +3005,7 @@
       "description": "For starter workflows, use a lowercase, hyphenated party UUID in the input and check the starter's token subject. For signed page context, check the person's subject. In either case, the subject must contain 1 to 512 visible ASCII characters.",
       "source": {
         "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "85bc4b6629b0366b28ef145f40d185c6d494064129c29d2c903443875d17926e"
+        "sha256": "fb81c16ec8a5b56241aba6d6a1d2c03f9cdffaabd25fb5af22de6501fadfe63b"
       },
       "problem": {
         "code": "request.acting-for-invalid",
@@ -3005,7 +3024,7 @@
       "description": "The request body exceeds the accepted size: 65536 bytes for a JSON request, or 1048576 bytes for a signed event delivery.",
       "source": {
         "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "85bc4b6629b0366b28ef145f40d185c6d494064129c29d2c903443875d17926e"
+        "sha256": "fb81c16ec8a5b56241aba6d6a1d2c03f9cdffaabd25fb5af22de6501fadfe63b"
       },
       "problem": {
         "code": "request.body-too-large",
@@ -3024,7 +3043,7 @@
       "description": "The request could not be read as a Coordinator request.",
       "source": {
         "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "85bc4b6629b0366b28ef145f40d185c6d494064129c29d2c903443875d17926e"
+        "sha256": "fb81c16ec8a5b56241aba6d6a1d2c03f9cdffaabd25fb5af22de6501fadfe63b"
       },
       "problem": {
         "code": "request.invalid",
@@ -3043,7 +3062,7 @@
       "description": "The list limit must be between 1 and 100.",
       "source": {
         "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "85bc4b6629b0366b28ef145f40d185c6d494064129c29d2c903443875d17926e"
+        "sha256": "fb81c16ec8a5b56241aba6d6a1d2c03f9cdffaabd25fb5af22de6501fadfe63b"
       },
       "problem": {
         "code": "request.limit-out-of-range",
@@ -3062,7 +3081,7 @@
       "description": "The route exists but not for this method.",
       "source": {
         "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "85bc4b6629b0366b28ef145f40d185c6d494064129c29d2c903443875d17926e"
+        "sha256": "fb81c16ec8a5b56241aba6d6a1d2c03f9cdffaabd25fb5af22de6501fadfe63b"
       },
       "problem": {
         "code": "request.method-not-allowed",
@@ -3081,7 +3100,7 @@
       "description": "The requested route does not exist.",
       "source": {
         "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "85bc4b6629b0366b28ef145f40d185c6d494064129c29d2c903443875d17926e"
+        "sha256": "fb81c16ec8a5b56241aba6d6a1d2c03f9cdffaabd25fb5af22de6501fadfe63b"
       },
       "problem": {
         "code": "request.not-found",
@@ -3100,7 +3119,7 @@
       "description": "reasonCode must name a closed operator reason code, and operatorReference must satisfy the operator reference grammar when supplied or required.",
       "source": {
         "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "85bc4b6629b0366b28ef145f40d185c6d494064129c29d2c903443875d17926e"
+        "sha256": "fb81c16ec8a5b56241aba6d6a1d2c03f9cdffaabd25fb5af22de6501fadfe63b"
       },
       "problem": {
         "code": "request.reason-invalid",
@@ -3119,7 +3138,7 @@
       "description": "The retention cutoff must be in the past and the limit between 1 and 100.",
       "source": {
         "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "85bc4b6629b0366b28ef145f40d185c6d494064129c29d2c903443875d17926e"
+        "sha256": "fb81c16ec8a5b56241aba6d6a1d2c03f9cdffaabd25fb5af22de6501fadfe63b"
       },
       "problem": {
         "code": "request.retention-invalid",
@@ -3138,7 +3157,7 @@
       "description": "The request body could not be processed.",
       "source": {
         "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "85bc4b6629b0366b28ef145f40d185c6d494064129c29d2c903443875d17926e"
+        "sha256": "fb81c16ec8a5b56241aba6d6a1d2c03f9cdffaabd25fb5af22de6501fadfe63b"
       },
       "problem": {
         "code": "request.unprocessable",
@@ -3157,7 +3176,7 @@
       "description": "The request body is not JSON.",
       "source": {
         "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "85bc4b6629b0366b28ef145f40d185c6d494064129c29d2c903443875d17926e"
+        "sha256": "fb81c16ec8a5b56241aba6d6a1d2c03f9cdffaabd25fb5af22de6501fadfe63b"
       },
       "problem": {
         "code": "request.unsupported-media-type",
@@ -3176,7 +3195,7 @@
       "description": "This recovery action requires execution to be under restore hold.",
       "source": {
         "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "85bc4b6629b0366b28ef145f40d185c6d494064129c29d2c903443875d17926e"
+        "sha256": "fb81c16ec8a5b56241aba6d6a1d2c03f9cdffaabd25fb5af22de6501fadfe63b"
       },
       "problem": {
         "code": "restore.hold-required",
@@ -3195,7 +3214,7 @@
       "description": "Held work no longer matches its protected definition or prepared command.",
       "source": {
         "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "85bc4b6629b0366b28ef145f40d185c6d494064129c29d2c903443875d17926e"
+        "sha256": "fb81c16ec8a5b56241aba6d6a1d2c03f9cdffaabd25fb5af22de6501fadfe63b"
       },
       "problem": {
         "code": "restore.lease-incompatible",
@@ -3214,7 +3233,7 @@
       "description": "Execution history must be complete and the prior deployment fenced before recovery is reviewed.",
       "source": {
         "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "85bc4b6629b0366b28ef145f40d185c6d494064129c29d2c903443875d17926e"
+        "sha256": "fb81c16ec8a5b56241aba6d6a1d2c03f9cdffaabd25fb5af22de6501fadfe63b"
       },
       "problem": {
         "code": "restore.review-required",
@@ -3233,7 +3252,7 @@
       "description": "Held work remains unresolved, so the restore hold cannot be released.",
       "source": {
         "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "85bc4b6629b0366b28ef145f40d185c6d494064129c29d2c903443875d17926e"
+        "sha256": "fb81c16ec8a5b56241aba6d6a1d2c03f9cdffaabd25fb5af22de6501fadfe63b"
       },
       "problem": {
         "code": "restore.unresolved",
@@ -3252,7 +3271,7 @@
       "description": "Retry-same applies only to held work before its original deadline.",
       "source": {
         "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "85bc4b6629b0366b28ef145f40d185c6d494064129c29d2c903443875d17926e"
+        "sha256": "fb81c16ec8a5b56241aba6d6a1d2c03f9cdffaabd25fb5af22de6501fadfe63b"
       },
       "problem": {
         "code": "retry.refused",
@@ -3271,7 +3290,7 @@
       "description": "This service's Coordinator version cannot interpret the run's pinned definition.",
       "source": {
         "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "85bc4b6629b0366b28ef145f40d185c6d494064129c29d2c903443875d17926e"
+        "sha256": "fb81c16ec8a5b56241aba6d6a1d2c03f9cdffaabd25fb5af22de6501fadfe63b"
       },
       "problem": {
         "code": "run.definition-incompatible",
@@ -3290,7 +3309,7 @@
       "description": "No run with this identifier is visible to the caller.",
       "source": {
         "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "85bc4b6629b0366b28ef145f40d185c6d494064129c29d2c903443875d17926e"
+        "sha256": "fb81c16ec8a5b56241aba6d6a1d2c03f9cdffaabd25fb5af22de6501fadfe63b"
       },
       "problem": {
         "code": "run.not-visible",
@@ -3309,7 +3328,7 @@
       "description": "Retention erased this run's payloads, so it can no longer be retried or reconciled.",
       "source": {
         "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "85bc4b6629b0366b28ef145f40d185c6d494064129c29d2c903443875d17926e"
+        "sha256": "fb81c16ec8a5b56241aba6d6a1d2c03f9cdffaabd25fb5af22de6501fadfe63b"
       },
       "problem": {
         "code": "run.payload-erased",
@@ -3328,7 +3347,7 @@
       "description": "Coordinator could not complete the request.",
       "source": {
         "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "85bc4b6629b0366b28ef145f40d185c6d494064129c29d2c903443875d17926e"
+        "sha256": "fb81c16ec8a5b56241aba6d6a1d2c03f9cdffaabd25fb5af22de6501fadfe63b"
       },
       "problem": {
         "code": "runtime.failure",
@@ -3347,7 +3366,7 @@
       "description": "A dependency of the Coordinator, such as its database, audit stream or token verifier, is unavailable. Try again after the service recovers.",
       "source": {
         "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "85bc4b6629b0366b28ef145f40d185c6d494064129c29d2c903443875d17926e"
+        "sha256": "fb81c16ec8a5b56241aba6d6a1d2c03f9cdffaabd25fb5af22de6501fadfe63b"
       },
       "problem": {
         "code": "service.unavailable",
@@ -3366,7 +3385,7 @@
       "description": "This deployment does not serve the named workflow.",
       "source": {
         "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "85bc4b6629b0366b28ef145f40d185c6d494064129c29d2c903443875d17926e"
+        "sha256": "fb81c16ec8a5b56241aba6d6a1d2c03f9cdffaabd25fb5af22de6501fadfe63b"
       },
       "problem": {
         "code": "workflow.not-served",
@@ -3385,7 +3404,7 @@
       "description": "The expected workflow revision differs from the active revision or the original admission.",
       "source": {
         "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "85bc4b6629b0366b28ef145f40d185c6d494064129c29d2c903443875d17926e"
+        "sha256": "fb81c16ec8a5b56241aba6d6a1d2c03f9cdffaabd25fb5af22de6501fadfe63b"
       },
       "problem": {
         "code": "workflow.revision-mismatch",
@@ -3480,7 +3499,7 @@
       "description": "This operation does not support acting for a party.",
       "source": {
         "path": "crates/registry-documents-core/src/problem.rs",
-        "sha256": "f0612b77ac1a55346bad09cda301821ef5c66c3258a6f440cf25acc6cb3e2007"
+        "sha256": "9c35ec9a64f72c03f2e9fe9d32f4172571222e1f64fe4aeb3874c4b451fcb7d9"
       },
       "problem": {
         "code": "acting-for.unsupported",
@@ -3499,7 +3518,7 @@
       "description": "The bearer credential is missing, invalid, or expired. Sign in again.",
       "source": {
         "path": "crates/registry-documents-core/src/problem.rs",
-        "sha256": "f0612b77ac1a55346bad09cda301821ef5c66c3258a6f440cf25acc6cb3e2007"
+        "sha256": "9c35ec9a64f72c03f2e9fe9d32f4172571222e1f64fe4aeb3874c4b451fcb7d9"
       },
       "problem": {
         "code": "authentication.refused",
@@ -3518,7 +3537,7 @@
       "description": "The call context could not be verified for this request.",
       "source": {
         "path": "crates/registry-documents-core/src/problem.rs",
-        "sha256": "f0612b77ac1a55346bad09cda301821ef5c66c3258a6f440cf25acc6cb3e2007"
+        "sha256": "9c35ec9a64f72c03f2e9fe9d32f4172571222e1f64fe4aeb3874c4b451fcb7d9"
       },
       "problem": {
         "code": "call-context.invalid",
@@ -3537,7 +3556,7 @@
       "description": "Acting for a party requires a verified call context naming that party.",
       "source": {
         "path": "crates/registry-documents-core/src/problem.rs",
-        "sha256": "f0612b77ac1a55346bad09cda301821ef5c66c3258a6f440cf25acc6cb3e2007"
+        "sha256": "9c35ec9a64f72c03f2e9fe9d32f4172571222e1f64fe4aeb3874c4b451fcb7d9"
       },
       "problem": {
         "code": "call-context.required",
@@ -3556,7 +3575,7 @@
       "description": "The caller's access profile may not place a document in this custody, or the request names an issuing institution other than the profile's.",
       "source": {
         "path": "crates/registry-documents-core/src/problem.rs",
-        "sha256": "f0612b77ac1a55346bad09cda301821ef5c66c3258a6f440cf25acc6cb3e2007"
+        "sha256": "9c35ec9a64f72c03f2e9fe9d32f4172571222e1f64fe4aeb3874c4b451fcb7d9"
       },
       "problem": {
         "code": "custody.not-permitted",
@@ -3575,7 +3594,7 @@
       "description": "The upload would exceed the bytes this custodian may hold under the policy.",
       "source": {
         "path": "crates/registry-documents-core/src/problem.rs",
-        "sha256": "f0612b77ac1a55346bad09cda301821ef5c66c3258a6f440cf25acc6cb3e2007"
+        "sha256": "9c35ec9a64f72c03f2e9fe9d32f4172571222e1f64fe4aeb3874c4b451fcb7d9"
       },
       "problem": {
         "code": "custody.quota-exceeded",
@@ -3594,7 +3613,7 @@
       "description": "The requested grant expiry is outside the document policy bounds. Choose at least one hour and no more than the policy maximum.",
       "source": {
         "path": "crates/registry-documents-core/src/problem.rs",
-        "sha256": "f0612b77ac1a55346bad09cda301821ef5c66c3258a6f440cf25acc6cb3e2007"
+        "sha256": "9c35ec9a64f72c03f2e9fe9d32f4172571222e1f64fe4aeb3874c4b451fcb7d9"
       },
       "problem": {
         "code": "document-grant.expiry-out-of-range",
@@ -3613,7 +3632,7 @@
       "description": "The request names a document policy this deployment does not hold.",
       "source": {
         "path": "crates/registry-documents-core/src/problem.rs",
-        "sha256": "f0612b77ac1a55346bad09cda301821ef5c66c3258a6f440cf25acc6cb3e2007"
+        "sha256": "9c35ec9a64f72c03f2e9fe9d32f4172571222e1f64fe4aeb3874c4b451fcb7d9"
       },
       "problem": {
         "code": "document-policy.unknown",
@@ -3632,7 +3651,7 @@
       "description": "The document version is not ready for release. Read its status and try again once it is ready.",
       "source": {
         "path": "crates/registry-documents-core/src/problem.rs",
-        "sha256": "f0612b77ac1a55346bad09cda301821ef5c66c3258a6f440cf25acc6cb3e2007"
+        "sha256": "9c35ec9a64f72c03f2e9fe9d32f4172571222e1f64fe4aeb3874c4b451fcb7d9"
       },
       "problem": {
         "code": "document-version.not-releasable",
@@ -3651,7 +3670,7 @@
       "description": "The declared media type is not one the document policy allows.",
       "source": {
         "path": "crates/registry-documents-core/src/problem.rs",
-        "sha256": "f0612b77ac1a55346bad09cda301821ef5c66c3258a6f440cf25acc6cb3e2007"
+        "sha256": "9c35ec9a64f72c03f2e9fe9d32f4172571222e1f64fe4aeb3874c4b451fcb7d9"
       },
       "problem": {
         "code": "document.content-type-not-allowed",
@@ -3670,7 +3689,7 @@
       "description": "The declared length exceeds the document policy maximum.",
       "source": {
         "path": "crates/registry-documents-core/src/problem.rs",
-        "sha256": "f0612b77ac1a55346bad09cda301821ef5c66c3258a6f440cf25acc6cb3e2007"
+        "sha256": "9c35ec9a64f72c03f2e9fe9d32f4172571222e1f64fe4aeb3874c4b451fcb7d9"
       },
       "problem": {
         "code": "document.too-large",
@@ -3689,12 +3708,31 @@
       "description": "The stored response for this idempotency key has expired. Reconcile the original submission before choosing a new key.",
       "source": {
         "path": "crates/registry-documents-core/src/problem.rs",
-        "sha256": "f0612b77ac1a55346bad09cda301821ef5c66c3258a6f440cf25acc6cb3e2007"
+        "sha256": "9c35ec9a64f72c03f2e9fe9d32f4172571222e1f64fe4aeb3874c4b451fcb7d9"
       },
       "problem": {
         "code": "idempotency.expired",
         "httpStatuses": [
           410
+        ]
+      }
+    },
+    {
+      "uri": "https://id.registrystack.org/problems/registry-documents/idempotency/key-invalid",
+      "kind": "problem",
+      "status": "active",
+      "compatibilityLine": "v1alpha1",
+      "owner": "documents",
+      "title": "Idempotency key invalid",
+      "description": "Supply one Idempotency-Key header of 1 to 256 visible ASCII bytes.",
+      "source": {
+        "path": "crates/registry-documents-core/src/problem.rs",
+        "sha256": "9c35ec9a64f72c03f2e9fe9d32f4172571222e1f64fe4aeb3874c4b451fcb7d9"
+      },
+      "problem": {
+        "code": "idempotency.key-invalid",
+        "httpStatuses": [
+          400
         ]
       }
     },
@@ -3708,7 +3746,7 @@
       "description": "This idempotency key was used for a different request.",
       "source": {
         "path": "crates/registry-documents-core/src/problem.rs",
-        "sha256": "f0612b77ac1a55346bad09cda301821ef5c66c3258a6f440cf25acc6cb3e2007"
+        "sha256": "9c35ec9a64f72c03f2e9fe9d32f4172571222e1f64fe4aeb3874c4b451fcb7d9"
       },
       "problem": {
         "code": "idempotency.key-reused",
@@ -3727,7 +3765,7 @@
       "description": "The caller has no active mandate for this operation. Check the mandate with the register.",
       "source": {
         "path": "crates/registry-documents-core/src/problem.rs",
-        "sha256": "f0612b77ac1a55346bad09cda301821ef5c66c3258a6f440cf25acc6cb3e2007"
+        "sha256": "9c35ec9a64f72c03f2e9fe9d32f4172571222e1f64fe4aeb3874c4b451fcb7d9"
       },
       "problem": {
         "code": "mandate.refused",
@@ -3746,7 +3784,7 @@
       "description": "The mandate could not be checked. Try again after the interval in Retry-After.",
       "source": {
         "path": "crates/registry-documents-core/src/problem.rs",
-        "sha256": "f0612b77ac1a55346bad09cda301821ef5c66c3258a6f440cf25acc6cb3e2007"
+        "sha256": "9c35ec9a64f72c03f2e9fe9d32f4172571222e1f64fe4aeb3874c4b451fcb7d9"
       },
       "problem": {
         "code": "mandate.unavailable",
@@ -3765,7 +3803,7 @@
       "description": "An owed erasure is never abandoned, so an erasure job cannot be discarded. Replay the job once the storage answers, or pause erasure while it does not.",
       "source": {
         "path": "crates/registry-documents-core/src/problem.rs",
-        "sha256": "f0612b77ac1a55346bad09cda301821ef5c66c3258a6f440cf25acc6cb3e2007"
+        "sha256": "9c35ec9a64f72c03f2e9fe9d32f4172571222e1f64fe4aeb3874c4b451fcb7d9"
       },
       "problem": {
         "code": "operator.erasure-discard-refused",
@@ -3784,7 +3822,7 @@
       "description": "The item is no longer at the generation the request names. Read the item, then act on its currentGeneration if it still needs it.",
       "source": {
         "path": "crates/registry-documents-core/src/problem.rs",
-        "sha256": "f0612b77ac1a55346bad09cda301821ef5c66c3258a6f440cf25acc6cb3e2007"
+        "sha256": "9c35ec9a64f72c03f2e9fe9d32f4172571222e1f64fe4aeb3874c4b451fcb7d9"
       },
       "problem": {
         "code": "operator.generation-mismatch",
@@ -3803,7 +3841,7 @@
       "description": "Only a dead-lettered item can be replayed or discarded. Read the item for its state.",
       "source": {
         "path": "crates/registry-documents-core/src/problem.rs",
-        "sha256": "f0612b77ac1a55346bad09cda301821ef5c66c3258a6f440cf25acc6cb3e2007"
+        "sha256": "9c35ec9a64f72c03f2e9fe9d32f4172571222e1f64fe4aeb3874c4b451fcb7d9"
       },
       "problem": {
         "code": "operator.not-dead-lettered",
@@ -3822,7 +3860,7 @@
       "description": "This item can no longer be replayed or discarded: its document's removal was requested or its erasure has begun, or its hook delivery no longer holds its payload. Read the item for its state.",
       "source": {
         "path": "crates/registry-documents-core/src/problem.rs",
-        "sha256": "f0612b77ac1a55346bad09cda301821ef5c66c3258a6f440cf25acc6cb3e2007"
+        "sha256": "9c35ec9a64f72c03f2e9fe9d32f4172571222e1f64fe4aeb3874c4b451fcb7d9"
       },
       "problem": {
         "code": "operator.not-recoverable",
@@ -3841,7 +3879,7 @@
       "description": "The caller's access profile does not permit this operation.",
       "source": {
         "path": "crates/registry-documents-core/src/problem.rs",
-        "sha256": "f0612b77ac1a55346bad09cda301821ef5c66c3258a6f440cf25acc6cb3e2007"
+        "sha256": "9c35ec9a64f72c03f2e9fe9d32f4172571222e1f64fe4aeb3874c4b451fcb7d9"
       },
       "problem": {
         "code": "profile.not-authorized",
@@ -3860,7 +3898,7 @@
       "description": "The request body exceeds the accepted size.",
       "source": {
         "path": "crates/registry-documents-core/src/problem.rs",
-        "sha256": "f0612b77ac1a55346bad09cda301821ef5c66c3258a6f440cf25acc6cb3e2007"
+        "sha256": "9c35ec9a64f72c03f2e9fe9d32f4172571222e1f64fe4aeb3874c4b451fcb7d9"
       },
       "problem": {
         "code": "request.body-too-large",
@@ -3879,7 +3917,7 @@
       "description": "The request could not be read as a Document Store request.",
       "source": {
         "path": "crates/registry-documents-core/src/problem.rs",
-        "sha256": "f0612b77ac1a55346bad09cda301821ef5c66c3258a6f440cf25acc6cb3e2007"
+        "sha256": "9c35ec9a64f72c03f2e9fe9d32f4172571222e1f64fe4aeb3874c4b451fcb7d9"
       },
       "problem": {
         "code": "request.invalid",
@@ -3898,7 +3936,7 @@
       "description": "The route exists but not for this method.",
       "source": {
         "path": "crates/registry-documents-core/src/problem.rs",
-        "sha256": "f0612b77ac1a55346bad09cda301821ef5c66c3258a6f440cf25acc6cb3e2007"
+        "sha256": "9c35ec9a64f72c03f2e9fe9d32f4172571222e1f64fe4aeb3874c4b451fcb7d9"
       },
       "problem": {
         "code": "request.method-not-allowed",
@@ -3917,7 +3955,7 @@
       "description": "The requested route does not exist.",
       "source": {
         "path": "crates/registry-documents-core/src/problem.rs",
-        "sha256": "f0612b77ac1a55346bad09cda301821ef5c66c3258a6f440cf25acc6cb3e2007"
+        "sha256": "9c35ec9a64f72c03f2e9fe9d32f4172571222e1f64fe4aeb3874c4b451fcb7d9"
       },
       "problem": {
         "code": "request.not-found",
@@ -3936,7 +3974,7 @@
       "description": "The request body could not be processed.",
       "source": {
         "path": "crates/registry-documents-core/src/problem.rs",
-        "sha256": "f0612b77ac1a55346bad09cda301821ef5c66c3258a6f440cf25acc6cb3e2007"
+        "sha256": "9c35ec9a64f72c03f2e9fe9d32f4172571222e1f64fe4aeb3874c4b451fcb7d9"
       },
       "problem": {
         "code": "request.unprocessable",
@@ -3955,7 +3993,7 @@
       "description": "The request body is not JSON.",
       "source": {
         "path": "crates/registry-documents-core/src/problem.rs",
-        "sha256": "f0612b77ac1a55346bad09cda301821ef5c66c3258a6f440cf25acc6cb3e2007"
+        "sha256": "9c35ec9a64f72c03f2e9fe9d32f4172571222e1f64fe4aeb3874c4b451fcb7d9"
       },
       "problem": {
         "code": "request.unsupported-media-type",
@@ -3974,7 +4012,7 @@
       "description": "The requested resource does not exist or is not available to the caller.",
       "source": {
         "path": "crates/registry-documents-core/src/problem.rs",
-        "sha256": "f0612b77ac1a55346bad09cda301821ef5c66c3258a6f440cf25acc6cb3e2007"
+        "sha256": "9c35ec9a64f72c03f2e9fe9d32f4172571222e1f64fe4aeb3874c4b451fcb7d9"
       },
       "problem": {
         "code": "resource.not-found",
@@ -3993,7 +4031,7 @@
       "description": "The Document Store is unavailable. Try again after the service recovers.",
       "source": {
         "path": "crates/registry-documents-core/src/problem.rs",
-        "sha256": "f0612b77ac1a55346bad09cda301821ef5c66c3258a6f440cf25acc6cb3e2007"
+        "sha256": "9c35ec9a64f72c03f2e9fe9d32f4172571222e1f64fe4aeb3874c4b451fcb7d9"
       },
       "problem": {
         "code": "service.unavailable",
@@ -4012,7 +4050,7 @@
       "description": "The content type differs from the media type the upload reserved.",
       "source": {
         "path": "crates/registry-documents-core/src/problem.rs",
-        "sha256": "f0612b77ac1a55346bad09cda301821ef5c66c3258a6f440cf25acc6cb3e2007"
+        "sha256": "9c35ec9a64f72c03f2e9fe9d32f4172571222e1f64fe4aeb3874c4b451fcb7d9"
       },
       "problem": {
         "code": "upload.content-type-mismatch",
@@ -4031,7 +4069,7 @@
       "description": "The content does not match the expected digest. Nothing was kept; send the reserved content again.",
       "source": {
         "path": "crates/registry-documents-core/src/problem.rs",
-        "sha256": "f0612b77ac1a55346bad09cda301821ef5c66c3258a6f440cf25acc6cb3e2007"
+        "sha256": "9c35ec9a64f72c03f2e9fe9d32f4172571222e1f64fe4aeb3874c4b451fcb7d9"
       },
       "problem": {
         "code": "upload.digest-mismatch",
@@ -4050,7 +4088,7 @@
       "description": "The upload reservation has expired. Reserve a new upload.",
       "source": {
         "path": "crates/registry-documents-core/src/problem.rs",
-        "sha256": "f0612b77ac1a55346bad09cda301821ef5c66c3258a6f440cf25acc6cb3e2007"
+        "sha256": "9c35ec9a64f72c03f2e9fe9d32f4172571222e1f64fe4aeb3874c4b451fcb7d9"
       },
       "problem": {
         "code": "upload.expired",
@@ -4069,7 +4107,7 @@
       "description": "The upload already holds other content and cannot be replaced.",
       "source": {
         "path": "crates/registry-documents-core/src/problem.rs",
-        "sha256": "f0612b77ac1a55346bad09cda301821ef5c66c3258a6f440cf25acc6cb3e2007"
+        "sha256": "9c35ec9a64f72c03f2e9fe9d32f4172571222e1f64fe4aeb3874c4b451fcb7d9"
       },
       "problem": {
         "code": "upload.finalized",
@@ -4088,7 +4126,7 @@
       "description": "The content length differs from the reserved length. Nothing was kept; send the reserved content again.",
       "source": {
         "path": "crates/registry-documents-core/src/problem.rs",
-        "sha256": "f0612b77ac1a55346bad09cda301821ef5c66c3258a6f440cf25acc6cb3e2007"
+        "sha256": "9c35ec9a64f72c03f2e9fe9d32f4172571222e1f64fe4aeb3874c4b451fcb7d9"
       },
       "problem": {
         "code": "upload.length-mismatch",
@@ -4468,7 +4506,7 @@
       "description": "Evidence does not accept requests on behalf of a represented party",
       "source": {
         "path": "crates/registry-evidence/src/problem.rs",
-        "sha256": "ddeb7d5d86dd11cfd6217e387cccc8bf94b545c6c2a53b5975ac911ea6d4801f"
+        "sha256": "b1d1657c97d9e6e735ab16bded3ed95bbd4381fc7aec4aad31594d61197f2cc6"
       },
       "problem": {
         "code": "acting-for.unsupported",
@@ -4487,7 +4525,7 @@
       "description": "bearer access token validation failed",
       "source": {
         "path": "crates/registry-evidence/src/problem.rs",
-        "sha256": "ddeb7d5d86dd11cfd6217e387cccc8bf94b545c6c2a53b5975ac911ea6d4801f"
+        "sha256": "b1d1657c97d9e6e735ab16bded3ed95bbd4381fc7aec4aad31594d61197f2cc6"
       },
       "problem": {
         "code": "auth.invalid-credential",
@@ -4506,7 +4544,7 @@
       "description": "the signed call context could not be verified for this request",
       "source": {
         "path": "crates/registry-evidence/src/problem.rs",
-        "sha256": "ddeb7d5d86dd11cfd6217e387cccc8bf94b545c6c2a53b5975ac911ea6d4801f"
+        "sha256": "b1d1657c97d9e6e735ab16bded3ed95bbd4381fc7aec4aad31594d61197f2cc6"
       },
       "problem": {
         "code": "call-context.invalid",
@@ -4525,7 +4563,7 @@
       "description": "the entry's status does not allow this change; revocation is final",
       "source": {
         "path": "crates/registry-evidence/src/problem.rs",
-        "sha256": "ddeb7d5d86dd11cfd6217e387cccc8bf94b545c6c2a53b5975ac911ea6d4801f"
+        "sha256": "b1d1657c97d9e6e735ab16bded3ed95bbd4381fc7aec4aad31594d61197f2cc6"
       },
       "problem": {
         "code": "credential-status.transition-refused",
@@ -4544,7 +4582,7 @@
       "description": "the Evidence request is not permitted",
       "source": {
         "path": "crates/registry-evidence/src/problem.rs",
-        "sha256": "ddeb7d5d86dd11cfd6217e387cccc8bf94b545c6c2a53b5975ac911ea6d4801f"
+        "sha256": "b1d1657c97d9e6e735ab16bded3ed95bbd4381fc7aec4aad31594d61197f2cc6"
       },
       "problem": {
         "code": "evidence.denied",
@@ -4563,7 +4601,7 @@
       "description": "the Evidence request is invalid",
       "source": {
         "path": "crates/registry-evidence/src/problem.rs",
-        "sha256": "ddeb7d5d86dd11cfd6217e387cccc8bf94b545c6c2a53b5975ac911ea6d4801f"
+        "sha256": "b1d1657c97d9e6e735ab16bded3ed95bbd4381fc7aec4aad31594d61197f2cc6"
       },
       "problem": {
         "code": "evidence.invalid-request",
@@ -4582,7 +4620,7 @@
       "description": "the Evidence request rate is exhausted",
       "source": {
         "path": "crates/registry-evidence/src/problem.rs",
-        "sha256": "ddeb7d5d86dd11cfd6217e387cccc8bf94b545c6c2a53b5975ac911ea6d4801f"
+        "sha256": "b1d1657c97d9e6e735ab16bded3ed95bbd4381fc7aec4aad31594d61197f2cc6"
       },
       "problem": {
         "code": "evidence.rate-limited",
@@ -4601,7 +4639,7 @@
       "description": "evidence could not be produced for this request",
       "source": {
         "path": "crates/registry-evidence/src/problem.rs",
-        "sha256": "ddeb7d5d86dd11cfd6217e387cccc8bf94b545c6c2a53b5975ac911ea6d4801f"
+        "sha256": "b1d1657c97d9e6e735ab16bded3ed95bbd4381fc7aec4aad31594d61197f2cc6"
       },
       "problem": {
         "code": "evidence.unavailable",
@@ -4620,12 +4658,31 @@
       "description": "the requested format is not supported",
       "source": {
         "path": "crates/registry-evidence/src/problem.rs",
-        "sha256": "ddeb7d5d86dd11cfd6217e387cccc8bf94b545c6c2a53b5975ac911ea6d4801f"
+        "sha256": "b1d1657c97d9e6e735ab16bded3ed95bbd4381fc7aec4aad31594d61197f2cc6"
       },
       "problem": {
         "code": "format.unsupported",
         "httpStatuses": [
           406
+        ]
+      }
+    },
+    {
+      "uri": "https://id.registrystack.org/problems/registry-evidence/idempotency/key-invalid",
+      "kind": "problem",
+      "status": "active",
+      "compatibilityLine": "v1",
+      "owner": "evidence",
+      "title": "Idempotency key is invalid",
+      "description": "supply one Idempotency-Key header of 1 to 256 visible ASCII bytes",
+      "source": {
+        "path": "crates/registry-evidence/src/problem.rs",
+        "sha256": "b1d1657c97d9e6e735ab16bded3ed95bbd4381fc7aec4aad31594d61197f2cc6"
+      },
+      "problem": {
+        "code": "idempotency.key-invalid",
+        "httpStatuses": [
+          400
         ]
       }
     },
@@ -4639,7 +4696,7 @@
       "description": "the idempotency key names another request",
       "source": {
         "path": "crates/registry-evidence/src/problem.rs",
-        "sha256": "ddeb7d5d86dd11cfd6217e387cccc8bf94b545c6c2a53b5975ac911ea6d4801f"
+        "sha256": "b1d1657c97d9e6e735ab16bded3ed95bbd4381fc7aec4aad31594d61197f2cc6"
       },
       "problem": {
         "code": "idempotency.key-reused",
@@ -4658,7 +4715,7 @@
       "description": "task grant was issued in the development posture",
       "source": {
         "path": "crates/registry-evidence/src/problem.rs",
-        "sha256": "ddeb7d5d86dd11cfd6217e387cccc8bf94b545c6c2a53b5975ac911ea6d4801f"
+        "sha256": "b1d1657c97d9e6e735ab16bded3ed95bbd4381fc7aec4aad31594d61197f2cc6"
       },
       "problem": {
         "code": "platform.task-grant.development-assertion",
@@ -4677,7 +4734,7 @@
       "description": "requestNonce must be 32 random bytes encoded as unpadded base64url (43 characters), generated anew for each request",
       "source": {
         "path": "crates/registry-evidence/src/problem.rs",
-        "sha256": "ddeb7d5d86dd11cfd6217e387cccc8bf94b545c6c2a53b5975ac911ea6d4801f"
+        "sha256": "b1d1657c97d9e6e735ab16bded3ed95bbd4381fc7aec4aad31594d61197f2cc6"
       },
       "problem": {
         "code": "request.nonce-invalid",
@@ -4696,7 +4753,7 @@
       "description": "selector does not match an available request profile",
       "source": {
         "path": "crates/registry-evidence/src/problem.rs",
-        "sha256": "ddeb7d5d86dd11cfd6217e387cccc8bf94b545c6c2a53b5975ac911ea6d4801f"
+        "sha256": "b1d1657c97d9e6e735ab16bded3ed95bbd4381fc7aec4aad31594d61197f2cc6"
       },
       "problem": {
         "code": "request.selector-invalid",
@@ -4715,7 +4772,7 @@
       "description": "the requested resource was not found",
       "source": {
         "path": "crates/registry-evidence/src/problem.rs",
-        "sha256": "ddeb7d5d86dd11cfd6217e387cccc8bf94b545c6c2a53b5975ac911ea6d4801f"
+        "sha256": "b1d1657c97d9e6e735ab16bded3ed95bbd4381fc7aec4aad31594d61197f2cc6"
       },
       "problem": {
         "code": "resource.not-found",
@@ -4734,7 +4791,7 @@
       "description": "the request could not be served",
       "source": {
         "path": "crates/registry-evidence/src/problem.rs",
-        "sha256": "ddeb7d5d86dd11cfd6217e387cccc8bf94b545c6c2a53b5975ac911ea6d4801f"
+        "sha256": "b1d1657c97d9e6e735ab16bded3ed95bbd4381fc7aec4aad31594d61197f2cc6"
       },
       "problem": {
         "code": "service.unavailable",
@@ -4753,7 +4810,7 @@
       "description": "the authoritative source is unavailable",
       "source": {
         "path": "crates/registry-evidence/src/problem.rs",
-        "sha256": "ddeb7d5d86dd11cfd6217e387cccc8bf94b545c6c2a53b5975ac911ea6d4801f"
+        "sha256": "b1d1657c97d9e6e735ab16bded3ed95bbd4381fc7aec4aad31594d61197f2cc6"
       },
       "problem": {
         "code": "source.unavailable",
@@ -4772,7 +4829,7 @@
       "description": "Messaging does not accept requests on behalf of a represented party.",
       "source": {
         "path": "crates/registry-messaging-core/src/problem.rs",
-        "sha256": "7cb24f7764b0965edb379f57265ccef91f13b5d214ee1ee37360b1f7235d4063"
+        "sha256": "534331e4882136d5f2e5c7a57e3fae20113174b72c382649b26a32c2b16faeec"
       },
       "problem": {
         "code": "acting-for.unsupported",
@@ -4791,7 +4848,7 @@
       "description": "The bearer credential is missing, invalid, or expired. Sign in again.",
       "source": {
         "path": "crates/registry-messaging-core/src/problem.rs",
-        "sha256": "7cb24f7764b0965edb379f57265ccef91f13b5d214ee1ee37360b1f7235d4063"
+        "sha256": "534331e4882136d5f2e5c7a57e3fae20113174b72c382649b26a32c2b16faeec"
       },
       "problem": {
         "code": "authentication.refused",
@@ -4810,7 +4867,7 @@
       "description": "The signed call context could not be verified for this request.",
       "source": {
         "path": "crates/registry-messaging-core/src/problem.rs",
-        "sha256": "7cb24f7764b0965edb379f57265ccef91f13b5d214ee1ee37360b1f7235d4063"
+        "sha256": "534331e4882136d5f2e5c7a57e3fae20113174b72c382649b26a32c2b16faeec"
       },
       "problem": {
         "code": "call-context.invalid",
@@ -4829,7 +4886,7 @@
       "description": "The callback was verified, but the provider's receipt script could not read a delivery report from it.",
       "source": {
         "path": "crates/registry-messaging-core/src/problem.rs",
-        "sha256": "7cb24f7764b0965edb379f57265ccef91f13b5d214ee1ee37360b1f7235d4063"
+        "sha256": "534331e4882136d5f2e5c7a57e3fae20113174b72c382649b26a32c2b16faeec"
       },
       "problem": {
         "code": "callback.unreadable",
@@ -4848,7 +4905,7 @@
       "description": "The callback did not verify for a provider this deployment accepts callbacks from.",
       "source": {
         "path": "crates/registry-messaging-core/src/problem.rs",
-        "sha256": "7cb24f7764b0965edb379f57265ccef91f13b5d214ee1ee37360b1f7235d4063"
+        "sha256": "534331e4882136d5f2e5c7a57e3fae20113174b72c382649b26a32c2b16faeec"
       },
       "problem": {
         "code": "callback.unverified",
@@ -4867,7 +4924,7 @@
       "description": "The content does not have the parts the channel requires, or the template's channel differs from the sender profile's.",
       "source": {
         "path": "crates/registry-messaging-core/src/problem.rs",
-        "sha256": "7cb24f7764b0965edb379f57265ccef91f13b5d214ee1ee37360b1f7235d4063"
+        "sha256": "534331e4882136d5f2e5c7a57e3fae20113174b72c382649b26a32c2b16faeec"
       },
       "problem": {
         "code": "content.invalid",
@@ -4886,7 +4943,7 @@
       "description": "A content part exceeds the size the channel accepts. Shorten the content or the data.",
       "source": {
         "path": "crates/registry-messaging-core/src/problem.rs",
-        "sha256": "7cb24f7764b0965edb379f57265ccef91f13b5d214ee1ee37360b1f7235d4063"
+        "sha256": "534331e4882136d5f2e5c7a57e3fae20113174b72c382649b26a32c2b16faeec"
       },
       "problem": {
         "code": "content.too-large",
@@ -4905,7 +4962,7 @@
       "description": "The SMS text needs more segments than the sender profile allows. Shorten the text or the data.",
       "source": {
         "path": "crates/registry-messaging-core/src/problem.rs",
-        "sha256": "7cb24f7764b0965edb379f57265ccef91f13b5d214ee1ee37360b1f7235d4063"
+        "sha256": "534331e4882136d5f2e5c7a57e3fae20113174b72c382649b26a32c2b16faeec"
       },
       "problem": {
         "code": "content.too-many-segments",
@@ -4924,12 +4981,31 @@
       "description": "The stored response for this idempotency key has expired. Reconcile the original submission before choosing a new key.",
       "source": {
         "path": "crates/registry-messaging-core/src/problem.rs",
-        "sha256": "7cb24f7764b0965edb379f57265ccef91f13b5d214ee1ee37360b1f7235d4063"
+        "sha256": "534331e4882136d5f2e5c7a57e3fae20113174b72c382649b26a32c2b16faeec"
       },
       "problem": {
         "code": "idempotency.expired",
         "httpStatuses": [
           410
+        ]
+      }
+    },
+    {
+      "uri": "https://id.registrystack.org/problems/registry-messaging/idempotency/key-invalid",
+      "kind": "problem",
+      "status": "active",
+      "compatibilityLine": "v1alpha1",
+      "owner": "messaging",
+      "title": "Idempotency key invalid",
+      "description": "Supply one Idempotency-Key header of 1 to 256 visible ASCII bytes.",
+      "source": {
+        "path": "crates/registry-messaging-core/src/problem.rs",
+        "sha256": "534331e4882136d5f2e5c7a57e3fae20113174b72c382649b26a32c2b16faeec"
+      },
+      "problem": {
+        "code": "idempotency.key-invalid",
+        "httpStatuses": [
+          400
         ]
       }
     },
@@ -4943,7 +5019,7 @@
       "description": "This idempotency key was used for a different request.",
       "source": {
         "path": "crates/registry-messaging-core/src/problem.rs",
-        "sha256": "7cb24f7764b0965edb379f57265ccef91f13b5d214ee1ee37360b1f7235d4063"
+        "sha256": "534331e4882136d5f2e5c7a57e3fae20113174b72c382649b26a32c2b16faeec"
       },
       "problem": {
         "code": "idempotency.key-reused",
@@ -4962,7 +5038,7 @@
       "description": "The message is being sent or has been handed to the provider, so it can no longer be cancelled.",
       "source": {
         "path": "crates/registry-messaging-core/src/problem.rs",
-        "sha256": "7cb24f7764b0965edb379f57265ccef91f13b5d214ee1ee37360b1f7235d4063"
+        "sha256": "534331e4882136d5f2e5c7a57e3fae20113174b72c382649b26a32c2b16faeec"
       },
       "problem": {
         "code": "message.dispatch-started",
@@ -4981,7 +5057,7 @@
       "description": "No message with this identifier is visible to the caller.",
       "source": {
         "path": "crates/registry-messaging-core/src/problem.rs",
-        "sha256": "7cb24f7764b0965edb379f57265ccef91f13b5d214ee1ee37360b1f7235d4063"
+        "sha256": "534331e4882136d5f2e5c7a57e3fae20113174b72c382649b26a32c2b16faeec"
       },
       "problem": {
         "code": "message.not-visible",
@@ -5000,7 +5076,7 @@
       "description": "The message has reached a final state, so it can no longer be cancelled.",
       "source": {
         "path": "crates/registry-messaging-core/src/problem.rs",
-        "sha256": "7cb24f7764b0965edb379f57265ccef91f13b5d214ee1ee37360b1f7235d4063"
+        "sha256": "534331e4882136d5f2e5c7a57e3fae20113174b72c382649b26a32c2b16faeec"
       },
       "problem": {
         "code": "message.terminal",
@@ -5019,7 +5095,7 @@
       "description": "Your Messaging access profile does not allow this operation.",
       "source": {
         "path": "crates/registry-messaging-core/src/problem.rs",
-        "sha256": "7cb24f7764b0965edb379f57265ccef91f13b5d214ee1ee37360b1f7235d4063"
+        "sha256": "534331e4882136d5f2e5c7a57e3fae20113174b72c382649b26a32c2b16faeec"
       },
       "problem": {
         "code": "operation.not-authorized",
@@ -5038,7 +5114,7 @@
       "description": "No Messaging access profile authorizes this caller for this request.",
       "source": {
         "path": "crates/registry-messaging-core/src/problem.rs",
-        "sha256": "7cb24f7764b0965edb379f57265ccef91f13b5d214ee1ee37360b1f7235d4063"
+        "sha256": "534331e4882136d5f2e5c7a57e3fae20113174b72c382649b26a32c2b16faeec"
       },
       "problem": {
         "code": "profile.not-authorized",
@@ -5057,7 +5133,7 @@
       "description": "Your Messaging access profile has accepted its daily limit of messages. Try again after the time in Retry-After.",
       "source": {
         "path": "crates/registry-messaging-core/src/problem.rs",
-        "sha256": "7cb24f7764b0965edb379f57265ccef91f13b5d214ee1ee37360b1f7235d4063"
+        "sha256": "534331e4882136d5f2e5c7a57e3fae20113174b72c382649b26a32c2b16faeec"
       },
       "problem": {
         "code": "quota.exceeded",
@@ -5076,7 +5152,7 @@
       "description": "The request rate accepted from this caller is exceeded. Try again after the time in Retry-After.",
       "source": {
         "path": "crates/registry-messaging-core/src/problem.rs",
-        "sha256": "7cb24f7764b0965edb379f57265ccef91f13b5d214ee1ee37360b1f7235d4063"
+        "sha256": "534331e4882136d5f2e5c7a57e3fae20113174b72c382649b26a32c2b16faeec"
       },
       "problem": {
         "code": "rate-limit.exceeded",
@@ -5095,7 +5171,7 @@
       "description": "No retained success receipt matches this caller, key, and original request. The original outcome remains unknown; this is not evidence that no effect occurred.",
       "source": {
         "path": "crates/registry-messaging-core/src/problem.rs",
-        "sha256": "7cb24f7764b0965edb379f57265ccef91f13b5d214ee1ee37360b1f7235d4063"
+        "sha256": "534331e4882136d5f2e5c7a57e3fae20113174b72c382649b26a32c2b16faeec"
       },
       "problem": {
         "code": "receipt.unresolved",
@@ -5114,7 +5190,7 @@
       "description": "The request body exceeds the accepted size.",
       "source": {
         "path": "crates/registry-messaging-core/src/problem.rs",
-        "sha256": "7cb24f7764b0965edb379f57265ccef91f13b5d214ee1ee37360b1f7235d4063"
+        "sha256": "534331e4882136d5f2e5c7a57e3fae20113174b72c382649b26a32c2b16faeec"
       },
       "problem": {
         "code": "request.body-too-large",
@@ -5133,7 +5209,7 @@
       "description": "The request could not be read as a Messaging request.",
       "source": {
         "path": "crates/registry-messaging-core/src/problem.rs",
-        "sha256": "7cb24f7764b0965edb379f57265ccef91f13b5d214ee1ee37360b1f7235d4063"
+        "sha256": "534331e4882136d5f2e5c7a57e3fae20113174b72c382649b26a32c2b16faeec"
       },
       "problem": {
         "code": "request.invalid",
@@ -5152,7 +5228,7 @@
       "description": "The route exists but not for this method.",
       "source": {
         "path": "crates/registry-messaging-core/src/problem.rs",
-        "sha256": "7cb24f7764b0965edb379f57265ccef91f13b5d214ee1ee37360b1f7235d4063"
+        "sha256": "534331e4882136d5f2e5c7a57e3fae20113174b72c382649b26a32c2b16faeec"
       },
       "problem": {
         "code": "request.method-not-allowed",
@@ -5171,7 +5247,7 @@
       "description": "The requested route does not exist.",
       "source": {
         "path": "crates/registry-messaging-core/src/problem.rs",
-        "sha256": "7cb24f7764b0965edb379f57265ccef91f13b5d214ee1ee37360b1f7235d4063"
+        "sha256": "534331e4882136d5f2e5c7a57e3fae20113174b72c382649b26a32c2b16faeec"
       },
       "problem": {
         "code": "request.not-found",
@@ -5190,7 +5266,7 @@
       "description": "The request body could not be processed.",
       "source": {
         "path": "crates/registry-messaging-core/src/problem.rs",
-        "sha256": "7cb24f7764b0965edb379f57265ccef91f13b5d214ee1ee37360b1f7235d4063"
+        "sha256": "534331e4882136d5f2e5c7a57e3fae20113174b72c382649b26a32c2b16faeec"
       },
       "problem": {
         "code": "request.unprocessable",
@@ -5209,7 +5285,7 @@
       "description": "The request body is not JSON.",
       "source": {
         "path": "crates/registry-messaging-core/src/problem.rs",
-        "sha256": "7cb24f7764b0965edb379f57265ccef91f13b5d214ee1ee37360b1f7235d4063"
+        "sha256": "534331e4882136d5f2e5c7a57e3fae20113174b72c382649b26a32c2b16faeec"
       },
       "problem": {
         "code": "request.unsupported-media-type",
@@ -5228,7 +5304,7 @@
       "description": "Messaging is unavailable. Try again after the service recovers.",
       "source": {
         "path": "crates/registry-messaging-core/src/problem.rs",
-        "sha256": "7cb24f7764b0965edb379f57265ccef91f13b5d214ee1ee37360b1f7235d4063"
+        "sha256": "534331e4882136d5f2e5c7a57e3fae20113174b72c382649b26a32c2b16faeec"
       },
       "problem": {
         "code": "service.unavailable",
@@ -5247,7 +5323,7 @@
       "description": "The data does not match the template's data schema.",
       "source": {
         "path": "crates/registry-messaging-core/src/problem.rs",
-        "sha256": "7cb24f7764b0965edb379f57265ccef91f13b5d214ee1ee37360b1f7235d4063"
+        "sha256": "534331e4882136d5f2e5c7a57e3fae20113174b72c382649b26a32c2b16faeec"
       },
       "problem": {
         "code": "template.data-invalid",
@@ -5266,7 +5342,7 @@
       "description": "The template version has no content in the requested locale. Choose one of its declared locales.",
       "source": {
         "path": "crates/registry-messaging-core/src/problem.rs",
-        "sha256": "7cb24f7764b0965edb379f57265ccef91f13b5d214ee1ee37360b1f7235d4063"
+        "sha256": "534331e4882136d5f2e5c7a57e3fae20113174b72c382649b26a32c2b16faeec"
       },
       "problem": {
         "code": "template.locale-unavailable",
@@ -5285,7 +5361,7 @@
       "description": "No template with this identifier and version is available to the caller.",
       "source": {
         "path": "crates/registry-messaging-core/src/problem.rs",
-        "sha256": "7cb24f7764b0965edb379f57265ccef91f13b5d214ee1ee37360b1f7235d4063"
+        "sha256": "534331e4882136d5f2e5c7a57e3fae20113174b72c382649b26a32c2b16faeec"
       },
       "problem": {
         "code": "template.not-found",
@@ -5304,7 +5380,7 @@
       "description": "The template could not be rendered with this data within the rendering limits.",
       "source": {
         "path": "crates/registry-messaging-core/src/problem.rs",
-        "sha256": "7cb24f7764b0965edb379f57265ccef91f13b5d214ee1ee37360b1f7235d4063"
+        "sha256": "534331e4882136d5f2e5c7a57e3fae20113174b72c382649b26a32c2b16faeec"
       },
       "problem": {
         "code": "template.render-refused",
@@ -5845,7 +5921,7 @@
       "description": "Multiple access profiles admit this request on this route; select one with accessProfile.",
       "source": {
         "path": "crates/registry-scheduling-core/src/problem.rs",
-        "sha256": "4148571e74a526486bb72cfff0a0e769dab0df9790594e4e15b5be89e976c52e"
+        "sha256": "1e13e0ff3b4a1ffac413dc8b07f3bb1303d45e80095f92dbd72ac93393021c26"
       },
       "problem": {
         "code": "access-profile.ambiguous",
@@ -5864,7 +5940,7 @@
       "description": "This operation does not support acting for a party.",
       "source": {
         "path": "crates/registry-scheduling-core/src/problem.rs",
-        "sha256": "4148571e74a526486bb72cfff0a0e769dab0df9790594e4e15b5be89e976c52e"
+        "sha256": "1e13e0ff3b4a1ffac413dc8b07f3bb1303d45e80095f92dbd72ac93393021c26"
       },
       "problem": {
         "code": "acting-for.unsupported",
@@ -5883,7 +5959,7 @@
       "description": "The bearer credential is missing, invalid, or expired. Sign in again.",
       "source": {
         "path": "crates/registry-scheduling-core/src/problem.rs",
-        "sha256": "4148571e74a526486bb72cfff0a0e769dab0df9790594e4e15b5be89e976c52e"
+        "sha256": "1e13e0ff3b4a1ffac413dc8b07f3bb1303d45e80095f92dbd72ac93393021c26"
       },
       "problem": {
         "code": "authentication.refused",
@@ -5902,7 +5978,7 @@
       "description": "An active booking already holds this party's duplicate key. Cancel it, or wait until it has passed, before booking again.",
       "source": {
         "path": "crates/registry-scheduling-core/src/problem.rs",
-        "sha256": "4148571e74a526486bb72cfff0a0e769dab0df9790594e4e15b5be89e976c52e"
+        "sha256": "1e13e0ff3b4a1ffac413dc8b07f3bb1303d45e80095f92dbd72ac93393021c26"
       },
       "problem": {
         "code": "booking.duplicate-active",
@@ -5921,7 +5997,7 @@
       "description": "The call context could not be verified for this request.",
       "source": {
         "path": "crates/registry-scheduling-core/src/problem.rs",
-        "sha256": "4148571e74a526486bb72cfff0a0e769dab0df9790594e4e15b5be89e976c52e"
+        "sha256": "1e13e0ff3b4a1ffac413dc8b07f3bb1303d45e80095f92dbd72ac93393021c26"
       },
       "problem": {
         "code": "call-context.invalid",
@@ -5940,7 +6016,7 @@
       "description": "The cancellation cutoff for this appointment has passed, so it can no longer be cancelled.",
       "source": {
         "path": "crates/registry-scheduling-core/src/problem.rs",
-        "sha256": "4148571e74a526486bb72cfff0a0e769dab0df9790594e4e15b5be89e976c52e"
+        "sha256": "1e13e0ff3b4a1ffac413dc8b07f3bb1303d45e80095f92dbd72ac93393021c26"
       },
       "problem": {
         "code": "cancellation.cutoff-passed",
@@ -5959,7 +6035,7 @@
       "description": "The party or backing supply does not carry every capability this offering requires.",
       "source": {
         "path": "crates/registry-scheduling-core/src/problem.rs",
-        "sha256": "4148571e74a526486bb72cfff0a0e769dab0df9790594e4e15b5be89e976c52e"
+        "sha256": "1e13e0ff3b4a1ffac413dc8b07f3bb1303d45e80095f92dbd72ac93393021c26"
       },
       "problem": {
         "code": "capability.unmatched",
@@ -5978,7 +6054,7 @@
       "description": "The supply is fully committed for the requested interval. Choose another time.",
       "source": {
         "path": "crates/registry-scheduling-core/src/problem.rs",
-        "sha256": "4148571e74a526486bb72cfff0a0e769dab0df9790594e4e15b5be89e976c52e"
+        "sha256": "1e13e0ff3b4a1ffac413dc8b07f3bb1303d45e80095f92dbd72ac93393021c26"
       },
       "problem": {
         "code": "capacity.exhausted",
@@ -5997,7 +6073,7 @@
       "description": "This cursor has expired. Start again without a cursor and deduplicate entries by id.",
       "source": {
         "path": "crates/registry-scheduling-core/src/problem.rs",
-        "sha256": "4148571e74a526486bb72cfff0a0e769dab0df9790594e4e15b5be89e976c52e"
+        "sha256": "1e13e0ff3b4a1ffac413dc8b07f3bb1303d45e80095f92dbd72ac93393021c26"
       },
       "problem": {
         "code": "cursor.expired",
@@ -6016,7 +6092,7 @@
       "description": "The cursor is invalid for this request.",
       "source": {
         "path": "crates/registry-scheduling-core/src/problem.rs",
-        "sha256": "4148571e74a526486bb72cfff0a0e769dab0df9790594e4e15b5be89e976c52e"
+        "sha256": "1e13e0ff3b4a1ffac413dc8b07f3bb1303d45e80095f92dbd72ac93393021c26"
       },
       "problem": {
         "code": "cursor.invalid",
@@ -6035,7 +6111,7 @@
       "description": "A required eligibility check could not run. Retry; do not treat this as permission.",
       "source": {
         "path": "crates/registry-scheduling-core/src/problem.rs",
-        "sha256": "4148571e74a526486bb72cfff0a0e769dab0df9790594e4e15b5be89e976c52e"
+        "sha256": "1e13e0ff3b4a1ffac413dc8b07f3bb1303d45e80095f92dbd72ac93393021c26"
       },
       "problem": {
         "code": "eligibility.unavailable",
@@ -6054,7 +6130,7 @@
       "description": "The task grant has more than 900 seconds left before it expires. Present a task grant that expires within 900 seconds.",
       "source": {
         "path": "crates/registry-scheduling-core/src/problem.rs",
-        "sha256": "4148571e74a526486bb72cfff0a0e769dab0df9790594e4e15b5be89e976c52e"
+        "sha256": "1e13e0ff3b4a1ffac413dc8b07f3bb1303d45e80095f92dbd72ac93393021c26"
       },
       "problem": {
         "code": "grant.lifetime-too-long",
@@ -6073,7 +6149,7 @@
       "description": "The hold expired before confirmation. Its capacity is bookable again; start a new request.",
       "source": {
         "path": "crates/registry-scheduling-core/src/problem.rs",
-        "sha256": "4148571e74a526486bb72cfff0a0e769dab0df9790594e4e15b5be89e976c52e"
+        "sha256": "1e13e0ff3b4a1ffac413dc8b07f3bb1303d45e80095f92dbd72ac93393021c26"
       },
       "problem": {
         "code": "hold.expired",
@@ -6092,7 +6168,7 @@
       "description": "The claim is not an active hold. It may already be confirmed or released.",
       "source": {
         "path": "crates/registry-scheduling-core/src/problem.rs",
-        "sha256": "4148571e74a526486bb72cfff0a0e769dab0df9790594e4e15b5be89e976c52e"
+        "sha256": "1e13e0ff3b4a1ffac413dc8b07f3bb1303d45e80095f92dbd72ac93393021c26"
       },
       "problem": {
         "code": "hold.released",
@@ -6111,7 +6187,7 @@
       "description": "A required lifecycle hook could not run, so the request was refused rather than half-applied.",
       "source": {
         "path": "crates/registry-scheduling-core/src/problem.rs",
-        "sha256": "4148571e74a526486bb72cfff0a0e769dab0df9790594e4e15b5be89e976c52e"
+        "sha256": "1e13e0ff3b4a1ffac413dc8b07f3bb1303d45e80095f92dbd72ac93393021c26"
       },
       "problem": {
         "code": "hook.unavailable",
@@ -6130,7 +6206,7 @@
       "description": "The requested start is earlier than the lead time allows or further ahead than the horizon allows.",
       "source": {
         "path": "crates/registry-scheduling-core/src/problem.rs",
-        "sha256": "4148571e74a526486bb72cfff0a0e769dab0df9790594e4e15b5be89e976c52e"
+        "sha256": "1e13e0ff3b4a1ffac413dc8b07f3bb1303d45e80095f92dbd72ac93393021c26"
       },
       "problem": {
         "code": "horizon.outside",
@@ -6149,12 +6225,31 @@
       "description": "The stored response for this idempotency key has expired. For an appointment command, read the appointment by its external reference or its identifier to learn the original outcome before choosing a new key. A hold cannot be read and expires on its own, so start a new request.",
       "source": {
         "path": "crates/registry-scheduling-core/src/problem.rs",
-        "sha256": "4148571e74a526486bb72cfff0a0e769dab0df9790594e4e15b5be89e976c52e"
+        "sha256": "1e13e0ff3b4a1ffac413dc8b07f3bb1303d45e80095f92dbd72ac93393021c26"
       },
       "problem": {
         "code": "idempotency.expired",
         "httpStatuses": [
           410
+        ]
+      }
+    },
+    {
+      "uri": "https://id.registrystack.org/problems/registry-scheduling/idempotency/key-invalid",
+      "kind": "problem",
+      "status": "active",
+      "compatibilityLine": "v1alpha1",
+      "owner": "scheduling",
+      "title": "Idempotency key invalid",
+      "description": "Supply one Idempotency-Key header of 1 to 256 visible ASCII bytes.",
+      "source": {
+        "path": "crates/registry-scheduling-core/src/problem.rs",
+        "sha256": "1e13e0ff3b4a1ffac413dc8b07f3bb1303d45e80095f92dbd72ac93393021c26"
+      },
+      "problem": {
+        "code": "idempotency.key-invalid",
+        "httpStatuses": [
+          400
         ]
       }
     },
@@ -6168,7 +6263,7 @@
       "description": "This idempotency key was used for a different request.",
       "source": {
         "path": "crates/registry-scheduling-core/src/problem.rs",
-        "sha256": "4148571e74a526486bb72cfff0a0e769dab0df9790594e4e15b5be89e976c52e"
+        "sha256": "1e13e0ff3b4a1ffac413dc8b07f3bb1303d45e80095f92dbd72ac93393021c26"
       },
       "problem": {
         "code": "idempotency.key-reused",
@@ -6187,7 +6282,7 @@
       "description": "A closure covers the requested start. Choose a start outside the closure.",
       "source": {
         "path": "crates/registry-scheduling-core/src/problem.rs",
-        "sha256": "4148571e74a526486bb72cfff0a0e769dab0df9790594e4e15b5be89e976c52e"
+        "sha256": "1e13e0ff3b4a1ffac413dc8b07f3bb1303d45e80095f92dbd72ac93393021c26"
       },
       "problem": {
         "code": "location.closed",
@@ -6206,7 +6301,7 @@
       "description": "Your current Scheduling authority does not allow this operation.",
       "source": {
         "path": "crates/registry-scheduling-core/src/problem.rs",
-        "sha256": "4148571e74a526486bb72cfff0a0e769dab0df9790594e4e15b5be89e976c52e"
+        "sha256": "1e13e0ff3b4a1ffac413dc8b07f3bb1303d45e80095f92dbd72ac93393021c26"
       },
       "problem": {
         "code": "operation.not-authorized",
@@ -6225,7 +6320,7 @@
       "description": "The party is larger than this offering can ever serve, or its size falls outside the published units.",
       "source": {
         "path": "crates/registry-scheduling-core/src/problem.rs",
-        "sha256": "4148571e74a526486bb72cfff0a0e769dab0df9790594e4e15b5be89e976c52e"
+        "sha256": "1e13e0ff3b4a1ffac413dc8b07f3bb1303d45e80095f92dbd72ac93393021c26"
       },
       "problem": {
         "code": "party.capacity-inadequate",
@@ -6244,7 +6339,7 @@
       "description": "A production registry refuses task assertions issued in development.",
       "source": {
         "path": "crates/registry-scheduling-core/src/problem.rs",
-        "sha256": "4148571e74a526486bb72cfff0a0e769dab0df9790594e4e15b5be89e976c52e"
+        "sha256": "1e13e0ff3b4a1ffac413dc8b07f3bb1303d45e80095f92dbd72ac93393021c26"
       },
       "problem": {
         "code": "platform.task-grant.development-assertion",
@@ -6263,7 +6358,7 @@
       "description": "The policy revision changed before the request committed. Reload the catalogue and try again with the current revision.",
       "source": {
         "path": "crates/registry-scheduling-core/src/problem.rs",
-        "sha256": "4148571e74a526486bb72cfff0a0e769dab0df9790594e4e15b5be89e976c52e"
+        "sha256": "1e13e0ff3b4a1ffac413dc8b07f3bb1303d45e80095f92dbd72ac93393021c26"
       },
       "problem": {
         "code": "policy.changed",
@@ -6282,7 +6377,7 @@
       "description": "The appointment changed since you loaded it. Reload and try again.",
       "source": {
         "path": "crates/registry-scheduling-core/src/problem.rs",
-        "sha256": "4148571e74a526486bb72cfff0a0e769dab0df9790594e4e15b5be89e976c52e"
+        "sha256": "1e13e0ff3b4a1ffac413dc8b07f3bb1303d45e80095f92dbd72ac93393021c26"
       },
       "problem": {
         "code": "precondition.failed",
@@ -6301,7 +6396,7 @@
       "description": "This mutation requires the revision you loaded, or the duplicate key this offering keys on.",
       "source": {
         "path": "crates/registry-scheduling-core/src/problem.rs",
-        "sha256": "4148571e74a526486bb72cfff0a0e769dab0df9790594e4e15b5be89e976c52e"
+        "sha256": "1e13e0ff3b4a1ffac413dc8b07f3bb1303d45e80095f92dbd72ac93393021c26"
       },
       "problem": {
         "code": "precondition.required",
@@ -6320,7 +6415,7 @@
       "description": "The party is missing a prerequisite this offering requires.",
       "source": {
         "path": "crates/registry-scheduling-core/src/problem.rs",
-        "sha256": "4148571e74a526486bb72cfff0a0e769dab0df9790594e4e15b5be89e976c52e"
+        "sha256": "1e13e0ff3b4a1ffac413dc8b07f3bb1303d45e80095f92dbd72ac93393021c26"
       },
       "problem": {
         "code": "prerequisite.missing",
@@ -6339,7 +6434,7 @@
       "description": "The selected Scheduling profile does not authorize this request.",
       "source": {
         "path": "crates/registry-scheduling-core/src/problem.rs",
-        "sha256": "4148571e74a526486bb72cfff0a0e769dab0df9790594e4e15b5be89e976c52e"
+        "sha256": "1e13e0ff3b4a1ffac413dc8b07f3bb1303d45e80095f92dbd72ac93393021c26"
       },
       "problem": {
         "code": "profile.not-authorized",
@@ -6358,7 +6453,7 @@
       "description": "No retained success receipt matches this caller, key, and original request. The original outcome remains unknown; this is not evidence that no effect occurred.",
       "source": {
         "path": "crates/registry-scheduling-core/src/problem.rs",
-        "sha256": "4148571e74a526486bb72cfff0a0e769dab0df9790594e4e15b5be89e976c52e"
+        "sha256": "1e13e0ff3b4a1ffac413dc8b07f3bb1303d45e80095f92dbd72ac93393021c26"
       },
       "problem": {
         "code": "receipt.unresolved",
@@ -6377,7 +6472,7 @@
       "description": "The request body exceeds the accepted size.",
       "source": {
         "path": "crates/registry-scheduling-core/src/problem.rs",
-        "sha256": "4148571e74a526486bb72cfff0a0e769dab0df9790594e4e15b5be89e976c52e"
+        "sha256": "1e13e0ff3b4a1ffac413dc8b07f3bb1303d45e80095f92dbd72ac93393021c26"
       },
       "problem": {
         "code": "request.body-too-large",
@@ -6396,10 +6491,29 @@
       "description": "The request could not be read as a Scheduling request.",
       "source": {
         "path": "crates/registry-scheduling-core/src/problem.rs",
-        "sha256": "4148571e74a526486bb72cfff0a0e769dab0df9790594e4e15b5be89e976c52e"
+        "sha256": "1e13e0ff3b4a1ffac413dc8b07f3bb1303d45e80095f92dbd72ac93393021c26"
       },
       "problem": {
         "code": "request.invalid",
+        "httpStatuses": [
+          400
+        ]
+      }
+    },
+    {
+      "uri": "https://id.registrystack.org/problems/registry-scheduling/request/limit-out-of-range",
+      "kind": "problem",
+      "status": "active",
+      "compatibilityLine": "v1alpha1",
+      "owner": "scheduling",
+      "title": "Limit out of range",
+      "description": "The limit query parameter must be between 1 and 200.",
+      "source": {
+        "path": "crates/registry-scheduling-core/src/problem.rs",
+        "sha256": "1e13e0ff3b4a1ffac413dc8b07f3bb1303d45e80095f92dbd72ac93393021c26"
+      },
+      "problem": {
+        "code": "request.limit-out-of-range",
         "httpStatuses": [
           400
         ]
@@ -6415,7 +6529,7 @@
       "description": "The route exists but not for this method.",
       "source": {
         "path": "crates/registry-scheduling-core/src/problem.rs",
-        "sha256": "4148571e74a526486bb72cfff0a0e769dab0df9790594e4e15b5be89e976c52e"
+        "sha256": "1e13e0ff3b4a1ffac413dc8b07f3bb1303d45e80095f92dbd72ac93393021c26"
       },
       "problem": {
         "code": "request.method-not-allowed",
@@ -6434,7 +6548,7 @@
       "description": "The requested route does not exist.",
       "source": {
         "path": "crates/registry-scheduling-core/src/problem.rs",
-        "sha256": "4148571e74a526486bb72cfff0a0e769dab0df9790594e4e15b5be89e976c52e"
+        "sha256": "1e13e0ff3b4a1ffac413dc8b07f3bb1303d45e80095f92dbd72ac93393021c26"
       },
       "problem": {
         "code": "request.not-found",
@@ -6453,7 +6567,7 @@
       "description": "The request body could not be processed.",
       "source": {
         "path": "crates/registry-scheduling-core/src/problem.rs",
-        "sha256": "4148571e74a526486bb72cfff0a0e769dab0df9790594e4e15b5be89e976c52e"
+        "sha256": "1e13e0ff3b4a1ffac413dc8b07f3bb1303d45e80095f92dbd72ac93393021c26"
       },
       "problem": {
         "code": "request.unprocessable",
@@ -6472,7 +6586,7 @@
       "description": "The request body is not JSON.",
       "source": {
         "path": "crates/registry-scheduling-core/src/problem.rs",
-        "sha256": "4148571e74a526486bb72cfff0a0e769dab0df9790594e4e15b5be89e976c52e"
+        "sha256": "1e13e0ff3b4a1ffac413dc8b07f3bb1303d45e80095f92dbd72ac93393021c26"
       },
       "problem": {
         "code": "request.unsupported-media-type",
@@ -6491,7 +6605,7 @@
       "description": "Every capable member is unavailable for this interval.",
       "source": {
         "path": "crates/registry-scheduling-core/src/problem.rs",
-        "sha256": "4148571e74a526486bb72cfff0a0e769dab0df9790594e4e15b5be89e976c52e"
+        "sha256": "1e13e0ff3b4a1ffac413dc8b07f3bb1303d45e80095f92dbd72ac93393021c26"
       },
       "problem": {
         "code": "resource.unavailable",
@@ -6510,7 +6624,7 @@
       "description": "The observed revision is no longer current.",
       "source": {
         "path": "crates/registry-scheduling-core/src/problem.rs",
-        "sha256": "4148571e74a526486bb72cfff0a0e769dab0df9790594e4e15b5be89e976c52e"
+        "sha256": "1e13e0ff3b4a1ffac413dc8b07f3bb1303d45e80095f92dbd72ac93393021c26"
       },
       "problem": {
         "code": "revision.mismatch",
@@ -6529,7 +6643,7 @@
       "description": "No published schedule serves that start. Choose a start on the published grid.",
       "source": {
         "path": "crates/registry-scheduling-core/src/problem.rs",
-        "sha256": "4148571e74a526486bb72cfff0a0e769dab0df9790594e4e15b5be89e976c52e"
+        "sha256": "1e13e0ff3b4a1ffac413dc8b07f3bb1303d45e80095f92dbd72ac93393021c26"
       },
       "problem": {
         "code": "schedule.unpublished",
@@ -6548,7 +6662,7 @@
       "description": "Scheduling storage is unavailable. Try again after the service recovers.",
       "source": {
         "path": "crates/registry-scheduling-core/src/problem.rs",
-        "sha256": "4148571e74a526486bb72cfff0a0e769dab0df9790594e4e15b5be89e976c52e"
+        "sha256": "1e13e0ff3b4a1ffac413dc8b07f3bb1303d45e80095f92dbd72ac93393021c26"
       },
       "problem": {
         "code": "service.unavailable",
@@ -7323,7 +7437,7 @@
       "description": "Registry Casework runtime configuration JSON Schema.",
       "source": {
         "path": "crates/registry-casework/src/schema.rs",
-        "sha256": "6686742fb207c9cde26838c1617d6b287ecbeabea2c1376925b995c007e4d15b"
+        "sha256": "b70da05d56cd494e6e18bf29c0298c35ef9d9453107ae141443b5f9e10078e37"
       },
       "artifact": {
         "path": "products/casework/generated/runtime/runtime.schema.json",
@@ -7381,7 +7495,7 @@
       },
       "artifact": {
         "path": "products/coordinator/generated/runtime/runtime.schema.json",
-        "sha256": "ce0601720775cd015bb3b832c360a1aedd931520f07dfcaa07b1859a823d4ae6",
+        "sha256": "efa0ede5a2724b52148931f245c825ab8fd8c8bc51ff248c614882aef334c653",
         "mediaType": "application/schema+json"
       }
     },
@@ -7467,7 +7581,7 @@
       "description": "Registry Document Store event data JSON Schemas, one per event family.",
       "source": {
         "path": "crates/registry-documents/src/schema.rs",
-        "sha256": "096fcc9df4b9081b80498cb655c45daccb313d63ae18e167792888e55cd7f55d"
+        "sha256": "033611fddbf7846cee2e84b9527b77771c0cedaa6dd3497a0bcb8cc1f1576fcd"
       },
       "artifact": {
         "path": "products/documents/generated/events/document-grant-changed.schema.json",
@@ -7485,7 +7599,7 @@
       "description": "Registry Document Store event data JSON Schemas, one per event family.",
       "source": {
         "path": "crates/registry-documents/src/schema.rs",
-        "sha256": "096fcc9df4b9081b80498cb655c45daccb313d63ae18e167792888e55cd7f55d"
+        "sha256": "033611fddbf7846cee2e84b9527b77771c0cedaa6dd3497a0bcb8cc1f1576fcd"
       },
       "artifact": {
         "path": "products/documents/generated/events/document-version-ready.schema.json",
@@ -7503,7 +7617,7 @@
       "description": "Registry Document Store event data JSON Schemas, one per event family.",
       "source": {
         "path": "crates/registry-documents/src/schema.rs",
-        "sha256": "096fcc9df4b9081b80498cb655c45daccb313d63ae18e167792888e55cd7f55d"
+        "sha256": "033611fddbf7846cee2e84b9527b77771c0cedaa6dd3497a0bcb8cc1f1576fcd"
       },
       "artifact": {
         "path": "products/documents/generated/events/document-version-rejected.schema.json",
@@ -7521,7 +7635,7 @@
       "description": "Registry Document Store project JSON Schema.",
       "source": {
         "path": "crates/registry-documents/src/schema.rs",
-        "sha256": "096fcc9df4b9081b80498cb655c45daccb313d63ae18e167792888e55cd7f55d"
+        "sha256": "033611fddbf7846cee2e84b9527b77771c0cedaa6dd3497a0bcb8cc1f1576fcd"
       },
       "artifact": {
         "path": "products/documents/generated/project/project.schema.json",
@@ -7539,7 +7653,7 @@
       "description": "Registry Document Store runtime configuration JSON Schema.",
       "source": {
         "path": "crates/registry-documents/src/schema.rs",
-        "sha256": "096fcc9df4b9081b80498cb655c45daccb313d63ae18e167792888e55cd7f55d"
+        "sha256": "033611fddbf7846cee2e84b9527b77771c0cedaa6dd3497a0bcb8cc1f1576fcd"
       },
       "artifact": {
         "path": "products/documents/generated/runtime/runtime.schema.json",
@@ -7849,7 +7963,7 @@
       },
       "artifact": {
         "path": "crates/registry-evidencectl/schemas/authoring/target.schema.json",
-        "sha256": "82945171dff0bc309bae1935d48f26bdd153a5d274fd083d47252ebbebc9f50c",
+        "sha256": "7c0a7bb5ab1c7f5495971aaffb267dd668a20f79c17b7a47b3fc1dd78b5d6f78",
         "mediaType": "application/schema+json"
       }
     },
@@ -8353,7 +8467,7 @@
       },
       "artifact": {
         "path": "products/render/schemas/runtime.schema.json",
-        "sha256": "7ce231b88b70ddf6abb2887658f8ddd2a5429351f2b32202fb3218dd060b3582",
+        "sha256": "dcbca1ea16019e620cb87ae4d54a60c5a3129f894683a18673231ab298863fd1",
         "mediaType": "application/schema+json"
       }
     },

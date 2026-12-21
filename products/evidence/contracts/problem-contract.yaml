@@ -26,6 +26,7 @@ codes:
   acting-for.unsupported: {status: 403, title: Acting for a party is unsupported, detail: Evidence does not accept requests on behalf of a represented party}
   evidence.denied: {status: 403, title: Evidence request is not permitted, detail: the Evidence request is not permitted}
   resource.not-found: {status: 404, title: Requested resource was not found, detail: the requested resource was not found}
+  idempotency.key-invalid: {status: 400, title: Idempotency key is invalid, detail: supply one Idempotency-Key header of 1 to 256 visible ASCII bytes}
   idempotency.key-reused: {status: 409, title: Idempotency key was reused, detail: the idempotency key names another request}
   credential-status.transition-refused: {status: 409, title: Credential status change refused, detail: 'the entry''s status does not allow this change; revocation is final'}
   format.unsupported: {status: 406, title: Requested format is not supported, detail: the requested format is not supported}
