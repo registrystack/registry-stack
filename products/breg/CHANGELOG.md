@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- BREAKING: Omitting `authentication.oidc.issuers.<id>.assertionIssuers` now
+  refuses exchanged access tokens carrying `registry_assertion_issuer` instead
+  of accepting any authority. List each exchange client and its permitted
+  assertion authorities under `assertionIssuers`. `bregctl generate
+  identity-facts` now accepts runtime files that declare `assertionIssuers`.
+
 - Set `execution.proposal.allocateIdentifiers: apply` to issue generated
   identifiers when a Proposal creates its Records. The default remains
   `submit`. Changing the timing requires resubmission and any required

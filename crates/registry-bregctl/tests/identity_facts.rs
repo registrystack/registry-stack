@@ -544,7 +544,7 @@ fn a_scope_claim_that_names_a_reserved_token_claim_is_refused_and_writes_nothing
 }
 
 #[test]
-fn assertion_issuers_are_refused_and_write_nothing() {
+fn assertion_issuers_allow_identity_facts_generation() {
     let scratch = tempfile::tempdir().unwrap();
     let runtime = runtime(scratch.path());
     edit_runtime(
@@ -554,12 +554,8 @@ fn assertion_issuers_are_refused_and_write_nothing() {
     );
     let output = runtime.parent().unwrap().join("facts.yaml");
     let (ok, stdout, stderr) = generate(&runtime, &output);
-    assert!(!ok);
-    assert!(!output.exists());
-    let text = format!("{stdout}{stderr}");
-    assert!(text.contains("identity-facts.unstatable"), "{text}");
-    assert!(text.contains("assertionIssuers"), "{text}");
-    assert!(text.contains("the server runs"), "{text}");
+    assert!(ok, "{stdout}\n{stderr}");
+    assert!(output.exists());
 }
 
 /// A copy of the fixture project whose `evidence-source` profile requires

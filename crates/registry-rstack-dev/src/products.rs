@@ -3597,14 +3597,17 @@ impl<'a> ProductRunner<'a> {
         let product = entry.product;
         let name = &entry.resource_name();
         let identity = self.database_identity(name);
-        let documents_exchanges = (product == Product::Documents)
-            .then(|| {
-                self.external_preview_session
-                    .as_ref()
-                    .and_then(|session| session.assertion_issuers_for(entry.key()))
-            })
-            .flatten();
-        let extra_clients: BTreeSet<String> = documents_exchanges
+        let product_exchanges = matches!(
+            product,
+            Product::Documents | Product::Scheduling | Product::Coordinator | Product::Render
+        )
+        .then(|| {
+            self.external_preview_session
+                .as_ref()
+                .and_then(|session| session.assertion_issuers_for(entry.key()))
+        })
+        .flatten();
+        let extra_clients: BTreeSet<String> = product_exchanges
             .into_iter()
             .flat_map(|exchanges| exchanges.keys().cloned())
             .collect();
@@ -3617,7 +3620,7 @@ impl<'a> ProductRunner<'a> {
             &extra_clients,
             urls.map_or(DatabaseTransport::VerifiedTls, |urls| urls.transport),
         );
-        if let Some(exchanges) = documents_exchanges {
+        if let Some(exchanges) = product_exchanges {
             oidc["assertionIssuers"] = json!(exchanges);
         }
         config["audit"]["path"] = json!(self.audit_path(name));
@@ -4079,6 +4082,48 @@ impl<'a> ProductRunner<'a> {
             _ => unreachable!("additional products write their own runtime configuration"),
         };
         config["authentication"]["callContext"] = self.call_context()?.verifier();
+        if let Some(exchanges) = self
+            .external_preview_session
+            .as_ref()
+            .and_then(|session| session.assertion_issuers_for(entry.key()))
+        {
+            if let Some(oidc) = config
+                .pointer_mut("/authentication/oidc/issuers/main")
+                .and_then(Value::as_object_mut)
+            {
+                if let Some(allowed) = oidc
+                    .get_mut("allowedClients")
+                    .and_then(Value::as_array_mut)
+                {
+                    let mut clients: BTreeSet<String> = allowed
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect();
+                    clients.extend(exchanges.keys().cloned());
+                    *allowed = clients.into_iter().map(Value::String).collect();
+                }
+                let assertion_issuers = oidc
+                    .entry("assertionIssuers")
+                    .or_insert_with(|| json!({}))
+                    .as_object_mut()
+                    .expect("assertionIssuers object");
+                for (client, issuers) in exchanges {
+                    let entry = assertion_issuers
+                        .entry(client.clone())
+                        .or_insert_with(|| json!([]));
+                    let mut merged: BTreeSet<String> = entry
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect();
+                    merged.extend(issuers.iter().cloned());
+                    *entry = json!(merged);
+                }
+            }
+        }
         config["audit"]["path"] = json!(self.audit_path(name));
         if let Some(bindings) = &self.bindings {
             bindings.configure(product, &mut config);
