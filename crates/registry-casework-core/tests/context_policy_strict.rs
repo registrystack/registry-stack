@@ -204,6 +204,61 @@ fn duplicate_stage_labels_are_warned_without_repeating_the_label() {
 }
 
 #[test]
+fn a_resuming_policy_without_correctable_inputs_is_warned_that_it_always_restarts() {
+    let resuming = ADVANCED.replacen(
+        "  regional-review:\n    label: Regional review\n",
+        "  regional-review:\n    label: Regional review\n    resubmission: resume-at-returning-stage\n",
+        1,
+    );
+    let warned = |authored: &str| {
+        CaseworkProject::read("casework.yaml", authored.as_bytes())
+            .unwrap_or_else(|report| panic!("{}", report.render_human()))
+            .document
+            .warnings()
+            .diagnostics()
+            .iter()
+            .find(|diagnostic| {
+                diagnostic.code == "casework.review-policy.resume-without-correctable"
+            })
+            .cloned()
+    };
+    let warning = warned(&resuming).expect("resume without correctable inputs is warned");
+    assert_eq!(warning.path, "/reviewPolicies/regional-review/resubmission");
+    assert!(
+        warning.message.contains("first stage"),
+        "{}",
+        warning.message
+    );
+    let correctable = resuming.replacen(
+        "    resubmission: resume-at-returning-stage\n",
+        "    resubmission: resume-at-returning-stage\n    correctable: [place-of-birth]\n",
+        1,
+    );
+    assert!(warned(&correctable).is_none());
+    assert!(
+        warned(ADVANCED).is_none(),
+        "the first-stage default is not warned"
+    );
+}
+
+#[test]
+fn correctable_inputs_without_a_resuming_resubmission_are_refused() {
+    let changed = ADVANCED.replacen(
+        "  regional-review:\n    label: Regional review\n",
+        "  regional-review:\n    label: Regional review\n    correctable: [place-of-birth]\n",
+        1,
+    );
+    let report = CaseworkProject::read("casework.yaml", changed.as_bytes())
+        .expect_err("correctable needs resume-at-returning-stage");
+    let finding = report
+        .diagnostics()
+        .iter()
+        .find(|diagnostic| diagnostic.code == "casework.review-policy.correctable-without-resume")
+        .unwrap_or_else(|| panic!("{report:#?}"));
+    assert_eq!(finding.path, "/reviewPolicies/regional-review/correctable");
+}
+
+#[test]
 fn project_check_keeps_duplicate_label_warnings_beside_semantic_errors() {
     let changed = STANDALONE
         .replacen(

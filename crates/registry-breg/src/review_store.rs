@@ -37,7 +37,7 @@ use crate::model::{CompiledProposalReview, CompiledRegistry};
 use crate::mutation::MutationError;
 use crate::postgres::{RuntimePool, SqlIdentifier};
 use crate::proposal_store::ProposalDocument;
-use crate::proposal_workflow::ProposalSnapshot;
+use crate::proposal_workflow::{FrozenPlannerKind, ProposalSnapshot};
 
 const APPLICATION_LEASE_MINIMUM_SECONDS: i64 = 30;
 const MAXIMUM_PROGRESS_LOOKUPS_PER_AUTHORITY: usize = 8;
@@ -2149,6 +2149,155 @@ pub(crate) async fn install(
     Ok(())
 }
 
+/// The most submission versions a resubmission compares to name its changed
+/// inputs. A longer run since the last accepted review names none.
+const MAXIMUM_COMPARED_VERSIONS: i64 = 32;
+
+/// The members of a frozen version that hold neither its reviewed effect nor
+/// anything its inputs determine: bookkeeping that differs between versions,
+/// including the Proposal's own input revision, which every Revise advances.
+const VERSION_BOOKKEEPING: [&str; 9] = [
+    "submissionVersion",
+    "inputRevision",
+    "effectDigest",
+    "combinedSnapshotBytes",
+    "submittedBy",
+    "submittedAt",
+    "submittedProfile",
+    "contextSchemaRevision",
+    "submitGuards",
+];
+
+/// Everything a frozen version's effect holds that its inputs do not
+/// determine: its targets and their base revisions, the values each change
+/// replaces, and every binding, policy and attachment. Only the inputs, the
+/// copies of them that application preconditions keep, and the values a
+/// declarative plan writes, which come from inputs and the reviewed plan
+/// alone, are left out.
+fn frozen_beyond_inputs(snapshot: &ProposalSnapshot) -> Result<Value, MutationError> {
+    let mut value = serde_json::to_value(snapshot).map_err(|_| MutationError::Unavailable)?;
+    let object = value.as_object_mut().ok_or(MutationError::Unavailable)?;
+    object.remove("inputs");
+    for member in VERSION_BOOKKEEPING {
+        object.remove(member);
+    }
+    // Application preconditions repeat the input values they check.
+    if let Some(preconditions) = object
+        .get_mut("applicationPreconditions")
+        .and_then(Value::as_object_mut)
+    {
+        preconditions.remove("inputValues");
+    }
+    for change in object
+        .get_mut("effects")
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+        .filter_map(|effect| effect.get_mut("fieldChanges").and_then(Value::as_array_mut))
+        .flatten()
+        .filter_map(Value::as_object_mut)
+    {
+        change.remove("after");
+    }
+    Ok(value)
+}
+
+/// On a resubmission, the names of the inputs whose frozen values changed since
+/// the latest earlier version the same review authority, producer and policy
+/// accepted, never the values, so the review provider can decide whether that
+/// review's approvals still hold. Every version since then is compared in turn,
+/// because one that never reached the provider leaves the accepted review as
+/// the provider's latest. The names describe the change only when nothing else
+/// in the reviewed effect moved and a declarative plan wrote it from the inputs.
+/// No accepted version, an erased snapshot, more than
+/// [`MAXIMUM_COMPARED_VERSIONS`] versions, a Rhai planner (which may read the
+/// date or other Records), more than [`registry_review_protocol::MAXIMUM_CHANGED_INPUTS`]
+/// names, and any change outside the inputs (a moved target, a replaced value,
+/// attachments, the Action's contract or its bindings) name none, which the
+/// provider treats as a change it cannot narrow.
+async fn changed_inputs_since_accepted_review(
+    transaction: &Transaction<'_>,
+    action_id: &str,
+    proposal_id: Uuid,
+    proposal: &ProposalSnapshot,
+    (authority, producer_id, policy_id): (&str, &str, &str),
+) -> Result<Option<Vec<String>>, MutationError> {
+    if proposal
+        .planning_binding()
+        .is_some_and(|binding| binding.kind() != FrozenPlannerKind::Declarative)
+    {
+        return Ok(None);
+    }
+    let version = i64::from(proposal.version().get());
+    let Some(accepted) = transaction
+        .query_one(
+            "SELECT max(submission_version)
+               FROM registry_internal.registry_proposal_review_submissions
+              WHERE action_id=$1 AND proposal_id=$2 AND submission_version<$3
+                AND accepted_binding IS NOT NULL
+                AND authority=$4 AND producer_id=$5 AND policy_id=$6",
+            &[
+                &action_id,
+                &proposal_id,
+                &version,
+                &authority,
+                &producer_id,
+                &policy_id,
+            ],
+        )
+        .await
+        .map_err(|_| MutationError::Unavailable)?
+        .get::<_, Option<i64>>(0)
+    else {
+        return Ok(None);
+    };
+    if version - accepted > MAXIMUM_COMPARED_VERSIONS {
+        return Ok(None);
+    }
+    let rows = transaction
+        .query(
+            "SELECT snapshot FROM registry_internal.registry_proposal_submissions
+              WHERE action_id=$1 AND proposal_id=$2
+                AND submission_version>=$3 AND submission_version<$4
+              ORDER BY submission_version",
+            &[&action_id, &proposal_id, &accepted, &version],
+        )
+        .await
+        .map_err(|_| MutationError::Unavailable)?;
+    if i64::try_from(rows.len()).ok() != Some(version - accepted) {
+        return Ok(None);
+    }
+    let mut earlier = Vec::with_capacity(rows.len());
+    for row in rows {
+        let Some(snapshot) = row.get::<_, Option<Value>>(0) else {
+            return Ok(None);
+        };
+        earlier.push(
+            serde_json::from_value::<ProposalSnapshot>(snapshot)
+                .map_err(|_| MutationError::Unavailable)?,
+        );
+    }
+    let mut changed = std::collections::BTreeSet::new();
+    let versions = earlier.iter().chain(std::iter::once(proposal));
+    for (before, after) in earlier.iter().zip(versions.skip(1)) {
+        if frozen_beyond_inputs(before)? != frozen_beyond_inputs(after)? {
+            return Ok(None);
+        }
+        let (before, after) = (before.inputs(), after.inputs());
+        changed.extend(
+            after
+                .keys()
+                .chain(before.keys())
+                .filter(|name| after.get(*name) != before.get(*name))
+                .cloned(),
+        );
+    }
+    if changed.len() > registry_review_protocol::MAXIMUM_CHANGED_INPUTS {
+        return Ok(None);
+    }
+    Ok(Some(changed.into_iter().collect()))
+}
+
 #[allow(clippy::too_many_arguments)] // Preserve each source and authority binding explicitly.
 pub(crate) async fn enqueue_submission(
     transaction: &Transaction<'_>,
@@ -2190,6 +2339,14 @@ pub(crate) async fn enqueue_submission(
         requester_reference: requester_reference.to_owned(),
         title: title.filter(|title| !title.is_empty()).map(str::to_owned),
         initiator: initiator.cloned(),
+        changed_inputs: changed_inputs_since_accepted_review(
+            transaction,
+            action_id,
+            proposal_id,
+            proposal,
+            (authority, producer_id, &policy.id),
+        )
+        .await?,
         context: registry_review_client::ReviewContext::CurrentSource {
             binding: SourceContextBinding {
                 reference: source_reference,
@@ -3656,6 +3813,7 @@ mod tests {
             requester_reference: "proposal-reference".to_owned(),
             title: None,
             initiator: None,
+            changed_inputs: None,
             context: registry_review_client::ReviewContext::CurrentSource {
                 binding: SourceContextBinding {
                     reference: format!("breg:registry-id:correct-name:{proposal_id}:1"),

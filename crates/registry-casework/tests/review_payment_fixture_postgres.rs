@@ -294,6 +294,7 @@ impl PaymentStore {
             requester_reference: PRIVATE_REFERENCE.to_owned(),
             title: None,
             initiator: None,
+            changed_inputs: None,
             context: ReviewContext::Submitted {
                 snapshot: json!({
                     "batchId": batch.id,
@@ -392,6 +393,7 @@ fn project(issuer: &str) -> CaseworkProject {
         context_providers: Vec::new(),
         review_policies: vec![ReviewPolicy {
             resubmission: ReviewResubmissionPolicy::default(),
+            correctable: Vec::new(),
             id: "payment-batch".to_owned(),
             label: None,
             version: "1".to_owned(),

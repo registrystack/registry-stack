@@ -285,6 +285,7 @@ fn project(issuer: &str) -> CaseworkProject {
         review_policies: vec![
             ReviewPolicy {
                 resubmission: ReviewResubmissionPolicy::default(),
+                correctable: Vec::new(),
                 id: "registry-correction".to_owned(),
                 label: None,
                 version: "1".to_owned(),
@@ -329,6 +330,7 @@ fn project(issuer: &str) -> CaseworkProject {
             },
             ReviewPolicy {
                 resubmission: ReviewResubmissionPolicy::default(),
+                correctable: Vec::new(),
                 id: "registry-answer".to_owned(),
                 label: None,
                 version: "1".to_owned(),
@@ -446,6 +448,7 @@ fn review_request_for_subject(
             principal_claim: REVIEW_PRINCIPAL_CLAIM.to_owned(),
             subject: "initiator".to_owned(),
         }),
+        changed_inputs: None,
         context: ReviewContext::CurrentSource {
             binding: SourceContextBinding {
                 reference: format!("registry:record:{subject_id}"),

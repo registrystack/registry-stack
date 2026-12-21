@@ -284,6 +284,7 @@ impl Fixture {
                 principal_claim: "sub".into(),
                 subject: "initiator".into(),
             }),
+            changed_inputs: None,
             context: if self.project.context_providers.is_empty() {
                 ReviewContext::Submitted {
                     snapshot: json!({"title":"Private notice","region":"north"}),

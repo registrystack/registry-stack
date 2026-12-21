@@ -603,6 +603,14 @@ impl PostgresStore {
                 .await?;
             transaction
                 .execute(
+                    "DELETE FROM casework_review_carried_approvals c USING casework_review_requests r
+                     WHERE c.request_id=r.request_id AND r.request_id=ANY($2)
+                       AND r.result_available_until<=$1",
+                    &[&now, &selected],
+                )
+                .await?;
+            transaction
+                .execute(
                     "DELETE FROM casework_review_prior_stage_reviewers p USING casework_review_requests r
                      WHERE p.request_id=r.request_id AND r.request_id=ANY($2)
                        AND r.result_available_until<=$1",

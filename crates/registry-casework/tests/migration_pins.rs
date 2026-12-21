@@ -29,6 +29,10 @@ const PINS: &[(&str, &str)] = &[
         "0204_performance_indexes.sql",
         "c9c117249a9ff62671aeeff91920d46409b6ece24675b1b03b3a2fb397e796c9",
     ),
+    (
+        "0205_review_carried_approvals.sql",
+        "eb8b25234a430b67d80a5780969e6817168c0a2e364ef7788f21dc77c79d4aef",
+    ),
 ];
 
 #[test]

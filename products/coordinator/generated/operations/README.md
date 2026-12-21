@@ -1106,6 +1106,7 @@ Input ([`casework.submit-review-request.v1.input.schema.json`](casework.submit-r
 
 | Member | Type | Required |
 |---|---|---|
+| `changedInputs` | array | no |
 | `context` | `ReviewContext` | yes |
 | `initiator` | `HumanIdentity` or null | no |
 | `policy` | `PolicySelection` | yes |

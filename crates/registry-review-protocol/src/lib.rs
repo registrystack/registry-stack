@@ -30,6 +30,8 @@ pub const REVIEW_COMPLETIONS_PATH: &str = "/v1/review-completions";
 pub const REVIEW_ASKS_FEED_PATH: &str = "/v1/review-asks";
 /// Upper bound on the kinds of reply one ask can request.
 pub const MAXIMUM_ASK_WANTS: usize = 8;
+/// The most input names one resubmission may report as changed.
+pub const MAXIMUM_CHANGED_INPUTS: usize = 256;
 /// The problem code of the 409 a provider returns when an ask is no longer
 /// open. Any other 409 on the answer call is a different refusal.
 pub const REVIEW_ASK_NOT_OPEN_PROBLEM: &str = "review.ask-not-open";
@@ -439,6 +441,23 @@ pub struct ReviewCreateRequest {
     pub title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub initiator: Option<HumanIdentity>,
+    /// On a resubmission, the names of the inputs whose values differ from
+    /// the version reviewed before, never the values. Absent when the
+    /// producer does not report them; an empty list says no input changed.
+    #[serde(
+        default,
+        deserialize_with = "deserialize_present_names",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(
+            with = "Vec<String>",
+            length(max = MAXIMUM_CHANGED_INPUTS),
+            extend("uniqueItems" = true)
+        )
+    )]
+    pub changed_inputs: Option<Vec<String>>,
     pub context: ReviewContext,
     #[serde(
         default,
@@ -456,6 +475,13 @@ where
     D: Deserializer<'de>,
 {
     Value::deserialize(deserializer).map(Some)
+}
+
+fn deserialize_present_names<'de, D>(deserializer: D) -> Result<Option<Vec<String>>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Vec::<String>::deserialize(deserializer).map(Some)
 }
 
 fn deserialize_present_title<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
@@ -478,6 +504,21 @@ impl ReviewCreateRequest {
         }
         if let Some(initiator) = &self.initiator {
             initiator.check()?;
+        }
+        if let Some(names) = &self.changed_inputs {
+            let distinct = names
+                .iter()
+                .collect::<std::collections::BTreeSet<_>>()
+                .len()
+                == names.len();
+            if names.len() > MAXIMUM_CHANGED_INPUTS
+                || !distinct
+                || names
+                    .iter()
+                    .any(|name| check_bounded_text(name, MAXIMUM_IDENTIFIER_BYTES).is_err())
+            {
+                return Err(ProtocolError::ChangedInputs);
+            }
         }
         self.subject.check()?;
         self.context.check()?;
@@ -996,6 +1037,8 @@ pub enum ProtocolError {
     UnexpectedResultStatus,
     #[error("an ask lists at most eight distinct wants")]
     AskWants,
+    #[error("changed inputs are at most 256 distinct, bounded input names")]
+    ChangedInputs,
     #[error(
         "ask times must be ordered, match the ask state and have at most microsecond precision"
     )]
@@ -1031,12 +1074,81 @@ mod tests {
                 principal_claim: "registry_principal".to_owned(),
                 subject: "person-2".to_owned(),
             }),
+            changed_inputs: None,
             context: ReviewContext::CurrentSource {
                 binding: SourceContextBinding {
                     reference: "proposal-7".to_owned(),
                 },
             },
             result_constraints: None,
+        }
+    }
+
+    #[test]
+    fn a_request_without_optional_members_keeps_its_submission_digest() {
+        // Pinned before `changedInputs` existed: an absent optional member
+        // must leave every retained submission digest unchanged.
+        let mut bare = request();
+        bare.initiator = None;
+        assert_eq!(
+            submission_digest("producer", "source", &bare)
+                .unwrap()
+                .as_str(),
+            "sha256:0909614430d395c46a9595f1f358c62db96059cc60909fae368cfd6d10f7a8d6"
+        );
+    }
+
+    #[test]
+    fn changed_inputs_are_bounded_distinct_names_that_bind_the_submission() {
+        let original = request();
+        let body = serde_json::to_value(&original).unwrap();
+        assert!(body.get("changedInputs").is_none());
+        let before = submission_digest("producer", "source", &original).unwrap();
+
+        let mut named = body.clone();
+        named["changedInputs"] = json!(["place-of-birth", "child-name"]);
+        let parsed: ReviewCreateRequest = serde_json::from_value(named.clone()).unwrap();
+        parsed.check().unwrap();
+        assert_eq!(serde_json::to_value(&parsed).unwrap(), named);
+        assert_ne!(
+            submission_digest("producer", "source", &parsed).unwrap(),
+            before
+        );
+
+        // An empty list says nothing changed; it is not the same as absent.
+        let mut empty = body.clone();
+        empty["changedInputs"] = json!([]);
+        let parsed: ReviewCreateRequest = serde_json::from_value(empty.clone()).unwrap();
+        parsed.check().unwrap();
+        assert_eq!(serde_json::to_value(&parsed).unwrap(), empty);
+        assert_ne!(
+            submission_digest("producer", "source", &parsed).unwrap(),
+            before
+        );
+
+        // Names only: a value never travels in this member.
+        for shaped in [
+            json!([{"name": "child-name", "value": "Ana"}]),
+            json!({"child-name": "Ana"}),
+            Value::Null,
+        ] {
+            let mut input = body.clone();
+            input["changedInputs"] = shaped;
+            assert!(serde_json::from_value::<ReviewCreateRequest>(input).is_err());
+        }
+        let too_many = (0..=MAXIMUM_CHANGED_INPUTS)
+            .map(|index| format!("input-{index}"))
+            .collect::<Vec<_>>();
+        for invalid in [
+            vec![String::new()],
+            vec!["x".repeat(MAXIMUM_IDENTIFIER_BYTES + 1)],
+            vec!["child\nname".to_owned()],
+            vec!["child-name".to_owned(), "child-name".to_owned()],
+            too_many,
+        ] {
+            let mut request = original.clone();
+            request.changed_inputs = Some(invalid);
+            assert_eq!(request.check(), Err(ProtocolError::ChangedInputs));
         }
     }
 

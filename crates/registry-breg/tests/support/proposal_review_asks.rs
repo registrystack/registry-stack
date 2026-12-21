@@ -3082,6 +3082,214 @@ async fn batch_review_context_carries_no_answers_and_records_no_ask_disclosure()
     fixture.finish().await;
 }
 
+/// Revise the submitted Proposal `id` with `input` and submit it again,
+/// returning the new submission version's stored create request.
+async fn resubmit_with(
+    fixture: &client_http::ClientFixture,
+    id: Uuid,
+    input: Value,
+    key: &str,
+) -> Value {
+    let (_, headers, _) = request(
+        fixture,
+        "GET",
+        &format!("/v1/proposals/{id}"),
+        None,
+        None,
+        Value::Null,
+    )
+    .await;
+    let draft = request(
+        fixture,
+        "POST",
+        &format!("/v1/proposals/{id}/revise"),
+        Some(headers["etag"].to_str().unwrap()),
+        Some(&format!("{key}-revise")),
+        json!({"input": input}),
+    )
+    .await;
+    assert_eq!(draft.0, StatusCode::OK, "{}", draft.2);
+    let resubmitted = request(
+        fixture,
+        "POST",
+        &format!("/v1/proposals/{id}/submit"),
+        Some(draft.1["etag"].to_str().unwrap()),
+        Some(&format!("{key}-submit")),
+        json!({}),
+    )
+    .await;
+    assert_eq!(resubmitted.0, StatusCode::OK, "{}", resubmitted.2);
+    let version = resubmitted.2["submissionVersion"].as_i64().unwrap();
+    let row = fixture
+        .database
+        .admin
+        .query_one(
+            "SELECT create_request,expected_submission_digest
+             FROM registry_internal.registry_proposal_review_submissions
+             WHERE proposal_id=$1 AND submission_version=$2",
+            &[&id, &version],
+        )
+        .await
+        .unwrap();
+    let stored: Value = row.get(0);
+    let create: ReviewCreateRequest = serde_json::from_value(stored.clone()).unwrap();
+    assert_eq!(
+        row.get::<_, String>(1),
+        registry_review_client::submission_digest(PRODUCER, &create.subject.source, &create)
+            .unwrap()
+            .as_str(),
+        "the stored digest covers the changed input names"
+    );
+    stored
+}
+
+/// Record that the review authority accepted submission `version` of `id`.
+async fn accepted_by_the_authority(fixture: &client_http::ClientFixture, id: Uuid, version: i64) {
+    let updated = fixture
+        .database
+        .admin
+        .execute(
+            "UPDATE registry_internal.registry_proposal_review_submissions
+                SET state='accepted',accepted_binding=jsonb_build_object('requestId',gen_random_uuid())
+              WHERE proposal_id=$1 AND submission_version=$2",
+            &[&id, &version],
+        )
+        .await
+        .unwrap();
+    assert_eq!(updated, 1);
+}
+
+#[tokio::test]
+async fn a_resubmission_names_the_inputs_changed_since_the_reviewed_version() {
+    let authority = Authority::start(false, true).await;
+    let fixture = answer_fixture(&authority).await;
+    let id = submitted(&fixture, "changed-inputs").await;
+    let first: Value = fixture
+        .database
+        .admin
+        .query_one(
+            "SELECT create_request FROM registry_internal.registry_proposal_review_submissions
+             WHERE proposal_id=$1 AND submission_version=1",
+            &[&id],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert!(
+        first.get("changedInputs").is_none(),
+        "a first submission names no changed inputs"
+    );
+    let (_, _, prior) = request(
+        &fixture,
+        "GET",
+        &format!("/v1/proposals/{id}"),
+        None,
+        None,
+        Value::Null,
+    )
+    .await;
+    let mut corrected = prior["input"].clone();
+    corrected["value"] = json!("Corrected-value-canary");
+    let unreviewed = resubmit_with(&fixture, id, corrected.clone(), "changed-inputs-2").await;
+    assert!(
+        unreviewed.get("changedInputs").is_none(),
+        "no version reached the authority, so nothing narrows the change"
+    );
+    accepted_by_the_authority(&fixture, id, 1).await;
+    let second = resubmit_with(&fixture, id, corrected.clone(), "changed-inputs-3").await;
+    assert_eq!(second["changedInputs"], json!(["value"]));
+    assert!(
+        !second.to_string().contains("Corrected-value-canary"),
+        "names only, never values"
+    );
+    // Version 3 never reached the authority, so its latest review is still
+    // version 1's and the change since then is named again.
+    let undelivered = resubmit_with(&fixture, id, corrected.clone(), "changed-inputs-4").await;
+    assert_eq!(undelivered["changedInputs"], json!(["value"]));
+    accepted_by_the_authority(&fixture, id, 4).await;
+    let unchanged = resubmit_with(&fixture, id, corrected, "changed-inputs-5").await;
+    assert_eq!(
+        unchanged["changedInputs"],
+        json!([]),
+        "compared with the version the authority last accepted"
+    );
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn a_resubmission_over_a_moved_target_names_no_changed_inputs() {
+    let authority = Authority::start(false, true).await;
+    let mut source = answer_source();
+    source["accessProfiles"]["clerk"]["permissions"]["records"][0]["operations"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("patch"));
+    source["recordTypes"]["target"]
+        .as_object_mut()
+        .unwrap()
+        .remove("mutationPolicy");
+    let fixture = answer_fixture_from_source(
+        &authority,
+        registry_breg::attachment_verification::AttachmentVerification::Disabled,
+        source,
+    )
+    .await;
+    let id = submitted(&fixture, "moved-target").await;
+    accepted_by_the_authority(&fixture, id, 1).await;
+    let (_, _, prior) = request(
+        &fixture,
+        "GET",
+        &format!("/v1/proposals/{id}"),
+        None,
+        None,
+        Value::Null,
+    )
+    .await;
+    let input = prior["input"].clone();
+    let target = input["target"].as_str().unwrap().to_owned();
+    // Another write moves the target Record, so the same inputs now change
+    // what the earlier stages saw: its revision and the value it replaces.
+    let client = &fixture.http.client;
+    let metadata = client.registry_contract(Some("clerk")).await.unwrap();
+    let BRegDirectWrite::Patch(patch) = metadata
+        .value
+        .select_direct_write("records.target.patch", "clerk")
+        .unwrap()
+    else {
+        panic!("direct Patch is selected");
+    };
+    let current = client
+        .get_record(
+            "targets",
+            &target,
+            &registry_breg_client::BRegRecordOptions::default(),
+        )
+        .await
+        .unwrap();
+    let etag = current.metadata.etag().expect("a Record read has an ETag");
+    client
+        .patch_record(
+            &patch,
+            target.parse().unwrap(),
+            etag,
+            &registry_breg_client::BRegPatchRequest::builder()
+                .replace("name", json!("Moved-by-another-write"))
+                .unwrap()
+                .build()
+                .unwrap(),
+            &BRegIdempotencyKey::parse("moved-target-patch").unwrap(),
+            BRegRecordFormat::Json,
+        )
+        .await
+        .unwrap();
+    let resubmitted = resubmit_with(&fixture, id, input, "moved-target-2").await;
+    assert!(
+        resubmitted.get("changedInputs").is_none(),
+        "unchanged inputs over a moved target do not narrow the change: {resubmitted}"
+    );
+    fixture.finish().await;
+}
+
 #[tokio::test]
 async fn a_human_reviewer_under_a_stale_binding_is_refused_the_previous_rounds_cited_file() {
     let authority = Authority::start(false, true).await;

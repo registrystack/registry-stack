@@ -368,6 +368,74 @@ fn explain_reports_policy_usage_and_project_level_resources() {
 }
 
 #[test]
+fn explain_shows_correctable_inputs_and_what_a_change_to_each_does() {
+    let root = repo_root();
+    let validator = report_validator(&root);
+    let (default, _) = output(&root, &["explain", ADVANCED], 0);
+    assert_eq!(
+        default["reviewPolicies"][0]["resubmission"],
+        serde_json::json!({
+            "start": "first-stage",
+            "correctable": [],
+            "onChange": [],
+            "otherwise": "restart-at-first-stage"
+        })
+    );
+
+    let scratch = tempfile::tempdir().expect("temporary directory");
+    stage_project(&root, scratch.path(), ADVANCED);
+    let authored = scratch.path().join(ADVANCED).join("casework.yaml");
+    let source = std::fs::read_to_string(&authored).expect("example reads");
+    std::fs::write(
+        &authored,
+        source.replacen(
+            "  regional-review:\n    label: Regional review\n",
+            "  regional-review:\n    label: Regional review\n    resubmission: resume-at-returning-stage\n    correctable: [place-of-birth, child-name]\n",
+            1,
+        ),
+    )
+    .expect("example writes");
+    let output = cli::caseworkctl_command(&["--format", "json", "explain", ADVANCED])
+        .current_dir(scratch.path())
+        .output()
+        .expect("caseworkctl starts");
+    assert_eq!(output.status.code(), Some(0));
+    let report: Value = serde_json::from_slice(&output.stdout).expect("report is JSON");
+    assert_report_matches_schema(&validator, "explain correctable", &report);
+    let resubmission = &report["reviewPolicies"][0]["resubmission"];
+    assert_eq!(resubmission["start"], "resume-at-returning-stage");
+    assert_eq!(
+        resubmission["correctable"],
+        serde_json::json!(["place-of-birth", "child-name"])
+    );
+    assert_eq!(
+        resubmission["onChange"],
+        serde_json::json!([
+            {"input": "place-of-birth", "effect": "resume-carrying-approvals"},
+            {"input": "child-name", "effect": "resume-carrying-approvals"}
+        ])
+    );
+    assert_eq!(resubmission["otherwise"], "restart-at-first-stage");
+    // The text states when a resubmission resumes and that any other change
+    // the producer reports restarts it.
+    let text = resubmission["separationOfDuties"]
+        .as_str()
+        .expect("separation of duties text");
+    for condition in [
+        "relax",
+        "latest round",
+        "changes requested",
+        "retained",
+        "same stage ids",
+        "same revision",
+        "Any other change the producer reports",
+        "first stage",
+    ] {
+        assert!(text.contains(condition), "{condition}: {text}");
+    }
+}
+
+#[test]
 fn explain_reports_each_stages_effective_outcomes() {
     let root = repo_root();
     let (report, _) = output(&root, &["explain", STAGE_OUTCOMES], 0);

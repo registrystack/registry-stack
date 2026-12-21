@@ -4245,6 +4245,15 @@
       "ReviewCreateRequest": {
         "additionalProperties": false,
         "properties": {
+          "changedInputs": {
+            "description": "On a resubmission, the names of the inputs whose values differ from\nthe version reviewed before, never the values. Absent when the\nproducer does not report them; an empty list says no input changed.",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 256,
+            "type": "array",
+            "uniqueItems": true
+          },
           "context": {
             "$ref": "#/components/schemas/InputReviewContext"
           },
@@ -4481,6 +4490,15 @@
           "context": {
             "$ref": "#/components/schemas/ReviewContextPolicy"
           },
+          "correctable": {
+            "description": "Inputs whose correction alone lets a resumed review carry the earlier\nstages' approvals. Absent or empty means no input is correctable.",
+            "items": {
+              "$ref": "#/components/schemas/LocalId"
+            },
+            "maxItems": 256,
+            "type": "array",
+            "uniqueItems": true
+          },
           "displaySchema": {
             "x-registry-foreign": "json-schema-2020-12"
           },
@@ -4555,6 +4573,15 @@
           },
           "context": {
             "$ref": "#/components/schemas/ReviewContextPolicy"
+          },
+          "correctable": {
+            "description": "Inputs whose correction alone lets a resumed review carry the earlier\nstages' approvals. Absent or empty means no input is correctable.",
+            "items": {
+              "$ref": "#/components/schemas/LocalId"
+            },
+            "maxItems": 256,
+            "type": "array",
+            "uniqueItems": true
           },
           "dependencies": {
             "$ref": "#/components/schemas/ReviewPolicyDependencies"

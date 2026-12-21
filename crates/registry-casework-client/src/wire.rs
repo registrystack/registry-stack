@@ -339,6 +339,8 @@ struct ReviewOutcomePolicyWire {
 struct ReviewPolicyWire {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     resubmission: Option<registry_casework_core::ReviewResubmissionPolicy>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    correctable: Vec<String>,
     id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     label: Option<String>,
@@ -1358,6 +1360,26 @@ mod fix_round_tests {
             .unwrap()
             .get("resubmission")
             .is_none());
+    }
+
+    #[test]
+    fn correctable_inputs_survive_client_decoding_and_stay_absent_when_empty() {
+        let mut value = serde_json::json!({
+            "id":"review", "version":"1", "purpose":"approval", "context":{"mode":"submitted"},
+            "resubmission":"resume-at-returning-stage",
+            "stages":[], "retention":{"terminalRetentionDays":1,"accountabilityRetentionDays":1}, "displaySchema":{}
+        });
+        let absent: ReviewPolicyWire = serde_json::from_value(value.clone()).unwrap();
+        assert!(serde_json::to_value(absent)
+            .unwrap()
+            .get("correctable")
+            .is_none());
+        value["correctable"] = serde_json::json!(["place-of-birth"]);
+        let named: ReviewPolicyWire = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(
+            serde_json::to_value(named).unwrap()["correctable"],
+            value["correctable"]
+        );
     }
 
     #[test]

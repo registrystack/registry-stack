@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- BREAKING: `resubmission: resume-at-returning-stage` now resumes at the
+  returning stage, and carries the earlier stages' approvals, only when every
+  input the producer names as changed is in the policy's new `correctable`
+  list. A change to any other input, a request without `changedInputs`, or a
+  policy without `correctable` starts at the first stage. Add `correctable` to
+  each policy that resumes, or accept a full restart. A resubmission resumes
+  only when its producer sends `changedInputs`. BReg sends it from this
+  release. Until the producer is upgraded, every resubmission starts at the
+  first stage. `caseworkctl check` warns about a resuming policy without
+  `correctable` and refuses `correctable` without the resume setting.
+- Each carried approval is recorded with the request it was given on, the
+  digest approved and the digest carried to. Migration
+  `0205_review_carried_approvals.sql` adds the table that records them. Run
+  `caseworkctl apply --runtime-config FILE` to apply it.
+- `caseworkctl explain` reports each policy's correctable inputs, what a
+  change to each does, and the separation of duties it relaxes.
+- Review requests accept an optional `changedInputs` list of input names,
+  never values. Leaving it out keeps existing submission digests unchanged.
 - The runtime request pool now opens at most
   `database.pool.maximumConnections` PostgreSQL connections (`2` to `128`,
   default `10`, was a fixed `32`) and its sessions carry a 30-second `statement_timeout` and
@@ -11,14 +29,14 @@
   precedence. Migration and activation connections keep socket bounds only, a
   pool of `2`, and set a 5-second transaction `lock_timeout` before applying
   schema migrations.
-- BREAKING: Apply schema version 204 even with an unchanged package.
+- BREAKING: Apply schema version 205 even with an unchanged package.
   Migration `0204_performance_indexes.sql` adds indexes for
   review accountability, submission reservations, completion outbox, review
   asks, cursors, clock occurrences, and active/erased requests (with a 5-second
   transaction `lock_timeout`). The 5-second `lock_timeout` bounds the wait for
   each lock, not the upgrade. Writes to these tables wait while the indexes
   build, so apply in a quiet window. On upgrade, run
-  `caseworkctl apply --runtime-config FILE`. Confirm schema version `204` with
+  `caseworkctl apply --runtime-config FILE`. Confirm schema version `205` with
   `caseworkctl status --runtime-config FILE` before restarting.
 - Casework write transactions no longer run a full-table scan of
   `casework_review_history` before commit, and `create_review` scopes its
