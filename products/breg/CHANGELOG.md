@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Set `execution.proposal.allocateIdentifiers: apply` to issue generated
+  identifiers when a Proposal creates its Records. The default remains
+  `submit`. Changing the timing requires resubmission and any required
+  review for all open submissions on the Action.
+
 - BREAKING: BReg no longer accepts WebAssembly Action Plans, Record or
   Proposal hooks, `.wasm` assets or `wasmExecution`. The handler SDK and the
   proposed 1.0 WASM compatibility guarantee are retired. Before upgrading,

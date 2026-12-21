@@ -120,11 +120,12 @@ PATH="$HOME/.cargo/bin:$PATH" cargo test --locked -p registry-adapter-job --feat
 
 # The signed destination suite exercises byte-stable retries across the
 # store's PostgreSQL timestamp precision, including a lost admission answer.
-PATH="$HOME/.cargo/bin:$PATH" cargo test --locked -p registry-adapter-job --features postgres-test,signed-coordinator-event --test signed_coordinator_event_postgres -- --test-threads=1
-
 # The host-level file proof binds row-decoder identity before source I/O and
 # refuses legacy or changed selectors without calling the destination.
-PATH="$HOME/.cargo/bin:$PATH" cargo test --locked -p registry-adapter-job --features job-file,postgres-test,signed-coordinator-event --test job_file_host -- --test-threads=1
+# Keep job-sftp off here so the file host still proves its refusal.
+PATH="$HOME/.cargo/bin:$PATH" cargo test --locked -p registry-adapter-job \
+	--features job-file,postgres-test,signed-coordinator-event \
+	--test signed_coordinator_event_postgres --test job_file_host -- --test-threads=1
 
 # Exercise source activation, plaintext cancellation and bounded reads in
 # the host library. The separate TLS fixture selects only TLS cancellation.
@@ -148,8 +149,9 @@ PATH="$HOME/.cargo/bin:$PATH" cargo test --locked -p registry-adapter-job --feat
 # keeps process-global TLS providers and synthetic credential environments
 # isolated; the pass suite uses the PostgreSQL fixture above as well, and
 # carries job-file so a build with both broker and file sources stays proven.
-PATH="$HOME/.cargo/bin:$PATH" cargo test --locked -p registry-adapter-job --features job-rabbitmq,rabbitmq-test-plaintext --test rabbitmq_source -- --test-threads=1
-PATH="$HOME/.cargo/bin:$PATH" cargo test --locked -p registry-adapter-job --features job-rabbitmq,rabbitmq-test-plaintext,postgres-test,signed-coordinator-event,job-file --test rabbitmq_pass -- --test-threads=1
+PATH="$HOME/.cargo/bin:$PATH" cargo test --locked -p registry-adapter-job \
+	--features job-rabbitmq,rabbitmq-test-plaintext,postgres-test,signed-coordinator-event,job-file \
+	--test rabbitmq_source --test rabbitmq_pass -- --test-threads=1
 
 # Build BReg and Coordinator together from this checkout, then run the
 # ignored job-destination proofs through the real product binaries and this

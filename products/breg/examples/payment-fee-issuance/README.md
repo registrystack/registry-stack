@@ -8,8 +8,8 @@ turn BReg into a provider queue.
 `create-fee-bill` applies the service-owned `synthetic-licence-fee` tariff. It
 creates one bill at version 1 for USD 25.00, represented exactly as 2500 minor
 units with currency scale 2. The unique
-`(institution-id, service-id, request-id)` constraint prevents a fresh workflow
-from creating another bill UUID for the same service request. The BReg record
+`(institution-id, service-id, request-id, bill-version)` constraint prevents
+a fresh workflow from creating another initial bill or a duplicate version. The BReg record
 root UUID is the payment protocol's `billId`. The `bill-version` field is the
 protocol's positive domain `billVersion`; it is not the BReg record revision or
 HTTP condition.
@@ -46,7 +46,7 @@ The bill moves only through these Action-owned transitions:
    provider evidence.
 
 No access profile has CRUD Create or Patch authority. Only the issuance service
-can create bills and issue the service. Only the Payment Adapter can bind an
+can create the initial bill and issue the service. Only the Payment Adapter can bind an
 attempt or report a receipt. One Adapter credential can carry both exact
 scopes while selecting the separate binder and reporter profiles. The Adapter
 can instead act as two clients: `payment-binder` holds only the bind scope and
@@ -62,17 +62,56 @@ second attempt. An exact retry uses the original BReg idempotency key. A new
 idempotency key cannot replace the binding or receipt because the state guard
 has already advanced.
 
-The Action invoke routes are:
+## Continue after the payer cancels or declines
+
+The original bill stays `attempt-bound` for its lifetime. Keep its attempt,
+provider revision and failure history. Never delete the reservation to try again.
+
+1. The original collection service reads status from the Adapter. After a
+   confirmed `payer-cancelled` or `payer-rejected`, retry the collection
+   request with the original bill and key. With `registry.failureReport`
+   configured at binding, the Adapter reports the stored decision under
+   `payment-decision-reporter`. Readback must match the unpaid binding.
+   The report blocks a later receipt on that bill and grants no issuance.
+2. The billing service reads the same record as `billing-successor`. Recheck
+   the applicant's current authority before offering another payment. If
+   `payerDecision` is absent, stop. A redirect, pending status, unknown outcome,
+   expiry or generic failure cannot authorise another bill.
+3. If `successorBillId` exists, resume that bill. Otherwise invoke
+   `succeed-fee-bill` with the exact stored inputs and fresh target conditions.
+   The plan creates a distinct `due-unbound` bill at the next version and links
+   the original in one transaction. All copied fields and the link are
+   restricted because the plan handles restricted payer data. The bill
+   digest commits to the same frozen facts across versions.
+4. After a lost response, replay the exact key, body and conditions. On a
+   stale condition or a guard refusal, read the predecessor again. Follow
+   the stored link or reconcile the mismatched facts before proceeding.
+   Only a confirmed receipt for the successor can release the service.
+
+Each failed version can have at most one successor. For example, after a
+cancellation on version 1 and a decline on version 2, the application can
+continue on version 3. Both earlier versions retain their own decision and
+link. A second decision with a fresh key receives `412 precondition.failed`
+under the invoke-only reporting grant. The receipt reporter sees
+`412 action.guard-failed` with `decision-already-recorded` for a late receipt.
+
+The decision reporter may invoke only its own Action within its institution.
+BReg trusts this client to attest the provider decision. Keep its credential
+separate from the binder, receipt reporter and billing service. Neither
+Adapter nor Coordinator receives the billing service credential.
+
+## Action routes and inputs
 
 - `POST /v1/actions/create-fee-bill?accessProfile=service-biller`
 - `POST /v1/actions/bind-payment-attempt?accessProfile=payment-adapter-binder`
+- `POST /v1/actions/record-payer-decision?accessProfile=payment-decision-reporter`
+- `POST /v1/actions/succeed-fee-bill?accessProfile=billing-successor`
 - `POST /v1/actions/record-payment-receipt?accessProfile=payment-adapter-reporter`
 - `POST /v1/actions/issue-paid-service?accessProfile=service-issuer`
 
 The exact receipt can be recovered through the normal
 `GET /v1/records/service-fee-bills/{billId}` route with
-`payment-adapter-reporter`. The Action result named `bill` returns the same
-record envelope after each successful transition.
+`payment-adapter-reporter`. The read includes `payerDecision` when present.
 
 The HTTP input contracts use these authored camel-case names:
 
@@ -85,6 +124,11 @@ The HTTP input contracts use these authored camel-case names:
   `tariffId`, `tariffVersion`, `tariffDigest`, `payerId`,
   `payerFinancialAddress`, `amountMinor`, `currency`, `currencyScale`,
   `simulation`, `paymentAttemptId`, `providerBindingRevision`.
+- `record-payer-decision`, profile and client `payment-decision-reporter`,
+  scope `registry:payment-decision:report`, takes `billId`, `billVersion`,
+  `billDigest`, `paymentAttemptId`, `providerBindingRevision` and `payerDecision`.
+- `succeed-fee-bill`, profile `billing-successor`, client `billing-service`,
+  scope `registry:fee-bill:succeed`, takes every bind input and `payerDecision`.
 - `record-payment-receipt`, profile `payment-adapter-reporter`, client
   `payment-adapter` or `payment-reporter`, scope
   `registry:payment-receipt:report`: every bind input
@@ -93,8 +137,7 @@ The HTTP input contracts use these authored camel-case names:
   scope `registry:paid-service:issue`: `billId`, `billVersion`, `requestId`,
   `paymentReceiptId`, `issuanceId`.
 
-Every successful Action response exposes result `bill`, the resulting BReg
-record envelope. Exact readback uses profile `payment-adapter-reporter`, client
+The successor Action returns `successor`. The other Actions return `bill`. Exact readback uses profile `payment-adapter-reporter`, client
 `payment-adapter` or `payment-reporter`, and scope
 `registry:payment-receipt:report`. The read-only
 Coordinator profile is `coordinator-bill-reader`, client
@@ -145,19 +188,21 @@ for this branch:
 bregctl check products/breg/examples/payment-fee-issuance
 ```
 
-The 31-step journey covers duplicate bill creation, unauthorised binding and receipt
+The 35-step journey covers duplicate bill creation, unauthorised binding and receipt
 reporting through missing scopes (refused at admission with `403
 profile.not-authorized`, the same answer for a bill that does not exist), changed bill/version/amount/attempt facts,
 simulation mismatch, exact idempotent recovery, pending or unknown guards,
+a mismatched decision attempt and a successor without a recorded decision,
 receipt readback, and single-use issuance. Its bind steps run as
 `payment-binder` and its receipt steps as `payment-reporter`. A second,
-four-step journey creates a bill for another institution and proves that
-neither Adapter client can read it and the binder cannot bind it. The journey
+seven-step journey creates a bill for another institution. The binder,
+receipt reporter and billing service cannot read it. The binder, decision
+reporter and billing service cannot obtain target conditions for it. The journey
 reader intentionally refuses a requester client outside the selected profile
 even for an expected 404, so native acceptance separately probes the
-Coordinator credential and an unauthenticated citizen against both Adapter
-Actions, the binder against the receipt Action, and the reporter against the
-binding Action. Compiler validation does
+Coordinator credential and an unauthenticated citizen against the Adapter
+and successor Actions. It checks each restricted client against all three
+other Actions. Compiler validation does
 not prove PostgreSQL uniqueness, authorization, transaction atomicity, or
 idempotent replay; those require the native real-PostgreSQL fixture run.
 
@@ -209,7 +254,7 @@ omitted user or password retains libpq's normal identity and password defaults.
 The helper creates unique schema-test and runtime databases, with separate
 non-administrative migration and runtime roles. It preserves all existing
 databases and services and deliberately does not delete its own databases or
-roles after a run. It executes the maintained sequence `check`, `test`,
+roles after a run. It executes `check`, `project action-test`, `test`,
 `package`, `plan`, `apply`, and `status`, then starts the matching `breg`
 process. Every command report is retained under the private run directory.
 The private `reports/binary-provenance.json` and handoff record each binary's
@@ -238,6 +283,10 @@ profiles, selected helper lifetime mode, and these credential references:
   `payment-processing`, with only `registry:payment-attempt:bind`.
 - `secrets/payment-reporter-token`: client `payment-reporter`, purpose
   `payment-processing`, with only `registry:payment-receipt:report`.
+- `secrets/payment-decision-reporter-token` grants `payment-decision-reporter`
+  only `registry:payment-decision:report` for `payment-processing`.
+- `secrets/billing-service-token` grants `billing-service` only
+  `registry:fee-bill:succeed` for `service-billing`.
 - `secrets/issuance-service-token`: client `issuance-service`, purpose
   `service-issuance`, with only `registry:fee-bill:create` and
   `registry:paid-service:issue`.
@@ -249,14 +298,13 @@ helper generates a run-local Ed25519 key and static JWKS, writes every key and
 token owner-only, and issues JWTs for at most 7,200 seconds. Tokens bind the
 configured issuer and audience plus `client_id`, `sub`, `jti`,
 `registry_actor_kind`, `registry_principal`, `registry_purpose`, and the exact
-space-separated `scope` claim. Every Adapter token also carries
+space-separated `scope` claim. Every Adapter and billing service token also carries
 `registry_institution: institution-a`. The Coordinator receives no bind or
 receipt scope. The issuer entry declares `actorKind: service`, because every
 client it signs for is a service; without it, a token that grants no scope is
 identity-only and the missing-scope steps cannot run. The runtime additionally
-probes that admission refuses the Coordinator credential at both Adapter
-Actions, the binder at the receipt Action and the reporter at the binding
-Action with `403 profile.not-authorized`, and that an unauthenticated caller
+checks cross-role admission refusals for the Adapter, billing service and
+Coordinator with `403 profile.not-authorized`, and that an unauthenticated caller
 receives `401`.
 
 The schema test uses one-scope token files for each Action profile, including

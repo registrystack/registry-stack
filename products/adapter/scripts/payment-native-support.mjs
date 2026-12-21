@@ -7,6 +7,7 @@ import { chmod, readFile, writeFile } from 'node:fs/promises';
 import http from 'node:http';
 import { spawn, spawnSync } from 'node:child_process';
 import { basename, join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 
 export const sleep = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
 export const hash = (value) => createHash('sha256').update(value).digest('hex');
@@ -205,7 +206,26 @@ export async function relay(origin) {
   origin = loopback(origin);
   const records = []; const drops = new Set();
   let failRead = false; let corruptAmount = false;
+  // Arm before reconciliation so even an immediate completion read is seen.
+  // Never retain the response or a checkout destination in the relay journal.
+  let observation;
+  function waitForCollectionRead(path, expected, timeoutMs = 30000) {
+    assert(!observation, 'another collection read is already expected');
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => finish('timed out waiting for the initial collection read'), timeoutMs);
+      function finish(error) {
+        if (observation?.finish !== finish) return;
+        clearTimeout(timer);
+        observation = undefined;
+        if (error) reject(new Error(error));
+        else resolve();
+      }
+      observation = { path, finish, expected };
+    });
+  }
   const server = http.createServer(async (request, response) => {
+    const read = request.method === 'GET' && request.url === observation?.path ? observation : undefined;
+    if (read) read.path = undefined; // Only the first matching GET can settle this expectation.
     try {
       assert(request.url.startsWith('/') && !request.url.startsWith('//'));
       const chunks = []; let length = 0;
@@ -232,14 +252,25 @@ export async function relay(origin) {
       if (corruptAmount && request.method === 'GET' && path.startsWith('/transferRequests/') && upstream.ok) {
         const value = JSON.parse(raw); value.amount = 25.51; raw = Buffer.from(JSON.stringify(value));
       }
+      if (read) {
+        let refusal;
+        if (upstream.status !== 200) refusal = `initial collection read returned HTTP ${upstream.status}`;
+        else if (!isDeepStrictEqual(JSON.parse(raw.toString()), read.expected)) refusal = 'initial collection read did not match';
+        response.once('finish', () => read.finish(refusal));
+      }
       const returned = Object.fromEntries([...upstream.headers].filter(([name]) => !['connection', 'transfer-encoding', 'content-length'].includes(name)));
       response.writeHead(upstream.status, { ...returned, 'Content-Length': raw.length }); response.end(raw);
     } catch {
+      read?.finish('initial collection read failed');
       if (!response.headersSent) response.writeHead(502);
       response.end();
     }
   });
   const url = await listen(server);
-  return { url, records, drop(path) { drops.add(path); }, corrupt(value) { corruptAmount = value; },
-    async close() { server.closeAllConnections(); await new Promise((resolve) => server.close(resolve)); } };
+  return { url, records, waitForCollectionRead, drop(path) { drops.add(path); }, corrupt(value) { corruptAmount = value; },
+    async close() {
+      observation?.finish('relay closed before the initial collection read');
+      server.closeAllConnections();
+      await new Promise((resolve) => server.close(resolve));
+    } };
 }

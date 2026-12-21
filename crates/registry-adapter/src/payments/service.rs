@@ -4,7 +4,9 @@
 //! completion observation cannot authorize the BReg paid receipt Action.
 
 use super::{
-    config::{CollectionProvider, PaymentBinding, PaymentConnection, PaymentsConfig},
+    config::{
+        CollectionProvider, PaymentBinding, PaymentConnection, PaymentsConfig, RegistryOperation,
+    },
     model::{digest, Attempt, BillSnapshot, CollectionProviderCommand, HttpCollectionCommand},
     provider_mapping::{
         MappedProviderResponse, PaymentEndpointRole, PaymentHttpMethod, PaymentMappingProgram,
@@ -806,6 +808,7 @@ impl PaymentService {
                 provider_acceptance: None,
                 observation: None,
                 report_action: None,
+                decision_recorded: false,
                 receipt_digest: None,
                 receipt: None,
             };
@@ -828,6 +831,7 @@ impl PaymentService {
         let mut attempt = self.store.get(attempt_id).await?;
         Self::authorize(&attempt, connection, &principal)?;
         if attempt.transfer_id.is_some() {
+            self.report_payer_decision(&mut attempt).await?;
             return Ok(attempt.acceptance());
         }
         self.ensure_bound(&mut attempt).await?;
@@ -876,6 +880,91 @@ impl PaymentService {
         Ok(attempt.acceptance())
     }
 
+    /// Only an explicit retry of the original collection can report a
+    /// previously validated observation. Reads and checkout never write to BReg.
+    async fn report_payer_decision(&self, attempt: &mut Attempt) -> Result<(), Error> {
+        let Some(report) = &attempt.binding.registry.failure_report else {
+            return Ok(());
+        };
+        let Some(reason) = attempt.payer_decision().map(str::to_owned) else {
+            return Ok(());
+        };
+        if attempt.decision_recorded {
+            return Ok(());
+        }
+        let binding = &attempt.binding;
+        let view = self
+            .registry
+            .read_bill(binding, attempt.bill.bill_id)
+            .await?;
+        if !view.matches_unpaid_binding(attempt) {
+            return Err(Error::Conflict);
+        }
+        let mut inputs = binding_inputs(attempt)?;
+        inputs.retain(|name, _| {
+            matches!(
+                name.as_str(),
+                "billId"
+                    | "billVersion"
+                    | "billDigest"
+                    | "paymentAttemptId"
+                    | "providerBindingRevision"
+            )
+        });
+        inputs.insert(
+            "payerDecision".into(),
+            serde_json::Value::String(reason.clone()),
+        );
+        let key = format!("payment-decision-{}", attempt.id);
+        if attempt.report_action.is_none() {
+            if view.payer_decision.is_some() {
+                return Err(Error::Conflict);
+            }
+            attempt.report_action = Some(
+                self.registry
+                    .prepare(binding, RegistryOperation::Failure, &key, inputs.clone())
+                    .await?,
+            );
+            self.store.save(attempt, "decision.prepared").await?;
+        }
+        let prepared = attempt.report_action.as_ref().ok_or(Error::RecoveryHeld)?;
+        if prepared.action != report.action || prepared.inputs != inputs || prepared.key != key {
+            return Err(Error::RecoveryHeld);
+        }
+        if let Some(recorded) = view.payer_decision {
+            if recorded != reason {
+                return Err(Error::Conflict);
+            }
+            attempt.decision_recorded = true;
+            return self
+                .store
+                .save(attempt, "decision.recovered")
+                .await
+                .map_err(|_| Error::OutcomeUnknown);
+        }
+        let result = self
+            .registry
+            .invoke(binding, RegistryOperation::Failure, prepared)
+            .await;
+        let observed = self
+            .registry
+            .read_bill(binding, attempt.bill.bill_id)
+            .await
+            .map_err(|_| Error::OutcomeUnknown)?;
+        if !observed.matches_unpaid_binding(attempt) {
+            return Err(Error::Conflict);
+        }
+        match observed.payer_decision {
+            Some(recorded) if recorded == reason => attempt.decision_recorded = true,
+            Some(_) => return Err(Error::Conflict),
+            None => return Err(result.err().unwrap_or(Error::OutcomeUnknown)),
+        }
+        self.store
+            .save(attempt, "decision.recorded")
+            .await
+            .map_err(|_| Error::OutcomeUnknown)
+    }
+
     async fn ensure_bound(&self, attempt: &mut Attempt) -> Result<(), Error> {
         if attempt.bound {
             return Ok(());
@@ -900,7 +989,7 @@ impl PaymentService {
                 .registry
                 .prepare(
                     &attempt.binding,
-                    false,
+                    RegistryOperation::Bind,
                     &format!("payment-bind-{}", attempt.id),
                     inputs,
                 )
@@ -912,7 +1001,7 @@ impl PaymentService {
             .registry
             .invoke(
                 &attempt.binding,
-                false,
+                RegistryOperation::Bind,
                 attempt.bind_action.as_ref().ok_or(Error::Unavailable)?,
             )
             .await;
@@ -1209,7 +1298,7 @@ impl PaymentService {
                 self.registry
                     .prepare(
                         &attempt.binding,
-                        true,
+                        RegistryOperation::Receipt,
                         &format!("payment-receipt-{}", attempt.id),
                         inputs,
                     )
@@ -1225,7 +1314,7 @@ impl PaymentService {
             .registry
             .invoke(
                 &attempt.binding,
-                true,
+                RegistryOperation::Receipt,
                 attempt.report_action.as_ref().ok_or(Error::Unavailable)?,
             )
             .await;
@@ -1465,7 +1554,7 @@ mod tests {
             async fn prepare(
                 &self,
                 _: &PaymentBinding,
-                _: bool,
+                _: RegistryOperation,
                 _: &str,
                 _: Map<String, Value>,
             ) -> Result<PreparedRegistryAction, Error> {
@@ -1474,7 +1563,7 @@ mod tests {
             async fn invoke(
                 &self,
                 _: &PaymentBinding,
-                _: bool,
+                _: RegistryOperation,
                 _: &PreparedRegistryAction,
             ) -> Result<(), Error> {
                 unreachable!("lock test never calls the registry")

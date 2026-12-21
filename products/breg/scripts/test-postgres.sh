@@ -112,16 +112,16 @@ postgres_targets=(
   postgres_proposal
   postgres_proposal_task_authority
   postgres_proposal_recovery_permissions
-  postgres_proposal_carry_ledger
   postgres_proposal_generated_identifiers
+  postgres_proposal_carry_ledger
   postgres_proposal_shape_activation
   postgres_proposal_open_work
   postgres_native_retention
   postgres_proposal_human_recovery
   postgres_reviewed_change_example
   postgres_proposal_hooks
-  postgres_proposal_messages
   postgres_proposal_review_delivery
+  postgres_proposal_messages
   postgres_proposal_guard_failure
   postgres_proposal_security
   postgres_proposal_subject
@@ -174,8 +174,8 @@ immediate_action_targets=(
 )
 
 # Round-robin over each list's order spreads related tests across shards.
-# The four-shard CI layout retains the first three shards' assignments except
-# for the long-running harnesses pinned to the fourth shard.
+# In CI, keep the carry ledger off the Evidence shard and review delivery
+# off the membership shard. Each pair of shards shares its feature set.
 run_sharded_targets() {
   # $1: the feature set; remaining arguments: the owned target list.
   local features=$1
@@ -190,7 +190,7 @@ run_sharded_targets() {
     case "$shard_count:$target" in
       # Keep the membership suite off shard two, which also runs the native
       # citizen and staff journeys. The package suite stays in round-robin.
-      4:postgres_disclosure | 4:postgres_hook_changes | 4:postgres_membership_access | 4:postgres_proposal_review_delivery)
+      4:postgres_disclosure | 4:postgres_hook_changes | 4:postgres_membership_access | 4:postgres_proposal_messages)
         target_shard=4
         ;;
     esac
@@ -286,33 +286,22 @@ print(binaries[0])
     cargo test --locked -p registry-breg --features "postgres-test,tooling$schema_feature" \
       --test postgres_external_projection
 
-    # Use Cargo's reported executable so configured target directories work too.
-    evidence_binary=$(cargo build --locked -p registry-evidence --bin evidence --message-format=json | python3 -c '
-import json, sys
-artifacts = [json.loads(line) for line in sys.stdin]
-binaries = [item["executable"] for item in artifacts if item.get("reason") == "compiler-artifact" and item.get("target", {}).get("name") == "evidence" and item.get("executable")]
-if len(binaries) != 1:
-    raise SystemExit("expected exactly one built Evidence executable")
-print(binaries[0])
+    # The service and compiler use the same profile and default features.
+    # Resolve both paths from Cargo, even when the target directory is set.
+    evidence_dir=$(cargo build --locked -p registry-evidence -p registry-evidencectl \
+      --bin evidence --bin evidencectl --message-format=json | python3 -c '
+import json, os, sys
+from pathlib import Path
+paths = [Path(item["executable"]) for item in map(json.loads, sys.stdin)
+         if item.get("reason") == "compiler-artifact" and item.get("executable")]
+if (sorted(p.name for p in paths) != ["evidence", "evidencectl"]
+        or paths[0].parent != paths[1].parent
+        or not all(os.access(p, os.X_OK) for p in paths)):
+    raise SystemExit("expected the built evidence and evidencectl executables together")
+print(paths[0].parent)
 ')
-    [[ -x "$evidence_binary" ]] || {
-      printf '%s\n' 'Built Evidence executable is unavailable.' >&2
-      exit 2
-    }
-    export BREG_TEST_EVIDENCE_BINARY="$evidence_binary"
-    evidencectl_binary=$(cargo build --locked -p registry-evidencectl --bin evidencectl --message-format=json | python3 -c '
-import json, sys
-artifacts = [json.loads(line) for line in sys.stdin]
-binaries = [item["executable"] for item in artifacts if item.get("reason") == "compiler-artifact" and item.get("target", {}).get("name") == "evidencectl" and item.get("executable")]
-if len(binaries) != 1:
-    raise SystemExit("expected exactly one built evidencectl executable")
-print(binaries[0])
-')
-    [[ -x "$evidencectl_binary" ]] || {
-      printf '%s\n' 'Built evidencectl executable is unavailable.' >&2
-      exit 2
-    }
-    export BREG_TEST_EVIDENCECTL_BINARY="$evidencectl_binary"
+    export BREG_TEST_EVIDENCE_BINARY="$evidence_dir/evidence"
+    export BREG_TEST_EVIDENCECTL_BINARY="$evidence_dir/evidencectl"
     python_environment="${CARGO_TARGET_DIR:-target}/breg-test-python"
     # cargo runs the proof from the crate directory, so the exported
     # interpreter path must not be relative to this one.

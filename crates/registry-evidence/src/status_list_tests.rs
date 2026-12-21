@@ -24,8 +24,9 @@ use crate::{
     signing::EvidenceSigner,
     status::{
         EntryStatus, HolderDigestKeyRing, KeyRing, KeyVersion, LedgerConfig, ListPolicy,
-        ListSnapshot, PseudonymKeyRing, PublicationSettings, ReservedPool, SchemaName, ServedList,
-        StatusKey, StatusLedger, StatusListId, StatusListPublisher, DEFAULT_CLOCK_SKEW,
+        ListSnapshot, PseudonymKeyRing, PublicationSettings, PublishOutcome, ReservedPool,
+        SchemaName, ServedList, StatusKey, StatusLedger, StatusListId, StatusListPublisher,
+        DEFAULT_CLOCK_SKEW,
     },
 };
 
@@ -472,4 +473,146 @@ fn serving_a_list_logs_no_index_and_no_token() {
         !rendered.contains("eyJ"),
         "no token or JOSE segment is logged"
     );
+}
+
+#[tokio::test]
+async fn older_listing_never_rolls_back_known_lists_or_oldest_observation() {
+    let publisher = publisher();
+    let signer = signer().await;
+    let newer = now() - TimeDelta::seconds(60);
+    let stale = now() - TimeDelta::hours(40);
+
+    publisher.record_listing_at(2, &[list_id(), other_list_id()], Some(newer));
+    assert_eq!(
+        publisher
+            .publish_snapshot_at(
+                2,
+                &signer,
+                &other_list_id(),
+                &snapshot(),
+                now(),
+                Some(newer)
+            )
+            .await
+            .unwrap(),
+        PublishOutcome::Published
+    );
+
+    publisher.record_listing_at(1, &[list_id()], Some(stale));
+    assert!(matches!(
+        publisher.served(&other_list_id(), now()),
+        ServedList::Token { .. }
+    ));
+    assert_eq!(publisher.observation_age_seconds(now()), Some(60));
+    assert!(!publisher.is_stale(now()));
+}
+
+#[tokio::test]
+async fn older_snapshot_is_discarded_and_never_overwrites_or_resurrects_a_list() {
+    let publisher = publisher();
+    let signer = signer().await;
+    let valid = ListSnapshot::from_entries(ENTRY_COUNT, vec![(17, EntryStatus::Valid)]);
+    let suspended = ListSnapshot::from_entries(ENTRY_COUNT, vec![(17, EntryStatus::Suspended)]);
+
+    publisher.record_listing_at(1, &[list_id(), other_list_id()], None);
+    assert_eq!(
+        publisher
+            .publish_snapshot_at(3, &signer, &list_id(), &suspended, now(), None)
+            .await
+            .unwrap(),
+        PublishOutcome::Published
+    );
+    assert_eq!(
+        publisher
+            .publish_snapshot_at(2, &signer, &list_id(), &valid, now(), None)
+            .await
+            .unwrap(),
+        PublishOutcome::Discarded
+    );
+    let (served, _) = token_of(publisher.served(&list_id(), now()));
+    assert_eq!(check(&served, &signer, 17, now()), StatusOutcome::Suspended);
+
+    publisher.record_listing_at(4, &[list_id()], None);
+    assert_eq!(
+        publisher.served(&other_list_id(), now()),
+        ServedList::Unknown
+    );
+    assert_eq!(
+        publisher
+            .publish_snapshot_at(3, &signer, &other_list_id(), &valid, now(), None)
+            .await
+            .unwrap(),
+        PublishOutcome::Discarded
+    );
+    assert_eq!(
+        publisher.served(&other_list_id(), now()),
+        ServedList::Unknown
+    );
+}
+
+#[tokio::test]
+async fn expired_production_swap_is_discarded_and_newer_snapshot_clock_updates_readiness() {
+    let (ledger, pool) = unreachable_ledger();
+    let publisher = StatusListPublisher::new(
+        ledger,
+        pool,
+        PublicationSettings {
+            issuer: ISSUER.to_owned(),
+            publication_interval: Duration::from_secs(60),
+            list_lifetime: Duration::from_secs(120),
+            staleness_bound: BOUND,
+        },
+    );
+    let signer = signer().await;
+    let valid = ListSnapshot::from_entries(ENTRY_COUNT, vec![(17, EntryStatus::Valid)]);
+    let suspended = ListSnapshot::from_entries(ENTRY_COUNT, vec![(17, EntryStatus::Suspended)]);
+
+    let t0 = now();
+    let t20 = t0 + TimeDelta::seconds(20);
+    let t40 = t0 + TimeDelta::seconds(40);
+    let t130 = t0 + TimeDelta::seconds(130);
+
+    // Pass 2 publishes at t20 (exp=t140). Pass 1 reading fresher bits at t40
+    // uses per-snapshot time t40 (exp=t160) rather than pass-start t0.
+    publisher.record_listing_at(1, &[list_id()], Some(t0 - TimeDelta::hours(40)));
+    assert!(publisher.is_stale(t40));
+    publisher.record_observation_at(2, Some(t20 - TimeDelta::seconds(60)));
+    assert!(!publisher.is_stale(t40));
+    assert_eq!(publisher.observation_age_seconds(t40), Some(80));
+    // An older listing or observation never rolls readiness back.
+    publisher.record_observation_at(1, Some(t0 - TimeDelta::hours(40)));
+    assert!(!publisher.is_stale(t40));
+
+    assert_eq!(
+        publisher
+            .publish_snapshot_with_swap_time(2, &signer, &list_id(), &valid, t20, t20)
+            .await
+            .unwrap(),
+        PublishOutcome::Published
+    );
+    // An already-expired production result (signed at t0, exp=t120, swap at t130)
+    // is discarded even with a higher sequence, preserving the unexpired token.
+    assert_eq!(
+        publisher
+            .publish_snapshot_with_swap_time(3, &signer, &list_id(), &suspended, t0, t130)
+            .await
+            .unwrap(),
+        PublishOutcome::Discarded
+    );
+    let (kept, _) = token_of(publisher.served(&list_id(), t130));
+    assert_eq!(claims_of(&kept)["exp"], json!(t20.timestamp() + 120));
+    assert_eq!(check(&kept, &signer, 17, t130), StatusOutcome::Valid);
+
+    // A fresh unexpired result at t40 (exp=t160) swaps in cleanly.
+    assert_eq!(
+        publisher
+            .publish_snapshot_with_swap_time(4, &signer, &list_id(), &suspended, t40, t40)
+            .await
+            .unwrap(),
+        PublishOutcome::Published
+    );
+    let (fresh, _) = token_of(publisher.served(&list_id(), t130));
+    assert_eq!(claims_of(&fresh)["iat"], json!(t40.timestamp()));
+    assert_eq!(claims_of(&fresh)["exp"], json!(t40.timestamp() + 120));
+    assert_eq!(check(&fresh, &signer, 17, t130), StatusOutcome::Suspended);
 }

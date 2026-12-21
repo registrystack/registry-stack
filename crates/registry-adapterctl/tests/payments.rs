@@ -895,6 +895,40 @@ fn payment_check_names_the_identity_each_registry_operation_uses_without_credent
 }
 
 #[test]
+fn payment_check_names_the_decision_identity_and_rejects_a_shared_grant() {
+    let directory = tempfile::tempdir().unwrap();
+    let file = directory.path().join("payments.yaml");
+    let example = collection_example();
+    let (base, report) = example.split_once("        # failureReport:").unwrap();
+    let configured = format!(
+        "{base}        failureReport:{}",
+        report.replace("        # ", "        ")
+    );
+    std::fs::write(&file, &configured).unwrap();
+    let args = ["--posture", "development", file.to_str().unwrap()];
+    let report = payment_check_in(directory.path(), &args, 0);
+    assert_eq!(
+        report["registryIdentities"][0]["failure"],
+        "payment-decision-reporter"
+    );
+    assert!(!report.to_string().contains("TOKEN"));
+
+    let shared = configured.replace(
+        "credentialIdentity: payment-decision-reporter",
+        "credentialIdentity: payment-adapter",
+    );
+    std::fs::write(&file, shared).unwrap();
+    let report = payment_check_in(directory.path(), &args, 1);
+    assert!(report["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|diagnostic| diagnostic["code"] == "adapter.payment.failure-report-binding"));
+    assert!(report.get("registryIdentities").is_none());
+    assert!(!report.to_string().contains("TOKEN"));
+}
+
+#[test]
 fn payment_check_shows_one_identity_for_every_operation_of_an_unsplit_binding() {
     let report = payment_check_in(
         payment_example("payments.example.yaml").parent().unwrap(),

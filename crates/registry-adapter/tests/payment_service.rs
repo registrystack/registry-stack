@@ -86,6 +86,7 @@ fn bill() -> BillView {
         state: BillState::DueUnbound,
         attempt_id: None,
         binding_revision: None,
+        payer_decision: None,
         receipt_id: None,
         provider_reference: None,
         receipt_digest: None,
@@ -93,6 +94,9 @@ fn bill() -> BillView {
 }
 
 struct Registry {
+    pool: deadpool_postgres::Pool,
+    conflicting_readback: AtomicBool,
+    decision_keys: Mutex<Vec<String>>,
     bill: Mutex<BillView>,
     fail_read: AtomicBool,
     lose_bind: AtomicBool,
@@ -105,13 +109,8 @@ struct Registry {
 }
 
 impl Registry {
-    fn act_as(&self, binding: &PaymentBinding, receipt: bool) {
-        let operation = if receipt {
-            RegistryOperation::Receipt
-        } else {
-            RegistryOperation::Bind
-        };
-        let (_, identity) = binding.registry.credential(operation);
+    fn act_as(&self, binding: &PaymentBinding, operation: RegistryOperation) {
+        let (_, identity) = binding.registry.credential(operation).unwrap();
         self.identities
             .lock()
             .unwrap()
@@ -131,13 +130,19 @@ impl RegistryPort for Registry {
     async fn prepare(
         &self,
         binding: &PaymentBinding,
-        receipt: bool,
+        operation: RegistryOperation,
         key: &str,
         inputs: Map<String, Value>,
     ) -> Result<PreparedRegistryAction, Error> {
-        self.act_as(binding, receipt);
+        self.act_as(binding, operation);
         Ok(PreparedRegistryAction {
-            action: if receipt { "report" } else { "bind" }.into(),
+            action: match operation {
+                RegistryOperation::Bind => "bind",
+                RegistryOperation::Receipt => "report",
+                RegistryOperation::Failure => "report-decision",
+                RegistryOperation::Read => unreachable!(),
+            }
+            .into(),
             key: key.into(),
             evidence: serde_json::to_string(&inputs).unwrap(),
             inputs,
@@ -146,10 +151,16 @@ impl RegistryPort for Registry {
     async fn invoke(
         &self,
         binding: &PaymentBinding,
-        receipt: bool,
+        operation: RegistryOperation,
         prepared: &PreparedRegistryAction,
     ) -> Result<(), Error> {
-        self.act_as(binding, receipt);
+        self.act_as(binding, operation);
+        if operation == RegistryOperation::Failure {
+            self.decision_keys
+                .lock()
+                .unwrap()
+                .push(prepared.key.clone());
+        }
         if self.fail_invoke.swap(false, Ordering::SeqCst) {
             return Err(Error::Unavailable);
         }
@@ -159,8 +170,25 @@ impl RegistryPort for Registry {
         );
         let mut bill = self.bill.lock().unwrap();
         assert_eq!(prepared.inputs["billId"], json!(bill.snapshot.bill_id));
+        if operation == RegistryOperation::Failure {
+            assert_eq!(prepared.inputs["paymentAttemptId"], json!(bill.attempt_id));
+            assert_eq!(
+                prepared.inputs["providerBindingRevision"],
+                json!(bill.binding_revision)
+            );
+            assert!(bill.payer_decision.is_none());
+            bill.payer_decision = Some(prepared.inputs["payerDecision"].as_str().unwrap().into());
+            if self.conflicting_readback.swap(false, Ordering::SeqCst) {
+                bill.receipt_id = Some("unexpected-receipt".into());
+            }
+            if self.lose_report.swap(false, Ordering::SeqCst) {
+                self.fail_read.store(true, Ordering::SeqCst);
+                return Err(Error::OutcomeUnknown);
+            }
+            return Ok(());
+        }
         assert_eq!(prepared.inputs["amountMinor"], json!(2500));
-        if receipt {
+        if operation == RegistryOperation::Receipt {
             self.reports.fetch_add(1, Ordering::SeqCst);
             assert_eq!(bill.state, BillState::AttemptBound);
             bill.state = BillState::Paid;
@@ -300,12 +328,15 @@ async fn setup() -> (PaymentStore, Arc<Registry>, Arc<Provider>) {
         migrate(&mut client).await.unwrap();
     }
     let store = PaymentStore::new(
-        pool,
+        pool.clone(),
         format!("payment-service-{}", Uuid::new_v4()),
         registry_platform_config::Posture::Development,
     )
     .with_development(development());
     let registry = Arc::new(Registry {
+        pool,
+        conflicting_readback: AtomicBool::new(false),
+        decision_keys: Mutex::new(Vec::new()),
         bill: Mutex::new(bill()),
         fail_read: AtomicBool::new(false),
         lose_bind: AtomicBool::new(false),
@@ -326,6 +357,155 @@ async fn setup() -> (PaymentStore, Arc<Registry>, Arc<Provider>) {
         sends: AtomicUsize::new(0),
     });
     (store, registry, provider)
+}
+
+async fn decision_events(registry: &Registry, attempt: Uuid) -> Vec<String> {
+    registry.pool.get().await.unwrap()
+        .query("SELECT kind FROM adapter_payment_events WHERE attempt_id=$1 AND kind LIKE 'decision.%' ORDER BY sequence", &[&attempt])
+        .await.unwrap().iter().map(|row| row.get(0)).collect()
+}
+
+#[tokio::test]
+async fn a_conflicting_receipt_on_decision_readback_never_completes_the_report() {
+    let (store, registry, provider) = setup().await;
+    let request = RequestCollection {
+        bill_id: registry.bill.lock().unwrap().snapshot.bill_id,
+        bill_version: 1,
+    };
+    let service =
+        PaymentService::new(decision_config(), store, registry.clone(), provider.clone()).unwrap();
+    let accepted = service
+        .request("fees", &caller(), "first", &request)
+        .await
+        .unwrap();
+    provider.failed.store(true, Ordering::SeqCst);
+    service
+        .read("fees", &caller(), accepted.collection_id)
+        .await
+        .unwrap();
+    registry.conflicting_readback.store(true, Ordering::SeqCst);
+    for key in ["retry", "fresh"] {
+        assert_eq!(
+            service
+                .request("fees", &caller(), key, &request)
+                .await
+                .unwrap_err(),
+            Error::Conflict
+        );
+    }
+    assert_eq!(
+        decision_events(&registry, accepted.collection_id).await,
+        ["decision.prepared"]
+    );
+}
+
+fn decision_config() -> PaymentsConfig {
+    let mut config = config();
+    config.connections[0].binding.registry.failure_report = Some(serde_json::from_value(json!({
+        "action":"report-decision","profile":"decisions","credentialRef":"secret:env/DECISION_TOKEN","credentialIdentity":"decision-reporter"
+    })).unwrap());
+    config
+}
+
+#[tokio::test]
+async fn retry_reports_only_the_retained_failure_and_recovers_a_lost_acknowledgement() {
+    let (store, registry, provider) = setup().await;
+    let request = RequestCollection {
+        bill_id: registry.bill.lock().unwrap().snapshot.bill_id,
+        bill_version: 1,
+    };
+    let mut config = decision_config();
+    let service = PaymentService::new(
+        config.clone(),
+        store.clone(),
+        registry.clone(),
+        provider.clone(),
+    )
+    .unwrap();
+    let accepted = service
+        .request("fees", &caller(), "first", &request)
+        .await
+        .unwrap();
+    service
+        .read("fees", &caller(), accepted.collection_id)
+        .await
+        .unwrap();
+    service
+        .request("fees", &caller(), "pending", &request)
+        .await
+        .unwrap();
+    provider.failed.store(true, Ordering::SeqCst);
+    service
+        .read("fees", &caller(), accepted.collection_id)
+        .await
+        .unwrap();
+    assert!(registry.bill.lock().unwrap().payer_decision.is_none());
+    registry.fail_invoke.store(true, Ordering::SeqCst);
+    assert_eq!(
+        service
+            .request("fees", &caller(), "retry", &request)
+            .await
+            .unwrap_err(),
+        Error::Unavailable
+    );
+    drop(service);
+    config.connections[0].binding.registry.failure_report = None;
+    let restarted = PaymentService::new(
+        config.clone(),
+        store.clone(),
+        registry.clone(),
+        provider.clone(),
+    )
+    .unwrap();
+    registry.lose_report.store(true, Ordering::SeqCst);
+    assert_eq!(
+        restarted
+            .request("fees", &caller(), "retry", &request)
+            .await
+            .unwrap_err(),
+        Error::OutcomeUnknown
+    );
+    drop(restarted);
+    let recovered = PaymentService::new(config, store, registry.clone(), provider.clone()).unwrap();
+    assert_eq!(
+        recovered
+            .request("fees", &caller(), "retry", &request)
+            .await
+            .unwrap(),
+        accepted
+    );
+    registry.fail_read.store(true, Ordering::SeqCst);
+    assert_eq!(
+        recovered
+            .request("fees", &caller(), "fresh", &request)
+            .await
+            .unwrap(),
+        accepted
+    );
+    assert!(registry.fail_read.load(Ordering::SeqCst));
+    let key = format!("payment-decision-{}", accepted.collection_id);
+    assert_eq!(*registry.decision_keys.lock().unwrap(), [key.clone(), key]);
+    assert_eq!(
+        decision_events(&registry, accepted.collection_id).await,
+        ["decision.prepared", "decision.recovered"]
+    );
+    assert_eq!(
+        registry.bill.lock().unwrap().payer_decision.as_deref(),
+        Some("payer-rejected")
+    );
+    assert_eq!(
+        registry
+            .identities
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(op, identity)| *op == "failure" && identity == "decision-reporter")
+            .count(),
+        3
+    );
+    assert_eq!(provider.sends.load(Ordering::SeqCst), 1);
+    assert_eq!(registry.reports.load(Ordering::SeqCst), 0);
+    assert_eq!(registry.bill.lock().unwrap().state, BillState::AttemptBound);
 }
 
 #[tokio::test]

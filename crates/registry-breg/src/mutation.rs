@@ -2804,6 +2804,8 @@ pub enum MutationError {
     /// the Proposal controller may durably close this exact Apply attempt.
     #[error("mutation conflicts with current state")]
     ProposalUniqueConflict,
+    #[error("generated identifier space is exhausted")]
+    ProposalIdentifierExhausted,
     /// The review authority rejected the Proposal, and a rejection is terminal.
     #[error("the review rejected this Proposal")]
     ProposalRejected,
@@ -2963,6 +2965,7 @@ impl MutationError {
             | Self::Conflict
             | Self::MembershipValidityOverlap
             | Self::ProposalUniqueConflict
+            | Self::ProposalIdentifierExhausted
             | Self::ProposalRejected
             | Self::ActingForTargetOutsideParty
             | Self::ActingForTransferRefused

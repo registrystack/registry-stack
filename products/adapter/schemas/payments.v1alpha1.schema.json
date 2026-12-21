@@ -75,6 +75,30 @@
       "pattern": "^sha256:[0-9a-f]{64}$",
       "type": "string"
     },
+    "FailureReport": {
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "type": "string"
+        },
+        "credentialIdentity": {
+          "type": "string"
+        },
+        "credentialRef": {
+          "$ref": "#/$defs/SecretReference"
+        },
+        "profile": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "profile",
+        "credentialRef",
+        "credentialIdentity"
+      ],
+      "type": "object"
+    },
     "G2pConnection": {
       "additionalProperties": false,
       "properties": {
@@ -594,6 +618,10 @@
         "credentialRef": {
           "$ref": "#/$defs/SecretReference",
           "description": "The BReg credential for bill reads, and for an Action that names no\ncredential of its own."
+        },
+        "failureReport": {
+          "$ref": "#/$defs/FailureReport",
+          "description": "Optional reporting of a verified simulator payer decision on collection retry."
         },
         "readProfile": {
           "type": "string"

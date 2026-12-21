@@ -40,6 +40,7 @@ mod roles;
 pub mod schema;
 mod service_provision;
 mod session_run;
+mod shared_sign_in;
 mod sinks;
 
 use anyhow::{ensure, Context, Result};
@@ -1530,6 +1531,32 @@ fn start(
     })?;
     let signals = signals()?;
     let loaded = plan::load_for_start(&project, &signals, strict)?;
+    if let Some(sharing) = shared_sign_in::Selection::read()? {
+        let session = loaded
+            .preview
+            .as_ref()
+            .and_then(|preview| preview.authored_session.as_ref())
+            .filter(|_| public_origin.is_none())
+            .ok_or_else(|| {
+                Usage(
+                    concat!(
+                        "RSTACK_DEV_SHARED_SIGN_IN requires a local service preview ",
+                        "with an authored Session file. Unset it for other runs."
+                    )
+                    .to_owned(),
+                )
+            })?;
+        ensure!(
+            esignet_run::external_sign_in_kinds(session)?.contains(&sharing.kind),
+            Usage(
+                concat!(
+                    "Choose an external Session sign-in kind in RSTACK_DEV_SHARED_SIGN_IN, ",
+                    "or unset it for isolation."
+                )
+                .to_owned()
+            )
+        );
+    }
     let mut plan = loaded.plan;
     if public_origin.is_some() {
         check_public_preview_mode(
@@ -2423,6 +2450,9 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
                 .context("missing preview issuer reservation")?;
             browser = Some(products.prepare_preview_browser(listener, issuer.clone())?);
         }
+        if let Some(state) = &project_state {
+            shared_sign_in::check_retained(state, retained_volume, products.shared_identity())?;
+        }
         let urls = products.start(
             connected.map(|connected| &mut *database.insert(connected)),
             &mut docker,
@@ -2444,7 +2474,7 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
             if let Some(browser) = &browser {
                 browser.activate(expires_at);
             }
-            products.activate_preview_identity(expires_at);
+            products.activate_preview_identity(expires_at)?;
         }
         let scenario_state = project_state
             .as_ref()
@@ -2544,7 +2574,7 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
         if let Some(browser) = &browser {
             browser.activate(expires_at);
         }
-        products.activate_preview_identity(expires_at);
+        products.activate_preview_identity(expires_at)?;
         expiry = Some(expires_at);
         let mut report = json!({
             "schema_version": SCHEMA, "run_id": input.run_id, "status": "ready",

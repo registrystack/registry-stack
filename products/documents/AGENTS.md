@@ -25,9 +25,9 @@ rules that govern it and the invariant rows in `contracts/` that prove them.
   `documentsctl`. Products reach the Document Store over its public HTTP
   contract like any external caller.
 - `registry-documents-core` depends on no other Document Store crate, and
-  `registry-documents-client` never reaches the runtime. The client has no
-  Node.js or Python binding yet and is not part of the unified packages; follow
-  `crates/CLIENTS.md` before changing its surface.
+  `registry-documents-client` never reaches the runtime. Its Node.js binding
+  uses that client for all HTTP decisions. It is available in explicit local
+  candidates only. Follow `crates/CLIENTS.md` before changing its surface.
 - `scripts/check_dependency_direction.py` enforces both directions on the
   whole forward closure with every feature enabled. Run the gate and its tests
   after any dependency change.

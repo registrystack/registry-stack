@@ -246,6 +246,7 @@ fn attempt() -> registry_adapter::payments::model::Attempt {
         provider_acceptance: None,
         observation: None,
         report_action: None,
+        decision_recorded: false,
         receipt_digest: None,
         receipt: None,
     }
@@ -387,6 +388,7 @@ fn restored_http_attempt_refuses_tampered_prepared_request_bytes_or_authority() 
         provider_acceptance: None,
         observation: None,
         report_action: None,
+        decision_recorded: false,
         receipt_digest: None,
         receipt: None,
     };
@@ -667,20 +669,97 @@ fn split_identities() -> Value {
 }
 
 #[test]
+fn failure_reporting_requires_a_distinct_action_profile_and_identity() {
+    let mut value = split_identities();
+    let report = json!({"action":"record-payer-decision","profile":"payment-decision-reporter",
+        "credentialRef":"secret:env/DECISION_TOKEN","credentialIdentity":"payment-decision-reporter"});
+    value["connections"][0]["binding"]["registry"]["failureReport"] = report;
+    let configured: PaymentsConfig = serde_json::from_value(value.clone()).unwrap();
+    configured.validate(development().as_ref()).unwrap();
+    for (field, duplicate) in [
+        ("action", "record-payment-receipt"),
+        ("profile", "payment-adapter-binder"),
+        ("credentialRef", "secret:env/PAYMENT_REPORTER_TOKEN"),
+        ("credentialIdentity", "payment-binder"),
+        ("credentialIdentity", "payment-adapter"),
+        ("credentialIdentity", "synthetic-producer"),
+    ] {
+        let mut changed = value.clone();
+        changed["connections"][0]["binding"]["registry"]["failureReport"][field] = json!(duplicate);
+        assert_eq!(refusal(changed), ConfigError::FAILURE_REPORT);
+    }
+    value["connections"][0]["binding"]["registry"]["failureReport"]
+        .as_object_mut()
+        .unwrap()
+        .remove("credentialRef");
+    assert!(serde_json::from_value::<PaymentsConfig>(value).is_err());
+}
+
+#[test]
+fn only_terminal_simulator_payer_decisions_qualify_for_reporting() {
+    use registry_payment_protocol::CollectionState;
+    use registry_payment_simulator_connector::Observation;
+    let mut saved = attempt();
+    saved.bound = true;
+    saved.transfer_id = Some("transfer".into());
+    for reason in [
+        "payer-rejected",
+        "payer-cancelled",
+        "request-expired",
+        "failed",
+        "",
+    ] {
+        saved.observation = Some(Observation {
+            state: CollectionState::Failed,
+            failure_reason: Some(reason.into()),
+            provider_reference: None,
+            observed_at: 1,
+        });
+        assert_eq!(
+            saved.payer_decision(),
+            matches!(reason, "payer-rejected" | "payer-cancelled").then_some(reason)
+        );
+        for state in [
+            CollectionState::Pending,
+            CollectionState::Unknown,
+            CollectionState::Accepted,
+            CollectionState::Confirmed,
+        ] {
+            saved.observation.as_mut().unwrap().state = state;
+            assert!(saved.payer_decision().is_none());
+        }
+    }
+    let observation = saved.observation.as_mut().unwrap();
+    observation.state = CollectionState::Failed;
+    observation.failure_reason = Some("payer-cancelled".into());
+    observation.provider_reference = Some("SIM-reference".into());
+    assert!(saved.payer_decision().is_none());
+    saved.observation.as_mut().unwrap().provider_reference = None;
+    saved.transfer_id = None;
+    assert!(saved.payer_decision().is_none());
+}
+
+#[test]
 fn each_registry_operation_takes_its_own_identity_or_the_shared_pair() {
     use registry_adapter::payments::config::RegistryOperation;
     let single: PaymentsConfig = serde_json::from_value(config()).unwrap();
     let registry = &single.connections[0].binding.registry;
-    for operation in RegistryOperation::ALL {
-        let (reference, identity) = registry.credential(operation);
+    assert!(registry.credential(RegistryOperation::Failure).is_none());
+    let ordinary = [
+        RegistryOperation::Read,
+        RegistryOperation::Bind,
+        RegistryOperation::Receipt,
+    ];
+    for operation in ordinary {
+        let (reference, identity) = registry.credential(operation).unwrap();
         assert_eq!(reference.as_str(), "secret:env/PAYMENT_REPORTER_TOKEN");
         assert_eq!(identity, "payment-adapter");
     }
     let split: PaymentsConfig = serde_json::from_value(split_identities()).unwrap();
     assert!(split.validate(development().as_ref()).is_ok());
     let registry = &split.connections[0].binding.registry;
-    let selected = RegistryOperation::ALL.map(|operation| {
-        let (reference, identity) = registry.credential(operation);
+    let selected = ordinary.map(|operation| {
+        let (reference, identity) = registry.credential(operation).unwrap();
         (reference.as_str().to_owned(), identity.to_owned())
     });
     assert_eq!(

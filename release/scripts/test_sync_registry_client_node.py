@@ -158,6 +158,14 @@ COORDINATOR_LICENCES = (
 
 
 class SyncRegistryClientNodeLicenceTest(unittest.TestCase):
+    def test_documents_binding_license_and_facade_are_generated(self) -> None:
+        source = ROOT / "crates/registry-documents-client-node"
+        self.assertIn("crates/registry-documents-client-node/LICENSE", self.gated)
+        for name in ("client.js", "client.d.ts"):
+            self.assertEqual(self.files[TARGET / "documents" / name], (source / name).read_bytes())
+        self.assertIn(b"load('documents')", self.files[TARGET / "documents/index.js"])
+        self.assertNotIn(b"__napiBindingTarget", self.files[TARGET / "documents/index.d.ts"])
+
     def test_render_binding_licenses_are_owned_by_the_sync_generator(self) -> None:
         generated = load_module().expected_files()
         for language in ("node", "py"):

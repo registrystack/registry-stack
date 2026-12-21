@@ -3250,6 +3250,13 @@
       ],
       "type": "object"
     },
+    "IdentifierAllocation": {
+      "enum": [
+        "submit",
+        "apply"
+      ],
+      "type": "string"
+    },
     "IdentitySubmitGuardSource": {
       "additionalProperties": false,
       "description": "One authored identity condition on a Proposal Action.",
@@ -4515,6 +4522,11 @@
         },
         "additions": {
           "$ref": "#/$defs/AdditionSlotSource"
+        },
+        "allocateIdentifiers": {
+          "$ref": "#/$defs/IdentifierAllocation",
+          "default": "submit",
+          "description": "Allocate generated identifiers for all created Records at Submit (the default)\nor at Apply. Use Submit if anyone must inspect the values before approval."
         },
         "application": {
           "$ref": "#/$defs/ProposalApplicationSource",

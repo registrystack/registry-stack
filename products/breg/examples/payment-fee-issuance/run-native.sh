@@ -235,6 +235,10 @@ write_jwt payment-binder synthetic-payment-binder payment-processing \
 	'registry:payment-attempt:bind' "$secrets/payment-binder-token" institution-a
 write_jwt payment-reporter synthetic-payment-reporter payment-processing \
 	'registry:payment-receipt:report' "$secrets/payment-reporter-token" institution-a
+write_jwt payment-decision-reporter synthetic-payment-decision-reporter payment-processing \
+	'registry:payment-decision:report' "$secrets/payment-decision-reporter-token" institution-a
+write_jwt billing-service synthetic-billing-service service-billing \
+	'registry:fee-bill:succeed' "$secrets/billing-service-token" institution-a
 write_jwt payment-adapter synthetic-unauthorized-adapter payment-processing \
 	'' "$secrets/payment-adapter-unauthorized-token" institution-a
 write_jwt service-coordinator synthetic-coordinator service-orchestration \
@@ -289,7 +293,7 @@ authentication:
         accessTokenType: JWT
         scopeClaim: scope
         scopeSeparator: " "
-        allowedClients: [issuance-service, payment-adapter, payment-binder, payment-reporter, service-coordinator]
+        allowedClients: [issuance-service, payment-adapter, payment-binder, payment-reporter, payment-decision-reporter, billing-service, service-coordinator]
         actorKind: service
         maximumTokenLifetimeSeconds: 7200
         leewayMilliseconds: 60000
@@ -333,6 +337,10 @@ bindings:
   - {journeyId: exact-fee-before-issuance, stepId: changed-attempt-cannot-report-receipt, credential: {type: bearer, tokenRef: secret:file/payment-reporter-token}}
   - {journeyId: exact-fee-before-issuance, stepId: changed-provider-binding-cannot-report-receipt, credential: {type: bearer, tokenRef: secret:file/payment-reporter-token}}
   - {journeyId: exact-fee-before-issuance, stepId: simulation-mode-cannot-change-at-receipt, credential: {type: bearer, tokenRef: secret:file/payment-reporter-token}}
+  - {journeyId: exact-fee-before-issuance, stepId: capture-decision-condition, credential: {type: bearer, tokenRef: secret:file/payment-decision-reporter-token}}
+  - {journeyId: exact-fee-before-issuance, stepId: wrong-attempt-cannot-report-decision, credential: {type: bearer, tokenRef: secret:file/payment-decision-reporter-token}}
+  - {journeyId: exact-fee-before-issuance, stepId: capture-successor-condition, credential: {type: bearer, tokenRef: secret:file/billing-service-token}}
+  - {journeyId: exact-fee-before-issuance, stepId: unreported-decision-cannot-authorize-successor, credential: {type: bearer, tokenRef: secret:file/billing-service-token}}
   - {journeyId: exact-fee-before-issuance, stepId: record-exact-synthetic-receipt, credential: {type: bearer, tokenRef: secret:file/payment-reporter-token}}
   - {journeyId: exact-fee-before-issuance, stepId: recover-exact-receipt, credential: {type: bearer, tokenRef: secret:file/payment-reporter-token}}
   - {journeyId: exact-fee-before-issuance, stepId: read-exact-receipt-after-lost-acknowledgement, credential: {type: bearer, tokenRef: secret:file/payment-reporter-token}}
@@ -346,6 +354,9 @@ bindings:
   - {journeyId: adapter-clients-stay-inside-their-institution, stepId: binder-cannot-read-another-institution-bill, credential: {type: bearer, tokenRef: secret:file/payment-binder-token}}
   - {journeyId: adapter-clients-stay-inside-their-institution, stepId: binder-cannot-bind-another-institution-bill, credential: {type: bearer, tokenRef: secret:file/payment-binder-token}}
   - {journeyId: adapter-clients-stay-inside-their-institution, stepId: reporter-cannot-read-another-institution-bill, credential: {type: bearer, tokenRef: secret:file/payment-reporter-token}}
+  - {journeyId: adapter-clients-stay-inside-their-institution, stepId: decision-reporter-cannot-target-another-institution-bill, credential: {type: bearer, tokenRef: secret:file/payment-decision-reporter-token}}
+  - {journeyId: adapter-clients-stay-inside-their-institution, stepId: billing-cannot-read-another-institution-bill, credential: {type: bearer, tokenRef: secret:file/billing-service-token}}
+  - {journeyId: adapter-clients-stay-inside-their-institution, stepId: billing-cannot-target-another-institution-bill, credential: {type: bearer, tokenRef: secret:file/billing-service-token}}
 EOF
 
 run_json() {
@@ -386,6 +397,8 @@ document = {
 PY
 git --no-optional-locks -C "$repository_root" rev-parse HEAD >"$reports/source-head.txt"
 run_json "$reports/check.json" check "$fixture"
+run_json "$reports/successor.json" project action-test "$fixture" --action succeed-fee-bill \
+	--input "$fixture/tests/successor.input.json" --expect "$fixture/tests/successor.expect.json"
 run_json "$reports/test.json" test "$fixture" \
 	--runtime-config "$run_root/runtime-test.yaml" \
 	--credentials "$run_root/schema-test-credentials.yaml" \
@@ -456,21 +469,23 @@ while time.time() < deadline:
 raise SystemExit(f"readiness did not reach 200; last status was {last}")
 PY
 
-python3 - "$base_url" "$secrets/service-coordinator-token" "$secrets/payment-binder-token" "$secrets/payment-reporter-token" "$reports/authorization-probes.json" <<'PY'
+python3 - "$base_url" "$secrets/service-coordinator-token" "$secrets/payment-binder-token" "$secrets/payment-reporter-token" "$secrets/payment-decision-reporter-token" "$secrets/billing-service-token" "$reports/authorization-probes.json" <<'PY'
 import json
 import sys
 import urllib.error
 import urllib.request
 from pathlib import Path
 
-base_url, coordinator_token_file, binder_token_file, reporter_token_file, output = sys.argv[1:]
+base_url, coordinator_token_file, binder_token_file, reporter_token_file, decision_token_file, billing_token_file, output = sys.argv[1:]
 
 def token(path):
     return Path(path).read_text(encoding="ascii").strip()
 
 bind_path = "/v1/actions/bind-payment-attempt?accessProfile=payment-adapter-binder"
 receipt_path = "/v1/actions/record-payment-receipt?accessProfile=payment-adapter-reporter"
-paths = [bind_path, receipt_path]
+decision_path = "/v1/actions/record-payer-decision?accessProfile=payment-decision-reporter"
+successor_path = "/v1/actions/succeed-fee-bill?accessProfile=billing-successor"
+paths = [bind_path, receipt_path, decision_path, successor_path]
 results = []
 # The split Adapter clients each reach only their own Action: the binder
 # cannot report a receipt and the reporter cannot bind. Admission refuses
@@ -479,8 +494,10 @@ results = []
 for actor, bearer, expected, actor_paths in [
     ("service-coordinator", token(coordinator_token_file), 403, paths),
     ("unauthenticated-citizen", None, 401, paths),
-    ("payment-binder", token(binder_token_file), 403, [receipt_path]),
-    ("payment-reporter", token(reporter_token_file), 403, [bind_path]),
+    ("payment-binder", token(binder_token_file), 403, [receipt_path, decision_path, successor_path]),
+    ("payment-reporter", token(reporter_token_file), 403, [bind_path, decision_path, successor_path]),
+    ("payment-decision-reporter", token(decision_token_file), 403, [bind_path, receipt_path, successor_path]),
+    ("billing-service", token(billing_token_file), 403, [bind_path, receipt_path, decision_path]),
 ]:
     for path in actor_paths:
         headers = {
@@ -521,10 +538,13 @@ source_files = [
     "README.md",
     "database_urls.py",
     "lifecycle.sh",
+    "plans/succeed-fee-bill.rhai",
     "registry.yaml",
     "run-native.sh",
     "tests/journeys.yaml",
     "tests/lifecycle-smoke.sh",
+    "tests/successor.expect.json",
+    "tests/successor.input.json",
     "tests/test_database_urls.py",
 ]
 source_hashes = {
@@ -540,12 +560,16 @@ document = {
     "readProfile": "payment-adapter-reporter",
     "bind": {"action": "bind-payment-attempt", "profile": "payment-adapter-binder", "path": "/v1/actions/bind-payment-attempt?accessProfile=payment-adapter-binder"},
     "receipt": {"action": "record-payment-receipt", "profile": "payment-adapter-reporter", "path": "/v1/actions/record-payment-receipt?accessProfile=payment-adapter-reporter"},
+    "decision": {"action": "record-payer-decision", "profile": "payment-decision-reporter", "path": "/v1/actions/record-payer-decision?accessProfile=payment-decision-reporter"},
+    "successor": {"action": "succeed-fee-bill", "profile": "billing-successor", "path": "/v1/actions/succeed-fee-bill?accessProfile=billing-successor"},
     "create": {"action": "create-fee-bill", "profile": "service-biller", "path": "/v1/actions/create-fee-bill?accessProfile=service-biller"},
     "issue": {"action": "issue-paid-service", "profile": "service-issuer", "path": "/v1/actions/issue-paid-service?accessProfile=service-issuer"},
     "credentials": {
         "paymentAdapter": str(root / "secrets/payment-adapter-token"),
         "paymentBinder": str(root / "secrets/payment-binder-token"),
         "paymentReporter": str(root / "secrets/payment-reporter-token"),
+        "paymentDecisionReporter": str(root / "secrets/payment-decision-reporter-token"),
+        "billingService": str(root / "secrets/billing-service-token"),
         "issuanceService": str(root / "secrets/issuance-service-token"),
         "serviceCoordinator": str(root / "secrets/service-coordinator-token"),
     },

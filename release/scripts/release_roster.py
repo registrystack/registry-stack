@@ -147,6 +147,9 @@ COORDINATOR_FIRST_RELEASE: tuple[int, int, int] | None = (0, 52, 0)
 COORDINATOR_NIGHTLY_IMAGE_FIRST_RELEASE: tuple[int, int, int] | None = None
 
 DOCUMENTS_FIRST_RELEASE: tuple[int, int, int] | None = (0, 57, 0)
+
+# Independent of the runtime and image. Only local Node candidates opt in.
+DOCUMENTS_NODE_CLIENT_FIRST_RELEASE: tuple[int, int, int] | None = None
 DOCUMENTS_IMAGE_FIRST_RELEASE: tuple[int, int, int] | None = (0, 57, 0)
 
 SESSION_FIRST_RELEASE: tuple[int, int, int] | None = (0, 51, 0)
@@ -342,6 +345,11 @@ def coordinator_nightly_image_in_release(version: tuple[int, int, int]) -> bool:
         and first_release is not None
         and tuple(version) >= first_release
     )
+
+
+def documents_node_client_in_release(version: tuple[int, int, int]) -> bool:
+    first_release = DOCUMENTS_NODE_CLIENT_FIRST_RELEASE
+    return first_release is not None and tuple(version) >= first_release
 
 
 def documents_in_release(version: tuple[int, int, int]) -> bool:

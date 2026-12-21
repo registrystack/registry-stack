@@ -111,6 +111,18 @@ to the shared one. Keep that reference resolvable until the attempt completes. T
     a_binding_retry_keeps_its_recorded_identity_after_the_connection_changes,
     a_receipt_retry_keeps_its_recorded_identity_after_the_connection_changes. */}
 
+If you [enable payer decision reporting](../../configure/adapter/#continue-after-a-cancellation-or-decline), give the Adapter a separate client for that Action alone.
+The registry trusts this client to attest a cancellation or decline for the exact bound attempt.
+A compromised client could misstate a decision and block a receipt on an unpaid bill.
+Keep the billing service credential outside the Adapter and Coordinator.
+Only the billing service can authorise a successor, and the portal must recheck the payer's authority on each visit.
+The original attempt remains reserved.
+
+{/* Evidence: crates/registry-adapter/src/payments/service.rs report_payer_decision;
+    crates/registry-adapter/src/payments/config.rs FAILURE_REPORT;
+    products/breg/examples/payment-fee-issuance/registry.yaml;
+    products/breg/examples/payment-fee-issuance/run-native.sh. */}
+
 The facade's private `metricsListener` exposes `adapter_request_refusals_total` for recorded facade
 and co-hosted payment refusals. A payment-only deployment emits the rate-limited refusal log and
 serves no metrics listener.

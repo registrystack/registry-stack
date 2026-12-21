@@ -105,6 +105,7 @@ SHARDS = {
         "registry-documents",
         "registry-documentsctl",
         "registry-documents-client",
+        "registry-documents-client-node",
     ),
     "adapter": (
         "registry-adapter-transform",
@@ -466,6 +467,7 @@ DISCOVERY_PROVIDER_IMPLEMENTATION_INPUTS = (
     "crates/registry-evidencectl/tests/production_build.rs",
 )
 SERVICE_PREVIEW_INPUTS = (
+    ".github/scripts/install-chromium.sh",
     ".github/scripts/prepare-preview-sandbox.sh",
     "clients/typescript/generate-project.ts",
     "clients/typescript/generate-service.ts",
@@ -818,6 +820,7 @@ NATIVE_BINDING_PACKAGES = (
     | MESSAGING_BINDING_PACKAGES
     | SCHEDULING_BINDING_PACKAGES
     | COORDINATOR_BINDING_PACKAGES
+    | frozenset({"registry-documents-client-node"})
     | frozenset({"registry-render-client-node", "registry-render-client-py"})
 )
 

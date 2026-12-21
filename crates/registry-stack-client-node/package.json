@@ -43,6 +43,10 @@
     "./coordinator": {
       "types": "./coordinator/client.d.ts",
       "default": "./coordinator/client.js"
+    },
+    "./documents": {
+      "types": "./documents/client.d.ts",
+      "default": "./documents/client.js"
     }
   },
   "files": [
@@ -57,7 +61,8 @@
     "messaging",
     "scheduling",
     "render",
-    "coordinator"
+    "coordinator",
+    "documents"
   ],
   "engines": {
     "node": ">=24.11.0"
@@ -69,7 +74,7 @@
     "check:types": "tsc --noEmit --strict --skipLibCheck false --types node --moduleResolution node16 --module node16 --target es2022 index.d.ts __test__/facade.test-d.ts"
   },
   "devDependencies": {
-    "@types/node": "24.19.2",
+    "@types/node": "24.19.5",
     "typescript": "6.0.3"
   }
 }

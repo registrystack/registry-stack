@@ -323,6 +323,8 @@ pub(super) struct SessionPreviewUpdate<'a> {
 
 struct ExternalPreviewSession {
     providers: Vec<BrowserServer>,
+    lease: Option<super::shared_sign_in::Lease>,
+    shared_identity: Option<String>,
     provider_bindings: BTreeMap<String, ProviderBinding>,
     /// External exchange clients and stand-in provider issuers by target product key.
     product_exchanges: BTreeMap<String, BTreeMap<String, BTreeSet<String>>>,
@@ -1578,7 +1580,10 @@ impl<'a> ProductRunner<'a> {
                 .input
                 .project_state(self.root)
                 .map(|state| state.join("esignet"));
+            let selection = super::shared_sign_in::Selection::read()?;
             let esignet_run::PreparedExternalSignIns {
+                lease,
+                shared_identity,
                 secret_references,
                 provider_bindings,
                 providers,
@@ -1587,6 +1592,7 @@ impl<'a> ProductRunner<'a> {
                 facts,
                 ..
             } = esignet_run::prepare_external_sign_ins(
+                selection.as_ref(),
                 &authored.file,
                 &authored.digest,
                 self.root,
@@ -1604,6 +1610,7 @@ impl<'a> ProductRunner<'a> {
                         provider.issuer,
                         provider.client,
                         actors.clone(),
+                        provider.offer,
                     )
                     .with_context(|| {
                         format!("cannot start the eSignet stand-in for {}", provider.kind)
@@ -1658,6 +1665,8 @@ impl<'a> ProductRunner<'a> {
                 session_service_clients,
             )?;
             self.external_preview_session = Some(ExternalPreviewSession {
+                lease,
+                shared_identity,
                 providers,
                 provider_bindings,
                 product_exchanges,
@@ -1692,18 +1701,35 @@ impl<'a> ProductRunner<'a> {
         )
     }
 
-    pub(super) fn activate_preview_identity(&self, expires_at: u64) {
+    pub(super) fn shared_identity(&self) -> Option<&str> {
+        self.external_preview_session
+            .as_ref()?
+            .shared_identity
+            .as_deref()
+    }
+
+    pub(super) fn activate_preview_identity(&self, expires_at: u64) -> Result<()> {
         if let Some(session) = &self.external_preview_session {
             for provider in &session.providers {
                 provider.activate(expires_at);
             }
+            if let Some(lease) = &session.lease {
+                lease.activate(expires_at)?;
+            }
         }
+        Ok(())
     }
 
     pub(super) fn preview_identity_alive(&self) -> bool {
         self.external_preview_session
             .as_ref()
-            .is_none_or(|session| session.providers.iter().all(BrowserServer::alive))
+            .is_none_or(|session| {
+                session.providers.iter().all(BrowserServer::alive)
+                    && session
+                        .lease
+                        .as_ref()
+                        .is_none_or(super::shared_sign_in::Lease::alive)
+            })
     }
 
     pub(super) fn stop_preview_identity(&mut self) {

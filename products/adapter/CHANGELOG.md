@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- A simulator collection retry can report a verified payer cancellation or
+  decline under a separate `registry.failureReport` credential. The original
+  attempt stays reserved. Only the reference billing service can authorise
+  one successor bill for that version.
+
 - Evidence packs can use `handoff` between two fixed HTTP reads. It isolates
   the second request and checks the path, query or nested JSON value against
   the first verified fact before sending, including on a credential refresh.

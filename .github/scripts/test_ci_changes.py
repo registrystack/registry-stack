@@ -4244,6 +4244,15 @@ class CiChangesTest(unittest.TestCase):
         full = classify(self.workspace, (node + "index.js",), full_sweep=True)
         self.assertEqual(set(self.workspace.package_names), set(full["rust_packages"]))
 
+    def test_documents_node_binding_selects_native_clients(self) -> None:
+        for path in (
+            "crates/registry-documents-client/src/lib.rs",
+            "crates/registry-documents-client-node/client.js",
+            "crates/registry-stack-client-node/documents/client.js",
+        ):
+            with self.subTest(path=path):
+                self.assertTrue(classify(self.workspace, (path,))["client_bindings"])
+
     def test_render_bindings_and_facades_run_native_clients(self) -> None:
         for path in (
             "crates/registry-render-client-node/src/lib.rs",
@@ -4454,7 +4463,7 @@ class CiChangesTest(unittest.TestCase):
             breg_job,
         )
         self.assertIn(
-            "uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d",
+            "uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951",
             breg_job,
         )
         self.assertIn('version: "0.11.16"', breg_job)
@@ -4479,7 +4488,7 @@ class CiChangesTest(unittest.TestCase):
         )[0]
 
         self.assertIn(
-            "uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1",
+            "uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce",
             discovery_job,
         )
         self.assertIn("node-version: 24.11.0", discovery_job)
@@ -4842,7 +4851,7 @@ on:
             "matrix.profile == 'breg' || matrix.profile == 'casework' || matrix.profile == 'coordinator'",
             browser["if"],
         )
-        chromium = next(step for step in job["steps"] if "install --with-deps chromium" in step.get("run", ""))
+        chromium = next(step for step in job["steps"] if "install-chromium.sh" in step.get("run", ""))
         self.assertEqual(browser["if"], chromium["if"])
         self.assertLess(job["steps"].index(chromium), job["steps"].index(browser))
         build = next(step for step in job["steps"] if 'npm --prefix "$client" run build' in step.get("run", ""))
@@ -5068,6 +5077,11 @@ on:
                 self.assertIn("registry-rstack-dev", classify(self.workspace, (preview, path))["rust_packages"])
         sweep = classify(self.workspace, (preview,), full_sweep=True)
         self.assertEqual(set(self.workspace.package_names), set(sweep["rust_packages"]))
+
+    def test_chromium_installer_changes_run_the_browser_jobs(self) -> None:
+        outputs = classify(self.workspace, (".github/scripts/install-chromium.sh",), pull_request=True)
+        for name in ("service_previews", "chart_cluster", "reference_host_smoke", "ci_binaries"):
+            self.assertTrue(outputs[name], name)
 
     def test_service_preview_inputs_select_installed_browser_proof(self) -> None:
         for path in (
@@ -6807,7 +6821,7 @@ class ScheduledVerificationTest(unittest.TestCase):
         for command in (
             ["npm", "ci"],
             ["npm", "run", "build"],
-            ["node", "node_modules/playwright-core/cli.js", "install", "--with-deps", "chromium"],
+            ["bash", "$GITHUB_WORKSPACE/.github/scripts/install-chromium.sh"],
         ):
             self.assertIn(command, commands)
         args = shlex.split(build["run"])
@@ -7192,6 +7206,59 @@ class RunCargoPackagesTest(unittest.TestCase):
             command_args("test", packages, False),
             ["cargo", "test", "--locked", "-p", "registry-bregctl"],
         )
+
+
+class ChromiumInstallTest(unittest.TestCase):
+    def test_every_chromium_job_uses_the_ubuntu_installer(self) -> None:
+        jobs = yaml.safe_load(Path(".github/workflows/ci.yml").read_text())["jobs"]
+        for name in ("service-previews", "typescript-live", "reference-host-smoke", "chart-cluster"):
+            with self.subTest(job=name):
+                self.assertEqual(jobs[name]["runs-on"], "ubuntu-24.04")
+                lines = [
+                    line.strip() for step in jobs[name]["steps"]
+                    for line in step.get("run", "").splitlines()
+                ]
+                self.assertIn('bash "$GITHUB_WORKSPACE/.github/scripts/install-chromium.sh"', lines)
+
+    def test_only_ubuntu_indexes_are_active_during_install_even_on_failure(self) -> None:
+        script = Path(".github/scripts/install-chromium.sh").read_text()
+        # Run unprivileged against a disposable APT tree. Capture the config
+        # while Playwright would run, then check that the override is gone.
+        stub = r"""
+        sudo() { command "$@"; }
+        node() {
+          printf '%s\n' "$*"
+          cat apt/apt.conf.d/*
+          return "$STATUS"
+        }
+        """
+        for sources, status in ((True, 0), (True, 17), (False, 0)):
+            with self.subTest(sources=sources, status=status), tempfile.TemporaryDirectory() as work:
+                apt = Path(work, "apt")
+                (apt / "apt.conf.d").mkdir(parents=True)
+                (apt / "sources.list.d").mkdir()
+                if sources:
+                    (apt / "sources.list.d/ubuntu.sources").write_text("Types: deb\n")
+                completed = subprocess.run(
+                    ["bash", "-c", stub + script.replace("/etc/apt/", "apt/")],
+                    cwd=work, env={"GITHUB_WORKSPACE": "/repo", "STATUS": str(status)},
+                    capture_output=True, text=True,
+                )
+                self.assertEqual(list((apt / "apt.conf.d").iterdir()), [])
+                if not sources:
+                    self.assertEqual(completed.returncode, 1, completed.stderr)
+                    self.assertIn("Missing Ubuntu package sources", completed.stderr)
+                    self.assertEqual(completed.stdout, "")
+                    continue
+                self.assertEqual(completed.returncode, status, completed.stderr)
+                self.assertEqual(completed.stderr, "")
+                self.assertEqual(completed.stdout.splitlines(), [
+                    "/repo/clients/typescript/node_modules/playwright-core/cli.js install --with-deps chromium",
+                    'Dir::Etc::sourcelist "apt/sources.list.d/ubuntu.sources";',
+                    'Dir::Etc::sourceparts "-";',
+                    'APT::Update::Error-Mode "any";',
+                    'APT::Get::List-Cleanup "false";',
+                ])
 
 
 class DocsInstallTest(unittest.TestCase):

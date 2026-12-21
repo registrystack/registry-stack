@@ -8,6 +8,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { stageCurrentSourcePreview } from './service-preview-current-source.mjs'
+import { signInTempPrefix, stageSignInHosts } from './service-preview-shared-sign-in.mjs'
 import { replaceFile } from './service-preview-session-probes.mjs'
 import { command, previewPlan, referenceHostFiles } from './test-service-previews.mjs'
 
@@ -22,11 +23,53 @@ test('the four source groups partition the default preview run exactly once', ()
   assert.equal(new Set(grouped).size, grouped.length)
   assert.deepEqual(complete.toSorted(), [
     'built-ui', 'current-source', 'current-source-esignet', 'dev-ui', 'esignet',
-    'examples', 'failed-start', 'function-free', 'rebuild',
+    'examples', 'failed-start', 'function-free', 'rebuild', 'shared-sign-in',
   ])
+  assert.ok(previewPlan('--group=review').includes('shared-sign-in'))
   assert.deepEqual(previewPlan('--group=examples'), ['examples', 'rebuild'])
   assert.ok(!complete.includes('public-functions'))
   assert.deepEqual(previewPlan('--public-functions'), ['public-functions'])
+})
+
+test('the canonical macOS fixture socket fits even with a long TMPDIR', () => {
+  const parent = '/private/var/folders/ab/0123456789abcdefghijklmnopqrstuvwxyz/T'
+  const prefix = signInTempPrefix('darwin', parent)
+  assert.ok(prefix.startsWith('/tmp/'))
+  // Darwin resolves /tmp to /private/tmp. mkdtemp appends six characters.
+  const socket = join('/private', `${prefix}XXXXXX`, 'state', 'a'.repeat(32), 'sign-in.sock')
+  assert.ok(Buffer.byteLength(socket) + 1 <= 104)
+  assert.equal(signInTempPrefix('darwin', '/private/tmp'), '/private/tmp/rs-sign-in-')
+  assert.equal(signInTempPrefix('darwin', '/private/' + 'é'.repeat(20)), prefix)
+  assert.ok(signInTempPrefix('linux', '/tmp/owned').startsWith('/tmp/owned/'))
+})
+
+test('shared sign-in fixtures keep journey principals and appointment access local', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'preview-sign-in-'))
+  t.after(() => rm(root, { recursive: true }))
+  const hosts = await stageSignInHosts(root)
+  assert.deepEqual(Object.keys(hosts).sort(), ['otherClient', 'otherProvider', 'permits', 'register'])
+  for (const [name, project] of Object.entries(hosts)) {
+    const source = path => readFile(join(project, path), 'utf8')
+    const plan = await source('dev.yaml')
+    const session = await source('session.yaml')
+    const registry = await source('project/registry.yaml')
+    const journeys = await source('project/tests/journeys.yaml')
+    const register = name === 'register'
+    if (register) {
+      assert.ok(session.includes('clientId: applicant-pages'))
+      assert.ok((await source('dev-journeys.yaml')).includes('{{run.signInSubject.external-applicant.applicant}}'))
+    }
+    const registrar = plan.match(/  registrar:\n    subject: (.+)/u)[1]
+    assert.deepEqual([...journeys.matchAll(/principal: (.+)/gu)].map(match => match[1]), [registrar, registrar])
+    assert.equal(registrar, register ? '00000000-0000-4000-8000-000000000201' : '00000000-0000-4000-8000-000000000203')
+    assert.ok(session.includes(createHash('sha256').update(await source('service.yaml')).digest('hex')))
+    assert.ok(session.includes(register ? 'personAudience: urn:example:business-register' : 'personAudience: urn:example:permits'))
+    assert.equal(session.includes('clientId: registration-pages'), name !== 'otherClient')
+    assert.equal(session.includes('id: https://registrar-id.example.invalid'), name !== 'otherProvider')
+    assert.equal(registry.includes('by-company-person'), register)
+    assert.equal(plan.includes('/v1/actions/appoint-person'), register)
+    assert.equal(plan.includes('/v1/records/appointments:lookup'), register)
+  }
 })
 
 test('a source group cannot narrow candidate smoke or silently select no previews', () => {

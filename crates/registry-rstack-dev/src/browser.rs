@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Browser authorization for one synthetic development run.
 
+use super::shared_sign_in::{Callback, Clients, Offer};
 use anyhow::{ensure, Context, Result};
 use axum::{
     body::Bytes,
@@ -16,7 +17,7 @@ use registry_platform_crypto::{
     parse_json_strict, PublicJwk,
 };
 use registry_platform_httputil::validate_requested_scopes;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
@@ -150,6 +151,8 @@ impl BrowserClient {
     }
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct EsignetClient {
     pub(super) id: String,
     pub(super) public_key: PublicJwk,
@@ -187,6 +190,7 @@ struct Code {
 
 #[derive(Clone)]
 struct EsignetAuthorization {
+    registration: Weak<Callback>,
     redirect: Url,
     state: String,
     nonce: String,
@@ -309,13 +313,12 @@ struct EsignetState {
     input: Arc<RunInput>,
     issuer: Weak<EsignetIssuer>,
     origin: String,
-    client: EsignetClient,
-    allowed_actors: BTreeSet<String>,
+    clients: Arc<Clients>,
     jwks: Value,
     expires: Arc<AtomicU64>,
     pending: Mutex<BTreeMap<String, EsignetPending>>,
     codes: Mutex<BTreeMap<String, EsignetCode>>,
-    assertions: Mutex<BTreeMap<String, u64>>,
+    assertions: Mutex<BTreeMap<(String, String), u64>>,
 }
 
 pub(super) struct BrowserServer {
@@ -504,6 +507,7 @@ impl BrowserServer {
         issuer: Arc<EsignetIssuer>,
         client: EsignetClient,
         allowed_actors: BTreeSet<String>,
+        offer: Option<Offer>,
     ) -> Result<Self> {
         listener.set_nonblocking(true)?;
         ensure!(
@@ -527,12 +531,26 @@ impl BrowserServer {
         );
         let origin = format!("http://{}", listener.local_addr()?);
         let expires = Arc::new(AtomicU64::new(0));
+        let people = allowed_actors
+            .into_iter()
+            .filter_map(|alias| {
+                let person = input.plan.people.get(&alias)?;
+                input
+                    .plan
+                    .browser_eligible(&alias, person)
+                    .then(|| (alias, person.subject.clone()))
+            })
+            .collect();
+        let clients = Arc::new(Clients::new(Arc::new(Callback::new(
+            client,
+            people,
+            expires.clone(),
+        ))));
         let state = Arc::new(EsignetState {
             input,
             issuer: Arc::downgrade(&issuer),
             origin: origin.clone(),
-            client,
-            allowed_actors,
+            clients: clients.clone(),
             jwks: issuer.public_jwks(),
             expires: expires.clone(),
             pending: Mutex::new(BTreeMap::new()),
@@ -557,6 +575,7 @@ impl BrowserServer {
             "eSignet stand-in",
             None,
             Some(issuer),
+            offer.map(|offer| (offer, clients)),
         )
     }
 
@@ -688,6 +707,7 @@ impl BrowserServer {
             "browser issuer",
             Some(issuer),
             None,
+            None,
         )?;
         server.preview_state = state
             .allowed_actors
@@ -706,11 +726,15 @@ impl BrowserServer {
         description: &'static str,
         issuer: Option<Arc<Issuer>>,
         esignet_issuer: Option<Arc<EsignetIssuer>>,
+        offer: Option<(Offer, Arc<Clients>)>,
     ) -> Result<Self> {
         let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
         let (ready_tx, ready_rx) = mpsc::sync_channel(1);
         let alive = Arc::new(AtomicBool::new(true));
         let thread_alive = alive.clone();
+        let shared = offer
+            .zip(esignet_issuer.clone())
+            .map(|((offer, clients), signer)| offer.serve(clients, signer, origin.clone()));
         let thread = thread::Builder::new()
             .name(thread_name.to_owned())
             .spawn(move || {
@@ -748,8 +772,18 @@ impl BrowserServer {
                         }
                     };
                     tokio::pin!(server);
+                    let registrations = async move {
+                        match shared {
+                            Some(task) => task.await,
+                            None => std::future::pending().await,
+                        }
+                    };
                     tokio::select! {
                         () = &mut server => return,
+                        _ = registrations => {
+                            eprintln!("development shared sign-in listener stopped");
+                            return;
+                        },
                         _ = shutdown_rx => {}
                     }
                     let _ = drain_tx.send(());
@@ -923,7 +957,7 @@ fn same_public_key(left: &PublicJwk, right: &PublicJwk) -> bool {
         && left.e == right.e
 }
 
-fn validate_esignet_client(client: &EsignetClient) -> Result<()> {
+pub(super) fn validate_esignet_client(client: &EsignetClient) -> Result<()> {
     ensure!(
         (1..=256).contains(&client.id.len())
             && !client.id.chars().any(char::is_whitespace)
@@ -1004,8 +1038,13 @@ async fn esignet_authorize(
             "invalid_request",
         );
     };
-    let Ok(authorization) =
-        parse_esignet_authorization(&query, &state.client.id, &state.client.redirect_uri)
+    let Ok(now) = clock() else {
+        return oauth_error(StatusCode::SERVICE_UNAVAILABLE, "temporarily_unavailable");
+    };
+    if now >= state.expires.load(Ordering::Acquire) {
+        return oauth_error(StatusCode::SERVICE_UNAVAILABLE, "temporarily_unavailable");
+    }
+    let Ok((authorization, callback)) = parse_esignet_authorization(&query, &state.clients, now)
     else {
         return esignet_refusal(
             "authorization request",
@@ -1013,22 +1052,17 @@ async fn esignet_authorize(
             "invalid_request",
         );
     };
-    let Ok(now) = clock() else {
-        return oauth_error(StatusCode::SERVICE_UNAVAILABLE, "temporarily_unavailable");
-    };
-    if now >= state.expires.load(Ordering::Acquire) {
-        return oauth_error(StatusCode::SERVICE_UNAVAILABLE, "temporarily_unavailable");
-    }
-    let choices = state
-        .input
-        .plan
+    let choices = callback
         .people
-        .iter()
-        .filter(|(alias, person)| {
-            state.allowed_actors.contains(*alias)
-                && state.input.plan.browser_eligible(alias, person)
+        .keys()
+        .map(|alias| {
+            let display = if Arc::ptr_eq(&callback, &state.clients.local) {
+                state.input.plan.people[alias].display_name.as_deref()
+            } else {
+                None
+            };
+            render_person_choice(alias, display)
         })
-        .map(|(alias, person)| render_person_choice(alias, person.display_name.as_deref()))
         .collect::<String>();
     if choices.is_empty() {
         return esignet_refusal("person selection", StatusCode::BAD_REQUEST, "access_denied");
@@ -1119,13 +1153,11 @@ async fn esignet_select_person(
             "invalid_request",
         );
     };
-    let eligible = state.allowed_actors.contains(alias)
-        && state
-            .input
-            .plan
-            .people
-            .get(alias)
-            .is_some_and(|person| state.input.plan.browser_eligible(alias, person));
+    let eligible = pending
+        .authorization
+        .registration
+        .upgrade()
+        .is_some_and(|callback| callback.live(now) && callback.people.contains_key(alias));
     if !eligible {
         return esignet_refusal("person selection", StatusCode::FORBIDDEN, "access_denied");
     }
@@ -1220,7 +1252,20 @@ async fn esignet_token(
         "redirect_uri",
         "code_verifier",
     ];
-    if form["client_id"] != state.client.id
+    let Ok(now) = clock() else {
+        return oauth_error(StatusCode::SERVICE_UNAVAILABLE, "temporarily_unavailable");
+    };
+    let Some(callback) = state
+        .clients
+        .find(&form["client_id"], &form["redirect_uri"], now)
+    else {
+        return esignet_refusal(
+            "client authentication",
+            StatusCode::UNAUTHORIZED,
+            "invalid_client",
+        );
+    };
+    if form["client_id"] != callback.client.id
         || form.get("client_assertion_type").map(String::as_str) != Some(CLIENT_ASSERTION_TYPE)
         || form.len() != signed_keys.len()
         || !form.keys().all(|key| signed_keys.contains(&key.as_str()))
@@ -1231,14 +1276,11 @@ async fn esignet_token(
             "invalid_client",
         );
     }
-    let Ok(now) = clock() else {
-        return oauth_error(StatusCode::SERVICE_UNAVAILABLE, "temporarily_unavailable");
-    };
     let Some(assertion) = form.get("client_assertion").and_then(|assertion| {
         verify_signed_client_assertion(
             assertion,
-            &state.client.id,
-            &state.client.public_key,
+            &callback.client.id,
+            &callback.client.public_key,
             &state.origin,
             now,
         )
@@ -1252,7 +1294,9 @@ async fn esignet_token(
     let assertion_fresh = match state.assertions.lock() {
         Ok(mut assertions) => {
             assertions.retain(|_, expiry| *expiry > now);
-            assertions.insert(assertion.jti, assertion.exp).is_none()
+            assertions
+                .insert((callback.client.id.clone(), assertion.jti), assertion.exp)
+                .is_none()
         }
         Err(_) => return oauth_error(StatusCode::SERVICE_UNAVAILABLE, "temporarily_unavailable"),
     };
@@ -1267,24 +1311,24 @@ async fn esignet_token(
         Ok(mut codes) => codes.remove(&form["code"]),
         Err(_) => return oauth_error(StatusCode::SERVICE_UNAVAILABLE, "temporarily_unavailable"),
     };
-    let expires = state.expires.load(Ordering::Acquire);
-    let Some(issued) = issued.filter(|issued| issued.expires > now && expires > now) else {
+    let expires = state
+        .expires
+        .load(Ordering::Acquire)
+        .min(callback.expires.load(Ordering::Acquire));
+    let Some(issued) = issued.filter(|item| {
+        item.expires > now
+            && expires > now
+            && Weak::ptr_eq(&item.authorization.registration, &Arc::downgrade(&callback))
+            && form["redirect_uri"] == item.authorization.redirect.as_str()
+            && verify_pkce(&form["code_verifier"], &item.authorization.challenge)
+    }) else {
         return esignet_refusal(
             "authorization code validation",
             StatusCode::BAD_REQUEST,
             "invalid_grant",
         );
     };
-    if form["redirect_uri"] != issued.authorization.redirect.as_str()
-        || !verify_pkce(&form["code_verifier"], &issued.authorization.challenge)
-    {
-        return esignet_refusal(
-            "authorization code validation",
-            StatusCode::BAD_REQUEST,
-            "invalid_grant",
-        );
-    }
-    let Some(person) = state.input.plan.people.get(&issued.person) else {
+    let Some(person) = callback.people.get(&issued.person) else {
         return esignet_refusal(
             "authorization code validation",
             StatusCode::BAD_REQUEST,
@@ -1298,11 +1342,11 @@ async fn esignet_token(
             "temporarily_unavailable",
         );
     };
-    let subject = issuer.pairwise_subject(&state.client.id, &person.subject);
+    let subject = issuer.pairwise_subject(&callback.client.id, person);
     let Ok(access_token) = issuer
         .sign_access_token(
             &state.origin,
-            &state.client.id,
+            &callback.client.id,
             &subject,
             &issued.authorization.scopes,
             expires,
@@ -1318,7 +1362,7 @@ async fn esignet_token(
     let Ok(id_token) = issuer
         .sign_id_token(
             &state.origin,
-            &state.client.id,
+            &callback.client.id,
             &subject,
             &issued.authorization.nonce,
             &access_token,
@@ -1399,9 +1443,9 @@ fn verify_signed_client_assertion(
 
 fn parse_esignet_authorization(
     query: &str,
-    client_id: &str,
-    redirect_uri: &str,
-) -> Result<EsignetAuthorization> {
+    clients: &Clients,
+    now: u64,
+) -> Result<(EsignetAuthorization, Arc<Callback>)> {
     let values = parse_form(query)?;
     let required = |key: &str| -> Result<&str> {
         values
@@ -1410,11 +1454,10 @@ fn parse_esignet_authorization(
             .context("missing authorization parameter")
     };
     ensure!(values.len() == 8, "unsupported authorization parameter");
-    ensure!(required("client_id")? == client_id, "unregistered client");
-    ensure!(
-        required("redirect_uri")? == redirect_uri,
-        "unregistered redirect URI"
-    );
+    let redirect_uri = required("redirect_uri")?;
+    let callback = clients
+        .find(required("client_id")?, redirect_uri, now)
+        .context("unregistered client or callback")?;
     ensure!(
         required("response_type")? == "code",
         "unsupported response type"
@@ -1468,13 +1511,17 @@ fn parse_esignet_authorization(
             "unsupported authorization parameter"
         );
     }
-    Ok(EsignetAuthorization {
-        redirect: Url::parse(redirect_uri)?,
-        state: state.to_owned(),
-        nonce: nonce.to_owned(),
-        challenge: challenge.to_owned(),
-        scopes: scopes.into_iter().map(str::to_owned).collect(),
-    })
+    Ok((
+        EsignetAuthorization {
+            registration: Arc::downgrade(&callback),
+            redirect: Url::parse(redirect_uri)?,
+            state: state.to_owned(),
+            nonce: nonce.to_owned(),
+            challenge: challenge.to_owned(),
+            scopes: scopes.into_iter().map(str::to_owned).collect(),
+        },
+        callback,
+    ))
 }
 
 async fn discovery(State(state): State<Arc<BrowserState>>) -> impl IntoResponse {
@@ -4065,6 +4112,7 @@ mod tests {
                 "other".to_owned(),
                 "machine".to_owned(),
             ]),
+            None,
         )
         .unwrap();
         server.activate(clock().unwrap() + 1800);

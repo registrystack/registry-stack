@@ -16,7 +16,7 @@ It produces, into `--output-dir`:
 Prerequisites this script does not perform:
 
   * the Node bindings selected for this version, built for this platform from
-    `crates/registry-{discovery,evidence,breg,casework,messaging,scheduling}-client-node`:
+    `crates/registry-{discovery,evidence,breg,casework,messaging,scheduling,coordinator,render,documents}-client-node`:
     `npm ci && npm run build:debug` (or `npm run build` for a release build)
     For a release at version 0.33.0 or later on macOS, set the package's
     compatibility floor before every native build:
@@ -34,6 +34,7 @@ Python wheels use the release profile by default. `--python-profile ci` opts
 into the workspace's cheaper CI profile for installed-package tutorial checks;
 it uses the same platform and package layout. Coordinator joins the released
 client roster in v0.44.0; held Render requires --include-render for local candidates.
+Use --include-documents to add Document Store to a local Node candidate only.
 
 The checked-in `crates/registry-stack-client-node/package.json` is never
 modified: the optional platform dependencies bind in a staging copy, because
@@ -73,7 +74,7 @@ import client_registry
 
 ROOT = Path(__file__).resolve().parents[2]
 PRODUCTS = ("discovery", "evidence", "breg", "casework", "messaging", "scheduling", "render", "coordinator")
-NODE_PRODUCTS = PRODUCTS
+NODE_PRODUCTS = PRODUCTS + ("documents",)
 MACOS_SHARED_FIPS_MINIMUM_VERSION = (0, 33, 0)
 # BReg and Casework publish no standalone wheel, so their internal wheels use
 # explicit native stems. The other product wheels retain their historical stems.
@@ -154,8 +155,8 @@ def node_steps(
     napi_platform: str,
     work_dir: Path,
     output_dir: Path,
-    macos_library_roots: tuple[Path, ...] = (),
-    products: tuple[str, ...] = NODE_PRODUCTS,
+    macos_library_roots: tuple[Path, ...],
+    products: tuple[str, ...],
 ) -> list[Step]:
     facade = root / "crates" / "registry-stack-client-node"
     staging = work_dir / "node-root"
@@ -192,7 +193,7 @@ def node_steps(
                 version,
                 "--client",
                 "stack",
-                *(f"--include-{product}" for product in ("casework", "messaging", "scheduling", "render", "coordinator") if product in products),
+                *(f"--include-{product}" for product in ("casework", "messaging", "scheduling", "render", "coordinator", "documents") if product in products),
             ),
             root,
         ),
@@ -382,6 +383,7 @@ def plan(
     include_scheduling: bool = False,
     include_render: bool = False,
     include_coordinator: bool = False,
+    include_documents: bool = False,
 ) -> list[Step]:
     if not client_registry.includes_casework(
         version, include_casework=include_casework
@@ -404,12 +406,18 @@ def plan(
             "this checkout contains the Scheduling client; versions before its "
             "first release require --include-scheduling for local integration; use the release tag for published bytes"
         )
-    products = tuple(product for product in PRODUCTS if product in client_registry.stack_python_namespaces(
-        version, include_casework=include_casework, include_messaging=include_messaging,
-        include_scheduling=include_scheduling, include_render=include_render,
-        include_coordinator=include_coordinator))
     steps: list[Step] = []
     if artifacts in ("all", "node"):
+        selected = client_registry.stack_node_namespaces(
+            version,
+            include_casework=include_casework,
+            include_messaging=include_messaging,
+            include_scheduling=include_scheduling,
+            include_render=include_render,
+            include_coordinator=include_coordinator,
+            include_documents=include_documents,
+        )
+        products = tuple(product for product in NODE_PRODUCTS if product in selected)
         steps += node_steps(
             root,
             version,
@@ -494,6 +502,10 @@ def main() -> int:
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--include-render", action="store_true")
     parser.add_argument("--include-coordinator", action="store_true")
+    parser.add_argument(
+        "--include-documents", action="store_true",
+        help="include Document Store in an explicit local Node candidate",
+    )
     args = parser.parse_args()
 
     napi_platform = args.napi_platform or host_platform()
@@ -535,6 +547,7 @@ def main() -> int:
             args.include_scheduling,
             args.include_render,
             args.include_coordinator,
+            args.include_documents,
         )
     except (ValueError, client_registry.ClientRegistryError) as exc:
         parser.error(str(exc))

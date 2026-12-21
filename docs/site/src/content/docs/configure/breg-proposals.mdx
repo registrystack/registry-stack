@@ -43,6 +43,7 @@ execution:
 - Set `review.source` to the provider's configured source namespace.
 - An ID-only `policy` lets the provider pick its current policy at first acceptance and lock it for that submission. Add both `version` and `digest` (partial pins are refused) when the registry owner must approve every policy change.
 - Application defaults to automatic execution under a compiled system grant for the exact frozen submission. Add `application: { mode: manual }` to require an explicitly authorised caller to invoke Apply.
+- To [issue generated identifiers](../breg/#choose-when-a-proposal-issues-its-identifiers) only when the Records are created, set `allocateIdentifiers: apply`. Omit it to reserve them at Submit.
 
 Runtime metadata exposes only whether review is `none` or `required` and whether application is `manual` or `automatic`.
 See [Actions in metadata](../../reference/breg-api/#actions-in-metadata).
@@ -213,6 +214,7 @@ Activation compares each Proposal Action in the active package's verified archiv
 | --- | --- |
 | None, or only its Plan, inputs, messages, display, grants, retention, hooks, submit guards, review context or attachment slots | Carried, except a Review in progress whose review context changed |
 | Commit guards, commit evidence rules, the type of an input either reads, review requirement, application policy, or any other change | Carried with the reviewed migration's `openWork: continue`; blocked with `openWork: resubmit` (only those frozen under the revisions it names, when it names any) or without a statement |
+| Switched `allocateIdentifiers` between `submit` and `apply` | All open submissions are blocked, including those carried from older packages. Use `openWork: resubmit` without `revisions` and obtain any required review again. Existing reservations and completed receipts remain valid. |
 | Switched between manual and automatic application | Blocked; the reviewed migration states `openWork: resubmit`, and `continue` is refused |
 | Removed, or taken out of Proposal mode | Activation is refused while a draft or submitted Proposal is open on it; there is no `openWork` to state |
 
