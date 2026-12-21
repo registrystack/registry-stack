@@ -45,11 +45,11 @@ use crate::derived_sql::MAX_DERIVED_SQL_BYTES;
 use crate::generated_ddl::{
     add_blind_index_column_statement, add_column_statement, drop_spatial_bbox_function_statement,
     drop_spatial_candidate_view_statement, drop_spatial_polygon_contract_statement,
-    generate_ddl_with_actions, quote_identifier, replace_length_check_statement,
-    replace_vocabulary_check_statement, set_column_not_null_statement,
-    spatial_bbox_function_statement, spatial_polygon_contract_statement, spatial_projection_fields,
-    spatial_projection_statements, DdlInventory, DdlPolicy, DdlPolicyRole, DdlStatement,
-    DdlStatementKind, DdlTable,
+    field_rule_statement_id, generate_ddl_with_actions, quote_identifier,
+    replace_length_check_statement, replace_vocabulary_check_statement,
+    set_column_not_null_statement, spatial_bbox_function_statement,
+    spatial_polygon_contract_statement, spatial_projection_fields, spatial_projection_statements,
+    DdlInventory, DdlPolicy, DdlPolicyRole, DdlStatement, DdlStatementKind, DdlTable,
 };
 use crate::history_schema::{
     serialize_descriptor, HistoryEntityDescriptor, HistoryLifecycleDescriptor,
@@ -3052,6 +3052,43 @@ fn additive_migration_plan(
                     .is_none_or(|prior| prior.pattern.is_none())
             {
                 new_statement_ids.insert(format!("entity.{entity_id}.field.{field_id}.pattern"));
+            }
+            // Conditional field rules (`requiredWhen` / `allowedWhen`, #3523 D12)
+            // drop the old named CHECK constraint when removed or changed and add
+            // a single validating CHECK constraint when added or changed.
+            let prior_field = previous_entity.fields.get(field_id);
+            for (kind, prev_rule, cand_rule) in [
+                (
+                    "required-when",
+                    prior_field.and_then(|prior| prior.required_when.as_ref()),
+                    field.required_when.as_ref(),
+                ),
+                (
+                    "allowed-when",
+                    prior_field.and_then(|prior| prior.allowed_when.as_ref()),
+                    field.allowed_when.as_ref(),
+                ),
+            ] {
+                if prev_rule == cand_rule {
+                    continue;
+                }
+                let stmt_id = field_rule_statement_id(entity_id, field_id, kind);
+                if prev_rule.is_some() {
+                    let name =
+                        crate::predicate::field_rule_constraint_name(entity_id, field_id, kind);
+                    removed_dependency_statements.push(DdlStatement {
+                        id: format!("{stmt_id}.drop"),
+                        kind: DdlStatementKind::Constraint,
+                        sql: format!(
+                            "ALTER TABLE registry_data.{} DROP CONSTRAINT IF EXISTS {}",
+                            quote_identifier(&previous_entity.physical_table),
+                            quote_identifier(&name),
+                        ),
+                    });
+                }
+                if cand_rule.is_some() {
+                    new_statement_ids.insert(stmt_id);
+                }
             }
             if let Some(previous_field) = previous_entity.fields.get(field_id) {
                 // Generated identifiers are required in the compiled model even

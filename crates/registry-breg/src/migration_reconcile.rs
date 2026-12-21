@@ -308,6 +308,7 @@ impl From<MigrationError> for ReconcileError {
             | MigrationError::ConflictingImportRuns
             | MigrationError::DatabaseUnavailable
             | MigrationError::FieldPatternSyntax { .. }
+            | MigrationError::FieldRuleViolations(_)
             | MigrationError::FieldPatternExistingRows { .. }
             | MigrationError::MembershipDuplicateLiveRows { .. }
             | MigrationError::MembershipInvalidValidityWindow { .. }

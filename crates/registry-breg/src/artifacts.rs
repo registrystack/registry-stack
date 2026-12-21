@@ -490,11 +490,17 @@ pub(crate) fn event_data_schema_binding(
 fn entity_schema(entity: &CompiledEntity) -> Value {
     let mut properties = Map::new();
     let mut required = Vec::new();
+    let mut server_checked = BTreeSet::new();
     for field in &entity.stored_fields {
-        properties.insert(
-            field.logical.api_name.clone(),
-            stored_field_value_schema(field, entity.fields[&field.logical.id].generate.is_some()),
+        let mut field_schema =
+            stored_field_value_schema(field, entity.fields[&field.logical.id].generate.is_some());
+        apply_portable_pattern(
+            &mut field_schema,
+            entity.fields[&field.logical.id].pattern.as_deref(),
+            crate::predicate::field_rule_id(&field.logical.id, "pattern"),
+            &mut server_checked,
         );
+        properties.insert(field.logical.api_name.clone(), field_schema);
         if field.required {
             required.push(Value::String(field.logical.api_name.clone()));
         }
@@ -530,6 +536,7 @@ fn entity_schema(entity: &CompiledEntity) -> Value {
     if let Some(temporal) = temporal_marker(entity) {
         object.insert("x-registry-temporal".to_owned(), temporal);
     }
+    apply_entity_field_rules_schema(&mut schema, entity, None);
     schema
 }
 
@@ -586,6 +593,8 @@ pub(crate) fn openapi_entity_input_schema(
 ) -> Value {
     let mut properties = Map::new();
     let mut required = Vec::new();
+    let mut included_fields = BTreeSet::new();
+    let mut server_checked = BTreeSet::new();
     for field in &entity.stored_fields {
         if entity.fields[&field.logical.id].generate.is_some() {
             continue;
@@ -593,15 +602,20 @@ pub(crate) fn openapi_entity_input_schema(
         if writable_fields.is_some_and(|fields| !fields.contains(&field.logical.id)) {
             continue;
         }
-        properties.insert(
-            field.logical.api_name.clone(),
-            field_value_schema(&field.logical.field_type, !field.required),
+        included_fields.insert(field.logical.id.clone());
+        let mut field_schema = field_value_schema(&field.logical.field_type, !field.required);
+        apply_portable_pattern(
+            &mut field_schema,
+            entity.fields[&field.logical.id].pattern.as_deref(),
+            crate::predicate::field_rule_id(&field.logical.id, "pattern"),
+            &mut server_checked,
         );
+        properties.insert(field.logical.api_name.clone(), field_schema);
         if field.required {
             required.push(Value::String(field.logical.api_name.clone()));
         }
     }
-    json!({
+    let mut schema = json!({
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$id": format!("urn:breg:record-type:{}:input", entity.id),
         "type": "object",
@@ -612,7 +626,245 @@ pub(crate) fn openapi_entity_input_schema(
             MutationMode::Mutable => "mutable",
             MutationMode::CreateOnly => "create-only",
         }
-    })
+    });
+    apply_entity_field_rules_schema(&mut schema, entity, Some(&included_fields));
+    schema
+}
+
+fn apply_portable_pattern(
+    schema: &mut Value,
+    pattern: Option<&str>,
+    rule_id: String,
+    server_checked: &mut BTreeSet<String>,
+) {
+    let Some(pattern) = pattern else {
+        return;
+    };
+    if crate::predicate::is_portable_regex_pattern(pattern) {
+        let target = if let Some(first) = schema
+            .get_mut("anyOf")
+            .and_then(Value::as_array_mut)
+            .and_then(|items| items.first_mut())
+        {
+            first
+        } else {
+            schema
+        };
+        if let Some(object) = target.as_object_mut() {
+            object.insert("pattern".to_owned(), Value::String(pattern.to_owned()));
+        }
+    } else {
+        server_checked.insert(rule_id);
+    }
+}
+
+fn predicate_to_json_schema(
+    expr: &registry_platform_predicate::PredicateExpr,
+    subject_types: &BTreeMap<String, registry_platform_predicate::NeutralType>,
+    api_names: &BTreeMap<String, String>,
+) -> Option<Value> {
+    use registry_platform_predicate::{
+        FieldOperator, NeutralType, Operand, PredicateExpr, ScalarValue,
+    };
+    const JS_SAFE_INT_MAX: u64 = 9_007_199_254_740_991;
+
+    match expr {
+        PredicateExpr::AllOf(items) => {
+            let mut mapped = Vec::with_capacity(items.len());
+            for item in items {
+                mapped.push(predicate_to_json_schema(item, subject_types, api_names)?);
+            }
+            Some(json!({ "allOf": mapped }))
+        }
+        PredicateExpr::AnyOf(items) => {
+            let mut mapped = Vec::with_capacity(items.len());
+            for item in items {
+                mapped.push(predicate_to_json_schema(item, subject_types, api_names)?);
+            }
+            Some(json!({ "anyOf": mapped }))
+        }
+        PredicateExpr::Not(inner) => {
+            let mapped = predicate_to_json_schema(inner, subject_types, api_names)?;
+            Some(json!({ "not": mapped }))
+        }
+        PredicateExpr::Test(test) => {
+            let api_name = api_names.get(&test.subject)?;
+            let ty = *subject_types.get(&test.subject)?;
+            match &test.operator {
+                FieldOperator::IsNull(true) => Some(json!({
+                    "anyOf": [
+                        { "not": { "required": [api_name] } },
+                        { "properties": { (api_name.clone()): { "type": "null" } } }
+                    ]
+                })),
+                FieldOperator::IsNull(false) => Some(json!({
+                    "required": [api_name],
+                    "properties": { (api_name.clone()): { "not": { "type": "null" } } }
+                })),
+                FieldOperator::Equals(Operand::Literal(scalar)) => Some(json!({
+                    "required": [api_name],
+                    "properties": { (api_name.clone()): { "const": scalar.to_json() } }
+                })),
+                FieldOperator::In(values) => Some(json!({
+                    "required": [api_name],
+                    "properties": {
+                        (api_name.clone()): {
+                            "enum": values.iter().map(ScalarValue::to_json).collect::<Vec<_>>()
+                        }
+                    }
+                })),
+                FieldOperator::AtLeast(Operand::Literal(ScalarValue::Integer(n)))
+                    if ty == NeutralType::Int64 && n.unsigned_abs() <= JS_SAFE_INT_MAX =>
+                {
+                    Some(json!({
+                        "required": [api_name],
+                        "properties": { (api_name.clone()): { "type": "integer", "minimum": n } }
+                    }))
+                }
+                FieldOperator::AtMost(Operand::Literal(ScalarValue::Integer(n)))
+                    if ty == NeutralType::Int64 && n.unsigned_abs() <= JS_SAFE_INT_MAX =>
+                {
+                    Some(json!({
+                        "required": [api_name],
+                        "properties": { (api_name.clone()): { "type": "integer", "maximum": n } }
+                    }))
+                }
+                FieldOperator::LessThan(Operand::Literal(ScalarValue::Integer(n)))
+                    if ty == NeutralType::Int64 && n.unsigned_abs() <= JS_SAFE_INT_MAX =>
+                {
+                    Some(json!({
+                        "required": [api_name],
+                        "properties": { (api_name.clone()): { "type": "integer", "exclusiveMaximum": n } }
+                    }))
+                }
+                FieldOperator::GreaterThan(Operand::Literal(ScalarValue::Integer(n)))
+                    if ty == NeutralType::Int64 && n.unsigned_abs() <= JS_SAFE_INT_MAX =>
+                {
+                    Some(json!({
+                        "required": [api_name],
+                        "properties": { (api_name.clone()): { "type": "integer", "exclusiveMinimum": n } }
+                    }))
+                }
+                _ => None,
+            }
+        }
+    }
+}
+
+fn push_field_rule_schema(
+    gov_id: &str,
+    gov_api_name: &str,
+    kind: &str,
+    expr: &registry_platform_predicate::PredicateExpr,
+    subject_types: &BTreeMap<String, registry_platform_predicate::NeutralType>,
+    api_names: &BTreeMap<String, String>,
+    emit_if_then: bool,
+    all_of: &mut Vec<Value>,
+    server_checked: &mut BTreeSet<String>,
+) {
+    let rule_id = crate::predicate::field_rule_id(gov_id, kind);
+    let checked = registry_platform_predicate::CheckedPredicate {
+        expr: expr.clone(),
+        subject_types: subject_types.clone(),
+        referenced_subjects: expr.subjects(),
+        referenced_inputs: expr.inputs(),
+        uses_today: expr.uses_today(),
+    };
+    if !emit_if_then || checked.has_non_portable_schema_check() {
+        server_checked.insert(rule_id);
+        return;
+    }
+    let Some(cond) = predicate_to_json_schema(expr, subject_types, api_names) else {
+        server_checked.insert(rule_id);
+        return;
+    };
+    if kind == "required-when" {
+        all_of.push(json!({
+            "if": cond,
+            "then": {
+                "required": [gov_api_name],
+                "properties": { (gov_api_name.to_owned()): { "not": { "type": "null" } } }
+            }
+        }));
+    } else {
+        all_of.push(json!({
+            "if": { "not": cond },
+            "then": {
+                "anyOf": [
+                    { "not": { "required": [gov_api_name] } },
+                    { "properties": { (gov_api_name.to_owned()): { "type": "null" } } }
+                ]
+            }
+        }));
+    }
+}
+
+pub(crate) fn apply_entity_field_rules_schema(
+    schema: &mut Value,
+    entity: &CompiledEntity,
+    visible_fields: Option<&BTreeSet<String>>,
+) {
+    let mut subject_types = BTreeMap::new();
+    let mut api_names = BTreeMap::new();
+    for field in &entity.stored_fields {
+        subject_types.insert(
+            field.logical.id.clone(),
+            crate::predicate::breg_neutral_type(&field.logical.field_type),
+        );
+        api_names.insert(field.logical.id.clone(), field.logical.api_name.clone());
+    }
+    let mut all_of = Vec::new();
+    let mut server_checked = BTreeSet::new();
+    for field in &entity.stored_fields {
+        let id = &field.logical.id;
+        if visible_fields.is_some_and(|set| !set.contains(id)) {
+            continue;
+        }
+        let Some(compiled_field) = entity.fields.get(id) else {
+            continue;
+        };
+        if let Some(pattern) = compiled_field.pattern.as_deref() {
+            if !crate::predicate::is_portable_regex_pattern(pattern) {
+                server_checked.insert(crate::predicate::field_rule_id(id, "pattern"));
+            }
+        }
+        for (kind, expr) in [
+            ("required-when", compiled_field.required_when.as_ref()),
+            ("allowed-when", compiled_field.allowed_when.as_ref()),
+        ] {
+            let Some(expr) = expr else {
+                continue;
+            };
+            if visible_fields
+                .is_some_and(|set| !expr.subjects().iter().all(|subject| set.contains(subject)))
+            {
+                continue;
+            }
+            push_field_rule_schema(
+                id,
+                &field.logical.api_name,
+                kind,
+                expr,
+                &subject_types,
+                &api_names,
+                true,
+                &mut all_of,
+                &mut server_checked,
+            );
+        }
+    }
+    let Some(object) = schema.as_object_mut() else {
+        return;
+    };
+    if !all_of.is_empty() {
+        object.insert("allOf".to_owned(), Value::Array(all_of));
+    }
+    if !server_checked.is_empty() {
+        object.insert(
+            "x-registry-serverChecked".to_owned(),
+            json!(server_checked.into_iter().collect::<Vec<_>>()),
+        );
+    }
 }
 
 fn stored_field_value_schema(field: &crate::model::CompiledStoredField, generated: bool) -> Value {
@@ -811,7 +1063,7 @@ pub(crate) fn additional_form_contract(
 ) -> Value {
     let mut inputs: Vec<_> = inputs.iter().collect();
     inputs.sort_by(|left, right| left.api_name.cmp(&right.api_name));
-    let mut schema = action_input_properties_schema(inputs.iter().copied(), &[], false);
+    let mut schema = action_input_properties_schema(inputs.iter().copied(), &[], false, false);
     schema["minProperties"] = json!(1);
     let fields = inputs
         .iter()
@@ -1034,6 +1286,7 @@ pub(crate) fn openapi_action_input_schema(action: &CompiledAction) -> Value {
         action.inputs.iter(),
         &condition_inputs,
         action.handler.is_some(),
+        !action.execution.is_proposal(),
     );
     if action.execution.is_proposal() {
         input_schema["required"] = json!([]);
@@ -1163,6 +1416,7 @@ pub(crate) fn openapi_action_availability_request_schema(action: &CompiledAction
         action.inputs.iter(),
         &condition_inputs,
         action.handler.is_some(),
+        false,
     );
     input_schema["required"] = json!([]);
     let target_input_names = reference_inputs
@@ -2173,31 +2427,78 @@ fn action_input_properties_schema<'a>(
     inputs: impl IntoIterator<Item = &'a CompiledActionInput>,
     condition_inputs: &[&CompiledActionInput],
     handler_inputs: bool,
+    emit_conditional_if_then: bool,
 ) -> Value {
     let inputs = inputs.into_iter().collect::<Vec<_>>();
     let is_required = |input: &CompiledActionInput| {
         input.required || condition_inputs.iter().any(|target| target.id == input.id)
     };
-    let properties = inputs
-        .iter()
-        .map(|input| {
-            (
-                input.api_name.clone(),
-                field_value_schema(&input.field_type, handler_inputs && !is_required(input)),
-            )
-        })
-        .collect::<Map<_, _>>();
+    let mut server_checked = BTreeSet::new();
+    let mut subject_types = BTreeMap::new();
+    let mut api_names = BTreeMap::new();
+    let mut properties = Map::new();
+    for input in &inputs {
+        subject_types.insert(
+            input.id.clone(),
+            crate::predicate::breg_neutral_type(&input.field_type),
+        );
+        api_names.insert(input.id.clone(), input.api_name.clone());
+        let mut field_schema =
+            field_value_schema(&input.field_type, handler_inputs && !is_required(input));
+        apply_portable_pattern(
+            &mut field_schema,
+            input.pattern.as_deref(),
+            crate::predicate::field_rule_id(&input.id, "pattern"),
+            &mut server_checked,
+        );
+        properties.insert(input.api_name.clone(), field_schema);
+    }
     let required = inputs
         .iter()
         .filter(|input| is_required(input))
         .map(|input| Value::String(input.api_name.clone()))
         .collect::<Vec<_>>();
-    json!({
+    let mut all_of = Vec::new();
+    for input in &inputs {
+        for (kind, expr) in [
+            ("required-when", input.required_when.as_ref()),
+            ("allowed-when", input.allowed_when.as_ref()),
+            ("required-when", input.derived_required_when.as_ref()),
+            ("allowed-when", input.derived_allowed_when.as_ref()),
+        ] {
+            let Some(expr) = expr else {
+                continue;
+            };
+            push_field_rule_schema(
+                &input.id,
+                &input.api_name,
+                kind,
+                expr,
+                &subject_types,
+                &api_names,
+                emit_conditional_if_then,
+                &mut all_of,
+                &mut server_checked,
+            );
+        }
+    }
+    let mut schema = json!({
         "type": "object",
         "additionalProperties": false,
         "properties": properties,
         "required": required,
-    })
+    });
+    let object = schema.as_object_mut().expect("input schema is an object");
+    if !all_of.is_empty() {
+        object.insert("allOf".to_owned(), Value::Array(all_of));
+    }
+    if !server_checked.is_empty() {
+        object.insert(
+            "x-registry-serverChecked".to_owned(),
+            json!(server_checked.into_iter().collect::<Vec<_>>()),
+        );
+    }
+    schema
 }
 
 fn action_condition_input_properties_schema<'a>(
@@ -4041,6 +4342,14 @@ fn record_type_schema() -> Value {
                 "additionalProperties": {"type": "object"}
             },
             "required": {
+                "type": "array",
+                "items": {"type": "string", "minLength": 1}
+            },
+            "allOf": {
+                "type": "array",
+                "items": {"type": "object"}
+            },
+            "x-registry-serverChecked": {
                 "type": "array",
                 "items": {"type": "string", "minLength": 1}
             },
@@ -7124,6 +7433,7 @@ pub(crate) fn json_patch_array_schema<'a>(
     let mut writable_paths = BTreeSet::new();
     let mut removable_paths = BTreeSet::new();
     let mut testable_paths = BTreeSet::new();
+    let mut server_checked = BTreeSet::new();
     for profile_id in profile_ids {
         let profile = &entity.access_profiles[profile_id];
         if !profile.operations.contains(&Operation::Patch) {
@@ -7142,9 +7452,32 @@ pub(crate) fn json_patch_array_schema<'a>(
                 if !field.required {
                     removable_paths.insert(path.clone());
                 }
+                if let Some(pattern) = entity
+                    .fields
+                    .get(id)
+                    .and_then(|compiled| compiled.pattern.as_deref())
+                {
+                    if !crate::predicate::is_portable_regex_pattern(pattern) {
+                        server_checked.insert(crate::predicate::field_rule_id(id, "pattern"));
+                    }
+                }
             }
             if field.logical.encryption.is_none() && readable.contains(id) {
                 testable_paths.insert(path);
+            }
+            if let Some(compiled_field) = entity.fields.get(id) {
+                for (kind, expr) in [
+                    ("required-when", compiled_field.required_when.as_ref()),
+                    ("allowed-when", compiled_field.allowed_when.as_ref()),
+                ] {
+                    if let Some(expr) = expr {
+                        if readable.contains(id)
+                            && expr.subjects().iter().all(|subject| readable.contains(subject))
+                        {
+                            server_checked.insert(crate::predicate::field_rule_id(id, kind));
+                        }
+                    }
+                }
             }
         }
     }
@@ -7182,19 +7515,26 @@ pub(crate) fn json_patch_array_schema<'a>(
     } else {
         json!({"oneOf": branches})
     };
-    (
-        json!({
-            "type": "array",
-            "minItems": 1,
-            "maxItems": 128,
-            "items": items,
-            "not": {"items": {
-                "required": ["op"],
-                "properties": {"op": {"const": "test"}}
-            }}
-        }),
-        operations,
-    )
+    let mut schema = json!({
+        "type": "array",
+        "minItems": 1,
+        "maxItems": 128,
+        "items": items,
+        "not": {"items": {
+            "required": ["op"],
+            "properties": {"op": {"const": "test"}}
+        }}
+    });
+    if !server_checked.is_empty() {
+        schema
+            .as_object_mut()
+            .expect("patch schema is an object")
+            .insert(
+                "x-registry-serverChecked".to_owned(),
+                json!(server_checked.into_iter().collect::<Vec<_>>()),
+            );
+    }
+    (schema, operations)
 }
 
 fn operation_responses(spec: OpenApiOperationSpec<'_>) -> Value {
@@ -8302,13 +8642,39 @@ fn problem_schema() -> Value {
                 "type": "string",
                 "enum": ["computation-error", "source-data-error", "disclosure-risk"]
             },
-            "recordType": {"type": "string", "minLength": 1, "maxLength": 128},
-            "fieldId": {"type": "string", "minLength": 1, "maxLength": 128},
-            "constraintId": {"type": "string", "minLength": 1, "maxLength": 128},
-            "constraintKind": {"type": "string", "enum": ["compare", "int-range", "vocabulary"]},
-            "left": {"type": "string", "minLength": 1, "maxLength": 128},
-            "right": {"type": "string", "minLength": 1, "maxLength": 128},
-            "field": {"type": "string", "minLength": 1, "maxLength": 128},
+            "rule": {
+                "type": "string",
+                "enum": [
+                    "pattern",
+                    "compare",
+                    "int-range",
+                    "vocabulary",
+                    "required-when",
+                    "allowed-when"
+                ]
+            },
+            "constraint": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["recordType", "constraintId"],
+                "properties": {
+                    "recordType": {"type": "string", "minLength": 1, "maxLength": 128},
+                    "constraintId": {"type": "string", "minLength": 1, "maxLength": 128},
+                    "field": {"type": "string", "minLength": 1, "maxLength": 128},
+                    "left": {"type": "string", "minLength": 1, "maxLength": 128},
+                    "right": {"type": "string", "minLength": 1, "maxLength": 128}
+                },
+                "oneOf": [
+                    {
+                        "required": ["field"],
+                        "not": {"anyOf": [{"required": ["left"]}, {"required": ["right"]}]}
+                    },
+                    {
+                        "required": ["left", "right"],
+                        "not": {"required": ["field"]}
+                    }
+                ]
+            },
             "atField": {"type": "string", "minLength": 1, "maxLength": 128},
             "notAfterField": {"type": "string", "minLength": 1, "maxLength": 128},
             "requiredFilters": required_filters_problem_schema(),
@@ -8453,39 +8819,15 @@ fn problem_schema() -> Value {
                 }
             },
             {
-                "if": {"anyOf": [
-                    {"required": ["recordType"]}, {"required": ["fieldId"]},
-                    {"required": ["constraintId"]}, {"required": ["constraintKind"]},
-                    {"required": ["left"]}, {"required": ["right"]}, {"required": ["field"]}
-                ]},
+                "if": {"anyOf": [{"required": ["rule"]}, {"required": ["constraint"]}]},
                 "then": {
-                    "required": ["recordType"],
-                    "properties": {"code": {"const": "mutation.conflict"}, "status": {"const": 409}},
-                    "oneOf": [
-                        {
-                            "required": ["fieldId"],
-                            "not": {"anyOf": [
-                                {"required": ["constraintId"]}, {"required": ["constraintKind"]},
-                                {"required": ["left"]}, {"required": ["right"]}, {"required": ["field"]}
-                            ]}
-                        },
-                        {
-                            "required": ["constraintId", "constraintKind"],
-                            "not": {"required": ["fieldId"]},
-                            "oneOf": [
-                                {
-                                    "required": ["left", "right"],
-                                    "properties": {"constraintKind": {"const": "compare"}},
-                                    "not": {"required": ["field"]}
-                                },
-                                {
-                                    "required": ["field"],
-                                    "properties": {"constraintKind": {"enum": ["int-range", "vocabulary"]}},
-                                    "not": {"anyOf": [{"required": ["left"]}, {"required": ["right"]}]}
-                                }
-                            ]
-                        }
-                    ]
+                    "properties": {"code": {"const": "field.rule-failed"}, "status": {"const": 422}}
+                }
+            },
+            {
+                "if": {"properties": {"code": {"const": "field.rule-failed"}}},
+                "then": {
+                    "properties": {"status": {"const": 422}}
                 }
             }
         ]
@@ -9210,33 +9552,56 @@ mod problem_contract_tests {
             .with_draft(jsonschema::Draft::Draft202012)
             .compile(&schema)
             .unwrap();
-        let mut problem = problem_example("409", "mutation.conflict", "The write was refused.");
+        let mut problem =
+            problem_example("422", "field.rule-failed", "A field rule was not satisfied.");
         assert!(validator.is_valid(&problem));
-        problem["recordType"] = json!("person");
-        assert!(!validator.is_valid(&problem));
-        problem["fieldId"] = json!("identifier");
+        problem["fieldPath"] = json!("/identifier");
         assert!(validator.is_valid(&problem));
-        problem.as_object_mut().unwrap().remove("fieldId");
-        problem["constraintId"] = json!("chronological");
-        problem["constraintKind"] = json!("compare");
-        problem["left"] = json!("valid-from");
-        assert!(!validator.is_valid(&problem));
-        problem["right"] = json!("valid-to");
+        problem["rule"] = json!("pattern");
+        problem["constraint"] = json!({
+            "recordType": "person",
+            "constraintId": "identifier.pattern",
+            "field": "identifier"
+        });
         assert!(validator.is_valid(&problem));
-        problem["field"] = json!("status");
+        problem["rule"] = json!("compare");
+        problem["constraint"] = json!({
+            "recordType": "person",
+            "constraintId": "chronological",
+            "left": "valid-from"
+        });
         assert!(!validator.is_valid(&problem));
-        problem.as_object_mut().unwrap().remove("left");
-        problem.as_object_mut().unwrap().remove("right");
-        problem["constraintKind"] = json!("vocabulary");
+        problem["constraint"]["right"] = json!("valid-to");
+        assert!(validator.is_valid(&problem));
+        problem["constraint"]["field"] = json!("status");
+        assert!(!validator.is_valid(&problem));
+        problem["rule"] = json!("vocabulary");
+        problem["constraint"] = json!({
+            "recordType": "person",
+            "constraintId": "status-vocab",
+            "field": "status"
+        });
+        assert!(validator.is_valid(&problem));
+        problem["rule"] = json!("required-when");
+        problem["constraint"] = json!({
+            "recordType": "person",
+            "constraintId": "spouse-name.required-when",
+            "field": "spouse-name"
+        });
         assert!(validator.is_valid(&problem));
         problem["code"] = json!("resource.not-found");
         assert!(!validator.is_valid(&problem));
-        problem["code"] = json!("mutation.conflict");
+        problem["code"] = json!("field.rule-failed");
         problem["refusalCode"] = json!("undeclared-refusal");
         assert!(!validator.is_valid(&problem));
         problem.as_object_mut().unwrap().remove("refusalCode");
         problem["recordValue"] = json!("must-not-be-disclosed");
         assert!(!validator.is_valid(&problem));
+
+        let mut conflict = problem_example("409", "mutation.conflict", "The write was refused.");
+        assert!(validator.is_valid(&conflict));
+        conflict["rule"] = json!("pattern");
+        assert!(!validator.is_valid(&conflict));
 
         let mut timer_window = problem_example("400", "request.invalid", "The request is invalid.");
         timer_window["atField"] = json!("activates-at");

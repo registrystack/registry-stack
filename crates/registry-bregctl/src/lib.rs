@@ -2816,6 +2816,8 @@ struct PlanSuccessReport {
     migration: MigrationInspectionSummary,
     timer_previews: Vec<TimerActivationPreview>,
     statistical_release_impacts: Vec<registry_breg::migration::StatisticalReleaseImpact>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    field_rule_impacts: Vec<registry_breg::migration::FieldRuleImpact>,
     open_proposals: Vec<OpenProposalImpact>,
 }
 
@@ -7770,6 +7772,7 @@ fn plan(posture: DeclaredPosture, args: &PlanArgs) -> Result<PlanSuccessReport, 
         migration: outcome.migration,
         timer_previews: outcome.plan.timer_previews,
         statistical_release_impacts: outcome.plan.statistical_release_impacts,
+        field_rule_impacts: outcome.plan.field_rule_impacts,
         open_proposals: outcome.plan.open_proposals,
     })
 }
@@ -8673,6 +8676,23 @@ fn lifecycle_failure(command: &'static str, error: ApplyLifecycleError) -> Failu
                     ),
                     DiagnosticArtifact::DatabaseMigration,
                     SuggestedAction::ReconcileFailedMigration,
+                );
+            }
+            registry_breg::migration::MigrationError::FieldRuleViolations(violations) => {
+                let message = registry_breg::migration::format_field_rule_violations(&violations);
+                let path = violations
+                    .first()
+                    .map(|v| format!("recordTypes[{}].fields[{}].{}", v.record_type, v.field, v.kind))
+                    .unwrap_or_else(|| "recordTypes".to_owned());
+                return source_failure(
+                    command,
+                    diagnostic(
+                        registry_breg::migration::FIELD_RULE_VIOLATIONS_CODE,
+                        &path,
+                        &message,
+                    ),
+                    DiagnosticArtifact::DatabaseMigration,
+                    SuggestedAction::CorrectAuthoringSource,
                 );
             }
             registry_breg::migration::MigrationError::MembershipDuplicateLiveRows {
@@ -15997,6 +16017,27 @@ fn write_plan_success(
                         impact.dataset_id,
                         impact.old_definition_digest,
                         impact.candidate_definition_digest
+                    ),
+                );
+            }
+        }
+        if !report.field_rule_impacts.is_empty() {
+            lines.blank();
+            lines.item("new or changed conditional field rules");
+            for impact in &report.field_rule_impacts {
+                let count = match impact.violating_rows {
+                    Some(n) => format!("{n} violating row(s)"),
+                    None => "table or column not yet present".to_owned(),
+                };
+                let filter_note = match impact.violation_filter.as_deref() {
+                    Some(filter) => format!("; find via $filter={filter}"),
+                    None => String::new(),
+                };
+                lines.item_at(
+                    1,
+                    &format!(
+                        "{}.{} ({}): {count}{filter_note}",
+                        impact.record_type, impact.rule_id, impact.constraint_name
                     ),
                 );
             }

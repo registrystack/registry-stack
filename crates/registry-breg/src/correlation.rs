@@ -128,8 +128,7 @@ pub(crate) struct PublicProblem {
     declared_refusal: Option<(String, String)>,
     guard_reason: Option<String>,
     guard_label: Option<String>,
-    declared_field: Option<(String, String)>,
-    declared_constraint: Option<Box<crate::mutation::RowLocalConstraintViolation>>,
+    field_rule_failure: Option<Box<crate::mutation::FieldRuleFailure>>,
     timer_window_fields: Option<(String, String)>,
     statistical_detail: Option<(&'static str, &'static str)>,
     statistical_message: Option<String>,
@@ -162,8 +161,7 @@ pub(crate) fn problem_response(
         declared_refusal: None,
         guard_reason: None,
         guard_label: None,
-        declared_field: None,
-        declared_constraint: None,
+        field_rule_failure: None,
         timer_window_fields: None,
         statistical_detail: None,
         statistical_message: None,
@@ -215,8 +213,7 @@ pub(crate) fn problem_response_with_field_path(
         declared_refusal: None,
         guard_reason: None,
         guard_label: None,
-        declared_field: None,
-        declared_constraint: None,
+        field_rule_failure: None,
         timer_window_fields: None,
         statistical_detail: None,
         statistical_message: None,
@@ -325,35 +322,105 @@ pub(crate) fn statistics_problem_with_detail(
     response
 }
 
-pub(crate) fn field_pattern_response(entity: String, field: String) -> Response {
-    let mut response = problem_response(
-        StatusCode::CONFLICT,
-        "Conflict",
-        "The field does not conform to its declared storage pattern.",
-        "mutation.conflict",
-    );
-    response
-        .extensions_mut()
-        .get_mut::<PublicProblem>()
-        .expect("problem response carries public metadata")
-        .declared_field = Some((entity, field));
-    response
+pub(crate) fn field_pattern_response(
+    entity: String,
+    field: String,
+    api_name: String,
+) -> Response {
+    let constraint_id = crate::predicate::field_rule_id(&field, "pattern");
+    field_rule_failed_response(Box::new(crate::mutation::FieldRuleFailure {
+        field_path: Some(format!(
+            "/{}",
+            registry_platform_yaml::escape_pointer_segment(&api_name)
+        )),
+        rule: Some("pattern"),
+        constraint: Some(crate::mutation::FieldRuleConstraint {
+            record_type: entity,
+            constraint_id,
+            field: Some(field),
+            left: None,
+            right: None,
+        }),
+    }))
 }
 
 pub(crate) fn row_local_constraint_response(
     violation: Box<crate::mutation::RowLocalConstraintViolation>,
 ) -> Response {
+    let (field_path, rule, constraint) = match *violation {
+        crate::mutation::RowLocalConstraintViolation::Compare {
+            record_type,
+            constraint_id,
+            left,
+            right,
+            field_path,
+        } => (
+            field_path,
+            "compare",
+            crate::mutation::FieldRuleConstraint {
+                record_type,
+                constraint_id,
+                field: None,
+                left: Some(left),
+                right: Some(right),
+            },
+        ),
+        crate::mutation::RowLocalConstraintViolation::IntRange {
+            record_type,
+            constraint_id,
+            field,
+            field_path,
+        } => (
+            field_path,
+            "int-range",
+            crate::mutation::FieldRuleConstraint {
+                record_type,
+                constraint_id,
+                field: Some(field),
+                left: None,
+                right: None,
+            },
+        ),
+        crate::mutation::RowLocalConstraintViolation::Vocabulary {
+            record_type,
+            constraint_id,
+            field,
+            field_path,
+        } => (
+            field_path,
+            "vocabulary",
+            crate::mutation::FieldRuleConstraint {
+                record_type,
+                constraint_id,
+                field: Some(field),
+                left: None,
+                right: None,
+            },
+        ),
+    };
+    field_rule_failed_response(Box::new(crate::mutation::FieldRuleFailure {
+        field_path: Some(field_path),
+        rule: Some(rule),
+        constraint: Some(constraint),
+    }))
+}
+
+pub(crate) fn field_rule_failed_response(
+    failure: Box<crate::mutation::FieldRuleFailure>,
+) -> Response {
+    let code = crate::problem::ProblemCode::FieldRuleFailed;
     let mut response = problem_response(
-        StatusCode::CONFLICT,
-        "Conflict",
-        "The mutation conflicts with current state.",
-        "mutation.conflict",
+        StatusCode::UNPROCESSABLE_ENTITY,
+        code.title(),
+        code.description(),
+        code.code(),
     );
-    response
+    let problem = response
         .extensions_mut()
         .get_mut::<PublicProblem>()
-        .expect("problem response carries public metadata")
-        .declared_constraint = Some(violation);
+        .expect("problem response carries public metadata");
+    problem.field_path = failure.field_path.clone();
+    problem.field_rule_failure = Some(failure);
     response
 }
 
@@ -489,44 +556,30 @@ pub(crate) fn finish_response(
         if let Some(detail) = &problem.statistical_message {
             object.insert("detail".to_owned(), Value::String(detail.clone()));
         }
-        if let Some((entity, field)) = &problem.declared_field {
-            object.insert("recordType".to_owned(), Value::String(entity.clone()));
-            object.insert("fieldId".to_owned(), Value::String(field.clone()));
-        }
-        if let Some(constraint) = &problem.declared_constraint {
-            let constraint = constraint.as_ref();
-            let (record_type, constraint_id, kind) = match constraint {
-                crate::mutation::RowLocalConstraintViolation::Compare {
-                    record_type,
-                    constraint_id,
-                    ..
-                } => (record_type, constraint_id, "compare"),
-                crate::mutation::RowLocalConstraintViolation::IntRange {
-                    record_type,
-                    constraint_id,
-                    ..
-                } => (record_type, constraint_id, "int-range"),
-                crate::mutation::RowLocalConstraintViolation::Vocabulary {
-                    record_type,
-                    constraint_id,
-                    ..
-                } => (record_type, constraint_id, "vocabulary"),
-            };
-            object.insert("recordType".to_owned(), Value::String(record_type.clone()));
-            object.insert(
-                "constraintId".to_owned(),
-                Value::String(constraint_id.clone()),
-            );
-            object.insert("constraintKind".to_owned(), Value::String(kind.to_owned()));
-            match constraint {
-                crate::mutation::RowLocalConstraintViolation::Compare { left, right, .. } => {
-                    object.insert("left".to_owned(), Value::String(left.clone()));
-                    object.insert("right".to_owned(), Value::String(right.clone()));
+        if let Some(failure) = &problem.field_rule_failure {
+            if let Some(rule) = failure.rule {
+                object.insert("rule".to_owned(), Value::String(rule.to_owned()));
+            }
+            if let Some(constraint) = &failure.constraint {
+                let mut map = serde_json::Map::new();
+                map.insert(
+                    "recordType".to_owned(),
+                    Value::String(constraint.record_type.clone()),
+                );
+                map.insert(
+                    "constraintId".to_owned(),
+                    Value::String(constraint.constraint_id.clone()),
+                );
+                if let Some(field) = &constraint.field {
+                    map.insert("field".to_owned(), Value::String(field.clone()));
                 }
-                crate::mutation::RowLocalConstraintViolation::IntRange { field, .. }
-                | crate::mutation::RowLocalConstraintViolation::Vocabulary { field, .. } => {
-                    object.insert("field".to_owned(), Value::String(field.clone()));
+                if let Some(left) = &constraint.left {
+                    map.insert("left".to_owned(), Value::String(left.clone()));
                 }
+                if let Some(right) = &constraint.right {
+                    map.insert("right".to_owned(), Value::String(right.clone()));
+                }
+                object.insert("constraint".to_owned(), Value::Object(map));
             }
         }
         if let Some(alternatives) = &problem.required_filters {

@@ -182,8 +182,17 @@ impl MutationTransaction {
         };
         #[cfg(feature = "postgres-test")]
         authority.wait_after_preflight().await?;
-        let normalized_input =
-            match validate_action_input_with_constraints(&***client, action, input).await {
+        let trusted_now = time::OffsetDateTime::now_utc();
+        let normalized_input = match validate_action_input_with_constraints(
+            &***client,
+            registry,
+            action,
+            input,
+            trusted_now,
+            false,
+        )
+        .await
+        {
                 Ok(input) => input,
                 Err(MutationError::Unavailable) => return Err(MutationError::Unavailable),
                 Err(_) => {
@@ -258,7 +267,6 @@ impl MutationTransaction {
                 }
             };
         let mut candidate = None;
-        let trusted_now = time::OffsetDateTime::now_utc();
         let result = self
             .execute_immediate_action_after_attempt(
                 client,
@@ -337,6 +345,7 @@ impl MutationTransaction {
                     | MutationError::InvalidTimerWindow { .. }
                     | MutationError::FieldPatternViolation { .. }
                     | MutationError::RowLocalConstraintViolation(_)
+                    | MutationError::FieldRuleFailed(_)
                     | MutationError::TimerGenerationUnsupported => Ok(
                         TimerActionDisposition::Refused(TimerRefusalOutcome::DeclaredRefusal),
                     ),
@@ -586,8 +595,20 @@ impl MutationTransaction {
             ActionRouteKind::Invoke,
         )?;
         validate_action_claims(action, claims, Operation::Invoke)?;
-        let normalized_input =
-            validate_action_input_with_constraints(&***client, action, input.input).await?;
+        let trusted_now = time::OffsetDateTime::now_utc();
+        let normalized_input = validate_action_input_with_constraints(
+            &***client,
+            registry,
+            action,
+            input.input,
+            trusted_now,
+            super::action_profile_discloses_derived_rules(
+                registry,
+                action,
+                claims.access_profile(),
+            ),
+        )
+        .await?;
         validate_precondition_set(action, &input.preconditions)?;
         let attachments = input.attachments;
         validate_action_attachments(action, &attachments)?;
@@ -626,7 +647,6 @@ impl MutationTransaction {
             None
         };
         let mut candidate = None;
-        let trusted_now = time::OffsetDateTime::now_utc();
         let application_id = Uuid::new_v4();
         let mut retryable_attempts = 0;
         let result = loop {
@@ -1300,8 +1320,16 @@ impl MutationTransaction {
                 "The declared principal's grant does not authorize this invocation.",
             );
         }
-        let normalized_input =
-            match validate_action_input_with_constraints(&***client, action, input_values).await {
+        let normalized_input = match validate_action_input_with_constraints(
+            &***client,
+            registry,
+            action,
+            input_values,
+            time::OffsetDateTime::now_utc(),
+            false,
+        )
+        .await
+        {
                 Ok(input) => input,
                 Err(MutationError::Unavailable) => return Err(UncertainApply),
                 Err(_) => {
@@ -3440,14 +3468,25 @@ impl ActionClaimExt for ActionClaimContext {
     }
 }
 
-/// Type-check the declared inputs before applying database-backed constraints.
+/// Type-check the declared inputs before applying database-backed constraints
+/// and conditional field rules.
 async fn validate_action_input_with_constraints(
     client: &(impl tokio_postgres::GenericClient + Sync),
+    registry: &CompiledRegistry,
     action: &CompiledAction,
     input: Map<String, Value>,
+    trusted_now: time::OffsetDateTime,
+    disclose_derived_rules: bool,
 ) -> Result<ActionInputs, MutationError> {
     let input = validate_action_input(action, input)?;
     super::check_action_input_constraints(client, action, &input).await?;
+    super::check_action_input_field_rules(
+        action,
+        registry,
+        &input,
+        trusted_now,
+        disclose_derived_rules,
+    )?;
     Ok(input)
 }
 
@@ -4523,8 +4562,20 @@ impl MutationTransaction {
             ActionRouteKind::Invoke,
         )?;
         validate_action_claims(action, claims, Operation::Invoke)?;
-        let normalized =
-            validate_action_input_with_constraints(&***client, action, input.input).await?;
+        let trusted_now = time::OffsetDateTime::now_utc();
+        let normalized = validate_action_input_with_constraints(
+            &***client,
+            registry,
+            action,
+            input.input,
+            trusted_now,
+            super::action_profile_discloses_derived_rules(
+                registry,
+                action,
+                claims.access_profile(),
+            ),
+        )
+        .await?;
         validate_precondition_set(action, &input.preconditions)?;
         // Compilation refuses record attachment slots on Evidence Actions.
         if !input.attachments.is_empty() {
@@ -4603,7 +4654,6 @@ impl MutationTransaction {
             check_current_action_grant(claims)?;
             return Ok(Err(outcome));
         }
-        let trusted_now = time::OffsetDateTime::now_utc();
         let reserved_creates = reserve_action_create_ids(action)?;
         // Commit Evidence governs the write. Only Evidence available to the
         // Plan itself makes its candidate dependent on external values.

@@ -1307,7 +1307,7 @@ fn fixture_tooling_handler_refusals_and_negative_inputs_use_the_compiled_contrac
             "recordType: register\n      fieldId: register-code",
         ),
         source.replace(
-            "status: 409\n      problemCode: mutation.conflict\n      recordType:",
+            "status: 422\n      problemCode: field.rule-failed\n      recordType:",
             "status: 400\n      problemCode: request.invalid\n      recordType:",
         ),
         source.replace("      refusalCode: blank-name\n", ""),

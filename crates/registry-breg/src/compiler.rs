@@ -251,7 +251,7 @@ pub fn compile_project_with_assets(
 /// Reconstruct the schema of a verified predecessor for migration rehearsal.
 /// A v0.51.0 package can declare writable references without target grants.
 /// A v0.52.0 package can carry an undeclared notification hook profile name.
-#[cfg(feature = "tooling")]
+#[cfg(all(feature = "tooling", feature = "runtime"))]
 pub(crate) fn compile_verified_predecessor_for_rehearsal(
     project: &RegistryProject,
     modules: &[RegistryModule],
@@ -269,7 +269,7 @@ pub(crate) fn compile_verified_predecessor_for_rehearsal(
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SourceRules {
     Current,
-    #[cfg(feature = "tooling")]
+    #[cfg(all(feature = "tooling", feature = "runtime"))]
     VerifiedPredecessor,
 }
 
@@ -5237,6 +5237,108 @@ fn validate_entity_fields(
             ));
         }
     }
+    validate_record_field_rules(entity, errors);
+}
+
+fn validate_record_field_rules(entity: &EntitySource, errors: &mut Vec<Diagnostic>) {
+    let has_any = entity
+        .fields
+        .iter()
+        .any(|field| field.required_when.is_some() || field.allowed_when.is_some());
+    if !has_any {
+        return;
+    }
+
+    let mut rule_fields = BTreeMap::new();
+    let mut stored_ids = BTreeSet::new();
+    let mut derived_ids = BTreeSet::new();
+    for field in &entity.fields {
+        stored_ids.insert(field.id.as_str());
+        rule_fields.insert(
+            field.id.clone(),
+            CompiledField {
+                id: field.id.clone(),
+                field_type: field.field_type.clone(),
+                required: field.required || field.generate.is_some(),
+                classification: field.classification,
+                valid_time_role: field.valid_time_role,
+                physical_name: String::new(),
+                pattern: field.pattern.clone(),
+                encryption: field.encrypted.then_some(CompiledFieldEncryption {
+                    blind_index: None,
+                }),
+                generate: None,
+                required_when: field.required_when.clone(),
+                allowed_when: field.allowed_when.clone(),
+                display: field.display(),
+                relationship: field.relationship.clone(),
+            },
+        );
+    }
+    for derived in &entity.derived {
+        for field in &derived.fields {
+            derived_ids.insert(field.id.clone());
+            rule_fields.entry(field.id.clone()).or_insert_with(|| CompiledField {
+                id: field.id.clone(),
+                field_type: field.field_type.clone(),
+                required: false,
+                classification: field.classification,
+                valid_time_role: None,
+                physical_name: String::new(),
+                pattern: None,
+                encryption: None,
+                generate: None,
+                required_when: None,
+                allowed_when: None,
+                display: field.display(),
+                relationship: None,
+            });
+        }
+    }
+
+    let mut rules: Vec<(&str, &str, &registry_platform_predicate::PredicateExpr)> = Vec::new();
+    for field in &entity.fields {
+        for (kind, expr) in [
+            ("requiredWhen", field.required_when.as_ref()),
+            ("allowedWhen", field.allowed_when.as_ref()),
+        ] {
+            let Some(expr) = expr else {
+                continue;
+            };
+            let path = format!(
+                "recordTypes[id={}].fields[id={}].{kind}",
+                entity.id, field.id
+            );
+            if field.required {
+                errors.push(Diagnostic::error(
+                    "breg.field-rule.required-conflict",
+                    &path,
+                    &format!(
+                        "field `{}` declares `required: true` and cannot also declare `{kind}`: remove `required: true` or `{kind}`",
+                        field.id
+                    ),
+                ));
+            }
+            crate::predicate::check_record_field_rule(
+                expr,
+                &rule_fields,
+                &derived_ids,
+                &path,
+                errors,
+            );
+            rules.push((field.id.as_str(), kind, expr));
+        }
+    }
+    crate::predicate::site::check_field_rule_cycles(
+        rules,
+        &stored_ids,
+        |owner, kind| {
+            format!("recordTypes[id={}].fields[id={}].{kind}", entity.id, owner)
+        },
+        |owner| format!("recordTypes[id={}].fields[id={owner}]", entity.id),
+        "field",
+        errors,
+    );
 }
 
 fn validate_generated_identifier(
@@ -8291,6 +8393,8 @@ fn compile_entities(
                     physical_name: physical,
                     encryption,
                     generate,
+                    required_when: field.required_when,
+                    allowed_when: field.allowed_when,
                 },
             );
         }
@@ -8465,6 +8569,26 @@ fn compile_entities(
                 constraint_names.insert(
                     format!("pattern:{}", field.id),
                     crate::generated_ddl::field_pattern_constraint_name(&source.id, &field.id),
+                );
+            }
+            if field.required_when.is_some() {
+                constraint_names.insert(
+                    format!("field-rule:{}:required-when", field.id),
+                    crate::predicate::site::field_rule_constraint_name(
+                        &source.id,
+                        &field.id,
+                        "required-when",
+                    ),
+                );
+            }
+            if field.allowed_when.is_some() {
+                constraint_names.insert(
+                    format!("field-rule:{}:allowed-when", field.id),
+                    crate::predicate::site::field_rule_constraint_name(
+                        &source.id,
+                        &field.id,
+                        "allowed-when",
+                    ),
                 );
             }
             if matches!(field.field_type, FieldTypeSource::Reference { .. }) {
@@ -10169,6 +10293,24 @@ fn record_definition_revision(
                     .insert(
                         "generate".to_owned(),
                         serde_json::to_value(generate).expect("generation source serializes"),
+                    );
+            }
+            if let Some(required_when) = &field.required_when {
+                definition
+                    .as_object_mut()
+                    .expect("field definition is an object")
+                    .insert(
+                        "requiredWhen".to_owned(),
+                        crate::predicate::site::canonical_predicate_value(required_when),
+                    );
+            }
+            if let Some(allowed_when) = &field.allowed_when {
+                definition
+                    .as_object_mut()
+                    .expect("field definition is an object")
+                    .insert(
+                        "allowedWhen".to_owned(),
+                        crate::predicate::site::canonical_predicate_value(allowed_when),
                     );
             }
             (&field.id, definition)

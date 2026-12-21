@@ -49,6 +49,24 @@ pub(crate) fn render(value: &Value, lines: &mut Lines) -> bool {
     true
 }
 
+fn field_rules(id: &str, value: &Value, keys: &[(&str, bool)], depth: usize, lines: &mut Lines) {
+    for &(key, is_required) in keys {
+        let Some(raw) = value.get(key).filter(|v| !v.is_null()) else {
+            continue;
+        };
+        let description =
+            match serde_json::from_value::<registry_platform_predicate::PredicateExpr>(raw.clone())
+            {
+                Ok(expr) if is_required => {
+                    registry_platform_predicate::explain_required_when(id, &expr)
+                }
+                Ok(expr) => registry_platform_predicate::explain_allowed_when(id, &expr),
+                Err(_) => format!("{id} {key}: {raw}"),
+            };
+        lines.listed(depth, &description);
+    }
+}
+
 fn model(value: &Value, lines: &mut Lines) {
     lines.heading(&format!("Registry {}:", text(&value["registryId"])));
     for record in items(&value["recordTypes"]) {
@@ -76,6 +94,13 @@ fn model(value: &Value, lines: &mut Lines) {
                         "optional"
                     }
                 ),
+            );
+            field_rules(
+                text(&field["id"]),
+                field,
+                &[("requiredWhen", true), ("allowedWhen", false)],
+                3,
+                lines,
             );
         }
         for (id, relation) in record["relationships"].as_object().into_iter().flatten() {
@@ -111,6 +136,20 @@ pub(crate) fn actions(value: &Value, lines: &mut Lines) {
             text(&action["execution"]["mode"])
         ));
         lines.pairs_at(2, &[("inputs", names(&action["inputs"], "id"))]);
+        for input in items(&action["inputs"]) {
+            field_rules(
+                text(&input["id"]),
+                input,
+                &[
+                    ("requiredWhen", true),
+                    ("allowedWhen", false),
+                    ("derivedRequiredWhen", true),
+                    ("derivedAllowedWhen", false),
+                ],
+                3,
+                lines,
+            );
+        }
         let plan = &action["plan"];
         if plan["type"] == "scripted" {
             let action_plan = &plan["actionPlan"];
@@ -1003,6 +1042,104 @@ mod tests {
             stated_lines
                 .iter()
                 .all(|line| line.ends_with(expected_suffix)),
+            "{rendered}"
+        );
+    }
+
+    #[test]
+    fn model_summary_prints_field_rules_in_plain_words() {
+        let value = json!({
+            "kind": "BRegModelExplanation",
+            "registryId": "persons",
+            "recordTypes": [{
+                "id": "person",
+                "apiName": "person",
+                "mutationMode": "direct",
+                "classification": "personal",
+                "fields": [
+                    {
+                        "id": "spouse-name",
+                        "classification": "personal",
+                        "required": false,
+                        "requiredWhen": {
+                            "field": "marital-status",
+                            "in": ["married", "civil-partnership"]
+                        }
+                    },
+                    {
+                        "id": "date-of-death",
+                        "classification": "personal",
+                        "required": false,
+                        "allowedWhen": {
+                            "field": "vital-status",
+                            "equals": "deceased"
+                        }
+                    },
+                    {
+                        "id": "plain-field",
+                        "classification": "public",
+                        "required": true
+                    }
+                ]
+            }],
+            "actions": [],
+            "statisticalDatasets": []
+        });
+        let mut lines = Lines::new();
+        model(&value, &mut lines);
+        let rendered = lines.finish();
+        assert!(
+            rendered.contains(
+                "spouse-name is required when marital-status is married or civil-partnership"
+            ),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("date-of-death must be empty unless vital-status is deceased"),
+            "{rendered}"
+        );
+        assert!(rendered.contains("plain-field: public, required"), "{rendered}");
+    }
+
+    #[test]
+    fn action_summary_prints_input_rules_in_plain_words() {
+        let value = json!([{
+            "id": "record-marriage",
+            "execution": { "mode": "immediate" },
+            "inputs": [
+                {
+                    "id": "spouse-name",
+                    "requiredWhen": { "field": "marital-status", "equals": "married" },
+                    "allowedWhen": { "field": "marital-status", "in": ["married", "civil-partnership"] }
+                },
+                {
+                    "id": "termination-reason",
+                    "derivedRequiredWhen": { "field": "status", "equals": "terminated" },
+                    "derivedAllowedWhen": { "field": "status", "equals": "terminated" }
+                }
+            ],
+            "plan": { "effects": [] },
+            "permissions": []
+        }]);
+        let mut lines = Lines::new();
+        actions(&value, &mut lines);
+        let rendered = lines.finish();
+        assert!(
+            rendered.contains("spouse-name is required when marital-status is married"),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains(
+                "spouse-name must be empty unless marital-status is married or civil-partnership"
+            ),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("termination-reason is required when status is terminated"),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("termination-reason must be empty unless status is terminated"),
             "{rendered}"
         );
     }

@@ -2883,9 +2883,15 @@ pub enum MutationError {
     #[error("the timer Action would arm another generation")]
     TimerGenerationUnsupported,
     #[error("field does not conform to its declared storage pattern")]
-    FieldPatternViolation { entity_id: String, field_id: String },
+    FieldPatternViolation {
+        entity_id: String,
+        field_id: String,
+        api_name: String,
+    },
     #[error("mutation violates a declared row-local constraint")]
     RowLocalConstraintViolation(Box<RowLocalConstraintViolation>),
+    #[error("a field rule was not satisfied")]
+    FieldRuleFailed(Box<FieldRuleFailure>),
     #[error("field-encryption key state is unavailable for this operation")]
     FieldEncryptionUnavailable,
     /// A durable ingestion run refused the chunk under its own invariants.
@@ -2996,6 +3002,7 @@ impl MutationError {
             | Self::TimerGenerationUnsupported
             | Self::FieldPatternViolation { .. }
             | Self::RowLocalConstraintViolation(_)
+            | Self::FieldRuleFailed(_)
             | Self::FieldEncryptionUnavailable
             | Self::IngestionRefusal(_)
             | Self::MigrationLockHeld
@@ -3058,17 +3065,43 @@ pub enum RowLocalConstraintViolation {
         constraint_id: String,
         left: String,
         right: String,
+        field_path: String,
     },
     IntRange {
         record_type: String,
         constraint_id: String,
         field: String,
+        field_path: String,
     },
     Vocabulary {
         record_type: String,
         constraint_id: String,
         field: String,
+        field_path: String,
     },
+}
+
+/// Value-free refusal details for `422 field.rule-failed`.
+///
+/// When disclosure is withheld (for example, an Action or Proposal intake
+/// profile that cannot read every field referenced by the rule), `rule` and
+/// `constraint` stay `None` and `field_path` is present only when an Action
+/// input maps to the governed field.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FieldRuleFailure {
+    pub field_path: Option<String>,
+    pub rule: Option<&'static str>,
+    pub constraint: Option<FieldRuleConstraint>,
+}
+
+/// Constraint locator carried inside a disclosed `422 field.rule-failed` problem.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FieldRuleConstraint {
+    pub record_type: String,
+    pub constraint_id: String,
+    pub field: Option<String>,
+    pub left: Option<String>,
+    pub right: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -5039,6 +5072,137 @@ async fn check_action_input_constraints(
     Ok(())
 }
 
+/// Evaluate conditional `requiredWhen` / `allowedWhen` rules declared or derived
+/// on Action inputs using the unified two-valued predicate evaluator.
+pub(crate) fn action_profile_discloses_derived_rules(
+    registry: &CompiledRegistry,
+    action: &CompiledAction,
+    access_profile: &str,
+) -> bool {
+    if action.handler.is_some() {
+        return false;
+    }
+    for effect in &action.effects {
+        let Some(entity) = registry.entities().get(&effect.target.entity_id) else {
+            return false;
+        };
+        let profile = entity.access_profiles.get(access_profile);
+        for field in entity.fields.values() {
+            for (_, expr) in field.field_rules() {
+                let readable = profile.is_some_and(|p| {
+                    (p.operations.contains(&Operation::Get)
+                        || p.operations.contains(&Operation::List))
+                        && p.readable_fields.contains(&field.id)
+                        && expr.subjects().iter().all(|s| p.readable_fields.contains(s))
+                });
+                if !readable {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
+pub(crate) fn check_action_input_field_rules(
+    action: &CompiledAction,
+    registry: &CompiledRegistry,
+    inputs: &Map<String, Value>,
+    trusted_now: time::OffsetDateTime,
+    disclose_derived_rules: bool,
+) -> Result<(), MutationError> {
+    use registry_platform_predicate::{
+        allowed_when_satisfied, required_when_satisfied, CheckedPredicate, EvalContext,
+    };
+
+    let has_rules = action.inputs.iter().any(|input| {
+        input.required_when.is_some()
+            || input.allowed_when.is_some()
+            || input.derived_required_when.is_some()
+            || input.derived_allowed_when.is_some()
+    });
+    if !has_rules {
+        return Ok(());
+    }
+
+    let subject_types = action
+        .inputs
+        .iter()
+        .map(|input| {
+            (
+                input.id.clone(),
+                crate::predicate::breg_neutral_type(&input.field_type),
+            )
+        })
+        .collect::<BTreeMap<_, _>>();
+    let needs_today = action.inputs.iter().any(|input| {
+        [
+            input.required_when.as_ref(),
+            input.allowed_when.as_ref(),
+            input.derived_required_when.as_ref(),
+            input.derived_allowed_when.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+        .any(|expr| expr.uses_today())
+    });
+    let ctx = if needs_today {
+        let today = crate::predicate::registry_local_date(registry, trusted_now)
+            .ok_or(MutationError::Unavailable)?;
+        EvalContext::with_today(today)
+    } else {
+        EvalContext::empty()
+    };
+
+    let make_checked = |expr: &registry_platform_predicate::PredicateExpr| CheckedPredicate {
+        expr: expr.clone(),
+        subject_types: subject_types.clone(),
+        referenced_subjects: expr.subjects(),
+        referenced_inputs: expr.inputs(),
+        uses_today: expr.uses_today(),
+    };
+    let refuse = |input: &crate::model::CompiledActionInput, rule: Option<&'static str>| {
+        MutationError::FieldRuleFailed(Box::new(FieldRuleFailure {
+            field_path: Some(format!(
+                "/{}",
+                registry_platform_yaml::escape_pointer_segment(&input.api_name)
+            )),
+            rule,
+            constraint: None,
+        }))
+    };
+
+    for input in &action.inputs {
+        if let Some(expr) = &input.required_when {
+            if !required_when_satisfied(&make_checked(expr), &input.id, inputs, &ctx) {
+                return Err(refuse(input, Some("required-when")));
+            }
+        }
+        if let Some(expr) = &input.allowed_when {
+            if !allowed_when_satisfied(&make_checked(expr), &input.id, inputs, &ctx) {
+                return Err(refuse(input, Some("allowed-when")));
+            }
+        }
+        if let Some(expr) = &input.derived_required_when {
+            if !required_when_satisfied(&make_checked(expr), &input.id, inputs, &ctx) {
+                return Err(refuse(
+                    input,
+                    disclose_derived_rules.then_some("required-when"),
+                ));
+            }
+        }
+        if let Some(expr) = &input.derived_allowed_when {
+            if !allowed_when_satisfied(&make_checked(expr), &input.id, inputs, &ctx) {
+                return Err(refuse(
+                    input,
+                    disclose_derived_rules.then_some("allowed-when"),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Whether `value` written to `field_id` is a link key an external view could
 /// not send to its source. Proposal preparation and action input apply it
 /// beside the type check, so a malformed key is refused before anything is
@@ -5239,10 +5403,62 @@ fn map_field_database_error(
                             &entity.id, &field.id,
                         )
                 {
+                    let api_name = entity
+                        .api_field_name(&field.id)
+                        .unwrap_or(&field.id)
+                        .to_owned();
                     return MutationError::FieldPatternViolation {
                         entity_id: entity.id.clone(),
                         field_id: field.id.clone(),
+                        api_name,
                     };
+                }
+                for (kind, expr) in [
+                    ("required-when", field.required_when.as_ref()),
+                    ("allowed-when", field.allowed_when.as_ref()),
+                ] {
+                    let Some(expr) = expr else {
+                        continue;
+                    };
+                    if constraint
+                        == crate::predicate::field_rule_constraint_name(
+                            &entity.id, &field.id, kind,
+                        )
+                    {
+                        let disclose_rule = matches!(
+                            disclosure,
+                            Some(ConstraintDisclosure::DeclaredFields {
+                                readable_fields, ..
+                            }) if readable_fields.contains(&field.id)
+                                && expr.subjects().iter().all(|s| readable_fields.contains(s))
+                        );
+                        let failure = if disclose_rule {
+                            let api_name = entity.api_field_name(&field.id).unwrap_or(&field.id);
+                            FieldRuleFailure {
+                                field_path: Some(format!(
+                                    "/{}",
+                                    registry_platform_yaml::escape_pointer_segment(api_name)
+                                )),
+                                rule: Some(kind),
+                                constraint: Some(FieldRuleConstraint {
+                                    record_type: entity.id.clone(),
+                                    constraint_id: crate::predicate::field_rule_id(
+                                        &field.id, kind,
+                                    ),
+                                    field: Some(field.id.clone()),
+                                    left: None,
+                                    right: None,
+                                }),
+                            }
+                        } else {
+                            FieldRuleFailure {
+                                field_path: None,
+                                rule: None,
+                                constraint: None,
+                            }
+                        };
+                        return MutationError::FieldRuleFailed(Box::new(failure));
+                    }
                 }
             }
             if let Some(ConstraintDisclosure::DeclaredFields {
@@ -5262,29 +5478,44 @@ fn map_field_database_error(
                             if readable_fields.contains(left)
                                 && readable_fields.contains(right) =>
                         {
+                            let api_name = entity.api_field_name(left).unwrap_or(left);
                             Some(RowLocalConstraintViolation::Compare {
                                 record_type: entity.id.clone(),
                                 constraint_id: constraint_id.clone(),
                                 left: left.clone(),
                                 right: right.clone(),
+                                field_path: format!(
+                                    "/{}",
+                                    registry_platform_yaml::escape_pointer_segment(api_name)
+                                ),
                             })
                         }
                         crate::contract::ConstraintSource::IntRange { field, .. }
                             if readable_fields.contains(field) =>
                         {
+                            let api_name = entity.api_field_name(field).unwrap_or(field);
                             Some(RowLocalConstraintViolation::IntRange {
                                 record_type: entity.id.clone(),
                                 constraint_id: constraint_id.clone(),
                                 field: field.clone(),
+                                field_path: format!(
+                                    "/{}",
+                                    registry_platform_yaml::escape_pointer_segment(api_name)
+                                ),
                             })
                         }
                         crate::contract::ConstraintSource::Vocabulary { field, .. }
                             if readable_fields.contains(field) =>
                         {
+                            let api_name = entity.api_field_name(field).unwrap_or(field);
                             Some(RowLocalConstraintViolation::Vocabulary {
                                 record_type: entity.id.clone(),
                                 constraint_id: constraint_id.clone(),
                                 field: field.clone(),
+                                field_path: format!(
+                                    "/{}",
+                                    registry_platform_yaml::escape_pointer_segment(api_name)
+                                ),
                             })
                         }
                         crate::contract::ConstraintSource::Unique { .. }
@@ -5295,6 +5526,18 @@ fn map_field_database_error(
                     };
                     if let Some(violation) = violation {
                         return MutationError::RowLocalConstraintViolation(Box::new(violation));
+                    }
+                    if matches!(
+                        declared,
+                        crate::contract::ConstraintSource::Compare { .. }
+                            | crate::contract::ConstraintSource::IntRange { .. }
+                            | crate::contract::ConstraintSource::Vocabulary { .. }
+                    ) {
+                        return MutationError::FieldRuleFailed(Box::new(FieldRuleFailure {
+                            field_path: None,
+                            rule: None,
+                            constraint: None,
+                        }));
                     }
                 }
             }

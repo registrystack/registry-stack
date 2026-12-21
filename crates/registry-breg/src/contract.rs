@@ -3669,6 +3669,12 @@ pub struct ActionInputSource {
     pub pattern: Option<String>,
     #[serde(default)]
     pub required: bool,
+    /// Predicate that makes this action input required when true.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub required_when: Option<registry_platform_predicate::PredicateExpr>,
+    /// Predicate that restricts when this action input may carry a non-null value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowed_when: Option<registry_platform_predicate::PredicateExpr>,
     pub classification: Classification,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(
@@ -3711,6 +3717,8 @@ impl<'de> Deserialize<'de> for ActionInputSource {
             field_type,
             pattern: raw.pattern,
             required: raw.required,
+            required_when: raw.required_when,
+            allowed_when: raw.allowed_when,
             classification: raw.classification,
             label: raw.label,
             description: raw.description,
@@ -3984,6 +3992,12 @@ pub struct FieldSource {
     pub field_type: FieldTypeSource,
     #[serde(default)]
     pub required: bool,
+    /// Predicate that makes this field required when true.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub required_when: Option<registry_platform_predicate::PredicateExpr>,
+    /// Predicate that restricts when this field may carry a non-null value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowed_when: Option<registry_platform_predicate::PredicateExpr>,
     /// Native PostgreSQL ARE expression for a persisted string/text value.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pattern: Option<String>,
@@ -4054,6 +4068,10 @@ struct BooleanFieldSourceSchema {
     field_type: BooleanFieldKindSchema,
     #[serde(default)]
     required: bool,
+    #[serde(default)]
+    required_when: Option<registry_platform_predicate::PredicateExpr>,
+    #[serde(default)]
+    allowed_when: Option<registry_platform_predicate::PredicateExpr>,
     classification: Classification,
     #[serde(default)]
     valid_time_role: Option<ValidTimeRole>,
@@ -4072,6 +4090,10 @@ struct StringFieldSourceSchema {
     field_type: StringFieldKindSchema,
     #[serde(default)]
     required: bool,
+    #[serde(default)]
+    required_when: Option<registry_platform_predicate::PredicateExpr>,
+    #[serde(default)]
+    allowed_when: Option<registry_platform_predicate::PredicateExpr>,
     classification: Classification,
     #[serde(default)]
     valid_time_role: Option<ValidTimeRole>,
@@ -4104,6 +4126,10 @@ struct TextFieldSourceSchema {
     field_type: TextFieldKindSchema,
     #[serde(default)]
     required: bool,
+    #[serde(default)]
+    required_when: Option<registry_platform_predicate::PredicateExpr>,
+    #[serde(default)]
+    allowed_when: Option<registry_platform_predicate::PredicateExpr>,
     classification: Classification,
     #[serde(default)]
     valid_time_role: Option<ValidTimeRole>,
@@ -4131,6 +4157,10 @@ struct Int64FieldSourceSchema {
     field_type: Int64FieldKindSchema,
     #[serde(default)]
     required: bool,
+    #[serde(default)]
+    required_when: Option<registry_platform_predicate::PredicateExpr>,
+    #[serde(default)]
+    allowed_when: Option<registry_platform_predicate::PredicateExpr>,
     classification: Classification,
     #[serde(default)]
     valid_time_role: Option<ValidTimeRole>,
@@ -4149,6 +4179,10 @@ struct DecimalFieldSourceSchema {
     field_type: DecimalFieldKindSchema,
     #[serde(default)]
     required: bool,
+    #[serde(default)]
+    required_when: Option<registry_platform_predicate::PredicateExpr>,
+    #[serde(default)]
+    allowed_when: Option<registry_platform_predicate::PredicateExpr>,
     classification: Classification,
     #[serde(default)]
     valid_time_role: Option<ValidTimeRole>,
@@ -4179,6 +4213,10 @@ struct DateFieldSourceSchema {
     field_type: DateFieldKindSchema,
     #[serde(default)]
     required: bool,
+    #[serde(default)]
+    required_when: Option<registry_platform_predicate::PredicateExpr>,
+    #[serde(default)]
+    allowed_when: Option<registry_platform_predicate::PredicateExpr>,
     classification: Classification,
     #[serde(default)]
     valid_time_role: Option<ValidTimeRole>,
@@ -4201,6 +4239,10 @@ struct TimestampFieldSourceSchema {
     field_type: TimestampFieldKindSchema,
     #[serde(default)]
     required: bool,
+    #[serde(default)]
+    required_when: Option<registry_platform_predicate::PredicateExpr>,
+    #[serde(default)]
+    allowed_when: Option<registry_platform_predicate::PredicateExpr>,
     classification: Classification,
     #[serde(default)]
     valid_time_role: Option<ValidTimeRole>,
@@ -4219,6 +4261,10 @@ struct UuidFieldSourceSchema {
     field_type: UuidFieldKindSchema,
     #[serde(default)]
     required: bool,
+    #[serde(default)]
+    required_when: Option<registry_platform_predicate::PredicateExpr>,
+    #[serde(default)]
+    allowed_when: Option<registry_platform_predicate::PredicateExpr>,
     classification: Classification,
     #[serde(default)]
     valid_time_role: Option<ValidTimeRole>,
@@ -4237,6 +4283,10 @@ struct VocabularyCodeFieldSourceSchema {
     field_type: VocabularyCodeFieldKindSchema,
     #[serde(default)]
     required: bool,
+    #[serde(default)]
+    required_when: Option<registry_platform_predicate::PredicateExpr>,
+    #[serde(default)]
+    allowed_when: Option<registry_platform_predicate::PredicateExpr>,
     classification: Classification,
     #[serde(default)]
     valid_time_role: Option<ValidTimeRole>,
@@ -4258,6 +4308,10 @@ struct ReferenceFieldSourceSchema {
     field_type: ReferenceFieldKindSchema,
     #[serde(default)]
     required: bool,
+    #[serde(default)]
+    required_when: Option<registry_platform_predicate::PredicateExpr>,
+    #[serde(default)]
+    allowed_when: Option<registry_platform_predicate::PredicateExpr>,
     classification: Classification,
     #[serde(default)]
     valid_time_role: Option<ValidTimeRole>,
@@ -4279,6 +4333,10 @@ struct Crs84PointFieldSourceSchema {
     field_type: Crs84PointFieldKindSchema,
     #[serde(default)]
     required: bool,
+    #[serde(default)]
+    required_when: Option<registry_platform_predicate::PredicateExpr>,
+    #[serde(default)]
+    allowed_when: Option<registry_platform_predicate::PredicateExpr>,
     classification: Classification,
     #[serde(default)]
     valid_time_role: Option<ValidTimeRole>,
@@ -4301,6 +4359,10 @@ struct Crs84PolygonFieldSourceSchema {
     field_type: Crs84PolygonFieldKindSchema,
     #[serde(default)]
     required: bool,
+    #[serde(default)]
+    required_when: Option<registry_platform_predicate::PredicateExpr>,
+    #[serde(default)]
+    allowed_when: Option<registry_platform_predicate::PredicateExpr>,
     classification: Classification,
     #[serde(default)]
     valid_time_role: Option<ValidTimeRole>,
@@ -4326,6 +4388,10 @@ struct StructuredFieldSourceSchema {
     field_type: StructuredFieldKindSchema,
     #[serde(default)]
     required: bool,
+    #[serde(default)]
+    required_when: Option<registry_platform_predicate::PredicateExpr>,
+    #[serde(default)]
+    allowed_when: Option<registry_platform_predicate::PredicateExpr>,
     classification: Classification,
     #[serde(default)]
     valid_time_role: Option<ValidTimeRole>,
@@ -4507,6 +4573,8 @@ impl<'de> Deserialize<'de> for FieldSource {
             api_name: raw.api_name,
             field_type,
             required: raw.required,
+            required_when: raw.required_when,
+            allowed_when: raw.allowed_when,
             pattern: raw.pattern,
             classification: raw.classification,
             valid_time_role: raw.valid_time_role,
@@ -4555,6 +4623,8 @@ impl<'de> Deserialize<'de> for DerivedFieldSource {
     {
         let raw = RawFieldSource::deserialize(deserializer)?;
         if raw.required
+            || raw.required_when.is_some()
+            || raw.allowed_when.is_some()
             || raw.valid_time_role.is_some()
             || raw.pattern.is_some()
             || raw.encrypted.is_some()
@@ -4562,8 +4632,8 @@ impl<'de> Deserialize<'de> for DerivedFieldSource {
             || raw.generate.is_some()
         {
             return Err(Invalid::expected(
-                "a derived field without required, validTimeRole, pattern, encrypted, lookup, or generate",
-                "Remove required, validTimeRole, pattern, encrypted, lookup, and generate from the derived \
+                "a derived field without required, requiredWhen, allowedWhen, validTimeRole, pattern, encrypted, lookup, or generate",
+                "Remove required, requiredWhen, allowedWhen, validTimeRole, pattern, encrypted, lookup, and generate from the derived \
                  field.",
             )
             .into_error());
@@ -4744,6 +4814,10 @@ struct RawFieldSource {
     kind: RawFieldKind,
     #[serde(default)]
     required: bool,
+    #[serde(default)]
+    required_when: Option<registry_platform_predicate::PredicateExpr>,
+    #[serde(default)]
+    allowed_when: Option<registry_platform_predicate::PredicateExpr>,
     classification: Classification,
     #[serde(default)]
     valid_time_role: Option<ValidTimeRole>,
@@ -5251,6 +5325,8 @@ impl<'de> Deserialize<'de> for FieldTypeSource {
             target: raw.target,
             on_delete: raw.on_delete,
             pattern: None,
+            required_when: None,
+            allowed_when: None,
             encrypted: None,
             lookup: None,
             generate: None,

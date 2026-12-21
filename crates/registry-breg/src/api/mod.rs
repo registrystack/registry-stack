@@ -6180,6 +6180,9 @@ fn filtered_schema(
                 .is_some_and(|field| readable_api_names.contains(field))
         });
     }
+    object.remove("allOf");
+    object.remove("x-registry-serverChecked");
+    crate::artifacts::apply_entity_field_rules_schema(&mut schema, entity, Some(readable_fields));
     Some(schema)
 }
 
@@ -7346,9 +7349,13 @@ fn mutation_problem_response(error: MutationError) -> Response {
         MutationError::FieldPatternViolation {
             entity_id,
             field_id,
-        } => crate::correlation::field_pattern_response(entity_id, field_id),
+            api_name,
+        } => crate::correlation::field_pattern_response(entity_id, field_id, api_name),
         MutationError::RowLocalConstraintViolation(violation) => {
             crate::correlation::row_local_constraint_response(violation)
+        }
+        MutationError::FieldRuleFailed(failure) => {
+            crate::correlation::field_rule_failed_response(failure)
         }
         MutationError::FieldEncryptionUnavailable => {
             fixed_problem(ProblemCode::RuntimeFieldEncryptionUnavailable)

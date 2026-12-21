@@ -212,6 +212,92 @@ cases:
       - row: { marital-status: married, spouse-name: "Ada" }
         expect: true
 
+  - id: required-when-missing-controlling-and-governed
+    fields:
+      status: vocabulary-code
+      reason: string
+    requiredWhen:
+      field: reason
+      when:
+        field: status
+        equals: suspended
+    rows:
+      - row: {}
+        expect: true
+      - row: { status: null }
+        expect: true
+      - row: { status: suspended }
+        expect: false
+      - row: { status: suspended, reason: null }
+        expect: false
+      - row: { status: suspended, reason: "Under review" }
+        expect: true
+
+  - id: allowed-when-missing-controlling-and-governed
+    fields:
+      status: vocabulary-code
+      reason: string
+    allowedWhen:
+      field: reason
+      when:
+        field: status
+        equals: suspended
+    rows:
+      - row: {}
+        expect: true
+      - row: { reason: "Stale reason" }
+        expect: false
+      - row: { status: null, reason: "Stale reason" }
+        expect: false
+      - row: { status: active, reason: null }
+        expect: true
+      - row: { status: suspended, reason: "Under review" }
+        expect: true
+
+  - id: required-when-negated-null-controlling-triggers
+    fields:
+      status: vocabulary-code
+      note: string
+    requiredWhen:
+      field: note
+      when:
+        not:
+          field: status
+          equals: active
+    rows:
+      # Null controlling field makes `not(equals)` true, so `note` is required.
+      - row: { status: null, note: null }
+        expect: false
+      - row: { status: null, note: "Explain missing status" }
+        expect: true
+      - row: { status: active, note: null }
+        expect: true
+      - row: { status: inactive, note: null }
+        expect: false
+
+  - id: allowed-when-all-of-with-null-controlling
+    fields:
+      eligible: boolean
+      tier: int64
+      bonus-code: string
+    allowedWhen:
+      field: bonus-code
+      when:
+        allOf:
+          - field: eligible
+            equals: true
+          - field: tier
+            atLeast: 2
+    rows:
+      - row: { eligible: true, tier: null, bonus-code: "B1" }
+        expect: false
+      - row: { eligible: null, tier: 3, bonus-code: "B1" }
+        expect: false
+      - row: { eligible: true, tier: 1, bonus-code: null }
+        expect: true
+      - row: { eligible: true, tier: 2, bonus-code: "B2" }
+        expect: true
+
   - id: refuse-within-reserved
     fields:
       region: reference
