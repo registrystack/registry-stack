@@ -1679,7 +1679,9 @@ application layer. Then:
    test restates the reviewed evidence instead of reading it back out of the
    baselines, so a renewal that skips this step fails it. A service renewed for
    the first time also joins `LIVE_BASELINES`, `LIVE_REFERENCE_PROVENANCE`, and
-   `LIVE_EXECUTABLES`.
+   `LIVE_EXECUTABLES`. When a new image has a different review source, pin
+   that image in `LIVE_RENEWED_SOURCE_REVISIONS`. Clear the per-image entry
+   after the next whole-roster renewal binds it to the shared source.
 6. Check the edited baseline against the regenerated candidate evidence, then
    rerun the focused advisory tests and candidate workflow. Never invent a
    digest or reuse evidence from a different candidate.
