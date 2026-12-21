@@ -21,7 +21,7 @@ use registry_platform_config::session_functions::{SessionFunctionsBlock, SESSION
 use registry_platform_config::session_scopes::ProductTokenScopes;
 use registry_platform_crypto::{generate_private_jwk, GeneratedKeyAlgorithm, PublicJwk};
 use registry_platform_yaml::{Expect, LocalId, Reader, Severity};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use url::Url;
 use zeroize::Zeroizing;
@@ -30,7 +30,9 @@ use super::{
     bindings::encode_private_jwk,
     browser::{EsignetClient, EsignetExchangeClient},
     issuer::EsignetIssuer,
-    plan, read_private, write_private,
+    plan, read_private,
+    shared_sign_in::{Binding, Lease, Offer, Selection},
+    write_private,
 };
 
 const API_VERSION: &str = "id.registrystack.org/formats/platform/session-runtime/v1alpha1";
@@ -54,6 +56,7 @@ pub(super) struct ProviderBinding {
 }
 
 /// Public, non-secret facts printed when one authored kind uses the stand-in.
+#[derive(Serialize)]
 pub(super) struct ExternalKindFact {
     pub(super) kind: String,
     pub(super) replaced_provider_id: String,
@@ -65,6 +68,7 @@ pub(super) struct PreparedProvider {
     pub(super) listener: TcpListener,
     pub(super) issuer: Arc<EsignetIssuer>,
     pub(super) client: EsignetClient,
+    pub(super) offer: Option<Offer>,
 }
 
 /// One native browser client and the authored sign-in kinds sharing it.
@@ -78,6 +82,8 @@ pub(super) struct PreparedExternalSignIns {
     pub(super) secret_references: BTreeMap<String, String>,
     pub(super) provider_bindings: BTreeMap<String, ProviderBinding>,
     pub(super) providers: Vec<PreparedProvider>,
+    pub(super) lease: Option<Lease>,
+    pub(super) shared_identity: Option<String>,
     pub(super) exchanges: Vec<EsignetExchangeClient>,
     pub(super) native_clients: Vec<PreparedNativeClient>,
     pub(super) facts: Vec<ExternalKindFact>,
@@ -97,6 +103,7 @@ enum MaterialKind {
 /// exact compiled product keys and audiences Session exchanges for that kind.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn prepare_external_sign_ins(
+    selection: Option<&Selection>,
     authored: &Path,
     expected_digest: &str,
     run_root: &Path,
@@ -169,6 +176,13 @@ pub(super) fn prepare_external_sign_ins(
         "the compiled product bindings do not exactly match the authored external sign-in kinds"
     );
 
+    if let Some(selected) = selection {
+        ensure!(
+            external_names.contains(&selected.kind),
+            "RSTACK_DEV_SHARED_SIGN_IN requires an authored eSignet kind."
+        );
+    }
+    let mut lease = None;
     let mut provider_bindings = BTreeMap::new();
     let mut providers = Vec::new();
     let mut exchanges = Vec::new();
@@ -284,23 +298,66 @@ pub(super) fn prepare_external_sign_ins(
                 public_key(&bytes)?
             };
 
-        let subject_key = retained_material(
-            retained_key_root,
-            &format!("esignet-subject-{kind}"),
-            || {
+        let client = EsignetClient {
+            id: provider_client_id.clone(),
+            public_key: provider_public_key,
+            redirect_uri: format!("{callback_origin}/session/callback"),
+        };
+        let sharing = selection.filter(|choice| choice.kind == *kind);
+        ensure!(
+            sharing.is_none() || sign_in.contains_key("clientSigningKeyRef"),
+            "Shared preview sign-in requires clientSigningKeyRef on the selected kind."
+        );
+        let Binding {
+            issuer: stand_in_issuer,
+            key: provider_key,
+            subjects,
+        } = if let Some(owner) = sharing.and_then(|choice| choice.owner.as_deref()) {
+            let (connection, binding) = Lease::join(
+                run_root,
+                owner,
+                replaced_provider_id.clone(),
+                client,
+                browser_people,
+            )?;
+            lease = Some(connection);
+            binding
+        } else {
+            // Sharing has a separate retained identity namespace. Never reuse
+            // a standalone subject key or correlate different authored providers.
+            let name = if sharing.is_some() {
+                let digest = registry_platform_config::sha256_uri(replaced_provider_id.as_bytes());
+                format!("esignet-shared-{kind}-{}", &digest[7..])
+            } else {
+                format!("esignet-subject-{kind}")
+            };
+            let port_path = retained_key_root
+                .filter(|_| sharing.is_some())
+                .map(|root| root.join(format!("{name}.port")));
+            let listener = shared_listener(port_path.as_deref())?;
+            let subject_key = retained_material(retained_key_root, &name, || {
                 let mut bytes = Zeroizing::new(vec![0; 32]);
                 getrandom::fill(&mut bytes).context("cannot create eSignet subject key")?;
                 Ok(bytes)
-            },
-        )?;
-        let provider_issuer = Arc::new(
-            EsignetIssuer::create(&subject_key)
-                .with_context(|| format!("cannot prepare eSignet stand-in for kind {kind}"))?,
-        );
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
-        let stand_in_issuer = format!("http://{}", listener.local_addr()?);
-        let subjects =
-            provider_issuer.checked_subject_bindings(&provider_client_id, browser_people)?;
+            })?;
+            let issuer = Arc::new(EsignetIssuer::create(&subject_key)?);
+            let binding = Binding {
+                issuer: format!("http://{}", listener.local_addr()?),
+                key: issuer.public_key(),
+                subjects: issuer.checked_subject_bindings(&provider_client_id, browser_people)?,
+            };
+            let offer = sharing
+                .map(|_| Offer::bind(run_root, replaced_provider_id.clone()))
+                .transpose()?;
+            providers.push(PreparedProvider {
+                kind: kind.clone(),
+                listener,
+                issuer,
+                client,
+                offer,
+            });
+            binding
+        };
         let products = &products_by_kind[kind];
         ensure!(
             !products.is_empty()
@@ -310,21 +367,11 @@ pub(super) fn prepare_external_sign_ins(
             "external sign-in kind {kind} has no exact compiled product binding"
         );
         let product_scopes = scopes_by_product(&source, kind, products)?;
-        providers.push(PreparedProvider {
-            kind: kind.clone(),
-            listener,
-            issuer: Arc::clone(&provider_issuer),
-            client: EsignetClient {
-                id: provider_client_id.clone(),
-                public_key: provider_public_key,
-                redirect_uri: format!("{callback_origin}/session/callback"),
-            },
-        });
         exchanges.push(EsignetExchangeClient {
             kind: kind.clone(),
             provider_issuer: stand_in_issuer.clone(),
             provider_client_id,
-            provider_key: provider_issuer.public_key(),
+            provider_key,
             client_id: product_client_id,
             public_key: product_public_key,
             product_scopes,
@@ -348,7 +395,35 @@ pub(super) fn prepare_external_sign_ins(
         .map(|(_, client)| client)
         .collect();
     facts.sort_by(|left, right| left.kind.cmp(&right.kind));
+    // A startup journey can seed records for any external kind. Keep every
+    // authored provider, client and pairwise subject-to-person binding in
+    // deterministic kind order. Only the shared issuer has a stable port.
+    let shared_identity = if let Some(selected) = selection {
+        let bindings = exchanges
+            .iter()
+            .map(|exchange| {
+                (
+                    &exchange.kind,
+                    &exchange.provider_client_id,
+                    &exchange.client_id,
+                    &exchange.subjects,
+                )
+            })
+            .collect::<Vec<_>>();
+        let bytes = serde_json::to_vec(&(
+            selected.owner.is_some(),
+            &selected.kind,
+            &provider_bindings[&selected.kind].issuer,
+            &facts,
+            bindings,
+        ))?;
+        Some(registry_platform_config::sha256_uri(&bytes))
+    } else {
+        None
+    };
     Ok(PreparedExternalSignIns {
+        lease,
+        shared_identity,
         secret_references,
         provider_bindings,
         providers,
@@ -588,6 +663,26 @@ fn public_key(bytes: &[u8]) -> Result<PublicJwk> {
     let key = registry_platform_crypto::PrivateJwk::parse(text)
         .map_err(|_| anyhow::anyhow!("invalid generated signing key"))?;
     Ok(key.public())
+}
+
+fn shared_listener(path: Option<&Path>) -> Result<TcpListener> {
+    let Some(path) = path else {
+        return Ok(TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?);
+    };
+    let saved = super::retained_loopback_port(path, "shared sign-in provider")?;
+    ensure!(
+        saved.is_some() || !path.with_extension("").try_exists()?,
+        "Missing retained shared sign-in port. Restore the original development state. A clean start discards this project's data."
+    );
+    let listener =
+        TcpListener::bind((Ipv4Addr::LOCALHOST, saved.unwrap_or_default())).context(concat!(
+            "Cannot bind the retained shared sign-in port. Free the original port and retry. ",
+            "A clean start discards this project's data."
+        ))?;
+    if saved.is_none() {
+        write_private(path, listener.local_addr()?.port().to_string().as_bytes())?;
+    }
+    Ok(listener)
 }
 
 fn retained_material(
@@ -1166,9 +1261,40 @@ audit: {hashKeyRef: secret:file/authored-audit, path: /var/log/session.jsonl}
         path
     }
 
+    #[test]
+    fn a_retained_provider_must_never_choose_a_new_port_if_metadata_is_lost() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("provider.port");
+        write_private(&root.path().join("provider"), b"fixture").unwrap();
+        assert!(shared_listener(Some(&path)).is_err());
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn retained_provider_rebinds_after_shutdown_with_an_existing_connection() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("provider.port");
+        let listener = shared_listener(Some(&path)).unwrap();
+        let address = listener.local_addr().unwrap();
+        let peer = std::net::TcpStream::connect(address).unwrap();
+        let (connection, _) = listener.accept().unwrap();
+        assert!(shared_listener(Some(&path)).is_err());
+        drop(listener);
+        // Keep the accepted connection while the supervisor releases its
+        // listener. A restart must use the recorded address or fail closed.
+        let resumed = shared_listener(Some(&path)).unwrap();
+        assert_eq!(resumed.local_addr().unwrap(), address);
+        drop(resumed);
+        drop(connection);
+        drop(peer);
+        let restarted = shared_listener(Some(&path)).unwrap();
+        assert_eq!(restarted.local_addr().unwrap(), address);
+    }
+
     fn prepared(authored: &Path, run: &Path, retained: &Path) -> PreparedExternalSignIns {
         let bytes = std::fs::read(authored).unwrap();
         prepare_external_sign_ins(
+            None,
             authored,
             &registry_platform_config::sha256_uri(&bytes),
             run,
@@ -1187,6 +1313,76 @@ audit: {hashKeyRef: secret:file/authored-audit, path: /var/log/session.jsonl}
     }
 
     #[test]
+    fn retained_host_checks_even_the_unshared_applicant_client_but_not_its_port() {
+        use super::super::shared_sign_in::check_retained;
+
+        let root = tempfile::tempdir_in("/tmp").unwrap();
+        let state = root.path();
+        let text = AUTHORED.replace(
+            "  staff:\n",
+            r#"  applicant:
+    clientId: applicant-pages
+    clientSigningKeyRef: secret:file/applicant-key
+    scopes: [openid]
+    identityProvider:
+      id: https://applicant.example.test
+      authorization: https://applicant.example.test/authorize
+      token: https://applicant.example.test/token
+      jwks: https://applicant.example.test/jwks
+    productTokens:
+      clientId: applicant-product
+      signingKeyRef: secret:file/applicant-exchange
+      scopes: [registry.read]
+  staff:
+"#,
+        );
+        let prepare = |run: &str, session: &str| {
+            let modules =
+                BTreeMap::from([("records".to_owned(), "urn:registry:records".to_owned())]);
+            prepare_external_sign_ins(
+                Some(&Selection {
+                    kind: "resident".into(),
+                    owner: None,
+                }),
+                &authored(state, session),
+                &registry_platform_config::sha256_uri(session.as_bytes()),
+                &state.join(run),
+                Some(&state.join("esignet")),
+                "http://127.0.0.1:45100",
+                &BTreeMap::from([("alice".to_owned(), "person-alice".to_owned())]),
+                &BTreeMap::from([
+                    ("applicant".to_owned(), modules.clone()),
+                    ("resident".to_owned(), modules),
+                ]),
+            )
+            .unwrap()
+        };
+        let mut first = prepare("first", &text);
+        check_retained(state, false, first.shared_identity.as_deref()).unwrap();
+        // Keep only the unshared listener to force a different ephemeral port.
+        first
+            .providers
+            .retain(|provider| provider.kind == "applicant");
+        let changed = prepare(
+            "changed",
+            &text.replace("applicant-pages", "another-client"),
+        );
+        assert_eq!(first.exchanges[0].kind, "applicant");
+        assert_ne!(first.exchanges[0].subjects, changed.exchanges[0].subjects);
+        assert_eq!(first.exchanges[1].subjects, changed.exchanges[1].subjects);
+        assert!(check_retained(state, true, changed.shared_identity.as_deref()).is_err());
+        drop(changed);
+
+        let restored = prepare("restored", &text);
+        assert_ne!(
+            first.provider_bindings["applicant"].issuer,
+            restored.provider_bindings["applicant"].issuer
+        );
+        assert_eq!(first.exchanges[0].subjects, restored.exchanges[0].subjects);
+        check_retained(state, true, restored.shared_identity.as_deref()).unwrap();
+    }
+
+    #[test]
     fn builds_external_sign_ins_with_authored_product_scope_maps() {
         let root = tempfile::tempdir().unwrap();
         let text = AUTHORED
@@ -1198,6 +1394,7 @@ audit: {hashKeyRef: secret:file/authored-audit, path: /var/log/session.jsonl}
         let authored = authored(root.path(), &text);
         let digest = registry_platform_config::sha256_uri(text.as_bytes());
         let prepared = prepare_external_sign_ins(
+            None,
             &authored,
             &digest,
             &root.path().join("run"),
@@ -1245,6 +1442,7 @@ audit: {hashKeyRef: secret:file/authored-audit, path: /var/log/session.jsonl}
         let retained = root.path().join("retained");
         let first_run = root.path().join("run-one");
         let first = prepared(&authored, &first_run, &retained);
+        assert!(first.shared_identity.is_none());
         assert_eq!(first.providers.len(), 1);
         assert_eq!(first.exchanges.len(), 1);
         assert_eq!(first.facts.len(), 1);
@@ -1401,6 +1599,7 @@ audit: {hashKeyRef: secret:file/authored-audit, path: /var/log/session.jsonl}
         let authored = authored(root.path(), &text);
         let bytes = std::fs::read(&authored).unwrap();
         let prepared = prepare_external_sign_ins(
+            None,
             &authored,
             &registry_platform_config::sha256_uri(&bytes),
             &root.path().join("run"),
@@ -1452,6 +1651,7 @@ audit: {hashKeyRef: secret:file/authored-audit, path: /var/log/session.jsonl}
         let authored = authored(root.path(), &text);
         let bytes = std::fs::read(&authored).unwrap();
         let error = prepare_external_sign_ins(
+            None,
             &authored,
             &registry_platform_config::sha256_uri(&bytes),
             &root.path().join("run"),
@@ -1478,6 +1678,7 @@ audit: {hashKeyRef: secret:file/authored-audit, path: /var/log/session.jsonl}
         let root = tempfile::tempdir().unwrap();
         let authored = authored(root.path(), AUTHORED);
         let error = prepare_external_sign_ins(
+            None,
             &authored,
             &format!("sha256:{}", "0".repeat(64)),
             &root.path().join("run"),
@@ -1533,6 +1734,7 @@ audit: {hashKeyRef: secret:file/authored-audit, path: /var/log/session.jsonl}
             "{check_error}"
         );
         let error = prepare_external_sign_ins(
+            None,
             &authored,
             &registry_platform_config::sha256_uri(&bytes),
             &root.path().join("run"),

@@ -7,7 +7,7 @@ project:
   version: 0.1.0
   defaultLanguage: en
   label: Payment-gated service issuance
-  description: A synthetic fee-before-issuance registry with one authoritative bill and one bound collection attempt.
+  description: A synthetic fee-before-issuance registry with one bound collection per bill version and service-owned successors.
 
 package:
   sourceRevision: payment-fee-issuance-0.1.0
@@ -18,6 +18,8 @@ datasets:
     description: Authoritative service fee, collection binding, receipt, and single-use issuance facts.
 
 vocabularies:
+  payer-decision:
+    values: [payer-cancelled, payer-rejected]
   payment-state:
     values: [due-unbound, attempt-bound, paid, issued]
 
@@ -25,11 +27,12 @@ recordTypes:
   service-fee-bill:
     route: service-fee-bills
     primaryDataset: service-billing
+    classification: restricted
     mutationMode: mutable
     constraints:
-      - id: one-bill-per-service-request
+      - id: one-bill-per-request-version
         type: unique
-        fields: [institution-id, service-id, request-id]
+        fields: [institution-id, service-id, request-id, bill-version]
       - id: payment-attempt-id-unique
         type: unique
         fields: [payment-attempt-id]
@@ -63,21 +66,21 @@ recordTypes:
         required: true
         minimumLength: 1
         maximumLength: 128
-        classification: internal
+        classification: restricted
       - id: service-id
         apiName: serviceId
         type: string
         required: true
         minimumLength: 1
         maximumLength: 128
-        classification: internal
+        classification: restricted
       - id: request-id
         apiName: requestId
         type: string
         required: true
         minimumLength: 1
         maximumLength: 128
-        classification: internal
+        classification: restricted
       - id: payer-id
         apiName: payerId
         type: string
@@ -99,57 +102,57 @@ recordTypes:
         required: true
         minimumLength: 1
         maximumLength: 128
-        classification: internal
+        classification: restricted
       - id: tariff-version
         apiName: tariffVersion
         type: int64
         required: true
-        classification: internal
+        classification: restricted
       - id: tariff-digest
         apiName: tariffDigest
         type: string
         required: true
         minimumLength: 64
         maximumLength: 64
-        classification: internal
+        classification: restricted
       - id: bill-version
         apiName: billVersion
         type: int64
         required: true
-        classification: internal
+        classification: restricted
       - id: bill-digest
         apiName: billDigest
         type: string
         required: true
         minimumLength: 64
         maximumLength: 64
-        classification: internal
+        classification: restricted
       - id: amount-minor
         apiName: amountMinor
         type: int64
         required: true
-        classification: internal
+        classification: restricted
       - id: currency
         type: string
         required: true
         minimumLength: 3
         maximumLength: 3
-        classification: internal
+        classification: restricted
       - id: currency-scale
         apiName: currencyScale
         type: int64
         required: true
-        classification: internal
+        classification: restricted
       - id: simulation
         type: boolean
         required: true
-        classification: internal
+        classification: restricted
       - id: payment-state
         apiName: paymentState
         type: vocabulary-code
         vocabulary: payment-state
         required: true
-        classification: internal
+        classification: restricted
       - id: payment-attempt-id
         apiName: paymentAttemptId
         type: uuid
@@ -189,11 +192,30 @@ recordTypes:
         type: uuid
         required: false
         classification: internal
+      - id: payer-decision
+        apiName: payerDecision
+        type: vocabulary-code
+        vocabulary: payer-decision
+        required: false
+        classification: internal
+      - id: successor-bill
+        apiName: successorBillId
+        type: reference
+        target: service-fee-bill
+        required: false
+        classification: restricted
+
+actionPlans:
+  succeed-fee-bill-plan:
+    runtime: rhai
+    source: plans/succeed-fee-bill.rhai
+    entrypoint: plan
+    abi: registry.action-plan/v1
 
 actions:
   create-fee-bill:
     label: Create service fee bill
-    description: Create the one authoritative bill for a service request from the service-owned synthetic tariff.
+    description: Create the initial authoritative bill for a service request from the service-owned synthetic tariff.
     execution:
       mode: immediate
     inputs:
@@ -457,6 +479,315 @@ actions:
             payment-state:
               value: attempt-bound
 
+  record-payer-decision:
+    label: Record a confirmed payer cancellation or decline
+    description: Retain the verified terminal decision without releasing the binding or recording a receipt.
+    execution:
+      mode: immediate
+    inputs:
+      - id: bill
+        apiName: billId
+        type: reference
+        target: service-fee-bill
+        required: true
+        classification: internal
+      - id: bill-version
+        apiName: billVersion
+        type: int64
+        required: true
+        classification: internal
+      - id: bill-digest
+        apiName: billDigest
+        type: string
+        required: true
+        minimumLength: 64
+        maximumLength: 64
+        classification: internal
+      - id: payment-attempt-id
+        apiName: paymentAttemptId
+        type: uuid
+        required: true
+        classification: internal
+      - id: provider-binding-revision
+        apiName: providerBindingRevision
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 128
+        classification: internal
+      - id: payer-decision
+        apiName: payerDecision
+        type: vocabulary-code
+        vocabulary: payer-decision
+        required: true
+        classification: internal
+    commitGuards:
+      targets:
+        - input: bill
+          field: payment-state
+          equals: attempt-bound
+          reason: bill-not-attempt-bound
+        - input: bill
+          field: bill-version
+          equalsFromInput: bill-version
+        - input: bill
+          field: bill-digest
+          equalsFromInput: bill-digest
+        - input: bill
+          field: payment-attempt-id
+          equalsFromInput: payment-attempt-id
+        - input: bill
+          field: provider-binding-revision
+          equalsFromInput: provider-binding-revision
+        - input: bill
+          field: payer-decision
+          isNull: true
+          reason: decision-already-recorded
+          label: A payer decision is already recorded. Read the bound bill before retrying.
+        - input: bill
+          field: simulation
+          equals: true
+    plan:
+      type: fixed
+      effects:
+        - id: bill
+          target:
+            fromInput: bill
+          operation: patch
+          set:
+            payer-decision:
+              fromInput: payer-decision
+
+  succeed-fee-bill:
+    label: Create the next bill for this service request
+    description: Link one successor to the exact failed attempt while keeping all earlier bill versions.
+    execution:
+      mode: immediate
+    inputs:
+      - id: bill
+        apiName: billId
+        type: reference
+        target: service-fee-bill
+        required: true
+        classification: internal
+      - id: bill-version
+        apiName: billVersion
+        type: int64
+        required: true
+        classification: internal
+      - id: bill-digest
+        apiName: billDigest
+        type: string
+        required: true
+        minimumLength: 64
+        maximumLength: 64
+        classification: internal
+      - id: institution-id
+        apiName: institutionId
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 128
+        classification: internal
+      - id: service-id
+        apiName: serviceId
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 128
+        classification: internal
+      - id: request-id
+        apiName: requestId
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 128
+        classification: internal
+      - id: tariff-id
+        apiName: tariffId
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 128
+        classification: internal
+      - id: tariff-version
+        apiName: tariffVersion
+        type: int64
+        required: true
+        classification: internal
+      - id: tariff-digest
+        apiName: tariffDigest
+        type: string
+        required: true
+        minimumLength: 64
+        maximumLength: 64
+        classification: internal
+      - id: payer-id
+        apiName: payerId
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 128
+        classification: restricted
+      - id: payer-financial-address
+        apiName: payerFinancialAddress
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 30
+        pattern: '^[ -~]{1,30}$'
+        classification: restricted
+      - id: amount-minor
+        apiName: amountMinor
+        type: int64
+        required: true
+        classification: internal
+      - id: currency
+        type: string
+        required: true
+        minimumLength: 3
+        maximumLength: 3
+        classification: internal
+      - id: currency-scale
+        apiName: currencyScale
+        type: int64
+        required: true
+        classification: internal
+      - id: simulation
+        type: boolean
+        required: true
+        classification: internal
+      - id: payment-attempt-id
+        apiName: paymentAttemptId
+        type: uuid
+        required: true
+        classification: internal
+      - id: provider-binding-revision
+        apiName: providerBindingRevision
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 128
+        classification: internal
+      - id: payer-decision
+        apiName: payerDecision
+        type: vocabulary-code
+        vocabulary: payer-decision
+        required: true
+        classification: internal
+    commitGuards:
+      targets:
+        - input: bill
+          field: payment-state
+          equals: attempt-bound
+          reason: bill-not-attempt-bound
+        - input: bill
+          field: bill-version
+          equalsFromInput: bill-version
+        - input: bill
+          field: bill-digest
+          equalsFromInput: bill-digest
+        - input: bill
+          field: institution-id
+          equalsFromInput: institution-id
+        - input: bill
+          field: service-id
+          equalsFromInput: service-id
+        - input: bill
+          field: request-id
+          equalsFromInput: request-id
+        - input: bill
+          field: tariff-id
+          equalsFromInput: tariff-id
+        - input: bill
+          field: tariff-version
+          equalsFromInput: tariff-version
+        - input: bill
+          field: tariff-digest
+          equalsFromInput: tariff-digest
+        - input: bill
+          field: payer-id
+          equalsFromInput: payer-id
+        - input: bill
+          field: payer-financial-address
+          equalsFromInput: payer-financial-address
+        - input: bill
+          field: amount-minor
+          equalsFromInput: amount-minor
+        - input: bill
+          field: currency
+          equalsFromInput: currency
+        - input: bill
+          field: currency-scale
+          equalsFromInput: currency-scale
+        - input: bill
+          field: simulation
+          equalsFromInput: simulation
+        - input: bill
+          field: payment-attempt-id
+          equalsFromInput: payment-attempt-id
+        - input: bill
+          field: provider-binding-revision
+          equalsFromInput: provider-binding-revision
+        - input: bill
+          field: payer-decision
+          equalsFromInput: payer-decision
+          reason: payer-decision-required
+          label: Check the recorded cancellation or decline for this attempt before requesting a successor.
+        - input: bill
+          field: successor-bill
+          isNull: true
+          reason: successor-already-exists
+          label: Read the linked successor and resume that bill.
+    plan:
+      type: scripted
+      actionPlan: succeed-fee-bill-plan
+      inputs:
+        - bill
+        - institution-id
+        - service-id
+        - request-id
+        - payer-id
+        - payer-financial-address
+        - tariff-id
+        - tariff-version
+        - tariff-digest
+        - bill-version
+        - bill-digest
+        - amount-minor
+        - currency
+        - currency-scale
+        - simulation
+      writes:
+        - id: successor
+          target:
+            recordType: service-fee-bill
+          operation: create
+          fields:
+            - institution-id
+            - service-id
+            - request-id
+            - payer-id
+            - payer-financial-address
+            - tariff-id
+            - tariff-version
+            - tariff-digest
+            - bill-version
+            - bill-digest
+            - amount-minor
+            - currency
+            - currency-scale
+            - simulation
+            - payment-state
+        - id: predecessor
+          target:
+            fromInput: bill
+          operation: patch
+          fields: [successor-bill]
+      refusals:
+        - code: bill-version-exhausted
+          label: The bill version limit has been reached. Refer the application for review.
+
   record-payment-receipt:
     label: Record exact payment receipt
     description: Record one receipt only when every bill, collection, provider, and money fact matches the frozen binding.
@@ -644,6 +975,11 @@ actions:
         - input: bill
           field: provider-binding-revision
           equalsFromInput: provider-binding-revision
+        - input: bill
+          field: payer-decision
+          isNull: true
+          reason: decision-already-recorded
+          label: A payer decision is already recorded. Read the bound bill before retrying.
     plan:
       type: fixed
       effects:
@@ -867,6 +1203,7 @@ accessProfiles:
             - payment-state
             - payment-attempt-id
             - provider-binding-revision
+            - payer-decision
             - payment-receipt-id
             - provider-reference
             - receipt-digest
@@ -884,6 +1221,69 @@ accessProfiles:
                   claim: registry_institution
                   operator: equals
           results: [bill]
+
+  payment-decision-reporter:
+    actorKind: service
+    principalClaim: registry_principal
+    requesterClients: [payment-decision-reporter]
+    requiredScopes: [registry:payment-decision:report]
+    requiredPurposes: [payment-processing]
+    permissions:
+      actions:
+        - action: record-payer-decision
+          operations: [invoke]
+          targets:
+            - recordType: service-fee-bill
+              rowBoundaries:
+                - field: institution-id
+                  claim: registry_institution
+                  operator: equals
+          results: [bill]
+
+  billing-successor:
+    actorKind: service
+    principalClaim: registry_principal
+    requesterClients: [billing-service]
+    requiredScopes: [registry:fee-bill:succeed]
+    requiredPurposes: [service-billing]
+    permissions:
+      records:
+        - recordType: service-fee-bill
+          operations: [get]
+          readableFields:
+            - institution-id
+            - service-id
+            - request-id
+            - payer-id
+            - payer-financial-address
+            - tariff-id
+            - tariff-version
+            - tariff-digest
+            - bill-version
+            - bill-digest
+            - amount-minor
+            - currency
+            - currency-scale
+            - simulation
+            - payment-state
+            - payment-attempt-id
+            - provider-binding-revision
+            - payer-decision
+            - successor-bill
+          rowBoundaries:
+            - field: institution-id
+              claim: registry_institution
+              operator: equals
+      actions:
+        - action: succeed-fee-bill
+          operations: [invoke]
+          targets:
+            - recordType: service-fee-bill
+              rowBoundaries:
+                - field: institution-id
+                  claim: registry_institution
+                  operator: equals
+          results: [successor]
 
   coordinator-bill-reader:
     actorKind: service

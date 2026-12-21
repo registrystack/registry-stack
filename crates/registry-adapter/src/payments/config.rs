@@ -250,6 +250,19 @@ pub struct RegistryBinding {
     /// Credential for the receipt Action. Omitted means `credentialRef`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub receipt_credential: Option<RegistryCredential>,
+    /// Optional reporting of a verified simulator payer decision on collection retry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure_report: Option<FailureReport>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FailureReport {
+    pub action: String,
+    pub profile: String,
+    pub credential_ref: SecretReference,
+    pub credential_identity: String,
 }
 
 /// One BReg credential reference and the logical identity it acts as. Both
@@ -269,31 +282,35 @@ pub enum RegistryOperation {
     Read,
     Bind,
     Receipt,
+    Failure,
 }
 
 impl RegistryOperation {
-    pub const ALL: [Self; 3] = [Self::Read, Self::Bind, Self::Receipt];
+    pub const ALL: [Self; 4] = [Self::Read, Self::Bind, Self::Receipt, Self::Failure];
 
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Read => "read",
             Self::Bind => "bind",
             Self::Receipt => "receipt",
+            Self::Failure => "failure",
         }
     }
 }
 
 impl RegistryBinding {
-    /// The credential reference and logical identity that act for one
-    /// operation: its own block when configured, otherwise the shared pair,
-    /// which always reads.
-    pub fn credential(&self, operation: RegistryOperation) -> (&SecretReference, &str) {
+    /// Only binding and receipt may fall back to the shared reader.
+    pub fn credential(&self, operation: RegistryOperation) -> Option<(&SecretReference, &str)> {
         let own = match operation {
             RegistryOperation::Read => None,
             RegistryOperation::Bind => self.bind_credential.as_ref(),
             RegistryOperation::Receipt => self.receipt_credential.as_ref(),
+            RegistryOperation::Failure => {
+                let report = self.failure_report.as_ref()?;
+                return Some((&report.credential_ref, &report.credential_identity));
+            }
         };
-        own.map_or(
+        Some(own.map_or(
             (&self.credential_ref, self.credential_identity.as_str()),
             |credential| {
                 (
@@ -301,7 +318,7 @@ impl RegistryBinding {
                     credential.credential_identity.as_str(),
                 )
             },
-        )
+        ))
     }
 }
 
@@ -311,6 +328,7 @@ pub struct ConfigError(&'static str);
 
 impl ConfigError {
     pub const INVALID: Self = Self("adapter.payment.configuration");
+    pub const FAILURE_REPORT: Self = Self("adapter.payment.failure-report-binding");
     /// Collections run only against the synthetic simulator until a live
     /// collection provider is verified end to end.
     pub const COLLECTION_SIMULATION_ONLY: Self = Self("adapter.payment.collection-simulation-only");
@@ -454,6 +472,37 @@ impl PaymentBinding {
         .minor_units()
         .map_err(|_| ConfigError::INVALID)?;
         let registry = &self.registry;
+        if let Some(report) = &registry.failure_report {
+            let shared = |reference: &SecretReference, identity: &str| {
+                reference.as_str() == report.credential_ref.as_str()
+                    || identity == report.credential_identity
+            };
+            if !local_id(&report.action)
+                || !local_id(&report.profile)
+                || !text(&report.credential_identity, 128)
+                || [&registry.bind_action, &registry.receipt_action].contains(&&report.action)
+                || [
+                    &registry.read_profile,
+                    &registry.bind_profile,
+                    &registry.receipt_profile,
+                ]
+                .contains(&&report.profile)
+                || shared(
+                    &self.provider_credential_ref,
+                    &self.provider_credential_identity,
+                )
+                || [
+                    RegistryOperation::Read,
+                    RegistryOperation::Bind,
+                    RegistryOperation::Receipt,
+                ]
+                .into_iter()
+                .filter_map(|op| registry.credential(op))
+                .any(|(reference, identity)| shared(reference, identity))
+            {
+                return Err(ConfigError::FAILURE_REPORT);
+            }
+        }
         registry_platform_yaml::Url::new(registry.base_url.clone())
             .map_err(|_| ConfigError::INVALID)?;
         ServiceBaseUrl::new(url::Url::parse(&registry.base_url).map_err(|_| ConfigError::INVALID)?)
@@ -464,7 +513,8 @@ impl PaymentBinding {
             || !text(&registry.credential_identity, 128)
             || RegistryOperation::ALL
                 .iter()
-                .any(|operation| !text(registry.credential(*operation).1, 128))
+                .filter_map(|operation| registry.credential(*operation))
+                .any(|(_, identity)| !text(identity, 128))
             || !local_id(&registry.record_route)
             || !local_id(&registry.record_type)
             || !local_id(&registry.bind_action)

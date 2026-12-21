@@ -173,14 +173,47 @@ cannot become a failure or authorize a fresh submission. After a signed Bulk
 acceptance supplies the retained batch reference, status recovery is read-only
 through the Operations bearer path.
 
-The host persists bind and receipt commands before sending them. A lost BReg
+The host persists bind, decision and receipt commands before sending them. A lost BReg
 acknowledgement is recovered through the same command/key or exact bill and
 receipt readback. A paid flag alone is insufficient. Every lookup remains
 bound to the original authenticated caller and the currently permitted
 connection/service scope.
 
-This slice permits one attempt per bill version, including after a definitive
-failure. There is no replacement-attempt operation, refund, settlement,
+### Continue a collection started by your service
+
+The supplied files admit only `coordinator-payments`. The sample Coordinator
+workflow ends with `collection-failed` on failure. Another caller cannot
+recover that attempt or report its decision, even if you admit the caller later.
+
+For the [billing service successor flow](../../../breg/examples/payment-fee-issuance/README.md#continue-after-the-payer-cancels-or-declines),
+have your service start the collection directly. Before the first request,
+add `direct-service` to `oidc.issuers.primary.allowedClients` in your copy of
+`runtime.example.yaml` and to `allowedClients` on the `licence-fees` connection
+in your copy of `payments.example.yaml`. Use a `direct-service` token for
+`urn:registry:payment-adapter` with scope `payments:collect`. Keep the same
+issuer, client ID and subject for the initial request, checkout, status
+reads, retries and receipt reporting.
+
+Enable `registry.failureReport` on that connection before collecting.
+Give `payment-decision-reporter` only `registry:payment-decision:report`
+with purpose `payment-processing` and the matching institution. Run
+`adapterctl payments check` and verify the `failure` identity. If it reports
+`adapter.payment.failure-report-binding`, separate the Action, profile,
+credential identity and reference from the other roles.
+
+After reading a confirmed cancellation or decline, retry the original
+collection request with its key, bill ID and version. The Adapter reports
+only the stored observation and returns the original acceptance. An
+uncertain report needs the same retry.
+Look for `decision.prepared` followed by `decision.recorded` or
+`decision.recovered` in the Adapter payment events. Keep the original
+credential resolvable. A later configuration cannot enable reporting on
+an existing attempt. The host keeps one attempt per bill version even after
+a definitive failure. Only the billing service may authorise another bill.
+
+### Current limits
+
+There is no replacement-attempt operation, refund, settlement,
 callback handler or live collection provider. Disbursements can bind a live
 provider pack. Before you enable live transfers, use your pinned provider
 pack to run a sandbox disbursement with Mifos and its Transit proxy.
@@ -227,6 +260,12 @@ Coordinator, and uses loopback relays to lose selected responses after the
 upstream effect has happened. It checks original-binding recovery after
 configuration changes, exact amount correlation, caller isolation, unpaid
 issuance refusal, one receipt and one issuance, and the failed-attempt hold.
+It also exercises cancellation and decline separately, including concurrent
+billing requests, lost decision and receipt acknowledgements, restart,
+payment of the successor and replay of the failed attempt. A third
+application continues after two consecutive failures. The runner checks
+that BReg refuses a duplicate decision and a late receipt on each failed
+version, then verifies one payment, receipt and issuance on version 3.
 Bind and receipt run with the fixture's `payment-binder` and
 `payment-reporter` credentials, and the runner asserts from the BReg relay
 that every bind carried the binder's token and every receipt the reporter's.
