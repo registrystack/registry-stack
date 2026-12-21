@@ -2257,11 +2257,8 @@ impl MutationTransaction {
                                 subject_field,
                             )
                             .await?;
-                        // The exact-command replay lookup ran before plan evaluation.
-                        // Reserve only for this fresh Submit, then include every
-                        // generated value in the frozen effects and digest. Apply
-                        // and Retry consume that frozen submission without calling
-                        // the allocator again.
+                        // Exact-command replay has already run. Both timings freeze the
+                        // same UUIDs and scope inputs, but only Submit freezes issued values.
                         let mut create_fields = proposal_prepare::materialize_create_fields(
                             registry, &values, &resolved,
                         )?;
@@ -2288,24 +2285,30 @@ impl MutationTransaction {
                                 .map(|((kind, id), data)| (kind.as_str(), *id, data)),
                         )?;
                         bases.retain(|key, _| resolved.records.get(key) == Some(&Operation::Patch));
-                        for effect in resolved
-                            .effects
-                            .iter()
-                            .filter(|effect| effect.operation == Operation::Create)
+                        if policy.allocate_identifiers
+                            == crate::contract::IdentifierAllocation::Submit
                         {
-                            let record_id = *resolved
-                                .effect_records
-                                .get(&effect.id)
-                                .ok_or(MutationError::InvalidRequest)?;
-                            let fields = create_fields
-                                .get_mut(&(effect.target.entity_id.clone(), record_id))
-                                .ok_or(MutationError::InvalidRequest)?;
-                            let entity = registry
-                                .entities()
-                                .get(&effect.target.entity_id)
-                                .ok_or(MutationError::InvalidRequest)?;
-                            crate::generated_identifiers::reserve_for_create(tx, entity, fields)
+                            for effect in resolved
+                                .effects
+                                .iter()
+                                .filter(|effect| effect.operation == Operation::Create)
+                            {
+                                let record_id = *resolved
+                                    .effect_records
+                                    .get(&effect.id)
+                                    .ok_or(MutationError::InvalidRequest)?;
+                                let fields = create_fields
+                                    .get_mut(&(effect.target.entity_id.clone(), record_id))
+                                    .ok_or(MutationError::InvalidRequest)?;
+                                let entity = registry
+                                    .entities()
+                                    .get(&effect.target.entity_id)
+                                    .ok_or(MutationError::InvalidRequest)?;
+                                crate::generated_identifiers::reserve_for_create(
+                                    tx, entity, fields,
+                                )
                                 .await?;
+                            }
                         }
                         let mut prepared = proposal_prepare::prepare_with_reserved_create_fields(
                             registry,
@@ -2700,7 +2703,9 @@ impl MutationTransaction {
                             document.header.submission_version,
                         )
                         .await?;
-                        proposal_prepare::validate_frozen_targets(frozen, &targets)?;
+                        proposal_prepare::validate_frozen_targets(
+                            registry, action, frozen, &targets,
+                        )?;
                         let application_id = Uuid::new_v4();
                         tx.batch_execute("SAVEPOINT proposal_application_effects")
                             .await
@@ -2745,6 +2750,9 @@ impl MutationTransaction {
                                     (target.entity_id.as_str(), target.record_id, &target.after)
                                 }),
                             )?;
+                            // A fresh provider result may expire while locks or guards
+                            // are pending. Check before allocating and again at commit.
+                            verify_current_approval(id, frozen, review_evidence)?;
                             self.apply_frozen_proposal(
                                 tx,
                                 registry,
@@ -3034,26 +3042,7 @@ impl MutationTransaction {
                 .current_proposal()
                 .ok_or(MutationError::PreconditionFailed)?;
             verify_proposal_evidence(action, frozen, admission, commit_evidence)?;
-            if let CompiledProposalReview::Required {
-                authority,
-                source,
-                policy,
-            } = frozen.review_requirement()
-            {
-                if !review_evidence.is_some_and(|evidence| {
-                    evidence.matches_proposal(
-                        authority,
-                        source,
-                        policy,
-                        &id.to_string(),
-                        frozen.version().get(),
-                        frozen.effect_digest().as_str(),
-                        &chrono::Utc::now().to_rfc3339(),
-                    )
-                }) {
-                    return Err(MutationError::PreconditionFailed);
-                }
-            }
+            verify_current_approval(id, frozen, review_evidence)?;
             if let Some(lease) = &input.executor_lease {
                 self.verify_executor_lease(tx, &input, frozen).await?;
                 let application = workflow.application().ok_or(MutationError::Unavailable)?;
@@ -3482,7 +3471,7 @@ impl MutationTransaction {
             document.header.submission_version,
         )
         .await?;
-        proposal_prepare::validate_frozen_targets(frozen, &targets)?;
+        proposal_prepare::validate_frozen_targets(registry, action, frozen, &targets)?;
 
         let profile = authority.common.access_profile();
         let mut needed = BTreeSet::new();
@@ -3969,6 +3958,9 @@ impl MutationTransaction {
         let mut timer_rows = Vec::new();
         // Effect id to the record revision it wrote, for promotions.
         let mut applied = BTreeMap::<String, (String, Uuid, i64)>::new();
+        let CompiledActionExecution::Proposal { proposal: policy } = &action.execution else {
+            return Err(MutationError::PreconditionFailed);
+        };
         let mut groups = Vec::<Vec<&crate::proposal_workflow::PreparedEffect>>::new();
         let mut positions = BTreeMap::<(String, Uuid), usize>::new();
         for effect in frozen.effects() {
@@ -4102,7 +4094,37 @@ impl MutationTransaction {
                     })
                     .collect::<Result<Map<_, _>, _>>()?
             } else {
-                target.after.clone()
+                let mut completed = target.after.clone();
+                if policy.allocate_identifiers == crate::contract::IdentifierAllocation::Apply {
+                    // The frozen instructions are already part of the installed write
+                    // field set. Never put the issued values back in the review packet.
+                    crate::generated_identifiers::reserve_for_create(tx, entity, &mut completed)
+                        .await
+                        .map_err(|error| match error {
+                            crate::generated_identifiers::GeneratedIdentifierError::Exhausted => {
+                                MutationError::ProposalIdentifierExhausted
+                            }
+                            other => other.into(),
+                        })?;
+                    for field in entity.generated_fields() {
+                        let value = completed
+                            .get(&field.id)
+                            .ok_or(MutationError::PreconditionFailed)?;
+                        if !crate::data::validate_field_value(
+                            crate::data::FieldValue::Json(value),
+                            &field.field_type,
+                        ) {
+                            return Err(MutationError::PreconditionFailed);
+                        }
+                    }
+                    if !authority
+                        .authorizes_snapshot(entity, target.record_id, &completed)
+                        .map_err(|_| MutationError::PreconditionFailed)?
+                    {
+                        return Err(MutationError::WriteOutsideBoundary);
+                    }
+                }
+                completed
             };
             let current = write_plan_row(
                 tx,
@@ -5621,6 +5643,7 @@ fn automatic_application_recovery(
             ("dependency-outage", "retry")
         }
         Some("evidence-not-accepted") => ("evidence-not-accepted", "retry"),
+        Some("identifier-exhausted") => ("identifier-exhausted", "retry"),
         Some("evidence-revision-changed") => ("evidence-not-accepted", "revise"),
         _ if exhausted && refusal.and_then(ApplicationRefusal::party_error).is_none() => {
             ("attempts-exhausted", "correct-input")
@@ -6343,6 +6366,34 @@ fn workflow_error(error: crate::proposal_workflow::WorkflowError) -> MutationErr
         _ => MutationError::PreconditionFailed,
     }
 }
+fn verify_current_approval(
+    id: Uuid,
+    frozen: &crate::proposal_workflow::ProposalSnapshot,
+    review_evidence: Option<&crate::review_integration::AcceptedReviewEvidence>,
+) -> Result<(), MutationError> {
+    if let CompiledProposalReview::Required {
+        authority,
+        source,
+        policy,
+    } = frozen.review_requirement()
+    {
+        if !review_evidence.is_some_and(|evidence| {
+            evidence.matches_proposal(
+                authority,
+                source,
+                policy,
+                &id.to_string(),
+                frozen.version().get(),
+                frozen.effect_digest().as_str(),
+                &chrono::Utc::now().to_rfc3339(),
+            )
+        }) {
+            return Err(MutationError::PreconditionFailed);
+        }
+    }
+    Ok(())
+}
+
 fn verify_apply_binding(
     input: &ProposalMutationInput<'_>,
     frozen: &crate::proposal_workflow::ProposalSnapshot,

@@ -2027,7 +2027,7 @@ fn proposal_application_status_schema() -> Value {
     "properties":{
         "state":{"enum":["awaiting-review","pending","applying","blocked","applied","cancelled","rejected"]},
         "mode":{"enum":["automatic","manual"]},
-        "reason":{"enum":["package-changed","dependency-outage","evidence-not-accepted","lease-expired","application-refused","target-outside-party","transfer-refused","attempts-exhausted"]},
+        "reason":{"enum":["package-changed","dependency-outage","evidence-not-accepted","lease-expired","application-refused","target-outside-party","transfer-refused","attempts-exhausted","identifier-exhausted"]},
         "recovery":{"enum":["retry","rebase","revise","correct-input","cancel"]},
         "automaticRetry":{"type":"object","additionalProperties":false,
             "required":["scheduled","attempts","maximumAttempts"],"properties":{

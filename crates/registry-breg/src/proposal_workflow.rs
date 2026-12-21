@@ -1341,7 +1341,7 @@ impl PreparedEffect {
             if !fields.insert(change.field.clone()) {
                 return Err(WorkflowError::OverlappingFieldWrite);
             }
-            if operation == Operation::Create && change.before != FieldValue::Missing {
+            if !change.valid_for(operation) {
                 return Err(WorkflowError::TargetOperationMismatch);
             }
         }
@@ -1399,7 +1399,7 @@ impl PreparedEffect {
             if !fields.insert(change.field.clone()) {
                 return Err(WorkflowError::OverlappingFieldWrite);
             }
-            if self.operation == Operation::Create && change.before != FieldValue::Missing {
+            if !change.valid_for(self.operation) {
                 return Err(WorkflowError::TargetOperationMismatch);
             }
         }
@@ -1549,6 +1549,23 @@ pub struct PreparedFieldChange {
 }
 
 impl PreparedFieldChange {
+    #[cfg(feature = "runtime")]
+    pub(crate) fn generate_at_apply(field: FieldId) -> Self {
+        Self {
+            field,
+            before: FieldValue::Missing,
+            after: FieldValue::GenerateAtApply,
+        }
+    }
+
+    fn valid_for(&self, operation: Operation) -> bool {
+        if operation == Operation::Create {
+            self.before == FieldValue::Missing
+        } else {
+            self.before != FieldValue::GenerateAtApply && self.after != FieldValue::GenerateAtApply
+        }
+    }
+
     pub fn set(field: FieldId, before: FieldValue, after: Value) -> Result<Self, WorkflowError> {
         if after == Value::Null {
             return Err(WorkflowError::NullSetValue);
@@ -1591,6 +1608,7 @@ impl PreparedFieldChange {
 #[serde(deny_unknown_fields, rename_all = "camelCase", tag = "kind")]
 pub enum FieldValue {
     Missing,
+    GenerateAtApply,
     Present { value: Value },
 }
 
@@ -1601,7 +1619,7 @@ impl FieldValue {
 
     fn validate(&self, reject_null: bool) -> Result<(), WorkflowError> {
         match self {
-            Self::Missing => Ok(()),
+            Self::Missing | Self::GenerateAtApply => Ok(()),
             Self::Present { value } if reject_null && value == &Value::Null => {
                 Err(WorkflowError::NullSetValue)
             }
@@ -2457,6 +2475,7 @@ impl fmt::Debug for FieldValue {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Missing => formatter.write_str("Missing"),
+            Self::GenerateAtApply => formatter.write_str("GenerateAtApply"),
             Self::Present { .. } => formatter
                 .debug_struct("Present")
                 .field("value", &Redacted)

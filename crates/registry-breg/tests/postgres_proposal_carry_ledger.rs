@@ -1877,6 +1877,185 @@ async fn an_application_mode_change_blocks_every_open_submission() {
     fixture.finish().await;
 }
 
+fn with_numbered_notice(timing: &str) -> Value {
+    let mut source = registry_source(false);
+    source["recordTypes"]["notice"] = json!({
+        "primaryDataset":"directory","route":"notices","mutationMode":"mutable",
+        "fields":[
+            {"id":"code","type":"string","required":true,"maximumLength":32,
+             "classification":"internal","generate":{"type":"sequence","prefix":"N-",
+             "minimumDigits":4,"scope":["jurisdiction"]}},
+            {"id":"jurisdiction","type":"string","required":true,"maximumLength":64,
+             "classification":"internal"}
+        ]
+    });
+    let action = &mut source["actions"]["correct-name"];
+    action["execution"]["proposal"]["allocateIdentifiers"] = json!(timing);
+    action["execution"]["proposal"]["attachments"] = json!([{
+        "id":"note","required":false,"maximumBytes":32,
+        "contentTypes":["text/plain"],"classification":"internal"
+    }]);
+    action["plan"]["effects"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "id":"notice","target":{"recordType":"notice"},"operation":"create",
+            "set":{"jurisdiction":{"value":"zone-a"}}
+        }));
+    let permissions = &mut source["accessProfiles"]["clerk"]["permissions"];
+    permissions["records"].as_array_mut().unwrap().push(json!({
+        "recordType":"notice","operations":["get"],"readableFields":["code","jurisdiction"],
+        "rowBoundaries":[{"field":"jurisdiction","claim":"jurisdiction","operator":"equals"}]
+    }));
+    let grant = &mut permissions["proposals"][0];
+    grant.as_object_mut().unwrap().remove("party");
+    grant["readableAttachments"] = json!(["note"]);
+    grant["writableAttachments"] = json!(["note"]);
+    for grant in ["actions", "proposals"] {
+        permissions[grant][0]["targets"].as_array_mut().unwrap().push(json!({
+            "recordType":"notice","rowBoundaries":[{"field":"jurisdiction","claim":"jurisdiction","operator":"equals"}]
+        }));
+    }
+    source
+}
+
+async fn reservations_and_receipt(fixture: &client_http::ClientFixture) -> (Vec<String>, Value) {
+    let row = fixture
+        .database
+        .admin
+        .query_one(
+            "SELECT ARRAY(SELECT generated_value
+                        FROM registry_internal.registry_generated_identifier_reservations
+                       ORDER BY generated_value), to_jsonb(a)
+           FROM registry_internal.registry_proposal_applications a",
+            &[],
+        )
+        .await
+        .unwrap();
+    (row.get(0), row.get(1))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn identifier_allocation_switch_blocks_carried_work_and_preserves_issued_numbers() {
+    for (before, after) in [("submit", "apply"), ("apply", "submit")] {
+        let source = with_numbered_notice(before);
+        let (fixture, published) = proposal_activation::start_over_published_package(
+            &source,
+            claims(),
+            |mutations| mutations,
+            None,
+        )
+        .await;
+        let first = submitted_with_files(&fixture.http, &["note"], "first").await;
+        let (_, second) = submitted(&fixture.http, "correct-name", "second").await;
+        let cancelled = if before == "submit" {
+            let proposal = submitted_with_files(&fixture.http, &["note"], "cancelled").await;
+            let cancel = fixture
+                .http
+                .client
+                .prepare_proposal(&proposal, "cancel", json!({}), &key("withdraw-notice"))
+                .unwrap();
+            Some(
+                fixture
+                    .http
+                    .client
+                    .execute_proposal(&cancel)
+                    .await
+                    .unwrap()
+                    .value,
+            )
+        } else {
+            None
+        };
+        let compatible = changed_action(&source, "correct-name");
+        let (package, active, archive) =
+            proposal_activation::activate_published_over_verified_predecessor(
+                &fixture,
+                &fixture.registry,
+                &fixture.identity,
+                &published.predecessor(),
+                &compatible,
+            )
+            .await;
+        for proposal in [&first, &second] {
+            assert_carried(
+                &fixture,
+                proposal.id(),
+                &package,
+                &active,
+                "unchanged timing",
+            )
+            .await;
+        }
+        let service = successor_service(&fixture, package.registry(), &active);
+        let (status, answer) = http_apply(service, first.id(), "apply-first").await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        let issued = reservations_and_receipt(&fixture).await;
+        assert_eq!(issued.1["proposal_id"], first.id());
+        let expected = if before == "submit" {
+            vec!["N-0001", "N-0002", "N-0003"]
+        } else {
+            vec!["N-0001"]
+        };
+        assert_eq!(issued.0, expected);
+
+        let mut candidate = proposal_activation::stating(&compatible, "correct-name", "resubmit");
+        candidate["actions"]["correct-name"]["execution"]["proposal"]["allocateIdentifiers"] =
+            json!(after);
+        let (next, identity) = proposal_activation::activate_successor_over_verified_predecessor(
+            &fixture,
+            package.registry(),
+            &active,
+            &archive.predecessor(),
+            &candidate,
+        )
+        .await;
+        assert_blocked(&fixture, second.id(), "identifier-allocation-changed").await;
+        assert_eq!(
+            carry_rows(&fixture, second.id(), &identity.activation_id).await,
+            0
+        );
+        let service = successor_service(&fixture, next.registry(), &identity);
+        // Another clerk needs current Record Get on both applied targets.
+        // The timing switch must not reinterpret the frozen create as new work.
+        let reader = registry_breg::api::VerifiedRequestClaims::authenticated_with_actor_kind(
+            "sub",
+            "other-clerk",
+            ["proposal:manage".into()].into(),
+            Some("registry-administration".into()),
+            [(
+                "jurisdiction".into(),
+                registry_breg::api::VerifiedClaimValue::direct_string("zone-a").unwrap(),
+            )]
+            .into(),
+            registry_platform_oidc::ActorKind::Human,
+        )
+        .unwrap();
+        let current =
+            client_http::ClientHttp::start(registry_breg::api::router(service.clone()), reader)
+                .await;
+        // A cancelled Submit also retained a complete prospective row.
+        for retained in std::iter::once(&first).chain(cancelled.as_ref()) {
+            let note = registry_platform_httputil::reqwest_client()
+                .get(format!(
+                    "{}/v1/proposals/{}/attachments/note?accessProfile=clerk&submissionVersion=1",
+                    current.base_url,
+                    retained.id()
+                ))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(note.status(), StatusCode::OK);
+            assert_eq!(note.bytes().await.unwrap().as_ref(), b"file");
+        }
+        drop(current);
+        let (status, answer) = http_apply(service, second.id(), "apply-second").await;
+        assert_refused(status, &answer, "timing changed after a compatible upgrade");
+        assert_eq!(reservations_and_receipt(&fixture).await, issued);
+        fixture.finish().await;
+    }
+}
+
 /// The `target` type `correct-name` writes, beside an `other` type no
 /// Action writes.
 fn with_unwritten_type(source: &Value) -> Value {

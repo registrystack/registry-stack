@@ -58,6 +58,44 @@ recordTypes:
           prefix: "REF-"
           length: 8
 
+  certificate:
+    route: certificates
+    description: A public serial. Only the internal entry connects it to an application.
+    classification: public
+    primaryDataset: applications
+    mutationMode: mutable
+    fields:
+      - id: serial
+        type: string
+        required: true
+        maximumLength: 32
+        classification: public
+        generate:
+          type: sequence
+          prefix: "CERT-"
+          minimumDigits: 4
+  entry:
+    route: entries
+    primaryDataset: applications
+    mutationMode: mutable
+    fields:
+      - id: jurisdiction
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 40
+        classification: internal
+      - id: application
+        type: reference
+        target: application
+        required: true
+        classification: internal
+      - id: certificate
+        type: reference
+        target: certificate
+        required: true
+        classification: internal
+
 actions:
   register-application:
     label: Register application
@@ -95,6 +133,61 @@ actions:
             applicant:
               fromInput: applicant
 
+  issue-application:
+    label: Issue application
+    description: Assign the application number, code and certificate serial when the registrar applies the Proposal.
+    execution:
+      mode: proposal
+      proposal:
+        allocateIdentifiers: apply
+        application:
+          mode: manual
+        review:
+          type: none
+        retention:
+          mode: retain
+    inputs:
+      - id: jurisdiction
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 40
+        classification: internal
+      - id: applicant
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 120
+        classification: internal
+    plan:
+      type: fixed
+      effects:
+        - id: application
+          target:
+            recordType: application
+          operation: create
+          set:
+            jurisdiction:
+              fromInput: jurisdiction
+            applicant:
+              fromInput: applicant
+        - id: certificate
+          target:
+            recordType: certificate
+          operation: create
+          set: {}
+        - id: entry
+          target:
+            recordType: entry
+          operation: create
+          set:
+            jurisdiction:
+              fromInput: jurisdiction
+            application:
+              fromEffect: application
+            certificate:
+              fromEffect: certificate
+
 accessProfiles:
   application-clerk:
     default: true
@@ -120,6 +213,21 @@ accessProfiles:
                 - field: jurisdiction
                   claim: jurisdiction
                   operator: equals
+        - action: issue-application
+          operations: [start]
+          targets:
+            - recordType: application
+              rowBoundaries:
+                - field: jurisdiction
+                  claim: jurisdiction
+                  operator: equals
+            - recordType: certificate
+              rowBoundaries: unrestricted
+            - recordType: entry
+              rowBoundaries:
+                - field: jurisdiction
+                  claim: jurisdiction
+                  operator: equals
       proposals:
         - action: register-application
           operations: [get, list, edit, submit, cancel]
@@ -127,6 +235,23 @@ accessProfiles:
           party: owner
           targets:
             - recordType: application
+              rowBoundaries:
+                - field: jurisdiction
+                  claim: jurisdiction
+                  operator: equals
+        - action: issue-application
+          operations: [get, list, edit, submit, cancel, apply]
+          readableInputs: [jurisdiction, applicant]
+          party: owner
+          targets:
+            - recordType: application
+              rowBoundaries:
+                - field: jurisdiction
+                  claim: jurisdiction
+                  operator: equals
+            - recordType: certificate
+              rowBoundaries: unrestricted
+            - recordType: entry
               rowBoundaries:
                 - field: jurisdiction
                   claim: jurisdiction

@@ -427,6 +427,58 @@ fn switching_between_manual_and_automatic_application_refuses_continue() {
     }
 }
 
+#[test]
+fn identifier_allocation_switch_requires_every_submission_to_start_again() {
+    let submit = source();
+    let apply = mutate(|s| {
+        s["actions"][ACTION]["execution"]["proposal"]["allocateIdentifiers"] = json!("apply");
+    });
+    for (before, after) in [(&submit, &apply), (&apply, &submit)] {
+        for statements in [vec![], vec![statement(OpenWorkMode::Continue)]] {
+            let OpenWorkDecision::Refused(refusal) = decision(before, after, &statements) else {
+                panic!("a timing switch requires resubmission");
+            };
+            let message = refusal.message(ACTION);
+            assert!(message.contains("allocateIdentifiers"), "{message}");
+            assert!(message.contains("resubmit"), "{message}");
+            assert!(!message.contains("`openWork: continue`"), "{message}");
+        }
+
+        let mut selective = statement(OpenWorkMode::Resubmit);
+        selective.revisions = Some(vec![format!("sha256:{}", "a".repeat(64))]);
+        let OpenWorkDecision::Refused(refusal) = decision(before, after, &[selective]) else {
+            panic!("a revision filter must not let earlier submissions continue");
+        };
+        let message = refusal.message(ACTION);
+        assert!(message.contains("revisions"), "{message}");
+        assert_eq!(
+            decision(before, after, &[statement(OpenWorkMode::Resubmit)]),
+            OpenWorkDecision::Resubmit { revisions: None }
+        );
+    }
+}
+
+#[test]
+fn losing_the_previous_review_authority_cannot_allow_an_allocation_switch_to_continue() {
+    let candidate = mutate(|s| {
+        s["reviewAuthorities"]
+            .as_object_mut()
+            .unwrap()
+            .remove("casework");
+        let proposal = &mut s["actions"][ACTION]["execution"]["proposal"];
+        proposal["review"]["authority"] = json!("secondary-casework");
+        proposal["allocateIdentifiers"] = json!("apply");
+    });
+    assert!(matches!(
+        decision(&source(), &candidate, &[statement(OpenWorkMode::Continue)]),
+        OpenWorkDecision::Refused(OpenWorkRefusal::ContinueRefused { .. })
+    ));
+    assert!(matches!(
+        decision(&source(), &candidate, &[statement(OpenWorkMode::Resubmit)]),
+        OpenWorkDecision::BlockReviewAuthorityAbsent { .. }
+    ));
+}
+
 /// `source` with the Action declared in the project, or in `module`. A
 /// Proposal grant names only the project's own Actions, so neither has one.
 fn compile_declared_in(module: Option<&str>) -> CompiledRegistry {

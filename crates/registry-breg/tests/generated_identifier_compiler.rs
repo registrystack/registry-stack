@@ -679,3 +679,326 @@ fn create_effect_bounds_include_server_generated_fields() {
         );
     }
 }
+
+fn proposal_project() -> Value {
+    let mut project = project_value();
+    project["actions"] = json!({"register": {
+        "execution": {"mode": "proposal", "proposal": {
+            "review": {"type": "none"}, "retention": {"mode": "retain"},
+            "reviewContext": {"id": "terms", "fields": {
+                "terms": {"type":"changes", "recordType":"record", "fields":["jurisdiction"]}
+            }}
+        }},
+        "inputs": [{"id":"jurisdiction", "type":"string", "minimumLength":2,
+            "maximumLength":16, "required":true, "classification":"internal"}],
+        "plan": {"type":"fixed", "effects": [{
+            "id":"record", "target":{"recordType":"record"}, "operation":"create",
+            "set":{"jurisdiction":{"fromInput":"jurisdiction"}}
+        }]}
+    }});
+    let permissions = &mut project["accessProfiles"]["editor"]["permissions"];
+    let targets = json!([{"recordType":"record","rowBoundaries":"unrestricted"}]);
+    permissions["actions"] =
+        json!([{"action":"register","operations":["start"],"targets":targets}]);
+    permissions["proposals"] = json!([{"action":"register","party":"owner","targets":targets,
+        "operations":["get","list","edit","submit","cancel"], "readableInputs":["jurisdiction"]
+    }]);
+    project
+}
+
+fn policy(project: &mut Value) -> &mut Value {
+    &mut project["actions"]["register"]["execution"]["proposal"]
+}
+
+#[test]
+fn identifier_allocation_defaults_to_submit_and_binds_timing_and_generators() {
+    let mut project = proposal_project();
+    let omitted = compile(&project).expect("omitted timing");
+    policy(&mut project)["allocateIdentifiers"] = json!("submit");
+    let submit = compile(&project).expect("explicit submit");
+    assert_eq!(omitted.actions(), submit.actions());
+    assert_eq!(omitted.revision(), submit.revision());
+    assert!(!serde_json::to_string(submit.actions())
+        .unwrap()
+        .contains("allocateIdentifiers"));
+
+    policy(&mut project)["allocateIdentifiers"] = json!("apply");
+    let apply = compile(&project).expect("defer both identifiers");
+    let revision = &apply.actions().actions[0].definition_revision;
+    assert_ne!(revision, &submit.actions().actions[0].definition_revision);
+    let review_schema = |registry: &registry_breg::CompiledRegistry| {
+        registry_breg::compiler::review_context::compile_schema(
+            registry,
+            &registry.actions().actions[0],
+        )
+        .unwrap()
+        .unwrap()
+        .bytes
+    };
+    assert_eq!(review_schema(&submit), review_schema(&apply));
+    for index in [1, 2] {
+        let mut changed = project.clone();
+        changed["recordTypes"]["record"]["fields"][index]["generate"]["prefix"] =
+            json!(if index == 1 { "ALT-" } else { "X-" });
+        assert_ne!(
+            revision,
+            &compile(&changed).unwrap().actions().actions[0].definition_revision
+        );
+    }
+
+    let mut global = project.clone();
+    global["recordTypes"]["record"]["fields"][1]["generate"]
+        .as_object_mut()
+        .unwrap()
+        .remove("scope");
+    assert_ne!(
+        revision,
+        &compile(&global).unwrap().actions().actions[0].definition_revision
+    );
+
+    for invalid in [
+        json!(null),
+        json!("later"),
+        json!({"registration-code": "apply"}),
+    ] {
+        policy(&mut project)["allocateIdentifiers"] = invalid;
+        compile(&project).expect_err("only a single timing for the whole Proposal is valid");
+    }
+}
+
+#[test]
+fn review_changes_cannot_select_an_identifier_generated_at_apply() {
+    for field in ["registration-code", "public-token"] {
+        let mut project = proposal_project();
+        policy(&mut project)["reviewContext"]["fields"]["terms"]["fields"] =
+            json!(["jurisdiction", field]);
+        compile(&project).expect("Submit freezes actual values");
+        policy(&mut project)["allocateIdentifiers"] = json!("apply");
+        let failure = compile(&project).expect_err("review cannot show a deferred value");
+        assert!(
+            failure.diagnostics().iter().any(|diagnostic| {
+                diagnostic.code == "breg.proposal.context-deferred-identifier"
+                    && diagnostic.path.contains("reviewContext.fields.terms")
+                    && diagnostic.message.contains(field)
+                    && diagnostic.message.contains("Remove")
+                    && diagnostic.message.contains("submit")
+            }),
+            "{failure:?}"
+        );
+    }
+}
+
+#[test]
+fn deferred_identifiers_cannot_decide_access_before_apply() {
+    for grant in ["actions", "proposals"] {
+        let mut project = proposal_project();
+        project["accessProfiles"]["editor"]["permissions"][grant][0]["targets"][0]
+            ["rowBoundaries"] =
+            json!([{"field":"registration-code","claim":"code","operator":"equals"}]);
+        compile(&project).expect("Submit still checks the completed row");
+        policy(&mut project)["allocateIdentifiers"] = json!("apply");
+        if grant == "actions" {
+            compile(&project).expect("Start reads only existing input Records");
+            continue;
+        }
+        let failure = compile(&project).expect_err("boundary needs an unallocated number");
+        assert!(
+            failure.diagnostics().iter().any(|diagnostic| {
+                diagnostic.code == "breg.proposal.access-deferred-identifier"
+                    && diagnostic.path.contains(grant)
+                    && diagnostic.message.contains("registration-code")
+            }),
+            "{failure:?}"
+        );
+    }
+}
+
+fn disclosure_project() -> Value {
+    let mut project = proposal_project();
+    project["accessProfiles"]["other"] = project["accessProfiles"]["editor"].clone();
+    let permissions = &mut project["accessProfiles"]["other"]["permissions"];
+    permissions.as_object_mut().unwrap().remove("actions");
+    permissions.as_object_mut().unwrap().remove("proposals");
+    project["recordTypes"]["record"]["disclosureConditions"] = json!({"hide-code": {
+        "when":[{"type":"field-is-not-null","field":"public-token"}],
+        "withhold":"record","exemptProfiles":["other"]
+    }});
+    policy(&mut project)["allocateIdentifiers"] = json!("apply");
+    project
+}
+
+fn assert_deferred_disclosure_refused(project: &Value) {
+    let failure = compile(project).expect_err("an unallocated code cannot decide disclosure");
+    assert!(
+        failure.diagnostics().iter().any(|diagnostic| {
+            diagnostic.code == "breg.proposal.access-deferred-identifier"
+                && diagnostic.message.contains("public-token")
+        }),
+        "{failure:?}"
+    );
+}
+
+#[test]
+fn only_changes_readers_need_prospective_record_and_history_disclosure() {
+    for withhold in ["history", "record"] {
+        let mut project = disclosure_project();
+        project["recordTypes"]["record"]["disclosureConditions"]["hide-code"]["withhold"] =
+            json!(withhold);
+        compile(&project).expect("a clerk who never reads changes can use completed-row rules");
+        for operation in ["get-review-context", "get-task-grant-context"] {
+            let mut reader = project.clone();
+            if operation == "get-task-grant-context" {
+                reader["accessProfiles"]["editor"]["actorKind"] = json!("service");
+            }
+            let grant = &mut reader["accessProfiles"]["editor"]["permissions"]["proposals"][0];
+            grant["operations"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!(operation));
+            grant["readableContextFields"] = json!(["terms"]);
+            assert_deferred_disclosure_refused(&reader);
+            policy(&mut reader)["allocateIdentifiers"] = json!("submit");
+            compile(&reader).expect("Submit freezes the value for disclosure checks");
+            policy(&mut reader)["allocateIdentifiers"] = json!("apply");
+            reader["recordTypes"]["record"]["disclosureConditions"]["hide-code"]
+                ["exemptProfiles"] = json!(["editor"]);
+            compile(&reader).expect("the reader is exempt");
+        }
+    }
+}
+
+#[test]
+fn generated_predicates_only_matter_for_fields_a_changes_projection_can_disclose() {
+    let mut project = disclosure_project();
+    project["recordTypes"]["record"]["fields"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"note","type":"string","maximumLength":32,"classification":"internal"}));
+    let condition = &mut project["recordTypes"]["record"]["disclosureConditions"]["hide-code"];
+    condition["withhold"] = json!("fields");
+    condition["fields"] = json!(["note"]);
+    let grants = &mut project["accessProfiles"]["editor"]["permissions"];
+    grants["records"][0]["readableFields"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("note"));
+    let grant = &mut grants["proposals"][0];
+    grant["operations"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("get-review-context"));
+    grant["readableContextFields"] = json!(["terms"]);
+    compile(&project).expect("the reviewer sees no withheld fields");
+    policy(&mut project)["reviewContext"]["fields"]["terms"]["fields"] = json!(["note"]);
+    assert_deferred_disclosure_refused(&project);
+}
+
+#[test]
+fn another_uploaders_file_requires_record_visibility_but_no_history_read() {
+    let mut project = disclosure_project();
+    policy(&mut project)["attachments"] = json!([{"id":"support","required":false,"maximumBytes":4096,
+        "contentTypes":["text/plain"],"classification":"restricted"}]);
+    project["accessProfiles"]["editor"]["permissions"]["proposals"][0]["writableAttachments"] =
+        json!(["support"]);
+    let other = &mut project["accessProfiles"]["other"]["permissions"];
+    other["proposals"] = json!([{"action":"register", "operations":["get"],
+        "readableAttachments":["support"],"targets":[{"recordType":"record","rowBoundaries":"unrestricted"}]}]);
+    let condition = &mut project["recordTypes"]["record"]["disclosureConditions"]["hide-code"];
+    condition["exemptProfiles"] = json!(["editor"]);
+    condition["withhold"] = json!("history");
+    compile(&project).expect("a plain download reads no history");
+    project["recordTypes"]["record"]["disclosureConditions"]["hide-code"]["withhold"] =
+        json!("record");
+    assert_deferred_disclosure_refused(&project);
+}
+
+#[test]
+fn deferred_identifiers_cannot_gate_the_reviewers_record_read() {
+    let mut project = proposal_project();
+    let grants = &mut project["accessProfiles"]["editor"]["permissions"];
+    grants["records"][0]["rowBoundaries"] =
+        json!([{"field":"registration-code","claim":"code","operator":"equals"}]);
+    policy(&mut project)["allocateIdentifiers"] = json!("apply");
+    compile(&project).expect("ordinary reads on completed records can use identifiers");
+    let grant = &mut project["accessProfiles"]["editor"]["permissions"]["proposals"][0];
+    grant["operations"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("get-review-context"));
+    grant["readableContextFields"] = json!(["terms"]);
+    let failure =
+        compile(&project).expect_err("changes require Record read authority before Apply");
+    assert!(
+        failure.diagnostics().iter().any(|diagnostic| {
+            diagnostic.code == "breg.proposal.access-deferred-identifier"
+                && diagnostic.path.contains("records")
+                && diagnostic.message.contains("registration-code")
+        }),
+        "{failure:?}"
+    );
+    policy(&mut project)["allocateIdentifiers"] = json!("submit");
+    compile(&project).expect("Submit makes the number available to the Record read");
+}
+
+#[test]
+fn fixed_and_scripted_generated_only_creates_bind_the_automatic_grant() {
+    use registry_breg::{compiler::compile_project_with_assets, contract::ModuleAssetSource};
+    let mut project = proposal_project();
+    let token = project["recordTypes"]["record"]["fields"][2].clone();
+    project["recordTypes"]["record"]["fields"] = json!([token]);
+    project["accessProfiles"]["editor"]["permissions"]
+        .as_object_mut()
+        .unwrap()
+        .remove("records");
+    policy(&mut project)["allocateIdentifiers"] = json!("apply");
+    policy(&mut project)["reviewContext"]["fields"]["terms"] =
+        json!({"type":"input","input":"jurisdiction"});
+    project["actions"]["register"]["plan"]["effects"][0]["set"] = json!({});
+    let fixed = compile(&project).expect("generated-only fixed create");
+
+    project["actionPlans"] = json!({"plan":{"runtime":"rhai","source":"handlers/register.rhai",
+        "entrypoint":"handle","abi":"registry.action-plan/v1"}});
+    project["actions"]["register"]["plan"] = json!({"type":"scripted","actionPlan":"plan",
+        "inputs":["jurisdiction"], "writes":[{"id":"record", "operation":"create",
+            "target":{"recordType":"record"}, "fields":[]}]
+    });
+    let compile_plan = |project: &Value| {
+        let source = parse_project_json(&serde_json::to_vec(project).unwrap()).unwrap();
+        compile_project_with_assets(
+            &source,
+            &[],
+            &[ModuleAssetSource {
+                module: None,
+                path: "handlers/register.rhai".into(),
+                bytes: br#"fn handle(ctx) { #{effects:[#{id:"record"}]} }"#.to_vec(),
+            }],
+            CompileProfile::Authoring,
+        )
+    };
+    let scripted = compile_plan(&project).expect("generated-only scripted create");
+    for compiled in [fixed, scripted] {
+        let action = &compiled.actions().actions[0];
+        let registry_breg::model::CompiledActionExecution::Proposal { proposal } =
+            &action.execution
+        else {
+            panic!("expected Proposal");
+        };
+        let grant = proposal
+            .system_apply_grant
+            .as_ref()
+            .expect("automatic grant");
+        assert_eq!(grant.action_revision, action.definition_revision);
+        assert_eq!(grant.targets.len(), 1);
+        assert_eq!(grant.targets[0].fields, ["public-token".to_owned()].into());
+    }
+    policy(&mut project)["reviewContext"]["fields"]["terms"] =
+        json!({"type":"changes", "recordType":"record", "fields":["public-token"]});
+    let failure = compile_plan(&project).expect_err("the ceiling may create this record");
+    assert!(
+        failure
+            .diagnostics()
+            .iter()
+            .any(|diagnostic| { diagnostic.code == "breg.proposal.context-deferred-identifier" }),
+        "{failure:?}"
+    );
+}
