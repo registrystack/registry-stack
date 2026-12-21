@@ -101,7 +101,8 @@ own human token before rendering and again at submit.
    ```
 
 2. BReg runtime: list both clients in `allowedClients`, map `<gateway-exchange-client-id>` to its
-   actor subject under `authorityClaims.trustedActors`, and configure `taskGrantStatus` pointing to
+   permitted assertion authority under `assertionIssuers` and to its actor subject under
+   `authorityClaims.trustedActors`, and configure `taskGrantStatus` pointing to
    your task authority's `/v1/task-grants/{grantId}/status` (checked before every Proposal read or
    write).
 3. Issuer and task authority: pre-register each chat host (`at+jwt` or `accessTokenType: JWT`, no

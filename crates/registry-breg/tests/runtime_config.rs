@@ -3996,7 +3996,7 @@ fn invalid_assertion_issuer_shapes_are_refused() {
 
     // CFG-EMPTY-2: assertionIssuers restricts which authority each client
     // may exchange from, so an empty mapping is refused; omitting the member
-    // is how a file applies no assertion-issuer rule.
+    // is how a file refuses exchanged tokens.
     let error = parse_runtime_config_with_env(
         &insert("        assertionIssuers: {}\n"),
         env_lookup,

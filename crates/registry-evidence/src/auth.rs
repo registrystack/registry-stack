@@ -1885,10 +1885,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn absent_assertion_issuers_admits_a_token_carrying_the_claim() {
+    async fn absent_assertion_issuers_refuses_a_token_carrying_the_claim() {
         let verifier = assertion_issuer_verifier(std::collections::BTreeMap::new());
         let token = assertion_issuer_token("portal-exchange", Some("https://anything.invalid"));
-        assert!(verifier.verify(&token).await.is_ok());
+        let result = verifier.verify(&token).await;
+        assert!(matches!(result, Err(OidcError::AssertionIssuerNotAllowed)));
     }
 
     #[tokio::test]
