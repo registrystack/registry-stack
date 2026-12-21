@@ -384,14 +384,18 @@ with `Registry-Casework-Validation-Allowed`.
   `correctable: [child-name, place-of-birth]`. Name each input once by its identifier, up to 256
   inputs. An empty `changedInputs` says nothing changed and also resumes. For a Base Registry Engine
   (BReg) source, list the Action's input IDs. BReg names changed inputs only when the Action's
-  plan is declarative and nothing else in the reviewed effect moved. The subject (`source`, `type`, `id`), policy ID, and
+  plan is declarative and nothing else in the reviewed effect moved. An Action that creates a
+  Record qualifies only when it issues generated identifiers at apply
+  (`execution.proposal.allocateIdentifiers: apply`). The subject (`source`, `type`, `id`), policy ID, and
   stage IDs through the returning stage must also match, within result retention, with no later
   request for that producer and policy erased. The earlier stages' approvals then carry to the
   corrected version, each recorded with the request it was given on, the digest approved and the
   digest it was carried to. A change to any other input, a request without `changedInputs`, or a
   policy without `correctable` starts at the first stage, so every stage reviews the change. A
-  round that itself carried approvals resumes only under the same policy revision, so removing an
-  input from `correctable` takes effect at once.
+  round that was itself resumed resumes only under the same policy revision, so removing an
+  input from `correctable` takes effect at once. An approval is not carried to a request its own
+  approver initiated on a stage that excludes the initiator. The review starts at the first stage
+  instead.
   `correctable` relaxes separation of duties for the inputs it names, and `caseworkctl explain`
   shows it as such. `caseworkctl check` warns about a resuming policy with no correctable input
   and refuses `correctable` without the resume setting. The subject clock starts fresh, and
@@ -411,7 +415,9 @@ with `Registry-Casework-Validation-Allowed`.
     c2_a_mixed_change_restarts_at_the_first_stage,
     c2_a_revised_policy_restarts_a_round_that_carried_approvals_under_the_old_one,
     c2_a_resubmission_without_changed_inputs_from_an_older_sender_restarts,
-    c2_carried_approvals_keep_the_request_and_digest_they_were_given_on;
+    c2_carried_approvals_keep_the_request_and_digest_they_were_given_on,
+    c2_a_revised_policy_restarts_a_round_resumed_before_carried_approvals_were_recorded,
+    c2_an_approval_by_the_new_initiator_on_an_initiator_excluding_stage_is_not_carried;
     crates/registry-casework-core/src/config.rs, resume-without-correctable;
     crates/registry-casework-core/src/review.rs, MAXIMUM_CORRECTABLE_INPUTS,
     correctable-without-resume, duplicate-correctable-input;
@@ -421,7 +427,8 @@ with `Registry-Casework-Validation-Allowed`.
     crates/registry-caseworkctl/tests/report_examples.rs,
     explain_shows_correctable_inputs_and_what_a_change_to_each_does;
     crates/registry-breg/src/review_store.rs, changed_inputs_since_accepted_review,
-    frozen_beyond_inputs; crates/registry-breg/tests/support/proposal_review_asks.rs,
+    frozen_beyond_inputs, a_corrected_create_names_its_inputs_across_new_reservations;
+    crates/registry-breg/tests/support/proposal_review_asks.rs,
     a_resubmission_names_the_inputs_changed_since_the_reviewed_version,
     a_resubmission_over_a_moved_target_names_no_changed_inputs;
     products/casework/contracts/security-invariant-matrix.yaml, CASEWORK-SEC-44, CASEWORK-SEC-45. */}

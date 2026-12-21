@@ -3173,9 +3173,12 @@ impl PostgresStore {
         // The request resumes only when this revision has the earlier round's
         // stage ids, in the same order, up to and including the returning
         // stage, so earlier stage indices mean the same stages in both rounds.
-        // An earlier round that itself carried approvals resumes only under its
-        // own policy revision: those approvals were admitted under that
-        // revision's correctable inputs, which a later revision may narrow.
+        // An earlier round that was itself resumed resumes only under its own
+        // policy revision: the approvals it carried, or skipped before carried
+        // approvals were recorded, were admitted under that revision's
+        // correctable inputs, which a later revision may narrow. Only a resumed
+        // round has earlier-stage reviewers, and every resumed round has them,
+        // since they include the decision it resumed from.
         let returning = if policy.resubmission == ReviewResubmissionPolicy::ResumeAtReturningStage
             && correctable_change
         {
@@ -3195,8 +3198,8 @@ impl PostgresStore {
                            AND later.result_erased_at IS NOT NULL
                            AND (later.created_at,later.request_id)>(r.created_at,r.request_id))
                        AND (r.policy_digest=$9 OR NOT EXISTS(
-                         SELECT 1 FROM casework_review_carried_approvals c
-                         WHERE c.request_id=r.request_id))
+                         SELECT 1 FROM casework_review_prior_stage_reviewers p
+                         WHERE p.request_id=r.request_id))
                      ORDER BY d.stage_index DESC,d.decided_at DESC,d.decision_id DESC LIMIT 1
                  ) settling ON true
                  WHERE r.producer_id=$1 AND r.producer_issuer=$2 AND r.producer_subject=$3
@@ -3243,6 +3246,44 @@ impl PostgresStore {
             }
         } else {
             None
+        };
+        // A carried approval stands for this request's content. One given by
+        // this request's initiator on a stage that excludes the initiator
+        // would approve content that person initiates, which a live decision
+        // on that stage refuses, so the request starts at the first stage.
+        let returning = match (returning, initiator.as_ref()) {
+            (Some(resume), Some(person)) => {
+                let (index, _, (earlier_request_id, _)) = &resume;
+                let excluding = policy.stages[..*index]
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, stage)| stage.exclude_initiator)
+                    .map(|(stage_index, _)| i32::try_from(stage_index))
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|_| ReviewRuntimeError::Corrupt)?;
+                let carries_own_approval = !excluding.is_empty()
+                    && transaction
+                        .query_one(
+                            "SELECT EXISTS(
+                                 SELECT 1 FROM casework_review_decisions
+                                 WHERE request_id=$1 AND decision='approve'
+                                   AND stage_index=ANY($2)
+                                   AND actor_issuer=$3 AND actor_subject=$4
+                                 UNION ALL SELECT 1 FROM casework_review_carried_approvals
+                                 WHERE request_id=$1 AND stage_index=ANY($2)
+                                   AND actor_issuer=$3 AND actor_subject=$4)",
+                            &[
+                                earlier_request_id,
+                                &excluding,
+                                &person.issuer,
+                                &person.subject,
+                            ],
+                        )
+                        .await?
+                        .get::<_, bool>(0);
+                (!carries_own_approval).then_some(resume)
+            }
+            (returning, _) => returning,
         };
         let initial_stage = returning.as_ref().map_or(0, |(index, _, _)| *index);
         let initial_stage =

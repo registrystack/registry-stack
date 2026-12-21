@@ -344,10 +344,12 @@ impl ExplainStage {
 pub(crate) enum ExplainChangeEffect {
     /// Resume at the returning stage, carrying the earlier stages' approvals,
     /// when the producer's latest round for the subject under this policy was
-    /// settled as changes requested, its result is retained, this policy
-    /// revision has that round's stage ids up to the returning stage, and a
-    /// round that itself carried approvals was under this same revision.
-    /// Otherwise start at the first stage.
+    /// settled as changes requested, its result is retained, no later request
+    /// of this producer and policy was erased, this policy revision has that
+    /// round's stage ids up to the returning stage, a round that was itself
+    /// resumed was under this same revision, and no approval to be carried
+    /// was approved by the resubmission's initiator on a stage that excludes
+    /// the initiator. Otherwise start at the first stage.
     ResumeCarryingApprovals,
     /// Start again at the first stage.
     RestartAtFirstStage,
@@ -388,7 +390,7 @@ impl ExplainResubmission {
             Vec::new()
         };
         let separation_of_duties = (!on_change.is_empty()).then(|| {
-            "relaxed: a resubmission whose only reported changes are to correctable inputs resumes at the returning stage, and earlier stages do not review it: their approvals carry to the corrected version. It resumes only when the producer's latest round for the subject under this policy was settled as changes requested, its result is retained, this revision has the same stage ids up to the returning stage, and a round that itself carried approvals was under this same revision. Any other change the producer reports starts again at the first stage".to_owned()
+            "relaxed: a resubmission whose only reported changes are to correctable inputs resumes at the returning stage, and earlier stages do not review it: their approvals carry to the corrected version. It resumes only when the producer's latest round for the subject under this policy was settled as changes requested, its result is retained, no later request of this producer and policy was erased, this revision has the same stage ids up to the returning stage, a round that was itself resumed was under this same revision, and no approval to be carried was approved by the resubmission's initiator on a stage that excludes the initiator. Any other change the producer reports starts again at the first stage".to_owned()
         });
         Self {
             start: policy.resubmission,
