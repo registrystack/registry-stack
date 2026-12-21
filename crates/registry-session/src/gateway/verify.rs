@@ -3546,8 +3546,8 @@ mod tests {
     use super::*;
     use crate::config::tests::TEST_PRODUCTION;
     use crate::gateway::tests::{
-        files, fragment_of, functions_fixture_text, public_fixture_text, sequence, FIXTURE,
-        MACHINE_FIXTURE,
+        files, fragment_of, functions_fixture_text, public_fixture_text, sequence,
+        with_hashed_assets, FIXTURE, MACHINE_FIXTURE,
     };
 
     const MANAGER: &str = "/static_resources/listeners/0/filter_chains/0/filters/0/typed_config";
@@ -4283,6 +4283,19 @@ end
 
     fn assembled() -> Value {
         assembled_from(FIXTURE)
+    }
+
+    #[test]
+    fn an_assembly_with_a_hashed_asset_route_verifies_and_keeps_its_header() {
+        let runtime = with_hashed_assets(FIXTURE, "/apply/", "/apply/assets/");
+        let mut document = assembled_from(&runtime);
+        for posture in [TEST_PRODUCTION, DEVELOPMENT] {
+            verify_with_posture(&runtime, &document, posture).expect("the generated asset route");
+        }
+        // A host cannot widen the asset route's cache header to shared caches.
+        route(&mut document, "hashed-assets-apply-assets")["response_headers_to_add"][0]
+            ["header"]["value"] = json!("public, max-age=31536000, immutable");
+        verified_against(&runtime, &document).expect_err("a changed asset header is refused");
     }
 
     #[test]
