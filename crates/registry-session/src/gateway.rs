@@ -216,7 +216,7 @@ pub fn generate(config: &RuntimeConfig) -> Result<Vec<GeneratedFile>, GatewayErr
                 config.has_machine_door(),
                 config.has_webhook_door(),
                 config.cookie_namespace().is_some(),
-                public_routes,
+                &guarded,
             ),
         },
         GeneratedFile {
@@ -345,7 +345,7 @@ fn load_gateway_config(
                 let binding = format!("/{list}/{index}/{field}");
                 require(&binding, file.defers_within(&binding));
             }
-            for field in ["id", "prefix", "upstream", "product"] {
+            for field in ["id", "prefix", "upstream", "product", "hashedAssetPrefix"] {
                 let pointer = format!("/{list}/{index}/{field}");
                 require(
                     &pointer,
@@ -905,6 +905,24 @@ fn head_filter(
     }
 }
 
+/// The head filter's answer side for a signed-in page's content-hashed
+/// assets. It runs last on every answer, after the route's own headers, so
+/// only the host's 200 answer on an asset route is raised to the long-lived
+/// header: an error, an HTML fallback, a redirect and the gateway's own
+/// answers keep the route's no-cache.
+const HASHED_ASSETS_LUA: &str = r#"
+local before_hashed_assets = envoy_on_response
+function envoy_on_response(handle)
+  before_hashed_assets(handle)
+  if handle:metadata():get("hashed_assets") == true then
+    local headers = handle:headers()
+    if headers:get(":status") == "200" then
+      headers:replace("cache-control", "private, max-age=31536000, immutable")
+    end
+  end
+end
+"#;
+
 fn lua_lines(out: &mut String, source: &str) {
     for line in source.lines() {
         if line.is_empty() {
@@ -922,8 +940,9 @@ fn http_filters(
     machine: bool,
     webhook: bool,
     namespaced_cookies: bool,
-    public_routes: bool,
+    guarded: &[GuardedRoute<'_>],
 ) -> String {
+    let public_routes = guarded.iter().any(|route| route.public);
     let mut out = header(
         "HTTP filters, to splice at the head of the host's chain, in this order, ahead of the \
          host's own filters and its router",
@@ -935,6 +954,9 @@ fn http_filters(
         webhook,
         if public_routes { PUBLIC_ROUTE_LUA } else { "" },
     );
+    if guarded.iter().any(|route| route.hashed_assets) {
+        lua_lines(&mut out, HASHED_ASSETS_LUA);
+    }
     out.push_str(&format!(
         "- name: {csrf}\n\
          \x20 disabled: true\n\
@@ -1196,6 +1218,27 @@ impl<'a> GuardedRoute<'a> {
 /// A prefix outside the path grammar the service accepts, or a name two routes
 /// would share, is refused.
 fn guarded_routes(config: &RuntimeConfig) -> Result<Vec<GuardedRoute<'_>>, GatewayError> {
+    // A hashed asset route rewrites to its place below the page. The runtime
+    // check refuses a prefix outside its page; the generator refuses one too
+    // rather than send its paths to another upstream path.
+    let outside: Vec<String> = config
+        .pages
+        .iter()
+        .filter(|page| !page.public)
+        .filter_map(|page| {
+            let assets = page.hashed_asset_prefix.as_ref()?;
+            (!assets.starts_with(page.prefix.as_str())).then(|| {
+                format!(
+                    "the hashed asset prefix {} is not below its page {}",
+                    quoted(assets),
+                    quoted(&page.prefix)
+                )
+            })
+        })
+        .collect();
+    if !outside.is_empty() {
+        return Err(GatewayError::Refused(outside));
+    }
     let modules = config.modules.iter().filter_map(|module| {
         Some(GuardedRoute::upstream(
             gateway_route_name(Route::Module(module)),
@@ -1235,7 +1278,7 @@ fn guarded_routes(config: &RuntimeConfig) -> Result<Vec<GuardedRoute<'_>>, Gatew
                 if let Some(rewrite) = upstream.prefix_rewrite.as_ref() {
                     let below = prefix
                         .strip_prefix(page.prefix.as_str())
-                        .unwrap_or_default();
+                        .expect("hashed asset prefixes outside their page are refused above");
                     assets.prefix_rewrite =
                         Some(Cow::Owned(format!("{}{below}", rewrite.as_str())));
                 }
@@ -1593,13 +1636,9 @@ fn routes(config: &RuntimeConfig, guarded: &[GuardedRoute<'_>]) -> String {
                     "    - header:\n        key: \"x-content-type-options\"\n        value: \"nosniff\"\n      append_action: OVERWRITE_IF_EXISTS_OR_ADD\n",
                 );
             }
-            // The same bytes for every person, never changed under a name:
-            // the browser keeps them, a shared cache never does.
-            (Guarded::Page, false) if route.hashed_assets => response_header_lines(
-                &mut out,
-                "cache-control",
-                "private, max-age=31536000, immutable",
-            ),
+            // A hashed asset route answers no-cache too, so an error, a
+            // redirect or the gateway's own answer is never kept. The head
+            // filter raises only the host's 200 answer, as its metadata says.
             (Guarded::Page, false) => response_header_lines(&mut out, "cache-control", "no-cache"),
             // A function's host answers with what it computed for the person:
             // a browser never reads it as another type.
@@ -1637,6 +1676,11 @@ fn routes(config: &RuntimeConfig, guarded: &[GuardedRoute<'_>]) -> String {
             }
             out.push_str(&format!(
                 "  metadata:\n    filter_metadata:\n      {}:\n        public: true\n",
+                quoted(SOURCE_STRIP_FILTER),
+            ));
+        } else if route.hashed_assets {
+            out.push_str(&format!(
+                "  metadata:\n    filter_metadata:\n      {}:\n        hashed_assets: true\n",
                 quoted(SOURCE_STRIP_FILTER),
             ));
         }
@@ -3031,19 +3075,36 @@ mod tests {
         let routes = sequence(fragment_of(&generated, "routes.yaml"));
         let assets = route_named(&routes, "hashed-assets-apply-assets");
         assert_eq!(assets["match"], json!({"prefix": "/apply/assets/"}));
+        // The route answers no-cache like its page, so an error, a redirect
+        // or the gateway's own answer is never kept. Its metadata lets the
+        // head filter raise only a 200 from the host to the long-lived header.
         assert_eq!(
-            assets["response_headers_to_add"],
-            json!([{"header": {"key": "cache-control", "value": "private, max-age=31536000, immutable"},
-                    "append_action": "OVERWRITE_IF_EXISTS_OR_ADD"}])
+            assets["metadata"],
+            json!({"filter_metadata": {SOURCE_STRIP_FILTER: {"hashed_assets": true}}})
         );
         // In every other respect the asset route is its page's route: the
-        // same cluster, sign-in check, filters and removed credentials.
+        // same cluster, sign-in check, filters, removed credentials and
+        // cache header.
         let page = route_named(&routes, "page-apply");
+        assert!(page.get("metadata").is_none());
         let mut as_page = assets.clone();
-        for member in ["name", "match", "response_headers_to_add"] {
+        for member in ["name", "match"] {
             as_page[member] = page[member].clone();
         }
+        as_page.as_object_mut().expect("a route").remove("metadata");
         assert_eq!(&as_page, page);
+        let filters = fragment_of(&generated, "http-filters.yaml");
+        let head = filters[0]["typed_config"]["default_source_code"]["inline_string"]
+            .as_str()
+            .expect("the head filter's Lua");
+        assert!(head.contains("hashed_assets"), "{head}");
+        let without = fragment_of(&files(&fixture()), "http-filters.yaml");
+        assert!(
+            !without[0]["typed_config"]["default_source_code"]["inline_string"]
+                .as_str()
+                .expect("the head filter's Lua")
+                .contains("hashed_assets")
+        );
         let names = route_names(file(&generated, "routes.yaml"));
         let position = |name: &str| names.iter().position(|each| each == name).unwrap();
         assert!(position("hashed-assets-apply-assets") < position("page-apply"));
@@ -3109,6 +3170,81 @@ mod tests {
             &crate::config::tests::code("hashed-assets-on-public-page"),
             "/pages/0/hashedAssetPrefix",
         );
+    }
+
+    /// Runs the head filter's answer side over one answer with a stand-in
+    /// for Envoy's handle. The route header has already set no-cache; the
+    /// line printed is the cache header the browser receives.
+    const ANSWER_DRIVER: &str = r#"
+function answer(hashed, status)
+  local stored = { [":status"] = status, ["cache-control"] = "no-cache" }
+  local headers = setmetatable({
+    get = function(_, name) return stored[name] end,
+    add = function(_, name, value) stored[name] = value end,
+    replace = function(_, name, value) stored[name] = value end,
+    remove = function(_, name) stored[name] = nil end,
+  }, { __pairs = function(_) return next, stored, nil end })
+  local dynamic = {}
+  local handle = {
+    headers = function(_) return headers end,
+    metadata = function(_)
+      return { get = function(_, key) if key == "hashed_assets" then return hashed end end }
+    end,
+    streamInfo = function(_)
+      return { dynamicMetadata = function(_)
+        return {
+          get = function(_, namespace) return dynamic[namespace] end,
+          set = function(_, namespace, key, value)
+            dynamic[namespace] = dynamic[namespace] or {}
+            dynamic[namespace][key] = value
+          end,
+        }
+      end }
+    end,
+  }
+  envoy_on_response(handle)
+  print(tostring(hashed) .. " " .. status .. " " .. tostring(stored["cache-control"]))
+end
+"#;
+
+    /// Only the host's 200 answer on an asset route is kept: a 404 or an
+    /// HTML fallback during a deploy, a redirect, and the gateway's own
+    /// answers keep the route's no-cache. Both forms of the head filter are
+    /// run: without and with functions and public routes.
+    #[test]
+    #[ignore = "requires a Lua 5.2 or later interpreter"]
+    fn only_a_200_from_the_host_gets_the_long_lived_header_when_run() {
+        for text in [
+            with_hashed_assets(FIXTURE, "/apply/", "/apply/assets/"),
+            with_hashed_assets(&public_fixture_text(), "/apply/", "/apply/assets/"),
+        ] {
+            let config = crate::config::tests::load(&text).expect("hashed assets");
+            let filters = fragment_of(&files(&config), "http-filters.yaml");
+            let mut script = filters[0]["typed_config"]["default_source_code"]["inline_string"]
+                .as_str()
+                .expect("Lua")
+                .to_owned();
+            script.push_str(ANSWER_DRIVER);
+            for (hashed, status) in [
+                ("true", "200"),
+                ("true", "404"),
+                ("true", "302"),
+                ("true", "503"),
+                ("nil", "200"),
+            ] {
+                script.push_str(&format!("answer({hashed}, '{status}')\n"));
+            }
+            assert_eq!(
+                run_lua(&lua(), &script),
+                [
+                    "true 200 private, max-age=31536000, immutable",
+                    "true 404 no-cache",
+                    "true 302 no-cache",
+                    "true 503 no-cache",
+                    "nil 200 no-cache",
+                ]
+            );
+        }
     }
 
     #[test]
@@ -3788,6 +3924,19 @@ end
     }
 
     #[test]
+    fn a_hashed_asset_prefix_outside_its_page_is_refused_by_the_generator() {
+        let mut config =
+            crate::config::tests::load(&with_hashed_assets(FIXTURE, "/apply/", "/apply/assets/"))
+                .expect("a signed-in page declares its hashed assets");
+        config.pages[0].hashed_asset_prefix = Some("/staff/assets/".to_owned());
+        let found = refusal(&config);
+        assert_eq!(
+            found,
+            ["the hashed asset prefix \"/staff/assets/\" is not below its page \"/apply/\""]
+        );
+    }
+
+    #[test]
     fn a_prefix_outside_the_path_grammar_is_refused() {
         let mut config = fixture();
         config.pages[0].prefix = "/a//b/".to_owned();
@@ -3870,6 +4019,12 @@ end
                 "prefix: /api/registry/",
                 "prefix: ${SESSION_TEST_PREFIX}",
                 "/modules/0/prefix",
+            ),
+            // The asset route is written from it, so it is a route prefix.
+            (
+                "  - prefix: /apply/\n",
+                "  - prefix: /apply/\n    hashedAssetPrefix: ${SESSION_TEST_ASSETS}\n",
+                "/pages/0/hashedAssetPrefix",
             ),
         ] {
             let directory = tempfile::tempdir().expect("temporary directory");

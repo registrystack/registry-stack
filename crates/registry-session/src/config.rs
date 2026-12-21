@@ -522,8 +522,9 @@ pub struct PageConfig {
     pub public: bool,
     /// A path prefix strictly below `prefix`, ending with `/`, whose files
     /// carry a hash of their content in their names and so never change. The
-    /// gateway lets the browser keep them (`private, max-age=31536000,
-    /// immutable`); every other answer on the page route keeps `no-cache`.
+    /// gateway lets the browser keep a 200 answer from the host under it
+    /// (`private, max-age=31536000, immutable`). Every other answer, errors,
+    /// redirects and the gateway's own answers included, keeps `no-cache`.
     /// Signed-in pages only: the files must be the same bytes for every
     /// person.
     #[serde(default)]
@@ -2306,7 +2307,6 @@ fn hashed_asset_findings(
         ]
         .iter()
         .any(|namespace| PageMatch::Prefix.overlaps_namespace(assets, namespace))
-            || prefix_holds(assets, RELEASE_PATH)
             || !matches!(config.route(assets), Some(Route::Page(owner)) if std::ptr::eq(owner, page))
         {
             findings.push(Finding::new(

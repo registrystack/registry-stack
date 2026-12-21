@@ -1258,6 +1258,156 @@ async fn pinned_envoy_serves_an_exact_root_page_and_functions_on_one_origin() {
     assert!(unknown.header("registry-call-id").is_none());
 }
 
+/// Through the pinned gateway and real Session, only the page host's 200
+/// answer under a page's hashed asset prefix carries the long-lived header.
+/// A 404 (a file a deploy has not reached yet), a redirect and the sign-in
+/// answer keep a header the browser revalidates.
+#[tokio::test]
+#[ignore = "requires Docker and the pinned Envoy image"]
+async fn pinned_envoy_keeps_only_a_200_hashed_asset_answer() {
+    use axum::{extract::Request, http::StatusCode, response::IntoResponse, Router};
+    use std::time::Duration;
+
+    const KEPT: &str = "private, max-age=31536000, immutable";
+    let public = std::net::TcpListener::bind("127.0.0.1:0").expect("public address");
+    let listen = public.local_addr().expect("ingress address").to_string();
+    let origin = format!("http://{listen}");
+    let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let upstream_address = upstream.local_addr().unwrap();
+    let functions = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let function_address = functions.local_addr().unwrap();
+    let stub = Router::new().fallback(|request: Request| async move {
+        match request.uri().path() {
+            "/apply/" => (StatusCode::OK, "page").into_response(),
+            "/apply/assets/app-3f9a.js" => {
+                (StatusCode::OK, [("cache-control", "no-cache")], "asset").into_response()
+            }
+            "/apply/assets/moved.js" => {
+                (StatusCode::FOUND, [("location", "/apply/")], "").into_response()
+            }
+            _ => (StatusCode::NOT_FOUND, "missing").into_response(),
+        }
+    });
+    let function_stub = stub.clone();
+    tokio::spawn(async move { axum::serve(upstream, stub).await.unwrap() });
+    tokio::spawn(async move { axum::serve(functions, function_stub).await.unwrap() });
+
+    let harness = Harness::start_with(Options {
+        gateway_origin: Some(origin.clone()),
+        functions: true,
+        source_reads: true,
+        edit: Box::new(move |text| {
+            text.replacen(
+                "  - prefix: /apply/\n",
+                "  - prefix: /apply/\n    hashedAssetPrefix: /apply/assets/\n",
+                1,
+            )
+            .replace(
+                "unix:/run/registry/doors/functions.sock",
+                "unix:/tmp/hashed-assets-functions.sock",
+            )
+            .replace(
+                "unix:/run/registry/doors/review.sock",
+                "unix:/tmp/hashed-assets-review.sock",
+            )
+            .replace(
+                "unix:/run/registry/functions/host.sock",
+                &function_address.to_string(),
+            )
+        }),
+        ..Options::default()
+    })
+    .await;
+    let config = harness.directory.path().join("envoy.json");
+    let runtime = runtime_file(&harness);
+    assert!(std::fs::read_to_string(&runtime)
+        .unwrap()
+        .contains("hashedAssetPrefix: /apply/assets/"));
+    let mut command = runtime_command(&runtime);
+    command
+        .args([
+            "gateway",
+            "envoy",
+            "--posture",
+            "development",
+            "--standalone-out",
+        ])
+        .arg(&config)
+        .args(["--listen", &listen]);
+    for cluster in ["registry", "documents", "casework", "pages"] {
+        command.args(["--upstream", &format!("{cluster}={upstream_address}")]);
+    }
+    let (exit, _, stderr) = run_command(&mut command);
+    assert_eq!(exit, 0, "{stderr}");
+    let (exit, _, stderr) = run_command(
+        runtime_command(&runtime)
+            .args([
+                "gateway",
+                "envoy",
+                "--posture",
+                "development",
+                "--verify-assembled",
+            ])
+            .arg(&config),
+    );
+    assert_eq!(exit, 0, "{stderr}");
+
+    drop(public);
+    let _container = Container::pinned_envoy(&config, &["--network", "host"]);
+    let get = |path: &str| harness.http.get(format!("{origin}{path}"));
+    let cache = |response: &reqwest::Response| {
+        response
+            .headers()
+            .get("cache-control")
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned)
+    };
+    let mut unsigned = None;
+    for _ in 0..100 {
+        if let Ok(answer) = get("/apply/assets/app-3f9a.js").send().await {
+            unsigned = Some(answer);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let unsigned = unsigned.expect("gateway answers");
+    assert_ne!(unsigned.status(), StatusCode::OK);
+    assert_ne!(
+        cache(&unsigned).as_deref(),
+        Some(KEPT),
+        "the sign-in answer"
+    );
+
+    let home = support::page(get("/apply/").send().await.unwrap()).await;
+    assert_eq!(home.status, StatusCode::FOUND);
+    let start = support::page(get(home.location()).send().await.unwrap()).await;
+    assert_eq!(start.status, StatusCode::FOUND);
+    let flow = start
+        .cookie_pair(support::FLOW_COOKIE)
+        .expect("a flow cookie");
+    let callback = harness.authorize_as(start.location(), "asset-reader").await;
+    let signed_in = harness.callback(&callback, Some(&flow)).await;
+    assert_eq!(signed_in.status, StatusCode::OK);
+    let cookie = signed_in
+        .cookie_pair(support::SESSION_COOKIE)
+        .expect("a session cookie");
+
+    for (path, status, header) in [
+        ("/apply/assets/app-3f9a.js", StatusCode::OK, KEPT),
+        (
+            "/apply/assets/missing-77b1.js",
+            StatusCode::NOT_FOUND,
+            "no-cache",
+        ),
+        ("/apply/assets/moved.js", StatusCode::FOUND, "no-cache"),
+        ("/apply/", StatusCode::OK, "no-cache"),
+    ] {
+        let response = get(path).header("cookie", &cookie).send().await.unwrap();
+        assert_eq!(response.status(), status, "{path}");
+        assert_eq!(cache(&response).as_deref(), Some(header), "{path}");
+    }
+}
+
 /// A function answer fed chunk by chunk from a channel. It ends when the
 /// sender is dropped.
 struct Chunks(tokio::sync::mpsc::Receiver<axum::body::Bytes>);
