@@ -2696,6 +2696,8 @@ class RegistryReleaseTest(TestCase):
                 "adapter-contracts",
                 "adapter-job-postgres",
                 "adapter-live-postgres",
+                "adapter-native-boundaries",
+                "adapter-native-payment",
                 "adapter-openbao",
                 "coordinator-postgres",
                 "session-gateway",
