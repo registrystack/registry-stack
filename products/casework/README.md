@@ -183,8 +183,9 @@ only when every input the producer names in `changedInputs` is in the policy's
 `correctable` list. The earlier stages' approvals then carry to the corrected
 version, each recorded with the request it was given on, the digest approved and
 the digest carried to. A change to any other input, a request without
-`changedInputs`, or a policy without `correctable` starts at the first stage. The
-subject clock starts fresh.
+`changedInputs`, or a policy without `correctable` starts at the first stage. A
+round that itself carried approvals resumes only under the same policy revision.
+The subject clock starts fresh.
 
 The same producer reads `GET /v1/review-requests/{requestId}/result` or its
 resumable result feed. A `ReviewResult` repeats the subject, policy, and
