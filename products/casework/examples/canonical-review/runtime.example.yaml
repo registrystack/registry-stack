@@ -23,6 +23,7 @@ authentication:
         allowedClients: [casework-client]
 audit:
   path: /var/lib/registry-casework/audit.ndjson
+  retentionDays: 90
   hashKeyRef: secret:file/casework-audit-key
 contextProviders:
   facility-registry:

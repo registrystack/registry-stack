@@ -42,6 +42,7 @@ audit:
   # owner-only directory the durable, rotated JSON Lines file lives in.
   hashKeyRef: secret:env/ADAPTER_AUDIT_HASH_KEY
   path: /var/lib/registry-adapter/audit/audit.jsonl
+  retentionDays: 90
 idempotency:
   # How long the facade keeps a write's exact response and its resume
   # checkpoint. Keep it no longer than the provider's documented

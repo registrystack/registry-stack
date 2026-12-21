@@ -4201,6 +4201,7 @@ impl<'a> ProductRunner<'a> {
                         )?,
                         "hashKeyCustody": "development-generated",
                         "path": config["audit"]["path"],
+                        "retentionDays": 90,
                     },
                     "idempotency": {"responseRetentionSeconds": 3600},
                     "cursorKeyRef": self.retained_secret(name, "adapter-cursor-key", random_key_bytes()?.as_slice())?,
@@ -4220,14 +4221,18 @@ impl<'a> ProductRunner<'a> {
                         "oidc": issuer_set(oidc),
                         "callContext": self.call_context()?.verifier(),
                     },
-                    "audit": {"path": config["audit"]["path"]},
+                    "audit": {"path": config["audit"]["path"], "retentionDays": 90},
                 }));
             }
             Product::Discovery => {
                 return Ok(json!({
                     "apiVersion": config["apiVersion"],
                     "kind": "DiscoveryRuntimeConfig",
-                    "listener": {"bind": bind, "requestTimeoutMilliseconds": 10_000},
+                    "listener": {
+                        "bind": bind,
+                        "tlsTermination": "loopback-plaintext",
+                        "requestTimeoutMilliseconds": 10_000,
+                    },
                     "package": config["package"],
                     "limits": {
                         "maximumRequestBytes": 65_536,
@@ -5495,6 +5500,7 @@ fn shared_project_config(
         "hashKeyRef": secret_ref(&format!("{name}-audit-key")),
         "hashKeyCustody": "development-generated",
         "path": root.join(format!("{name}-audit")).join("audit.jsonl"),
+        "retentionDays": 90,
     });
     let config = json!({
         "package": {"root": package},

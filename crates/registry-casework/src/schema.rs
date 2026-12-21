@@ -182,7 +182,10 @@ fn set_audit_destination_constraints(schema: &mut Value) {
                 ]}
             }),
         );
-        audit.insert("else".to_owned(), serde_json::json!({"required": ["path"]}));
+        audit.insert(
+            "else".to_owned(),
+            serde_json::json!({"required": ["path", "retentionDays"]}),
+        );
     }
 }
 

@@ -142,7 +142,10 @@ fn set_audit_destination_constraints(schema: &mut Value) {
                 ]}
             }),
         );
-        audit.insert("else".to_owned(), serde_json::json!({"required": ["path"]}));
+        audit.insert(
+            "else".to_owned(),
+            serde_json::json!({"required": ["path", "retentionDays"]}),
+        );
     }
 }
 
@@ -379,7 +382,10 @@ mod tests {
         );
         assert!(audit["properties"].get("retainDays").is_none());
         assert_eq!(audit["if"]["properties"]["destination"]["const"], "stdout");
-        assert_eq!(audit["else"]["required"], serde_json::json!(["path"]));
+        assert_eq!(
+            audit["else"]["required"],
+            serde_json::json!(["path", "retentionDays"])
+        );
     }
 
     #[test]

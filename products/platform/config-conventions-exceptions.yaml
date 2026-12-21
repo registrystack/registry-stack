@@ -229,6 +229,12 @@ exceptions:
   resolution: Permanent.
 - rule: CFG-NAME-2
   format: evidence/bundle
+  location: products/evidence/contracts/bundle.schema.yaml#/$defs/oidc-caller-issuer/properties/algorithms/items/enum/ES384
+  class: protocol-constant
+  reason: ES384 is written as JSON Web Algorithms (RFC 7518) defines it
+  resolution: Permanent.
+- rule: CFG-NAME-2
+  format: evidence/bundle
   location: products/evidence/contracts/bundle.schema.yaml#/$defs/oidc-caller-issuer/properties/algorithms/items/enum/EdDSA
   class: protocol-constant
   reason: EdDSA is written as JOSE EdDSA (RFC 8037) defines it
@@ -238,6 +244,12 @@ exceptions:
   location: products/evidence/contracts/bundle.schema.yaml#/$defs/oidc-caller-issuer/properties/algorithms/items/enum/RS256
   class: protocol-constant
   reason: RS256 is written as JSON Web Algorithms (RFC 7518) defines it
+  resolution: Permanent.
+- rule: CFG-NAME-2
+  format: evidence/bundle
+  location: products/evidence/contracts/bundle.schema.yaml#/$defs/oidc-caller-issuer/properties/algorithms/items/enum/RS384
+  class: protocol-constant
+  reason: RS384 is written as JSON Web Algorithms (RFC 7518) defines it
   resolution: Permanent.
 - rule: CFG-NAME-2
   format: evidence/bundle
@@ -265,6 +277,12 @@ exceptions:
   resolution: Permanent.
 - rule: CFG-NAME-2
   format: evidence/oid4vci-runtime
+  location: products/evidence/generated/oid4vci-runtime/oid4vci-runtime.schema.json#/$defs/AccessTokenAlgorithm/enum/ES384
+  class: protocol-constant
+  reason: ES384 is written as JSON Web Algorithms (RFC 7518) defines it
+  resolution: Permanent.
+- rule: CFG-NAME-2
+  format: evidence/oid4vci-runtime
   location: products/evidence/generated/oid4vci-runtime/oid4vci-runtime.schema.json#/$defs/AccessTokenAlgorithm/enum/EdDSA
   class: protocol-constant
   reason: EdDSA is written as JOSE EdDSA (RFC 8037) defines it
@@ -274,6 +292,12 @@ exceptions:
   location: products/evidence/generated/oid4vci-runtime/oid4vci-runtime.schema.json#/$defs/AccessTokenAlgorithm/enum/RS256
   class: protocol-constant
   reason: RS256 is written as JSON Web Algorithms (RFC 7518) defines it
+  resolution: Permanent.
+- rule: CFG-NAME-2
+  format: evidence/oid4vci-runtime
+  location: products/evidence/generated/oid4vci-runtime/oid4vci-runtime.schema.json#/$defs/AccessTokenAlgorithm/enum/RS384
+  class: protocol-constant
+  reason: RS384 is written as JSON Web Algorithms (RFC 7518) defines it
   resolution: Permanent.
 - rule: CFG-NAME-2
   format: evidence/oid4vp-runtime
@@ -518,6 +542,12 @@ exceptions:
   resolution: Permanent.
 - rule: CFG-NAME-2
   format: evidence/target
+  location: crates/registry-evidencectl/schemas/authoring/target.schema.json#/$defs/TargetAccessTokenAlgorithm/enum/ES384
+  class: protocol-constant
+  reason: ES384 is written as JSON Web Algorithms (RFC 7518) defines it
+  resolution: Permanent.
+- rule: CFG-NAME-2
+  format: evidence/target
   location: crates/registry-evidencectl/schemas/authoring/target.schema.json#/$defs/TargetAccessTokenAlgorithm/enum/EdDSA
   class: protocol-constant
   reason: EdDSA is written as JOSE EdDSA (RFC 8037) defines it
@@ -527,6 +557,12 @@ exceptions:
   location: crates/registry-evidencectl/schemas/authoring/target.schema.json#/$defs/TargetAccessTokenAlgorithm/enum/RS256
   class: protocol-constant
   reason: RS256 is written as JSON Web Algorithms (RFC 7518) defines it
+  resolution: Permanent.
+- rule: CFG-NAME-2
+  format: evidence/target
+  location: crates/registry-evidencectl/schemas/authoring/target.schema.json#/$defs/TargetAccessTokenAlgorithm/enum/RS384
+  class: protocol-constant
+  reason: RS384 is written as JSON Web Algorithms (RFC 7518) defines it
   resolution: Permanent.
 - rule: CFG-NAME-2
   format: evidence/target

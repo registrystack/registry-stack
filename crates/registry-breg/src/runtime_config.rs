@@ -5003,7 +5003,7 @@ fn install_schema_constraints(schema: &mut Value) {
         audit.insert(
             "else".to_owned(),
             serde_json::json!({
-                "required": ["path"],
+                "required": ["path", "retentionDays"],
                 "properties": {"path": {
                     "type": "string",
                     "pattern": registry_platform_audit::ABSOLUTE_AUDIT_PATH_PATTERN

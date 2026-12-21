@@ -298,7 +298,7 @@ fn strict_validation() -> Gated<ValidationMode> {
 pub use registry_platform_oidc::AccessTokenAlgorithm;
 
 /// The members of the shared roster an offer token may be signed with.
-const ADMITTED_ALGORITHM_NAMES: [&str; 3] = ["EdDSA", "ES256", "RS256"];
+const ADMITTED_ALGORITHM_NAMES: [&str; 5] = ["EdDSA", "ES256", "ES384", "RS256", "RS384"];
 
 /// One roster member, read only when this service admits it.
 #[derive(Eq, Hash, PartialEq)]
@@ -342,7 +342,9 @@ impl schemars::JsonSchema for AdmittedAlgorithmSchema {
         let mut schema = AccessTokenAlgorithm::subset_schema(&[
             AccessTokenAlgorithm::EdDSA,
             AccessTokenAlgorithm::ES256,
+            AccessTokenAlgorithm::ES384,
             AccessTokenAlgorithm::RS256,
+            AccessTokenAlgorithm::RS384,
         ]);
         schema.insert(
             "description".to_owned(),
@@ -765,17 +767,21 @@ pub struct AuditDocument {
     #[serde(rename(deserialize = "registry-platform-yaml/shared-block/audit-key"))]
     #[cfg_attr(feature = "schema", schemars(flatten))]
     pub key: AuditKeyConfig,
+    /// The destination kind: `file` (default) or `stdout`.
     #[serde(default)]
     pub destination: AuditDestinationKind,
+    /// Absolute path of the active audit file; required for `destination: file`.
     #[serde(default)]
     #[cfg_attr(feature = "schema", schemars(extend("pattern" = "^/")))]
     pub path: Option<PathBuf>,
+    /// Size at which the active file rotates, in bytes, for `destination: file`.
     #[serde(default)]
     #[cfg_attr(
         feature = "schema",
         schemars(range(min = registry_platform_audit::MIN_AUDIT_ROTATE_BYTES, max = u32::MAX))
     )]
     pub rotate_bytes: Option<u64>,
+    /// Days a rotated audit file is kept; required for `destination: file`.
     #[serde(default)]
     #[cfg_attr(
         feature = "schema",
@@ -1452,7 +1458,8 @@ impl DeliveryDocument {
                     field: "rotateBytes",
                 }
                 | AuditDestinationError::RotateBytesOutOfRange { .. } => "/audit/rotateBytes",
-                AuditDestinationError::FileOnlyField {
+                AuditDestinationError::MissingRetainDays
+                | AuditDestinationError::FileOnlyField {
                     field: "retainDays",
                 }
                 | AuditDestinationError::RetainDaysOutOfRange { .. } => "/audit/retentionDays",
@@ -1894,7 +1901,7 @@ fn stand_in_for(pointer: &str) -> &'static str {
         ["validationMode"] => "strict",
         // The list is a set, so each position takes its own algorithm.
         ["offers", "issuers", _, "algorithms", index] => {
-            const ALGORITHMS: [&str; 3] = ["EdDSA", "ES256", "RS256"];
+            const ALGORITHMS: [&str; 5] = ["EdDSA", "ES256", "ES384", "RS256", "RS384"];
             ALGORITHMS[index.parse::<usize>().unwrap_or(0) % ALGORITHMS.len()]
         }
         ["offers", "issuers", _, "allowedClients"] | ["offers", "requiredScopes"] => "unrestricted",
@@ -2703,12 +2710,22 @@ store:
     }
 
     #[test]
-    fn offer_token_algorithms_accept_exactly_eddsa_es256_and_rs256() {
-        for accepted in ["EdDSA", "ES256", "RS256"] {
+    fn offer_token_algorithms_accept_the_full_shared_roster() {
+        for accepted in ["EdDSA", "ES256", "ES384", "RS256", "RS384"] {
             let text = VALID.replace("algorithms: [EdDSA]", &format!("algorithms: [{accepted}]"));
             load_from(&text).unwrap_or_else(|error| panic!("{accepted} is accepted: {error:?}"));
         }
-        for rejected in ["ES384", "RS384", "HS256", "PS256", "none", "es256", "EDDSA"] {
+        assert_eq!(
+            ADMITTED_ALGORITHM_NAMES
+                .iter()
+                .copied()
+                .collect::<std::collections::BTreeSet<_>>(),
+            AccessTokenAlgorithm::ALL
+                .iter()
+                .map(|alg| alg.jwa_name())
+                .collect::<std::collections::BTreeSet<_>>(),
+        );
+        for rejected in ["HS256", "PS256", "none", "es256", "EDDSA"] {
             let text = VALID.replace("algorithms: [EdDSA]", &format!("algorithms: [{rejected}]"));
             assert_eq!(
                 refused(&text),
@@ -3324,7 +3341,7 @@ store:
 
         let file = VALID.replace(
             "  destination: stdout\n  hashKeyRef: secret:file/audit-hash-key",
-            "  destination: file\n  path: /var/lib/registry-evidence-oid4vci/audit.jsonl\n  hashKeyRef: secret:file/audit-hash-key",
+            "  destination: file\n  path: /var/lib/registry-evidence-oid4vci/audit.jsonl\n  retentionDays: 90\n  hashKeyRef: secret:file/audit-hash-key",
         );
         let config = load_from(&file).expect("a durable file destination loads");
         assert_eq!(config.audit.destination, AuditDestinationKind::File);
@@ -3364,7 +3381,7 @@ store:
         ] {
             let text = VALID.replace(
                 "  destination: stdout",
-                &format!("  destination: file\n  path: '/var/lib/{basename}'"),
+                &format!("  destination: file\n  path: '/var/lib/{basename}'\n  retentionDays: 90"),
             );
             let error = load_from(&text).expect_err("refuse an invalid basename");
             let found = error

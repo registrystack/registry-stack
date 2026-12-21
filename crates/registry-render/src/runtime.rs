@@ -975,7 +975,7 @@ pub struct AuditRuntime {
         schemars(with = "BoundedU64<MIN_AUDIT_ROTATE_BYTES, MAXIMUM_AUDIT_ROTATE_BYTES>")
     )]
     pub rotate_bytes: Option<BoundedU64<MIN_AUDIT_ROTATE_BYTES, MAXIMUM_AUDIT_ROTATE_BYTES>>,
-    /// Days a rotated file is kept, for a `file` destination. Default: 90.
+    /// Days a rotated file is kept; required for a `file` destination.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(
         feature = "schema",
@@ -2198,6 +2198,12 @@ fn audit_finding(error: &AuditDestinationError) -> Finding {
             "Declare audit.path as the absolute path of the active audit file, or set \
              audit.destination to stdout.",
         ),
+        AuditDestinationError::MissingRetainDays => finding(
+            "render.runtime.missing-audit-retention-days",
+            "/audit/retentionDays",
+            error.to_string(),
+            "Declare audit.retentionDays (1 to 36500), or set audit.destination to stdout.",
+        ),
         AuditDestinationError::FileOnlyField { field } => {
             let member = match *field {
                 "retainDays" => "retentionDays",
@@ -2365,7 +2371,7 @@ mod tests {
 
     fn minimal(home: &Path) -> String {
         format!(
-            "{HEAD}listener:\n  bind: 127.0.0.1:8080\npackage:\n  root: /srv/render/package\nsecretProviders:\n  file:\n    root: {secrets}\nauthentication:\n  apiKeyRef: secret:file/api.key\naudit:\n  path: /var/lib/render/audit/render.jsonl\n",
+            "{HEAD}listener:\n  bind: 127.0.0.1:8080\npackage:\n  root: /srv/render/package\nsecretProviders:\n  file:\n    root: {secrets}\nauthentication:\n  apiKeyRef: secret:file/api.key\naudit:\n  path: /var/lib/render/audit/render.jsonl\n  retentionDays: 90\n",
             secrets = home.join("secrets").display(),
         )
     }
@@ -2600,7 +2606,10 @@ mod tests {
                 "limits.maximumConcurrentRenders",
             ),
             (
-                minimal(&home).replace(audit_path, "  directory: /var/lib/render/audit\n"),
+                minimal(&home).replace(
+                    "  path: /var/lib/render/audit/render.jsonl\n  retentionDays: 90\n",
+                    "  directory: /var/lib/render/audit\n",
+                ),
                 "/audit/directory",
                 "audit.path",
             ),
@@ -2802,7 +2811,10 @@ mod tests {
     }
 
     fn with_audit(home: &Path, audit: &str) -> String {
-        minimal(home).replace("  path: /var/lib/render/audit/render.jsonl\n", audit)
+        minimal(home).replace(
+            "  path: /var/lib/render/audit/render.jsonl\n  retentionDays: 90\n",
+            audit,
+        )
     }
 
     #[test]
@@ -2844,7 +2856,12 @@ mod tests {
                 "/audit",
             ),
             (
-                "  path: \"\"\n",
+                "  path: /a/render.jsonl\n",
+                "render.runtime.missing-audit-retention-days",
+                "/audit/retentionDays",
+            ),
+            (
+                "  path: \"\"\n  retentionDays: 90\n",
                 "render.runtime.invalid-audit-path",
                 "/audit/path",
             ),
@@ -2859,7 +2876,7 @@ mod tests {
                 "/audit/retentionDays",
             ),
             (
-                "  path: /a/render.jsonl\n  rotateBytes: 1024\n",
+                "  path: /a/render.jsonl\n  rotateBytes: 1024\n  retentionDays: 90\n",
                 "config.out-of-range",
                 "/audit/rotateBytes",
             ),
@@ -2874,7 +2891,7 @@ mod tests {
                 "/audit/retentionDays",
             ),
             (
-                "  path: /a/../render.jsonl\n",
+                "  path: /a/../render.jsonl\n  retentionDays: 90\n",
                 "render.runtime.invalid-audit-path",
                 "/audit/path",
             ),
@@ -3743,7 +3760,7 @@ mod tests {
                 "apiKeyRef: secret:env/KEY",
             )
             .replace(
-                "  path: /var/lib/render/audit/render.jsonl\n",
+                "  path: /var/lib/render/audit/render.jsonl\n  retentionDays: 90\n",
                 "  destination: file\n",
             );
         let problem = refused(&home, &text, DEVELOPMENT_POSTURE);
