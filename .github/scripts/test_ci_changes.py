@@ -50,6 +50,7 @@ from ci_changes import (
     ADAPTER_PACKAGES,
     MESSAGING_PACKAGES,
     MESSAGING_TUTORIAL_INPUTS,
+    NATIVE_BINDING_PACKAGES,
     PROVISION_JOURNEY_INPUTS,
     PROVISION_JOURNEY_PACKAGES,
     RENDER_TUTORIAL_INPUTS,
@@ -763,7 +764,7 @@ class CiChangesTest(unittest.TestCase):
         # Deployment, the reference host and the chart cluster await the
         # shared binaries before exercising them.
         self.assertLessEqual(slots, 22)
-        self.assertEqual(21, slots)
+        self.assertEqual(22, slots)
 
     def test_deferred_ci_work_keeps_its_selector_and_explicit_status_guard(
         self,
@@ -1506,6 +1507,7 @@ class CiChangesTest(unittest.TestCase):
         needs = self.normalized_needs(final_job)
         heavy = {
             "breg-contracts": "breg_contracts",
+            "client-bindings": "client_bindings",
             "casework-postgres": "casework_postgres",
             "scheduling-postgres": "scheduling_postgres",
             "messaging-postgres": "messaging_postgres",
@@ -4243,6 +4245,73 @@ class CiChangesTest(unittest.TestCase):
             self.assertEqual(set(self.workspace.package_names), set(out["rust_packages"]))
         full = classify(self.workspace, (node + "index.js",), full_sweep=True)
         self.assertEqual(set(self.workspace.package_names), set(full["rust_packages"]))
+
+    def test_source_and_installed_clients_run_independently(self) -> None:
+        job = self.workflow_jobs["client-bindings"]
+        self.assertEqual(job["strategy"]["matrix"], {"suite": ["source", "installed"]})
+        self.assertIs(job["strategy"]["fail-fast"], False)
+        conditions = {step["name"]: step.get("if") for step in job["steps"]}
+        for name in ("Checkout", "Cache Cargo registry"):
+            self.assertIsNone(conditions[name])
+        for name in ("Setup Node", "Build and test Node bindings", "Build and test Python bindings"):
+            self.assertEqual(conditions[name], "matrix.suite == 'source'")
+        for name in (
+            "Install uv",
+            "Test direct Python composition with the exact checkout client",
+            "Test released-client Coordinator example",
+        ):
+            self.assertEqual(conditions[name], "matrix.suite == 'installed'")
+
+    def test_native_bindings_reuse_python_bootstraps_and_keep_node_gates(self) -> None:
+        steps = {
+            step["name"]: step for step in self.workflow_jobs["client-bindings"]["steps"]
+        }
+        # Exercise the actual loops without installing packages or building addons.
+        trace = r"""
+            unset PATH
+            record() { printf '%s %s\n' "${PWD##*/}" "$*"; }
+            npm() { record npm "$@"; }
+            python3() { record python3 "$@"; }
+            cargo() { record cargo "$@"; }
+            cmp() { record cmp "$@"; }
+        """
+        calls: dict[str, list[str]] = {}
+        for language in ("Node", "Python"):
+            script = steps[f"Build and test {language} bindings"]["run"]
+            output = subprocess.check_output(["bash", "-c", trace + script], text=True)
+            for line in output.splitlines():
+                package, command = line.split(" ", 1)
+                calls.setdefault(package, []).append(command)
+
+        facade = "registry-stack-client-node"
+        self.assertSetEqual(set(calls), NATIVE_BINDING_PACKAGES | {facade})
+        license_check = "cmp ../../LICENSE LICENSE"
+        self.assertEqual(
+            calls[facade], ["npm ci", "npm test", "npm run check:types", license_check]
+        )
+        for package in sorted(NATIVE_BINDING_PACKAGES):
+            with self.subTest(package=package):
+                crate = Path("crates") / package
+                if package.endswith("-node"):
+                    self.assertEqual(
+                        calls[package],
+                        ["npm ci", "npm run build:debug", "npm test", "npm run check:types", license_check],
+                    )
+                else:
+                    self.assertEqual(
+                        calls[package], ["python3 -m unittest discover -s tests/python -v", license_check]
+                    )
+                    bootstrap = runpy.run_path(str(crate / "tests/python/bootstrap.py"))
+                    failure = subprocess.CalledProcessError(1, "cargo")
+                    with patch("subprocess.run", side_effect=failure) as build:
+                        with self.assertRaises(subprocess.CalledProcessError):
+                            bootstrap["ensure_built"]()
+                    build.assert_called_once_with(
+                        ["cargo", "build", "--locked", "-p", package, "--lib",
+                         "--features", f"{package}/extension-module"],
+                        cwd=Path.cwd(),
+                        check=True,
+                    )
 
     def test_render_bindings_and_facades_run_native_clients(self) -> None:
         for path in (

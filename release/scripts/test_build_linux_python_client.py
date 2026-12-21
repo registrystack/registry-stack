@@ -71,6 +71,7 @@ class BuildLinuxPythonClientTest(unittest.TestCase):
             "MATURIN_LOG": str(self.log),
             "ZIG_LOG": str(self.zig_log),
         }
+        self.env.pop("CARGO_PROFILE_CI_OPT_LEVEL", None)
         Path(self.env["RUNNER_TEMP"]).mkdir()
 
     def tearDown(self) -> None:
@@ -140,6 +141,7 @@ class BuildLinuxPythonClientTest(unittest.TestCase):
             (self.root / "crates/registry-evidence-client-py").resolve(),
         )
         env = invocation["env"]
+        self.assertNotIn("CARGO_PROFILE_CI_OPT_LEVEL", env)
         cc = env["HOST_CC"]
         self.assertEqual(env["TARGET_CC"], cc)
         self.assertEqual(env["CC_aarch64_unknown_linux_gnu"], cc)
@@ -159,7 +161,7 @@ class BuildLinuxPythonClientTest(unittest.TestCase):
         self.assertEqual(calls[1][0:5], prefix)
         self.assertIn("-S", calls[1])
 
-    def test_ci_profile_and_linux_compatibility_are_forwarded(self) -> None:
+    def test_ci_optimizes_only_aws_lc_fips_and_keeps_linux_compatibility(self) -> None:
         self.make_client("discovery")
         result = self.run_build(
             client="discovery",
@@ -169,11 +171,25 @@ class BuildLinuxPythonClientTest(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         invocation = json.loads(self.log.read_text())
-        self.assertEqual(invocation["args"][0:4], ["build", "--profile", "ci", "--locked"])
-        self.assertIn("x86_64-unknown-linux-gnu", invocation["args"])
-        self.assertIn("linux", invocation["args"])
+        self.assertEqual(
+            invocation["args"],
+            [
+                "build",
+                "--profile",
+                "ci",
+                "--config",
+                "profile.ci.package.aws-lc-fips-sys.opt-level=1",
+                "--locked",
+                "--target",
+                "x86_64-unknown-linux-gnu",
+                "--compatibility",
+                "linux",
+                "--out",
+                str(self.output),
+            ],
+        )
         self.assertIn("CC_x86_64_unknown_linux_gnu", invocation["env"])
-        self.assertEqual(invocation["env"]["CARGO_PROFILE_CI_OPT_LEVEL"], "1")
+        self.assertNotIn("CARGO_PROFILE_CI_OPT_LEVEL", invocation["env"])
 
     def test_reuses_compiler_paths_for_all_products(self) -> None:
         compilers = []
