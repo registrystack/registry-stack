@@ -9,6 +9,7 @@ import { Client as Facility } from '../generated/breg-facility.ts'
 import { Client as Coordinator } from '../generated/coordinator.ts'
 import { Transport } from '../core.ts'
 import { validator } from '../schema.ts'
+import { generate } from '../generate.ts'
 import { readFileSync } from 'node:fs'
 
 const fixture = (fetch: typeof globalThis.fetch) => ({
@@ -109,6 +110,51 @@ test('response objects tolerate later fields while known members remain validate
   assert.equal(rule({ items: [], futureField: true }), true)
   assert.equal(rule({ futureField: true }), false)
   assert.equal(rule({ items: 'wrong', futureField: true }), false)
+})
+
+test('closed enums stay strict while x-extensible-enum generates open string unions and validators', () => {
+  const closed = { type: 'string', enum: ['pending', 'approved'] }
+  assert.equal(validator({}, closed)('pending'), true)
+  assert.equal(validator({}, closed)('quarantined'), false)
+
+  const spec = {
+    openapi: '3.1.0',
+    info: { title: 'Test API', version: '1.0.0' },
+    paths: {
+      '/v1/items': {
+        get: {
+          operationId: 'listItems',
+          responses: {
+            '200': {
+              description: 'ok',
+              content: {
+                'application/json': {
+                  schema: { $ref: '#/components/schemas/ItemStatus' },
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+    components: {
+      schemas: {
+        ItemStatus: { type: 'string', 'x-extensible-enum': ['pending', 'approved'] },
+      },
+    },
+  }
+  const output = generate(JSON.stringify(spec), { product: 'documents', coreImport: '../core.ts', schemaImport: '../schema.ts' })
+  assert.match(output, /\("pending" \| "approved" \| \(string & \{\}\)\)/)
+  assert.doesNotMatch(output, /x-extensible-enum/)
+  const openRule = validator({}, { type: 'string' })
+  assert.equal(openRule('quarantined'), true)
+  assert.equal(openRule(42), false)
+
+  for (const invalid of [[], [1], 'pending']) {
+    const bad = structuredClone(spec)
+    ;(bad.components.schemas.ItemStatus as Record<string, unknown>)['x-extensible-enum'] = invalid
+    assert.throws(() => generate(JSON.stringify(bad), { product: 'documents', coreImport: '../core.ts', schemaImport: '../schema.ts' }), /x-extensible-enum/)
+  }
 })
 
 test('wildcard uploads require a concrete media type and a binary or string body', async () => {

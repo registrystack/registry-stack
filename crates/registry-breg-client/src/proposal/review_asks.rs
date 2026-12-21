@@ -112,10 +112,7 @@ pub(super) fn valid(document: &BRegProposalReviewDocument) -> bool {
                     || !digest(&format!("sha256:{}", file.sha256))
                     || !crate::attachment::valid_attachment_content_type(&file.content_type)
                     || !(1..=MAX_BREG_ATTACHMENT_BYTES).contains(&file.byte_size)
-                    || !matches!(
-                        file.verification_status.as_str(),
-                        "notRequired" | "approved" | "pending" | "rejected"
-                    )
+                    || !super::valid_verification_status(file.verification_status.as_str())
                 {
                     return false;
                 }
@@ -159,5 +156,16 @@ mod tests {
     fn cited_documents_require_the_verification_status_that_the_server_schema_promises() {
         let file = serde_json::json!({"id":"00000000-0000-4000-8000-000000000001","sha256":"a".repeat(64),"contentType":"text/plain","byteSize":1});
         assert!(serde_json::from_value::<BRegProposalReviewAnswerDocument>(file).is_err());
+    }
+
+    #[test]
+    fn verification_status_tolerates_unknown_tokens_and_refuses_blank_or_control_values() {
+        assert!(super::super::valid_verification_status("notRequired"));
+        assert!(super::super::valid_verification_status("not-required"));
+        assert!(super::super::valid_verification_status("quarantined"));
+        assert!(!super::super::valid_verification_status(""));
+        assert!(!super::super::valid_verification_status("has space"));
+        assert!(!super::super::valid_verification_status("bad\nvalue"));
+        assert!(!super::super::valid_verification_status(&"a".repeat(65)));
     }
 }

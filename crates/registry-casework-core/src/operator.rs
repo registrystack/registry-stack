@@ -61,6 +61,7 @@ pub enum CompletionFailureClass {
     PolicyRefused,
     RecoveryFailed,
     ExpiryFailed,
+    #[serde(other)]
     Other,
 }
 
@@ -167,4 +168,16 @@ pub struct CompletionDeliveryPage {
     pub items: Vec<CompletionDelivery>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_cursor: Option<Uuid>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unknown_completion_failure_class_decodes_to_other() {
+        let parsed: CompletionFailureClass =
+            serde_json::from_str("\"upstream_throttled\"").expect("unknown failure class");
+        assert_eq!(parsed, CompletionFailureClass::Other);
+    }
 }
