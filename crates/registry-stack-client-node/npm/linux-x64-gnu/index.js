@@ -8,4 +8,5 @@ module.exports = {
   scheduling: require('./scheduling-client.linux-x64-gnu.node'),
   render: require('./render-client.linux-x64-gnu.node'),
   coordinator: require('./coordinator-client.linux-x64-gnu.node'),
+  documents: require('./documents-client.linux-x64-gnu.node'),
 };

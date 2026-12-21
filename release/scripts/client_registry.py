@@ -165,6 +165,12 @@ def includes_coordinator(version: str, *, include_coordinator: bool = False) -> 
     return include_coordinator or release_roster.coordinator_client_in_release(release_version(version))
 
 
+def includes_documents(version: str, *, include_documents: bool = False) -> bool:
+    return include_documents or release_roster.documents_node_client_in_release(
+        release_version(version)
+    )
+
+
 def includes_relay(version: str) -> bool:
     """Keep Relay only when validating an immutable historical client release."""
 
@@ -187,6 +193,7 @@ def native_binary_stems(
     include_scheduling: bool = False,
     include_render: bool = False,
     include_coordinator: bool = False,
+    include_documents: bool = False,
 ) -> tuple[str, ...]:
     definition = client_definition(client)
     stems = definition.native_binary_stems
@@ -208,7 +215,15 @@ def native_binary_stems(
         stems += ("render-client",)
     if client == "stack" and includes_coordinator(version, include_coordinator=include_coordinator):
         stems += ("coordinator-client",)
+    if client == "stack" and includes_documents(version, include_documents=include_documents):
+        stems += ("documents-client",)
     return stems
+
+
+def stack_node_namespaces(version: str, **options: bool) -> tuple[str, ...]:
+    """Stage the same namespaces as the native addons in the platform packages."""
+    stems = native_binary_stems("stack", version, **options)
+    return tuple(sorted(stem.removesuffix("-client") for stem in stems))
 
 
 def stack_python_namespaces(
@@ -245,6 +260,7 @@ def npm_platforms(
     include_scheduling: bool = False,
     include_render: bool = False,
     include_coordinator: bool = False,
+    include_documents: bool = False,
 ) -> tuple[tuple[str, tuple[str, ...]], ...]:
     return tuple(
         (
@@ -259,6 +275,7 @@ def npm_platforms(
                     include_scheduling=include_scheduling,
                     include_render=include_render,
                     include_coordinator=include_coordinator,
+                    include_documents=include_documents,
                 )
             ),
         )
@@ -324,6 +341,7 @@ def bind_optional_dependencies(
     include_casework: bool = False, include_messaging: bool = False,
     include_scheduling: bool = False, include_render: bool = False,
     include_coordinator: bool = False,
+    include_documents: bool = False,
 ) -> None:
     """Bind a root manifest to its exact platform packages before it is packed.
 
@@ -383,9 +401,15 @@ def bind_optional_dependencies(
             )
         package["version"] = version
     if client == "stack" and "index.js" in metadata.get("files", []):
-        products = stack_python_namespaces(version, include_casework=include_casework,
-            include_messaging=include_messaging, include_scheduling=include_scheduling,
-            include_render=include_render, include_coordinator=include_coordinator)
+        products = stack_node_namespaces(
+            version,
+            include_casework=include_casework,
+            include_messaging=include_messaging,
+            include_scheduling=include_scheduling,
+            include_render=include_render,
+            include_coordinator=include_coordinator,
+            include_documents=include_documents,
+        )
         stage_node_product_roster(package_json.parent, metadata, products)
     metadata["optionalDependencies"] = expected_optional_dependencies(client, version)
     if compatibility is not None:
@@ -576,6 +600,7 @@ def validate_npm_packages(
     include_scheduling: bool = False,
     include_render: bool = False,
     include_coordinator: bool = False,
+    include_documents: bool = False,
 ) -> list[Path]:
     require_supported_client(client, version)
     definition = client_definition(client, version)
@@ -593,6 +618,7 @@ def validate_npm_packages(
             include_scheduling=include_scheduling,
             include_render=include_render,
             include_coordinator=include_coordinator,
+            include_documents=include_documents,
         ):
             if path.name == f"{definition.npm_tarball_stem}-{platform}-{version}.tgz":
                 expected_name = f"{definition.npm_root_package}-{platform}"
@@ -677,7 +703,11 @@ def validate_npm_packages(
                     raise ClientRegistryError(
                         f"root npm package {path.name} unexpectedly exposes the scheduling facade"
                     )
-                for product, expected in [("render", includes_render(version, include_render=include_render)), ("coordinator", includes_coordinator(version, include_coordinator=include_coordinator))]:
+                for product, expected in (
+                    ("render", includes_render(version, include_render=include_render)),
+                    ("coordinator", includes_coordinator(version, include_coordinator=include_coordinator)),
+                    ("documents", includes_documents(version, include_documents=include_documents)),
+                ):
                     members = {f"package/{product}/{name}" for name in ("client.js", "client.d.ts", "index.js", "index.d.ts")}
                     exposed = any(name.startswith(f"package/{product}/") for name in names)
                     if expected and members - names:
@@ -750,7 +780,7 @@ def validate_wheels(
                     raise ClientRegistryError(
                         f"Python wheel {path.name} has no {namespace} namespace"
                     )
-            for namespace in ("casework", "messaging", "scheduling", "render", "coordinator"):
+            for namespace in ("casework", "messaging", "scheduling", "render", "coordinator", "documents"):
                 if namespace not in expected_namespaces and any(
                     name.startswith(f"registry_client/{namespace}/") for name in names
                 ):
@@ -794,6 +824,7 @@ def validate_distribution(
     include_scheduling: bool = False,
     include_render: bool = False,
     include_coordinator: bool = False,
+    include_documents: bool = False,
 ) -> None:
     require_supported_client(client, version)
     validate_npm_packages(
@@ -805,6 +836,7 @@ def validate_distribution(
         include_scheduling=include_scheduling,
         include_render=include_render,
         include_coordinator=include_coordinator,
+        include_documents=include_documents,
     )
     validate_wheels(
         directory,
@@ -945,11 +977,12 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     validate.add_argument("--include-scheduling", action="store_true")
     validate.add_argument("--include-render", action="store_true")
     validate.add_argument("--include-coordinator", action="store_true")
+    validate.add_argument("--include-documents", action="store_true")
     bind = subparsers.add_parser("bind-optional-deps")
     bind.add_argument("--package-json", type=Path, required=True)
     bind.add_argument("--version", required=True)
     bind.add_argument("--client", choices=sorted(CLIENTS), required=True)
-    for product in ("casework", "messaging", "scheduling", "render", "coordinator"):
+    for product in ("casework", "messaging", "scheduling", "render", "coordinator", "documents"):
         bind.add_argument(f"--include-{product}", action="store_true")
     npm = subparsers.add_parser("npm-state")
     npm.add_argument("--tarball", type=Path, required=True)
@@ -982,13 +1015,14 @@ def main(argv: list[str] | None = None) -> int:
                 include_scheduling=args.include_scheduling,
                 include_render=args.include_render,
                 include_coordinator=args.include_coordinator,
+                include_documents=args.include_documents,
             )
             print("validated")
         elif args.command == "bind-optional-deps":
             bind_optional_dependencies(args.package_json, args.version, args.client,
                 include_casework=args.include_casework, include_messaging=args.include_messaging,
                 include_scheduling=args.include_scheduling, include_render=args.include_render,
-                include_coordinator=args.include_coordinator)
+                include_coordinator=args.include_coordinator, include_documents=args.include_documents)
             print("bound")
         elif args.command == "npm-state":
             print(npm_registry_state(args.tarball, npm_metadata(args.tarball)))

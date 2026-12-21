@@ -48,6 +48,7 @@ not products of their own.
 | `crates/registry-documents` | PostgreSQL-backed Document Store runtime and the `documents` binary |
 | `crates/registry-documentsctl` | Document Store operator tooling and the `documentsctl` binary |
 | `crates/registry-documents-client` | Bounded Rust Document Store client over the runtime's HTTP contract |
+| `crates/registry-documents-client-node` | Internal Document Store binding for explicit local Node.js candidates |
 | `products/documents` | Document Store product contracts, starter example, generated schemas and OpenAPI document, and contributor check scripts |
 | `crates/registry-adapter-transform` | Checked mapping model, code tables, bounded joins, field projection and validation of in-memory data |
 | `crates/registry-transform` | Experimental offline CLI for local files, built from source |

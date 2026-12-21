@@ -4244,6 +4244,15 @@ class CiChangesTest(unittest.TestCase):
         full = classify(self.workspace, (node + "index.js",), full_sweep=True)
         self.assertEqual(set(self.workspace.package_names), set(full["rust_packages"]))
 
+    def test_documents_node_binding_selects_native_clients(self) -> None:
+        for path in (
+            "crates/registry-documents-client/src/lib.rs",
+            "crates/registry-documents-client-node/client.js",
+            "crates/registry-stack-client-node/documents/client.js",
+        ):
+            with self.subTest(path=path):
+                self.assertTrue(classify(self.workspace, (path,))["client_bindings"])
+
     def test_render_bindings_and_facades_run_native_clients(self) -> None:
         for path in (
             "crates/registry-render-client-node/src/lib.rs",
