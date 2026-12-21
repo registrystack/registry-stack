@@ -382,9 +382,9 @@ with `Registry-Casework-Validation-Allowed`.
   returned `changes-requested` only when every input the producer names as changed
   (`changedInputs`, names without values) is in the policy's `correctable` list, for example
   `correctable: [child-name, place-of-birth]`. Name each input once by its identifier, up to 256
-  inputs. An empty `changedInputs` says nothing changed and also resumes. For a BReg source, list
-  the Action's input IDs. BReg names changed inputs only when the Action's plan is declarative and
-  nothing else in the reviewed effect moved. The subject (`source`, `type`, `id`), policy ID, and
+  inputs. An empty `changedInputs` says nothing changed and also resumes. For a Base Registry Engine
+  (BReg) source, list the Action's input IDs. BReg names changed inputs only when the Action's
+  plan is declarative and nothing else in the reviewed effect moved. The subject (`source`, `type`, `id`), policy ID, and
   stage IDs through the returning stage must also match, within result retention, with no later
   request for that producer and policy erased. The earlier stages' approvals then carry to the
   corrected version, each recorded with the request it was given on, the digest approved and the
