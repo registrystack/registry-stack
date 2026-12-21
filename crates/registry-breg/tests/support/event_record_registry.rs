@@ -144,7 +144,7 @@ actions:
       - {id: decided-on, apiName: decidedOn, type: date, required: true, classification: restricted}
       - {id: effective-from, apiName: effectiveFrom, type: date, required: true, classification: restricted}
     commitGuards:
-      targets: [{input: grant, field: status, equals: active, reason: grant-not-active}]
+      targets: [{input: grant, when: {field: status, equals: active}, reason: grant-not-active}]
     plan:
       type: fixed
       effects:
@@ -168,7 +168,7 @@ actions:
       - {id: effective-from, apiName: effectiveFrom, type: date, required: true, classification: restricted}
       - {id: effective-until, apiName: effectiveUntil, type: date, required: false, classification: restricted}
     commitGuards:
-      targets: [{input: grant, field: status, equals: active, reason: grant-not-active}]
+      targets: [{input: grant, when: {field: status, equals: active}, reason: grant-not-active}]
     plan:
       type: fixed
       effects:
@@ -188,7 +188,7 @@ actions:
       - {id: decided-on, apiName: decidedOn, type: date, required: true, classification: restricted}
       - {id: effective-from, apiName: effectiveFrom, type: date, required: true, classification: restricted}
     commitGuards:
-      targets: [{input: original, field: grant, equalsFromInput: grant, reason: wrong-grant}]
+      targets: [{input: original, when: {field: grant, equals: {input: grant}}, reason: wrong-grant}]
     plan:
       type: fixed
       effects:
@@ -209,7 +209,7 @@ actions:
       - {id: deed-reference, apiName: deedReference, type: string, minimumLength: 1, maximumLength: 80, required: true, classification: restricted}
       - {id: effective-at, apiName: effectiveAt, type: timestamp, required: true, classification: restricted}
     commitGuards:
-      targets: [{input: previous-custody, field: status, equals: held, reason: custody-not-held}]
+      targets: [{input: previous-custody, when: {field: status, equals: held}, reason: custody-not-held}]
     plan:
       type: fixed
       effects:

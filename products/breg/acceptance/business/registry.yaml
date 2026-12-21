@@ -219,9 +219,9 @@ recordTypes:
           - legal-entity
           - officer-role
         when:
-          - type: field-is-null
-            field: effective-to
-          - type: active-lifecycle
+          field: effective-to
+          isNull: true
+        activeOnly: true
       - type: temporal-non-overlap
         scopeFields:
           - legal-entity

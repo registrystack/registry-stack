@@ -22,7 +22,7 @@ use crate::audit::{
     begin_pre_io_audit, profile_is_keyed, read_terminal_entry, record_pre_io_audit, PreIoAudit,
     PreIoAuditKind, ReadTerminalAudit, RegistryAudit, TerminalAudit, TerminalAuditOutcome,
 };
-use crate::contract::{DisclosureWhenPredicate, FieldTypeSource, Operation};
+use crate::contract::{FieldTypeSource, Operation};
 use crate::cursor::{
     now_unix_seconds, CursorAdapter, CursorBinding, CursorCodec, CursorContinuation,
     CursorFilterExpr, CursorFilterOperator, CursorLogicalOp, CursorOrderClause,
@@ -1410,14 +1410,10 @@ fn snapshot_where_sql(
             absent_withheld = true;
         }
         let mut typed = BTreeMap::new();
-        for field_id in condition.when.iter().map(disclosure_when_field) {
-            typed.insert(
-                field_id,
-                typed_sql_for_alias(
-                    fields.field(field_id)?,
-                    &fields.field(field_id)?.current_alias(),
-                )?,
-            );
+        for field_id in condition.when.subjects() {
+            let field = fields.field(&field_id)?;
+            let sql = typed_sql_for_alias(field, &field.current_alias())?;
+            typed.insert(field_id, sql);
         }
         predicates.push(format!(
             "NOT {}",
@@ -1510,21 +1506,70 @@ fn filter_sql(
     fields: &HistoryFieldSet,
     builder: &mut SnapshotSqlBuilder,
 ) -> Result<String, ReadServiceError> {
+    filter_sql_nnf(filter, false, fields, builder)
+}
+
+fn filter_sql_nnf(
+    filter: &ReadFilterExpr,
+    negated: bool,
+    fields: &HistoryFieldSet,
+    builder: &mut SnapshotSqlBuilder,
+) -> Result<String, ReadServiceError> {
     match filter {
         ReadFilterExpr::Binary { op, left, right } => {
-            let operator = match op {
-                ReadLogicalOp::And => "AND",
-                ReadLogicalOp::Or => "OR",
+            let operator = match (op, negated) {
+                (ReadLogicalOp::And, false) | (ReadLogicalOp::Or, true) => "AND",
+                (ReadLogicalOp::Or, false) | (ReadLogicalOp::And, true) => "OR",
             };
             Ok(format!(
                 "({} {operator} {})",
-                filter_sql(left, fields, builder)?,
-                filter_sql(right, fields, builder)?
+                filter_sql_nnf(left, negated, fields, builder)?,
+                filter_sql_nnf(right, negated, fields, builder)?
             ))
         }
-        ReadFilterExpr::Not(expr) => Ok(format!("(NOT {})", filter_sql(expr, fields, builder)?)),
-        ReadFilterExpr::Group(expr) => Ok(format!("({})", filter_sql(expr, fields, builder)?)),
-        ReadFilterExpr::Predicate(predicate) => predicate_sql(predicate, fields, builder),
+        ReadFilterExpr::Not(expr) => filter_sql_nnf(expr, !negated, fields, builder),
+        ReadFilterExpr::Group(expr) => Ok(format!(
+            "({})",
+            filter_sql_nnf(expr, negated, fields, builder)?
+        )),
+        ReadFilterExpr::Predicate(predicate) => {
+            predicate_sql_nnf(predicate, negated, fields, builder)
+        }
+    }
+}
+
+fn predicate_sql_nnf(
+    predicate: &ReadFilterPredicate,
+    negated: bool,
+    fields: &HistoryFieldSet,
+    builder: &mut SnapshotSqlBuilder,
+) -> Result<String, ReadServiceError> {
+    if !negated {
+        return predicate_sql(predicate, fields, builder);
+    }
+    let field = fields.field(&predicate.field_id)?;
+    if field.field_type != predicate.field_type {
+        return Err(ReadServiceError::Unavailable);
+    }
+    let typed = field_typed_sql(field)?;
+    let cast = postgres_cast(&field.field_type);
+    match predicate.operator {
+        ReadFilterOperator::IsNull => Ok(format!("{typed} IS NOT NULL")),
+        ReadFilterOperator::IsNotNull => Ok(format!("{typed} IS NULL")),
+        ReadFilterOperator::Eq => {
+            let parameter = builder.push_string(predicate.values[0].clone());
+            Ok(format!(
+                "{typed} IS DISTINCT FROM ${parameter}::text::{cast}"
+            ))
+        }
+        ReadFilterOperator::Ne => {
+            let parameter = builder.push_string(predicate.values[0].clone());
+            Ok(format!("{typed} = ${parameter}::text::{cast}"))
+        }
+        _ => {
+            let positive = predicate_sql(predicate, fields, builder)?;
+            Ok(format!("NOT coalesce({positive}, false)"))
+        }
     }
 }
 
@@ -1546,7 +1591,9 @@ fn predicate_sql(
         }
         ReadFilterOperator::Ne => {
             let parameter = builder.push_string(predicate.values[0].clone());
-            Ok(format!("{typed} <> ${parameter}::text::{cast}"))
+            Ok(format!(
+                "{typed} IS DISTINCT FROM ${parameter}::text::{cast}"
+            ))
         }
         ReadFilterOperator::Lt => {
             let parameter = builder.push_string(predicate.values[0].clone());
@@ -1667,18 +1714,8 @@ impl RecordEnvelope {
 pub(super) fn disclosure_when_fields(plan: &DisclosurePlan<'_>) -> BTreeSet<String> {
     plan.conditions()
         .iter()
-        .flat_map(|condition| condition.when.iter().map(disclosure_when_field))
-        .map(str::to_owned)
+        .flat_map(|condition| condition.when.subjects())
         .collect()
-}
-
-fn disclosure_when_field(predicate: &DisclosureWhenPredicate) -> &str {
-    match predicate {
-        DisclosureWhenPredicate::FieldEquals { field, .. }
-        | DisclosureWhenPredicate::FieldIn { field, .. }
-        | DisclosureWhenPredicate::FieldIsNull { field }
-        | DisclosureWhenPredicate::FieldIsNotNull { field } => field,
-    }
 }
 
 /// The fields a `fields` condition omits from `state`. A state the evaluator

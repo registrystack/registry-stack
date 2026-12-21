@@ -219,16 +219,19 @@ actions:
     commitGuards:
       targets:
         - input: licence
-          field: status
-          equals: active
+          when:
+            field: status
+            equals: active
           reason: licence-not-active
         - input: licence
-          field: expires-on
-          atMostFromInput: new-expires-on
+          when:
+            field: expires-on
+            atMost: {input: new-expires-on}
           reason: renewal-shortens-validity
         - input: licence
-          field: renewable-until
-          atLeastFromInput: new-expires-on
+          when:
+            field: renewable-until
+            atLeast: {input: new-expires-on}
           reason: renewal-exceeds-three-years
     plan:
       type: scripted

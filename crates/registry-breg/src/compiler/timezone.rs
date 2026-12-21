@@ -81,11 +81,17 @@ fn today_sites(
         for requirement in action
             .requires
             .iter()
-            .filter(|requirement| requirement.current_date.is_some())
+            .filter(|requirement| requirement.uses_today())
         {
+            let fields = requirement
+                .referenced_fields()
+                .into_iter()
+                .map(|field| format!("`{field}`"))
+                .collect::<Vec<_>>()
+                .join(", ");
             sites.push(format!(
-                "the Action `{}` requirement on `{}` field `{}` (`currentDate`)",
-                action.id, requirement.entity_id, requirement.field
+                "the Action `{}` requirement on `{}` field {fields} (`today`)",
+                action.id, requirement.entity_id
             ));
         }
     }

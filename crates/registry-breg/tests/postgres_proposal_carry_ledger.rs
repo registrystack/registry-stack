@@ -1727,8 +1727,8 @@ fn with_guards(source: &Value, guards: Value) -> Value {
 /// active note guard would.
 fn guard_changes() -> [(&'static str, Value, Value); 5] {
     let unchanged = json!({"input":"target","revision":"unchanged"});
-    let before = json!({"input":"target","field":"note","equals":"Before"});
-    let other = json!({"input":"target","field":"note","equals":"Other"});
+    let before = json!({"input":"target","when":{"field":"note","equals":"Before"}});
+    let other = json!({"input":"target","when":{"field":"note","equals":"Other"}});
     [
         ("added", json!([unchanged]), json!([unchanged, other])),
         ("first added", json!([]), json!([unchanged, other])),

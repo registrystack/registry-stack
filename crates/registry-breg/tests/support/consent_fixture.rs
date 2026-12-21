@@ -77,8 +77,10 @@ pub fn self_issued_project() -> Value {
             {"id": "effective-at", "type": "timestamp", "required": true, "classification": "internal"}
         ],
         "commitGuards": {"targets": [
-            {"input": "link", "field": "subject", "equalsFromInput": "subject"},
-            {"input": "link", "field": "active", "equals": true}
+            {"input": "link", "when": {"allOf": [
+                {"field": "subject", "equals": {"input": "subject"}},
+                {"field": "active", "equals": true}
+            ]}}
         ]},
         "plan": {"type":"fixed", "effects": [{
             "id": "decision", "target": {"recordType": "consent-decision"}, "operation": "create",

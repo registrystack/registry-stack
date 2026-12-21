@@ -3,7 +3,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 #[path = "proposal_ddl.rs"]
@@ -15,8 +14,8 @@ pub(crate) use proposal::{
 
 use crate::contract::{
     maximum_polygon_json_bytes, BoundaryOperator, ComparisonOperator, ConstraintSource,
-    FieldTypeSource, Operation, RowBoundaryOperand, UniqueWhenPredicate, ValidTimeRole,
-    MAX_CRS84_POLYGON_POSITIONS, MAX_CRS84_PRECISION, MIN_CRS84_POLYGON_POSITIONS,
+    FieldTypeSource, Operation, RowBoundaryOperand, ValidTimeRole, MAX_CRS84_POLYGON_POSITIONS,
+    MAX_CRS84_PRECISION, MIN_CRS84_POLYGON_POSITIONS,
 };
 use crate::membership::MembershipLocks;
 use crate::model::{
@@ -497,7 +496,13 @@ pub(crate) fn generate_ddl_with_locks(
         }
 
         for (constraint_id, constraint) in &entity.constraints {
-            let kind = if matches!(constraint, ConstraintSource::Unique { when: Some(_), .. }) {
+            let kind = if matches!(
+                constraint,
+                ConstraintSource::Unique {
+                    active_only: true,
+                    ..
+                } | ConstraintSource::Unique { when: Some(_), .. }
+            ) {
                 DdlStatementKind::Index
             } else {
                 DdlStatementKind::Constraint
@@ -3196,7 +3201,10 @@ fn constraint_sql(
     let name = quote_identifier(&names.constraints[constraint_id]);
     let check = match constraint {
         ConstraintSource::Unique {
-            fields, when: None, ..
+            fields,
+            active_only: false,
+            when: None,
+            ..
         } => {
             let fields = field_list(entity, fields);
             return format!(
@@ -3205,11 +3213,12 @@ fn constraint_sql(
         }
         ConstraintSource::Unique {
             fields,
-            when: Some(when),
+            active_only,
+            when,
             ..
         } => {
             let fields = field_list(entity, fields);
-            let predicate = partial_unique_predicate(entity, when);
+            let predicate = partial_unique_predicate(entity, *active_only, when.as_ref());
             return format!(
                 "CREATE UNIQUE INDEX {name} ON registry_data.{table} ({fields}) WHERE {predicate}"
             );
@@ -3330,90 +3339,33 @@ fn temporal_boundary_fields(
     (valid_from, valid_to)
 }
 
-fn partial_unique_predicate(entity: &CompiledEntity, when: &[UniqueWhenPredicate]) -> String {
-    let mut predicates = when.iter().collect::<Vec<_>>();
-    predicates.sort_by_key(|predicate| unique_when_predicate_sort_key(predicate));
-    predicates
-        .into_iter()
-        .map(|predicate| partial_unique_predicate_sql(entity, predicate))
-        .collect::<Vec<_>>()
-        .join(" AND ")
-}
-
-fn partial_unique_predicate_sql(
+fn partial_unique_predicate(
     entity: &CompiledEntity,
-    predicate: &UniqueWhenPredicate,
+    active_only: bool,
+    when: Option<&registry_platform_predicate::PredicateExpr>,
 ) -> String {
-    match predicate {
-        UniqueWhenPredicate::FieldEquals { field, value } => format!(
-            "{} = {}",
-            field_name(entity, field),
-            typed_literal_sql(value, &entity.fields[field].field_type)
-        ),
-        UniqueWhenPredicate::FieldIsNull { field } => {
-            format!("{} IS NULL", field_name(entity, field))
-        }
-        UniqueWhenPredicate::FieldIsNotNull { field } => {
-            format!("{} IS NOT NULL", field_name(entity, field))
-        }
-        UniqueWhenPredicate::ActiveLifecycle {} => "record_lifecycle = 'active'".to_owned(),
+    let mut parts = Vec::new();
+    if active_only {
+        parts.push("record_lifecycle = 'active'".to_owned());
     }
-}
-
-pub(crate) fn typed_literal_sql(value: &Value, field_type: &FieldTypeSource) -> String {
-    match field_type {
-        FieldTypeSource::Boolean => format!(
-            "{}::boolean",
-            quote_literal(if value.as_bool().expect("validated boolean literal") {
-                "true"
-            } else {
-                "false"
-            })
-        ),
-        FieldTypeSource::String { .. }
-        | FieldTypeSource::Text { .. }
-        | FieldTypeSource::VocabularyCode { .. } => {
-            quote_literal(value.as_str().expect("validated text literal"))
-        }
-        FieldTypeSource::Int64 => format!(
-            "{}::bigint",
-            quote_literal(&value.as_i64().expect("validated int64 literal").to_string())
-        ),
-        FieldTypeSource::Decimal {
-            precision, scale, ..
-        } => format!(
-            "{}::numeric({precision},{scale})",
-            quote_literal(value.as_str().expect("validated decimal literal"))
-        ),
-        FieldTypeSource::Date => format!(
-            "{}::date",
-            quote_literal(value.as_str().expect("validated date literal"))
-        ),
-        FieldTypeSource::Timestamp => format!(
-            "{}::timestamptz",
-            quote_literal(value.as_str().expect("validated timestamp literal"))
-        ),
-        FieldTypeSource::Uuid | FieldTypeSource::Reference { .. } => format!(
-            "{}::uuid",
-            quote_literal(value.as_str().expect("validated UUID literal"))
-        ),
-        FieldTypeSource::Crs84Point { .. }
-        | FieldTypeSource::Crs84Polygon { .. }
-        | FieldTypeSource::Structured { .. } => {
-            unreachable!("validated partial unique predicates reject JSON field types")
-        }
+    if let Some(expr) = when {
+        let resolve = |field: &str| {
+            let compiled = entity.fields.get(field)?;
+            Some((
+                quote_identifier(&compiled.physical_name),
+                compiled.field_type.clone(),
+            ))
+        };
+        let resolver = crate::predicate::sql::SqlColumnResolver {
+            resolve: &resolve,
+            inputs: None,
+            today: None,
+        };
+        let rendered = crate::predicate::sql::render_where_sql(expr, &resolver, 0, true)
+            .expect("validated partial unique predicate renders to SQL");
+        parts.push(rendered.sql);
     }
-}
-
-fn unique_when_predicate_sort_key(predicate: &UniqueWhenPredicate) -> String {
-    match predicate {
-        UniqueWhenPredicate::FieldEquals { field, value } => {
-            format!("field:{field}:equals:{}", value)
-        }
-        UniqueWhenPredicate::FieldIsNull { field } => format!("field:{field}:is-null"),
-        UniqueWhenPredicate::FieldIsNotNull { field } => format!("field:{field}:is-not-null"),
-        UniqueWhenPredicate::ActiveLifecycle {} => "lifecycle:active".to_owned(),
-    }
+    parts.join(" AND ")
 }
 
 fn sql_type(field_type: &FieldTypeSource) -> String {

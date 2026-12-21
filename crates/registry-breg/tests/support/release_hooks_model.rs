@@ -18,7 +18,7 @@ pub fn source(hooks: Value) -> Value {
             "readableFields":["active","category","event-date"],
             "filterableFields":["active","category","event-date"],"allowCount":true,"rowBoundaries":"unrestricted"
         }],"datasets":[{"dataset":"births","operations":["publish","read-releases"]}]}}},
-        "statisticalDatasets":{"births": {"recordType":"record","population":"active eq true",
+        "statisticalDatasets":{"births": {"recordType":"record","population":{"field":"active","equals":true},
             "period":{"type":"flow","field":"event-date","granularity":"month","firstPeriod":"2025-01"},
             "dimensions":["category"],"disclosure":{"type":"minimum-count-and-rounding","minimumCount":5,"roundingBase":5,
                 "contributor":{"type":"each-record"}},

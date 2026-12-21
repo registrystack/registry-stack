@@ -289,12 +289,10 @@ async fn action_input_equality_is_authorized_atomic_and_replayed_from_the_receip
             "vocabulary":"status", "values":["active","inactive"], "required":true,
             "classification":"restricted"
         }));
-    source["actions"]["register-child"]["commitGuards"]["targets"][0]
-        .as_object_mut()
-        .unwrap()
-        .remove("equals");
-    source["actions"]["register-child"]["commitGuards"]["targets"][0]["equalsFromInput"] =
-        json!("expected-status");
+    source["actions"]["register-child"]["commitGuards"]["targets"][0] = json!({
+        "input":"parent",
+        "when":{"field":"status","equals":{"input":"expected-status"}}
+    });
     let (database, registry, identity) = setup_with_project(source).await;
     let app = app(&database, registry.clone(), identity, None);
     let accepted = invoke_with_input(
@@ -338,8 +336,8 @@ async fn current_date_offset_is_enforced_at_immediate_commit() {
         .as_array_mut()
         .unwrap()
         .push(json!({
-            "input":"parent", "field":"eligible-on", "currentDate":"on-or-after",
-            "currentDateOffsetDays":30
+            "input":"parent",
+            "when":{"field":"eligible-on","atLeast":{"today":{"offsetDays":30}}}
         }));
     let (database, registry, identity) = setup_with_project(source).await;
     let today = registry
@@ -377,8 +375,8 @@ async fn current_date_month_offset_is_enforced_at_immediate_commit() {
         .as_array_mut()
         .unwrap()
         .push(json!({
-            "input":"parent", "field":"eligible-on", "currentDate":"on-or-after",
-            "currentDateOffsetMonths":1
+            "input":"parent",
+            "when":{"field":"eligible-on","atLeast":{"today":{"offsetMonths":1}}}
         }));
     let (database, registry, identity) = setup_with_project(source).await;
     let today = registry
@@ -427,9 +425,9 @@ async fn ordered_input_guards_compare_dates_and_instants_against_stored_fields()
         }));
     }
     source["actions"]["register-child"]["commitGuards"]["targets"] = json!([
-        {"input": "parent", "field": "opened-on", "atMostFromInput": "assigned-on"},
-        {"input": "parent", "field": "opened-at", "atMostFromInput": "assigned-at"},
-        {"input": "parent", "field": "expires-on", "atLeastFromInput": "assigned-on"}
+        {"input": "parent", "when": {"field": "opened-on", "atMost": {"input": "assigned-on"}}},
+        {"input": "parent", "when": {"field": "opened-at", "atMost": {"input": "assigned-at"}}},
+        {"input": "parent", "when": {"field": "expires-on", "atLeast": {"input": "assigned-on"}}}
     ]);
     let (database, registry, identity) = setup_with_project(source).await;
     let parent = &registry.entities()["parent"];
@@ -745,12 +743,10 @@ async fn immediate_action_availability_preserves_disclosure_and_commit_boundarie
             "vocabulary":"status", "values":["active","inactive"], "required":true,
             "classification":"restricted"
         }));
-    source["actions"]["register-child"]["commitGuards"]["targets"][0]
-        .as_object_mut()
-        .unwrap()
-        .remove("equals");
-    source["actions"]["register-child"]["commitGuards"]["targets"][0]["equalsFromInput"] =
-        json!("expected-status");
+    source["actions"]["register-child"]["commitGuards"]["targets"][0] = json!({
+        "input":"parent",
+        "when":{"field":"status","equals":{"input":"expected-status"}}
+    });
     let (database, registry, identity) = setup_with_project(source).await;
     let equality_app = app(&database, registry.clone(), identity, None);
     let missing_input = availability(equality_app.clone(), json!({"parentId":ID})).await;
@@ -989,7 +985,7 @@ async fn authored_guard_reason_requires_all_guard_and_boundary_facts_to_be_reada
             json!("parent-inactive");
         // A second unreadable guard must conceal even a readable failed guard.
         source["actions"]["register-child"]["commitGuards"]["targets"].as_array_mut().unwrap().push(
-            json!({"input":"parent","field":"secondary","equals":"ready","reason":"secondary-unready"})
+            json!({"input":"parent","when":{"field":"secondary","equals":"ready"},"reason":"secondary-unready"})
         );
         let (database, registry, identity) = setup_with_project(source).await;
         let entity = &registry.entities()["parent"];

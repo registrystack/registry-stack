@@ -2801,6 +2801,7 @@ impl MutationTransaction {
             }
             if read != TargetRead::MembershipPreRead {
                 verify_action_requirements(
+                    transaction,
                     entity,
                     action,
                     input_values,
@@ -2810,8 +2811,10 @@ impl MutationTransaction {
                     registry,
                     trusted_now,
                     preconditions,
+                    read != TargetRead::EvidencePreflight,
                     &mut guard_failure,
-                )?;
+                )
+                .await?;
             }
             rows.insert((entity_id.to_owned(), record_id), current);
         }
@@ -4038,7 +4041,8 @@ fn action_held_response(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn verify_action_requirements(
+async fn verify_action_requirements(
+    transaction: &Transaction<'_>,
     entity: &CompiledEntity,
     action: &CompiledAction,
     inputs: &ActionInputs,
@@ -4048,6 +4052,7 @@ fn verify_action_requirements(
     registry: &CompiledRegistry,
     now: time::OffsetDateTime,
     preconditions: &BTreeMap<String, String>,
+    for_update: bool,
     guard_failure: &mut Option<String>,
 ) -> Result<(), MutationError> {
     for requirement in action
@@ -4076,22 +4081,20 @@ fn verify_action_requirements(
             if provided.as_bytes().ct_eq(expected.as_bytes()).unwrap_u8() != 1 {
                 return Err(MutationError::PreconditionFailed);
             }
-        } else {
-            let field = entity
-                .fields
-                .get(&requirement.field)
-                .ok_or(MutationError::InvalidRequest)?;
-            if !crate::commit_guard::guard_matches(
-                requirement,
-                inputs,
-                &current.data,
-                registry,
-                now,
-                matches!(field.field_type, FieldTypeSource::Timestamp),
-            ) && guard_failure.is_none()
-            {
-                *guard_failure = Some(requirement.input.clone());
-            }
+        } else if !crate::commit_guard::guard_matches_sql_on_locked_row(
+            transaction,
+            entity,
+            record_id,
+            requirement,
+            inputs,
+            registry,
+            now,
+            for_update,
+        )
+        .await?
+            && guard_failure.is_none()
+        {
+            *guard_failure = Some(requirement.input.clone());
         }
     }
     Ok(())

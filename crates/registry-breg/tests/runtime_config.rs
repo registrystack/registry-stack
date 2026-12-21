@@ -1497,8 +1497,7 @@ fn compiled_webhooks(destinations: &[(&str, u32, u8)]) -> registry_breg::Compile
                 });
                 if index == 0 {
                     event["when"] = json!({
-                        "type": "fields",
-                        "afterEquals": {"eligibility": "eligible"}
+                        "after": {"field": "eligibility", "equals": "eligible"}
                     });
                 }
                 event

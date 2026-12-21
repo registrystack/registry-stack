@@ -225,7 +225,7 @@ fn sealed_sources_refuse_mixed_statistical_spellings_at_the_conflicting_member()
     let source =
         |datasets: Value| format!("{prefix}\nstatisticalDatasets: {datasets}\nactions:\n{suffix}");
     let current = json!({
-        "recordType":"entry", "population":"active eq true", "dimensions":["active"],
+        "recordType":"entry", "population":{"field":"active","equals":true}, "dimensions":["active"],
         "period":{"type":"flow","field":"recorded-on","granularity":"month","firstPeriod":"2025-01"}
     });
     let mut historical = current.clone();

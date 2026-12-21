@@ -277,20 +277,25 @@ actions:
     commitGuards:
       targets:
       - input: link
-        field: subject
-        equalsFromInput: subject
-      - input: link
-        field: active
-        equals: true
+        when:
+          allOf:
+          - field: subject
+            equals:
+              input: subject
+          - field: active
+            equals: true
       - input: clause
-        field: recipient
-        equalsFromInput: recipient
-      - input: clause
-        field: purpose
-        equalsFromInput: purpose
-      - input: clause
-        field: scope
-        equalsFromInput: scope
+        when:
+          allOf:
+          - field: recipient
+            equals:
+              input: recipient
+          - field: purpose
+            equals:
+              input: purpose
+          - field: scope
+            equals:
+              input: scope
     plan:
       type: fixed
       effects:
@@ -373,20 +378,25 @@ actions:
     commitGuards:
       targets:
       - input: link
-        field: subject
-        equalsFromInput: subject
-      - input: link
-        field: active
-        equals: true
+        when:
+          allOf:
+          - field: subject
+            equals:
+              input: subject
+          - field: active
+            equals: true
       - input: clause
-        field: recipient
-        equalsFromInput: recipient
-      - input: clause
-        field: purpose
-        equalsFromInput: purpose
-      - input: clause
-        field: scope
-        equalsFromInput: scope
+        when:
+          allOf:
+          - field: recipient
+            equals:
+              input: recipient
+          - field: purpose
+            equals:
+              input: purpose
+          - field: scope
+            equals:
+              input: scope
     plan:
       type: fixed
       effects:
@@ -467,20 +477,25 @@ actions:
     commitGuards:
       targets:
       - input: link
-        field: subject
-        equalsFromInput: subject
-      - input: link
-        field: active
-        equals: true
+        when:
+          allOf:
+          - field: subject
+            equals:
+              input: subject
+          - field: active
+            equals: true
       - input: clause
-        field: recipient
-        equalsFromInput: recipient
-      - input: clause
-        field: purpose
-        equalsFromInput: purpose
-      - input: clause
-        field: scope
-        equalsFromInput: scope
+        when:
+          allOf:
+          - field: recipient
+            equals:
+              input: recipient
+          - field: purpose
+            equals:
+              input: purpose
+          - field: scope
+            equals:
+              input: scope
     plan:
       type: fixed
       effects:
@@ -571,14 +586,17 @@ actions:
     commitGuards:
       targets:
       - input: clause
-        field: recipient
-        equalsFromInput: recipient
-      - input: clause
-        field: purpose
-        equalsFromInput: purpose
-      - input: clause
-        field: scope
-        equalsFromInput: scope
+        when:
+          allOf:
+          - field: recipient
+            equals:
+              input: recipient
+          - field: purpose
+            equals:
+              input: purpose
+          - field: scope
+            equals:
+              input: scope
     plan:
       type: fixed
       effects:

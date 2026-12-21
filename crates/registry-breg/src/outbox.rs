@@ -17,8 +17,8 @@ use uuid::Uuid;
 
 use crate::artifacts::event_data_schema_binding;
 use crate::contract::{
-    Classification, EventConditionSource, EventScalarValue, EventTrigger,
-    HookAuthenticationProfile, HookDeadLetterMode,
+    Classification, EventConditionSource, EventTrigger, HookAuthenticationProfile,
+    HookDeadLetterMode,
 };
 use crate::event_destination::ActivatedEventDestinationRegistry;
 use crate::hooks::DELIVERY_SCHEMA;
@@ -197,7 +197,12 @@ pub(crate) async fn insert_configured_events(
         .values()
         .filter(|event| event.trigger == mutation.trigger)
     {
-        if !condition_matches(event.when.as_ref(), mutation.before, mutation.after)? {
+        if !condition_matches(
+            event.when.as_ref(),
+            &entity.fields,
+            mutation.before,
+            mutation.after,
+        )? {
             continue;
         }
         let delivery = deliveries
@@ -557,19 +562,18 @@ fn projected_event_values(
 
 fn condition_matches(
     condition: Option<&EventConditionSource>,
+    fields: &BTreeMap<String, CompiledField>,
     before: Option<&Map<String, Value>>,
     after: Option<&Map<String, Value>>,
 ) -> Result<bool, OutboxError> {
     let Some(condition) = condition else {
         return Ok(true);
     };
-    let EventConditionSource::Fields {
+    let EventConditionSource {
         changed,
         changed_any,
-        before_equals,
-        after_equals,
-        before_is_null,
-        after_is_null,
+        before: before_expr,
+        after: after_expr,
     } = condition;
     if !changed_any.is_empty() {
         let mut any_changed = false;
@@ -597,41 +601,39 @@ fn condition_matches(
             return Ok(false);
         }
     }
-    for (field, expected) in before_equals {
-        let actual = before
-            .and_then(|snapshot| snapshot.get(field))
-            .ok_or(OutboxError::InvalidProjection)?;
-        if actual != &scalar_value(expected) {
+    if let Some(expr) = before_expr {
+        if !evaluate_snapshot_predicate(expr, fields, before)? {
             return Ok(false);
         }
     }
-    for (field, expected) in after_equals {
-        let actual = after
-            .and_then(|snapshot| snapshot.get(field))
-            .ok_or(OutboxError::InvalidProjection)?;
-        if actual != &scalar_value(expected) {
+    if let Some(expr) = after_expr {
+        if !evaluate_snapshot_predicate(expr, fields, after)? {
             return Ok(false);
-        }
-    }
-    for (snapshot, unset) in [(before, before_is_null), (after, after_is_null)] {
-        for field in unset {
-            let actual = snapshot
-                .and_then(|snapshot| snapshot.get(field))
-                .ok_or(OutboxError::InvalidProjection)?;
-            if !actual.is_null() {
-                return Ok(false);
-            }
         }
     }
     Ok(true)
 }
 
-fn scalar_value(value: &EventScalarValue) -> Value {
-    match value {
-        EventScalarValue::Boolean(value) => Value::Bool(*value),
-        EventScalarValue::Number(value) => Value::Number(value.clone()),
-        EventScalarValue::String(value) => Value::String(value.clone()),
+fn evaluate_snapshot_predicate(
+    expr: &registry_platform_predicate::PredicateExpr,
+    fields: &BTreeMap<String, CompiledField>,
+    snapshot: Option<&Map<String, Value>>,
+) -> Result<bool, OutboxError> {
+    let snapshot = snapshot.ok_or(OutboxError::InvalidProjection)?;
+    let mut subject_types = BTreeMap::new();
+    for field in expr.subjects() {
+        if !snapshot.contains_key(&field) {
+            return Err(OutboxError::InvalidProjection);
+        }
+        let compiled = fields.get(&field).ok_or(OutboxError::InvalidProjection)?;
+        subject_types.insert(field, crate::predicate::breg_neutral_type(&compiled.field_type));
     }
+    Ok(registry_platform_predicate::evaluate_expr(
+        expr,
+        &subject_types,
+        snapshot,
+        &registry_platform_predicate::EvalContext::empty(),
+    ))
 }
 
 pub(crate) struct HookCapture<'a> {
@@ -798,12 +800,43 @@ mod tests {
         BTreeMap::from([("permit.granted".to_owned(), DATA_SCHEMA.to_owned())])
     }
 
+    fn test_field(id: &str, field_type: crate::contract::FieldTypeSource) -> CompiledField {
+        CompiledField {
+            display: Default::default(),
+            relationship: None,
+            id: id.to_owned(),
+            field_type,
+            required: false,
+            classification: Classification::Internal,
+            valid_time_role: None,
+            physical_name: id.to_owned(),
+            pattern: None,
+            encryption: None,
+            generate: None,
+        }
+    }
+
     #[test]
     fn a_field_condition_matches_an_unset_value_only_where_it_names_one() {
+        let fields = BTreeMap::from([
+            (
+                "closed-on".to_owned(),
+                test_field("closed-on", crate::contract::FieldTypeSource::Date),
+            ),
+            (
+                "note".to_owned(),
+                test_field(
+                    "note",
+                    crate::contract::FieldTypeSource::String {
+                        min_length: 0,
+                        max_length: 64,
+                    },
+                ),
+            ),
+        ]);
         let condition: EventConditionSource = serde_json::from_value(serde_json::json!({
-            "type": "fields",
-            "beforeIsNull": ["closed-on"],
-            "afterIsNull": ["note"]
+            "before": {"field": "closed-on", "isNull": true},
+            "after": {"field": "note", "isNull": true}
         }))
         .expect("a fields condition is read");
         let snapshot = |closed_on: Value, note: Value| {
@@ -831,20 +864,28 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                condition_matches(Some(&condition), Some(&before), Some(&after))
+                condition_matches(Some(&condition), &fields, Some(&before), Some(&after))
                     .expect("both snapshots hold the named fields"),
                 expected
             );
         }
         let missing = serde_json::Map::new();
         assert!(matches!(
-            condition_matches(Some(&condition), Some(&missing), Some(&missing)),
+            condition_matches(Some(&condition), &fields, Some(&missing), Some(&missing)),
             Err(OutboxError::InvalidProjection)
         ));
     }
 
     #[test]
     fn changed_requires_every_field_to_change_and_changed_any_requires_one() {
+        let string_field = || crate::contract::FieldTypeSource::String {
+            min_length: 0,
+            max_length: 64,
+        };
+        let fields = BTreeMap::from([
+            ("name".to_owned(), test_field("name", string_field())),
+            ("phone".to_owned(), test_field("phone", string_field())),
+        ]);
         let snapshot = |name: &str, phone: &str| {
             let Value::Object(map) = serde_json::json!({"name": name, "phone": phone}) else {
                 unreachable!("an object literal")
@@ -855,15 +896,14 @@ mod tests {
             serde_json::from_value(source).expect("a fields condition is read")
         };
         let all = condition(serde_json::json!({
-            "type": "fields", "changed": ["name", "phone"]
+            "changed": ["name", "phone"]
         }));
         let any = condition(serde_json::json!({
-            "type": "fields", "changedAny": ["name", "phone"]
+            "changedAny": ["name", "phone"]
         }));
         let any_and_after = condition(serde_json::json!({
-            "type": "fields",
             "changedAny": ["name", "phone"],
-            "afterEquals": {"phone": "2"}
+            "after": {"field": "phone", "equals": "2"}
         }));
         let before = snapshot("a", "1");
         for (after, all_expected, any_expected, any_and_after_expected) in [
@@ -879,7 +919,7 @@ mod tests {
                 (&any_and_after, any_and_after_expected),
             ] {
                 assert_eq!(
-                    condition_matches(Some(condition), Some(&before), Some(&after))
+                    condition_matches(Some(condition), &fields, Some(&before), Some(&after))
                         .expect("both snapshots hold the named fields"),
                     expected,
                     "{condition:?} against {after:?}"
@@ -888,7 +928,7 @@ mod tests {
         }
         let missing = serde_json::Map::new();
         assert!(matches!(
-            condition_matches(Some(&any), Some(&missing), Some(&missing)),
+            condition_matches(Some(&any), &fields, Some(&missing), Some(&missing)),
             Err(OutboxError::InvalidProjection)
         ));
     }

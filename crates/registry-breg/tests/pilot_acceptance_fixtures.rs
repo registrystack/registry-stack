@@ -11,8 +11,9 @@ use std::path::PathBuf;
 use registry_breg::compiler::{compile_project_with_assets, CompileProfile};
 use registry_breg::contract::{
     Classification, ConstraintSource, FieldTypeSource, ModuleAssetSource, MutationMode, Operation,
-    RegistryModule, RegistryProject, UniqueWhenPredicate, ValidTimeRole,
+    RegistryModule, RegistryProject, ValidTimeRole,
 };
+use registry_platform_predicate::{FieldOperator, FieldTest, PredicateExpr};
 use registry_breg::fixtures::validate_fixture_journeys;
 use registry_breg::generated_ddl::DdlStatementKind;
 use registry_breg::model::{CompiledEntity, CompiledRegistry};
@@ -99,22 +100,34 @@ fn has_temporal_non_overlap(entity: &CompiledEntity, scope_fields: &[&str]) -> b
 }
 
 fn has_current_unique(entity: &CompiledEntity, fields: &[&str], open_field: &str) -> bool {
+    let matches_open_null = |expr: &PredicateExpr| match expr {
+        PredicateExpr::Test(FieldTest {
+            subject,
+            operator: FieldOperator::IsNull(true),
+            ..
+        }) => subject == open_field,
+        PredicateExpr::AllOf(items) => items.iter().any(|item| {
+            matches!(
+                item,
+                PredicateExpr::Test(FieldTest {
+                    subject,
+                    operator: FieldOperator::IsNull(true),
+                    ..
+                }) if subject == open_field
+            )
+        }),
+        _ => false,
+    };
     entity.constraints.values().any(|constraint| {
         matches!(
             constraint,
             ConstraintSource::Unique {
                 fields: declared,
+                active_only: true,
                 when: Some(when),
                 ..
             } if declared.iter().map(String::as_str).eq(fields.iter().copied())
-                && when.iter().any(|predicate| matches!(
-                    predicate,
-                    UniqueWhenPredicate::FieldIsNull { field } if field == open_field
-                ))
-                && when.iter().any(|predicate| matches!(
-                    predicate,
-                    UniqueWhenPredicate::ActiveLifecycle {}
-                ))
+                && matches_open_null(when)
         )
     })
 }

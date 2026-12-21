@@ -105,7 +105,7 @@ pub(super) async fn observe(
         .map_err(|_| unavailable())?;
     let guard_fields = guards
         .iter()
-        .map(|guard| guard.field.clone())
+        .flat_map(|guard| guard.referenced_fields())
         .collect::<BTreeSet<_>>();
     if action.context.acting_for().is_some() {
         let mutations = service.mutations.as_ref().ok_or_else(unavailable)?;
@@ -145,27 +145,23 @@ pub(super) async fn observe(
     let ObservedTarget { revision, current } = observed;
     let mut missing = BTreeSet::new();
     for guard in guards {
-        if let Some(input_id) = guard.compared_input() {
-            if !input.contains_key(input_id) {
+        let mut guard_missing = false;
+        for input_id in guard.referenced_inputs() {
+            if !input.contains_key(&input_id) {
                 let declared = action
                     .action
                     .inputs
                     .iter()
-                    .find(|input| input.id == input_id)
+                    .find(|declared| declared.id == input_id)
                     .ok_or_else(unavailable)?;
                 missing.insert(declared.api_name.clone());
-                continue;
+                guard_missing = true;
             }
         }
-        let field = entity.fields.get(&guard.field).ok_or_else(unavailable)?;
-        if !crate::commit_guard::guard_matches(
-            guard,
-            input,
-            &current,
-            &service.registry,
-            now,
-            matches!(field.field_type, FieldTypeSource::Timestamp),
-        ) {
+        if guard_missing {
+            continue;
+        }
+        if !crate::commit_guard::guard_matches(guard, input, &current, &service.registry, now) {
             return Ok(Availability::NotSatisfied {
                 revision,
                 guard_reason: guard.reason.clone(),

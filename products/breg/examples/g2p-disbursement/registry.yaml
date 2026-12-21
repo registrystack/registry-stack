@@ -416,47 +416,49 @@ actions:
     commitGuards:
       targets:
         - input: instruction
-          field: disbursement-state
-          equals: instruction-ready
-        - input: instruction
-          field: instruction-id
-          equalsFromInput: instruction-id
-        - input: instruction
-          field: instruction-version
-          equalsFromInput: instruction-version
-        - input: instruction
-          field: instruction-digest
-          equalsFromInput: instruction-digest
-        - input: instruction
-          field: institution-id
-          equalsFromInput: institution-id
-        - input: instruction
-          field: service-id
-          equalsFromInput: service-id
-        - input: instruction
-          field: programme-id
-          equalsFromInput: programme-id
-        - input: instruction
-          field: cycle-id
-          equalsFromInput: cycle-id
-        - input: instruction
-          field: beneficiary-id
-          equalsFromInput: beneficiary-id
-        - input: instruction
-          field: beneficiary-destination
-          equalsFromInput: beneficiary-destination
-        - input: instruction
-          field: funding-account-id
-          equalsFromInput: funding-account-id
-        - input: instruction
-          field: amount-minor
-          equalsFromInput: amount-minor
-        - input: instruction
-          field: currency
-          equalsFromInput: currency
-        - input: instruction
-          field: currency-scale
-          equalsFromInput: currency-scale
+          when:
+            allOf:
+              - field: disbursement-state
+                equals: instruction-ready
+              - field: instruction-id
+                equals:
+                  input: instruction-id
+              - field: instruction-version
+                equals:
+                  input: instruction-version
+              - field: instruction-digest
+                equals:
+                  input: instruction-digest
+              - field: institution-id
+                equals:
+                  input: institution-id
+              - field: service-id
+                equals:
+                  input: service-id
+              - field: programme-id
+                equals:
+                  input: programme-id
+              - field: cycle-id
+                equals:
+                  input: cycle-id
+              - field: beneficiary-id
+                equals:
+                  input: beneficiary-id
+              - field: beneficiary-destination
+                equals:
+                  input: beneficiary-destination
+              - field: funding-account-id
+                equals:
+                  input: funding-account-id
+              - field: amount-minor
+                equals:
+                  input: amount-minor
+              - field: currency
+                equals:
+                  input: currency
+              - field: currency-scale
+                equals:
+                  input: currency-scale
     plan:
       type: fixed
       effects:
@@ -602,53 +604,55 @@ actions:
     commitGuards:
       targets:
         - input: instruction
-          field: disbursement-state
-          equals: attempt-bound
-        - input: instruction
-          field: instruction-id
-          equalsFromInput: instruction-id
-        - input: instruction
-          field: instruction-version
-          equalsFromInput: instruction-version
-        - input: instruction
-          field: instruction-digest
-          equalsFromInput: instruction-digest
-        - input: instruction
-          field: institution-id
-          equalsFromInput: institution-id
-        - input: instruction
-          field: service-id
-          equalsFromInput: service-id
-        - input: instruction
-          field: programme-id
-          equalsFromInput: programme-id
-        - input: instruction
-          field: cycle-id
-          equalsFromInput: cycle-id
-        - input: instruction
-          field: beneficiary-id
-          equalsFromInput: beneficiary-id
-        - input: instruction
-          field: beneficiary-destination
-          equalsFromInput: beneficiary-destination
-        - input: instruction
-          field: funding-account-id
-          equalsFromInput: funding-account-id
-        - input: instruction
-          field: amount-minor
-          equalsFromInput: amount-minor
-        - input: instruction
-          field: currency
-          equalsFromInput: currency
-        - input: instruction
-          field: currency-scale
-          equalsFromInput: currency-scale
-        - input: instruction
-          field: payout-attempt-id
-          equalsFromInput: payout-attempt-id
-        - input: instruction
-          field: provider-binding-revision
-          equalsFromInput: provider-binding-revision
+          when:
+            allOf:
+              - field: disbursement-state
+                equals: attempt-bound
+              - field: instruction-id
+                equals:
+                  input: instruction-id
+              - field: instruction-version
+                equals:
+                  input: instruction-version
+              - field: instruction-digest
+                equals:
+                  input: instruction-digest
+              - field: institution-id
+                equals:
+                  input: institution-id
+              - field: service-id
+                equals:
+                  input: service-id
+              - field: programme-id
+                equals:
+                  input: programme-id
+              - field: cycle-id
+                equals:
+                  input: cycle-id
+              - field: beneficiary-id
+                equals:
+                  input: beneficiary-id
+              - field: beneficiary-destination
+                equals:
+                  input: beneficiary-destination
+              - field: funding-account-id
+                equals:
+                  input: funding-account-id
+              - field: amount-minor
+                equals:
+                  input: amount-minor
+              - field: currency
+                equals:
+                  input: currency
+              - field: currency-scale
+                equals:
+                  input: currency-scale
+              - field: payout-attempt-id
+                equals:
+                  input: payout-attempt-id
+              - field: provider-binding-revision
+                equals:
+                  input: provider-binding-revision
     plan:
       type: fixed
       effects:

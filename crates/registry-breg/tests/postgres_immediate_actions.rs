@@ -4076,7 +4076,7 @@ fn current_revision_registry() -> registry_breg::CompiledRegistry {
         "inputs": [household_input.clone()],
         "execution": {"mode": "immediate", "concurrency": "current-revision"},
         "commitGuards": {"targets": [
-            {"input": "household", "field": "status-note", "isNull": true, "reason": "already-closed"}
+            {"input": "household", "when": {"field": "status-note", "isNull": true}, "reason": "already-closed"}
         ]},
         "plan": {"type": "fixed", "effects": [
             {"id": "close", "target": {"fromInput": "household"}, "operation": "patch",
@@ -4428,12 +4428,12 @@ fn guarded_create_registry() -> registry_breg::CompiledRegistry {
     for (action, guard) in [
         (
             "file-person-open",
-            json!({"input": "household", "field": "status-note", "isNull": true,
+            json!({"input": "household", "when": {"field": "status-note", "isNull": true},
                    "reason": "household-closed"}),
         ),
         (
             "file-person-uncoded",
-            json!({"input": "household", "field": "household-code", "equals": "H-UNCODED",
+            json!({"input": "household", "when": {"field": "household-code", "equals": "H-UNCODED"},
                    "reason": "household-coded"}),
         ),
     ] {

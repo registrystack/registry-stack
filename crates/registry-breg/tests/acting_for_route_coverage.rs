@@ -355,7 +355,7 @@ fn route_coverage_project() -> Value {
         "statisticalDatasets": {
             "facility-counts": {
                 "recordType": "facility",
-                "population": "active eq true",
+                "population": {"field": "active", "equals": true},
                 "period": {"type": "flow", "field": "event-date", "granularity": "month", "firstPeriod": "2025-01"},
                 "dimensions": ["category"],
                 "disclosure": {"type": "minimum-count-and-rounding", "minimumCount": 5, "roundingBase": 5,"contributor":{"type":"each-record"}}

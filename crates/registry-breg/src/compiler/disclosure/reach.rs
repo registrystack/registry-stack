@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::contract::{
     AccessProfileSource, BoundaryOperator, DerivedSource, DisclosureConditionSource,
-    DisclosureWithholdSource, EntitySource, Operation, TimerPredicateSource, UniqueSet,
+    DisclosureWithholdSource, EntitySource, Operation, UniqueSet,
 };
 use crate::diagnostics::Diagnostic;
 use crate::external_views::CompiledExternalViews;
@@ -182,9 +182,11 @@ pub(super) fn validate_timers(
         return;
     }
     for timer in &entity.timers {
-        let predicate = timer.when.iter().flat_map(|when| match when {
-            TimerPredicateSource::Fields { equals } => equals.keys(),
-        });
+        let predicate_fields = timer
+            .when
+            .as_ref()
+            .map(registry_platform_predicate::PredicateExpr::subjects)
+            .unwrap_or_default();
         let inputs = timer
             .input
             .values()
@@ -196,7 +198,7 @@ pub(super) fn validate_timers(
         ]
         .into_iter()
         .flatten()
-        .chain(predicate)
+        .chain(predicate_fields.iter())
         .chain(inputs)
         .filter(|field| withheld.contains(field))
         .collect::<BTreeSet<_>>();

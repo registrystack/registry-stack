@@ -8,20 +8,18 @@ use registry_platform_yaml::{duplicate_display_text_pairs, lookalike_local_id_pa
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use time::{format_description::well_known::Rfc3339, Date, Month, OffsetDateTime};
-use uuid::Uuid;
 
 use crate::artifacts::{event_data_schema_binding, generate_artifacts};
 use crate::contract::{
     parsed_bbox, valid_decimal_bounds, valid_structured_schema, AccessProfileSource,
     ActionExecutionSource, ActionSource, Classification, ConstraintSource, DerivedFieldSource,
-    DisplayPurpose, DisplaySource, EntityExtensionSource, EntitySource, EventConditionSource,
+    DisplayPurpose, DisplaySource, EntityExtensionSource, EntitySource,
     EventTrigger, FieldGenerationSource, FieldSource, FieldTypeSource, GeoJsonSource,
     HookAuthenticationProfile, HookDeadLetterMode, HookHandlerSource, HookPhase, LookupValueOrigin,
     ManifestProjectionTextSource, ModuleAssetSource, MutationMode, Operation, PresentationSource,
     ProjectAccessProfileSource, ReadPathPermissionSource, RegistryModule, RegistryProject,
     SpatialBboxPermissionSource, SpatialQueryPermissionSource, TimerInputSource,
-    TimerPredicateSource, TimerSource, TimerValueSource, UniqueWhenPredicate, ValidTimeRole,
+    TimerSource, TimerValueSource, ValidTimeRole,
     DECIMAL_BOUNDS_REQUIREMENTS, MAX_ACCESS_LOG_EXEMPTIONS, MAX_ACCESS_LOG_EXEMPTION_REASON_BYTES,
     MAX_ACCESS_LOG_RETENTION_DAYS, MAX_ACCESS_LOG_SUBJECT_CHARACTERS,
     MAX_ACCESS_LOG_TRUSTED_INTERMEDIARIES, MAX_ENCRYPTED_FIELD_PLAINTEXT_BYTES,
@@ -708,8 +706,6 @@ fn compile_with_source_rules(
     ))
 }
 
-const MAX_TIMER_PREDICATE_FIELDS: usize = 16;
-
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 fn compile_timers(
     project: &RegistryProject,
@@ -1072,53 +1068,41 @@ fn compile_timer_predicate(
     path: &str,
     errors: &mut Vec<Diagnostic>,
 ) -> (Option<CompiledTimerPredicate>, BTreeSet<String>) {
-    let Some(TimerPredicateSource::Fields { equals }) = &timer.when else {
+    let Some(when) = &timer.when else {
         return (None, BTreeSet::new());
     };
-    if equals.is_empty() || equals.len() > MAX_TIMER_PREDICATE_FIELDS {
+    let empty_derived = BTreeSet::new();
+    let Some(checked) = crate::predicate::check_timer_when(
+        when,
+        fields,
+        &empty_derived,
+        &format!("{path}.when"),
+        errors,
+    ) else {
+        return (None, BTreeSet::new());
+    };
+    if serde_json::to_value(&checked.expr)
+        .ok()
+        .and_then(|value| canonicalize_json(&value).ok())
+        .is_none()
+    {
         errors.push(Diagnostic::error(
-            "breg.timer.predicate-bounds",
-            format!("{path}.when.equals"),
-            "a timer field predicate requires one through sixteen equality checks",
+            "breg.timer.predicate-invalid",
+            format!("{path}.when"),
+            "a timer predicate literal must have a canonical JSON representation",
         ));
+        return (None, BTreeSet::new());
     }
-    let mut literals_are_valid = true;
-    for (field, value) in equals {
-        let value = serde_json::to_value(value).expect("timer scalar value serializes");
-        if fields
-            .get(field)
-            .is_none_or(|source| canonical_field_literal(&value, &source.field_type).is_none())
-            || canonicalize_json(&value).is_err()
-        {
-            literals_are_valid = false;
-            errors.push(Diagnostic::error(
-                "breg.timer.predicate-invalid",
-                format!("{path}.when.equals.{field}"),
-                "a timer predicate literal must match a supported stored scalar field and its canonical JSON representation",
-            ));
-        }
-    }
-    let predicate = literals_are_valid.then(|| CompiledTimerPredicate {
-        equals: equals
-            .iter()
-            .map(|(field, value)| {
-                (
-                    field.clone(),
-                    serde_json::to_value(value).expect("timer scalar value serializes"),
-                )
-            })
-            .collect(),
-        timestamp_fields: equals
-            .keys()
-            .filter(|field| {
-                fields
-                    .get(*field)
-                    .is_some_and(|field| field.field_type == FieldTypeSource::Timestamp)
-            })
-            .cloned()
-            .collect(),
-    });
-    (predicate, equals.keys().cloned().collect())
+    let field_types = checked
+        .referenced_subjects
+        .iter()
+        .filter_map(|id| fields.get(id).map(|f| (id.clone(), f.field_type.clone())))
+        .collect();
+    let predicate = CompiledTimerPredicate {
+        expr: checked.expr,
+        field_types,
+    };
+    (Some(predicate), checked.referenced_subjects)
 }
 
 fn compile_timer_input(
@@ -5741,7 +5725,7 @@ fn validate_constraints(entity: &EntitySource, errors: &mut Vec<Diagnostic>) {
             ));
         }
         if let ConstraintSource::Unique { when, .. } = constraint {
-            validate_unique_when(entity, when.as_deref(), errors);
+            validate_unique_when(entity, when.as_ref(), errors);
         }
         match constraint {
             ConstraintSource::Unique { .. } => {}
@@ -7488,144 +7472,107 @@ fn validate_event_condition(
     hook_path: &str,
     errors: &mut Vec<Diagnostic>,
 ) {
-    match event.when.as_ref() {
-        Some(EventConditionSource::Fields {
-            changed,
-            changed_any,
-            before_equals,
-            after_equals,
-            before_is_null,
-            after_is_null,
-        }) => {
-            if changed.is_empty()
-                && changed_any.is_empty()
-                && before_equals.is_empty()
-                && after_equals.is_empty()
-                && before_is_null.is_empty()
-                && after_is_null.is_empty()
+    let Some(when) = event.when.as_ref() else {
+        return;
+    };
+    if when.changed.is_empty()
+        && when.changed_any.is_empty()
+        && when.before.is_none()
+        && when.after.is_none()
+    {
+        errors.push(Diagnostic::error(
+            "breg.event.when-empty",
+            format!("{hook_path}.when"),
+            "a field event condition requires at least one of changed, changedAny, before, or after",
+        ));
+    }
+    let compatible = match event.trigger {
+        EventTrigger::Created => {
+            when.changed.is_empty() && when.changed_any.is_empty() && when.before.is_none()
+        }
+        EventTrigger::Patched => true,
+        EventTrigger::Tombstoned => {
+            when.changed.is_empty() && when.changed_any.is_empty() && when.after.is_none()
+        }
+        // A read has no before or after state to test.
+        EventTrigger::Read => false,
+    };
+    if !compatible {
+        errors.push(Diagnostic::error(
+            "breg.event.when-trigger-incompatible",
+            format!("{hook_path}.when"),
+            "field predicates are unavailable for this event trigger",
+        ));
+    }
+    if when.changed_any.len() == 1 {
+        errors.push(Diagnostic::error(
+            "breg.event.when-changed-any-single",
+            format!("{hook_path}.when.changedAny"),
+            "changedAny lists two or more fields; use changed for a single field",
+        ));
+    }
+    if !when.changed.is_empty() && !when.changed_any.is_empty() {
+        errors.push(Diagnostic::error(
+            "breg.event.when-changed-ambiguous",
+            format!("{hook_path}.when"),
+            "a condition sets either changed (every field changed) or changedAny (at least one changed), not both",
+        ));
+    }
+    for (member, listed) in [("changed", &when.changed), ("changedAny", &when.changed_any)] {
+        for field in listed {
+            let path = format!("{hook_path}.when.{member}[field={field}]");
+            if !fields.contains_key(field.as_str()) {
+                errors.push(Diagnostic::error(
+                    "breg.event.when-field-unknown",
+                    &path,
+                    "an event condition refers to an unknown field",
+                ));
+            }
+            if fields
+                .get(field.as_str())
+                .is_some_and(|field| field.encrypted)
             {
                 errors.push(Diagnostic::error(
-                    "breg.event.when-empty",
-                    format!("{hook_path}.when"),
-                    "a field event condition requires at least one predicate",
+                    "breg.event.when-encrypted",
+                    &path,
+                    "an event condition cannot name an encrypted field",
                 ));
             }
-            let compatible = match event.trigger {
-                EventTrigger::Created => {
-                    changed.is_empty()
-                        && changed_any.is_empty()
-                        && before_equals.is_empty()
-                        && before_is_null.is_empty()
-                }
-                EventTrigger::Patched => true,
-                EventTrigger::Tombstoned => {
-                    changed.is_empty()
-                        && changed_any.is_empty()
-                        && after_equals.is_empty()
-                        && after_is_null.is_empty()
-                }
-                // A read has no before or after state to test.
-                EventTrigger::Read => false,
-            };
-            if !compatible {
-                errors.push(Diagnostic::error(
-                    "breg.event.when-trigger-incompatible",
-                    format!("{hook_path}.when"),
-                    "field predicates are unavailable for this event trigger",
-                ));
-            }
-            if changed_any.len() == 1 {
-                errors.push(Diagnostic::error(
-                    "breg.event.when-changed-any-single",
-                    format!("{hook_path}.when.changedAny"),
-                    "changedAny lists two or more fields; use changed for a single field",
-                ));
-            }
-            if !changed.is_empty() && !changed_any.is_empty() {
-                errors.push(Diagnostic::error(
-                    "breg.event.when-changed-ambiguous",
-                    format!("{hook_path}.when"),
-                    "a condition sets either changed (every field changed) or changedAny (at least one changed), not both",
-                ));
-            }
-            for (member, listed) in [("changed", changed), ("changedAny", changed_any)] {
-                for field in listed {
-                    let path = format!("{hook_path}.when.{member}[field={field}]");
-                    if !fields.contains_key(field.as_str()) {
+        }
+    }
+    let mut catalog = registry_platform_predicate::SubjectCatalog::default();
+    for (id, field) in fields {
+        catalog.fields.insert(
+            (*id).to_owned(),
+            crate::predicate::breg_subject_spec(&field.field_type),
+        );
+    }
+    for (member, site, pred) in [
+        ("before", crate::predicate::BregSite::HookBefore, &when.before),
+        ("after", crate::predicate::BregSite::HookAfter, &when.after),
+    ] {
+        let Some(expr) = pred else {
+            continue;
+        };
+        let path = format!("{hook_path}.when.{member}");
+        match registry_platform_predicate::typecheck(expr, &catalog, &site.profile(), &path) {
+            Ok(checked) => {
+                for field_id in &checked.referenced_subjects {
+                    if fields.get(field_id.as_str()).is_some_and(|f| f.encrypted) {
                         errors.push(Diagnostic::error(
-                            "breg.event.when-field-unknown",
+                            "breg.predicate.field-encrypted",
                             &path,
-                            "an event condition refers to an unknown field",
-                        ));
-                    }
-                    if fields
-                        .get(field.as_str())
-                        .is_some_and(|field| field.encrypted)
-                    {
-                        errors.push(Diagnostic::error(
-                            "breg.event.when-encrypted",
-                            &path,
-                            "an event condition cannot name an encrypted field",
+                            &format!("field `{field_id}` is encrypted and cannot be read by a predicate"),
                         ));
                     }
                 }
             }
-            for (member, unset) in [
-                ("beforeIsNull", before_is_null),
-                ("afterIsNull", after_is_null),
-            ] {
-                for field in unset {
-                    let path = format!("{hook_path}.when.{member}[field={field}]");
-                    let Some(source) = fields.get(field.as_str()) else {
-                        errors.push(Diagnostic::error(
-                            "breg.event.when-field-unknown",
-                            &path,
-                            "an event condition refers to an unknown field",
-                        ));
-                        continue;
-                    };
-                    if source.encrypted {
-                        errors.push(Diagnostic::error(
-                            "breg.event.when-encrypted",
-                            &path,
-                            "an event condition cannot name an encrypted field",
-                        ));
-                    }
-                }
-            }
-            for (member, predicates) in [
-                ("beforeEquals", before_equals),
-                ("afterEquals", after_equals),
-            ] {
-                for (field, value) in predicates {
-                    let path = format!("{hook_path}.when.{member}[field={field}]");
-                    let Some(source) = fields.get(field.as_str()) else {
-                        errors.push(Diagnostic::error(
-                            "breg.event.when-field-unknown",
-                            &path,
-                            "an event condition refers to an unknown field",
-                        ));
-                        continue;
-                    };
-                    if source.encrypted {
-                        errors.push(Diagnostic::error(
-                            "breg.event.when-encrypted",
-                            &path,
-                            "an event condition cannot name an encrypted field",
-                        ));
-                    }
-                    let value = serde_json::to_value(value).expect("event scalar value serializes");
-                    if canonical_field_literal(&value, &source.field_type).is_none() {
-                        errors.push(Diagnostic::error(
-                            "breg.event.when-value-invalid",
-                            &path,
-                            "an event comparison value must be canonical for its declared field type",
-                        ));
-                    }
+            Err(diags) => {
+                for d in diags {
+                    errors.push(Diagnostic::error(d.code, d.path, &d.message));
                 }
             }
         }
-        None => {}
     }
 }
 
@@ -7930,10 +7877,11 @@ pub(crate) fn event_classification_ceiling(
     entity: &CompiledEntity,
     event: &crate::contract::HookSource,
 ) -> Option<Classification> {
+    let condition_fields = event_condition_fields(event);
     event
         .projection
         .iter()
-        .chain(event_condition_fields(event))
+        .chain(condition_fields.iter())
         .filter_map(|field| entity.fields.get(field))
         .map(|field| field.classification)
         .max()
@@ -8048,28 +7996,20 @@ fn compile_hook_handler(
     ))
 }
 
-fn event_condition_fields(
-    event: &crate::contract::HookSource,
-) -> Box<dyn Iterator<Item = &String> + '_> {
-    match event.when.as_ref() {
-        Some(EventConditionSource::Fields {
-            changed,
-            changed_any,
-            before_equals,
-            after_equals,
-            before_is_null,
-            after_is_null,
-        }) => Box::new(
-            changed
-                .iter()
-                .chain(changed_any.iter())
-                .chain(before_equals.keys())
-                .chain(after_equals.keys())
-                .chain(before_is_null.iter())
-                .chain(after_is_null.iter()),
-        ),
-        None => Box::new(std::iter::empty()),
+fn event_condition_fields(event: &crate::contract::HookSource) -> BTreeSet<String> {
+    let mut fields = BTreeSet::new();
+    let Some(when) = event.when.as_ref() else {
+        return fields;
+    };
+    fields.extend(when.changed.iter().cloned());
+    fields.extend(when.changed_any.iter().cloned());
+    if let Some(before) = &when.before {
+        fields.extend(before.subjects());
     }
+    if let Some(after) = &when.after {
+        fields.extend(after.subjects());
+    }
+    fields
 }
 
 fn validate_derived_assets(
@@ -8517,6 +8457,7 @@ fn compile_entities(
                 ConstraintSource::Unique {
                     id: Some(id),
                     fields: constraint_fields,
+                    active_only: false,
                     when: None,
                 },
             );
@@ -9936,270 +9877,67 @@ pub(crate) fn derived_constraint_id(constraint: &ConstraintSource) -> String {
 
 fn validate_unique_when(
     entity: &EntitySource,
-    when: Option<&[UniqueWhenPredicate]>,
+    when: Option<&registry_platform_predicate::PredicateExpr>,
     errors: &mut Vec<Diagnostic>,
 ) {
     let Some(when) = when else {
         return;
     };
-    if when.is_empty() {
-        errors.push(Diagnostic::error(
-            "breg.constraint.unique-when-empty",
-            "recordTypes[].constraints[].when",
-            "a partial unique constraint requires at least one closed predicate",
-        ));
-        return;
-    }
-
+    let mut catalog = registry_platform_predicate::SubjectCatalog::default();
     let fields: BTreeMap<&str, &FieldSource> = entity
         .fields
         .iter()
         .map(|field| (field.id.as_str(), field))
         .collect();
-    let mut active_lifecycle = false;
-    let mut field_states: BTreeMap<&str, UniqueWhenFieldState> = BTreeMap::new();
-
-    for predicate in when {
-        match predicate {
-            UniqueWhenPredicate::ActiveLifecycle {} => {
-                if active_lifecycle {
-                    errors.push(Diagnostic::error(
-                        "breg.constraint.unique-when-duplicate",
-                        "recordTypes[].constraints[].when",
-                        "partial unique predicates must be duplicate-free",
-                    ));
-                }
-                active_lifecycle = true;
+    for (id, field) in &fields {
+        catalog.fields.insert(
+            (*id).to_owned(),
+            crate::predicate::breg_subject_spec(&field.field_type),
+        );
+    }
+    let checked = match registry_platform_predicate::typecheck(
+        when,
+        &catalog,
+        &crate::predicate::BregSite::UniqueWhen.profile(),
+        "recordTypes[].constraints[].when",
+    ) {
+        Ok(checked) => checked,
+        Err(diags) => {
+            for d in diags {
+                errors.push(Diagnostic::error(d.code, d.path, &d.message));
             }
-            UniqueWhenPredicate::FieldEquals { field, value } => {
-                let Some(source) = validate_unique_when_field(field, &fields, errors) else {
-                    continue;
-                };
-                let Some(canonical) = canonical_field_literal(value, &source.field_type) else {
-                    errors.push(Diagnostic::error(
-                        "breg.constraint.unique-when-literal-invalid",
-                        "recordTypes[].constraints[].when[].value",
-                        "a partial unique literal must be canonical for the field type",
-                    ));
-                    continue;
-                };
-                let state = field_states.entry(field.as_str()).or_default();
-                if state.is_null {
-                    errors.push(Diagnostic::error(
-                        "breg.constraint.unique-when-contradiction",
-                        "recordTypes[].constraints[].when",
-                        "partial unique predicates contain a contradiction",
-                    ));
-                }
-                if state.is_not_null {
-                    errors.push(Diagnostic::error(
-                        "breg.constraint.unique-when-duplicate",
-                        "recordTypes[].constraints[].when",
-                        "partial unique predicates must be duplicate-free",
-                    ));
-                }
-                if let Some(existing) = &state.equals {
-                    errors.push(Diagnostic::error(
-                        if existing == &canonical {
-                            "breg.constraint.unique-when-duplicate"
-                        } else {
-                            "breg.constraint.unique-when-contradiction"
-                        },
-                        "recordTypes[].constraints[].when",
-                        if existing == &canonical {
-                            "partial unique predicates must be duplicate-free"
-                        } else {
-                            "partial unique predicates contain a contradiction"
-                        },
-                    ));
-                }
-                state.equals = Some(canonical);
-            }
-            UniqueWhenPredicate::FieldIsNull { field } => {
-                let Some(source) = validate_unique_when_field(field, &fields, errors) else {
-                    continue;
-                };
-                if source.required {
-                    errors.push(Diagnostic::error(
-                        "breg.constraint.unique-when-null-invalid",
-                        "recordTypes[].constraints[].when[].field",
-                        "a partial unique null predicate must be useful for the field",
-                    ));
-                    continue;
-                }
-                let state = field_states.entry(field.as_str()).or_default();
-                if state.is_null {
-                    errors.push(Diagnostic::error(
-                        "breg.constraint.unique-when-duplicate",
-                        "recordTypes[].constraints[].when",
-                        "partial unique predicates must be duplicate-free",
-                    ));
-                }
-                if state.is_not_null || state.equals.is_some() {
-                    errors.push(Diagnostic::error(
-                        "breg.constraint.unique-when-contradiction",
-                        "recordTypes[].constraints[].when",
-                        "partial unique predicates contain a contradiction",
-                    ));
-                }
-                state.is_null = true;
-            }
-            UniqueWhenPredicate::FieldIsNotNull { field } => {
-                let Some(source) = validate_unique_when_field(field, &fields, errors) else {
-                    continue;
-                };
-                if source.required {
-                    errors.push(Diagnostic::error(
-                        "breg.constraint.unique-when-null-invalid",
-                        "recordTypes[].constraints[].when[].field",
-                        "a partial unique null predicate must be useful for the field",
-                    ));
-                    continue;
-                }
-                let state = field_states.entry(field.as_str()).or_default();
-                if state.is_not_null || state.equals.is_some() {
-                    errors.push(Diagnostic::error(
-                        "breg.constraint.unique-when-duplicate",
-                        "recordTypes[].constraints[].when",
-                        "partial unique predicates must be duplicate-free",
-                    ));
-                }
-                if state.is_null {
-                    errors.push(Diagnostic::error(
-                        "breg.constraint.unique-when-contradiction",
-                        "recordTypes[].constraints[].when",
-                        "partial unique predicates contain a contradiction",
-                    ));
-                }
-                state.is_not_null = true;
-            }
+            return;
+        }
+    };
+    for field_id in &checked.referenced_subjects {
+        let Some(source) = fields.get(field_id.as_str()) else {
+            errors.push(Diagnostic::error(
+                "breg.predicate.field-not-stored",
+                "recordTypes[].constraints[].when",
+                &format!("field `{field_id}` is not a stored field"),
+            ));
+            continue;
+        };
+        if source.encrypted {
+            errors.push(Diagnostic::error(
+                "breg.predicate.field-encrypted",
+                "recordTypes[].constraints[].when",
+                &format!("field `{field_id}` is encrypted and cannot be used in a unique predicate"),
+            ));
+        }
+        if matches!(
+            source.field_type,
+            FieldTypeSource::Crs84Point { .. }
+                | FieldTypeSource::Crs84Polygon { .. }
+                | FieldTypeSource::Structured { .. }
+        ) {
+            errors.push(Diagnostic::error(
+                "predicate.test-type",
+                "recordTypes[].constraints[].when",
+                "a partial unique predicate cannot test a structured or geometry field",
+            ));
         }
     }
-}
-
-#[derive(Default)]
-struct UniqueWhenFieldState {
-    equals: Option<String>,
-    is_null: bool,
-    is_not_null: bool,
-}
-
-fn validate_unique_when_field<'a>(
-    field: &str,
-    fields: &BTreeMap<&str, &'a FieldSource>,
-    errors: &mut Vec<Diagnostic>,
-) -> Option<&'a FieldSource> {
-    let Some(source) = fields.get(field).copied() else {
-        errors.push(Diagnostic::error(
-            "breg.constraint.unique-when-field-unknown",
-            "recordTypes[].constraints[].when[].field",
-            "a partial unique predicate refers to an unknown field",
-        ));
-        return None;
-    };
-    if matches!(
-        source.field_type,
-        FieldTypeSource::Crs84Point { .. }
-            | FieldTypeSource::Crs84Polygon { .. }
-            | FieldTypeSource::Structured { .. }
-    ) {
-        errors.push(Diagnostic::error(
-            "breg.constraint.unique-when-field-unsupported",
-            "recordTypes[].constraints[].when[].field",
-            "CRS84 geometry and structured fields cannot be partial unique predicates",
-        ));
-        return None;
-    }
-    Some(source)
-}
-
-fn canonical_field_literal(value: &Value, field_type: &FieldTypeSource) -> Option<String> {
-    match field_type {
-        FieldTypeSource::Boolean => value.as_bool().map(|value| value.to_string()),
-        FieldTypeSource::String {
-            min_length,
-            max_length,
-        } => value.as_str().and_then(|value| {
-            let length = value.chars().count();
-            (length >= *min_length as usize && length <= *max_length as usize)
-                .then(|| value.to_owned())
-        }),
-        FieldTypeSource::Text { max_length } => value
-            .as_str()
-            .filter(|value| value.chars().count() <= *max_length as usize)
-            .map(str::to_owned),
-        FieldTypeSource::Int64 => value.as_i64().map(|parsed| parsed.to_string()),
-        FieldTypeSource::Decimal {
-            precision,
-            scale,
-            minimum,
-            maximum,
-        } => value.as_str().and_then(|value| {
-            crate::contract::valid_decimal_value(
-                value,
-                *precision,
-                *scale,
-                minimum.as_deref(),
-                maximum.as_deref(),
-            )
-            .then(|| value.to_owned())
-        }),
-        FieldTypeSource::Date => value
-            .as_str()
-            .filter(|value| valid_iso_date(value))
-            .map(str::to_owned),
-        FieldTypeSource::Timestamp => value
-            .as_str()
-            .and_then(|value| canonical_timestamp(value).then(|| value.to_owned())),
-        FieldTypeSource::Uuid | FieldTypeSource::Reference { .. } => value
-            .as_str()
-            .filter(|value| valid_uuid(value))
-            .map(str::to_owned),
-        FieldTypeSource::VocabularyCode { values, .. } => value
-            .as_str()
-            .filter(|value| values.iter().any(|allowed| allowed == *value))
-            .map(str::to_owned),
-        FieldTypeSource::Crs84Point { .. }
-        | FieldTypeSource::Crs84Polygon { .. }
-        | FieldTypeSource::Structured { .. } => None,
-    }
-}
-
-fn valid_iso_date(value: &str) -> bool {
-    if value.len() != 10
-        || value.as_bytes()[4] != b'-'
-        || value.as_bytes()[7] != b'-'
-        || value
-            .bytes()
-            .enumerate()
-            .any(|(index, byte)| !matches!(index, 4 | 7) && !byte.is_ascii_digit())
-    {
-        return false;
-    }
-    let Ok(year) = value[0..4].parse::<i32>() else {
-        return false;
-    };
-    let Some(month) = value[5..7]
-        .parse::<u8>()
-        .ok()
-        .and_then(|month| Month::try_from(month).ok())
-    else {
-        return false;
-    };
-    let Ok(day) = value[8..10].parse::<u8>() else {
-        return false;
-    };
-    (1..=9999).contains(&year) && Date::from_calendar_date(year, month, day).is_ok()
-}
-
-fn canonical_timestamp(value: &str) -> bool {
-    let Ok(timestamp) = OffsetDateTime::parse(value, &Rfc3339) else {
-        return false;
-    };
-    let Ok(formatted) = timestamp.format(&Rfc3339) else {
-        return false;
-    };
-    formatted == value
 }
 
 #[cfg(test)]
@@ -10281,43 +10019,12 @@ mod polygon_compiler_tests {
     }
 }
 
-fn valid_uuid(value: &str) -> bool {
-    value.len() == 36
-        && value.as_bytes()[8] == b'-'
-        && value.as_bytes()[13] == b'-'
-        && value.as_bytes()[18] == b'-'
-        && value.as_bytes()[23] == b'-'
-        && value
-            .bytes()
-            .enumerate()
-            .all(|(index, byte)| matches!(index, 8 | 13 | 18 | 23) || byte.is_ascii_hexdigit())
-        && Uuid::parse_str(value).is_ok_and(|identifier| identifier.to_string() == value)
-}
-
 fn normalized_constraint(constraint: &ConstraintSource) -> ConstraintSource {
-    match constraint {
-        ConstraintSource::Unique { id, fields, when } => ConstraintSource::Unique {
-            id: id.clone(),
-            fields: fields.clone(),
-            when: when.as_ref().map(|predicates| {
-                let mut predicates = predicates.clone();
-                predicates.sort_by_key(unique_when_predicate_sort_key);
-                predicates
-            }),
-        },
-        _ => constraint.clone(),
+    let mut normalized = constraint.clone();
+    if let ConstraintSource::Unique { when: Some(expr), .. } = &mut normalized {
+        *expr = expr.canonicalized();
     }
-}
-
-fn unique_when_predicate_sort_key(predicate: &UniqueWhenPredicate) -> String {
-    match predicate {
-        UniqueWhenPredicate::FieldEquals { field, value } => {
-            format!("field:{field}:equals:{}", value)
-        }
-        UniqueWhenPredicate::FieldIsNull { field } => format!("field:{field}:is-null"),
-        UniqueWhenPredicate::FieldIsNotNull { field } => format!("field:{field}:is-not-null"),
-        UniqueWhenPredicate::ActiveLifecycle {} => "lifecycle:active".to_owned(),
-    }
+    normalized
 }
 
 fn validate_id(value: &str, path: &str, errors: &mut Vec<Diagnostic>) {
@@ -10512,7 +10219,7 @@ fn compile_relationships(
             ));
             if let Some(name) = inverse_name {
                 let unique = entity.constraints.values().any(|constraint| matches!(constraint, ConstraintSource::Unique { fields, when, .. }
-                    if fields.as_slice() == [field.id.as_str()] && when.as_ref().is_none_or(|predicates| predicates.as_slice() == [crate::contract::UniqueWhenPredicate::ActiveLifecycle {}])));
+                    if fields.as_slice() == [field.id.as_str()] && when.is_none()));
                 relationships.push((
                     target.clone(),
                     CompiledRelationship {

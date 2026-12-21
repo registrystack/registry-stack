@@ -95,6 +95,11 @@
 //! The `WWW-Authenticate: Bearer` header documented on every bearer 401
 //! changes the OpenAPI document and artifact revisions. The SQL and Action
 //! pins stay fixed.
+//! The unified `#3522` predicate language, `422 field.rule-failed`, and
+//! `410 proposal.evaluation-contract-retired` move artifact revisions across
+//! all fixtures. Only `facility-registry-actions` moves its SQL digest and
+//! `register-facility` fingerprint because its commit guard now uses `when`.
+//!
 //! Selection by fit, `profile.not-authorized`, and `access-profile.ambiguous`
 //! in the generated OpenAPI document likewise move artifact revisions only.
 //! SQL and Action pins stay fixed.
@@ -225,7 +230,7 @@ const FIXTURES: &[Fixture] = &[
             "../../../products/breg/fixtures/asset-registration-actions/modules/asset-registration-actions-core/module.yaml"
         )),
         ddl_sha256: "1686684e16ddb9356d96eb1c423198c12b86a62a7aad2a77aeca52c87721f777",
-        revision: "sha256:021d4769a79bf43b37957217bd65214557035190e3c850a2c6c2377bb6620009",
+        revision: "sha256:469e92db01f8f3d63649d58c518b3e33e7b3ef2713334d83f617efd326d25e9c",
     },
     Fixture {
         name: "facility-registry-actions",
@@ -235,8 +240,8 @@ const FIXTURES: &[Fixture] = &[
         module: Some(include_bytes!(
             "../../../products/breg/fixtures/facility-registry-actions/modules/facility-registry-actions-core/module.yaml"
         )),
-        ddl_sha256: "17ef9a0e4055b18060957ba9bc285251dda8b62192ee7c508aaa6b84bca8445d",
-        revision: "sha256:a839468e89e1f1357595aaaa09d416e391ec3cf7106a0db3d0311a17a1dd1b59",
+        ddl_sha256: "325e8b07faa4c68a0e843dcc250517c5bf0b54c0b3108e544211bb3bba79329a",
+        revision: "sha256:2091ebe5da4ca1d0e740bd198cd331af33ddcd93d07795bea7cecc7ba1f85eeb",
     },
     Fixture {
         name: "household-contact-actions",
@@ -247,7 +252,7 @@ const FIXTURES: &[Fixture] = &[
             "../../../products/breg/fixtures/household-contact-actions/modules/household-contact-actions-core/module.yaml"
         )),
         ddl_sha256: "b26399ef0490f27519a5779d4f0be202474978cd0d041fb53b73992498e8822d",
-        revision: "sha256:4579284c61278d90c1f951be1f2f36363c59493718295a9cdc4b8e6648cc867c",
+        revision: "sha256:0f9c3ac3787a87254762d5c3c9e57e1542ddea5d80650e5c57a310145971fb12",
     },
 ];
 
@@ -312,7 +317,7 @@ fn fixtures_keep_their_action_contract_fingerprints() {
 
 const ACTION_FINGERPRINTS: &[&str] = &[
     "asset-registration-actions/register-asset-with-inspection: sha256:5a9937ab9d8654a366e89e31a098b93312bbacddbe74a2dbff09915aedbc5fcb",
-    "facility-registry-actions/register-facility: sha256:9aa777aea43dd8f2bdc43499bebae20fc5cd40d905ab614938a74da7652c243a",
+    "facility-registry-actions/register-facility: sha256:802753a93d3fdc4b7d8ce04931996d5d42a5c678523787df831af0b2961e6d3a",
     "facility-registry-actions/transfer-facility: sha256:5f346eabb7d4a8f9bf959432ae47de3aaecaa07962d6fec954452848a31e84d4",
     "household-contact-actions/register-household-contact: sha256:cb90f8518169dafc15d6d66ca467e9f1093b5d04afe68c970d91b966e7f7c905",
 ];
@@ -367,12 +372,12 @@ fn examples_keep_their_proposal_action_revisions() {
 }
 
 const PROPOSAL_ACTION_REVISIONS: &[&str] = &[
-    "facility/correct-address: sha256:efb20d40704ae6c133b660f2fe3d556b4a00ee5478a5871cf1fd026e7d7b6b7a",
-    "facility/deactivate-facility: sha256:9237300ee419a0014c3b123cc7ac90eb9623cb4c45bba4a65c03936083299f1d",
+    "facility/correct-address: sha256:29ed478a17cc4c85ab253818f11ecb1bc783a388a02eb02b57797361d4228ca9",
+    "facility/deactivate-facility: sha256:12c710b28677c9efb1494822fd3c23c226ebb3bc81a0e40788e38a23f7f5834f",
     "household-head/propose-application: sha256:d1aea1fe1187354adc8c2c08179fc8f83d4b7cdfdf5fb2a3b3616a73bca21145",
     "minimal/register-contact: sha256:2a81cd7c0637d4bfd3043ca4643134bde20a92d9e14ba15cd966a8e00d3e40da",
-    "required-attachment/correct-name: sha256:bc33d44acbc56e239cd2c88aa76698302a40bba0bf7298b80317a82c9fc4cb36",
-    "reviewed-change/correct-name: sha256:8a4341db7b059fd10891a142843cc3e16f259ed03651a773f8b7bc8c7e261594",
+    "required-attachment/correct-name: sha256:582d1b2d623f25e5fa340d1b9a0701f7713c72276ecd7b08ce52a2a284b587fe",
+    "reviewed-change/correct-name: sha256:8c20c8db0e414153871ec1777a73e78fcb0fc081b75a7f4cbbd7386b2dd900e4",
 ];
 
 #[test]

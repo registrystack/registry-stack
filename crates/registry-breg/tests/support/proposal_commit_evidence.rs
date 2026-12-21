@@ -146,7 +146,7 @@ pub fn project_source(automatic: bool) -> Value {
                                 }
                             }
                         },
-                        "requires": [{"output": "active", "equals": true}],
+                        "when": {"output": "active", "equals": true},
                         "maximumObservationAgeSeconds": 60
                     }]
                 },

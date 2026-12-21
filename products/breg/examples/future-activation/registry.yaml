@@ -69,10 +69,11 @@ recordTypes:
         notAfter: activation-not-after
         rearmOn: activation-revision
         when:
-          type: fields
-          equals:
-            status: scheduled
-            paused: false
+          allOf:
+            - field: status
+              equals: scheduled
+            - field: paused
+              equals: false
         invoke: activate-service
         input:
           service:
@@ -87,7 +88,6 @@ recordTypes:
         trigger: patched
         projection: [status, activates-at]
         when:
-          type: fields
           changed: [status]
         handler:
           type: url

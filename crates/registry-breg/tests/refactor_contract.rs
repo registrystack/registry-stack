@@ -1932,7 +1932,7 @@ fn retired_authoring_keys_point_to_governed_replacements() {
         ),
         (
             "/actions/update-reason/commitGuards/targets/0/equalsInput",
-            "equalsFromInput",
+            "when: {field: <field>, equals: {input: <input>}}",
         ),
         (
             "/actions/update-reason/plan/effects/0/set/reason/fromField",

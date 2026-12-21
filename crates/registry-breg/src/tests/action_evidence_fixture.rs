@@ -50,7 +50,7 @@ pub(crate) fn registry(evidence: bool) -> crate::CompiledRegistry {
         action["commitGuards"]["evidence"] = json!([{
             "id":"status","provider":"farmer-registry","requirement":"urn:example:farmer:status-v1",
             "subjects":{"farmer":{"profile":"farmer-number-v1","selectors":{"farmer-number":{"type":"input","input":"subject"}}}},
-            "requires":[{"output":"active","equals":true}],"maximumObservationAgeSeconds":60
+            "when":{"output":"active","equals":true},"maximumObservationAgeSeconds":60
         }]);
         assets.push(ModuleAssetSource {module:None,path:"evidence/contracts.json".into(),bytes:include_bytes!("../../../../products/breg/acceptance/farmer-landholding-evidence/evidence/farmer-contracts.json").to_vec()});
     }

@@ -407,8 +407,8 @@ fn evidence_compares_an_input() -> Value {
         {"id":"expected","type":"boolean","required":true,"classification":"internal"}
     ));
     action["commitGuards"]["targets"] = json!([{"input":"target","revision":"unchanged"}]);
-    action["commitGuards"]["evidence"][0]["requires"] =
-        json!([{"output":"active","equalsFromInput":"expected"}]);
+    action["commitGuards"]["evidence"][0]["when"] =
+        json!({"output":"active","equals":{"input":"expected"}});
     source["accessProfiles"]["clerk"]["permissions"]["proposals"][0]["readableInputs"]
         .as_array_mut()
         .unwrap()
@@ -489,7 +489,7 @@ async fn a_frozen_evidence_rule_without_timestamp_inputs_blocks_when_its_input_c
     // The candidate's own rule no longer reads `expected`; the frozen one does.
     let mut retyped = source.clone();
     let action = &mut retyped["actions"]["correct-name"];
-    action["commitGuards"]["evidence"][0]["requires"] = json!([{"output":"active","equals":true}]);
+    action["commitGuards"]["evidence"][0]["when"] = json!({"output":"active","equals":true});
     action["inputs"][2] = json!({"id":"expected","type":"string","required":true,
         "maximumLength":8,"classification":"internal"});
     let mut removed = retyped.clone();

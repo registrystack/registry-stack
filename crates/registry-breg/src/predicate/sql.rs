@@ -144,26 +144,26 @@ fn render_positive_leaf(
     match &test.operator {
         FieldOperator::IsNull(true) => Ok(format!("{col_sql} IS NULL")),
         FieldOperator::IsNull(false) => Ok(format!("{col_sql} IS NOT NULL")),
-        FieldOperator::Equals(operand) => {
-            let rhs = render_operand(operand, &field_type, resolver, offset, inline, params)?;
-            Ok(format!("{col_sql} = {rhs}"))
-        }
-        FieldOperator::AtLeast(operand) => {
-            let rhs = render_operand(operand, &field_type, resolver, offset, inline, params)?;
-            Ok(format!("{col_sql} >= {rhs}"))
-        }
-        FieldOperator::AtMost(operand) => {
-            let rhs = render_operand(operand, &field_type, resolver, offset, inline, params)?;
-            Ok(format!("{col_sql} <= {rhs}"))
-        }
-        FieldOperator::LessThan(operand) => {
-            let rhs = render_operand(operand, &field_type, resolver, offset, inline, params)?;
-            Ok(format!("{col_sql} < {rhs}"))
-        }
-        FieldOperator::GreaterThan(operand) => {
-            let rhs = render_operand(operand, &field_type, resolver, offset, inline, params)?;
-            Ok(format!("{col_sql} > {rhs}"))
-        }
+        FieldOperator::Equals(operand) => match render_operand(operand, &field_type, resolver, offset, inline, params)? {
+            Some(rhs) => Ok(format!("{col_sql} = {rhs}")),
+            None => Ok("FALSE".to_owned()),
+        },
+        FieldOperator::AtLeast(operand) => match render_operand(operand, &field_type, resolver, offset, inline, params)? {
+            Some(rhs) => Ok(format!("{col_sql} >= {rhs}")),
+            None => Ok("FALSE".to_owned()),
+        },
+        FieldOperator::AtMost(operand) => match render_operand(operand, &field_type, resolver, offset, inline, params)? {
+            Some(rhs) => Ok(format!("{col_sql} <= {rhs}")),
+            None => Ok("FALSE".to_owned()),
+        },
+        FieldOperator::LessThan(operand) => match render_operand(operand, &field_type, resolver, offset, inline, params)? {
+            Some(rhs) => Ok(format!("{col_sql} < {rhs}")),
+            None => Ok("FALSE".to_owned()),
+        },
+        FieldOperator::GreaterThan(operand) => match render_operand(operand, &field_type, resolver, offset, inline, params)? {
+            Some(rhs) => Ok(format!("{col_sql} > {rhs}")),
+            None => Ok("FALSE".to_owned()),
+        },
         FieldOperator::In(values) => {
             let mut rendered = Vec::with_capacity(values.len());
             for v in values {
@@ -197,10 +197,10 @@ fn render_negated_leaf(
     match &test.operator {
         FieldOperator::IsNull(true) => Ok(format!("{col_sql} IS NOT NULL")),
         FieldOperator::IsNull(false) => Ok(format!("{col_sql} IS NULL")),
-        FieldOperator::Equals(operand) => {
-            let rhs = render_operand(operand, &field_type, resolver, offset, inline, params)?;
-            Ok(format!("{col_sql} IS DISTINCT FROM {rhs}"))
-        }
+        FieldOperator::Equals(operand) => match render_operand(operand, &field_type, resolver, offset, inline, params)? {
+            Some(rhs) => Ok(format!("{col_sql} IS DISTINCT FROM {rhs}")),
+            None => Ok("TRUE".to_owned()),
+        },
         other => {
             let positive = render_positive_leaf(
                 &FieldTest {
@@ -225,9 +225,9 @@ fn render_operand(
     offset: usize,
     inline: bool,
     params: &mut Vec<SqlBoundValue>,
-) -> Result<String, SqlRenderError> {
+) -> Result<Option<String>, SqlRenderError> {
     match operand {
-        Operand::Literal(scalar) => render_scalar(scalar, field_type, offset, inline, params),
+        Operand::Literal(scalar) => render_scalar(scalar, field_type, offset, inline, params).map(Some),
         Operand::Input(input_id) => {
             if inline {
                 return Err(SqlRenderError::UnsupportedLiteralMode);
@@ -235,22 +235,25 @@ fn render_operand(
             let inputs = resolver
                 .inputs
                 .ok_or_else(|| SqlRenderError::MissingInput(input_id.clone()))?;
-            let value = inputs
-                .get(input_id)
-                .ok_or_else(|| SqlRenderError::MissingInput(input_id.clone()))?;
+            let Some(value) = inputs.get(input_id) else {
+                return Ok(None);
+            };
+            if value.is_null() {
+                return Ok(None);
+            }
             let text = match value {
                 serde_json::Value::Bool(b) => b.to_string(),
                 serde_json::Value::Number(n) => n.to_string(),
                 serde_json::Value::String(s) => s.clone(),
                 _ => return Err(SqlRenderError::InvalidOperand),
             };
-            Ok(push_text_or_inline(
+            Ok(Some(push_text_or_inline(
                 &text,
                 postgres_cast(field_type),
                 offset,
                 false,
                 params,
-            ))
+            )))
         }
         Operand::Today(today_offset) => {
             if inline {
@@ -262,7 +265,7 @@ fn render_operand(
                 .ok_or(SqlRenderError::MissingToday)?;
             params.push(SqlBoundValue::Date(shifted));
             let idx = offset + params.len();
-            Ok(format!("${idx}::date"))
+            Ok(Some(format!("${idx}::date")))
         }
     }
 }
@@ -341,4 +344,86 @@ pub fn map_resolver<'a>(
     fields: &'a BTreeMap<String, (String, FieldTypeSource)>,
 ) -> impl Fn(&str) -> Option<(String, FieldTypeSource)> + 'a {
     move |id| fields.get(id).cloned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn missing_or_null_optional_input_matches_rust_false_and_negated_true() {
+        let mut fields = BTreeMap::new();
+        fields.insert(
+            "status".to_owned(),
+            (
+                "\"status\"".to_owned(),
+                FieldTypeSource::String {
+                    min_length: 0,
+                    max_length: 32,
+                },
+            ),
+        );
+        let resolve = map_resolver(&fields);
+
+        let pos: PredicateExpr =
+            serde_json::from_value(json!({ "field": "status", "equals": { "input": "opt" } }))
+                .expect("positive expr parses");
+        let neg: PredicateExpr = serde_json::from_value(
+            json!({ "not": { "field": "status", "equals": { "input": "opt" } } }),
+        )
+        .expect("negated expr parses");
+        let neg_cmp: PredicateExpr = serde_json::from_value(
+            json!({ "not": { "field": "status", "atLeast": { "input": "opt" } } }),
+        )
+        .expect("negated comparison expr parses");
+
+        let empty_inputs = serde_json::Map::new();
+        let mut null_inputs = serde_json::Map::new();
+        null_inputs.insert("opt".to_owned(), serde_json::Value::Null);
+
+        for inputs in [&empty_inputs, &null_inputs] {
+            let resolver = SqlColumnResolver {
+                resolve: &resolve,
+                inputs: Some(inputs),
+                today: None,
+            };
+            let pos_sql = render_select_bool_sql(&pos, &resolver, 0, false).expect("pos renders");
+            assert_eq!(pos_sql.sql, "(FALSE) IS TRUE");
+            assert!(pos_sql.params.is_empty());
+
+            let neg_sql = render_select_bool_sql(&neg, &resolver, 0, false).expect("neg renders");
+            assert_eq!(neg_sql.sql, "(TRUE) IS TRUE");
+            assert!(neg_sql.params.is_empty());
+
+            let neg_cmp_sql =
+                render_select_bool_sql(&neg_cmp, &resolver, 0, false).expect("neg cmp renders");
+            assert_eq!(neg_cmp_sql.sql, "(NOT coalesce(FALSE, false)) IS TRUE");
+            assert!(neg_cmp_sql.params.is_empty());
+        }
+
+        // Absent inputs map still fails with MissingInput.
+        let no_map = SqlColumnResolver {
+            resolve: &resolve,
+            inputs: None,
+            today: None,
+        };
+        assert_eq!(
+            render_select_bool_sql(&pos, &no_map, 0, false),
+            Err(SqlRenderError::MissingInput("opt".to_owned()))
+        );
+
+        // Non-scalar non-null input still fails with InvalidOperand.
+        let mut bad_inputs = serde_json::Map::new();
+        bad_inputs.insert("opt".to_owned(), json!(["bad"]));
+        let bad_map = SqlColumnResolver {
+            resolve: &resolve,
+            inputs: Some(&bad_inputs),
+            today: None,
+        };
+        assert_eq!(
+            render_select_bool_sql(&pos, &bad_map, 0, false),
+            Err(SqlRenderError::InvalidOperand)
+        );
+    }
 }

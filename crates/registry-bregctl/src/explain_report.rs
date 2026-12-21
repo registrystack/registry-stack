@@ -144,58 +144,21 @@ pub(crate) fn actions(value: &Value, lines: &mut Lines) {
             }
         }
         for guard in items(&action["commitGuards"]) {
-            let mut terms = Vec::new();
-            for (key, label) in [
-                ("equalsInput", "equals input"),
-                ("atLeastInput", "at least input"),
-                ("atMostInput", "at most input"),
-            ] {
-                if let Some(input) = guard[key].as_str() {
-                    terms.push(format!("{label} {input}"));
+            let description = if guard["revisionUnchanged"] == true {
+                "revision unchanged".to_owned()
+            } else if let Some(when) = guard.get("when") {
+                match serde_json::from_value::<registry_platform_predicate::PredicateExpr>(
+                    when.clone(),
+                ) {
+                    Ok(expr) => registry_platform_predicate::explain_predicate(&expr),
+                    Err(_) => when.to_string(),
                 }
-            }
-            if guard["revisionUnchanged"] == true {
-                terms.push("revision unchanged".into());
-            }
-            for (key, label) in [
-                ("equals", "equals"),
-                ("atLeast", "at least"),
-                ("atMost", "at most"),
-            ] {
-                if let Some(value) = guard.get(key) {
-                    terms.push(format!("{label} {value}"));
-                }
-            }
-            if let Some(comparison) = guard.get("currentDate") {
-                let offset = [
-                    ("currentDateOffsetDays", "days"),
-                    ("currentDateOffsetMonths", "months"),
-                ]
-                .into_iter()
-                .find_map(|(key, unit)| {
-                    guard[key]
-                        .as_i64()
-                        .filter(|amount| *amount != 0)
-                        .map(|amount| (amount, unit))
-                });
-                terms.push(match (comparison.as_str(), offset) {
-                    (Some(comparison), Some((amount, unit))) => {
-                        format!("current date {comparison} ({amount:+} {unit})")
-                    }
-                    _ => format!("current date {comparison}"),
-                });
-            }
+            } else {
+                "unspecified".to_owned()
+            };
             lines.listed(
                 2,
-                &format!(
-                    "commit guard {}{}: {}",
-                    text(&guard["input"]),
-                    guard["field"]
-                        .as_str()
-                        .map(|f| format!(".{f}"))
-                        .unwrap_or_default(),
-                    terms.join(", ")
-                ),
+                &format!("commit guard {}: {description}", text(&guard["input"])),
             );
         }
         action_permissions(&action["permissions"], 2, lines);
@@ -653,7 +616,45 @@ fn events(value: &Value, lines: &mut Lines) {
             );
         }
         if let Some(condition) = delivery.get("when").filter(|value| !value.is_null()) {
-            lines.pairs_at(2, &[("condition", condition.to_string())]);
+            let mut parts = Vec::new();
+            if let Some(changed) = condition.get("changed").and_then(Value::as_array) {
+                if !changed.is_empty() {
+                    let names = changed
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    parts.push(format!("changed: {names}"));
+                }
+            }
+            if let Some(changed_any) = condition.get("changedAny").and_then(Value::as_array) {
+                if !changed_any.is_empty() {
+                    let names = changed_any
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    parts.push(format!("any changed: {names}"));
+                }
+            }
+            for (side, label) in [("before", "before"), ("after", "after")] {
+                if let Some(pred) = condition.get(side).filter(|v| !v.is_null()) {
+                    let text = match serde_json::from_value::<
+                        registry_platform_predicate::PredicateExpr,
+                    >(pred.clone())
+                    {
+                        Ok(expr) => registry_platform_predicate::explain_predicate(&expr),
+                        Err(_) => pred.to_string(),
+                    };
+                    parts.push(format!("{label}: {text}"));
+                }
+            }
+            let summary = if parts.is_empty() {
+                condition.to_string()
+            } else {
+                parts.join("; ")
+            };
+            lines.pairs_at(2, &[("condition", summary)]);
         }
     }
 }
@@ -756,8 +757,8 @@ mod tests {
             "id":"renew", "execution":{"mode":"immediate"}, "inputs":[],
             "plan":{"effects":[]},
             "commitGuards":[{
-                "input":"licence", "field":"valid-through", "revisionUnchanged":false,
-                "currentDate":"on-or-after", "currentDateOffsetDays":30
+                "input":"licence", "revisionUnchanged":false,
+                "when":{"field":"valid-through", "atLeast":{"today":{"offsetDays":30}}}
             }],
             "permissions":[]
         }]);
@@ -766,7 +767,7 @@ mod tests {
         let rendered = lines.finish();
         let text = rendered.split_whitespace().collect::<Vec<_>>().join(" ");
         assert!(
-            text.contains("current date on-or-after (+30 days)"),
+            text.contains("valid-through is at least today plus 30 days"),
             "{rendered}"
         );
     }
@@ -777,8 +778,8 @@ mod tests {
             "id":"renew", "execution":{"mode":"immediate"}, "inputs":[],
             "plan":{"effects":[]},
             "commitGuards":[{
-                "input":"licence", "field":"valid-through", "revisionUnchanged":false,
-                "currentDate":"on-or-before", "currentDateOffsetMonths":-3
+                "input":"licence", "revisionUnchanged":false,
+                "when":{"field":"valid-through", "atMost":{"today":{"offsetMonths":-3}}}
             }],
             "permissions":[]
         }]);
@@ -787,7 +788,7 @@ mod tests {
         let rendered = lines.finish();
         let text = rendered.split_whitespace().collect::<Vec<_>>().join(" ");
         assert!(
-            text.contains("current date on-or-before (-3 months)"),
+            text.contains("valid-through is at most today minus 3 months"),
             "{rendered}"
         );
     }

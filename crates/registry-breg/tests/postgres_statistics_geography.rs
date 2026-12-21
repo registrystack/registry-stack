@@ -185,7 +185,7 @@ fn registry_source() -> Value {
         "statisticalDatasets": {
             (DERIVED_DATASET): {
                 "recordType": "unit",
-                "population": "code ne null",
+                "population": {"field": "code", "isNull": false},
                 "period": {
                     "type": "stock",
                     "granularity": "month",
@@ -197,7 +197,7 @@ fn registry_source() -> Value {
             },
             (STORED_TEMPORAL_DATASET): {
                 "recordType": "unit",
-                "population": "code ne null",
+                "population": {"field": "code", "isNull": false},
                 "period": {
                     "type": "stock",
                     "granularity": "month",
@@ -209,7 +209,7 @@ fn registry_source() -> Value {
             },
             (STORED_FLOW_DATASET): {
                 "recordType": "unit",
-                "population": "code ne null",
+                "population": {"field": "code", "isNull": false},
                 "period": {
                     "type": "flow",
                     "field": "valid-from",

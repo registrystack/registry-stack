@@ -523,8 +523,8 @@ fn with_contact(source: &str, addition: &str) -> String {
     source.replace(CONTACT_LABEL, &format!("{CONTACT_LABEL}{addition}"))
 }
 
-const FIELDS_CONDITION: &str = "    disclosureConditions:\n      hide-phone:\n        when:\n          - type: field-equals\n            field: jurisdiction\n            value: sealed\n        withhold: fields\n        fields: [phone]\n        exemptProfiles: [directory-editor]\n";
-const RECORD_CONDITION: &str = "    disclosureConditions:\n      hide-sealed:\n        when:\n          - type: field-equals\n            field: jurisdiction\n            value: sealed\n        withhold: record\n        exemptProfiles: [directory-editor]\n";
+const FIELDS_CONDITION: &str = "    disclosureConditions:\n      hide-phone:\n        when: {field: jurisdiction, equals: sealed}\n        withhold: fields\n        fields: [phone]\n        exemptProfiles: [directory-editor]\n";
+const RECORD_CONDITION: &str = "    disclosureConditions:\n      hide-sealed:\n        when: {field: jurisdiction, equals: sealed}\n        withhold: record\n        exemptProfiles: [directory-editor]\n";
 const MUTATION_POLICY: &str = "    mutationPolicy:\n      create: proposal-required\n";
 
 fn successor_reasons_from(
@@ -662,7 +662,7 @@ fn a_changed_derived_relation_needs_a_person() {
     assert_eq!(reason.code, DERIVED_SQL_CHANGED);
 }
 
-const HISTORY_CONDITION: &str = "    disclosureConditions:\n      hide-history:\n        when:\n          - type: field-equals\n            field: jurisdiction\n            value: sealed\n        withhold: history\n        exemptProfiles: [directory-editor]\n";
+const HISTORY_CONDITION: &str = "    disclosureConditions:\n      hide-history:\n        when: {field: jurisdiction, equals: sealed}\n        withhold: history\n        exemptProfiles: [directory-editor]\n";
 
 #[test]
 fn removing_a_history_disclosure_condition_needs_a_person() {

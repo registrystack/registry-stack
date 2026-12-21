@@ -4552,8 +4552,7 @@ fn business_refusal_project_bytes(project_bytes: &[u8]) -> Vec<u8> {
         json!({
             "targets": [{
                 "input": "service",
-                "field": "approved",
-                "equals": true,
+                "when": {"field": "approved", "equals": true},
                 "reason": "service-not-approved"
             }]
         }),
@@ -4696,10 +4695,13 @@ fn reviewed_predicate_successor_project_bytes() -> Vec<u8> {
         .expect("public future-activation service has an activate timer");
     assert_eq!(
         timer["when"],
-        json!({"type": "fields", "equals": {"status": "scheduled", "paused": false}}),
+        json!({"allOf": [
+            {"field": "status", "equals": "scheduled"},
+            {"field": "paused", "equals": false}
+        ]}),
         "public future-activation activate timer has the expected predecessor predicate"
     );
-    timer["when"]["equals"]["paused"] = json!(true);
+    timer["when"]["allOf"][1]["equals"] = json!(true);
     serde_json::to_vec(&project).expect("reviewed predicate successor project serializes")
 }
 

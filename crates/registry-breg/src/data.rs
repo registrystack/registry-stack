@@ -24,7 +24,7 @@ use uuid::Uuid;
 
 use crate::contract::{
     valid_crs84_point, valid_crs84_polygon, valid_decimal_value, valid_structured_value,
-    ConstraintSource, FieldTypeSource, MutationMode, Operation, UniqueWhenPredicate,
+    ConstraintSource, FieldTypeSource, MutationMode, Operation,
 };
 use crate::model::{
     CompiledEntity, CompiledQueryKind, CompiledRegistry, CompiledRoute, CompiledStoredField,
@@ -207,6 +207,7 @@ pub(crate) fn validate_field_value(value: FieldValue<'_>, field_type: &FieldType
 /// Search terms use the query grammar's byte bound and the field's maximum
 /// character bound. They are not complete stored values, so they may be
 /// shorter than a string's `minimumLength` or name only part of a vocabulary code.
+#[cfg(feature = "runtime")]
 pub(crate) fn valid_text_search_term(value: &str, field_type: &FieldTypeSource) -> bool {
     if value.len() > crate::query::MAX_LITERAL_BYTES || value.chars().any(char::is_control) {
         return false;
@@ -1790,12 +1791,9 @@ fn is_unique_key(entity: &CompiledEntity, field_ids: &BTreeSet<&str>) -> bool {
     entity.constraints.values().any(|constraint| {
         matches!(
             constraint,
-            ConstraintSource::Unique { fields, when, .. }
+            ConstraintSource::Unique { fields, when: None, .. }
                 if fields.len() == field_ids.len()
                     && fields.iter().all(|field| field_ids.contains(field.as_str()))
-                    && when.as_ref().is_none_or(|predicates| {
-                        predicates.as_slice() == [UniqueWhenPredicate::ActiveLifecycle {}]
-                    })
         )
     })
 }

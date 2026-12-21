@@ -120,16 +120,19 @@ actions:
     commitGuards:
       targets:
         - input: application
-          field: status
-          equals: submitted
+          when:
+            field: status
+            equals: submitted
           reason: not-submitted
         - input: application
-          field: activity
-          equalsFromInput: activity
+          when:
+            field: activity
+            equals: {input: activity}
           reason: content-changed
         - input: application
-          field: site
-          equalsFromInput: site
+          when:
+            field: site
+            equals: {input: site}
           reason: content-changed
     plan:
       type: fixed
@@ -174,16 +177,19 @@ actions:
     commitGuards:
       targets:
         - input: application
-          field: status
-          equals: submitted
+          when:
+            field: status
+            equals: submitted
           reason: not-submitted
         - input: application
-          field: activity
-          equalsFromInput: activity
+          when:
+            field: activity
+            equals: {input: activity}
           reason: content-changed
         - input: application
-          field: site
-          equalsFromInput: site
+          when:
+            field: site
+            equals: {input: site}
           reason: content-changed
     plan:
       type: fixed

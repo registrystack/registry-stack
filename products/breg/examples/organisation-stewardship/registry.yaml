@@ -262,8 +262,9 @@ actions:
     commitGuards:
       targets:
         - input: stewardship
-          field: active
-          equals: true
+          when:
+            field: active
+            equals: true
           reason: stewardship-inactive
     plan:
       type: fixed
@@ -323,8 +324,9 @@ actions:
     commitGuards:
       targets:
         - input: membership
-          field: active
-          equals: true
+          when:
+            field: active
+            equals: true
           reason: membership-inactive
     plan:
       type: fixed

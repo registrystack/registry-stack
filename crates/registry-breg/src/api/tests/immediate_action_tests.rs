@@ -3581,7 +3581,7 @@ async fn task_statistics_reads_bind_the_grant_to_the_request_principal_and_purpo
                 "requiredPurposes":["case-management","case-audit"],
                 "taskGrant":{"sourceIssuer":"https://casework.example"},
                 "permissions":{"datasets":[{"dataset":"counts","operations":["read-releases"]}]}}},
-        "statisticalDatasets":{"counts": {"recordType":"record","population":"active eq true",
+        "statisticalDatasets":{"counts": {"recordType":"record","population":{"field":"active","equals":true},
             "period":{"type":"flow","field":"occurred-on","granularity":"month","firstPeriod":"2025-01"},
             "dimensions":["active"],"disclosure":{"type":"minimum-count-and-rounding","minimumCount":5,"roundingBase":5,"contributor":{"type":"each-record"}}}}});
     let project =
@@ -3710,7 +3710,7 @@ async fn availability_compares_a_current_date_guard_against_the_registry_local_d
         .replace("canonicalBaseIri: https://action-admission.example.test}", "canonicalBaseIri: https://action-admission.example.test, timezone: Asia/Colombo}")
         .replace("      - {id: region, type: string, maximumLength: 20, required: true, classification: internal}\n",
             "      - {id: region, type: string, maximumLength: 20, required: true, classification: internal}\n      - {id: opens-on, apiName: opensOn, type: date, required: true, classification: internal}\n")
-        .replace("    plan:\n", "    commitGuards:\n      targets: [{input: case-ref, field: opens-on, currentDate: on-or-after}]\n    plan:\n");
+        .replace("    plan:\n", "    commitGuards:\n      targets: [{input: case-ref, when: {field: opens-on, atLeast: {today: {}}}}]\n    plan:\n");
     let mut project = parse_project_yaml(source.as_bytes()).unwrap();
     let permission = json!({"recordType":"case","operations":["get"],"readableFields":["label","region","opens-on"],"rowBoundaries":"unrestricted"});
     let at = profile_position(&project, "registrar");
@@ -3768,7 +3768,7 @@ async fn availability_never_probes_hidden_fields_or_borrows_another_profiles_rea
     let id = "00000000-0000-4000-8000-000000000101";
     // Keep wire field names different from logical IDs to exercise both mappings.
     let source = PROJECT.replace("{id: label, type:", "{id: label, apiName: displayLabel, type:")
-        .replace("    plan:\n", "    commitGuards:\n      targets: [{input: case-ref, field: label, equals: Ready}]\n    plan:\n");
+        .replace("    plan:\n", "    commitGuards:\n      targets: [{input: case-ref, when: {field: label, equals: Ready}}]\n    plan:\n");
     for (reads, readable, expected, expected_reads) in [
         (true, vec!["label", "region"], Some(true), 1),
         (true, vec!["label"], None, 0),

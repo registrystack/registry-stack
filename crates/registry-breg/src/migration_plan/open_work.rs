@@ -562,16 +562,10 @@ pub fn open_work_changes(
 
 /// The inputs a commit guard or a commit evidence rule reads.
 fn guard_read_inputs(action: &CompiledAction) -> BTreeSet<String> {
-    let guards = action.requires.iter().flat_map(|guard| {
-        [
-            Some(&guard.input),
-            guard.equals_input.as_ref(),
-            guard.at_least_input.as_ref(),
-            guard.at_most_input.as_ref(),
-        ]
-        .into_iter()
-        .flatten()
-    });
+    let guards = action
+        .requires
+        .iter()
+        .flat_map(|guard| std::iter::once(guard.input.clone()).chain(guard.referenced_inputs()));
     let selectors = action
         .commit_evidence
         .iter()
@@ -579,11 +573,12 @@ fn guard_read_inputs(action: &CompiledAction) -> BTreeSet<String> {
         .flat_map(|subject| subject.selectors.values())
         .map(|selector| match selector {
             crate::model::CompiledCommitEvidenceSelector::Input { input }
-            | crate::model::CompiledCommitEvidenceSelector::TargetField { input, .. } => input,
+            | crate::model::CompiledCommitEvidenceSelector::TargetField { input, .. } => {
+                input.clone()
+            }
         });
     guards
         .chain(selectors)
-        .cloned()
         .chain(
             crate::model::CompiledCommitEvidence::requirement_inputs(&action.commit_evidence)
                 .into_iter()
@@ -637,7 +632,7 @@ fn commit_guards(action: &CompiledAction) -> Vec<crate::model::CompiledCommitGua
 }
 
 /// Commit evidence rules, compared by capability identifier and contract
-/// fingerprint with their subjects and requirements.
+/// fingerprint with their subjects and `when` predicate contract.
 fn commit_evidence(action: &CompiledAction) -> Vec<Value> {
     action
         .commit_evidence
@@ -647,7 +642,9 @@ fn commit_evidence(action: &CompiledAction) -> Vec<Value> {
                 "capability": rule.capability.id,
                 "contractFingerprint": rule.capability.contract_fingerprint,
                 "subjects": rule.subjects,
-                "requires": rule.requires,
+                "when": rule.when,
+                "whenOutputTypes": rule.when_output_types,
+                "whenInputIds": rule.when_input_ids,
             })
         })
         .collect()

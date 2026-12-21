@@ -547,21 +547,21 @@ fn encrypted_fields_refuse_event_projection_and_conditions() {
     let mut conditioned = encrypted_project();
     conditioned["recordTypes"]["case"]["hooks"] = json!([{
         "id":"secret-seen","phase":"after","trigger":"created","projection":["label"],
-        "when":{"type":"fields","afterEquals":{"secret":"canary"}}
+        "when":{"after":{"field":"secret","equals":"canary"}}
     }]);
-    expect_code(&conditioned, "breg.event.when-encrypted");
+    expect_code(&conditioned, "breg.predicate.field-encrypted");
 
     let mut changed = encrypted_project();
     changed["recordTypes"]["case"]["hooks"] = json!([{
         "id":"secret-seen","phase":"after","trigger":"patched","projection":["label"],
-        "when":{"type":"fields","changed":["secret"]}
+        "when":{"changed":["secret"]}
     }]);
     expect_code(&changed, "breg.event.when-encrypted");
 
     let mut changed_any = encrypted_project();
     changed_any["recordTypes"]["case"]["hooks"] = json!([{
         "id":"secret-seen","phase":"after","trigger":"patched","projection":["label"],
-        "when":{"type":"fields","changedAny":["label","secret"]}
+        "when":{"changedAny":["label","secret"]}
     }]);
     expect_code(&changed_any, "breg.event.when-encrypted");
 }
@@ -954,13 +954,13 @@ fn action_requirements_cannot_name_encrypted_fields() {
         .as_array_mut()
         .unwrap()
         .push(json!({
-            "input":"parent","field":"zone","equals":"north"
+            "input":"parent","when":{"field":"zone","equals":"north"}
         }));
     let failure = compile_value(&source).unwrap_err();
     assert!(failure
         .diagnostics()
         .iter()
-        .any(|diagnostic| diagnostic.code == "breg.action.commit-guards.targets-field-encrypted"));
+        .any(|diagnostic| diagnostic.code == "breg.predicate.field-encrypted"));
 }
 
 #[cfg(feature = "runtime")]

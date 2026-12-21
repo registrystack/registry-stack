@@ -33,7 +33,8 @@ recordTypes:
       - type: unique
         fields: [email]
         when:
-          - {type: field-equals, field: is-active, value: true}
+          field: is-active
+          equals: true
 
 accessProfiles:
   directory-editor:

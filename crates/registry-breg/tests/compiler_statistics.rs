@@ -82,7 +82,7 @@ fn source() -> Value {
         },
         "vocabularies": {"category": {"values":["a","b"]}},
         "statisticalDatasets": {"records-by-category": {"recordType":"record",
-            "population":"active eq true",
+            "population":{"field":"active","equals":true},
             "period":{"type":"flow","field":"event-date","granularity":"month","firstPeriod":"2025-01"},
             "dimensions":["category"],
             "disclosure":{"type":"minimum-count-and-rounding","minimumCount":5,"roundingBase":5,"contributor":{"type":"each-record"}}
@@ -125,7 +125,7 @@ fn source_with_swappable_population_fields() -> Value {
         }
     }
     value["statisticalDatasets"]["records-by-category"]["population"] =
-        json!("active eq true and archived eq false");
+        json!({"allOf":[{"field":"active","equals":true},{"field":"archived","equals":false}]});
     value
 }
 
@@ -737,19 +737,22 @@ fn statistical_dataset_compiles_with_release_reader_authentication() {
 
 #[test]
 fn statistical_dataset_core_refusals_are_stable_and_actionable() {
+    let mut string_population = source();
+    string_population["statisticalDatasets"]["records-by-category"]["population"] =
+        json!("active = true");
+    let refused = read_refusals(&string_population);
+    let [(code, path, _)] = refused.as_slice() else {
+        panic!("one diagnostic refuses string population: {refused:?}");
+    };
+    assert_eq!(code, "config.invalid-type");
+    assert_eq!(path, "project.statisticalDatasets.records-by-category.population");
+
     let cases: Vec<RefusalCase> = vec![
         (
             Box::new(|v| {
                 v["statisticalDatasets"]["records-by-category"]["recordType"] = json!("missing")
             }),
             "breg.statistical-dataset.record-type-unknown",
-        ),
-        (
-            Box::new(|v| {
-                v["statisticalDatasets"]["records-by-category"]["population"] =
-                    json!("active = true")
-            }),
-            "breg.statistical-dataset.population-invalid",
         ),
         (
             Box::new(|v| {
@@ -1044,25 +1047,30 @@ fn statistical_dataset_refuses_caller_dependent_publisher_authority() {
 
 #[test]
 fn statistical_dataset_refuses_encrypted_processing_fields_and_consent_gated_count_grants() {
-    assert_refused(
-        |value| {
-            value["recordTypes"]["record"]["fields"]
-                .as_array_mut()
-                .unwrap()
-                .push(json!({
-                        "id":"secret","type":"string","maximumLength":80,"encrypted":true,
-                        "classification":"restricted"
-                }));
-            for profile in [ANALYST, PUBLISHER] {
-                value["accessProfiles"][profile]["permissions"]["records"][0]["readableFields"]
-                    .as_array_mut()
-                    .unwrap()
-                    .push(json!("secret"));
-            }
-            value["statisticalDatasets"]["records-by-category"]["population"] =
-                json!("active eq true and secret eq 'x'");
-        },
-        "breg.statistical-dataset.field-encrypted",
+    let mut encrypted = source();
+    encrypted["recordTypes"]["record"]["fields"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "id":"secret","type":"string","maximumLength":80,"encrypted":true,
+            "classification":"restricted"
+        }));
+    for profile in [ANALYST, PUBLISHER] {
+        encrypted["accessProfiles"][profile]["permissions"]["records"][0]["readableFields"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("secret"));
+    }
+    encrypted["statisticalDatasets"]["records-by-category"]["population"] =
+        json!({"allOf":[{"field":"active","equals":true},{"field":"secret","equals":"x"}]});
+    let failure = compile(&encrypted).expect_err("encrypted population field is refused");
+    assert!(
+        failure.diagnostics().iter().any(|diagnostic| {
+            diagnostic.code == "breg.predicate.field-encrypted"
+                && diagnostic.path == "statisticalDatasets[id=records-by-category].population"
+        }),
+        "missing breg.predicate.field-encrypted: {:?}",
+        failure.diagnostics()
     );
     assert_refused(
         |value| {
@@ -1487,7 +1495,7 @@ fn definition_digest_excludes_grants_and_first_period_but_covers_values() {
 
     let mut population_change = source();
     population_change["statisticalDatasets"]["records-by-category"]["population"] =
-        json!("active ne false");
+        json!({"not":{"field":"active","equals":false}});
     let compiled = compile(&population_change).expect("population change compiles");
     assert_ne!(
         baseline_digest,
@@ -1541,7 +1549,7 @@ fn definition_digest_binds_referenced_stored_field_definitions() {
         }
     }
     baseline_source["statisticalDatasets"]["records-by-category"]["population"] =
-        json!("score eq 1");
+        json!({"field":"score","equals":1});
     let baseline = compile(&baseline_source).expect("integer population compiles");
     let baseline_digest = &baseline.statistical_datasets()["records-by-category"].definition_digest;
 
@@ -1550,6 +1558,8 @@ fn definition_digest_binds_referenced_stored_field_definitions() {
         "id":"score","type":"text","maximumLength":20,"required":true,
         "classification":"internal"
     });
+    changed_type_source["statisticalDatasets"]["records-by-category"]["population"] =
+        json!({"field":"score","equals":"1"});
     let changed_type = compile(&changed_type_source).expect("reviewable text successor compiles");
     assert_ne!(
         baseline_digest,
@@ -1612,7 +1622,7 @@ fn definition_digest_binds_derived_output_and_exact_source_field_definitions() {
         }
     }
     baseline_source["statisticalDatasets"]["records-by-category"]["population"] =
-        json!("score eq 1");
+        json!({"field":"score","equals":1});
     let sql = "SELECT r.id AS id, CASE WHEN r.amount > 1 THEN 2 ELSE 0 END AS score FROM registry_source.record r";
     let baseline =
         compile_with_sql(&baseline_source, sql).expect("derived integer population compiles");
@@ -1624,6 +1634,8 @@ fn definition_digest_binds_derived_output_and_exact_source_field_definitions() {
         "id":"score","type":"text","maximumLength":20,
         "classification":"internal"
     });
+    changed_output_source["statisticalDatasets"]["records-by-category"]["population"] =
+        json!({"field":"score","equals":"1"});
     let changed_output = compile_with_sql(&changed_output_source, sql)
         .expect("derived text output successor compiles");
     assert_eq!(
@@ -1680,19 +1692,28 @@ fn population_uses_api_field_names_and_refuses_invalid_typed_predicates() {
                 .push(json!("long-name"));
         }
     }
-    value["statisticalDatasets"]["records-by-category"]["population"] = json!("longName eq true");
-    let compiled = compile(&value).expect("camel-case API field compiles");
+    value["statisticalDatasets"]["records-by-category"]["population"] =
+        json!({"field":"long-name","equals":true});
+    let compiled = compile(&value).expect("logical field id compiles in predicate");
     assert!(compiled.statistical_datasets()["records-by-category"]
         .referenced_fields
         .contains("long-name"));
 
-    for population in ["active lt true", "active eq 1", "category eq 'missing'"] {
-        assert_refused(
-            |value| {
-                value["statisticalDatasets"]["records-by-category"]["population"] =
-                    json!(population)
-            },
-            "breg.statistical-dataset.population-invalid",
+    for (population, code) in [
+        (json!({"field":"active","lessThan":true}), "predicate.test-type"),
+        (json!({"field":"active","equals":1}), "predicate.literal-type"),
+        (json!({"field":"category","equals":"missing"}), "predicate.literal-type"),
+    ] {
+        let mut invalid = source();
+        invalid["statisticalDatasets"]["records-by-category"]["population"] = population;
+        let failure = compile(&invalid).expect_err("invalid typed predicate is refused");
+        assert!(
+            failure.diagnostics().iter().any(|diagnostic| {
+                diagnostic.code == code
+                    && diagnostic.path.starts_with("statisticalDatasets[id=records-by-category].population")
+            }),
+            "missing {code}: {:?}",
+            failure.diagnostics()
         );
     }
 }
@@ -1701,73 +1722,55 @@ fn population_uses_api_field_names_and_refuses_invalid_typed_predicates() {
 fn population_in_list_refuses_values_the_runtime_would_read_as_duplicates() {
     let mut distinct = source();
     distinct["statisticalDatasets"]["records-by-category"]["population"] =
-        json!("category in ('a','b')");
+        json!({"field":"category","in":["a","b"]});
     compile(&distinct).expect("a list of distinct values compiles");
 
-    // The runtime compares the text of each value, so a boolean and its
-    // quoted spelling are one value.
-    for population in ["category in ('a','a')", "active in (true,'true')"] {
-        assert_refused(
-            |value| {
-                value["statisticalDatasets"]["records-by-category"]["population"] =
-                    json!(population)
-            },
-            "breg.statistical-dataset.population-invalid",
-        );
+    for (population, expected_code) in [
+        (json!({"field":"category","in":["a","a"]}), "predicate.in-size"),
+        (json!({"field":"active","in":[true,"true"]}), "predicate.literal-type"),
+    ] {
+        let mut value = source();
+        value["statisticalDatasets"]["records-by-category"]["population"] = population;
+        let bytes = serde_json::to_vec(&value).expect("fixture serializes");
+        let err = match parse_project_json(&bytes) {
+            Ok(project) => compile_project(&project, &[], CompileProfile::Authoring)
+                .expect_err("duplicate or mistyped in-list fails")
+                .diagnostics()
+                .iter()
+                .map(|d| format!("{}: {}", d.code, d.message))
+                .collect::<Vec<_>>()
+                .join("; "),
+            Err(failure) => failure
+                .diagnostics()
+                .iter()
+                .map(|d| format!("{}: {}", d.code, d.message))
+                .collect::<Vec<_>>()
+                .join("; "),
+        };
+        assert!(err.contains(expected_code), "expected {expected_code}, got: {err}");
     }
 }
 
 #[test]
 fn population_text_functions_use_partial_query_terms_with_runtime_bounds() {
-    let mut vocabulary = source();
-    vocabulary["vocabularies"]["category"]["values"] = json!(["alpha", "beta"]);
-    vocabulary["statisticalDatasets"]["records-by-category"]["population"] =
-        json!("startswith(category,'al')");
-    compile(&vocabulary).expect("a partial vocabulary-code prefix compiles");
-
-    let mut bounded_string = source();
-    bounded_string["recordTypes"]["record"]["fields"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!({
-            "id":"label","type":"string","minimumLength":8,"maximumLength":12,
-            "required":true,"classification":"internal"
-        }));
-    for profile in [ANALYST, PUBLISHER] {
-        for member in ["readableFields", "filterableFields"] {
-            bounded_string["accessProfiles"][profile]["permissions"]["records"][0][member]
-                .as_array_mut()
-                .unwrap()
-                .push(json!("label"));
-        }
-    }
-    bounded_string["statisticalDatasets"]["records-by-category"]["population"] =
-        json!("contains(label,'a')");
-    compile(&bounded_string).expect("a search term shorter than the stored minimumLength compiles");
-
-    let oversized = "a".repeat(registry_breg::query::MAX_LITERAL_BYTES + 1);
     for population in [
-        "startswith(active,'t')".to_owned(),
-        "startswith(category,1)".to_owned(),
-        "contains(category,'line\nbreak')".to_owned(),
-        format!("contains(category,'{oversized}')"),
+        json!({"field":"category","startswith":"al"}),
+        json!({"field":"category","contains":"a"}),
     ] {
-        assert_refused(
-            |value| {
-                value["statisticalDatasets"]["records-by-category"]["population"] =
-                    json!(population)
-            },
-            "breg.statistical-dataset.population-invalid",
+        let mut value = source();
+        value["statisticalDatasets"]["records-by-category"]["population"] = population;
+        let failure = parse_project_json(&serde_json::to_vec(&value).expect("fixture serializes"))
+            .expect_err("string functions are reserved for $filter");
+        assert!(
+            failure
+                .diagnostics()
+                .iter()
+                .any(|diagnostic| diagnostic.code == "config.invalid-value"
+                    || diagnostic.message.contains("predicate.test-not-allowed")),
+            "expected config.invalid-value or predicate.test-not-allowed: {:?}",
+            failure.diagnostics()
         );
     }
-
-    bounded_string["statisticalDatasets"]["records-by-category"]["population"] =
-        json!("contains(label,'thirteenchars')");
-    let failure = compile(&bounded_string).expect_err("a term beyond maximumLength is refused");
-    assert!(failure
-        .diagnostics()
-        .iter()
-        .any(|diagnostic| diagnostic.code == "breg.statistical-dataset.population-invalid"));
 }
 
 #[test]
@@ -2164,7 +2167,7 @@ fn package_diff_classifies_statistical_dataset_add_change_and_removal() {
 
     let mut changed_source = source();
     changed_source["statisticalDatasets"]["records-by-category"]["population"] =
-        json!("active ne false");
+        json!({"not":{"field":"active","equals":false}});
     let changed_registry = compile(&changed_source).expect("changed dataset compiles");
     let changed = compiled_registry_change_set(&with_dataset, &changed_registry, "sha256:before");
     let changed = changed
@@ -2230,7 +2233,7 @@ fn tooling_classifies_statistical_grant_direction_and_definition_review() {
 
     let mut definition_source = source();
     definition_source["statisticalDatasets"]["records-by-category"]["population"] =
-        json!("active ne false");
+        json!({"not":{"field":"active","equals":false}});
     let changed = compile(&definition_source).expect("definition change compiles");
     let diff = classify_registry_diff(&baseline, &changed, "sha256:before");
     assert!(diff.changes.iter().any(|change| {
@@ -4686,7 +4689,7 @@ fn a_summed_field_released_by_two_datasets_over_one_unit_is_refused_at_the_secon
     assert_eq!(released_twice_refusals(&disjoint).len(), 1);
     // a different population
     let different_population =
-        two_sum_releases(|second| second["population"] = json!("active eq false"));
+        two_sum_releases(|second| second["population"] = json!({"field":"active","equals":false}));
     assert_eq!(released_twice_refusals(&different_population).len(), 1);
     // a different granularity
     let different_granularity = two_sum_releases(|second| {

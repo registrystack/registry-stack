@@ -1142,7 +1142,7 @@ async fn availability_checks_the_action_boundary_before_conditional_field_disclo
         .remove("constraints");
     project["recordTypes"]["facility"]["disclosureConditions"] = json!({
         "withhold-organization":{
-            "when":[{"type":"field-equals","field":"label","value":"sealed"}],
+            "when":{"field":"label","equals":"sealed"},
             "withhold":"fields","fields":["organization"],
             "exemptProfiles":["member","claimed","steward","claim-observer"]
         }
@@ -2087,7 +2087,7 @@ fn with_evidence() -> (Value, Vec<ModuleAssetSource>) {
                 "requirement":"urn:example:farmer:status-v1",
                 "subjects":{"farmer":{"profile":"farmer-number-v1",
                     "selectors":{"farmer-number":{"type":"input","input":"farmer-number"}}}},
-                "requires":[{"output":"active","equals":true}], "maximumObservationAgeSeconds":60
+                "when":{"output":"active","equals":true}, "maximumObservationAgeSeconds":60
             }]});
         } else {
             action["plan"] = json!({"type":"scripted","actionPlan":"register-with-evidence",

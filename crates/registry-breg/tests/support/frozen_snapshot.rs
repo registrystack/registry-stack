@@ -132,11 +132,11 @@ fn preconditions(guard: FrozenGuard<'_>) -> FrozenApplicationPreconditions {
     let contract: CompiledCommitGuard = serde_json::from_value(json!({
         "input": "guard-target",
         "recordType": guard.entity,
-        "field": guard.field,
         "revisionUnchanged": false,
-        "atLeast": null,
-        "atMost": null,
-        "currentDate": null
+        "when": {
+            "field": guard.field,
+            "isNull": false
+        }
     }))
     .expect("commit guard");
     FrozenApplicationPreconditions {

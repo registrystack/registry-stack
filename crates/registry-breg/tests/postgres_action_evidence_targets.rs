@@ -108,7 +108,7 @@ async fn setup_with_options(
         .unwrap()
         .push(json!("local-register"));
     document["actions"]["register-landholding"]["commitGuards"]["targets"] =
-        json!([{"input":"local-register","field":"active","equals":true}]);
+        json!([{"input":"local-register","when":{"field":"active","equals":true}}]);
     document["actions"]["register-landholding"]["plan"]["writes"].as_array_mut().unwrap().push(json!({
         "id":"local-register", "target":{"fromInput":"local-register"},"operation":"patch","fields":["checked"]
     }));
