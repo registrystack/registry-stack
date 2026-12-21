@@ -278,7 +278,7 @@ Batch review-context reads preserve input order with `status: visible` or `statu
 Every transition and file mutation requires `If-Match` carrying the Proposal `ETag` (`428 precondition.required` if missing), which binds the caller's profile, principal, purpose, target scope, and Proposal revision.
 Refetch the Proposal after every transition and follow only promoted links.
 
-- **Exact submission (`GET /v1/proposals/{proposal_id}/submissions/{submission_version}`):** returns `effectDigest`, `review`, `decision`, `application`, and attested `submitGuards` (until erased). Answers `410 proposal.submission-expired` once its result window expires with no application receipt.
+- **Exact submission (`GET /v1/proposals/{proposal_id}/submissions/{submission_version}`):** returns `effectDigest`, `review`, `decision`, `application`, and attested `submitGuards` (until erased). Answers `410 proposal.submission-expired` once its result window expires with no application receipt, and `410 proposal.evaluation-contract-retired` when the submission lacks the current evaluation contract.
 - **Proposal asks (`POST /v1/proposals/{proposal_id}/asks/{ask_id}/answer`):** requires `answer` authority, `If-Match`, `Idempotency-Key`, and JSON with optional `text`, `additions`, and `formEntries` matching the ask's wants. Human review context includes answers in `context.asks`, and cited files download via `reviewAskId` with `submissionVersion`, `effectDigest`, and `contextSchemaDigest`. Institutional task-grant context omits asks.
 
 ### Proposal attachments
@@ -322,7 +322,8 @@ Inputs use exact `apiName` keys validated against the Action's compiled JSON Sch
 
 - **Preconditions:** when `requiredConditionKeys` is non-empty, fetch opaque `preconditions` from `POST /v1/actions/{action}/target-conditions` and pass them unchanged to Invoke. When empty, omit `preconditions`.
 - **Attachments:** when declared, send `attachments` beside `input` (each with `contentType`, lowercase hex `sha256`, and base64 `content`). Already-rejected files fail Invoke with `412 precondition.failed`, while pending files commit and stay concealed from downloads until approved. Availability and target-condition requests refuse `attachments`.
-- **Advisory availability (`POST /v1/actions/{action}/availability`):** send `targetInput` and `input` for one reference target. Returns `available` (`true`, `false` with `guard-not-satisfied`, or `null` with `missingInputs` for `input-required` or `observedRevision: null` for `not-disclosed`). Evaluates field guards on that single target only: it never runs Plan scripts, SQL constraints, or Evidence, and grants no authority.
+- **Advisory availability (`POST /v1/actions/{action}/availability`):** send `targetInput` and `input` for one reference target. Runs in a `READ ONLY`, `READ COMMITTED` transaction that always rolls back without `FOR UPDATE` locks, Plan side effects, or Evidence calls. Returns `available` (`true`, `false`, or `null`), `reason` (`guard-not-satisfied`, `input-rule-failed`, `plan-refused`, `record-rule-failed`, `outside-boundary`, `input-required`, `not-disclosed`, or `external-call`), optional `code` and `label` (omitted when `not-disclosed`), `observedRevision`, `checked`, `notChecked`, and `missingInputs` (when `input-required`). Grants no authority.
+- **Inline availability (`include=actions`):** `GET /v1/records/{type}/{id}?include=actions` evaluates up to 32 Actions targeting that Record type (`400 query.invalid` above 32). `GET /v1/records/{type}?include=actions&actions=<id1>,<id2>` evaluates up to 8 Actions in guard-only mode and returns `actionsChecked: ["guards"]`.
 
 {/* Evidence: crates/registry-breg/src/api/actions.rs; crates/registry-breg/src/immediate_actions.rs; crates/registry-breg/src/mutation.rs;
     crates/registry-breg/src/plan.rs, condition_inputs();
@@ -371,7 +372,7 @@ When present, optional `fieldPath` names a declared input or query location with
 | Proposal Apply, asks, review, statistics, projections | `/submissionVersion`, `/effectDigest`, `/reason`, `/text`, `/additions`, `/formEntries`, `/expected`, `/requestId`, `/taskId`, `/taskRevision`, `/policy`, `/purpose`, `/fields`, `/status`, `/projection`, `/selector` |
 | Queries and retired paging | Recognised query parameter name, or `"query"` for retired paging spellings (`$top` and `$skiptoken` on record/view/GIS/statistics routes, `top` on Proposal list, `after` on ingestion/message lists: use `limit` and `cursor`) |
 
-Direct Create, Patch, or Batch violations of row-local constraints (`compare`, `int-range`, `vocabulary`) return `409 mutation.conflict` with `recordType`, `constraintId`, `constraintKind`, and `left`/`right` or `field`, only when the profile can read every referenced field (never on Action/Proposal effects or `unique`/`temporal-non-overlap` conflicts).
+Direct Create, Patch, Batch, or Action violations of row-local field rules (`pattern`, `requiredWhen`, `allowedWhen`, `compare`, `int-range`, `vocabulary`) return `422 field.rule-failed` with `fieldPath`, `rule`, and `constraint` (`recordType`, `constraintId`, and `field` or `left`/`right`) only when the caller can read every field referenced by the rule. Uniqueness, temporal non-overlap, reference, and concurrency conflicts remain `409 mutation.conflict`.
 
 <ApiReferenceTable id="problem-codes" />
 

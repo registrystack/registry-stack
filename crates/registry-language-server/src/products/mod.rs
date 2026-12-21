@@ -274,6 +274,26 @@ fn at_path<'a>(value: &'a YamlValue, path: &str) -> Vec<Match<'a>> {
                     }
                 }
             }
+            "**" => {
+                parents.pop();
+                walk(value, &parts[1..], parents, keys, output);
+                parents.push(value);
+                match value {
+                    YamlValue::Sequence(items) => {
+                        for item in items {
+                            walk(item, parts, parents, keys, output);
+                        }
+                    }
+                    YamlValue::Mapping(items) => {
+                        for item in items {
+                            keys.push(item.key.value.as_str());
+                            walk(&item.value, parts, parents, keys, output);
+                            keys.pop();
+                        }
+                    }
+                    _ => {}
+                }
+            }
             "*" => match value {
                 YamlValue::Sequence(items) => {
                     for item in items {

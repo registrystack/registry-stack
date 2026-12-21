@@ -678,7 +678,9 @@ pub(super) async fn dispatch(
                         Ok(result)
                             if result.available == Some(false)
                                 && result.reason
-                                    == Some(availability::AvailabilityReason::GuardNotSatisfied) =>
+                                    == Some(
+                                        availability::AvailabilityReason::GuardNotSatisfied,
+                                    ) =>
                         {
                             crate::correlation::note_refusal(
                                 crate::correlation::action_guard_failure_response(

@@ -587,10 +587,7 @@ fn event_inspection_uses_owner_hooks_for_phase_and_transitions() {
     assert_eq!(record["projectionFields"], json!(["address-line"]));
     assert!(record.get("envelopeFields").is_none());
     assert!(record.get("includesRecordValues").is_none());
-    assert_eq!(
-        record["when"],
-        json!({"changed":["address-line"]})
-    );
+    assert_eq!(record["when"], json!({"changed":["address-line"]}));
     assert!(record.get("transitions").is_none());
     let proposal = deliveries
         .iter()

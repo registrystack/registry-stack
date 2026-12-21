@@ -2105,7 +2105,13 @@ impl ReadPlan {
                 .selected_fields
                 .iter()
                 .any(|field| compiled_field_type(entity, field).is_none())
-            || !valid_include_actions_request(registry, entity, operation, read_path.is_some(), request)
+            || !valid_include_actions_request(
+                registry,
+                entity,
+                operation,
+                read_path.is_some(),
+                request,
+            )
         {
             return Err(());
         }
@@ -2147,8 +2153,10 @@ fn valid_include_actions_request(
                 .iter()
                 .find(|action| action.id == *action_id)
                 .is_some_and(|action| {
-                    crate::api::action_offered_to_profile(action, request.context.selected_profile())
-                        && crate::api::action_targets_entity(action, &entity.id)
+                    crate::api::action_offered_to_profile(
+                        action,
+                        request.context.selected_profile(),
+                    ) && crate::api::action_targets_entity(action, &entity.id)
                 })
     })
 }
@@ -2776,7 +2784,8 @@ fn join_derived_relations(
     extra_fields: &[String],
 ) -> Result<BTreeMap<String, String>, ReadServiceError> {
     let mut derived_aliases = BTreeMap::new();
-    let required_relations = required_derived_relations(entity, query, selected_fields, extra_fields);
+    let required_relations =
+        required_derived_relations(entity, query, selected_fields, extra_fields);
     for (index, relation) in entity
         .derived_relations
         .values()
@@ -2927,8 +2936,14 @@ impl ReadRelations {
             quote_identifier(&target.source_relation.sql_name),
             quote_identifier(&target.physical_table),
         );
-        let derived_aliases =
-            join_derived_relations(&mut from_sql, target, &target_id, query, selected_fields, &[])?;
+        let derived_aliases = join_derived_relations(
+            &mut from_sql,
+            target,
+            &target_id,
+            query,
+            selected_fields,
+            &[],
+        )?;
         Ok(Self {
             base_alias,
             source_alias,
@@ -3253,7 +3268,7 @@ fn projection(
 /// it stays the same on every page. Only the page statement carries the
 /// continuation boundary, and `count_parameters` names the leading values the
 /// count statement binds.
-#[cfg_attr(not(test), allow(dead_code))]
+#[allow(dead_code)]
 struct ListStatements {
     page_sql: String,
     count_sql: String,
@@ -3592,7 +3607,10 @@ fn predicate_sql_nnf(
         ReadFilterOperator::IsNotNull => Ok(format!("{} IS NULL", field.sql)),
         ReadFilterOperator::Eq => {
             let parameter = push_value(values, &predicate.values[0]);
-            Ok(format!("{} IS DISTINCT FROM ${parameter}::text::{cast}", field.sql))
+            Ok(format!(
+                "{} IS DISTINCT FROM ${parameter}::text::{cast}",
+                field.sql
+            ))
         }
         ReadFilterOperator::Ne => {
             let parameter = push_value(values, &predicate.values[0]);
@@ -3844,7 +3862,9 @@ fn target_value_guards<'a>(
     action
         .requires
         .iter()
-        .filter(|guard| !guard.revision_unchanged && guard.entity_id == entity_id && guard.when.is_some())
+        .filter(|guard| {
+            !guard.revision_unchanged && guard.entity_id == entity_id && guard.when.is_some()
+        })
         .collect()
 }
 
@@ -3888,7 +3908,9 @@ fn collect_action_guard_fields(
         let guards = target_value_guards(action, &entity.id);
         if guards.is_empty()
             || !guard_fields_disclosed(entity, selected_profile, &guards)
-            || guards.iter().any(|guard| !guard.referenced_inputs().is_empty())
+            || guards
+                .iter()
+                .any(|guard| !guard.referenced_inputs().is_empty())
         {
             continue;
         }
@@ -3911,8 +3933,13 @@ fn append_action_availability_columns(
     projection: &mut String,
     initial_param_offset: usize,
     request_instant: time::OffsetDateTime,
-) -> Result<(Vec<ActionAvailabilityColumn>, Vec<crate::predicate::SqlBoundValue>), ReadServiceError>
-{
+) -> Result<
+    (
+        Vec<ActionAvailabilityColumn>,
+        Vec<crate::predicate::SqlBoundValue>,
+    ),
+    ReadServiceError,
+> {
     let mut columns = Vec::with_capacity(action_ids.len());
     let mut extra_params = Vec::new();
     let today = crate::predicate::registry_local_date(registry, request_instant);
@@ -3944,7 +3971,10 @@ fn append_action_availability_columns(
             });
             continue;
         }
-        if guards.iter().any(|guard| !guard.referenced_inputs().is_empty()) {
+        if guards
+            .iter()
+            .any(|guard| !guard.referenced_inputs().is_empty())
+        {
             columns.push(ActionAvailabilityColumn {
                 action_id: action.id.clone(),
                 kind,

@@ -2205,13 +2205,22 @@ async fn real_postgres_row_local_constraint_problems_name_only_readable_declarat
     assert_eq!(batch_problem["status"], 422, "{batch_problem}");
     assert_eq!(batch_problem["fieldPath"], "/validFrom", "{batch_problem}");
     assert_eq!(batch_problem["rule"], "compare", "{batch_problem}");
-    assert_eq!(batch_problem["constraint"]["recordType"], "window", "{batch_problem}");
+    assert_eq!(
+        batch_problem["constraint"]["recordType"], "window",
+        "{batch_problem}"
+    );
     assert_eq!(
         batch_problem["constraint"]["constraintId"], "chronological",
         "{batch_problem}"
     );
-    assert_eq!(batch_problem["constraint"]["left"], "valid-from", "{batch_problem}");
-    assert_eq!(batch_problem["constraint"]["right"], "valid-to", "{batch_problem}");
+    assert_eq!(
+        batch_problem["constraint"]["left"], "valid-from",
+        "{batch_problem}"
+    );
+    assert_eq!(
+        batch_problem["constraint"]["right"], "valid-to",
+        "{batch_problem}"
+    );
     assert!(!batch_problem.to_string().contains("submitted-batch-canary"));
 
     let patch_target = response_parts(
@@ -2257,13 +2266,22 @@ async fn real_postgres_row_local_constraint_problems_name_only_readable_declarat
     assert_eq!(patch_problem["status"], 422, "{patch_problem}");
     assert_eq!(patch_problem["fieldPath"], "/validFrom", "{patch_problem}");
     assert_eq!(patch_problem["rule"], "compare", "{patch_problem}");
-    assert_eq!(patch_problem["constraint"]["recordType"], "window", "{patch_problem}");
+    assert_eq!(
+        patch_problem["constraint"]["recordType"], "window",
+        "{patch_problem}"
+    );
     assert_eq!(
         patch_problem["constraint"]["constraintId"], "chronological",
         "{patch_problem}"
     );
-    assert_eq!(patch_problem["constraint"]["left"], "valid-from", "{patch_problem}");
-    assert_eq!(patch_problem["constraint"]["right"], "valid-to", "{patch_problem}");
+    assert_eq!(
+        patch_problem["constraint"]["left"], "valid-from",
+        "{patch_problem}"
+    );
+    assert_eq!(
+        patch_problem["constraint"]["right"], "valid-to",
+        "{patch_problem}"
+    );
 
     let hidden = body_json(
         send(

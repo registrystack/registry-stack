@@ -302,14 +302,14 @@ actions:
     commitGuards:
       targets:
         - input: reservation
-          field: capacity-policy
-          equals: temporary-commitment
-        - input: reservation
-          field: capacity-state
-          equals: uncommitted
-        - input: reservation
-          field: reservation-outcome
-          equals: pending
+          when:
+            allOf:
+              - field: capacity-policy
+                equals: temporary-commitment
+              - field: capacity-state
+                equals: uncommitted
+              - field: reservation-outcome
+                equals: pending
     plan:
       type: fixed
       effects:
@@ -344,14 +344,14 @@ actions:
     commitGuards:
       targets:
         - input: reservation
-          field: review-state
-          equals: pending
-        - input: reservation
-          field: agreement-required
-          equals: true
-        - input: reservation
-          field: reservation-outcome
-          equals: pending
+          when:
+            allOf:
+              - field: review-state
+                equals: pending
+              - field: agreement-required
+                equals: true
+              - field: reservation-outcome
+                equals: pending
     plan:
       type: fixed
       effects:
@@ -386,11 +386,12 @@ actions:
     commitGuards:
       targets:
         - input: reservation
-          field: review-state
-          equals: pending
-        - input: reservation
-          field: reservation-outcome
-          equals: pending
+          when:
+            allOf:
+              - field: review-state
+                equals: pending
+              - field: reservation-outcome
+                equals: pending
     plan:
       type: fixed
       effects:
@@ -425,14 +426,14 @@ actions:
     commitGuards:
       targets:
         - input: reservation
-          field: review-state
-          equals: approved
-        - input: reservation
-          field: agreement-state
-          equals: pending
-        - input: reservation
-          field: reservation-outcome
-          equals: pending
+          when:
+            allOf:
+              - field: review-state
+                equals: approved
+              - field: agreement-state
+                equals: pending
+              - field: reservation-outcome
+                equals: pending
     plan:
       type: fixed
       effects:
@@ -465,14 +466,14 @@ actions:
     commitGuards:
       targets:
         - input: reservation
-          field: review-state
-          equals: approved
-        - input: reservation
-          field: agreement-state
-          equals: pending
-        - input: reservation
-          field: reservation-outcome
-          equals: pending
+          when:
+            allOf:
+              - field: review-state
+                equals: approved
+              - field: agreement-state
+                equals: pending
+              - field: reservation-outcome
+                equals: pending
     plan:
       type: fixed
       effects:
@@ -507,20 +508,18 @@ actions:
     commitGuards:
       targets:
         - input: reservation
-          field: capacity-policy
-          equals: request-only
-        - input: reservation
-          field: review-state
-          equals: approved
-        - input: reservation
-          field: agreement-state
-          equals: completed
-        - input: reservation
-          field: capacity-state
-          equals: uncommitted
-        - input: reservation
-          field: reservation-outcome
-          equals: pending
+          when:
+            allOf:
+              - field: capacity-policy
+                equals: request-only
+              - field: review-state
+                equals: approved
+              - field: agreement-state
+                equals: completed
+              - field: capacity-state
+                equals: uncommitted
+              - field: reservation-outcome
+                equals: pending
     plan:
       type: fixed
       effects:
@@ -555,20 +554,18 @@ actions:
     commitGuards:
       targets:
         - input: reservation
-          field: capacity-policy
-          equals: temporary-commitment
-        - input: reservation
-          field: review-state
-          equals: approved
-        - input: reservation
-          field: agreement-state
-          equals: completed
-        - input: reservation
-          field: capacity-state
-          equals: held
-        - input: reservation
-          field: reservation-outcome
-          equals: pending
+          when:
+            allOf:
+              - field: capacity-policy
+                equals: temporary-commitment
+              - field: review-state
+                equals: approved
+              - field: agreement-state
+                equals: completed
+              - field: capacity-state
+                equals: held
+              - field: reservation-outcome
+                equals: pending
     plan:
       type: fixed
       effects:
@@ -596,20 +593,18 @@ actions:
     commitGuards:
       targets:
         - input: reservation
-          field: capacity-policy
-          equals: request-only
-        - input: reservation
-          field: review-state
-          equals: approved
-        - input: reservation
-          field: agreement-state
-          equals: completed
-        - input: reservation
-          field: capacity-state
-          equals: uncommitted
-        - input: reservation
-          field: reservation-outcome
-          equals: pending
+          when:
+            allOf:
+              - field: capacity-policy
+                equals: request-only
+              - field: review-state
+                equals: approved
+              - field: agreement-state
+                equals: completed
+              - field: capacity-state
+                equals: uncommitted
+              - field: reservation-outcome
+                equals: pending
     plan:
       type: fixed
       effects:
@@ -633,14 +628,14 @@ actions:
     commitGuards:
       targets:
         - input: reservation
-          field: capacity-policy
-          equals: temporary-commitment
-        - input: reservation
-          field: capacity-state
-          equals: held
-        - input: reservation
-          field: reservation-outcome
-          equals: pending
+          when:
+            allOf:
+              - field: capacity-policy
+                equals: temporary-commitment
+              - field: capacity-state
+                equals: held
+              - field: reservation-outcome
+                equals: pending
     plan:
       type: fixed
       effects:
@@ -671,11 +666,13 @@ actions:
     commitGuards:
       targets:
         - input: reservation
-          field: capacity-state
-          equals: held
-        - input: reservation
-          field: reservation-outcome
-          equalsFromInput: outcome
+          when:
+            allOf:
+              - field: capacity-state
+                equals: held
+              - field: reservation-outcome
+                equals:
+                  input: outcome
     plan:
       type: fixed
       effects:
@@ -699,8 +696,9 @@ actions:
     commitGuards:
       targets:
         - input: reservation
-          field: reservation-outcome
-          equals: pending
+          when:
+            field: reservation-outcome
+            equals: pending
     plan:
       type: fixed
       effects:

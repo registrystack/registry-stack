@@ -134,6 +134,29 @@ impl std::fmt::Debug for BRegConstraintViolation {
     }
 }
 
+/// Constraint locator carried inside a disclosed `422 field.rule-failed` problem.
+///
+/// Identifiers are available only through explicit access. Default error
+/// formatting does not render them.
+#[derive(Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BRegFieldRuleConstraint {
+    pub record_type: String,
+    pub constraint_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub field: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub left: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub right: Option<String>,
+}
+
+impl std::fmt::Debug for BRegFieldRuleConstraint {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("BRegFieldRuleConstraint(<undisclosed>)")
+    }
+}
+
 /// One closed Base Registry Engine Problem code accepted by the client.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -158,6 +181,7 @@ pub enum BRegProblemCode {
     CallContextInvalid,
     CallContextRequired,
     ExternalViewIncomplete,
+    FieldRuleFailed,
     IdempotencyConflict,
     IdempotencyExpired,
     IngestionChunkMismatch,
@@ -172,6 +196,7 @@ pub enum BRegProblemCode {
     PreconditionFailed,
     PreconditionRequired,
     ProfileNotAuthorized,
+    ProposalEvaluationContractRetired,
     ProposalFormLimitReached,
     ProposalFormUndeclared,
     ProposalMessageLimitReached,
@@ -206,7 +231,7 @@ pub enum BRegProblemCode {
 }
 
 impl BRegProblemCode {
-    pub const ALL: [Self; 65] = [
+    pub const ALL: [Self; 67] = [
         Self::AccessProfileAmbiguous,
         Self::ActingForNotHeld,
         Self::ActingForTargetOutsideParty,
@@ -227,6 +252,7 @@ impl BRegProblemCode {
         Self::CallContextInvalid,
         Self::CallContextRequired,
         Self::ExternalViewIncomplete,
+        Self::FieldRuleFailed,
         Self::IdempotencyConflict,
         Self::IdempotencyExpired,
         Self::IngestionChunkMismatch,
@@ -241,6 +267,7 @@ impl BRegProblemCode {
         Self::PreconditionFailed,
         Self::PreconditionRequired,
         Self::ProfileNotAuthorized,
+        Self::ProposalEvaluationContractRetired,
         Self::ProposalFormLimitReached,
         Self::ProposalFormUndeclared,
         Self::ProposalMessageLimitReached,
@@ -297,6 +324,7 @@ impl BRegProblemCode {
             Self::CallContextInvalid => "call-context.invalid",
             Self::CallContextRequired => "call-context.required",
             Self::ExternalViewIncomplete => "external-view.incomplete",
+            Self::FieldRuleFailed => "field.rule-failed",
             Self::IdempotencyConflict => "idempotency.key-reused",
             Self::IdempotencyExpired => "idempotency.expired",
             Self::IngestionChunkMismatch => "ingestion.chunk-mismatch",
@@ -311,6 +339,7 @@ impl BRegProblemCode {
             Self::PreconditionFailed => "precondition.failed",
             Self::PreconditionRequired => "precondition.required",
             Self::ProfileNotAuthorized => "profile.not-authorized",
+            Self::ProposalEvaluationContractRetired => "proposal.evaluation-contract-retired",
             Self::ProposalFormLimitReached => "proposal.form-limit-reached",
             Self::ProposalFormUndeclared => "proposal.form-undeclared",
             Self::ProposalMessageLimitReached => "proposal.message-limit-reached",
@@ -393,6 +422,7 @@ impl BRegProblemCode {
             | Self::StatisticalDatasetVersionConflict => 409,
             Self::IdempotencyExpired
             | Self::IngestionReceiptErased
+            | Self::ProposalEvaluationContractRetired
             | Self::ProposalSubmissionExpired
             | Self::StatisticalDatasetVersionWithdrawn => 410,
             Self::ActionGuardFailed
@@ -404,6 +434,7 @@ impl BRegProblemCode {
             | Self::AttachmentDigestMismatch
             | Self::AttachmentRequired
             | Self::AttachmentVerificationRejected
+            | Self::FieldRuleFailed
             | Self::StatisticalDatasetReleaseRefused => 422,
             Self::PreconditionRequired => 428,
             Self::StatisticalDatasetDomainViolation => 500,
@@ -498,6 +529,7 @@ impl BRegProblemCode {
             Self::ExternalViewIncomplete => {
                 "The external view's indexed coverage is incomplete for this request."
             }
+            Self::FieldRuleFailed => "A field rule was not satisfied.",
             Self::IdempotencyConflict => "The idempotency key is bound to another request.",
             Self::IdempotencyExpired => {
                 "The held response of the idempotency key expired; the key stays spent."
@@ -538,6 +570,9 @@ impl BRegProblemCode {
             }
             Self::PreconditionRequired => "The mutation precondition is required.",
             Self::ProfileNotAuthorized => "No access profile admits this caller for this request.",
+            Self::ProposalEvaluationContractRetired => {
+                "This submission was frozen under an earlier guard evaluation contract. Submit again to freeze it under the current contract."
+            }
             Self::ProposalRejected => {
                 "The review rejected this Proposal, and a rejection is final. A review result of changes-requested is what lets a Proposal be revised for another attempt."
             }
@@ -697,6 +732,8 @@ pub enum BaseRegistryClientError {
         trace_id: TraceId,
         field_path: Option<BRegProblemFieldPath>,
         constraint: Option<Box<BRegConstraintViolation>>,
+        rule: Option<BRegRefusalCode>,
+        field_rule_constraint: Option<Box<BRegFieldRuleConstraint>>,
         refusal_code: Option<BRegRefusalCode>,
     },
     /// A valid Problem whose code is newer than this client. Its identifiers
@@ -921,6 +958,32 @@ impl BaseRegistryClientError {
         }
     }
 
+    /// The closed rule kind named by a disclosed `422 field.rule-failed` problem.
+    #[must_use]
+    pub fn rule(&self) -> Option<&str> {
+        match self {
+            Self::Problem {
+                code: BRegProblemCode::FieldRuleFailed,
+                rule: Some(rule),
+                ..
+            } => Some(rule.as_str()),
+            _ => None,
+        }
+    }
+
+    /// The constraint locator carried by a disclosed `422 field.rule-failed` problem.
+    #[must_use]
+    pub fn field_rule_constraint(&self) -> Option<&BRegFieldRuleConstraint> {
+        match self {
+            Self::Problem {
+                code: BRegProblemCode::FieldRuleFailed,
+                field_rule_constraint,
+                ..
+            } => field_rule_constraint.as_deref(),
+            _ => None,
+        }
+    }
+
     /// Whether the request may have taken effect although this error was
     /// returned.
     ///
@@ -1119,6 +1182,8 @@ mod tests {
                 trace_id: trace_id.clone(),
                 field_path: None,
                 constraint: None,
+                rule: None,
+                field_rule_constraint: None,
                 refusal_code: None,
             };
             let expected = if code == BRegProblemCode::ResourceNotFound {
@@ -1138,8 +1203,27 @@ mod tests {
                 .expect("a canonical trace identifier"),
             field_path: None,
             constraint: None,
+            rule: None,
+            field_rule_constraint: None,
             refusal_code: None,
         }
+    }
+
+    #[test]
+    fn field_rule_failed_and_retired_contract_carry_exact_codes_and_statuses() {
+        let field_rule = BRegProblemCode::FieldRuleFailed;
+        assert_eq!(field_rule.code(), "field.rule-failed");
+        assert_eq!(field_rule.status(), 422);
+        assert_eq!(field_rule.title(), "Unprocessable Entity");
+        assert!(!problem(field_rule).is_outcome_unknown());
+        assert!(!problem(field_rule).resend_may_settle());
+
+        let retired = BRegProblemCode::ProposalEvaluationContractRetired;
+        assert_eq!(retired.code(), "proposal.evaluation-contract-retired");
+        assert_eq!(retired.status(), 410);
+        assert_eq!(retired.title(), "Gone");
+        assert!(!problem(retired).is_outcome_unknown());
+        assert!(!problem(retired).resend_may_settle());
     }
 
     #[test]

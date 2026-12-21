@@ -1162,7 +1162,11 @@ pub(crate) fn availability_terminal_record(
         event.caller_issuer,
     )?;
     let record_reference = key_hasher
-        .audit_reference_hash("breg-record-v1", event.package_revision, event.target_record)
+        .audit_reference_hash(
+            "breg-record-v1",
+            event.package_revision,
+            event.target_record,
+        )
         .map_err(|_| RegistryAuditError::InvalidContext)?;
     let outcome = match event.availability_outcome {
         "refused" => TerminalAuditOutcome::Refused,

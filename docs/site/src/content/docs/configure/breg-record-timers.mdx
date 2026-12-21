@@ -41,9 +41,8 @@ recordTypes:
         notAfter: activation-not-after
         rearmOn: activation-revision
         when:
-          type: fields
-          equals:
-            status: scheduled
+          field: status
+          equals: scheduled
         invoke: activate-service
         input:
           service:
@@ -76,7 +75,7 @@ Control fields, predicates, and inputs:
   Optional `rearmOn` is a UUID or integer.
   Control fields cannot be encrypted.
 - Any change to `(at, notAfter, rearmOn)` creates a new occurrence (never reusing settled work).
-  Changing only `when` fields holds or releases the current unfinished occurrence (`when.type: fields` evaluates equality on the locked current Record).
+  Changing only `when` fields holds or releases the current unfinished occurrence (`when` evaluates the predicate on the locked current Record).
 - Input sources: `fromRecordId: true`, `fromField: FIELD` (optional fields missing at fire time fail live validation rather than bypassing required inputs), `fromTimer: occurrence-id`, `fromTimer: due-at`, or typed non-null `value: VALUE`.
 - Encrypted `when` and `fromField` fields are supported and omitted from timer tables, projections, audit, and worker tracing on the happy path, but authored `when.equals` and `input.value` literals stay visible in the package (never put secrets there).
 
@@ -87,7 +86,8 @@ bregctl check ./registry --posture production --require-package-closure
 bregctl --format json explain access ./registry
 ```
 
-{/* Evidence: crates/registry-breg/src/contract.rs TimerSource, TimerGrantSource, TimerPredicateSource, TimerInputSource;
+{/* Evidence: crates/registry-breg/src/contract.rs TimerSource, TimerGrantSource, TimerInputSource;
+    crates/registry-platform-predicate/src/ast.rs PredicateExpr;
     crates/registry-breg/tests/timer_authoring.rs timer_compiles_complete_typed_mapping_and_exact_system_grant,
     timer_refuses_public_invoke_and_non_immediate_actions, timer_refuses_remote_function_and_evidence_capabilities,
     timer_refuses_consent_issuance_capability, timer_system_authority_is_anchor_and_create_bounded,

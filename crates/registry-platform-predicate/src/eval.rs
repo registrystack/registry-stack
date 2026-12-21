@@ -193,9 +193,10 @@ fn compare_values(actual: &Value, bound: &Value, ty: NeutralType) -> Option<Orde
             Some(a.cmp(&b))
         }
         NeutralType::Date => Some(parse_date(actual.as_str()?)?.cmp(&parse_date(bound.as_str()?)?)),
-        NeutralType::Timestamp => {
-            Some(parse_timestamp_micros(actual.as_str()?)?.cmp(&parse_timestamp_micros(bound.as_str()?)?))
-        }
+        NeutralType::Timestamp => Some(
+            parse_timestamp_micros(actual.as_str()?)?
+                .cmp(&parse_timestamp_micros(bound.as_str()?)?),
+        ),
         _ => None,
     }
 }

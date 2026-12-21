@@ -13,19 +13,18 @@ use crate::artifacts::{event_data_schema_binding, generate_artifacts};
 use crate::contract::{
     parsed_bbox, valid_decimal_bounds, valid_structured_schema, AccessProfileSource,
     ActionExecutionSource, ActionSource, Classification, ConstraintSource, DerivedFieldSource,
-    DisplayPurpose, DisplaySource, EntityExtensionSource, EntitySource,
-    EventTrigger, FieldGenerationSource, FieldSource, FieldTypeSource, GeoJsonSource,
-    HookAuthenticationProfile, HookDeadLetterMode, HookHandlerSource, HookPhase, LookupValueOrigin,
+    DisplayPurpose, DisplaySource, EntityExtensionSource, EntitySource, EventTrigger,
+    FieldGenerationSource, FieldSource, FieldTypeSource, GeoJsonSource, HookAuthenticationProfile,
+    HookDeadLetterMode, HookHandlerSource, HookPhase, LookupValueOrigin,
     ManifestProjectionTextSource, ModuleAssetSource, MutationMode, Operation, PresentationSource,
     ProjectAccessProfileSource, ReadPathPermissionSource, RegistryModule, RegistryProject,
-    SpatialBboxPermissionSource, SpatialQueryPermissionSource, TimerInputSource,
-    TimerSource, TimerValueSource, ValidTimeRole,
-    DECIMAL_BOUNDS_REQUIREMENTS, MAX_ACCESS_LOG_EXEMPTIONS, MAX_ACCESS_LOG_EXEMPTION_REASON_BYTES,
-    MAX_ACCESS_LOG_RETENTION_DAYS, MAX_ACCESS_LOG_SUBJECT_CHARACTERS,
-    MAX_ACCESS_LOG_TRUSTED_INTERMEDIARIES, MAX_ENCRYPTED_FIELD_PLAINTEXT_BYTES,
-    MAX_ENCRYPTED_FIELD_STRING_CHARACTERS, MAX_FIELD_LOOKUP_NORMALIZATION_STEPS,
-    MAX_GENERATED_IDENTIFIER_COMPONENT_LENGTH, MAX_GENERATED_IDENTIFIER_SCOPE_FIELDS,
-    MAX_STRUCTURED_VALUE_BYTES,
+    SpatialBboxPermissionSource, SpatialQueryPermissionSource, TimerInputSource, TimerSource,
+    TimerValueSource, ValidTimeRole, DECIMAL_BOUNDS_REQUIREMENTS, MAX_ACCESS_LOG_EXEMPTIONS,
+    MAX_ACCESS_LOG_EXEMPTION_REASON_BYTES, MAX_ACCESS_LOG_RETENTION_DAYS,
+    MAX_ACCESS_LOG_SUBJECT_CHARACTERS, MAX_ACCESS_LOG_TRUSTED_INTERMEDIARIES,
+    MAX_ENCRYPTED_FIELD_PLAINTEXT_BYTES, MAX_ENCRYPTED_FIELD_STRING_CHARACTERS,
+    MAX_FIELD_LOOKUP_NORMALIZATION_STEPS, MAX_GENERATED_IDENTIFIER_COMPONENT_LENGTH,
+    MAX_GENERATED_IDENTIFIER_SCOPE_FIELDS, MAX_STRUCTURED_VALUE_BYTES,
 };
 use crate::derived_sql::{derived_sql_dependencies, validate_derived_sql};
 use crate::diagnostics::{CompileFailure, Diagnostic};
@@ -5264,9 +5263,9 @@ fn validate_record_field_rules(entity: &EntitySource, errors: &mut Vec<Diagnosti
                 valid_time_role: field.valid_time_role,
                 physical_name: String::new(),
                 pattern: field.pattern.clone(),
-                encryption: field.encrypted.then_some(CompiledFieldEncryption {
-                    blind_index: None,
-                }),
+                encryption: field
+                    .encrypted
+                    .then_some(CompiledFieldEncryption { blind_index: None }),
                 generate: None,
                 required_when: field.required_when.clone(),
                 allowed_when: field.allowed_when.clone(),
@@ -5278,21 +5277,23 @@ fn validate_record_field_rules(entity: &EntitySource, errors: &mut Vec<Diagnosti
     for derived in &entity.derived {
         for field in &derived.fields {
             derived_ids.insert(field.id.clone());
-            rule_fields.entry(field.id.clone()).or_insert_with(|| CompiledField {
-                id: field.id.clone(),
-                field_type: field.field_type.clone(),
-                required: false,
-                classification: field.classification,
-                valid_time_role: None,
-                physical_name: String::new(),
-                pattern: None,
-                encryption: None,
-                generate: None,
-                required_when: None,
-                allowed_when: None,
-                display: field.display(),
-                relationship: None,
-            });
+            rule_fields
+                .entry(field.id.clone())
+                .or_insert_with(|| CompiledField {
+                    id: field.id.clone(),
+                    field_type: field.field_type.clone(),
+                    required: false,
+                    classification: field.classification,
+                    valid_time_role: None,
+                    physical_name: String::new(),
+                    pattern: None,
+                    encryption: None,
+                    generate: None,
+                    required_when: None,
+                    allowed_when: None,
+                    display: field.display(),
+                    relationship: None,
+                });
         }
     }
 
@@ -5332,9 +5333,7 @@ fn validate_record_field_rules(entity: &EntitySource, errors: &mut Vec<Diagnosti
     crate::predicate::site::check_field_rule_cycles(
         rules,
         &stored_ids,
-        |owner, kind| {
-            format!("recordTypes[id={}].fields[id={}].{kind}", entity.id, owner)
-        },
+        |owner, kind| format!("recordTypes[id={}].fields[id={}].{kind}", entity.id, owner),
         |owner| format!("recordTypes[id={}].fields[id={owner}]", entity.id),
         "field",
         errors,
@@ -7618,7 +7617,10 @@ fn validate_event_condition(
             "a condition sets either changed (every field changed) or changedAny (at least one changed), not both",
         ));
     }
-    for (member, listed) in [("changed", &when.changed), ("changedAny", &when.changed_any)] {
+    for (member, listed) in [
+        ("changed", &when.changed),
+        ("changedAny", &when.changed_any),
+    ] {
         for field in listed {
             let path = format!("{hook_path}.when.{member}[field={field}]");
             if !fields.contains_key(field.as_str()) {
@@ -7648,7 +7650,11 @@ fn validate_event_condition(
         );
     }
     for (member, site, pred) in [
-        ("before", crate::predicate::BregSite::HookBefore, &when.before),
+        (
+            "before",
+            crate::predicate::BregSite::HookBefore,
+            &when.before,
+        ),
         ("after", crate::predicate::BregSite::HookAfter, &when.after),
     ] {
         let Some(expr) = pred else {
@@ -7662,7 +7668,9 @@ fn validate_event_condition(
                         errors.push(Diagnostic::error(
                             "breg.predicate.field-encrypted",
                             &path,
-                            &format!("field `{field_id}` is encrypted and cannot be read by a predicate"),
+                            &format!(
+                                "field `{field_id}` is encrypted and cannot be read by a predicate"
+                            ),
                         ));
                     }
                 }
@@ -10044,7 +10052,9 @@ fn validate_unique_when(
             errors.push(Diagnostic::error(
                 "breg.predicate.field-encrypted",
                 "recordTypes[].constraints[].when",
-                &format!("field `{field_id}` is encrypted and cannot be used in a unique predicate"),
+                &format!(
+                    "field `{field_id}` is encrypted and cannot be used in a unique predicate"
+                ),
             ));
         }
         if matches!(
@@ -10143,7 +10153,10 @@ mod polygon_compiler_tests {
 
 fn normalized_constraint(constraint: &ConstraintSource) -> ConstraintSource {
     let mut normalized = constraint.clone();
-    if let ConstraintSource::Unique { when: Some(expr), .. } = &mut normalized {
+    if let ConstraintSource::Unique {
+        when: Some(expr), ..
+    } = &mut normalized
+    {
         *expr = expr.canonicalized();
     }
     normalized
@@ -10358,8 +10371,10 @@ fn compile_relationships(
                 },
             ));
             if let Some(name) = inverse_name {
-                let unique = entity.constraints.values().any(|constraint| matches!(constraint, ConstraintSource::Unique { fields, when, .. }
-                    if fields.as_slice() == [field.id.as_str()] && when.is_none()));
+                let unique = entity.constraints.values().any(|constraint| {
+                    matches!(constraint, ConstraintSource::Unique { fields, when, .. }
+                    if fields.as_slice() == [field.id.as_str()] && when.is_none())
+                });
                 relationships.push((
                     target.clone(),
                     CompiledRelationship {

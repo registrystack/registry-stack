@@ -358,11 +358,7 @@ pub(crate) fn statistics_problem_with_detail(
     response
 }
 
-pub(crate) fn field_pattern_response(
-    entity: String,
-    field: String,
-    api_name: String,
-) -> Response {
+pub(crate) fn field_pattern_response(entity: String, field: String, api_name: String) -> Response {
     let constraint_id = crate::predicate::field_rule_id(&field, "pattern");
     field_rule_failed_response(Box::new(crate::mutation::FieldRuleFailure {
         field_path: Some(format!(
@@ -894,8 +890,8 @@ mod refusal_guard_tests {
     #[test]
     fn request_instant_is_shared_by_clones_and_read_items_and_resolves_local_date() {
         let fixed = time::macros::datetime!(2026-10-30 23:30 UTC);
-        let correlation = RequestCorrelation::from_headers(&HeaderMap::new())
-            .with_request_instant(fixed);
+        let correlation =
+            RequestCorrelation::from_headers(&HeaderMap::new()).with_request_instant(fixed);
         assert_eq!(correlation.request_instant(), fixed);
         assert_eq!(correlation.clone().request_instant(), fixed);
         assert_eq!(correlation.read_item().request_instant(), fixed);

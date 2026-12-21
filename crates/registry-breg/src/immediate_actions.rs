@@ -856,8 +856,7 @@ fn compile_handler(
                     if controlling.iter().any(|c| fields.contains(c))
                         && !fields.contains(&target_field.id)
                     {
-                        let rule_id =
-                            crate::predicate::site::field_rule_id(&target_field.id, kind);
+                        let rule_id = crate::predicate::site::field_rule_id(&target_field.id, kind);
                         errors.push(Diagnostic::error(
                             "breg.field-rule.governed-field-unwritten",
                             format!("{slot_path}.fields"),
@@ -1135,10 +1134,7 @@ fn compile_requirements(
         .collect();
     let mut compiled: Vec<CompiledCommitGuard> = Vec::new();
     for (index, requirement) in action.commit_guards.targets.iter().enumerate() {
-        let root = format!(
-            "actions.{}.commitGuards.targets[{index}]",
-            action.id
-        );
+        let root = format!("actions.{}.commitGuards.targets[{index}]", action.id);
         if let Some(reason) = &requirement.reason {
             validate_id(reason, &format!("{root}.reason"), errors);
         }
@@ -1254,7 +1250,12 @@ fn compile_requirements(
         let field_types = checked
             .referenced_subjects
             .iter()
-            .filter_map(|id| entity.fields.get(id).map(|f| (id.clone(), f.field_type.clone())))
+            .filter_map(|id| {
+                entity
+                    .fields
+                    .get(id)
+                    .map(|f| (id.clone(), f.field_type.clone()))
+            })
             .collect();
         let candidate = CompiledCommitGuard {
             input: requirement.input.clone(),
@@ -1318,10 +1319,8 @@ fn validate_current_revision(
         ));
     }
     // Final value each patched record's fields take, keyed by reference input.
-    let mut patched = BTreeMap::<
-        &str,
-        BTreeMap<String, Option<registry_platform_predicate::ScalarValue>>,
-    >::new();
+    let mut patched =
+        BTreeMap::<&str, BTreeMap<String, Option<registry_platform_predicate::ScalarValue>>>::new();
     for effect in effects {
         let CompiledPlanTargetBinding::Existing { input } = &effect.target.binding else {
             continue;
@@ -1533,8 +1532,9 @@ fn validate_effect_field_rules(
             .mutations
             .iter()
             .map(|mutation| match mutation {
-                CompiledPlanMutation::Set { field, .. }
-                | CompiledPlanMutation::Clear { field } => field.as_str(),
+                CompiledPlanMutation::Set { field, .. } | CompiledPlanMutation::Clear { field } => {
+                    field.as_str()
+                }
             })
             .collect();
         for target_field in target_entity.fields.values() {
@@ -1545,10 +1545,7 @@ fn validate_effect_field_rules(
                 {
                     let rule_id = crate::predicate::site::field_rule_id(&target_field.id, kind);
                     let fix = if effect.operation == Operation::Create {
-                        format!(
-                            "add `{}` to `set` (or `clear` on patch)",
-                            target_field.id
-                        )
+                        format!("add `{}` to `set` (or `clear` on patch)", target_field.id)
                     } else {
                         format!("add `{}` to `set` or `clear`", target_field.id)
                     };
@@ -1617,14 +1614,20 @@ fn derive_input_rules(
                 if let Some(remapped) =
                     crate::predicate::site::remap_predicate_subjects(expr, &field_to_input)
                 {
-                    derived_req.entry(input_id.clone()).or_default().push(remapped);
+                    derived_req
+                        .entry(input_id.clone())
+                        .or_default()
+                        .push(remapped);
                 }
             }
             if let Some(expr) = &target_field.allowed_when {
                 if let Some(remapped) =
                     crate::predicate::site::remap_predicate_subjects(expr, &field_to_input)
                 {
-                    derived_allow.entry(input_id.clone()).or_default().push(remapped);
+                    derived_allow
+                        .entry(input_id.clone())
+                        .or_default()
+                        .push(remapped);
                 }
             }
         }

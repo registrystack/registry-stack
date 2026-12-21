@@ -170,8 +170,7 @@ fn an_unusable_when_field_is_refused() {
     let mut encrypted = source();
     encrypted["recordTypes"]["person"]["fields"][4]["encrypted"] = json!(true);
     encrypted["recordTypes"]["person"]["fields"][4]["classification"] = json!("restricted");
-    conditions(&mut encrypted)["hide-protected"]["when"] =
-        json!({"field":"phone","isNull":true});
+    conditions(&mut encrypted)["hide-protected"]["when"] = json!({"field":"phone","isNull":true});
     assert_refused(
         &encrypted,
         "breg.predicate.field-encrypted",
@@ -189,22 +188,12 @@ fn an_unusable_when_value_is_refused() {
         &format!("{COND}.when.equals"),
     );
     let mut empty_in = source();
-    conditions(&mut empty_in)["hide-protected"]["when"] =
-        json!({"field":"district","in":[]});
-    assert_refused(
-        &empty_in,
-        "predicate.in-size",
-        &format!("{COND}.when.in"),
-    );
+    conditions(&mut empty_in)["hide-protected"]["when"] = json!({"field":"district","in":[]});
+    assert_refused(&empty_in, "predicate.in-size", &format!("{COND}.when.in"));
     let mut wide_in = source();
     let values: Vec<String> = (0..33).map(|n| format!("d{n}")).collect();
-    conditions(&mut wide_in)["hide-protected"]["when"] =
-        json!({"field":"district","in":values});
-    assert_refused(
-        &wide_in,
-        "predicate.in-size",
-        &format!("{COND}.when.in"),
-    );
+    conditions(&mut wide_in)["hide-protected"]["when"] = json!({"field":"district","in":values});
+    assert_refused(&wide_in, "predicate.in-size", &format!("{COND}.when.in"));
     let mut empty_when = source();
     conditions(&mut empty_when)["hide-protected"]["when"] = json!({"allOf":[]});
     assert_refused(

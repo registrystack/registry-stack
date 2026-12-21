@@ -6558,7 +6558,12 @@ async fn check_proposal_candidate_field_rules(
             ("allowed-when", field.allowed_when.as_ref()),
         ] {
             if let Some(expr) = expr {
-                rules.push((field, kind, crate::predicate::field_rule_id(&field.id, kind), expr));
+                rules.push((
+                    field,
+                    kind,
+                    crate::predicate::field_rule_id(&field.id, kind),
+                    expr,
+                ));
             }
         }
     }
@@ -6592,8 +6597,8 @@ async fn check_proposal_candidate_field_rules(
             }
         }
     }
-    let json_text =
-        serde_json::to_string(&Value::Object(candidate_json)).map_err(|_| MutationError::Unavailable)?;
+    let json_text = serde_json::to_string(&Value::Object(candidate_json))
+        .map_err(|_| MutationError::Unavailable)?;
 
     let sql = {
         let resolve = |field_id: &str| {
@@ -6639,7 +6644,9 @@ async fn check_proposal_candidate_field_rules(
             )
             .map_err(|_| MutationError::Unavailable)?;
             let escaped_rule_id = rule_id.replace('\'', "''");
-            cases.push(format!("CASE WHEN ({check_sql}) IS FALSE THEN '{escaped_rule_id}' END"));
+            cases.push(format!(
+                "CASE WHEN ({check_sql}) IS FALSE THEN '{escaped_rule_id}' END"
+            ));
         }
 
         format!(
@@ -6669,7 +6676,10 @@ async fn check_proposal_candidate_field_rules(
             (profile.operations.contains(&Operation::Get)
                 || profile.operations.contains(&Operation::List))
                 && profile.readable_fields.contains(&field.id)
-                && expr.subjects().iter().all(|s| profile.readable_fields.contains(s))
+                && expr
+                    .subjects()
+                    .iter()
+                    .all(|s| profile.readable_fields.contains(s))
         });
 
     let failure = if disclose_rule {

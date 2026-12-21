@@ -5095,7 +5095,10 @@ pub(crate) fn action_profile_discloses_derived_rules(
                     (p.operations.contains(&Operation::Get)
                         || p.operations.contains(&Operation::List))
                         && p.readable_fields.contains(&field.id)
-                        && expr.subjects().iter().all(|s| p.readable_fields.contains(s))
+                        && expr
+                            .subjects()
+                            .iter()
+                            .all(|s| p.readable_fields.contains(s))
                 });
                 if !readable {
                     return false;
@@ -5423,9 +5426,7 @@ fn map_field_database_error(
                         continue;
                     };
                     if constraint
-                        == crate::predicate::field_rule_constraint_name(
-                            &entity.id, &field.id, kind,
-                        )
+                        == crate::predicate::field_rule_constraint_name(&entity.id, &field.id, kind)
                     {
                         let disclose_rule = matches!(
                             disclosure,
@@ -5444,9 +5445,7 @@ fn map_field_database_error(
                                 rule: Some(kind),
                                 constraint: Some(FieldRuleConstraint {
                                     record_type: entity.id.clone(),
-                                    constraint_id: crate::predicate::field_rule_id(
-                                        &field.id, kind,
-                                    ),
+                                    constraint_id: crate::predicate::field_rule_id(&field.id, kind),
                                     field: Some(field.id.clone()),
                                     left: None,
                                     right: None,

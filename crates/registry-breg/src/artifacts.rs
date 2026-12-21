@@ -7538,7 +7538,10 @@ pub(crate) fn json_patch_array_schema<'a>(
                 ] {
                     if let Some(expr) = expr {
                         if readable.contains(id)
-                            && expr.subjects().iter().all(|subject| readable.contains(subject))
+                            && expr
+                                .subjects()
+                                .iter()
+                                .all(|subject| readable.contains(subject))
                         {
                             server_checked.insert(crate::predicate::field_rule_id(id, kind));
                         }
@@ -9618,8 +9621,11 @@ mod problem_contract_tests {
             .with_draft(jsonschema::Draft::Draft202012)
             .compile(&schema)
             .unwrap();
-        let mut problem =
-            problem_example("422", "field.rule-failed", "A field rule was not satisfied.");
+        let mut problem = problem_example(
+            "422",
+            "field.rule-failed",
+            "A field rule was not satisfied.",
+        );
         assert!(validator.is_valid(&problem));
         problem["fieldPath"] = json!("/identifier");
         assert!(validator.is_valid(&problem));

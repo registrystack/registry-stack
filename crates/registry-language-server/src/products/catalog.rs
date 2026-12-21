@@ -155,21 +155,35 @@ const BREG_REFERENCES: &[N] = &[
     N {
         scope: Scope::BregAction,
         ..N::global(
-            "actions/*/commitGuards/targets/*/equalsFromInput",
+            "actions/*/commitGuards/targets/*/when/**/equals/input",
             "BReg action input",
         )
     },
     N {
         scope: Scope::BregAction,
         ..N::global(
-            "actions/*/commitGuards/targets/*/atLeastFromInput",
+            "actions/*/commitGuards/targets/*/when/**/atLeast/input",
             "BReg action input",
         )
     },
     N {
         scope: Scope::BregAction,
         ..N::global(
-            "actions/*/commitGuards/targets/*/atMostFromInput",
+            "actions/*/commitGuards/targets/*/when/**/atMost/input",
+            "BReg action input",
+        )
+    },
+    N {
+        scope: Scope::BregAction,
+        ..N::global(
+            "actions/*/commitGuards/targets/*/when/**/lessThan/input",
+            "BReg action input",
+        )
+    },
+    N {
+        scope: Scope::BregAction,
+        ..N::global(
+            "actions/*/commitGuards/targets/*/when/**/greaterThan/input",
             "BReg action input",
         )
     },
@@ -206,7 +220,10 @@ const BREG_REFERENCES: &[N] = &[
     },
     N {
         scope: Scope::BregInputTarget("input"),
-        ..N::global("actions/*/commitGuards/targets/*/field", "BReg field")
+        ..N::global(
+            "actions/*/commitGuards/targets/*/when/**/field",
+            "BReg field",
+        )
     },
     N {
         scope: Scope::BregInputTarget("input"),

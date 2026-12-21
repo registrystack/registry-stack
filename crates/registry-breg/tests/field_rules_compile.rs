@@ -229,10 +229,20 @@ fn self_reference_and_two_field_cycle_are_refused() {
             "classification": "internal",
             "allowedWhen": { "field": "note-a", "isNull": false }
         }));
-    cycle["accessProfiles"]["registrar"]["permissions"]["records"][0]["readableFields"] =
-        json!(["jurisdiction", "marital-status", "spouse-name", "note-a", "note-b"]);
-    cycle["accessProfiles"]["registrar"]["permissions"]["records"][0]["writableFields"] =
-        json!(["jurisdiction", "marital-status", "spouse-name", "note-a", "note-b"]);
+    cycle["accessProfiles"]["registrar"]["permissions"]["records"][0]["readableFields"] = json!([
+        "jurisdiction",
+        "marital-status",
+        "spouse-name",
+        "note-a",
+        "note-b"
+    ]);
+    cycle["accessProfiles"]["registrar"]["permissions"]["records"][0]["writableFields"] = json!([
+        "jurisdiction",
+        "marital-status",
+        "spouse-name",
+        "note-a",
+        "note-b"
+    ]);
     let failure = compile_value(&cycle).expect_err("two-field cycle must fail");
     assert!(
         error_codes(&failure).contains("breg.field-rule.cycle"),
@@ -330,8 +340,9 @@ fn derived_controlling_field_is_refused() {
     let assets = [ModuleAssetSource {
         module: None,
         path: "sql/summary.sql".to_owned(),
-        bytes: br#"SELECT id, (marital_status = 'married') AS is_married FROM registry_data.person"#
-            .to_vec(),
+        bytes:
+            br#"SELECT id, (marital_status = 'married') AS is_married FROM registry_data.person"#
+                .to_vec(),
     }];
     let failure =
         compile_value_with_assets(&project, &assets).expect_err("derived controlling field fails");
@@ -450,8 +461,11 @@ fn fixed_and_scripted_plans_must_write_governed_field_when_writing_controlling_f
         "expected breg.field-rule.governed-field-unwritten for scripted plan, got {:?}",
         failure.diagnostics()
     );
-    compile_value_with_assets(&make_scripted(json!(["marital-status", "spouse-name"])), &script)
-        .expect("scripted plan including governed field in writes must compile");
+    compile_value_with_assets(
+        &make_scripted(json!(["marital-status", "spouse-name"])),
+        &script,
+    )
+    .expect("scripted plan including governed field in writes must compile");
 }
 
 #[test]
@@ -473,8 +487,8 @@ fn direct_record_profile_must_make_governed_field_writable() {
 fn direct_record_writer_must_read_rule_fields_while_write_only_intake_action_and_proposal_compile()
 {
     let mut missing_governed = base_person_project();
-    missing_governed["accessProfiles"]["registrar"]["permissions"]["records"][0]["readableFields"] =
-        json!(["jurisdiction", "marital-status"]);
+    missing_governed["accessProfiles"]["registrar"]["permissions"]["records"][0]
+        ["readableFields"] = json!(["jurisdiction", "marital-status"]);
     let failure = compile_value(&missing_governed)
         .expect_err("direct writer unable to read governed field must fail");
     assert!(
@@ -686,7 +700,10 @@ fn fixed_plan_one_to_one_mapping_derives_action_input_rules() {
         .derived_allowed_when
         .as_ref()
         .expect("derived_allowed_when populated");
-    assert_eq!(derived_req.subjects(), BTreeSet::from(["status".to_owned()]));
+    assert_eq!(
+        derived_req.subjects(),
+        BTreeSet::from(["status".to_owned()])
+    );
     assert_eq!(
         derived_allow.subjects(),
         BTreeSet::from(["status".to_owned()])

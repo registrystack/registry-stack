@@ -26,9 +26,9 @@ use registry_breg::compiler::{compile_project, compile_project_with_assets, Comp
 use registry_breg::contract::{parse_project_json, ModuleAssetSource};
 use registry_breg::cursor::CursorCodec;
 use registry_breg::postgres::{
-    initialize_compiled_registry_state_for_test, install_compiled_schema,
-    ExpectedRegistryIdentity, PostgresRecordMutationService, PostgresRecordReadService,
-    RegistryLockKey, RegistryStateTestIdentity, RuntimePool,
+    initialize_compiled_registry_state_for_test, install_compiled_schema, ExpectedRegistryIdentity,
+    PostgresRecordMutationService, PostgresRecordReadService, RegistryLockKey,
+    RegistryStateTestIdentity, RuntimePool,
 };
 use registry_breg::predicate::registry_local_date;
 use registry_platform_audit::AuditProfile;
@@ -1722,7 +1722,10 @@ async fn inline_availability_get_and_list_contracts_and_validation() {
 
     // Immediate action with {input} guard reports input-required.
     assert_eq!(actions[1]["kind"], json!("immediate"));
-    assert_eq!(actions[1]["availability"]["reason"], json!("input-required"));
+    assert_eq!(
+        actions[1]["availability"]["reason"],
+        json!("input-required")
+    );
     assert_eq!(
         actions[1]["availability"]["missingInputs"],
         json!(["expectedNote"])

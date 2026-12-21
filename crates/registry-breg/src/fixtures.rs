@@ -3214,11 +3214,9 @@ fn compile_problem_bindings(
         if let Some(entity) = entity_id.and_then(|id| registry.entities().get(id)) {
             for (constraint_id, constraint) in &entity.constraints {
                 let (kind, primary_field, fields) = match constraint {
-                    ConstraintSource::Compare { left, right, .. } => (
-                        "compare",
-                        left,
-                        vec![("left", left), ("right", right)],
-                    ),
+                    ConstraintSource::Compare { left, right, .. } => {
+                        ("compare", left, vec![("left", left), ("right", right)])
+                    }
                     ConstraintSource::IntRange { field, .. } => {
                         ("int-range", field, vec![("field", field)])
                     }
@@ -3234,7 +3232,9 @@ fn compile_problem_bindings(
                 {
                     continue;
                 }
-                let api_name = entity.api_field_name(primary_field).unwrap_or(primary_field);
+                let api_name = entity
+                    .api_field_name(primary_field)
+                    .unwrap_or(primary_field);
                 let field_path = format!(
                     "/{}",
                     registry_platform_yaml::escape_pointer_segment(api_name)

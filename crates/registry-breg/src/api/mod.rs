@@ -40,6 +40,7 @@ pub use context::{
     VerifiedContextError, VerifiedRequestClaims, VerifiedRowBoundary,
 };
 pub use mandate_checks::AdmittedMandateCheck;
+pub(crate) use service::{action_offered_to_profile, action_targets_entity};
 pub(crate) use service::{
     cursor_query_reference_value, valid_text_search_term, CursorQueryReferenceInput,
 };
@@ -55,7 +56,6 @@ pub use service::{
     RevisionReadRequest, RevisionReadService, ServiceFuture, SnapshotReadRequest,
     SnapshotReadService,
 };
-pub(crate) use service::{action_offered_to_profile, action_targets_entity};
 
 use crate::auth::{authenticate_request, RegistryAuthenticator};
 use crate::contract::{
@@ -5331,7 +5331,9 @@ fn predicate_expr_to_read_filter(
                 _ => Err(ReadQueryError::Invalid),
             };
             let (operator, values) = match &test.operator {
-                FieldOperator::IsNull(true) => (ReadFilterOperator::IsNull, vec!["true".to_owned()]),
+                FieldOperator::IsNull(true) => {
+                    (ReadFilterOperator::IsNull, vec!["true".to_owned()])
+                }
                 FieldOperator::IsNull(false) => {
                     (ReadFilterOperator::IsNotNull, vec!["true".to_owned()])
                 }

@@ -245,6 +245,13 @@ class BRegFieldConstraintViolation(TypedDict):
 
 BRegConstraintViolation = BRegCompareConstraintViolation | BRegFieldConstraintViolation
 
+class BRegFieldRuleConstraint(TypedDict):
+    recordType: str
+    constraintId: str
+    field: NotRequired[str]
+    left: NotRequired[str]
+    right: NotRequired[str]
+
 class BaseRegistryClientError(Exception):
     kind: str
     code: str | None
@@ -254,6 +261,8 @@ class BaseRegistryClientError(Exception):
     guard_reason: str | None
     field_path: str | None
     constraint: BRegConstraintViolation | None
+    rule: str | None
+    field_rule_constraint: BRegFieldRuleConstraint | None
     status: int | None
     trace_id: str | None
     transport_kind: str | None
@@ -401,36 +410,47 @@ class BRegActionTargetConditions:
     @property
     def trace_id(self) -> str: ...
 
-class BRegActionAvailable(TypedDict):
-    available: Literal[True]
-    observedRevision: int
+BRegAvailabilityStage = Literal[
+    "authority",
+    "guards",
+    "input-rules",
+    "plan",
+    "record-rules",
+    "write-boundary",
+    "uniqueness",
+    "identifiers",
+    "attachments",
+    "evidence",
+]
 
-class BRegActionGuardUnavailable(TypedDict):
-    available: Literal[False]
-    observedRevision: int
-    reason: Literal["guard-not-satisfied"]
-    guardReason: NotRequired[str]
-    recovery: Literal["none"]
+BRegNotCheckedReason = Literal[
+    "dry-run",
+    "external-call",
+    "earlier-refusal",
+    "not-disclosed",
+    "input-required",
+]
 
-class BRegActionInputRequired(TypedDict):
-    available: None
-    observedRevision: int
-    reason: Literal["input-required"]
-    recovery: Literal["correct-input"]
-    missingInputs: list[str]
+BRegActionAvailabilityReason = Literal[
+    "guard-not-satisfied",
+    "input-rule-failed",
+    "plan-refused",
+    "record-rule-failed",
+    "outside-boundary",
+    "input-required",
+    "not-disclosed",
+    "external-call",
+]
 
-class BRegActionNotDisclosed(TypedDict):
-    available: None
-    observedRevision: None
-    reason: Literal["not-disclosed"]
-    recovery: Literal["none"]
-
-BRegActionAvailability = (
-    BRegActionAvailable
-    | BRegActionGuardUnavailable
-    | BRegActionInputRequired
-    | BRegActionNotDisclosed
-)
+class BRegActionAvailability(TypedDict):
+    available: bool | None
+    reason: NotRequired[BRegActionAvailabilityReason]
+    code: NotRequired[str]
+    label: NotRequired[str]
+    observedRevision: int | None
+    checked: list[BRegAvailabilityStage]
+    notChecked: dict[BRegAvailabilityStage, BRegNotCheckedReason]
+    missingInputs: NotRequired[list[str]]
 
 class BRegActionAvailabilityOutcome(TypedDict):
     kind: Literal["complete"]
@@ -726,6 +746,7 @@ class BaseRegistryClient:
         select: Sequence[str] | None = None,
         access_profile: str | None = None,
         format: RecordFormat = "json",
+        include_actions: bool = False,
     ) -> dict[str, Any]: ...
     def get_records(
         self,
@@ -793,6 +814,8 @@ class BaseRegistryClient:
         orderby: str | None = None,
         count: bool | None = None,
         bbox: tuple[str, str, str, str] | None = None,
+        include_actions: bool = False,
+        actions: Sequence[str] | None = None,
     ) -> dict[str, Any]: ...
     def list_current_records(
         self,

@@ -336,17 +336,18 @@ actions:
     commitGuards:
       targets:
         - input: subscription
-          field: state
-          equals: active
-        - input: subscription
-          field: condition-id
-          equalsFromInput: condition-id
-        - input: subscription
-          field: consent
-          equals: true
-        - input: subscription
-          field: expires-on
-          currentDate: on-or-after
+          when:
+            allOf:
+              - field: state
+                equals: active
+              - field: condition-id
+                equals:
+                  input: condition-id
+              - field: consent
+                equals: true
+              - field: expires-on
+                atLeast:
+                  today: {}
     plan:
       type: fixed
       effects:
@@ -377,17 +378,18 @@ actions:
     commitGuards:
       targets:
         - input: subscription
-          field: state
-          equals: claimed
-        - input: subscription
-          field: condition-id
-          equalsFromInput: condition-id
-        - input: subscription
-          field: consent
-          equals: true
-        - input: subscription
-          field: expires-on
-          currentDate: on-or-after
+          when:
+            allOf:
+              - field: state
+                equals: claimed
+              - field: condition-id
+                equals:
+                  input: condition-id
+              - field: consent
+                equals: true
+              - field: expires-on
+                atLeast:
+                  today: {}
     plan:
       type: fixed
       effects:
@@ -425,11 +427,13 @@ actions:
     commitGuards:
       targets:
         - input: subscription
-          field: state
-          equals: dispatching
-        - input: subscription
-          field: condition-id
-          equalsFromInput: condition-id
+          when:
+            allOf:
+              - field: state
+                equals: dispatching
+              - field: condition-id
+                equals:
+                  input: condition-id
     plan:
       type: fixed
       effects:

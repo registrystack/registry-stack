@@ -183,7 +183,8 @@ fn commit_evidence_binds_typed_selectors_predicates_and_final_revision() {
     bad_selector["actions"]["register-person"]["commitGuards"]["evidence"][0]["subjects"]
         ["subject"]["selectors"]["record_reference"]["input"] = json!("missing");
     assert!(compile(bad_selector, Some(reviewed.clone())).is_err());
-    source["actions"]["register-person"]["commitGuards"]["evidence"][0]["when"]["equals"] = json!(1);
+    source["actions"]["register-person"]["commitGuards"]["evidence"][0]["when"]["equals"] =
+        json!(1);
     assert!(compile(source, Some(reviewed)).is_err());
 }
 

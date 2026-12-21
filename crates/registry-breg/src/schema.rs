@@ -499,11 +499,18 @@ mod tests {
             assert!(found.is_empty(), "{file} admits null at {found:#?}");
         }
         let project: Value = serde_json::from_str(&schema_document()).expect("the schema is JSON");
-        let literal = &project["$defs"]["ScalarLiteral"];
+        let literal =
+            &project["$defs"]["Predicate"]["oneOf"][3]["properties"]["equals"]["oneOf"][0]["oneOf"];
+        let scalar_types: Vec<&str> = literal
+            .as_array()
+            .expect("comparison scalar literal union is an array")
+            .iter()
+            .filter_map(|branch| branch["type"].as_str())
+            .collect();
         assert_eq!(
-            literal["type"],
-            serde_json::json!(["boolean", "number", "string"]),
-            "a comparison literal is a boolean, a number, or text"
+            scalar_types,
+            vec!["boolean", "integer", "string"],
+            "a comparison literal is a boolean, an integer, or text"
         );
     }
 
@@ -724,7 +731,7 @@ mod tests {
             "extendRecordTypes": {"record": { "hooks": [{
                 "phase": "after",
                 "id": "record-labelled-v1", "trigger": "patched", "projection": ["label"],
-                "when": {"type": "fields", "changed": ["label"]},
+                "when": {"changed": ["label"]},
                 "handler": {"type":"url","destinationId": "receiver"}
             }]}}
         });
@@ -1091,8 +1098,7 @@ mod tests {
             "trigger": "created",
             "projection": ["asset-code", "label"],
             "when": {
-                "type": "fields",
-                "afterEquals": {"asset-class": "equipment"}
+                "after": {"field": "asset-class", "equals": "equipment"}
             },
             "handler": {"type":"url","destinationId": "asset-operations"}
         }]);

@@ -268,19 +268,28 @@ pub(crate) fn action_offered_to_profile(
     match &action.execution {
         crate::model::CompiledActionExecution::Immediate => {
             action.permissions.iter().any(|grant| {
-                grant.profile_id == profile && grant.operations.contains(&crate::contract::Operation::Invoke)
+                grant.profile_id == profile
+                    && grant
+                        .operations
+                        .contains(&crate::contract::Operation::Invoke)
             })
         }
         crate::model::CompiledActionExecution::Proposal { .. } => {
             action.permissions.iter().any(|grant| {
-                grant.profile_id == profile && grant.operations.contains(&crate::contract::Operation::Start)
+                grant.profile_id == profile
+                    && grant
+                        .operations
+                        .contains(&crate::contract::Operation::Start)
             })
         }
     }
 }
 
 /// Whether `action` binds an existing target input referencing `entity_id`.
-pub(crate) fn action_targets_entity(action: &crate::model::CompiledAction, entity_id: &str) -> bool {
+pub(crate) fn action_targets_entity(
+    action: &crate::model::CompiledAction,
+    entity_id: &str,
+) -> bool {
     action.target_uses.iter().any(|use_site| {
         use_site.entity_id == entity_id
             && matches!(

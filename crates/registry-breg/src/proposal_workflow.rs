@@ -3310,7 +3310,10 @@ mod source_owned_review_tests {
         );
         assert!(baseline.requires_current_evaluation_contract());
         let stored = serde_json::to_value(baseline).unwrap();
-        assert_eq!(stored["evaluationContract"], json!(CURRENT_EVALUATION_CONTRACT));
+        assert_eq!(
+            stored["evaluationContract"],
+            json!(CURRENT_EVALUATION_CONTRACT)
+        );
 
         let mut retired_absent: ProposalSnapshot = serde_json::from_value(stored.clone()).unwrap();
         retired_absent.evaluation_contract = None;

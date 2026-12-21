@@ -529,3 +529,27 @@ invariants:
     negativeId: BREG-NEG-316
     negativeTest: {path: crates/registry-breg/tests/postgres_proposal_recovery_permissions.rs, name: without_a_verified_predecessor_a_moved_revision_still_blocks}
   - {"id": "BREG-SEC-320", "state": "enforced", "targetWave": "W5", "threat": "An operator cancellation of a blocked Proposal ends work its requester can still act on, reads target Records or borrows caller authority, writes without the Registry lock or an answered audit request, or records the operator's free text.", "enforcementPoint": "ReviewRecoveryOperatorService::cancel_proposal under the migration role in one begin_verified_transaction (Registry lock, verified package and database), working from the stored Proposal row only; the audit request entry is accepted before the transaction opens and the response written after it, with only the keyed hash of the required operator reference.", "refusal": "Refuse with a named reason and change nothing unless the current state is submitted with a block: not found, not blocked, a draft, or already ended. Never load the target Records or install a caller authority, so the Action or a target Record type may be gone from the active package. In one transaction cancel through the workflow, withdraw the open Review, close the application jobs and capture a cancelled event with authority kind operator.", "negativeId": "BREG-NEG-320", "negativeTest": {"path": "crates/registry-breg/tests/support/review_go_live.rs", "name": "operator_cancel_refuses_an_unblocked_or_draft_proposal_and_changes_nothing"}}
+  - id: BREG-SEC-321
+    state: enforced
+    targetWave: W5
+    threat: A write-only intake Action or Proposal that fails a conditional field rule (`requiredWhen` or `allowedWhen`) leaks unreadable controlling-field names, rule kinds, or constraint identifiers in its `422 field.rule-failed` response.
+    enforcementPoint: FieldRuleFailure construction in mutation.rs checks whether the caller profile can read every field referenced by the violated rule before populating `rule` or `constraint`.
+    refusal: Return `422 field.rule-failed` with `rule` and `constraint` omitted, carrying `fieldPath` only when an Action input maps directly to the governed field.
+    negativeId: BREG-NEG-321
+    negativeTest: {path: crates/registry-breg/tests/postgres_field_rules.rs, name: write_only_intake_action_and_proposal_withhold_rule_and_controlling_field_on_failure}
+  - id: BREG-SEC-322
+    state: enforced
+    targetWave: W5
+    threat: Dry-run Action availability leaks protected guard or rule outcomes before authority checks complete, acquires blocking row locks, persists side effects, or invokes external Evidence providers.
+    enforcementPoint: api/actions/availability.rs runs authority checks before guard evaluation and executes all dry-run SQL inside a `READ ONLY`, `READ COMMITTED` PostgreSQL transaction that always rolls back without `FOR UPDATE` locks or Evidence calls.
+    refusal: "Refuse unauthorized callers with `403` or concealed `404` regardless of guard state, return `available: null, reason: not-disclosed` when guard or disclosure facts are withheld, and audit `availabilityOutcome`."
+    negativeId: BREG-NEG-322
+    negativeTest: {path: crates/registry-breg/tests/postgres_immediate_action_requirements.rs, name: immediate_action_availability_preserves_disclosure_and_commit_boundaries}
+  - id: BREG-SEC-323
+    state: enforced
+    targetWave: W5
+    threat: A Proposal submission created without the current evaluation contract is applied under mismatched predicate or field-rule semantics.
+    enforcementPoint: proposal_workflow.rs refuses Apply for any submission lacking the current evaluation contract before applying effects.
+    refusal: Return `410 proposal.evaluation-contract-retired` without mutating target Records or advancing Proposal state.
+    negativeId: BREG-NEG-323
+    negativeTest: {path: crates/registry-breg/tests/postgres_proposal_guard_failure.rs, name: proposal_apply_refuses_retired_or_missing_evaluation_contract}

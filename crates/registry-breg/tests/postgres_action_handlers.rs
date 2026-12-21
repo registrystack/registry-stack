@@ -625,7 +625,12 @@ async fn action_handlers_compute_refuse_retry_recover_and_preserve_compiled_auth
         {"operation":"create","data":{"identifier":"8123456789012","displayName":"Staged first"}},
         {"operation":"create","data":{"identifier":"912345678901x","displayName":"Invalid later"}}
     ]}), "person-administrator").await;
-    assert_eq!(batch_invalid.0, StatusCode::UNPROCESSABLE_ENTITY, "{}", batch_invalid.1);
+    assert_eq!(
+        batch_invalid.0,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "{}",
+        batch_invalid.1
+    );
     assert_eq!(batch_invalid.1["code"], "field.rule-failed");
     assert_eq!(batch_invalid.1["fieldPath"], "/identifier");
     assert_eq!(batch_invalid.1["rule"], "pattern");

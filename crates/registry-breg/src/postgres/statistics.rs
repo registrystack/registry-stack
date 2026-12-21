@@ -3157,8 +3157,8 @@ fn document_for_tables(
         .map_err(|_| StatisticsServiceError::Unavailable)?;
     let population_bytes =
         canonicalize_json(&population_value).map_err(|_| StatisticsServiceError::Unavailable)?;
-    let population = String::from_utf8(population_bytes)
-        .map_err(|_| StatisticsServiceError::Unavailable)?;
+    let population =
+        String::from_utf8(population_bytes).map_err(|_| StatisticsServiceError::Unavailable)?;
     Ok(StatisticsDocument {
         format: STATISTICS_DOCUMENT_FORMAT_V2.to_owned(),
         dataset: DatasetDocument {

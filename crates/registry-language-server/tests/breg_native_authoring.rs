@@ -44,8 +44,8 @@ fn facility() -> Project {
             "            <|set-field|>facility-code:\n              fromInput: <|input|>facility-code",
         ),
         (
-            "          field: status\n          equals: active",
-            "          field: <|guard-field|>status\n          equals: active",
+            "              - field: status\n                equals: active",
+            "              - field: <|guard-field|>status\n                equals: active",
         ),
         (
             "              field: address-line",

@@ -64,7 +64,11 @@ pub(crate) async fn guard_matches_sql_on_locked_row(
         return Ok(false);
     };
     let today = if guard.uses_today() {
-        Some(registry.local_date_at(now).map_err(|_| crate::mutation::MutationError::PreconditionFailed)?)
+        Some(
+            registry
+                .local_date_at(now)
+                .map_err(|_| crate::mutation::MutationError::PreconditionFailed)?,
+        )
     } else {
         None
     };
@@ -100,11 +104,15 @@ pub(crate) async fn guard_matches_sql_on_locked_row(
         }
         (sql, params)
     };
-    let refs: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> =
-        params.iter().map(|b| b.as_ref() as &(dyn tokio_postgres::types::ToSql + Sync)).collect();
+    let refs: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> = params
+        .iter()
+        .map(|b| b.as_ref() as &(dyn tokio_postgres::types::ToSql + Sync))
+        .collect();
     let row = transaction
         .query_opt(sql.as_str(), &refs)
         .await
         .map_err(|_| crate::mutation::MutationError::Unavailable)?;
-    Ok(row.and_then(|r| r.try_get::<_, bool>(0).ok()).unwrap_or(false))
+    Ok(row
+        .and_then(|r| r.try_get::<_, bool>(0).ok())
+        .unwrap_or(false))
 }

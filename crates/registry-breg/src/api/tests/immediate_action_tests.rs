@@ -3753,7 +3753,9 @@ async fn availability_compares_a_current_date_guard_against_the_registry_local_d
             &surface,
             &claims,
             &HeaderMap::new(),
-            json!({"case-ref":id,"case-label":"Renamed"}).as_object().unwrap(),
+            json!({"case-ref":id,"case-label":"Renamed"})
+                .as_object()
+                .unwrap(),
             "case-ref",
             &RequestCorrelation::breg_created(),
             late_evening_utc,
@@ -3816,7 +3818,9 @@ async fn availability_never_probes_hidden_fields_or_borrows_another_profiles_rea
             &surface,
             &claims,
             &HeaderMap::new(),
-            json!({"case-ref":id,"case-label":"Renamed"}).as_object().unwrap(),
+            json!({"case-ref":id,"case-label":"Renamed"})
+                .as_object()
+                .unwrap(),
             "case-ref",
             &RequestCorrelation::breg_created(),
             time::OffsetDateTime::now_utc(),

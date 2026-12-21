@@ -60,7 +60,7 @@ BReg allows one active delegation per party and delegate, and refuses a second w
 The plaintext code is never stored. The current invitation holds only its SHA-256 digest until redemption or withdrawal clears it.
 
 {/* Evidence: products/platform/examples/service-previews/delegate-invitation/project/registry.yaml accessProfiles, commitGuards, requiredScopes, readableFields;
-    crates/registry-breg/src/commit_guard.rs OnOrAfter;
+    crates/registry-breg/src/commit_guard.rs guard_matches;
     products/breg/scripts/test-delegate-invitation.py compete, redemption_state, end_and_check;
     crates/registry-breg/src/problem.rs MembershipValidityOverlap. */}
 

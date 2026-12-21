@@ -64,14 +64,13 @@ Record hook declaration from `registry.yaml`:
         trigger: patched
         projection: [status, activates-at]
         when:
-          type: fields
           changed: [status]
         handler:
           type: url
           destinationId: service-events
 ```
 
-Fields in `when` (`changed`, `changedAny`, `afterEquals`) count towards event classification and cannot name encrypted fields.
+Fields in `when` (`changed`, `changedAny`, `before`, `after`) count towards event classification and cannot name encrypted fields.
 See [trigger rules](../../reference/breg-api/#events-and-webhooks).
 Use one handler per event in production (fan out behind your own gateway) and assign a new event ID for breaking payload changes.
 Omitting `transitions` on Proposal hooks subscribes to all transitions.
