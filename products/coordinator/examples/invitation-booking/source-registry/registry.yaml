@@ -248,17 +248,18 @@ actions:
     commitGuards:
       targets:
         - input: invitation
-          field: state
-          equals: issued
-        - input: invitation
-          field: acceptance-authorized
-          equals: true
-        - input: invitation
-          field: relationship-valid-through
-          currentDate: on-or-after
-        - input: invitation
-          field: expires-on
-          currentDate: on-or-after
+          when:
+            allOf:
+              - field: state
+                equals: issued
+              - field: acceptance-authorized
+                equals: true
+              - field: relationship-valid-through
+                atLeast:
+                  today: {}
+              - field: expires-on
+                atLeast:
+                  today: {}
     plan:
       type: fixed
       effects:
@@ -296,11 +297,13 @@ actions:
     commitGuards:
       targets:
         - input: invitation
-          field: state
-          equals: accepting
-        - input: invitation
-          field: acceptance-id
-          equalsFromInput: acceptance-id
+          when:
+            allOf:
+              - field: state
+                equals: accepting
+              - field: acceptance-id
+                equals:
+                  input: acceptance-id
     plan:
       type: fixed
       effects:
@@ -333,11 +336,13 @@ actions:
     commitGuards:
       targets:
         - input: invitation
-          field: state
-          equals: accepting
-        - input: invitation
-          field: acceptance-id
-          equalsFromInput: acceptance-id
+          when:
+            allOf:
+              - field: state
+                equals: accepting
+              - field: acceptance-id
+                equals:
+                  input: acceptance-id
     plan:
       type: fixed
       effects:
@@ -361,8 +366,9 @@ actions:
     commitGuards:
       targets:
         - input: invitation
-          field: state
-          equals: issued
+          when:
+            field: state
+            equals: issued
     plan:
       type: fixed
       effects:
@@ -386,11 +392,13 @@ actions:
     commitGuards:
       targets:
         - input: invitation
-          field: state
-          equals: issued
-        - input: invitation
-          field: expires-on
-          currentDate: on-or-before
+          when:
+            allOf:
+              - field: state
+                equals: issued
+              - field: expires-on
+                atMost:
+                  today: {}
     plan:
       type: fixed
       effects:

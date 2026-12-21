@@ -208,8 +208,7 @@ fn encrypted_participation_is_refused_before_targets_resolve() {
 fn preparation_requires_the_exact_guard_reference_snapshot_union() {
     let registry = fixture_with(json!([patch_effect()]), |source| {
         source["actions"]["change-target"]["inputs"].as_array_mut().unwrap().push(json!({"id":"guard-reference","type":"reference","target":"target","required":true,"classification":"internal"}));
-        source["actions"]["change-target"]["commitGuards"] =
-            json!({"targets":[{"input":"guard-reference","when":{"field":"first","equals":"changed"}}]});
+        source["actions"]["change-target"]["commitGuards"] = json!({"targets":[{"input":"guard-reference","when":{"field":"first","equals":"changed"}}]});
     });
     let input = map(json!({"one":TARGET,"value":"changed","guard-reference":OTHER_TARGET}));
     let resolved = resolve_targets(

@@ -151,8 +151,13 @@ An [encrypted field](../breg-field-encryption/) cannot use a pattern.
 Run [a schema test](../breg-journeys/#run-a-schema-test) with both valid and invalid values.
 Offline checks cannot verify PostgreSQL expressions, and generated JSON Schema and OpenAPI omit them.
 Installation checks stored patterns, but PostgreSQL first evaluates an input pattern when the Action receives a value.
-For a direct write or immediate Action that violates a stored pattern, expect `outcome: refusal`,
-`status: 409` and `problemCode: mutation.conflict`. Include both `recordType` and `fieldId` in the expectation.
+For a direct write or immediate Action that violates a stored pattern or another row-local field rule (`requiredWhen`, `allowedWhen`, `compare`, `int-range`, or `vocabulary`), expect `outcome: refusal`,
+`status: 422`, and `problemCode: field.rule-failed` with `fieldPath`, `rule`, and `constraint` (when the caller may read every field referenced by the rule).
+Reserve `409 mutation.conflict` for uniqueness, temporal non-overlap, reference, and concurrency conflicts.
+
+To make a field conditionally required or restricted, add `requiredWhen` or `allowedWhen` using the unified predicate grammar (`allOf`, `anyOf`, `not`, and leaf field tests).
+See the [predicate grammar reference](../../reference/breg-configuration/#unified-predicates) for limits and operators.
+When a field's `requiredWhen` or `allowedWhen` depends on another field, BReg evaluates the rule against the full candidate row on create, patch, and Action commit, and refuses self-references and dependency cycles at compile time.
 
 Adding a stored pattern scans existing rows under an exclusive lock.
 Changing or removing one needs a [reviewed migration](../../operate/breg-changes/#write-a-reviewed-migration-descriptor).
@@ -163,9 +168,10 @@ If activation fails, BReg stays in maintenance.
 
 {/* Evidence: crates/registry-breg/tests/native_patterns.rs;
     crates/registry-breg/tests/action_input_patterns.rs;
+    crates/registry-breg/tests/field_rules_compile.rs;
+    crates/registry-breg/tests/postgres_field_rules.rs;
     crates/registry-breg/src/compiler.rs, breg.field.encrypted-pattern-refused;
     crates/registry-bregctl/src/check.rs, breg.field.pattern-unverified-offline;
-    products/breg/acceptance/person-registration-rhai/tests/journeys.yaml, mutation.conflict;
     crates/registry-bregctl/src/lib.rs, FieldPatternExistingRows and FieldPatternSyntax. */}
 
 ## Generate business identifiers

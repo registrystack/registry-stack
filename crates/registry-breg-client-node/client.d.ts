@@ -258,6 +258,7 @@ export interface RecordProjectionOptions {
 }
 
 export interface RecordOptions extends RecordProjectionOptions {
+  includeActions?: boolean | null
 }
 
 export interface ListOptions extends RecordProjectionOptions {
@@ -266,6 +267,8 @@ export interface ListOptions extends RecordProjectionOptions {
   orderby?: string | null
   count?: boolean | null
   bbox?: BoundingBox | null
+  includeActions?: boolean | null
+  actions?: ReadonlyArray<string> | null
 }
 
 export interface CollectionOptions extends RecordProjectionOptions {
@@ -321,6 +324,7 @@ export interface RegistryRecord {
   recordId: string
   revisionId: string
   domainData: Readonly<Record<string, JsonValue>>
+  actions?: ReadonlyArray<BRegRecordActionAvailability>
   readonly [member: string]: JsonValue | undefined
 }
 
@@ -334,6 +338,7 @@ export interface RecordMetadata {
 export interface RecordEnvelope {
   data: RegistryRecord
   meta: RecordMetadata
+  actions?: ReadonlyArray<BRegRecordActionAvailability>
   '@context'?: string
 }
 
@@ -347,6 +352,7 @@ export interface RecordCollection {
   pageInfo: RecordPageInfo
   meta: RecordMetadata
   count?: SafeInteger
+  actionsChecked?: ReadonlyArray<'guards'>
   '@context'?: string
 }
 
@@ -674,11 +680,56 @@ export interface BRegActionReceipt {
   }>>
 }
 
-export type BRegActionAvailability =
-  | { readonly available: true; readonly observedRevision: number }
-  | { readonly available: false; readonly observedRevision: number; readonly reason: 'guard-not-satisfied'; readonly guardReason?: string; readonly recovery: 'none' }
-  | { readonly available: null; readonly observedRevision: number; readonly reason: 'input-required'; readonly recovery: 'correct-input'; readonly missingInputs: ReadonlyArray<string> }
-  | { readonly available: null; readonly observedRevision: null; readonly reason: 'not-disclosed'; readonly recovery: 'none' }
+export type BRegAvailabilityStage =
+  | 'authority'
+  | 'guards'
+  | 'input-rules'
+  | 'plan'
+  | 'record-rules'
+  | 'write-boundary'
+  | 'uniqueness'
+  | 'identifiers'
+  | 'attachments'
+  | 'evidence'
+
+export type BRegNotCheckedReason =
+  | 'dry-run'
+  | 'external-call'
+  | 'earlier-refusal'
+  | 'not-disclosed'
+  | 'input-required'
+
+export type BRegActionAvailabilityReason =
+  | 'guard-not-satisfied'
+  | 'input-rule-failed'
+  | 'plan-refused'
+  | 'record-rule-failed'
+  | 'outside-boundary'
+  | 'input-required'
+  | 'not-disclosed'
+  | 'external-call'
+
+export interface BRegActionAvailability {
+  readonly available: boolean | null
+  readonly reason?: BRegActionAvailabilityReason
+  readonly code?: string
+  readonly label?: string
+  readonly observedRevision: number | null
+  readonly checked: ReadonlyArray<BRegAvailabilityStage>
+  readonly notChecked: Readonly<Partial<Record<BRegAvailabilityStage, BRegNotCheckedReason>>>
+  readonly missingInputs?: ReadonlyArray<string>
+}
+
+export interface BRegRecordActionAvailability {
+  readonly action: string
+  readonly kind: 'immediate' | 'proposal'
+  readonly availability: BRegActionAvailability | {
+    readonly available: boolean | null
+    readonly reason?: 'guard-not-satisfied' | 'input-required' | 'not-disclosed'
+    readonly code?: string
+    readonly label?: string
+  }
+}
 
 export interface BRegBatchCreateItem {
   readonly operation: 'create'
@@ -953,6 +1004,14 @@ export type BRegConstraintViolation = {
   readonly field: string
 })
 
+export interface BRegFieldRuleConstraint {
+  readonly recordType: string
+  readonly constraintId: string
+  readonly field?: string
+  readonly left?: string
+  readonly right?: string
+}
+
 export interface BaseRegistryClientFailure extends Error {
   readonly kind: string
   readonly code?: string
@@ -962,6 +1021,8 @@ export interface BaseRegistryClientFailure extends Error {
   readonly guardReason?: string
   readonly fieldPath?: string
   readonly constraint?: BRegConstraintViolation
+  readonly rule?: string
+  readonly fieldRuleConstraint?: BRegFieldRuleConstraint
   readonly status?: number
   readonly traceId?: string
   readonly transportKind?: string
@@ -991,6 +1052,8 @@ export declare class BaseRegistryClientError extends Error implements BaseRegist
   readonly guardReason?: string
   readonly fieldPath?: string
   readonly constraint?: BRegConstraintViolation
+  readonly rule?: string
+  readonly fieldRuleConstraint?: BRegFieldRuleConstraint
   readonly status?: number
   readonly traceId?: string
   readonly transportKind?: string

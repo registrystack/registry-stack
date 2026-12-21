@@ -5910,8 +5910,8 @@ pub enum ConstraintSource {
 registry_platform_yaml::tagged_union!(ConstraintSource);
 serialize_tagged_union!(ConstraintSource, tag = "type");
 
-    // Removed legacy UniqueWhenPredicate and DisclosureWhenPredicate enums;
-    // replaced by registry_platform_predicate::PredicateExpr (#3522).
+// Removed legacy UniqueWhenPredicate and DisclosureWhenPredicate enums;
+// replaced by registry_platform_predicate::PredicateExpr (#3522).
 
 /// What a matching disclosure condition withholds from a profile it does not
 /// exempt.
@@ -7568,7 +7568,8 @@ fn normalize_sealed_populations(value: &mut Value) -> bool {
     let Some(root) = value.as_object_mut() else {
         return false;
     };
-    let mut api_to_id = std::collections::BTreeMap::<String, std::collections::BTreeMap<String, String>>::new();
+    let mut api_to_id =
+        std::collections::BTreeMap::<String, std::collections::BTreeMap<String, String>>::new();
     if let Some(entities) = root.get("recordTypes").and_then(Value::as_object) {
         for (entity_id, entity) in entities {
             let mut map = std::collections::BTreeMap::new();
@@ -7600,7 +7601,10 @@ fn normalize_sealed_populations(value: &mut Value) -> bool {
         }
     }
     let mut translated = false;
-    if let Some(datasets) = root.get_mut("statisticalDatasets").and_then(Value::as_object_mut) {
+    if let Some(datasets) = root
+        .get_mut("statisticalDatasets")
+        .and_then(Value::as_object_mut)
+    {
         for dataset in datasets.values_mut() {
             let Some(obj) = dataset.as_object_mut() else {
                 continue;
@@ -7610,7 +7614,11 @@ fn normalize_sealed_populations(value: &mut Value) -> bool {
                 .or_else(|| obj.get("unit"))
                 .and_then(Value::as_str)
                 .map(str::to_owned);
-            let Some(pop_str) = obj.get("population").and_then(Value::as_str).map(str::to_owned) else {
+            let Some(pop_str) = obj
+                .get("population")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+            else {
                 continue;
             };
             if let Ok(mut expr) = registry_platform_predicate::parse_filter(&pop_str) {

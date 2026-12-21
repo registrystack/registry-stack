@@ -1955,7 +1955,10 @@ async fn reading_earlier_definition_serves_stored_bytes_legacy_flat_upgrades_and
     assert_eq!(d1_series_resp.status(), StatusCode::OK);
     let d1_series = body_json(d1_series_resp).await;
     assert_eq!(d1_series["dataset"]["definitionDigest"], d1_digest);
-    assert_eq!(d1_series["dataset"]["population"], r#"{"field":"code","isNull":false}"#);
+    assert_eq!(
+        d1_series["dataset"]["population"],
+        r#"{"field":"code","isNull":false}"#
+    );
     assert_eq!(
         d1_series["disclosure"]["contributor"],
         json!({"type": "each-record"})

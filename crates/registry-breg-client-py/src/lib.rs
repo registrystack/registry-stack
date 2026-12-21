@@ -61,6 +61,8 @@ struct MappedError {
     guard_reason: Option<String>,
     field_path: Option<String>,
     constraint: Option<Box<breg_client_sdk::BRegConstraintViolation>>,
+    rule: Option<String>,
+    field_rule_constraint: Option<Box<breg_client_sdk::BRegFieldRuleConstraint>>,
     status: Option<u16>,
     trace_id: Option<String>,
     transport_kind: Option<&'static str>,
@@ -107,6 +109,16 @@ fn to_py_err(py: Python<'_>, mapped: MappedError) -> PyErr {
             "constraint",
             serialize_to_python(py, &mapped.constraint)
                 .expect("bounded constraint identifiers convert to Python"),
+        )
+        .expect("fresh exception accepts attributes");
+    instance
+        .setattr("rule", mapped.rule)
+        .expect("fresh exception accepts attributes");
+    instance
+        .setattr(
+            "field_rule_constraint",
+            serialize_to_python(py, &mapped.field_rule_constraint)
+                .expect("bounded field-rule constraint identifiers convert to Python"),
         )
         .expect("fresh exception accepts attributes");
     instance
@@ -161,6 +173,8 @@ fn sdk_error(py: Python<'_>, error: RustClientError) -> PyErr {
     mapped.guard_reason = error.guard_reason().map(str::to_owned);
     mapped.field_path = error.field_path().map(|value| value.as_str().to_owned());
     mapped.constraint = error.constraint().cloned().map(Box::new);
+    mapped.rule = error.rule().map(str::to_owned);
+    mapped.field_rule_constraint = error.field_rule_constraint().cloned().map(Box::new);
     mapped.trace_id = error.trace_id().map(|value| value.as_str().to_owned());
     match error {
         RustClientError::Token(error) => return token_error(py, error),
@@ -339,9 +353,17 @@ fn list_request(
     orderby: Option<String>,
     count: Option<bool>,
     bbox: Option<(String, String, String, String)>,
+    include_actions: bool,
+    actions: Option<Vec<String>>,
 ) -> PyResult<BRegListRequest> {
-    let mut request =
-        BRegListRequest::default().options(record_options(py, select, access_profile, format)?);
+    let mut request = BRegListRequest::default().options(
+        record_options(py, select, access_profile, format)?.include_actions(include_actions),
+    );
+    if let Some(value) = actions {
+        request = request
+            .actions(value)
+            .map_err(|error| invalid(py, error.to_string()))?;
+    }
     if let Some(value) = limit {
         request = request
             .limit(value)
@@ -2303,7 +2325,7 @@ impl BaseRegistryClient {
         raw_value(py, &value.value, &value.metadata)
     }
 
-    #[pyo3(signature = (record_route, record_id, *, select=None, access_profile=None, format="json"))]
+    #[pyo3(signature = (record_route, record_id, *, select=None, access_profile=None, format="json", include_actions=false))]
     #[allow(clippy::too_many_arguments)]
     fn get_record<'py>(
         &self,
@@ -2313,8 +2335,10 @@ impl BaseRegistryClient {
         select: Option<Vec<String>>,
         access_profile: Option<String>,
         format: &str,
+        include_actions: bool,
     ) -> PyResult<Bound<'py, PyAny>> {
-        let options = record_options(py, select, access_profile, format)?;
+        let options =
+            record_options(py, select, access_profile, format)?.include_actions(include_actions);
         let value = py
             .detach(|| {
                 self.runtime
@@ -2513,7 +2537,7 @@ impl BaseRegistryClient {
         raw_value(py, &value.value, &value.metadata)
     }
 
-    #[pyo3(signature = (record_route, *, limit=None, select=None, access_profile=None, format="json", filter=None, orderby=None, count=None, bbox=None))]
+    #[pyo3(signature = (record_route, *, limit=None, select=None, access_profile=None, format="json", filter=None, orderby=None, count=None, bbox=None, include_actions=false, actions=None))]
     #[allow(clippy::too_many_arguments)]
     fn list_records<'py>(
         &self,
@@ -2527,6 +2551,8 @@ impl BaseRegistryClient {
         orderby: Option<String>,
         count: Option<bool>,
         bbox: Option<(String, String, String, String)>,
+        include_actions: bool,
+        actions: Option<Vec<String>>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let request = list_request(
             py,
@@ -2538,6 +2564,8 @@ impl BaseRegistryClient {
             orderby,
             count,
             bbox,
+            include_actions,
+            actions,
         )?;
         let value = py
             .detach(|| {

@@ -79,6 +79,20 @@ A service calls [`POST /v1/mandate-checks`](../mandate-checks/) to check whether
     crates/registry-breg/tests/runtime_config.rs, mandate_project(), check_refuses_mandate_checks_without_a_call_context_key
     and call_context_loads_the_mounted_session_key_set_only_at_startup. */}
 
+## Unified predicates
+
+BReg uses one product-neutral predicate grammar across `commitGuards.targets[].when`, Evidence `when`, `disclosureConditions`, `unique` partial predicates, Record and Proposal hooks, timers, statistical dataset populations, Record field rules (`requiredWhen`, `allowedWhen`), Action input rules, and caller `$filter` queries.
+
+- **Structure:** each predicate is either a connective (`allOf`, `anyOf`, or `not`) or a leaf test naming `field` (or `output` for Evidence `when`) and one operator: `equals`, `in`, `isNull`, `atLeast`, `atMost`, `lessThan`, or `greaterThan`. Caller `$filter` also accepts `startswith` and `contains`.
+- **Operands:** bare scalars (boolean, integer, or string) are literals. `{input: <id>}` compares against an Action input (permitted in commit guards and Evidence `when`). `{today: {}}`, `{today: {offsetDays: n}}` (`-365000..365000`), and `{today: {offsetMonths: n}}` (`-12000..12000`) compare against the registry-local date (permitted in commit guards and Action input rules).
+- **Authored limits:** at most 16 leaf tests (`predicate.too-many-leaves`), connective depth at most 3 (`predicate.too-deep`), `allOf` and `anyOf` groups of 2 to 16 members (`predicate.group-size`), and `in` lists of 1 to 32 distinct values (`predicate.in-size`). Double negation and `not` over `isNull` are refused (`predicate.negation-redundant`).
+- **Reserved operator:** `within` is parsed only to emit `predicate.test-reserved` at the authored path and is omitted from generated JSON Schema.
+- **Conditional field and input rules:** `requiredWhen` and `allowedWhen` govern when a Record field or Action input must be set or may be set. Self-references (`breg.field-rule.self-reference`) and dependency cycles (`breg.field-rule.cycle`) are refused at compile time. Encrypted fields are refused in predicates except timer `when`, Action input rules, and Evidence `when`. Derived fields are refused in `unique`, Record field rules, disclosure conditions, and timer `when`.
+- **Manifest forms:** `visibleWhen` is removed from Manifest forms.
+
+{/* Evidence: crates/registry-platform-predicate/src/ast.rs, MAX_LEAVES, MAX_CONNECTIVE_DEPTH, MIN_GROUP_SIZE, MAX_GROUP_SIZE, MIN_IN_VALUES, MAX_IN_VALUES, FieldOperator::Within;
+    crates/registry-breg/src/predicate/site.rs, BregSite, check_field_rule_cycles. */}
+
 ## Authored values, display, and indexes
 
 - **Inspect defaults:** `bregctl --format json explain model <project>` emits `authoring.documents` with `bindings` (`explanationPointer` to `sourcePointer`) and `authoredPaths` so tools can distinguish authored values from defaults or fallback `apiName` Action labels.

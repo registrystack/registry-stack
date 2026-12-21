@@ -2522,13 +2522,7 @@ pub fn new_or_changed_field_rules(
             .iter()
             .map(|sf| (sf.logical.id.as_str(), sf.logical.api_name.as_str()))
             .collect();
-        let field_name = |id: &str| {
-            api_names
-                .get(id)
-                .copied()
-                .unwrap_or(id)
-                .to_owned()
-        };
+        let field_name = |id: &str| api_names.get(id).copied().unwrap_or(id).to_owned();
         for (field_id, field) in &entity.fields {
             let prev_field = prev_entity.and_then(|pe| pe.fields.get(field_id));
             let api_name = field_name(field_id);
@@ -2552,13 +2546,9 @@ pub fn new_or_changed_field_rules(
                 if prev_rule == Some(expr) {
                     continue;
                 }
-                let check_sql = crate::generated_ddl::field_rule_check_sql(
-                    entity,
-                    field,
-                    required_when,
-                    expr,
-                )
-                .map_err(|_| MigrationError::PackageBinding)?;
+                let check_sql =
+                    crate::generated_ddl::field_rule_check_sql(entity, field, required_when, expr)
+                        .map_err(|_| MigrationError::PackageBinding)?;
                 let violation_filter = crate::predicate::sql::render_field_rule_violation_filter(
                     expr,
                     &api_name,
@@ -2620,37 +2610,44 @@ async fn inspect_field_rule_impacts(
     let mut queryable = Vec::with_capacity(entries.len());
     let mut tables_to_lift = std::collections::BTreeSet::new();
     for entry in &entries {
-        let can_query = predecessor.entities.get(&entry.entity_id).is_some_and(|prev_entity| {
-            let cand_entity = &candidate.entities()[&entry.entity_id];
-            let cand_field = &cand_entity.fields[&entry.field_id];
-            let governed_ok = prev_entity.fields.get(&entry.field_id).is_some_and(|pf| {
-                pf.physical_name == cand_field.physical_name
-                    && pf.field_type == cand_field.field_type
-                    && pf.encryption.is_some() == cand_field.encryption.is_some()
-            });
-            if !governed_ok {
-                return false;
-            }
-            let rule_expr = if entry.kind == "required-when" {
-                cand_field.required_when.as_ref()
-            } else {
-                cand_field.allowed_when.as_ref()
-            };
-            let mut referenced = std::collections::BTreeSet::new();
-            if let Some(expr) = rule_expr {
-                collect_predicate_fields(expr, &mut referenced);
-            }
-            referenced.iter().all(|id| {
-                prev_entity.fields.get(id).is_some_and(|pf| {
-                    let cf = &cand_entity.fields[id];
-                    pf.physical_name == cf.physical_name
-                        && pf.field_type == cf.field_type
-                        && pf.encryption.is_some() == cf.encryption.is_some()
+        let can_query = predecessor
+            .entities
+            .get(&entry.entity_id)
+            .is_some_and(|prev_entity| {
+                let cand_entity = &candidate.entities()[&entry.entity_id];
+                let cand_field = &cand_entity.fields[&entry.field_id];
+                let governed_ok = prev_entity.fields.get(&entry.field_id).is_some_and(|pf| {
+                    pf.physical_name == cand_field.physical_name
+                        && pf.field_type == cand_field.field_type
+                        && pf.encryption.is_some() == cand_field.encryption.is_some()
+                });
+                if !governed_ok {
+                    return false;
+                }
+                let rule_expr = if entry.kind == "required-when" {
+                    cand_field.required_when.as_ref()
+                } else {
+                    cand_field.allowed_when.as_ref()
+                };
+                let mut referenced = std::collections::BTreeSet::new();
+                if let Some(expr) = rule_expr {
+                    collect_predicate_fields(expr, &mut referenced);
+                }
+                referenced.iter().all(|id| {
+                    prev_entity.fields.get(id).is_some_and(|pf| {
+                        let cf = &cand_entity.fields[id];
+                        pf.physical_name == cf.physical_name
+                            && pf.field_type == cf.field_type
+                            && pf.encryption.is_some() == cf.encryption.is_some()
+                    })
                 })
-            })
-        });
+            });
         if can_query {
-            tables_to_lift.insert(predecessor.entities[&entry.entity_id].physical_table.clone());
+            tables_to_lift.insert(
+                predecessor.entities[&entry.entity_id]
+                    .physical_table
+                    .clone(),
+            );
         }
         queryable.push(can_query);
     }
@@ -2698,17 +2695,19 @@ async fn inspect_field_rule_impacts(
             .map_err(|error| named_refusal(error).unwrap_or(MigrationError::ApplyFailed))?;
         for (entry, can_query) in entries.into_iter().zip(queryable) {
             let violating_rows = if can_query {
-                let table = SqlIdentifier::parse(&predecessor.entities[&entry.entity_id].physical_table)
-                    .map_err(|error| named_refusal(error).unwrap_or(MigrationError::ApplyFailed))?;
+                let table =
+                    SqlIdentifier::parse(&predecessor.entities[&entry.entity_id].physical_table)
+                        .map_err(|error| {
+                            named_refusal(error).unwrap_or(MigrationError::ApplyFailed)
+                        })?;
                 let sql = format!(
                     "SELECT count(*)::bigint FROM registry_data.{} WHERE NOT ({})",
                     table.quoted(),
                     entry.check_sql
                 );
-                let row = transaction
-                    .query_one(&sql, &[])
-                    .await
-                    .map_err(|error| named_refusal(error.into()).unwrap_or(MigrationError::ApplyFailed))?;
+                let row = transaction.query_one(&sql, &[]).await.map_err(|error| {
+                    named_refusal(error.into()).unwrap_or(MigrationError::ApplyFailed)
+                })?;
                 let count: i64 = row.get(0);
                 Some(u64::try_from(count).unwrap_or(0))
             } else {

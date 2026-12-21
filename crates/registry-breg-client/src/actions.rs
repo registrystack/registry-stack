@@ -102,13 +102,15 @@ impl fmt::Debug for BRegActionAvailabilityRequest {
 #[serde(rename_all = "camelCase")]
 pub struct BRegActionAvailability {
     available: Option<bool>,
-    observed_revision: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     reason: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    guard_reason: Option<String>,
+    code: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    recovery: Option<String>,
+    label: Option<String>,
+    observed_revision: Option<u64>,
+    checked: Vec<String>,
+    not_checked: BTreeMap<String, String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     missing_inputs: Option<Vec<String>>,
 }
@@ -120,23 +122,35 @@ impl BRegActionAvailability {
     }
 
     #[must_use]
+    pub fn reason(&self) -> Option<&str> {
+        self.reason.as_deref()
+    }
+
+    /// Disclosed guard reason or plan refusal code when unavailable.
+    #[must_use]
+    pub fn code(&self) -> Option<&str> {
+        self.code.as_deref()
+    }
+
+    /// Authored label paired with [`Self::code`], when disclosed.
+    #[must_use]
+    pub fn label(&self) -> Option<&str> {
+        self.label.as_deref()
+    }
+
+    #[must_use]
     pub const fn observed_revision(&self) -> Option<u64> {
         self.observed_revision
     }
 
     #[must_use]
-    pub fn reason(&self) -> Option<&str> {
-        self.reason.as_deref()
-    }
-
-    /// Authored copy key disclosed only with readable guard and boundary facts.
-    pub fn guard_reason(&self) -> Option<&str> {
-        self.guard_reason.as_deref()
+    pub fn checked(&self) -> &[String] {
+        &self.checked
     }
 
     #[must_use]
-    pub fn recovery(&self) -> Option<&str> {
-        self.recovery.as_deref()
+    pub fn not_checked(&self) -> &BTreeMap<String, String> {
+        &self.not_checked
     }
 
     #[must_use]
@@ -837,6 +851,29 @@ fn validate_availability_inputs(
     Ok(())
 }
 
+fn valid_availability_stage(stage: &str) -> bool {
+    matches!(
+        stage,
+        "authority"
+            | "guards"
+            | "input-rules"
+            | "plan"
+            | "record-rules"
+            | "write-boundary"
+            | "uniqueness"
+            | "identifiers"
+            | "attachments"
+            | "evidence"
+    )
+}
+
+fn valid_not_checked_reason(reason: &str) -> bool {
+    matches!(
+        reason,
+        "dry-run" | "external-call" | "earlier-refusal" | "not-disclosed" | "input-required"
+    )
+}
+
 fn decode_availability(
     bytes: &[u8],
     action: &BRegActionBinding,
@@ -849,6 +886,12 @@ fn decode_availability(
         .get("availability")
         .and_then(Value::as_object)
         .ok_or(BRegActionError::InvalidResponse)?;
+    if availability.contains_key("guardReason")
+        || availability.contains_key("guardLabel")
+        || availability.contains_key("recovery")
+    {
+        return Err(BRegActionError::InvalidResponse);
+    }
     let available = match availability.get("available") {
         Some(Value::Bool(value)) => Some(*value),
         Some(Value::Null) => None,
@@ -870,11 +913,40 @@ fn decode_availability(
         Some(_) => Err(BRegActionError::InvalidResponse),
     };
     let reason = optional_string("reason")?;
-    let guard_reason = optional_string("guardReason")?;
-    // An authored label rides only beside its reason. Like every refusal
-    // text it is bounded and never retained.
-    let guard_label = optional_string("guardLabel")?;
-    let recovery = optional_string("recovery")?;
+    let code = optional_string("code")?;
+    let label = optional_string("label")?;
+    let checked = availability
+        .get("checked")
+        .and_then(Value::as_array)
+        .ok_or(BRegActionError::InvalidResponse)?
+        .iter()
+        .map(|value| {
+            value
+                .as_str()
+                .filter(|stage| valid_availability_stage(stage))
+                .map(str::to_owned)
+                .ok_or(BRegActionError::InvalidResponse)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    if checked.iter().collect::<BTreeSet<_>>().len() != checked.len() {
+        return Err(BRegActionError::InvalidResponse);
+    }
+    let not_checked = availability
+        .get("notChecked")
+        .and_then(Value::as_object)
+        .ok_or(BRegActionError::InvalidResponse)?
+        .iter()
+        .map(|(stage, value)| {
+            let reason = value
+                .as_str()
+                .filter(|reason| valid_not_checked_reason(reason))
+                .ok_or(BRegActionError::InvalidResponse)?;
+            if !valid_availability_stage(stage) {
+                return Err(BRegActionError::InvalidResponse);
+            }
+            Ok((stage.clone(), reason.to_owned()))
+        })
+        .collect::<Result<BTreeMap<_, _>, _>>()?;
     let missing_inputs = availability
         .get("missingInputs")
         .map(|value| {
@@ -891,16 +963,34 @@ fn decode_availability(
                 .collect::<Result<Vec<_>, _>>()
         })
         .transpose()?;
+    let valid_code = match (reason.as_deref(), code.as_deref()) {
+        (_, None) => true,
+        (Some("guard-not-satisfied"), Some(value)) => crate::error::valid_guard_reason(value),
+        (Some("plan-refused"), Some(value)) => {
+            crate::error::BRegRefusalCode::parse(value).is_some()
+        }
+        _ => false,
+    };
+    let valid_label = label
+        .as_deref()
+        .is_none_or(|value| code.is_some() && crate::error::bounded_refusal_label(value));
     let valid = match (
         available,
         observed_revision,
         reason.as_deref(),
-        recovery.as_deref(),
         missing_inputs.as_deref(),
     ) {
-        (Some(true), Some(_), None, None, None) => true,
-        (Some(false), Some(_), Some("guard-not-satisfied"), Some("none"), None) => true,
-        (None, Some(_), Some("input-required"), Some("correct-input"), Some(missing)) => {
+        (Some(true), Some(_), None, None) => code.is_none() && label.is_none(),
+        (
+            Some(false),
+            Some(_),
+            Some(
+                "guard-not-satisfied" | "input-rule-failed" | "plan-refused" | "record-rule-failed",
+            ),
+            None,
+        ) => true,
+        (Some(false), _, Some("outside-boundary"), None) => true,
+        (None, Some(_), Some("input-required"), Some(missing)) => {
             let unique = missing.iter().collect::<BTreeSet<_>>();
             !missing.is_empty()
                 && unique.len() == missing.len()
@@ -909,25 +999,21 @@ fn decode_availability(
                         && action.inputs().iter().any(|input| input.api_name() == name)
                 })
         }
-        (None, None, Some("not-disclosed"), Some("none"), None) => true,
+        (None, _, Some("not-disclosed"), None) => code.is_none() && label.is_none(),
+        (None, Some(_), Some("external-call"), None) => true,
         _ => false,
     };
-    if !valid
-        || guard_reason.as_deref().is_some_and(|reason| {
-            available != Some(false) || !crate::error::valid_guard_reason(reason)
-        })
-        || guard_label.as_deref().is_some_and(|label| {
-            guard_reason.is_none() || !crate::error::bounded_refusal_label(label)
-        })
-    {
+    if !valid || !valid_code || !valid_label {
         return Err(BRegActionError::InvalidResponse);
     }
     Ok(BRegActionAvailability {
         available,
-        observed_revision,
         reason,
-        guard_reason,
-        recovery,
+        code,
+        label,
+        observed_revision,
+        checked,
+        not_checked,
         missing_inputs,
     })
 }
@@ -1617,23 +1703,23 @@ mod tests {
 
         let cases = [
             (
-                json!({"availability":{"available":true,"observedRevision":3}}),
+                json!({"availability":{"available":true,"observedRevision":3,"checked":["authority","plan"],"notChecked":{}}}),
                 Some(true),
             ),
             (
-                json!({"availability":{"available":true,"observedRevision":i64::MAX}}),
+                json!({"availability":{"available":true,"observedRevision":i64::MAX,"checked":["authority","plan"],"notChecked":{}}}),
                 Some(true),
             ),
             (
-                json!({"availability":{"available":false,"observedRevision":3,"reason":"guard-not-satisfied","recovery":"none"}}),
+                json!({"availability":{"available":false,"observedRevision":3,"reason":"guard-not-satisfied","checked":["authority","guards"],"notChecked":{"plan":"earlier-refusal"}}}),
                 Some(false),
             ),
             (
-                json!({"availability":{"available":null,"observedRevision":3,"reason":"input-required","recovery":"correct-input","missingInputs":["label"]}}),
+                json!({"availability":{"available":null,"observedRevision":3,"reason":"input-required","missingInputs":["label"],"checked":["authority"],"notChecked":{"plan":"input-required"}}}),
                 None,
             ),
             (
-                json!({"availability":{"available":null,"observedRevision":null,"reason":"not-disclosed","recovery":"none"}}),
+                json!({"availability":{"available":null,"observedRevision":null,"reason":"not-disclosed","checked":["authority"],"notChecked":{"guards":"not-disclosed"}}}),
                 None,
             ),
         ];
@@ -1647,13 +1733,14 @@ mod tests {
             assert_eq!(decoded.available(), expected);
         }
         for invalid in [
-            json!({"availability":{"available":true,"observedRevision":0}}),
-            json!({"availability":{"available":true,"observedRevision":u64::MAX}}),
-            json!({"availability":{"available":false,"observedRevision":3,"reason":"other","recovery":"none"}}),
-            json!({"availability":{"available":null,"observedRevision":3,"reason":"input-required","recovery":"correct-input","missingInputs":[]}}),
-            json!({"availability":{"available":null,"observedRevision":3,"reason":"input-required","recovery":"correct-input","missingInputs":["label","label"]}}),
-            json!({"availability":{"available":null,"observedRevision":3,"reason":"input-required","recovery":"correct-input","missingInputs":["targetId"]}}),
-            json!({"availability":{"available":null,"observedRevision":null,"reason":"not-disclosed","recovery":"none","missingInputs":[]}}),
+            json!({"availability":{"available":true,"observedRevision":0,"checked":["authority"],"notChecked":{}}}),
+            json!({"availability":{"available":true,"observedRevision":u64::MAX,"checked":["authority"],"notChecked":{}}}),
+            json!({"availability":{"available":false,"observedRevision":3,"reason":"other","checked":["authority"],"notChecked":{}}}),
+            json!({"availability":{"available":false,"observedRevision":3,"reason":"guard-not-satisfied","recovery":"none","checked":["authority"],"notChecked":{}}}),
+            json!({"availability":{"available":null,"observedRevision":3,"reason":"input-required","missingInputs":[],"checked":["authority"],"notChecked":{}}}),
+            json!({"availability":{"available":null,"observedRevision":3,"reason":"input-required","missingInputs":["label","label"],"checked":["authority"],"notChecked":{}}}),
+            json!({"availability":{"available":null,"observedRevision":3,"reason":"input-required","missingInputs":["targetId"],"checked":["authority"],"notChecked":{}}}),
+            json!({"availability":{"available":null,"observedRevision":null,"reason":"not-disclosed","missingInputs":[],"checked":["authority"],"notChecked":{}}}),
         ] {
             assert!(decode_availability(
                 &serde_json::to_vec(&invalid).unwrap(),

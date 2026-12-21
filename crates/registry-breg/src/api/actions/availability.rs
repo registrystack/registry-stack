@@ -16,8 +16,8 @@ use crate::model::{
     CompiledPlanMutation, CompiledPlanTargetBinding, CompiledPlanValue, DisclosureWithhold,
 };
 use crate::postgres::availability::{
-    begin_availability_read_transaction, check_candidate_record_rules_readonly,
-    is_non_jsonb_field, observe_target_guards_and_row, AvailabilityReadError,
+    begin_availability_read_transaction, check_candidate_record_rules_readonly, is_non_jsonb_field,
+    observe_target_guards_and_row, AvailabilityReadError,
 };
 use crate::postgres::{ActionClaimContext, ActionTargetMembershipObservation, ClaimContext};
 
@@ -383,12 +383,15 @@ fn find_target_input_for_entity(action: &CompiledAction, entity_id: &str) -> Opt
             return Some(guard.input.clone());
         }
     }
-    action.inputs.iter().find_map(|input| match &input.field_type {
-        FieldTypeSource::Reference { target, .. } if target == entity_id => {
-            Some(input.id.clone())
-        }
-        _ => None,
-    })
+    action
+        .inputs
+        .iter()
+        .find_map(|input| match &input.field_type {
+            FieldTypeSource::Reference { target, .. } if target == entity_id => {
+                Some(input.id.clone())
+            }
+            _ => None,
+        })
 }
 
 fn action_has_input_rules(action: &CompiledAction) -> bool {
@@ -471,9 +474,10 @@ fn action_has_identifiers(
                 }
                 CompiledPlanTargetBinding::Existing { .. } => {
                     effect.mutations.iter().any(|mutation| match mutation {
-                        CompiledPlanMutation::Set { field, .. } => {
-                            entity.fields.get(field).is_some_and(|f| f.generate.is_some())
-                        }
+                        CompiledPlanMutation::Set { field, .. } => entity
+                            .fields
+                            .get(field)
+                            .is_some_and(|f| f.generate.is_some()),
                         CompiledPlanMutation::Clear { .. } => false,
                     })
                 }
@@ -1100,11 +1104,7 @@ async fn evaluate_stages_readonly(
                 NotCheckedReason::InputRequired,
             );
         }
-        if action_has_write_boundary(
-            &action.context,
-            entity,
-            action.context.selected_profile(),
-        ) {
+        if action_has_write_boundary(&action.context, entity, action.context.selected_profile()) {
             not_checked.insert(
                 AvailabilityStage::WriteBoundary,
                 NotCheckedReason::InputRequired,
@@ -1214,11 +1214,8 @@ async fn evaluate_stages_readonly(
                     NotCheckedReason::EarlierRefusal,
                 );
             }
-            if action_has_write_boundary(
-                &action.context,
-                entity,
-                action.context.selected_profile(),
-            ) {
+            if action_has_write_boundary(&action.context, entity, action.context.selected_profile())
+            {
                 not_checked.insert(
                     AvailabilityStage::WriteBoundary,
                     NotCheckedReason::EarlierRefusal,
@@ -1252,11 +1249,8 @@ async fn evaluate_stages_readonly(
                     NotCheckedReason::ExternalCall,
                 );
             }
-            if action_has_write_boundary(
-                &action.context,
-                entity,
-                action.context.selected_profile(),
-            ) {
+            if action_has_write_boundary(&action.context, entity, action.context.selected_profile())
+            {
                 not_checked.insert(
                     AvailabilityStage::WriteBoundary,
                     NotCheckedReason::ExternalCall,
@@ -1299,7 +1293,13 @@ async fn evaluate_stages_readonly(
             CompiledPlanTargetBinding::Create => (Map::new(), BTreeMap::new()),
             CompiledPlanTargetBinding::Existing { .. } => continue,
         };
-        apply_effect_mutations(target_entity, &effect.mutations, input, &mut after_map, &mut non_jsonb_presence);
+        apply_effect_mutations(
+            target_entity,
+            &effect.mutations,
+            input,
+            &mut after_map,
+            &mut non_jsonb_presence,
+        );
         if entity_has_record_rules(target_entity) {
             checked_any_record_rules = true;
             let violated = check_candidate_record_rules_readonly(
@@ -1362,9 +1362,10 @@ async fn evaluate_stages_readonly(
             boundaries,
         )
         .map_err(|_| AvailabilityReadError::Unavailable)?;
-        let disclosure_withholds = crate::disclosure::plan(entity, action.context.selected_profile())
-            .withholds_record(after_map)
-            .map_err(|_| AvailabilityReadError::Unavailable)?;
+        let disclosure_withholds =
+            crate::disclosure::plan(entity, action.context.selected_profile())
+                .withholds_record(after_map)
+                .map_err(|_| AvailabilityReadError::Unavailable)?;
         if !boundary_ok || disclosure_withholds {
             populate_never_run_stages(
                 &service.registry,

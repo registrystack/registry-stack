@@ -61,8 +61,12 @@ impl CompiledField {
         &self,
     ) -> impl Iterator<Item = (&'static str, &registry_platform_predicate::PredicateExpr)> {
         [
-            self.required_when.as_ref().map(|expr| ("required-when", expr)),
-            self.allowed_when.as_ref().map(|expr| ("allowed-when", expr)),
+            self.required_when
+                .as_ref()
+                .map(|expr| ("required-when", expr)),
+            self.allowed_when
+                .as_ref()
+                .map(|expr| ("allowed-when", expr)),
         ]
         .into_iter()
         .flatten()
@@ -1392,14 +1396,13 @@ pub(crate) fn leading_field_indexed_for_list_finding(
     indexes: &BTreeMap<String, Vec<String>>,
     constraints: &BTreeMap<String, crate::contract::ConstraintSource>,
 ) -> bool {
-    leading_field_indexed(field, indexes, constraints)
-        || constraints.values().any(|constraint| {
-            matches!(
-                constraint,
-                crate::contract::ConstraintSource::Unique { fields, active_only: true, when: None, .. }
-                    if fields.first().is_some_and(|first| first == field)
-            )
-        })
+    leading_field_indexed(field, indexes, constraints) || constraints.values().any(|constraint| {
+        matches!(
+            constraint,
+            crate::contract::ConstraintSource::Unique { fields, active_only: true, when: None, .. }
+                if fields.first().is_some_and(|first| first == field)
+        )
+    })
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]

@@ -301,9 +301,7 @@ impl<'de> Deserialize<'de> for Operand {
                         Operand::Today(offset)
                     }
                     _ => {
-                        return Err(de::Error::custom(
-                            "expected operand key `input` or `today`",
-                        ));
+                        return Err(de::Error::custom("expected operand key `input` or `today`"));
                     }
                 };
                 if map.next_key::<String>()?.is_some() {
@@ -604,11 +602,7 @@ impl PredicateExpr {
 
     /// Validate authored structural limits (depth, leaves, group sizes, `in`
     /// sizes, redundant negation) and report diagnostics with exact paths.
-    pub fn validate_authored_limits(
-        &self,
-        base_path: &str,
-        errors: &mut Vec<PredicateDiagnostic>,
-    ) {
+    pub fn validate_authored_limits(&self, base_path: &str, errors: &mut Vec<PredicateDiagnostic>) {
         let mut leaves = 0usize;
         validate_node(self, base_path, 0, &mut leaves, errors);
         if leaves > MAX_LEAVES {
@@ -656,7 +650,13 @@ fn validate_node(
                 ));
             }
             for (idx, item) in items.iter().enumerate() {
-                validate_node(item, &join_index(&group_path, idx), next_depth, leaves, errors);
+                validate_node(
+                    item,
+                    &join_index(&group_path, idx),
+                    next_depth,
+                    leaves,
+                    errors,
+                );
             }
         }
         PredicateExpr::Not(inner) => {
@@ -1161,13 +1161,16 @@ fn parse_operand_value(value: &Value, path: &str) -> Result<Operand, PredicateDi
             let p = join_key(&join_key(path, "today"), k);
             match k.as_str() {
                 "offsetDays" => {
-                    let n = v.as_i64().and_then(|n| i32::try_from(n).ok()).ok_or_else(|| {
-                        PredicateDiagnostic::new(
-                            "predicate.literal-type",
-                            &p,
-                            "`offsetDays` must be an integer between -365000 and 365000",
-                        )
-                    })?;
+                    let n = v
+                        .as_i64()
+                        .and_then(|n| i32::try_from(n).ok())
+                        .ok_or_else(|| {
+                            PredicateDiagnostic::new(
+                                "predicate.literal-type",
+                                &p,
+                                "`offsetDays` must be an integer between -365000 and 365000",
+                            )
+                        })?;
                     if !(MIN_TODAY_OFFSET_DAYS..=MAX_TODAY_OFFSET_DAYS).contains(&n) {
                         return Err(PredicateDiagnostic::new(
                             "predicate.literal-type",
@@ -1178,13 +1181,16 @@ fn parse_operand_value(value: &Value, path: &str) -> Result<Operand, PredicateDi
                     offset_days = Some(n);
                 }
                 "offsetMonths" => {
-                    let n = v.as_i64().and_then(|n| i32::try_from(n).ok()).ok_or_else(|| {
-                        PredicateDiagnostic::new(
-                            "predicate.literal-type",
-                            &p,
-                            "`offsetMonths` must be an integer between -12000 and 12000",
-                        )
-                    })?;
+                    let n = v
+                        .as_i64()
+                        .and_then(|n| i32::try_from(n).ok())
+                        .ok_or_else(|| {
+                            PredicateDiagnostic::new(
+                                "predicate.literal-type",
+                                &p,
+                                "`offsetMonths` must be an integer between -12000 and 12000",
+                            )
+                        })?;
                     if !(MIN_TODAY_OFFSET_MONTHS..=MAX_TODAY_OFFSET_MONTHS).contains(&n) {
                         return Err(PredicateDiagnostic::new(
                             "predicate.literal-type",

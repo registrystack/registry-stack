@@ -74,7 +74,10 @@ fn claims_with_scopes(zone: &str, scopes: &[&str]) -> VerifiedRequestClaims {
     VerifiedRequestClaims::authenticated(
         "registry_principal",
         PRINCIPAL,
-        scopes.iter().map(|s| (*s).to_owned()).collect::<BTreeSet<_>>(),
+        scopes
+            .iter()
+            .map(|s| (*s).to_owned())
+            .collect::<BTreeSet<_>>(),
         Some("case-management".to_owned()),
         direct_claims,
     )
@@ -583,7 +586,12 @@ fn assert_field_rule_problem(
     expected_field: &str,
     forbidden_substrings: &[&str],
 ) {
-    assert_eq!(resp.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", resp.body);
+    assert_eq!(
+        resp.status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "{}",
+        resp.body
+    );
     assert_eq!(resp.body["code"], "field.rule-failed", "{}", resp.body);
     assert_eq!(resp.body["rule"], expected_rule, "{}", resp.body);
     assert_eq!(resp.body["fieldPath"], expected_field_path, "{}", resp.body);
@@ -609,8 +617,13 @@ fn assert_field_rule_problem(
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn direct_create_and_patch_enforce_null_controlling_matrix_and_filter_profile_schema() {
     let database = TestDatabase::create(8).await;
-    let (app, pool, _, _, _) =
-        build_app(&database, person_project_json(false), "field-rules-pg", false).await;
+    let (app, pool, _, _, _) = build_app(
+        &database,
+        person_project_json(false),
+        "field-rules-pg",
+        false,
+    )
+    .await;
     let claims = claims_with_scopes("zone-a", &["records:write"]);
 
     // Null controlling + empty governed -> ACCEPTED (201).
@@ -620,14 +633,20 @@ async fn direct_create_and_patch_enforce_null_controlling_matrix_and_filter_prof
             Method::POST,
             "/v1/records/people",
             claims.clone(),
-            &[("content-type", "application/json"), ("idempotency-key", "m-null-ok")],
+            &[
+                ("content-type", "application/json"),
+                ("idempotency-key", "m-null-ok"),
+            ],
             serde_json::to_vec(&json!({ "data": { "jurisdiction": "zone-a" } })).unwrap(),
         )
         .await,
     )
     .await;
     assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
-    let record_id = created.body["data"]["recordId"].as_str().unwrap().to_owned();
+    let record_id = created.body["data"]["recordId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     let etag = created.etag.expect("create returns ETag");
 
     // Null controlling + set governed -> REFUSED allowed-when (no leak of marital-status or values).
@@ -637,7 +656,10 @@ async fn direct_create_and_patch_enforce_null_controlling_matrix_and_filter_prof
             Method::POST,
             "/v1/records/people",
             claims.clone(),
-            &[("content-type", "application/json"), ("idempotency-key", "m-null-set")],
+            &[
+                ("content-type", "application/json"),
+                ("idempotency-key", "m-null-set"),
+            ],
             serde_json::to_vec(&json!({
                 "data": { "jurisdiction": "zone-a", "spouseName": "spouse-canary" }
             }))
@@ -652,7 +674,12 @@ async fn direct_create_and_patch_enforce_null_controlling_matrix_and_filter_prof
         "/spouseName",
         "spouse-name.allowed-when",
         "spouse-name",
-        &["marital-status", "maritalStatus", "spouse-canary", "married"],
+        &[
+            "marital-status",
+            "maritalStatus",
+            "spouse-canary",
+            "married",
+        ],
     );
 
     // "married" + empty governed -> REFUSED required-when.
@@ -662,7 +689,10 @@ async fn direct_create_and_patch_enforce_null_controlling_matrix_and_filter_prof
             Method::POST,
             "/v1/records/people",
             claims.clone(),
-            &[("content-type", "application/json"), ("idempotency-key", "m-married-empty")],
+            &[
+                ("content-type", "application/json"),
+                ("idempotency-key", "m-married-empty"),
+            ],
             serde_json::to_vec(&json!({
                 "data": { "jurisdiction": "zone-a", "maritalStatus": "married" }
             }))
@@ -696,7 +726,12 @@ async fn direct_create_and_patch_enforce_null_controlling_matrix_and_filter_prof
         .await,
     )
     .await;
-    assert_eq!(married_ok.status, StatusCode::CREATED, "{}", married_ok.body);
+    assert_eq!(
+        married_ok.status,
+        StatusCode::CREATED,
+        "{}",
+        married_ok.body
+    );
 
     // "single" + set governed -> REFUSED allowed-when.
     let single_set = read_resp(
@@ -826,7 +861,12 @@ async fn direct_create_and_patch_enforce_null_controlling_matrix_and_filter_prof
         .await,
     )
     .await;
-    assert_eq!(patch_death_ok.status, StatusCode::OK, "{}", patch_death_ok.body);
+    assert_eq!(
+        patch_death_ok.status,
+        StatusCode::OK,
+        "{}",
+        patch_death_ok.body
+    );
 
     // Per-profile schema filtering omits rules referencing unreadable fields.
     let limited_claims = claims_with_scopes("zone-a", &["records:read"]);
@@ -842,7 +882,12 @@ async fn direct_create_and_patch_enforce_null_controlling_matrix_and_filter_prof
         .await,
     )
     .await;
-    assert_eq!(limited_schema.status, StatusCode::OK, "{}", limited_schema.body);
+    assert_eq!(
+        limited_schema.status,
+        StatusCode::OK,
+        "{}",
+        limited_schema.body
+    );
     assert!(
         limited_schema.body.get("allOf").is_none(),
         "limited-reader cannot read maritalStatus, so spouseName rules must be omitted: {}",
@@ -857,8 +902,13 @@ async fn direct_create_and_patch_enforce_null_controlling_matrix_and_filter_prof
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn write_only_intake_action_and_proposal_withhold_rule_and_controlling_field_on_failure() {
     let database = TestDatabase::create(8).await;
-    let (app, pool, _, _, _) =
-        build_app(&database, person_project_json(false), "field-rules-pg", false).await;
+    let (app, pool, _, _, _) = build_app(
+        &database,
+        person_project_json(false),
+        "field-rules-pg",
+        false,
+    )
+    .await;
 
     // Write-only intake Action triggering Record field rule failure.
     let action_claims = claims_with_scopes("zone-a", &["actions:intake"]);
@@ -868,7 +918,10 @@ async fn write_only_intake_action_and_proposal_withhold_rule_and_controlling_fie
             Method::POST,
             "/v1/actions/intake-person?accessProfile=intake-action",
             action_claims,
-            &[("content-type", "application/json"), ("idempotency-key", "intake-act-1")],
+            &[
+                ("content-type", "application/json"),
+                ("idempotency-key", "intake-act-1"),
+            ],
             serde_json::to_vec(&json!({
                 "input": { "jurisdiction": "zone-a", "status": "married" }
             }))
@@ -877,13 +930,39 @@ async fn write_only_intake_action_and_proposal_withhold_rule_and_controlling_fie
         .await,
     )
     .await;
-    assert_eq!(action_resp.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", action_resp.body);
-    assert_eq!(action_resp.body["code"], "field.rule-failed", "{}", action_resp.body);
-    assert!(action_resp.body.get("rule").is_none(), "{}", action_resp.body);
-    assert!(action_resp.body.get("constraint").is_none(), "{}", action_resp.body);
+    assert_eq!(
+        action_resp.status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "{}",
+        action_resp.body
+    );
+    assert_eq!(
+        action_resp.body["code"], "field.rule-failed",
+        "{}",
+        action_resp.body
+    );
+    assert!(
+        action_resp.body.get("rule").is_none(),
+        "{}",
+        action_resp.body
+    );
+    assert!(
+        action_resp.body.get("constraint").is_none(),
+        "{}",
+        action_resp.body
+    );
     let rendered = serde_json::to_string(&action_resp.body).unwrap();
-    for forbidden in ["marital-status", "maritalStatus", "spouse-name", "spouseName", "married"] {
-        assert!(!rendered.contains(forbidden), "leaked `{forbidden}`: {rendered}");
+    for forbidden in [
+        "marital-status",
+        "maritalStatus",
+        "spouse-name",
+        "spouseName",
+        "married",
+    ] {
+        assert!(
+            !rendered.contains(forbidden),
+            "leaked `{forbidden}`: {rendered}"
+        );
     }
 
     // Write-only intake Proposal triggering Record field rule failure at Submit.
@@ -894,7 +973,10 @@ async fn write_only_intake_action_and_proposal_withhold_rule_and_controlling_fie
             Method::POST,
             "/v1/actions/propose-person/proposals?accessProfile=intake-proposal",
             proposal_claims.clone(),
-            &[("content-type", "application/json"), ("idempotency-key", "intake-prop-start")],
+            &[
+                ("content-type", "application/json"),
+                ("idempotency-key", "intake-prop-start"),
+            ],
             serde_json::to_vec(&json!({
                 "input": { "jurisdiction": "zone-a", "status": "married" }
             }))
@@ -935,13 +1017,35 @@ async fn write_only_intake_action_and_proposal_withhold_rule_and_controlling_fie
         .await,
     )
     .await;
-    assert_eq!(submitted.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", submitted.body);
-    assert_eq!(submitted.body["code"], "field.rule-failed", "{}", submitted.body);
+    assert_eq!(
+        submitted.status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "{}",
+        submitted.body
+    );
+    assert_eq!(
+        submitted.body["code"], "field.rule-failed",
+        "{}",
+        submitted.body
+    );
     assert!(submitted.body.get("rule").is_none(), "{}", submitted.body);
-    assert!(submitted.body.get("constraint").is_none(), "{}", submitted.body);
+    assert!(
+        submitted.body.get("constraint").is_none(),
+        "{}",
+        submitted.body
+    );
     let rendered = serde_json::to_string(&submitted.body).unwrap();
-    for forbidden in ["marital-status", "maritalStatus", "spouse-name", "spouseName", "married"] {
-        assert!(!rendered.contains(forbidden), "leaked `{forbidden}`: {rendered}");
+    for forbidden in [
+        "marital-status",
+        "maritalStatus",
+        "spouse-name",
+        "spouseName",
+        "married",
+    ] {
+        assert!(
+            !rendered.contains(forbidden),
+            "leaked `{forbidden}`: {rendered}"
+        );
     }
 
     drop(app);
@@ -952,8 +1056,13 @@ async fn write_only_intake_action_and_proposal_withhold_rule_and_controlling_fie
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn action_input_today_rules_are_enforced_at_invoke() {
     let database = TestDatabase::create(8).await;
-    let (app, pool, _, _, _) =
-        build_app(&database, person_project_json(false), "field-rules-pg", false).await;
+    let (app, pool, _, _, _) = build_app(
+        &database,
+        person_project_json(false),
+        "field-rules-pg",
+        false,
+    )
+    .await;
     let claims = claims_with_scopes("zone-a", &["records:write"]);
 
     // Past date without retroReason -> REFUSED required-when.
@@ -963,7 +1072,10 @@ async fn action_input_today_rules_are_enforced_at_invoke() {
             Method::POST,
             "/v1/actions/schedule-review",
             claims.clone(),
-            &[("content-type", "application/json"), ("idempotency-key", "today-missing")],
+            &[
+                ("content-type", "application/json"),
+                ("idempotency-key", "today-missing"),
+            ],
             serde_json::to_vec(&json!({
                 "input": { "jurisdiction": "zone-a", "effectiveDate": "2000-01-01" }
             }))
@@ -972,10 +1084,27 @@ async fn action_input_today_rules_are_enforced_at_invoke() {
         .await,
     )
     .await;
-    assert_eq!(missing_reason.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", missing_reason.body);
-    assert_eq!(missing_reason.body["code"], "field.rule-failed", "{}", missing_reason.body);
-    assert_eq!(missing_reason.body["fieldPath"], "/retroReason", "{}", missing_reason.body);
-    assert_eq!(missing_reason.body["rule"], "required-when", "{}", missing_reason.body);
+    assert_eq!(
+        missing_reason.status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "{}",
+        missing_reason.body
+    );
+    assert_eq!(
+        missing_reason.body["code"], "field.rule-failed",
+        "{}",
+        missing_reason.body
+    );
+    assert_eq!(
+        missing_reason.body["fieldPath"], "/retroReason",
+        "{}",
+        missing_reason.body
+    );
+    assert_eq!(
+        missing_reason.body["rule"], "required-when",
+        "{}",
+        missing_reason.body
+    );
 
     // Future date with retroReason -> REFUSED allowed-when.
     let extra_reason = read_resp(
@@ -984,7 +1113,10 @@ async fn action_input_today_rules_are_enforced_at_invoke() {
             Method::POST,
             "/v1/actions/schedule-review",
             claims.clone(),
-            &[("content-type", "application/json"), ("idempotency-key", "today-extra")],
+            &[
+                ("content-type", "application/json"),
+                ("idempotency-key", "today-extra"),
+            ],
             serde_json::to_vec(&json!({
                 "input": {
                     "jurisdiction": "zone-a",
@@ -997,10 +1129,27 @@ async fn action_input_today_rules_are_enforced_at_invoke() {
         .await,
     )
     .await;
-    assert_eq!(extra_reason.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", extra_reason.body);
-    assert_eq!(extra_reason.body["code"], "field.rule-failed", "{}", extra_reason.body);
-    assert_eq!(extra_reason.body["fieldPath"], "/retroReason", "{}", extra_reason.body);
-    assert_eq!(extra_reason.body["rule"], "allowed-when", "{}", extra_reason.body);
+    assert_eq!(
+        extra_reason.status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "{}",
+        extra_reason.body
+    );
+    assert_eq!(
+        extra_reason.body["code"], "field.rule-failed",
+        "{}",
+        extra_reason.body
+    );
+    assert_eq!(
+        extra_reason.body["fieldPath"], "/retroReason",
+        "{}",
+        extra_reason.body
+    );
+    assert_eq!(
+        extra_reason.body["rule"], "allowed-when",
+        "{}",
+        extra_reason.body
+    );
 
     // Past date with retroReason -> ACCEPTED.
     let accepted = read_resp(
@@ -1009,7 +1158,10 @@ async fn action_input_today_rules_are_enforced_at_invoke() {
             Method::POST,
             "/v1/actions/schedule-review",
             claims,
-            &[("content-type", "application/json"), ("idempotency-key", "today-ok")],
+            &[
+                ("content-type", "application/json"),
+                ("idempotency-key", "today-ok"),
+            ],
             serde_json::to_vec(&json!({
                 "input": {
                     "jurisdiction": "zone-a",
@@ -1036,8 +1188,13 @@ async fn action_input_today_rules_are_enforced_at_invoke() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn proposal_submit_runs_candidate_row_check_under_non_owner_runtime_role() {
     let database = TestDatabase::create(8).await;
-    let (app, pool, _, _, _) =
-        build_app(&database, person_project_json(false), "field-rules-pg", false).await;
+    let (app, pool, _, _, _) = build_app(
+        &database,
+        person_project_json(false),
+        "field-rules-pg",
+        false,
+    )
+    .await;
     let claims = claims_with_scopes("zone-a", &["records:write"]);
 
     // Draft with literal marital-status="single" + spouseName bypasses derived
@@ -1049,7 +1206,10 @@ async fn proposal_submit_runs_candidate_row_check_under_non_owner_runtime_role()
             Method::POST,
             "/v1/actions/propose-single-with-spouse/proposals?accessProfile=registrar",
             claims.clone(),
-            &[("content-type", "application/json"), ("idempotency-key", "prop-submit-start")],
+            &[
+                ("content-type", "application/json"),
+                ("idempotency-key", "prop-submit-start"),
+            ],
             serde_json::to_vec(&json!({
                 "input": { "jurisdiction": "zone-a", "spouse": "bad-spouse" }
             }))
@@ -1105,8 +1265,8 @@ async fn proposal_submit_runs_candidate_row_check_under_non_owner_runtime_role()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn encrypted_governed_field_enforces_required_when_and_allowed_when_on_create_patch_and_action()
-{
+async fn encrypted_governed_field_enforces_required_when_and_allowed_when_on_create_patch_and_action(
+) {
     let database = TestDatabase::create(8).await;
     let (app, pool, _, _, _secret_dir) =
         build_app(&database, person_project_json(true), "field-rules-pg", true).await;
@@ -1118,7 +1278,10 @@ async fn encrypted_governed_field_enforces_required_when_and_allowed_when_on_cre
             Method::POST,
             "/v1/records/people",
             claims.clone(),
-            &[("content-type", "application/json"), ("idempotency-key", "enc-married-empty")],
+            &[
+                ("content-type", "application/json"),
+                ("idempotency-key", "enc-married-empty"),
+            ],
             serde_json::to_vec(&json!({
                 "data": { "jurisdiction": "zone-a", "maritalStatus": "married" }
             }))
@@ -1152,7 +1315,10 @@ async fn encrypted_governed_field_enforces_required_when_and_allowed_when_on_cre
     )
     .await;
     assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
-    let record_id = created.body["data"]["recordId"].as_str().unwrap().to_owned();
+    let record_id = created.body["data"]["recordId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     let etag = created.etag.expect("create returns ETag");
 
     // Switching to single without clearing encrypted spouseName must be refused.
@@ -1214,7 +1380,10 @@ async fn encrypted_governed_field_enforces_required_when_and_allowed_when_on_cre
             Method::POST,
             "/v1/actions/intake-person?accessProfile=intake-action",
             action_claims,
-            &[("content-type", "application/json"), ("idempotency-key", "enc-act-bad")],
+            &[
+                ("content-type", "application/json"),
+                ("idempotency-key", "enc-act-bad"),
+            ],
             serde_json::to_vec(&json!({
                 "input": { "jurisdiction": "zone-a", "status": "married" }
             }))
@@ -1223,13 +1392,35 @@ async fn encrypted_governed_field_enforces_required_when_and_allowed_when_on_cre
         .await,
     )
     .await;
-    assert_eq!(action_bad.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", action_bad.body);
-    assert_eq!(action_bad.body["code"], "field.rule-failed", "{}", action_bad.body);
+    assert_eq!(
+        action_bad.status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "{}",
+        action_bad.body
+    );
+    assert_eq!(
+        action_bad.body["code"], "field.rule-failed",
+        "{}",
+        action_bad.body
+    );
     assert!(action_bad.body.get("rule").is_none(), "{}", action_bad.body);
-    assert!(action_bad.body.get("constraint").is_none(), "{}", action_bad.body);
+    assert!(
+        action_bad.body.get("constraint").is_none(),
+        "{}",
+        action_bad.body
+    );
     let rendered = serde_json::to_string(&action_bad.body).unwrap();
-    for forbidden in ["marital-status", "maritalStatus", "spouse-name", "spouseName", "married"] {
-        assert!(!rendered.contains(forbidden), "leaked `{forbidden}`: {rendered}");
+    for forbidden in [
+        "marital-status",
+        "maritalStatus",
+        "spouse-name",
+        "spouseName",
+        "married",
+    ] {
+        assert!(
+            !rendered.contains(forbidden),
+            "leaked `{forbidden}`: {rendered}"
+        );
     }
 
     drop(app);
@@ -1312,7 +1503,10 @@ async fn measure_fingerprint(
     registry: &registry_breg::CompiledRegistry,
 ) -> String {
     let (mut migration, task) = database.connect_migration().await;
-    let tx = migration.transaction().await.expect("fingerprint tx starts");
+    let tx = migration
+        .transaction()
+        .await
+        .expect("fingerprint tx starts");
     install_compiled_schema(&tx, registry, &database.runtime_role)
         .await
         .expect("compiled schema installs in rolled-back tx");
@@ -1402,9 +1596,12 @@ async fn migration_plan_lifts_forced_rls_and_apply_refuses_violating_rows() {
     let initial_project =
         parse_project_json(&migration_project_bytes(&module_digest(&initial_parsed)))
             .expect("initial project parses");
-    let initial_compiled =
-        compile_project(&initial_project, &[initial_parsed], CompileProfile::Authoring)
-            .expect("initial project compiles");
+    let initial_compiled = compile_project(
+        &initial_project,
+        &[initial_parsed],
+        CompileProfile::Authoring,
+    )
+    .expect("initial project compiles");
     let initial_fp = measure_fingerprint(&database, &initial_compiled).await;
     let initial = build_package_in_dir(
         &temp,
@@ -1508,7 +1705,12 @@ async fn migration_plan_lifts_forced_rls_and_apply_refuses_violating_rows() {
     ))
     .await
     .expect("plan_verified_package succeeds");
-    assert_eq!(plan.field_rule_impacts.len(), 1, "{:?}", plan.field_rule_impacts);
+    assert_eq!(
+        plan.field_rule_impacts.len(),
+        1,
+        "{:?}",
+        plan.field_rule_impacts
+    );
     let impact = &plan.field_rule_impacts[0];
     assert_eq!(impact.record_type, "person");
     assert_eq!(impact.field, "spouse-name");

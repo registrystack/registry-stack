@@ -44,8 +44,8 @@ pub use batch::*;
 pub use client::{BRegAccessReason, BRegActorStatement, BaseRegistryClient};
 pub use config::BaseRegistryClientConfig;
 pub use error::{
-    BRegConstraintViolation, BRegProblemCode, BRegProblemFieldPath, BRegProtocolFailure,
-    BRegRefusalCode, BaseRegistryClientError, TransportKind,
+    BRegConstraintViolation, BRegFieldRuleConstraint, BRegProblemCode, BRegProblemFieldPath,
+    BRegProtocolFailure, BRegRefusalCode, BaseRegistryClientError, TransportKind,
 };
 pub use event_record::*;
 pub use geojson::*;

@@ -152,8 +152,10 @@ mod tests {
         );
         assert!(DecimalValue::parse("1.19").unwrap() < DecimalValue::parse("1.2").unwrap());
         assert!(DecimalValue::parse("-1.2").unwrap() < DecimalValue::parse("-1.19").unwrap());
-        assert!(DecimalValue::parse("999999999999999999999.01").unwrap()
-            > DecimalValue::parse("999999999999999999999.009").unwrap());
+        assert!(
+            DecimalValue::parse("999999999999999999999.01").unwrap()
+                > DecimalValue::parse("999999999999999999999.009").unwrap()
+        );
     }
 
     #[test]

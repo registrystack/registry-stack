@@ -22,7 +22,7 @@ class BaseRegistryClientError extends Error {
     for (const field of ['refusalCode', 'reasonCode', 'status', 'traceId', 'transportKind', 'tokenKind']) {
       if (envelope[field] !== undefined && envelope[field] !== null) this[field] = envelope[field];
     }
-    const structured = ['fieldPath', 'constraint', 'guardReason', 'problemType'];
+    const structured = ['fieldPath', 'constraint', 'rule', 'fieldRuleConstraint', 'guardReason', 'problemType'];
     if (hasFutureProblem) structured.push('code');
     for (const field of structured) {
       if (envelope[field] !== undefined && envelope[field] !== null) {

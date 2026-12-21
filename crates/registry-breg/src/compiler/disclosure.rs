@@ -5,8 +5,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::contract::{
-    ConstraintSource, DisclosureConditionSource, DisclosureWithholdSource,
-    EntitySource, EventTrigger, FieldTypeSource, Operation, ProjectAccessProfileSource, UniqueSet,
+    ConstraintSource, DisclosureConditionSource, DisclosureWithholdSource, EntitySource,
+    EventTrigger, FieldTypeSource, Operation, ProjectAccessProfileSource, UniqueSet,
 };
 use crate::diagnostics::Diagnostic;
 use crate::model::{CompiledDisclosureCondition, CompiledEntity, DisclosureWithhold};
@@ -186,7 +186,11 @@ pub(super) fn validate(
 
 fn field_rule_entries(
     entity: &EntitySource,
-) -> Vec<(&str, &'static str, &registry_platform_predicate::PredicateExpr)> {
+) -> Vec<(
+    &str,
+    &'static str,
+    &registry_platform_predicate::PredicateExpr,
+)> {
     let mut entries = Vec::new();
     for field in &entity.fields {
         if let Some(expr) = &field.required_when {

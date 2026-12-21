@@ -2447,6 +2447,10 @@ fn problem_detail(code: BRegProblemCode) -> &'static str {
             "Send Registry-Acting-For with the party's UUID and Registry-Acting-For-Actor with the actor's subject."
         }
         Code::RequestInvalid => "The request is invalid.",
+        Code::FieldRuleFailed => "A field rule was not satisfied.",
+        Code::ProposalEvaluationContractRetired => {
+            "This submission was frozen under an earlier guard evaluation contract. Submit again to freeze it under the current contract."
+        }
         Code::RequestTimeout => "The request timed out.",
         Code::ResourceNotFound => "The requested resource was not found.",
         Code::RuntimeFieldEncryptionUnavailable => {
@@ -2778,55 +2782,107 @@ async fn action_availability_is_metadata_bound_validated_and_sent_once() {
     }]);
     let malformed = [
         json!({"availability":{"available":false,"observedRevision":7,
-            "reason":"guard-not-satisfied","guardReason":"","recovery":"none"}}),
+            "reason":"guard-not-satisfied","code":"","checked":["authority"],"notChecked":{}}}),
         json!({"availability":{"available":false,"observedRevision":7,
-            "reason":"guard-not-satisfied","guardReason":"Uppercase","recovery":"none"}}),
+            "reason":"guard-not-satisfied","code":"Uppercase","checked":["authority"],"notChecked":{}}}),
         json!({"availability":{"available":false,"observedRevision":7,
-            "reason":"guard-not-satisfied","guardReason":"has.dot","recovery":"none"}}),
+            "reason":"guard-not-satisfied","code":"has.dot","checked":["authority"],"notChecked":{}}}),
         json!({"availability":{"available":false,"observedRevision":7,
-            "reason":"guard-not-satisfied","guardReason":format!("a{}", "b".repeat(64)),"recovery":"none"}}),
-        json!({"availability":{"available":true,"observedRevision":7,"guardReason":"misplaced"}}),
+            "reason":"guard-not-satisfied","code":format!("a{}", "b".repeat(64)),"checked":["authority"],"notChecked":{}}}),
+        json!({"availability":{"available":true,"observedRevision":7,"code":"misplaced","checked":["authority"],"notChecked":{}}}),
         json!({"availability":{"available":null,"observedRevision":7,
-            "reason":"input-required","guardReason":"misplaced","recovery":"correct-input",
+            "reason":"input-required","code":"misplaced","checked":["authority"],"notChecked":{"plan":"input-required"},
             "missingInputs":["legalName"]}}),
         json!({"availability":{"available":false,"observedRevision":7,
-            "reason":"guard-not-satisfied","guardLabel":"A label without its reason.","recovery":"none"}}),
+            "reason":"guard-not-satisfied","label":"A label without its code.","checked":["authority"],"notChecked":{}}}),
         json!({"availability":{"available":false,"observedRevision":7,
-            "reason":"guard-not-satisfied","guardReason":"legal_name_unchanged",
-            "guardLabel":"é".repeat(257),"recovery":"none"}}),
+            "reason":"guard-not-satisfied","code":"legal_name_unchanged",
+            "label":"é".repeat(257),"checked":["authority"],"notChecked":{}}}),
         json!({"availability":{"available":false,"observedRevision":7,
-            "reason":"guard-not-satisfied","guardReason":"legal_name_unchanged",
-            "guardLabel":"label\ncanary","recovery":"none"}}),
+            "reason":"guard-not-satisfied","code":"legal_name_unchanged",
+            "label":"label\ncanary","checked":["authority"],"notChecked":{}}}),
+        json!({"availability":{"available":false,"observedRevision":7,
+            "reason":"guard-not-satisfied","guardReason":"legal_name_unchanged","checked":["authority"],"notChecked":{}}}),
+        json!({"availability":{"available":false,"observedRevision":7,
+            "reason":"guard-not-satisfied","guardLabel":"Legacy label.","checked":["authority"],"notChecked":{}}}),
+        json!({"availability":{"available":false,"observedRevision":7,
+            "reason":"guard-not-satisfied","recovery":"none","checked":["authority"],"notChecked":{}}}),
+        json!({"availability":{"available":false,"observedRevision":7,
+            "reason":"guard-not-satisfied","checked":["unknown-stage"],"notChecked":{}}}),
+        json!({"availability":{"available":false,"observedRevision":7,
+            "reason":"guard-not-satisfied","checked":["authority"],"notChecked":{"plan":"unknown-reason"}}}),
     ];
     let malformed_count = malformed.len();
     let fixture = test_client(
         std::iter::once(MockResponse::json(StatusCode::OK, metadata))
-        .chain(std::iter::once(MockResponse::json(
-            StatusCode::OK,
-            json!({"availability":{"available":null,"observedRevision":7,
-                "reason":"input-required","recovery":"correct-input","missingInputs":["legalName"]}}),
-        )
-        .with_header("cache-control", "no-store")
-        .with_header("vary", "authorization, accept")))
-        .chain(std::iter::once(MockResponse::json(
-            StatusCode::OK,
-            json!({"availability":{"available":false,"observedRevision":8,
-                "reason":"guard-not-satisfied","guardReason":"legal_name_unchanged","recovery":"none"}}),
-        )
-        .with_header("cache-control", "no-store")
-        .with_header("vary", "authorization, accept")))
-        .chain(std::iter::once(MockResponse::json(
-            StatusCode::OK,
-            json!({"availability":{"available":false,"observedRevision":9,
-                "reason":"guard-not-satisfied","guardReason":"legal_name_unchanged",
-                "guardLabel":"The legal name cannot change here.","recovery":"none"}}),
-        )
-        .with_header("cache-control", "no-store")
-        .with_header("vary", "authorization, accept")))
-        .chain(malformed.into_iter().map(|body| MockResponse::json(StatusCode::OK, body)
-            .with_header("cache-control", "no-store")
-            .with_header("vary", "authorization, accept")))
-        .collect(),
+            .chain(std::iter::once(
+                MockResponse::json(
+                    StatusCode::OK,
+                    json!({"availability":{"available":null,"observedRevision":7,
+                "reason":"input-required","missingInputs":["legalName"],
+                "checked":["authority"],"notChecked":{"plan":"input-required"}}}),
+                )
+                .with_header("cache-control", "no-store")
+                .with_header("vary", "authorization, accept"),
+            ))
+            .chain(std::iter::once(
+                MockResponse::json(
+                    StatusCode::OK,
+                    json!({"availability":{"available":false,"observedRevision":8,
+                "reason":"guard-not-satisfied","code":"legal_name_unchanged",
+                "checked":["authority","guards"],"notChecked":{"plan":"earlier-refusal"}}}),
+                )
+                .with_header("cache-control", "no-store")
+                .with_header("vary", "authorization, accept"),
+            ))
+            .chain(std::iter::once(
+                MockResponse::json(
+                    StatusCode::OK,
+                    json!({"availability":{"available":false,"observedRevision":9,
+                "reason":"guard-not-satisfied","code":"legal_name_unchanged",
+                "label":"The legal name cannot change here.",
+                "checked":["authority","guards"],"notChecked":{"plan":"earlier-refusal"}}}),
+                )
+                .with_header("cache-control", "no-store")
+                .with_header("vary", "authorization, accept"),
+            ))
+            .chain(std::iter::once(
+                MockResponse::json(
+                    StatusCode::OK,
+                    json!({"availability":{"available":false,"observedRevision":10,
+                "reason":"plan-refused","code":"name.reserved",
+                "label":"That legal name is reserved.",
+                "checked":["authority","plan"],"notChecked":{}}}),
+                )
+                .with_header("cache-control", "no-store")
+                .with_header("vary", "authorization, accept"),
+            ))
+            .chain(std::iter::once(
+                MockResponse::json(
+                    StatusCode::OK,
+                    json!({"availability":{"available":null,"observedRevision":11,
+                "reason":"external-call",
+                "checked":["authority"],"notChecked":{"evidence":"external-call"}}}),
+                )
+                .with_header("cache-control", "no-store")
+                .with_header("vary", "authorization, accept"),
+            ))
+            .chain(std::iter::once(
+                MockResponse::json(
+                    StatusCode::OK,
+                    json!({"availability":{"available":false,"observedRevision":null,
+                "reason":"outside-boundary",
+                "checked":["authority"],"notChecked":{"guards":"earlier-refusal"}}}),
+                )
+                .with_header("cache-control", "no-store")
+                .with_header("vary", "authorization, accept"),
+            ))
+            .chain(malformed.into_iter().map(|body| {
+                MockResponse::json(StatusCode::OK, body)
+                    .with_header("cache-control", "no-store")
+                    .with_header("vary", "authorization, accept")
+            }))
+            .collect(),
     )
     .await;
     let metadata = fixture
@@ -2851,7 +2907,13 @@ async fn action_availability_is_metadata_bound_validated_and_sent_once() {
         .unwrap();
     assert_eq!(result.value.available(), None);
     assert_eq!(result.value.observed_revision(), Some(7));
-    assert_eq!(result.value.guard_reason(), None);
+    assert_eq!(result.value.code(), None);
+    assert_eq!(result.value.label(), None);
+    assert_eq!(result.value.checked(), ["authority"]);
+    assert_eq!(
+        result.value.not_checked().get("plan").map(String::as_str),
+        Some("input-required")
+    );
     assert_eq!(result.value.missing_inputs().unwrap(), ["legalName"]);
     {
         let requests = fixture.requests.lock().unwrap();
@@ -2875,9 +2937,8 @@ async fn action_availability_is_metadata_bound_validated_and_sent_once() {
         .value;
     assert_eq!(unavailable.available(), Some(false));
     assert_eq!(unavailable.observed_revision(), Some(8));
-    assert_eq!(unavailable.guard_reason(), Some("legal_name_unchanged"));
-    // An authored guard label rides beside its reason. The client checks its
-    // bounds and, like every refusal text, does not retain it.
+    assert_eq!(unavailable.code(), Some("legal_name_unchanged"));
+    assert_eq!(unavailable.label(), None);
     let labelled = fixture
         .client
         .action_availability(&action, &request)
@@ -2885,13 +2946,40 @@ async fn action_availability_is_metadata_bound_validated_and_sent_once() {
         .unwrap()
         .value;
     assert_eq!(labelled.observed_revision(), Some(9));
-    assert_eq!(labelled.guard_reason(), Some("legal_name_unchanged"));
+    assert_eq!(labelled.code(), Some("legal_name_unchanged"));
+    assert_eq!(labelled.label(), Some("The legal name cannot change here."));
+    let plan_refused = fixture
+        .client
+        .action_availability(&action, &request)
+        .await
+        .unwrap()
+        .value;
+    assert_eq!(plan_refused.available(), Some(false));
+    assert_eq!(plan_refused.reason(), Some("plan-refused"));
+    assert_eq!(plan_refused.code(), Some("name.reserved"));
+    let external_call = fixture
+        .client
+        .action_availability(&action, &request)
+        .await
+        .unwrap()
+        .value;
+    assert_eq!(external_call.available(), None);
+    assert_eq!(external_call.reason(), Some("external-call"));
+    let outside_boundary = fixture
+        .client
+        .action_availability(&action, &request)
+        .await
+        .unwrap()
+        .value;
+    assert_eq!(outside_boundary.available(), Some(false));
+    assert_eq!(outside_boundary.observed_revision(), None);
+    assert_eq!(outside_boundary.reason(), Some("outside-boundary"));
     for _ in 0..malformed_count {
         let error = fixture
             .client
             .action_availability(&action, &request)
             .await
-            .expect_err("malformed or misplaced guardReason is refused");
+            .expect_err("malformed, legacy, or misplaced availability field is refused");
         assert!(matches!(
             error,
             BaseRegistryClientError::Protocol {
@@ -4239,6 +4327,132 @@ async fn guard_failures_expose_only_bounded_authored_copy_keys() {
             }
         ));
         assert_eq!(error.guard_reason(), None);
+    }
+}
+
+#[tokio::test]
+async fn field_rule_failed_and_retired_evaluation_contract_parse_strictly() {
+    let mut disclosed = problem_response(BRegProblemCode::FieldRuleFailed);
+    let mut disclosed_body: Value = serde_json::from_slice(&disclosed.body).unwrap();
+    disclosed_body["fieldPath"] = json!("/endDate");
+    disclosed_body["rule"] = json!("compare");
+    disclosed_body["constraint"] = json!({
+        "recordType": "enrollment",
+        "constraintId": "date_order",
+        "left": "startDate",
+        "right": "endDate"
+    });
+    disclosed.body = serde_json::to_vec(&disclosed_body).unwrap();
+
+    let withheld = problem_response(BRegProblemCode::FieldRuleFailed);
+    let retired = problem_response(BRegProblemCode::ProposalEvaluationContractRetired);
+
+    let mut bad_rule = problem_response(BRegProblemCode::FieldRuleFailed);
+    let mut bad_rule_body: Value = serde_json::from_slice(&bad_rule.body).unwrap();
+    bad_rule_body["rule"] = json!("unknown-rule");
+    bad_rule.body = serde_json::to_vec(&bad_rule_body).unwrap();
+
+    let mut bad_constraint = problem_response(BRegProblemCode::FieldRuleFailed);
+    let mut bad_constraint_body: Value = serde_json::from_slice(&bad_constraint.body).unwrap();
+    bad_constraint_body["constraint"] =
+        json!({"recordType": "enrollment", "constraintId": "c1", "left": "startDate"});
+    bad_constraint.body = serde_json::to_vec(&bad_constraint_body).unwrap();
+
+    let mut misplaced_rule = problem_response(BRegProblemCode::ActionRefused);
+    let mut misplaced_rule_body: Value = serde_json::from_slice(&misplaced_rule.body).unwrap();
+    misplaced_rule_body["rule"] = json!("pattern");
+    misplaced_rule.body = serde_json::to_vec(&misplaced_rule_body).unwrap();
+
+    let fixture = single_attempt_client(vec![
+        metadata_response(),
+        disclosed,
+        withheld,
+        retired,
+        bad_rule,
+        bad_constraint,
+        misplaced_rule,
+    ])
+    .await;
+    let metadata = fixture
+        .client
+        .registry_contract(Some("company-writer"))
+        .await
+        .unwrap()
+        .value;
+    let binding = create_binding(&metadata);
+
+    let error = fixture
+        .client
+        .create_record(
+            &binding,
+            &create_request(),
+            &key("field-rule-disclosed"),
+            BRegRecordFormat::Json,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.problem_code(), Some(BRegProblemCode::FieldRuleFailed));
+    assert_eq!(error.status(), Some(422));
+    assert_eq!(error.field_path().map(|p| p.as_str()), Some("/endDate"));
+    assert_eq!(error.rule(), Some("compare"));
+    let constraint = error.field_rule_constraint().expect("constraint retained");
+    assert_eq!(constraint.record_type, "enrollment");
+    assert_eq!(constraint.constraint_id, "date_order");
+    assert_eq!(constraint.left.as_deref(), Some("startDate"));
+    assert_eq!(constraint.right.as_deref(), Some("endDate"));
+    assert!(!format!("{error:?}").contains("date_order"));
+    assert!(!format!("{error:?}").contains("compare"));
+
+    let error = fixture
+        .client
+        .create_record(
+            &binding,
+            &create_request(),
+            &key("field-rule-withheld"),
+            BRegRecordFormat::Json,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.problem_code(), Some(BRegProblemCode::FieldRuleFailed));
+    assert_eq!(error.field_path(), None);
+    assert_eq!(error.rule(), None);
+    assert_eq!(error.field_rule_constraint(), None);
+
+    let error = fixture
+        .client
+        .create_record(
+            &binding,
+            &create_request(),
+            &key("evaluation-contract-retired"),
+            BRegRecordFormat::Json,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.problem_code(),
+        Some(BRegProblemCode::ProposalEvaluationContractRetired)
+    );
+    assert_eq!(error.status(), Some(410));
+    assert!(!error.is_outcome_unknown());
+
+    for index in 0..3 {
+        let error = fixture
+            .client
+            .create_record(
+                &binding,
+                &create_request(),
+                &key(&format!("field-rule-bad-{index}")),
+                BRegRecordFormat::Json,
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            BaseRegistryClientError::Protocol {
+                failure: BRegProtocolFailure::Problem,
+                ..
+            }
+        ));
     }
 }
 

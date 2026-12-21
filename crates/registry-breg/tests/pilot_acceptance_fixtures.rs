@@ -13,10 +13,10 @@ use registry_breg::contract::{
     Classification, ConstraintSource, FieldTypeSource, ModuleAssetSource, MutationMode, Operation,
     RegistryModule, RegistryProject, ValidTimeRole,
 };
-use registry_platform_predicate::{FieldOperator, FieldTest, PredicateExpr};
 use registry_breg::fixtures::validate_fixture_journeys;
 use registry_breg::generated_ddl::DdlStatementKind;
 use registry_breg::model::{CompiledEntity, CompiledRegistry};
+use registry_platform_predicate::{FieldOperator, FieldTest, PredicateExpr};
 
 fn fixture_root(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))

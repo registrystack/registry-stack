@@ -194,21 +194,21 @@ impl MutationTransaction {
         )
         .await
         {
-                Ok(input) => input,
-                Err(MutationError::Unavailable) => return Err(MutationError::Unavailable),
-                Err(_) => {
-                    self.record_action_boundary_audit(
-                        claims,
-                        &route_id,
-                        execution.correlation,
-                        PreIoAuditKind::Refusal,
-                    )
-                    .await?;
-                    return Ok(TimerActionDisposition::Refused(
-                        TimerRefusalOutcome::InputRefused,
-                    ));
-                }
-            };
+            Ok(input) => input,
+            Err(MutationError::Unavailable) => return Err(MutationError::Unavailable),
+            Err(_) => {
+                self.record_action_boundary_audit(
+                    claims,
+                    &route_id,
+                    execution.correlation,
+                    PreIoAuditKind::Refusal,
+                )
+                .await?;
+                return Ok(TimerActionDisposition::Refused(
+                    TimerRefusalOutcome::InputRefused,
+                ));
+            }
+        };
         let request_digest =
             match canonical_action_request_digest(action, &normalized_input, &BTreeMap::new(), &[])
             {
@@ -1332,15 +1332,15 @@ impl MutationTransaction {
         )
         .await
         {
-                Ok(input) => input,
-                Err(MutationError::Unavailable) => return Err(UncertainApply),
-                Err(_) => {
-                    return refused_proposal(
-                        "hook.proposal.input-refused",
-                        "The proposal input does not satisfy the action's declared inputs.",
-                    );
-                }
-            };
+            Ok(input) => input,
+            Err(MutationError::Unavailable) => return Err(UncertainApply),
+            Err(_) => {
+                return refused_proposal(
+                    "hook.proposal.input-refused",
+                    "The proposal input does not satisfy the action's declared inputs.",
+                );
+            }
+        };
         if validate_precondition_set(action, &preconditions).is_err() {
             return refused_proposal(
                 "hook.proposal.precondition-refused",

@@ -23,9 +23,15 @@ const MAX_ROUTE_IDENTIFIER_BYTES: usize = 64;
 pub(crate) const MAX_SKIPTOKEN_BYTES: usize = 10_978;
 const MAX_TOP: u32 = 100;
 const MAX_BBOX_PARAMETER_BYTES: usize = 256;
+const MAX_INCLUDED_ACTIONS: usize = 8;
 
 const INVALID_ACCESS_PROFILE: &str =
     "the Base Registry Engine access profile identifier is invalid";
+const INVALID_ACTIONS: &str = "the Base Registry Engine included actions list is invalid";
+const ACTIONS_WITHOUT_INCLUDE: &str = "Base Registry Engine actions requires include=actions";
+const INCLUDE_WITHOUT_ACTIONS: &str = "Base Registry Engine list include=actions requires actions";
+pub(crate) const INCLUDE_ACTIONS_UNSUPPORTED: &str =
+    "include=actions is supported only on direct Record Get and List";
 const INVALID_FIELD: &str = "a Base Registry Engine selected field identifier is invalid";
 const INVALID_FILTER: &str = "the Base Registry Engine filter expression is invalid";
 const INVALID_ORDERBY: &str = "the Base Registry Engine ordering expression is invalid";
@@ -96,6 +102,7 @@ pub struct BRegRecordOptions {
     select: Vec<String>,
     access_profile: Option<String>,
     format: BRegRecordFormat,
+    include_actions: bool,
 }
 
 impl BRegRecordOptions {
@@ -125,9 +132,21 @@ impl BRegRecordOptions {
         self
     }
 
+    /// Ask direct Record Get or List to include inline Action availability.
+    #[must_use]
+    pub fn include_actions(mut self, value: bool) -> Self {
+        self.include_actions = value;
+        self
+    }
+
     #[must_use]
     pub(crate) const fn format_value(&self) -> BRegRecordFormat {
         self.format
+    }
+
+    #[must_use]
+    pub(crate) const fn include_actions_value(&self) -> bool {
+        self.include_actions
     }
 
     #[must_use]
@@ -146,6 +165,9 @@ impl BRegRecordOptions {
 
     pub(crate) fn append_get_query(&self, pairs: &mut Vec<(String, String)>) {
         self.append_query(pairs);
+        if self.include_actions {
+            pairs.push(("include".into(), "actions".into()));
+        }
     }
 }
 
@@ -156,6 +178,7 @@ impl fmt::Debug for BRegRecordOptions {
             .field("selected_field_count", &self.select.len())
             .field("access_profile_present", &self.access_profile.is_some())
             .field("format", &self.format)
+            .field("include_actions", &self.include_actions)
             .finish()
     }
 }
@@ -239,6 +262,7 @@ pub struct BRegListRequest {
     orderby: Option<String>,
     count: Option<bool>,
     bbox: Option<BRegBoundingBox>,
+    actions: Option<Vec<String>>,
 }
 
 impl BRegListRequest {
@@ -290,7 +314,18 @@ impl BRegListRequest {
         self
     }
 
-    pub(crate) fn query_pairs(&self) -> Result<Vec<(String, String)>, BRegRequestError> {
+    /// Select 1 to 8 unique Action identifiers for `include=actions` on direct Record List.
+    pub fn actions(
+        mut self,
+        ids: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Result<Self, BRegRequestError> {
+        let ids = ids.into_iter().map(Into::into).collect::<Vec<_>>();
+        validate_included_actions(&ids)?;
+        self.actions = Some(ids);
+        Ok(self)
+    }
+
+    fn base_query_pairs(&self) -> Vec<(String, String)> {
         let mut pairs = Vec::new();
         self.options.append_query(&mut pairs);
         if let Some(value) = &self.filter {
@@ -307,6 +342,32 @@ impl BRegListRequest {
         }
         if let Some(value) = &self.bbox {
             pairs.push(("bbox".into(), value.as_str()));
+        }
+        pairs
+    }
+
+    pub(crate) fn query_pairs(&self) -> Result<Vec<(String, String)>, BRegRequestError> {
+        if self.options.include_actions || self.actions.is_some() {
+            return Err(BRegRequestError::new(INCLUDE_ACTIONS_UNSUPPORTED));
+        }
+        let pairs = self.base_query_pairs();
+        ensure_query_bound(&pairs)?;
+        Ok(pairs)
+    }
+
+    pub(crate) fn list_query_pairs(&self) -> Result<Vec<(String, String)>, BRegRequestError> {
+        if self.actions.is_some() && !self.options.include_actions {
+            return Err(BRegRequestError::new(ACTIONS_WITHOUT_INCLUDE));
+        }
+        if self.options.include_actions && self.actions.is_none() {
+            return Err(BRegRequestError::new(INCLUDE_WITHOUT_ACTIONS));
+        }
+        let mut pairs = self.base_query_pairs();
+        if self.options.include_actions {
+            pairs.push(("include".into(), "actions".into()));
+            if let Some(actions) = &self.actions {
+                pairs.push(("actions".into(), actions.join(",")));
+            }
         }
         ensure_query_bound(&pairs)?;
         Ok(pairs)
@@ -328,6 +389,7 @@ impl fmt::Debug for BRegListRequest {
             .field("orderby_present", &self.orderby.is_some())
             .field("count", &self.count)
             .field("bbox_present", &self.bbox.is_some())
+            .field("actions_count", &self.actions.as_ref().map(Vec::len))
             .finish()
     }
 }
@@ -650,18 +712,34 @@ fn validate_selected_fields(fields: &[String]) -> Result<(), BRegRequestError> {
     Ok(())
 }
 
-fn validate_access_profile(value: &str) -> Result<(), BRegRequestError> {
+fn is_valid_config_identifier(value: &str) -> bool {
     let mut bytes = value.bytes();
     let Some(first) = bytes.next() else {
-        return Err(BRegRequestError::new(INVALID_ACCESS_PROFILE));
+        return false;
     };
-    if value.len() > MAX_IDENTIFIER_BYTES
-        || !(first.is_ascii_lowercase() || first == b'_')
-        || !bytes.all(|byte| {
+    value.len() <= MAX_IDENTIFIER_BYTES
+        && (first.is_ascii_lowercase() || first == b'_')
+        && bytes.all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_' | b'.')
         })
-    {
+}
+
+fn validate_access_profile(value: &str) -> Result<(), BRegRequestError> {
+    if !is_valid_config_identifier(value) {
         return Err(BRegRequestError::new(INVALID_ACCESS_PROFILE));
+    }
+    Ok(())
+}
+
+fn validate_included_actions(actions: &[String]) -> Result<(), BRegRequestError> {
+    if actions.is_empty() || actions.len() > MAX_INCLUDED_ACTIONS {
+        return Err(BRegRequestError::new(INVALID_ACTIONS));
+    }
+    let mut seen = BTreeSet::new();
+    for action_id in actions {
+        if !is_valid_config_identifier(action_id) || !seen.insert(action_id.as_str()) {
+            return Err(BRegRequestError::new(INVALID_ACTIONS));
+        }
     }
     Ok(())
 }
@@ -1302,5 +1380,45 @@ mod tests {
         ] {
             assert!(!debug.contains("canary"), "debug leaked: {debug}");
         }
+    }
+
+    #[test]
+    fn include_actions_and_actions_validate_for_direct_get_and_list() {
+        let get_options = BRegRecordOptions::default().include_actions(true);
+        let mut get_pairs = Vec::new();
+        get_options.append_get_query(&mut get_pairs);
+        assert_eq!(get_pairs, vec![("include".into(), "actions".into())]);
+        let mut other_pairs = Vec::new();
+        get_options.append_query(&mut other_pairs);
+        assert!(other_pairs.is_empty());
+
+        let list = BRegListRequest::default()
+            .options(get_options.clone())
+            .actions(["approve", "reject"])
+            .unwrap();
+        assert_eq!(
+            breg_encoded_query(&list.list_query_pairs().unwrap()),
+            "include=actions&actions=approve%2Creject"
+        );
+        assert!(!format!("{list:?}").contains("approve"));
+        assert!(list.query_pairs().is_err());
+
+        let without_actions = BRegListRequest::default().options(get_options);
+        assert!(without_actions.list_query_pairs().is_err());
+
+        let without_include = BRegListRequest::default().actions(["approve"]).unwrap();
+        assert!(without_include.list_query_pairs().is_err());
+
+        assert!(BRegListRequest::default().actions([] as [&str; 0]).is_err());
+        assert!(BRegListRequest::default()
+            .actions(["approve", "approve"])
+            .is_err());
+        assert!(BRegListRequest::default().actions(["BadId"]).is_err());
+        assert!(BRegListRequest::default()
+            .actions((0..9).map(|index| format!("action-{index}")))
+            .is_err());
+        assert!(BRegListRequest::default()
+            .actions((0..8).map(|index| format!("action-{index}")))
+            .is_ok());
     }
 }
