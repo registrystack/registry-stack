@@ -128,7 +128,7 @@ async fn authenticate(input: ProbeInput) -> Result<bool, ()> {
                 "scopeClaim": "scope"
             }}}},
             "taskGrantStatus": "unchecked-final-fifteen-minutes",
-            "audit": {"path": root.path().join("audit.jsonl"), "hashKeyRef": "secret:file/audit-key"},
+            "audit": {"path": root.path().join("audit.jsonl"), "retentionDays": 90, "hashKeyRef": "secret:file/audit-key"},
             "destinations": {},
             "retention": {"receiptRetentionDays": 7}
         }))

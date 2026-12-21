@@ -1225,7 +1225,7 @@ signIns:
 session: {absoluteLifetimeSeconds: 7200}
 me: {claims: [sub, resident_id]}
 rateLimits: {}
-audit: {hashKeyRef: secret:file/authored-audit, path: /var/log/session.jsonl}
+audit: {hashKeyRef: secret:file/authored-audit, path: /var/log/session.jsonl, retentionDays: 90}
 "#;
 
     const DEPLOYMENT_DECLARATION_DIGEST: &str =

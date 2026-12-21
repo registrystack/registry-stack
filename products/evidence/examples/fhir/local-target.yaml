@@ -53,6 +53,7 @@ subjectBinding:
   keyVersion: 1
 audit:
   path: .generated/audit/evidence.jsonl
+  retentionDays: 90
   hashKeyRef: secret:file/audit-hmac-key
   hashKeyVersion: 1
 rateLimits:
