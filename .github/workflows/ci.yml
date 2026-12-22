@@ -4381,11 +4381,17 @@ jobs:
         run: npm run check:archives
 
   client-bindings:
-    name: Native client bindings
+    name: Native client bindings (${{ matrix.suite }})
     needs: changes
     if: needs.changes.outputs.client_bindings == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    # The wheel uses a separate CI profile and Linux target. The source
+    # suites share the host debug build, including native dependencies.
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [source, installed]
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -4394,6 +4400,7 @@ jobs:
           submodules: false
 
       - name: Setup Node
+        if: matrix.suite == 'source'
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           # The napi-rs CLI's toolchain dependencies require Node 24.12 or
@@ -4421,6 +4428,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Build and test Node bindings
+        if: matrix.suite == 'source'
         shell: bash
         run: |
           set -euo pipefail
@@ -4443,11 +4451,12 @@ jobs:
           )
 
       - name: Build and test Python bindings
+        if: matrix.suite == 'source'
         shell: bash
         run: |
           set -euo pipefail
+          # Each suite's bootstrap builds and imports its own locked extension.
           for client in registry-discovery-client-py registry-evidence-client-py registry-breg-client-py registry-casework-client-py registry-messaging-client-py registry-scheduling-client-py registry-coordinator-client-py registry-render-client-py; do
-            cargo build --locked -p "${client}" --lib --features "${client}/extension-module"
             (
               cd "crates/${client}"
               python3 -m unittest discover -s tests/python -v
@@ -4456,11 +4465,13 @@ jobs:
           done
 
       - name: Install uv
+        if: matrix.suite == 'installed'
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "0.11.16"
 
       - name: Test direct Python composition with the exact checkout client
+        if: matrix.suite == 'installed'
         working-directory: products/platform/examples/python-composition
         shell: bash
         run: |
@@ -4491,6 +4502,7 @@ jobs:
             python -m unittest discover -s tests -v
 
       - name: Test released-client Coordinator example
+        if: matrix.suite == 'installed'
         working-directory: products/coordinator/examples/reviewed-notice
         run: uv run --locked python -m unittest discover -s tests -v
 
@@ -5370,6 +5382,7 @@ jobs:
           selected_by = {
               "rust-tests": "rust",
               "breg-contracts": "breg_contracts",
+              "client-bindings": "client_bindings",
               "breg-postgres-18": "breg_contracts",
               "casework-postgres": "casework_postgres",
               "scheduling-postgres": "scheduling_postgres",

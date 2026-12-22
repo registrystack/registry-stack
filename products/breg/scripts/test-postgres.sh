@@ -187,6 +187,11 @@ run_sharded_targets() {
   fi
   for target in "$@"; do
     target_shard=$((position % round_robin_count + 1))
+    # Share shard two's runtime build so the Evidence shard only builds
+    # the PostgreSQL variant. Shard three keeps its schema-enabled tests.
+    if ((shard_count == 4 && target_shard == 1)) && [[ "$features" == runtime,tooling ]]; then
+      target_shard=2
+    fi
     case "$shard_count:$target" in
       # Keep the membership suite off shard two, which also runs the native
       # citizen and staff journeys. The package suite stays in round-robin.
@@ -227,7 +232,7 @@ run_sharded_targets() {
   fi
 }
 
-# Keep registry-breg tests on two feature sets per shard so Cargo can reuse
+# Keep registry-breg tests on at most two feature sets per shard so Cargo can reuse
 # the runtime and PostgreSQL builds across target groups.
 # The runtime set leaves out postgres-test because runtime_config and
 # startup_http select different tests when it is on.
