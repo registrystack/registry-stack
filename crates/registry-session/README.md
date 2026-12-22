@@ -429,9 +429,16 @@ any function name. After authenticating the bearer, Session returns 404
 or Coordinator caller.
 The 401 does not say why a bearer was refused. Session logs `request refused`
 with the reason in `failed_check`, such as `token-assertion-issuer` or
-`token-audience`, and a `remedy` where one exists. It logs at most five lines
-for each reason per minute, and `suppressed` counts the refusals left out. The
-line never carries the token or a claim value.
+`token-audience`, and a `remedy` where one exists. A verified bearer that the
+addressed function does not admit logs `scope` when it lacks `function:<id>`
+and `requester-client` when the function does not admit its client. Session
+logs at most five lines for each reason per minute, and `suppressed` counts the
+refusals left out. The line never carries the token or a claim value.
+Session refuses some requests before it verifies a bearer, with the same 401
+and no reason line: those without exactly one well-formed
+`Authorization: Bearer` header of at most 8192 token bytes, those with a cookie
+or a call context header, and those whose path is not a clean machine function
+path.
 
 ### Webhook functions
 
