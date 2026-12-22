@@ -1170,6 +1170,8 @@ If you cannot account for every effect, keep traffic stopped and repair the upgr
   A restored queue can send again on startup. Prevent callers from replaying keys missing from the restored database.
 - For Scheduling, rebook missing appointments through their owning product or reduce the affected supply.
   Check which bookings already exist before rebooking. Tell affected people about any change.
+- For Scheduling and Document Store, restore the pre-upgrade database, because v0.60.0 refuses to start on one that retains
+  a blocked hook delivery or one captured with a different timeout or attempt count than its destination now has.
 - For BReg and Casework, reconcile Records, Proposals, review decisions and pending webhooks together.
   Restore the matching pair. To undo a model change alone,
   [activate a successor](../../breg-changes/#roll-back-by-rolling-forward).
