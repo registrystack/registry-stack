@@ -238,6 +238,7 @@ impl MutationTransaction {
         } else {
             None
         };
+        let shared = shared.map(|refusal| reachable_refusal(action, document, refusal));
         let now = Utc::now();
         let mut asks = Vec::with_capacity(rows.len());
         for row in rows {

@@ -207,9 +207,9 @@ BReg may add reasons, so treat one you do not know as blocked, never as a decisi
 
 | `blockedReason` | Who acts next | What they do |
 | --- | --- | --- |
-| `package-changed` | Requester | Rebase and Submit again, or Cancel. See [below](#package-activation-blocks-and-apply-authority) |
+| `package-changed` | Requester | Rebase and Submit again, or Cancel. If no profile can Start the Action, Rebase is not offered, `recovery` is `cancel`, and only Cancel is left until the operator grants Start again. See [below](#package-activation-blocks-and-apply-authority) |
 | `review-ended` | Requester | Revise and Submit again to open a new Review, or Cancel. The review authority closed the Review without a decision, and BReg had not asked it to |
-| `application-rebase` | Requester | Rebase and Submit again. A target Record moved, or a commit guard or Evidence rule failed |
+| `application-rebase` | Requester | Rebase and Submit again. If no profile can Start the Action, Revise and Submit again. A target Record moved, or a commit guard or Evidence rule failed |
 | `application-refused`, `attempts-exhausted` | Requester | Correct the input with Revise, then Submit again |
 | `target-outside-party`, `transfer-refused` | Requester | Cancel. The change leaves the party it acts for |
 | `evidence-not-accepted` | Staff | Correct the Evidence binding, or activate a package that names the configuration revision Evidence signs now, which queues an automatic application again. Otherwise `retry` it, or `apply` again when an official applies. The approval stands |
@@ -221,7 +221,8 @@ An attempt that BReg will repeat by itself is not blocked and has no `blockedRea
 
 {/* Evidence: crates/registry-breg/src/mutation/proposal.rs public_blocked_reason, automatic_application_recovery, blocked_application_status, record_review_change;
     crates/registry-breg/tests/support/proposal_walk.rs every_command_answers_what_its_link_says_in_every_state;
-    crates/registry-breg/tests/support/review_go_live.rs a_review_its_authority_ended_unasked_blocks_the_proposal_until_a_new_submission;
+    crates/registry-breg/tests/support/review_go_live.rs a_review_its_authority_ended_unasked_blocks_the_proposal_until_a_new_submission,
+    a_package_block_on_a_closed_action_names_cancel_and_never_rebase, an_application_block_on_a_closed_action_names_revise;
     crates/registry-breg/tests/postgres_proposal_open_work.rs an_evidence_change_holds_an_approved_proposal_until_a_package_adopts_it. */}
 
 ### When the review authority refuses the hand-off

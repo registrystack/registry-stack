@@ -311,6 +311,8 @@ For each Action, `continues` counts submissions that can continue and `blocked` 
 `oldestBlockedAt` is the time the oldest of those was submitted.
 `blockedByDetail` groups them by [reason for the block](../../configure/breg-proposals/#package-activation-blocks-and-apply-authority).
 Neither count includes Proposals an earlier activation already blocked.
+`closedToNewWork` is `true` when no profile can Start the Action.
+Nobody can Rebase there, so a blocked Proposal can only be cancelled. To let its requester Rebase, grant Start again.
 `mayBeBlocked` counts more Proposals that change a Record of a type a reviewed migration of this package rewrites.
 You do not accept these: BReg blocks the ones whose Record the migration did rewrite.
 
@@ -442,7 +444,8 @@ recover ended reviews via requester Cancel or Rebase and Submit).
 
 :::caution
 When activation reports `package-changed`, its withdrawn Review and closed application stay closed
-after rollback. The requester must Cancel, or Rebase and Submit for fresh Review. Operator
+after rollback. The requester must Cancel, or Rebase and Submit for fresh Review. If no profile can
+Start the Action, only Cancel is left until you grant Start again. Operator
 Resubmit and Retry cannot reopen that round, and a late approval cannot authorise Apply.
 :::
 

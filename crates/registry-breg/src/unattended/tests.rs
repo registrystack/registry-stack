@@ -233,6 +233,7 @@ fn a_successor_that_blocks_open_proposals_needs_a_person() {
         let mut plan = plan(PlannedActivation::Successor);
         plan.open_proposals = vec![OpenProposalImpact {
             action_id: "register-contact".to_owned(),
+            closed_to_new_work: false,
             continues,
             blocked,
             oldest_blocked_at: None,

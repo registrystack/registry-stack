@@ -1859,11 +1859,7 @@ async fn an_action_closed_to_new_work_refuses_starts_and_keeps_its_open_proposal
         "the Action is open and offered before"
     );
 
-    let mut closed = source.clone();
-    closed["accessProfiles"]["clerk"]["permissions"]
-        .as_object_mut()
-        .unwrap()
-        .remove("actions");
+    let closed = closed_to_new_work(&source);
     let (package, active) = proposal_activation::activate_successor_over_verified_predecessor(
         &fixture,
         &fixture.registry,
@@ -1909,6 +1905,150 @@ async fn an_action_closed_to_new_work_refuses_starts_and_keeps_its_open_proposal
     fixture.finish().await;
 }
 
+/// Take the start grant off the only profile that holds one.
+fn closed_to_new_work(source: &Value) -> Value {
+    let mut closed = source.clone();
+    closed["accessProfiles"]["clerk"]["permissions"]
+        .as_object_mut()
+        .unwrap()
+        .remove("actions");
+    closed
+}
+
+/// The reason and recovery served on an unavailable link.
+fn link_answer(proposal: &registry_breg_client::BRegProposal, operation: &str) -> Value {
+    let availability =
+        serde_json::to_value(proposal.link(operation).unwrap().availability().unwrap()).unwrap();
+    assert_eq!(availability["available"], false, "{operation}");
+    json!([availability["reason"], availability["recovery"]])
+}
+
+/// Rebase needs Start, so a package that closes the Action and blocks its open
+/// work leaves the requester Cancel alone. No link and no recovery names
+/// Rebase.
+#[tokio::test]
+async fn a_package_block_on_a_closed_action_names_cancel_and_never_rebase() {
+    use registry_breg_client::BRegProposalState;
+    for automatic in [false, true] {
+        let authority = Authority::start(false, true).await;
+        let (fixture, source) = reviewed_fixture_with_recovery(&authority, automatic, true).await;
+        let id = submitted(&fixture, "closed-and-blocked").await;
+        let (package, active) = activate(&fixture, &closed_to_new_work(&source)).await;
+        let registry = package.registry();
+        let (http, _) =
+            active_package_client(&fixture, registry, &active, &authority, claims()).await;
+
+        let proposal = get_through(&http.client, id).await;
+        assert_eq!(
+            proposal.blocked_reason(),
+            Some("package-changed"),
+            "{automatic}"
+        );
+        assert!(proposal.link("rebase").is_none(), "{automatic}");
+        for operation in if automatic {
+            &["revise"][..]
+        } else {
+            &["revise", "retry", "apply"][..]
+        } {
+            assert_eq!(
+                link_answer(&proposal, operation),
+                json!(["package-changed", "cancel"]),
+                "{automatic}/{operation}"
+            );
+        }
+        let status = serde_json::to_value(proposal.application_status().unwrap()).unwrap();
+        assert_eq!(status["reason"], "package-changed", "{automatic}");
+        assert_eq!(status["recovery"], "cancel", "{automatic}");
+        let submission = http
+            .client
+            .read_proposal_submission(&proposal, 1)
+            .await
+            .unwrap()
+            .value;
+        let application = serde_json::to_value(submission.application.unwrap()).unwrap();
+        assert_eq!(application["recovery"], "cancel", "{automatic}");
+
+        let cancelled = client_transition(
+            &fixture,
+            registry,
+            &active,
+            &authority,
+            id,
+            "cancel",
+            "closed-and-blocked-cancel",
+        )
+        .await
+        .unwrap();
+        assert_eq!(cancelled.state(), BRegProposalState::Cancelled);
+        fixture.finish().await;
+    }
+}
+
+/// Revise needs no Start, so a block it can lift still names a way on when the
+/// Action is closed to new work.
+#[tokio::test]
+async fn an_application_block_on_a_closed_action_names_revise() {
+    use registry_breg_client::BRegProposalState;
+    let authority = Authority::start(false, true).await;
+    let source = reviewed_source(false, true, false);
+    let bindings = authority.registry.clone();
+    let (fixture, published) = proposal_activation::start_over_published_package(
+        &source,
+        claims(),
+        move |service| service.with_review_result_source(bindings),
+        None,
+    )
+    .await;
+    let id = submitted(&fixture, "closed-moved-target").await;
+    let (package, active) = proposal_activation::activate_successor_over_verified_predecessor(
+        &fixture,
+        &fixture.registry,
+        &fixture.identity,
+        &published.predecessor(),
+        &closed_to_new_work(&source),
+    )
+    .await;
+    fixture
+        .database
+        .admin
+        .execute(
+            "UPDATE registry_internal.registry_proposal_state
+                SET blocked_reason='application-rebase' WHERE proposal_id=$1",
+            &[&id],
+        )
+        .await
+        .unwrap();
+    let registry = package.registry();
+    let (http, _) = active_package_client(&fixture, registry, &active, &authority, claims()).await;
+    let proposal = get_through(&http.client, id).await;
+    assert_eq!(proposal.blocked_reason(), Some("application-rebase"));
+    assert!(proposal.link("rebase").is_none());
+    for operation in ["retry", "apply"] {
+        assert_eq!(
+            link_answer(&proposal, operation),
+            json!(["invalid-input", "revise"]),
+            "{operation}"
+        );
+    }
+    let status = serde_json::to_value(proposal.application_status().unwrap()).unwrap();
+    assert_eq!(status["reason"], "application-refused");
+    assert_eq!(status["recovery"], "revise");
+    let revised = client_transition(
+        &fixture,
+        registry,
+        &active,
+        &authority,
+        id,
+        "revise",
+        "closed-moved-target-revise",
+    )
+    .await
+    .unwrap();
+    assert_eq!(revised.state(), BRegProposalState::Draft);
+    assert_eq!(revised.blocked_reason(), None);
+    fixture.finish().await;
+}
+
 #[tokio::test]
 async fn an_operator_closes_an_action_ends_its_open_work_and_removes_it() {
     let authority = Authority::start(false, true).await;
@@ -1924,11 +2064,7 @@ async fn an_operator_closes_an_action_ends_its_open_work_and_removes_it() {
     let submitted = submitted(&fixture, "retire-submitted").await;
     let draft = draft(&fixture, "retire-draft").await;
 
-    let mut closed = source.clone();
-    closed["accessProfiles"]["clerk"]["permissions"]
-        .as_object_mut()
-        .unwrap()
-        .remove("actions");
+    let closed = closed_to_new_work(&source);
     let (package, active, published) =
         proposal_activation::activate_published_over_verified_predecessor(
             &fixture,

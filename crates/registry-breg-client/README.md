@@ -308,7 +308,9 @@ reports the retained frozen submission's awaiting-review, pending, applying,
 blocked, applied or cancelled state, with closed recovery reasons and bounded
 automatic retry progress. A review outcome is never an application reason: the
 `apply` link's availability reports `review-rejected`,
-`review-changes-requested` or `review-ended`, each with recovery `revise`. Applied state includes the separate exact application evidence. Match
+`review-changes-requested` or `review-ended`, each with recovery `revise`. The
+reason `package-changed` has recovery `rebase`, or `cancel` when nobody can start
+the Action any more. Applied state includes the separate exact application evidence. Match
 Proposal ID, Action revision, submission version and effect digest before using
 that evidence to continue a dependent workflow. A blocked state does not claim
 that application can never occur.

@@ -9512,7 +9512,7 @@ fn closed_proposal_action_findings(
             Diagnostic::finding(
                 "breg.proposal.start-grant-missing",
                 format!("actions[id={}]", action.id),
-                "no access profile can start this Action, so it takes no new Proposals; its open ones continue, and an operator can cancel them. Grant Start to one profile to open it",
+                "no access profile can start this Action, so it takes no new Proposals; its open ones continue, and an operator can cancel them. Rebase needs Start too, so an open Proposal a later package blocks can only be cancelled. Grant Start to one profile to open the Action",
             )
         })
         .collect()
