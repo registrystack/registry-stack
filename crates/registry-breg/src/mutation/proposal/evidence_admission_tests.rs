@@ -48,7 +48,36 @@ fn a_carried_submission_is_verified_against_its_frozen_rule() {
     let guards =
         admitted_evidence_guards(&after, Some(&frozen), Some(SubmissionAdmission::Carried))
             .expect("a carried submission stands on its frozen rule");
-    assert_eq!(guards, before.commit_evidence.as_slice());
+    // Only the fingerprint is the active Action's: the acquisition is asked
+    // through its contract.
+    let mut expected = before.commit_evidence.clone();
+    expected[0].capability.contract_fingerprint = after.commit_evidence[0]
+        .capability
+        .contract_fingerprint
+        .clone();
+    assert_eq!(guards, expected);
+}
+
+/// Evidence signs its current configuration revision alone, so a carried rule
+/// is asked under the revision the active Action names, with its own `when`.
+#[test]
+fn a_carried_submission_is_asked_under_the_active_evidence_revision() {
+    let (before, mut after) = frozen_and_changed();
+    let revision = format!("sha256:{}", "9".repeat(64));
+    let active = &mut after.commit_evidence[0].capability;
+    active.definition.configuration_revision = revision.clone();
+    active.contract_fingerprint = format!("sha256:{}", "8".repeat(64));
+    let fingerprint = active.contract_fingerprint.clone();
+    let frozen = preconditions(before.commit_evidence.clone());
+    let guards =
+        admitted_evidence_guards(&after, Some(&frozen), Some(SubmissionAdmission::Carried))
+            .expect("a carried submission stands on its frozen rule");
+    assert_eq!(guards[0].when, before.commit_evidence[0].when);
+    assert_eq!(
+        guards[0].capability.definition.configuration_revision,
+        revision
+    );
+    assert_eq!(guards[0].capability.contract_fingerprint, fingerprint);
 }
 
 #[test]
@@ -69,7 +98,7 @@ fn a_same_revision_submission_whose_frozen_rule_differs_is_refused() {
             Some(&frozen),
             Some(SubmissionAdmission::SameRevision)
         ),
-        Ok(before.commit_evidence.as_slice())
+        Ok(before.commit_evidence.clone())
     );
 }
 

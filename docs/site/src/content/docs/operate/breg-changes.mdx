@@ -319,9 +319,6 @@ If a target has changed, BReg can still refuse the later Apply of the Proposal.
 
 Check the remaining fields before deciding whether to proceed.
 
-- `evidenceRevisionChanged` counts carried Proposals submitted under another Evidence configuration
-  revision than the package names. The warning `apply.proposals.evidence-revision-changed` says they
-  cannot continue under this change. `openWork: resubmit` tells their applicants now.
 - `reviewRequestsUnsettled` counts carried Proposals under an exact review pin the package replaces,
   whose review request may have been sent with no outcome known yet. The handoff settles them after
   activation. Those never sent are blocked as `review-pin-changed`.
@@ -433,7 +430,7 @@ Read `applicationStatus` on submitted Proposals and check the
 - `identifier-exhausted` stops automatic application immediately. Manual Apply returns `409 mutation.conflict`.
   Have the registry operator check the available number or code space. Preserve reservations and the active generator.
   Retry the same submission only when allocation can succeed. Do not ask the applicant to change approved terms.
-- `dependency-outage`, `evidence-not-accepted` with `recovery: retry`, `source-unavailable`,
+- `dependency-outage`, `evidence-not-accepted`, `source-unavailable`,
   `executor-unavailable` (legacy), or held/exhausted Evidence faults (`evidence_not_accepted` holds even with attempts left, `evidence_outage`
   exhausts attempts): restore the dependency, provider binding, credentials, or clock sync, then
   requeue. Each accepted retry after attempt exhaustion grants one additional attempt up to 1,000
@@ -441,7 +438,7 @@ Read `applicationStatus` on submitted Proposals and check the
   refuses with `application-state`, a verified human with a separate `apply` grant can still use
   manual Apply).
 - `lease-expired` with attempts remaining: retryable without extending the attempt budget.
-- `application-refused`, `evidence-not-accepted` with `recovery: revise`, exhausted `lease-expired`
+- `application-refused`, exhausted `lease-expired`
   (`correct-input`), `target-outside-party`, or `transfer-refused`: not retryable, so the requester must Revise, Rebase, or Cancel (`target-outside-party`
   and `transfer-refused` allow Cancel only).
 - Missing `reviewAuthorities` binding: restore exact endpoint, producer, policy, and credential

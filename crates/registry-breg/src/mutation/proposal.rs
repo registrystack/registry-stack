@@ -610,6 +610,46 @@ impl MutationTransaction {
         if transition == "ask-state-changed" {
             return Ok(());
         }
+        let authority_kind = if transition == "review-request-refused" {
+            "system"
+        } else {
+            "review"
+        };
+        self.record_submission_event(tx, registry, action, &workflow, transition, authority_kind)
+            .await
+    }
+
+    /// Tell the hooks of an Action that the application of a submission waits
+    /// for staff. The caller holds the Proposal's state row lock and has just
+    /// blocked the application job in this transaction.
+    pub(crate) async fn record_held_application(
+        &self,
+        tx: &Transaction<'_>,
+        registry: &CompiledRegistry,
+        action_id: &str,
+        proposal_id: Uuid,
+    ) -> Result<(), MutationError> {
+        if !proposal_store::advance_held_submission(tx, action_id, proposal_id).await? {
+            return Ok(());
+        }
+        let action = proposal_action(registry, action_id)?;
+        let workflow = proposal_store::load(tx, action_id, proposal_id, false).await?;
+        self.record_submission_event(tx, registry, action, &workflow, "blocked", "system")
+            .await
+    }
+
+    /// Capture one lifecycle event of a submission from its stored state.
+    async fn record_submission_event(
+        &self,
+        tx: &Transaction<'_>,
+        registry: &CompiledRegistry,
+        action: &CompiledAction,
+        workflow: &crate::proposal_workflow::ProposalWorkflow,
+        transition: &str,
+        authority_kind: &str,
+    ) -> Result<(), MutationError> {
+        let proposal_id = Uuid::parse_str(workflow.key().proposal_id().as_str())
+            .map_err(|_| MutationError::Unavailable)?;
         let document =
             proposal_store::load_document(tx, proposal_id, proposal_store::DocumentLock::None)
                 .await?;
@@ -621,7 +661,7 @@ impl MutationTransaction {
             Some(action),
             self.event_destinations.as_deref(),
             crate::proposal_events::ProposalLifecycleEvent {
-                action_id,
+                action_id: &action.id,
                 action_revision: &document.action_revision,
                 proposal_id,
                 version: workflow.current_version().get(),
@@ -634,11 +674,7 @@ impl MutationTransaction {
                     .current_proposal()
                     .map(|proposal| proposal.effect_digest().as_str()),
                 from_blocked_reason: None,
-                authority_kind: if transition == "review-request-refused" {
-                    "system"
-                } else {
-                    "review"
-                },
+                authority_kind,
                 system_grant_revision: None,
                 turn: current_turn(tx, &document, workflow.current_proposal()).await?,
                 reference: &reference,
@@ -1684,10 +1720,15 @@ impl MutationTransaction {
             .ok_or(MutationError::PreconditionFailed)?;
         // Before the admission checks, which would answer a generic refusal.
         let preconditions = proposal.application_preconditions()?;
-        if crate::proposal_retention::submission_admission(tx, &self.expected, action, id, proposal)
-            .await?
-            .is_none()
-        {
+        let admission = crate::proposal_retention::submission_admission(
+            tx,
+            &self.expected,
+            action,
+            id,
+            proposal,
+        )
+        .await?;
+        if admission.is_none() {
             return Err(MutationError::PreconditionFailed);
         }
         verify_apply_binding(input, proposal)?;
@@ -1752,7 +1793,9 @@ impl MutationTransaction {
                     )
                 })
                 .collect();
-            crate::commit_evidence::requests(&guards.evidence, proposal.inputs(), &records)
+            admitted_evidence_guards(action, Some(guards), admission).and_then(|rules| {
+                crate::commit_evidence::requests(&rules, proposal.inputs(), &records)
+            })
         } else {
             Ok(vec![])
         };
@@ -2722,12 +2765,27 @@ impl MutationTransaction {
                         };
                         let evidence_refusal = match evidence {
                             Ok(()) => None,
-                            Err(error) => {
-                                match automatic_evidence_refusal(&input, action, frozen, &error) {
-                                    Some(refusal) => Some((error, refusal)),
-                                    None => return Err(error),
+                            Err(error) => match automatic_evidence_refusal(&input, &error) {
+                                Some(refusal) => Some((error, refusal)),
+                                None => {
+                                    if !holds_manual_application(frozen, &error)
+                                        || !proposal_store::hold_manual_application(
+                                            tx, &action.id, id, previous,
+                                        )
+                                        .await?
+                                    {
+                                        return Err(error);
+                                    }
+                                    let held =
+                                        proposal_store::load(tx, &action.id, id, false).await?;
+                                    self.record_submission_event(
+                                        tx, registry, action, &held, "blocked", "system",
+                                    )
+                                    .await?;
+                                    terminal_error = Some(error);
+                                    break 'apply (workflow, "blocked");
                                 }
-                            }
+                            },
                         };
                         self.verify_proposal_attachment_binding(tx).await?;
                         let manifest = crate::attachment_store::manifest(
@@ -5730,9 +5788,17 @@ async fn proposal_application_status(
         );
         value["state"] = json!(if awaiting_review {
             "awaiting-review"
+        } else if document.evidence_held {
+            "blocked"
         } else {
             "pending"
         });
+        if value["state"] == "blocked" {
+            let (reason, recovery) =
+                automatic_application_recovery(Some("evidence-not-accepted"), false);
+            value["reason"] = json!(reason);
+            value["recovery"] = json!(recovery);
+        }
         return Ok(value);
     }
     let row = tx
@@ -5856,8 +5922,8 @@ async fn proposal_application_status(
 }
 
 /// Why the Proposal is blocked, whoever acts next. The stored block comes
-/// first, because it is the more exact one. An automatic application can end
-/// blocked without one, and its reason then speaks for the Proposal. A queued
+/// first, because it is the more exact one. An application can wait for staff
+/// without one, and its reason then speaks for the Proposal. A queued
 /// or running attempt is not blocked, whatever its last attempt reported.
 fn public_blocked_reason<'a>(
     document: &'a ProposalDocument,
@@ -5884,7 +5950,6 @@ fn automatic_application_recovery(
         }
         Some("evidence-not-accepted") => ("evidence-not-accepted", "retry"),
         Some("identifier-exhausted") => ("identifier-exhausted", "retry"),
-        Some("evidence-revision-changed") => ("evidence-not-accepted", "revise"),
         _ if exhausted && refusal.and_then(ApplicationRefusal::party_error).is_none() => {
             ("attempts-exhausted", "correct-input")
         }
@@ -5930,9 +5995,7 @@ fn blocked_link_refusal(reason: &str) -> LinkRefusal {
     }
     match ApplicationRefusal::from_storage(reason) {
         Some(ApplicationRefusal::Rebase) => LinkRefusal::TargetChanged,
-        Some(ApplicationRefusal::Revise | ApplicationRefusal::EvidenceRevisionChanged) => {
-            LinkRefusal::ReviseInput
-        }
+        Some(ApplicationRefusal::Revise) => LinkRefusal::ReviseInput,
         Some(ApplicationRefusal::Outside) => LinkRefusal::TargetOutsideParty,
         Some(ApplicationRefusal::Transfer) => LinkRefusal::TransferRefused,
         None => LinkRefusal::PackageChanged,
@@ -5944,12 +6007,7 @@ fn blocked_link_refusal(reason: &str) -> LinkRefusal {
 fn revisable_block(document: &ProposalDocument) -> bool {
     matches!(
         document.blocked_reason.as_deref(),
-        Some(
-            "application-refused"
-                | "application-rebase"
-                | "evidence-revision-changed"
-                | REVIEW_ENDED_BLOCK
-        )
+        Some("application-refused" | "application-rebase" | REVIEW_ENDED_BLOCK)
     )
 }
 
@@ -6391,18 +6449,28 @@ fn reference_input_entity<'a>(
         .ok_or(MutationError::InvalidRequest)
 }
 
-/// Apply verifies the frozen Evidence rules. A submission frozen under the
-/// active revision must still hold that revision's rules; one the active
-/// activation carried is verified against its frozen rules alone, and
-/// nothing of the active Action is evaluated. Unadmitted work is refused.
+/// Whether a refused Apply leaves a manual submission waiting for staff:
+/// Evidence answered and BReg did not accept the answer, as when Evidence
+/// moved to a configuration revision this package does not name. The approval
+/// stands. An automatic submission keeps the hold on its application job.
+fn holds_manual_application(
+    frozen: &crate::proposal_workflow::ProposalSnapshot,
+    error: &MutationError,
+) -> bool {
+    use crate::action_evidence_client::EvidenceRecoveryClass;
+    !frozen.application_policy().is_automatic()
+        && matches!(
+            error,
+            MutationError::ActionEvidenceFailure { failure, .. }
+                if failure.recovery_class() == EvidenceRecoveryClass::NotAccepted
+        )
+}
+
 /// The refusal a leased automatic Apply records for an Evidence answer no
-/// retry can change: a requirement the answer does not satisfy, or frozen
-/// guards under a configuration revision Evidence no longer signs. Any other
-/// answer, and every manual Apply, ends the Apply without a block.
+/// retry can change: a requirement the answer does not satisfy. Any other
+/// answer holds the submission for staff or for the next attempt.
 fn automatic_evidence_refusal(
     input: &ProposalMutationInput<'_>,
-    action: &CompiledAction,
-    frozen: &crate::proposal_workflow::ProposalSnapshot,
     error: &MutationError,
 ) -> Option<ApplicationRefusal> {
     use crate::action_evidence_client::EvidenceRecoveryClass;
@@ -6414,19 +6482,14 @@ fn automatic_evidence_refusal(
     };
     match failure.recovery_class() {
         EvidenceRecoveryClass::NotSatisfied => Some(ApplicationRefusal::Revise),
-        EvidenceRecoveryClass::NotAccepted
-            if matches!(frozen.application_preconditions(), Ok(Some(guards))
-            if crate::commit_evidence::configuration_revision_changed(
-                &guards.evidence,
-                &action.commit_evidence,
-            )) =>
-        {
-            Some(ApplicationRefusal::EvidenceRevisionChanged)
-        }
         _ => None,
     }
 }
 
+/// Apply verifies the frozen Evidence rules. A submission frozen under the
+/// active revision must still hold that revision's rules; one the active
+/// activation carried is verified against its frozen rules, asked through the
+/// active Action's Evidence contract. Unadmitted work is refused.
 fn verify_proposal_evidence(
     action: &CompiledAction,
     frozen: &crate::proposal_workflow::ProposalSnapshot,
@@ -6437,7 +6500,7 @@ fn verify_proposal_evidence(
     let guards = admitted_evidence_guards(action, preconditions, admission)?;
     let timestamps = frozen_evidence_timestamp_inputs(action, preconditions)?;
     crate::commit_evidence::verify(
-        guards,
+        &guards,
         frozen.inputs(),
         |input| timestamps.contains(input),
         acquisitions,
@@ -6446,22 +6509,26 @@ fn verify_proposal_evidence(
 
 /// The frozen Evidence rules Apply verifies, once [`admit_frozen_rules`]
 /// admits them.
-fn admitted_evidence_guards<'a>(
+fn admitted_evidence_guards(
     action: &CompiledAction,
-    preconditions: Option<&'a crate::proposal_workflow::FrozenApplicationPreconditions>,
+    preconditions: Option<&crate::proposal_workflow::FrozenApplicationPreconditions>,
     admission: Option<crate::proposal_retention::SubmissionAdmission>,
-) -> Result<&'a [crate::model::CompiledCommitEvidence], MutationError> {
+) -> Result<Vec<crate::model::CompiledCommitEvidence>, MutationError> {
     let guards = preconditions
         .map(|guards| guards.evidence.as_slice())
         .unwrap_or(&[]);
     admit_frozen_rules(admission, guards, &action.commit_evidence)?;
-    Ok(guards)
+    // Rules admitted under the same revision equal the active ones already.
+    Ok(crate::commit_evidence::under_active_contract(
+        guards,
+        &action.commit_evidence,
+    ))
 }
 
 /// Whether Apply may evaluate a submission's `frozen` commit rules, as the
 /// compatibility check admitted it: under the same Action revision they must
 /// equal the `active` Action's; carried by the active activation, they stand
-/// alone and nothing of the active Action's rules is evaluated. An unadmitted
+/// alone and no condition of the active Action is evaluated. An unadmitted
 /// submission is refused.
 fn admit_frozen_rules<T: PartialEq>(
     admission: Option<crate::proposal_retention::SubmissionAdmission>,
@@ -7806,6 +7873,7 @@ mod disclosure_tests {
             input_targets: Vec::new(),
             blocked_reason: None,
             party_refusal_binding: None,
+            evidence_held: false,
             ask_open: false,
             party_message_unread: false,
             created_at: "2026-10-14T00:00:00Z".to_owned(),
@@ -8113,30 +8181,6 @@ mod turn_tests {
                     &status
                 ),
                 "official",
-                "{exhausted}"
-            );
-        }
-    }
-
-    #[test]
-    fn an_earlier_evidence_revision_returns_to_the_party_to_revise() {
-        for exhausted in [false, true] {
-            let (reason, recovery) =
-                automatic_application_recovery(Some("evidence-revision-changed"), exhausted);
-            assert_eq!(
-                (reason, recovery),
-                ("evidence-not-accepted", "revise"),
-                "{exhausted}"
-            );
-            let status = json!({"mode":"automatic","state":"blocked","recovery":recovery});
-            assert_eq!(
-                proposal_turn(
-                    "submitted",
-                    false,
-                    ProposalReviewProgress::NotRequired,
-                    &status
-                ),
-                "party",
                 "{exhausted}"
             );
         }

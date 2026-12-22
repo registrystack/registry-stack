@@ -235,7 +235,6 @@ fn a_successor_that_blocks_open_proposals_needs_a_person() {
             carried,
             blocked,
             blocked_by_detail: [("shape-changed".to_owned(), blocked)].into(),
-            evidence_revision_changed: 0,
             review_requests_unsettled: 0,
             dropped_recovery_targets: Vec::new(),
         }];

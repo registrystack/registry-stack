@@ -101,6 +101,16 @@
   - An unfinished `local` hook delivery goes on when the new package keeps its
     program and principal, and gives that principal no new or changed
     permission or Action. Otherwise activation waits for it, as before.
+- When Evidence moves to another configuration revision, an approved Proposal
+  waits as `evidence-not-accepted`, staff act next, and one `proposal.blocked`
+  event is sent. This now covers manual Apply too. The approval stands.
+  Activate a package that names the new revision with `openWork: continue`, and
+  BReg applies the Proposal under it, or your official applies it again.
+  A package that no longer names the capability, asks something else, or no
+  longer answers an output the rule reads, blocks the submission instead
+  (`blockedDetail: evidence-changed`).
+- Activation blocks a submission whose guards this release no longer checks as
+  they were checked at Submit (`blockedDetail: evaluation-contract-retired`).
 - `bregctl review-recovery cancel-proposal` also cancels a draft or an
   unblocked submission once no access profile can start its Action, so an
   abandoned draft no longer keeps you from removing the Action. It needs an
@@ -441,10 +451,7 @@
 - Added: `bregctl plan` and `bregctl apply` report `openProposals`, for each
   changed Proposal Action how many open submitted Proposals would carry
   or block, with blocks split by detail code. Only `apply` checks live
-  targets. Both count before the reviewed migrations run.
-  A warning, `apply.proposals.evidence-revision-changed`, names an
-  Action whose carried submissions froze another Evidence configuration
-  revision than the package names; it refuses nothing. The report also
+  targets. Both count before the reviewed migrations run. The report also
   counts the carried submissions whose review request may have been sent
   under an exact review pin the package replaces, and names each Record type
   a profile's Get or Cancel grant drops, for one party or altogether, while
@@ -475,12 +482,9 @@
   and the age of the oldest. Zero means drained.
 - Changed: an automatic Apply refused for a moved target or a failed guard
   (`application-rebase`), a unique conflict or an Evidence answer that does
-  not satisfy its rule (`application-refused`), frozen Evidence guards under
-  a configuration revision Evidence no longer signs
-  (`evidence-revision-changed`, recovery `revise`), or its party scope now
+  not satisfy its rule (`application-refused`), or its party scope now
   blocks the Proposal as a manual Apply refusal does, with no lifecycle
-  event. A `proposal.blocked` event's `fromBlockedReason` may now name
-  `evidence-revision-changed`. Retry already refused these applications;
+  event. Retry already refused these applications;
   `bregctl review-recovery retry-application` now refuses them as
   `application-refused` instead of naming the job state. An outage or an
   expired lease stays retryable.
