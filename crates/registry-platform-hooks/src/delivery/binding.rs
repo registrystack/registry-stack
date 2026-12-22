@@ -57,6 +57,25 @@ pub struct BlockedDeliveries {
     pub dead_lettered: u64,
 }
 
+impl BlockedDeliveries {
+    /// Log these deliveries as one warning, for a product that starts while
+    /// they are retained. It names the configured destination and counts, and
+    /// never an event or a URL.
+    pub fn warn(&self) {
+        tracing::warn!(
+            error_code = "hooks.delivery.retained_blocked",
+            reason = self.reason.as_str(),
+            logical_destination_id = self.logical_destination_id.as_deref(),
+            compiled_delivery_id = self.compiled_delivery_id,
+            package_revision = self.package_revision,
+            unfinished = self.unfinished,
+            dead_lettered = self.dead_lettered,
+            "retained hook deliveries are blocked and will not be sent; restore the destination \
+             they were captured for, or let their payload retention end"
+        );
+    }
+}
+
 /// Every retained delivery whose captured binding `accepts` refuses, grouped
 /// by that binding. Rows whose payload has expired are finished and left out.
 ///

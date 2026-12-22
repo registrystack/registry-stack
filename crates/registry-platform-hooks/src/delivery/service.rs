@@ -128,6 +128,20 @@ pub enum RetainedBindingError {
     Unavailable,
 }
 
+/// How many retained deliveries `blocked` covers.
+fn retained_count<'a>(
+    blocked: impl IntoIterator<Item = &'a BlockedDeliveries>,
+) -> Result<u64, RetainedBindingError> {
+    blocked
+        .into_iter()
+        .try_fold(0_u64, |total, entry| {
+            total
+                .checked_add(entry.unfinished)?
+                .checked_add(entry.dead_lettered)
+        })
+        .ok_or(RetainedBindingError::Unavailable)
+}
+
 impl From<DeliveryError> for RetainedBindingError {
     fn from(_error: DeliveryError) -> Self {
         Self::Unavailable
@@ -366,19 +380,38 @@ impl<S: DeliverySeams> DeliveryService<S> {
         Ok(blocked)
     }
 
+    /// The blocked deliveries of a product that runs no local handler. Such a
+    /// product may start and activate with them, because the worker holds
+    /// each one back at the claim.
+    ///
+    /// # Errors
+    ///
+    /// [`RetainedBindingError::Mismatch`] when a retained delivery names a
+    /// local handler, which the worker would dead-letter instead of holding,
+    /// and [`RetainedBindingError::Unavailable`] when the retained deliveries
+    /// cannot be read.
+    pub async fn blocked_destinations(
+        &self,
+    ) -> Result<Vec<BlockedDeliveries>, RetainedBindingError> {
+        let blocked = self.blocked_deliveries().await?;
+        let retained_deliveries = retained_count(
+            blocked
+                .iter()
+                .filter(|entry| entry.reason != DeliveryFailureReason::DestinationBindingRefused),
+        )?;
+        if retained_deliveries == 0 {
+            Ok(blocked)
+        } else {
+            Err(RetainedBindingError::Mismatch {
+                retained_deliveries,
+            })
+        }
+    }
+
     /// Refuse startup or operator use if any retained work is in
     /// [`Self::blocked_deliveries`].
     pub async fn verify_retained_bindings(&self) -> Result<(), RetainedBindingError> {
-        let retained_deliveries = self
-            .blocked_deliveries()
-            .await?
-            .iter()
-            .try_fold(0_u64, |total, blocked| {
-                total
-                    .checked_add(blocked.unfinished)?
-                    .checked_add(blocked.dead_lettered)
-            })
-            .ok_or(RetainedBindingError::Unavailable)?;
+        let retained_deliveries = retained_count(&self.blocked_deliveries().await?)?;
         if retained_deliveries == 0 {
             Ok(())
         } else {
