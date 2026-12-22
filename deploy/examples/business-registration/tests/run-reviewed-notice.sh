@@ -356,6 +356,7 @@ writeFileSync(casework, stringify(policy))
 const runtimePath = join(config, 'coordinator/admin/runtime.yaml')
 const runtime = read(runtimePath)
 runtime.deployment.authentication.accessProfiles['intake-starter'].subjects = [machine('application-intake')]
+runtime.deployment.authentication.accessProfiles.operations.subjects = [machine('coordinator-operations')]
 writeFileSync(runtimePath, stringify(runtime))
 JS
 tool /opt/native/caseworkctl package "$projects/casework" --posture production \
@@ -363,19 +364,7 @@ tool /opt/native/caseworkctl package "$projects/casework" --posture production \
 # The workflow pins the exact review policy the owning Casework project
 # compiles, trusted producer included.
 tool /opt/native/caseworkctl check "$projects/casework" --format json >"$scratch/casework-check.json"
-node --input-type=module - "$scratch/casework-check.json" "$projects/reviewed-notice/functions.rhai" <<'JS'
-import { readFileSync, writeFileSync } from 'node:fs'
-const [report, functions] = process.argv.slice(2)
-const bindings = JSON.parse(readFileSync(report, 'utf8')).policyBindings ?? []
-const binding = bindings.find(item => item.id === 'application-review')
-if (binding?.version !== '1' || !/^sha256:[0-9a-f]{64}$/.test(binding.digest ?? '')) {
-  throw new Error('Casework did not report the application-review policy binding.')
-}
-const pattern = /policy:\s*#\{id:\s*"application-review",\s*version:\s*"1",\s*digest:\s*"sha256:[0-9a-f]{64}"\}/g
-const source = readFileSync(functions, 'utf8')
-if ((source.match(pattern) ?? []).length !== 1) throw new Error('The workflow must hold one review policy binding.')
-writeFileSync(functions, source.replace(pattern, `policy: #{id: "application-review", version: "1", digest: "${binding.digest}"}`))
-JS
+node "$recipe/reviewed-notice/bind-review-policy.mjs" "$scratch/casework-check.json" "$projects/reviewed-notice"
 tool /opt/native/coordinatorctl --format json package "$projects/reviewed-notice" \
   --output "$REFERENCE_CONFIG/coordinator/admin/package" >"$scratch/coordinator-package.json"
 coordinator_digest=$(jq -er '.packageDigest | select(test("^sha256:[a-f0-9]{64}$"))' "$scratch/coordinator-package.json")
@@ -423,7 +412,7 @@ for agent in "$generated/registry-schema/agents/"*.yaml; do
   agent_mounts+=(--volume "$agent:/opt/thunderid/bootstrap/$index-registry-agent.yaml:ro")
   index=$((index + 1))
 done
-((index == 84)) || refuse 'Expected exactly four generated machine clients.'
+((index == 85)) || refuse 'Expected exactly five generated machine clients.'
 own 10001:10001 "$generated/registry-schema"
 "${run[@]}" --volume "$REFERENCE_CONFIG/thunderid/deployment.yaml:/opt/thunderid/deployment.yaml:ro" \
   --volume "$REFERENCE_CONFIG/thunderid/resources:/opt/thunderid/config/resources:ro" \

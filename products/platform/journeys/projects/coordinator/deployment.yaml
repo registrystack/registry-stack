@@ -1,7 +1,8 @@
 # The deployment block the own-provider journey writes in place of the starter
 # deployment from `coordinatorctl init`: the package it serves, the
-# listener, the reader's own issuer and one caller policy, the audit file and
-# the three keys. The block follows the Coordinator operate page.
+# listener, the reader's own issuer, one caller policy, the operator policy
+# the starter's deadline office needs, the audit file and the three keys. The
+# block follows the Coordinator operate page.
 # own-provider.sh replaces each @NAME@ with a value of the run (the package
 # digest `coordinatorctl package` printed, the caller's subject in the
 # reader's provider) before the reader "types" it, and the issuer step then
@@ -9,16 +10,16 @@
 deployment:
   databaseId: coordinator-journey
   runtimeRole: coordinator_runtime
-  operatorProfiles: []
-  recoveryProfiles: []
+  operatorProfiles: [coordinator-operator]
+  recoveryProfiles: [coordinator-operator]
   workflows:
     @WORKFLOW@:
       package:
         root: @PACKAGE@
         expectedDigest: @DIGEST@
       startingProfiles: [coordinator-producer]
-      operatorProfiles: []
-      recoveryProfiles: []
+      operatorProfiles: [coordinator-operator]
+      recoveryProfiles: [coordinator-operator]
   listener:
     bind: 127.0.0.1:@PORT@
     tlsTermination: development-loopback
@@ -37,6 +38,11 @@ deployment:
         requesterClients: [coordinator-producer]
         subjects: [@SUBJECT@]
         requiredScopes: [coordinator:start]
+      coordinator-operator:
+        actsAs: operator
+        requesterClients: [coordinator-operator]
+        subjects: [operations-lead]
+        requiredScopes: [coordinator:operate]
   auditFile: @WORK@/audit.jsonl
   auditKeyRef: secret:file/audit-key
   activeStateKey: 1

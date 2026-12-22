@@ -149,10 +149,7 @@ def prepare(root, bins, databases, stack, smtp_port):
     declaration = yaml.safe_load(path.read_text())
     declaration["products"]["coordinator"]["projects"][FLOW]["path"] = "coordinator"
     path.write_text(yaml.safe_dump(declaration, sort_keys=False))
-    project = source / "coordinator"
-    project.mkdir()
-    for file in ("workflow.yaml", "functions.rhai"):
-        shutil.copyfile(SOURCE.parent / FLOW / file, project / file)
+    project = shutil.copytree(SOURCE.parent / FLOW, source / "coordinator")
     policy_report = tool(bins / "caseworkctl", "check", source / "casework")
     (binding,) = policy_report["policyBindings"]
     native.bind_review_policy(project, binding)

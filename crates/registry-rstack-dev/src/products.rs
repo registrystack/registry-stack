@@ -1111,7 +1111,8 @@ impl<'a> ProductRunner<'a> {
     /// without a key entry. The run writes those entries, so the copy's
     /// runtime.yaml adds them as [`super::bindings::check_runtime_text`]
     /// describes. The copy holds what the check reads: the YAML files of the
-    /// project root and of `fixtures/`, and the assets the workflow declares.
+    /// project root and of `fixtures/`, the drawing, the installed `packs/`, and
+    /// the assets the workflow declares.
     fn coordinator_check_copy(
         &self,
         entry: &plan::ProductPlan,
@@ -3825,7 +3826,14 @@ impl<'a> ProductRunner<'a> {
             Product::Scheduling | Product::Documents | Product::Coordinator
         ) {
             let args = ["--runtime-config".as_ref(), path.as_os_str()];
-            self.tool(product, "apply", &args)?;
+            let kept = self.input.project_state(self.root).is_some();
+            self.tool(product, "apply", &args).map_err(|error| {
+                if product == Product::Coordinator && kept {
+                    retained_coordinator_refusal(error)
+                } else {
+                    error
+                }
+            })?;
             if product == Product::Scheduling {
                 self.apply_scheduling_records(project, &path)?;
             }
@@ -5289,6 +5297,19 @@ fn retained_breg_refusal(
     }
 }
 
+/// `coordinatorctl apply` has no upgrade for a database of another version, and
+/// the run names the namespace, so only a clean start gets past its refusal.
+fn retained_coordinator_refusal(error: anyhow::Error) -> anyhow::Error {
+    let refused = error
+        .downcast_ref::<LoggedToolFailure>()
+        .is_some_and(|failure| failure.codes.contains("deployment.refused"));
+    if refused {
+        error.context(format!("Coordinator refused its deployment. If an earlier version last ran this project, this version cannot use the Coordinator data it kept, and there is no upgrade in place. A clean start deletes the kept data of every product in this development project. {CLEAN_START_HINT}"))
+    } else {
+        error
+    }
+}
+
 fn logged_tool_result(
     status: ExitStatus,
     output: &mut fs::File,
@@ -5688,17 +5709,30 @@ fn random_secret() -> Result<zeroize::Zeroizing<String>> {
 /// users can read. Copied files are writable so provider pairing can update
 /// them in place.
 fn copy_project(source: &Path, target: &Path) -> Result<()> {
+    copy_directory(source, target, "Casework project", &|_| {
+        "Casework project contains a symlink or non-file entry".to_owned()
+    })
+}
+
+/// Copies the directory `source`, which refusals call `what`, within the
+/// limits of [`copy_project`]. `not_a_file` words the refusal of an entry that
+/// is neither a directory nor a regular file.
+fn copy_directory(
+    source: &Path,
+    target: &Path,
+    what: &str,
+    not_a_file: &dyn Fn(&Path) -> String,
+) -> Result<()> {
     fn copy_dir(
         source: &Path,
         target: &Path,
+        what: &str,
+        not_a_file: &dyn Fn(&Path) -> String,
         depth: usize,
         count: &mut usize,
         bytes: &mut u64,
     ) -> Result<()> {
-        ensure!(
-            depth <= 16,
-            "Casework project directories exceed the depth limit"
-        );
+        ensure!(depth <= 16, "{what} directories exceed the depth limit");
         super::private_directory(target)?;
         for entry in fs::read_dir(source)? {
             let entry = entry?;
@@ -5706,23 +5740,25 @@ fn copy_project(source: &Path, target: &Path) -> Result<()> {
                 continue;
             }
             *count += 1;
-            ensure!(
-                *count <= 256,
-                "Casework project exceeds the file count limit"
-            );
+            ensure!(*count <= 256, "{what} exceeds the file count limit");
             let info = fs::symlink_metadata(entry.path())?;
             let destination = target.join(entry.file_name());
             if info.is_dir() {
-                copy_dir(&entry.path(), &destination, depth + 1, count, bytes)?;
+                copy_dir(
+                    &entry.path(),
+                    &destination,
+                    what,
+                    not_a_file,
+                    depth + 1,
+                    count,
+                    bytes,
+                )?;
             } else {
-                ensure!(
-                    info.is_file(),
-                    "Casework project contains a symlink or non-file entry"
-                );
+                ensure!(info.is_file(), not_a_file(&entry.path()));
                 *bytes = bytes.saturating_add(info.len());
                 ensure!(
                     *bytes <= 32 * 1024 * 1024,
-                    "Casework project exceeds the copy size limit"
+                    "{what} exceeds the copy size limit"
                 );
                 fs::copy(entry.path(), &destination)?;
                 let owner_only = 0o600 | (info.permissions().mode() & 0o100);
@@ -5731,14 +5767,22 @@ fn copy_project(source: &Path, target: &Path) -> Result<()> {
         }
         Ok(())
     }
-    copy_dir(source, target, 0, &mut 0, &mut 0)
+    copy_dir(source, target, what, not_a_file, 0, &mut 0, &mut 0)
 }
 
 /// Copies what `coordinatorctl check` reads of the Coordinator `project` to
 /// the new directory `target`: the YAML files of its root and of `fixtures/`,
-/// and the assets its `workflow` declares. The check refuses a directory
-/// inside `fixtures/`, so the copy keeps one there, empty.
+/// `procedure.bpmn`, the installed `packs/`, and the assets its `workflow`
+/// declares. The check refuses a directory inside `fixtures/`, so the copy
+/// keeps one there, empty. It also refuses a drawing that the workflow does not
+/// name, so the copy keeps that one too.
 fn copy_coordinator_check_files(project: &Path, workflow: &Value, target: &Path) -> Result<()> {
+    fn not_a_file(path: &Path) -> String {
+        format!(
+            "the Coordinator project entry {} is not a regular file, so the run cannot check a copy of the project. Replace it with a regular file.",
+            path.display()
+        )
+    }
     fn copy_yaml_files(source: &Path, target: &Path, directories: bool) -> Result<()> {
         private_directory(target)?;
         for entry in fs::read_dir(source)? {
@@ -5757,11 +5801,7 @@ fn copy_coordinator_check_files(project: &Path, workflow: &Value, target: &Path)
             ) {
                 continue;
             }
-            ensure!(
-                kind.is_file(),
-                "the Coordinator project entry {} is not a regular file, so the run cannot check a copy of the project. Replace it with a regular file.",
-                path.display()
-            );
+            ensure!(kind.is_file(), not_a_file(&path));
             fs::copy(&path, target.join(entry.file_name()))?;
         }
         Ok(())
@@ -5775,6 +5815,25 @@ fn copy_coordinator_check_files(project: &Path, workflow: &Value, target: &Path)
             fixtures.display()
         );
         copy_yaml_files(&fixtures, &target.join("fixtures"), true)?;
+    }
+    let drawing = project.join("procedure.bpmn");
+    if let Ok(info) = fs::symlink_metadata(&drawing) {
+        ensure!(info.is_file(), not_a_file(&drawing));
+        fs::copy(&drawing, target.join("procedure.bpmn"))?;
+    }
+    let packs = project.join("packs");
+    if let Ok(info) = fs::symlink_metadata(&packs) {
+        ensure!(
+            info.is_dir(),
+            "the Coordinator project entry {} is not a directory, so the run cannot check a copy of the project. Replace it with a directory of installed packs.",
+            packs.display()
+        );
+        copy_directory(
+            &packs,
+            &target.join("packs"),
+            "the Coordinator packs directory",
+            &not_a_file,
+        )?;
     }
     let root = project.canonicalize()?;
     for asset in ["contracts", "transforms"]
@@ -13685,6 +13744,44 @@ fi
         assert!(refusal.contains("is not a directory"), "{refusal}");
     }
 
+    /// The check refuses a drawing that no workflow names, and it reads no link.
+    #[test]
+    fn the_checked_copy_keeps_the_drawing_and_refuses_links_by_their_path() {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("project");
+        fs::create_dir_all(project.join("packs/org.example/reader/1")).unwrap();
+        fs::write(project.join("procedure.bpmn"), "<definitions/>\n").unwrap();
+        let copy = root.path().join("copy");
+        copy_coordinator_check_files(&project, &json!({}), &copy).unwrap();
+        assert!(copy.join("procedure.bpmn").is_file());
+
+        let elsewhere = root.path().join("elsewhere");
+        fs::write(&elsewhere, "text\n").unwrap();
+        for (case, name) in ["packs/org.example/reader/1/pack.yaml", "procedure.bpmn"]
+            .into_iter()
+            .enumerate()
+        {
+            let link = project.join(name);
+            if link.exists() {
+                fs::remove_file(&link).unwrap();
+            }
+            std::os::unix::fs::symlink(&elsewhere, &link).unwrap();
+            let refusal = copy_coordinator_check_files(
+                &project,
+                &json!({}),
+                &root.path().join(format!("linked-{case}")),
+            )
+            .unwrap_err()
+            .to_string();
+            assert!(
+                refusal.contains(link.to_str().unwrap())
+                    && refusal.contains("Replace it with a regular file"),
+                "{refusal}"
+            );
+            fs::remove_file(&link).unwrap();
+        }
+    }
+
     #[test]
     fn a_coordinator_fed_by_the_run_breg_is_checked_with_a_key_entry_for_every_trigger() {
         let partner = "eventSources:
@@ -13726,6 +13823,7 @@ fi
                     .unwrap();
             workflow["transforms"] = json!({"route": {"source": "transforms/route.rhai"}});
             workflow["contracts"] = json!({"licence": {"source": "contracts/licence.json"}});
+            workflow["workflow"]["procedure"] = json!("procedure.bpmn");
             workflow["workflow"]["steps"] =
                 json!({"finished": {"type": "finish", "outcome": "sent"}});
             fs::write(
@@ -13736,7 +13834,12 @@ fi
             for (path, bytes) in [
                 ("transforms/route.rhai", "fn route() { \"send\" }\n"),
                 ("contracts/licence.json", "{}\n"),
+                ("procedure.bpmn", "<definitions/>\n"),
                 ("fixtures/notice.yaml", "kind: CoordinatorFixture\n"),
+                (
+                    "packs/org.example/reader/1/pack.yaml",
+                    "kind: ActivityPack\n",
+                ),
                 (".coordinator/state", "runtime custody\n"),
                 // Neither a trigger's source alias nor an outcome names a
                 // file, and no asset names the rest.
@@ -13790,7 +13893,9 @@ fi
                 "./registry.yaml",
                 "./transforms/route.rhai",
                 "./contracts/licence.json",
+                "./procedure.bpmn",
                 "./fixtures/notice.yaml",
+                "./packs/org.example/reader/1/pack.yaml",
             ] {
                 assert!(
                     files.lines().any(|line| line == file),
@@ -14754,6 +14859,37 @@ printf '%s' '{"ok":true,"explanation":{"deliveries":[{"destinationId":"declared"
         terminate.store(true, Ordering::Relaxed);
         let stopped = runner.ensure_active().unwrap_err();
         assert_eq!(class(&stopped), "domain", "{stopped:#}");
+    }
+
+    /// A kept Coordinator database of another version has no upgrade in place,
+    /// so the refusal names the only start that works.
+    #[test]
+    fn a_refused_kept_coordinator_database_names_the_clean_start() {
+        use std::os::unix::process::ExitStatusExt as _;
+
+        let root = tempfile::tempdir().unwrap();
+        for (code, expected) in [("deployment.refused", true), ("package.refused", false)] {
+            let mut output = tempfile::tempfile_in(root.path()).unwrap();
+            serde_json::to_writer(
+                &mut output,
+                &json!({"diagnostics": [{"code": code, "severity": "error"}]}),
+            )
+            .unwrap();
+            let source = logged_tool_result(
+                ExitStatus::from_raw(1 << 8),
+                &mut output,
+                root.path(),
+                ("coordinator", "apply"),
+            )
+            .unwrap_err();
+            let refusal = retained_coordinator_refusal(source);
+            let text = format!("{refusal:#}");
+            for part in ["no upgrade in place", CLEAN_START_HINT] {
+                assert_eq!(text.contains(part), expected, "{text}");
+            }
+            assert!(text.contains(code), "{text}");
+            assert!(refusal.downcast_ref::<LoggedToolFailure>().is_some());
+        }
     }
 
     #[test]

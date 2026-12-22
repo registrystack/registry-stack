@@ -3,7 +3,7 @@
 // package entry point, as for the other recipe tests.
 import assert from 'node:assert/strict'
 import childProcess, { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -165,4 +165,67 @@ test('reviewed-notice inputs keep secrets private and relays exact', { skip: !ya
   for (const listener of [...upstreams.listeners, ...functionRelay.listeners].filter(item => item.address.pipe)) {
     assert.equal(listener.address.pipe.mode, 0o600, listener.name)
   }
+})
+
+test('an operator can see and close the office work a stopped run leaves', { skip: !yamlModule }, async t => {
+  const { parse } = await import(pathToFileURL(yamlModule))
+  const root = mkdtempSync(join(tmpdir(), 'reviewed-notice-operator-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  mkdirSync(join(root, 'trust'))
+  writeFileSync(join(root, 'trust/postgres-ca.pem'), 'synthetic CA\n')
+  const staged = spawnSync('node', [join(recipe, 'reviewed-notice/prepare-inputs.mjs'), root, yamlModule, service],
+    { encoding: 'utf8' })
+  assert.equal(staged.status, 0, staged.stderr)
+  const read = path => parse(readFileSync(path, 'utf8'))
+
+  const { workflow } = read(join(service, '../reviewed-notice/workflow.yaml'))
+  assert.ok(workflow.deadlineFollowUp, 'The workflow hands work to an office at its deadline.')
+  const { deployment } = read(join(root, 'coordinator/admin/runtime.yaml'))
+  const served = deployment.workflows['reviewed-notice']
+  const { clients } = read(join(root, 'identity/identity-deployment.yaml'))
+  const { roles } = read(join(service, 'service.yaml'))
+  for (const list of ['operatorProfiles', 'recoveryProfiles']) {
+    assert.ok(served[list].length > 0, list + ' names nobody.')
+    for (const name of served[list]) {
+      assert.ok(deployment[list].includes(name), name)
+      const profile = deployment.authentication.accessProfiles[name]
+      assert.equal(profile.actsAs, 'operator')
+      assert.deepEqual(profile.requiredScopes, ['coordinator:operate'])
+      for (const id of profile.requesterClients) {
+        const client = clients.find(item => item.id === id)
+        assert.ok(client?.roles.some(role => roles[role].accessProfiles.coordinator?.includes(name)), id)
+        const key = JSON.parse(readFileSync(join(root, 'operations/key.json'), 'utf8'))
+        assert.equal(key.kid, id)
+        assert.ok(key.d, 'The operations client holds its own private key.')
+        assert.equal(statSync(join(root, 'operations/key.json')).mode & 0o777, 0o600)
+      }
+    }
+  }
+  assert.ok(!served.startingProfiles.some(name => served.operatorProfiles.includes(name)),
+    'The client that starts runs does not operate them.')
+})
+
+test('the reviewed policy digest reaches the workflow and every fixture receipt', t => {
+  const root = mkdtempSync(join(tmpdir(), 'reviewed-notice-policy-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const project = join(root, 'project')
+  const example = join(service, '../reviewed-notice')
+  cpSync(example, project, { recursive: true })
+  const placeholder = 'sha256:' + 'b'.repeat(64)
+  const digest = 'sha256:' + 'c'.repeat(64)
+  const report = join(root, 'check.json')
+  const bind = value => {
+    writeFileSync(report, JSON.stringify({ policyBindings: [value] }))
+    return spawnSync('node', [join(recipe, 'reviewed-notice/bind-review-policy.mjs'), report, project], { encoding: 'utf8' })
+  }
+  assert.notEqual(bind({ id: 'application-review', version: '2', digest }).status, 0)
+  const bound = bind({ id: 'application-review', version: '1', digest })
+  assert.equal(bound.status, 0, bound.stderr)
+  assert.equal(bound.stdout, '')
+  const files = ['functions.rhai', ...readdirSync(join(example, 'fixtures')).map(name => join('fixtures', name))]
+  for (const file of files) {
+    const [before, after] = [example, project].map(directory => readFileSync(join(directory, file), 'utf8'))
+    assert.equal(after, before.replaceAll(placeholder, digest), file)
+  }
+  assert.ok(files.length > 2)
 })

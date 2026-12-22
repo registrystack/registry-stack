@@ -52,16 +52,16 @@ connections:
 deployment:
   databaseId: reviewed-notice-coordinator
   runtimeRole: coordinator_runtime
-  operatorProfiles: []
-  recoveryProfiles: []
+  operatorProfiles: [operations]
+  recoveryProfiles: [operations]
   workflows:
     reviewed-notice:
       package:
         root: /run/coordinator/package
         expectedDigest: sha256:0000000000000000000000000000000000000000000000000000000000000000
       startingProfiles: [intake-starter]
-      operatorProfiles: []
-      recoveryProfiles: []
+      operatorProfiles: [operations]
+      recoveryProfiles: [operations]
   listener:
     bind: 127.0.0.1:8108
     tlsTermination: operator-controlled-upstream
@@ -82,6 +82,14 @@ deployment:
         requesterClients: [application-intake]
         subjects: [application-intake]
         requiredScopes: ["coordinator:start"]
+      # The workflow leaves work for the review office when a run stops at its
+      # deadline. This client sees that work and records what the office did.
+      # Its subject also comes from the identity receipt.
+      operations:
+        actsAs: operator
+        requesterClients: [coordinator-operations]
+        subjects: [coordinator-operations]
+        requiredScopes: ["coordinator:operate"]
   auditFile: /var/lib/coordinator/audit.jsonl
   auditKeyRef: secret:file/audit-key
   activeStateKey: 1
