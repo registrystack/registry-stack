@@ -2,7 +2,10 @@
 
 ## Unreleased
 
-- A changed hook destination no longer refuses startup. A hook delivery
+- BREAKING: a changed hook destination no longer refuses startup, so a
+  deployment that relied on that refusal now serves. After a restart, check the
+  startup log for `hooks.delivery.retained_blocked`, and restore the old
+  destination if those deliveries must still be sent. A hook delivery
   already captured for another URL, key reference, transport or private range
   under the same destination id, or for a removed destination, is blocked. It
   stays pending, spends no attempt and is never sent to the new recipient.
