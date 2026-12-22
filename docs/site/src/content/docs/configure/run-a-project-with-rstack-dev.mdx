@@ -352,6 +352,15 @@ Tokens from an external issuer carry no development mark, so use an issuer trust
 Store fixture keys and `externalBreg.schemaTestHeaders` as `chmod 600` files under `fixture/` referenced via `secret:file/NAME`.
 Optional external bindings include `externalBreg.reviewAuthority`, `externalBreg.taskGrant`, and `externalScheduling.taskGrant` (with separate Casework status clients per product).
 
+In a `taskGrant`, `sourceIssuer` is the `https://` issuer name that the task grant carries, such as `https://casework.example.gov`.
+For BReg, copy it from the access profile's `taskGrant.sourceIssuer` in `registry.yaml`.
+The run compares this name and never calls it.
+`statusUrl` and `tokenEndpoint` are the addresses BReg or Scheduling calls, so they must be numeric loopback HTTP addresses with explicit ports.
+
+{/* Evidence: crates/registry-rstack-dev/src/external_breg.rs TaskGrant;
+    crates/registry-platform-config/src/blocks.rs is_https_task_grant_source_issuer;
+    crates/registry-rstack-dev/src/plan.rs external_breg_source_issuer_takes_the_identifiers_breg_compiles, external_breg_peers_require_numeric_loopback_http. */}
+
 ### Start a Coordinator workflow from a BReg hook
 
 When a project runs BReg and Coordinator together, the run connects their events.

@@ -871,7 +871,8 @@
           "type": "string"
         },
         "sourceIssuer": {
-          "$ref": "#/$defs/Url"
+          "$ref": "#/$defs/Url",
+          "description": "The task authority's issuer, an `https` identifier exactly as the task\ngrant states it. It is compared and never called."
         },
         "statusClient": {
           "type": "string"

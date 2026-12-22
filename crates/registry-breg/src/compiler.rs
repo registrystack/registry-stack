@@ -4469,9 +4469,9 @@ pub(crate) fn expand_project_access(
             }
         }
         if let Some(task_grant) = &profile.task_grant {
-            if !task_grant.source_issuer.starts_with("https://")
-                || task_grant.source_issuer.chars().any(char::is_whitespace)
-            {
+            if !registry_platform_config::is_https_task_grant_source_issuer(
+                &task_grant.source_issuer,
+            ) {
                 errors.push(Diagnostic::error(
                     "breg.access-profile.task-grant-invalid",
                     "project.accessProfiles[].taskGrant",

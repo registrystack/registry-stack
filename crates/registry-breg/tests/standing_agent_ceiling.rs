@@ -21,6 +21,7 @@ const DIRECT_MUTATION_FORBIDDEN: &str =
 const ACTION_FORBIDDEN: &str = "breg.access-profile.standing-agent-action-forbidden";
 const PUBLISH_FORBIDDEN: &str = "breg.access-profile.standing-agent-publish-forbidden";
 const PUBLISHER_CALLER_DEPENDENT: &str = "breg.statistical-dataset.publisher-caller-dependent";
+const TASK_GRANT_INVALID: &str = "breg.access-profile.task-grant-invalid";
 const MODULE_TASK_GRANT_FORBIDDEN: &str = "breg.access-profile.task-grant-module-forbidden";
 
 fn project() -> Value {
@@ -724,6 +725,43 @@ fn task_grant_and_human_profiles_keep_their_ceilings() {
             codes(&failure).contains(&"breg.access-profile.task-grant-direct-mutation-forbidden")
         );
         assert!(!codes(&failure).contains(&DIRECT_MUTATION_FORBIDDEN));
+    }
+}
+
+/// The forms are the ones `external_breg_source_issuer_takes_the_identifiers_breg_compiles`
+/// gives `rstack dev` in `crates/registry-rstack-dev/src/plan.rs`.
+#[test]
+fn task_grant_source_issuers_are_lowercase_https_identifiers() {
+    let project_with = |issuer: &str| {
+        let mut value = project();
+        value["accessProfiles"]["assistant"]["taskGrant"] = json!({"sourceIssuer": issuer});
+        value
+    };
+    // The profile's other task-grant rules do not matter here.
+    let issuer_refused = |issuer: &str| {
+        compile(&project_with(issuer))
+            .err()
+            .is_some_and(|failure| codes(&failure).contains(&TASK_GRANT_INVALID))
+    };
+    for accepted in [
+        "https://casework.example",
+        "https://casework.example/",
+        "https://casework.example:8443/authority",
+        "https://casework.example/?tenant=a",
+        "https://127.0.0.1:41001",
+    ] {
+        assert!(!issuer_refused(accepted), "{accepted}");
+    }
+    for refused_issuer in [
+        "http://127.0.0.1:41001",
+        "http://casework.example",
+        "HTTPS://casework.example",
+    ] {
+        assert!(issuer_refused(refused_issuer), "{refused_issuer}");
+    }
+    for unreadable in ["urn:casework:issuer", "https://casework.example/a b"] {
+        let bytes = serde_json::to_vec(&project_with(unreadable)).expect("project serializes");
+        assert!(parse_project_json(&bytes).is_err(), "{unreadable}");
     }
 }
 
