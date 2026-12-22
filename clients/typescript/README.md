@@ -776,7 +776,8 @@ lookups require the original key and request.
 
 For unkeyed operations, use the route's recovery behavior.
 
-- Coordinator `retrySame` schedules a held step with the same command. Read the
+- Coordinator `retrySame` schedules a held step with the same command. Omit
+  `expected` for an unconditional retry: `expected: undefined` is refused. Read the
   run before resubmitting an uncertain scheduling request. For a parked review
   wait, repeating `cancelRun` preserves authored cleanup. Read run status to
   see whether cancellation was recorded. Cancellation never reverses an

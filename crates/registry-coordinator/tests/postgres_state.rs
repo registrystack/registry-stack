@@ -1756,6 +1756,160 @@ async fn replay_does_not_deadlock_activation_or_lose_its_guard_on_caller_cancell
     );
 }
 
+/// Run a cancel that takes the job lock first, with a retry waiting behind it.
+/// The caller supplies a held run. Returns the retry result, after the cancel
+/// has committed.
+async fn retry_behind_a_winning_cancel(
+    h: &Harness,
+    run: Uuid,
+) -> registry_coordinator::error::Result<()> {
+    let (mut client, connection) = tokio_postgres::connect(&h.url, tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(async move {
+        connection.await.unwrap();
+    });
+    let holder: i32 = client
+        .query_one("SELECT pg_backend_pid()", &[])
+        .await
+        .unwrap()
+        .get(0);
+    let tx = client.transaction().await.unwrap();
+    // Cancel locks the job, then the run: it stops here owning the job.
+    tx.query_one(
+        &format!(
+            "SELECT run_id FROM {}.runs WHERE run_id=$1 FOR UPDATE",
+            h.namespace
+        ),
+        &[&run],
+    )
+    .await
+    .unwrap();
+    let cancel = {
+        let store = h.store.clone();
+        tokio::spawn(async move {
+            store
+                .cancel_owned(
+                    run,
+                    &actor("operator", true),
+                    &attested_reason(CoordinatorReasonCode::RequestWithdrawn, "cancel-wins"),
+                )
+                .await
+        })
+    };
+    let cancelling = blocked_session(&tx, holder).await;
+    let retry = {
+        let store = h.store.clone();
+        tokio::spawn(async move { store.retry_same(run, "binding-a").await })
+    };
+    blocked_session(&tx, cancelling).await;
+    tx.commit().await.unwrap();
+    cancel.await.unwrap().expect("the cancel commits");
+    retry.await.unwrap()
+}
+
+/// Wait for a session blocked by `holder` and return its backend.
+async fn blocked_session(tx: &tokio_postgres::Transaction<'_>, holder: i32) -> i32 {
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let blocked = tx
+                .query_opt(
+                    "SELECT pid FROM pg_locks WHERE NOT granted AND $1=ANY(pg_blocking_pids(pid)) LIMIT 1",
+                    &[&holder],
+                )
+                .await
+                .unwrap();
+            if let Some(row) = blocked {
+                return row.get(0);
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("a session waits for the lock")
+}
+
+/// The run and job columns that a refused retry must leave alone.
+async fn ended_run(h: &Harness, run: Uuid) -> Value {
+    let (client, connection) = tokio_postgres::connect(&h.url, tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(async move {
+        connection.await.unwrap();
+    });
+    client
+        .query_one(
+            &format!(
+                "SELECT jsonb_build_object('run',r.state,'completed',r.completed_at,\
+                 'failure',r.failure_code,'cancel',r.cancel_requested,'step',j.step,\
+                 'job',j.state,'generation',j.generation,'attempt',j.attempt) \
+                 FROM {0}.runs r JOIN {0}.jobs j ON j.run_id=r.run_id AND j.step=r.step \
+                 WHERE r.run_id=$1",
+                h.namespace
+            ),
+            &[&run],
+        )
+        .await
+        .unwrap()
+        .get(0)
+}
+
+#[tokio::test]
+async fn retry_waiting_behind_a_winning_cancel_leaves_an_unknown_outcome_held() {
+    let h = harness().await;
+    let run = h.admit().await;
+    let fake = Fake::new(vec![uncertain()]);
+    let worker = Worker::new(h.store.clone(), fake.clone());
+    reach_message(&worker).await;
+    worker.tick().await.unwrap();
+    let held = ended_run(&h, run).await;
+    assert_eq!(held["job"], "unknown");
+    let sent = fake.requests.lock().unwrap().len();
+
+    let retry = retry_behind_a_winning_cancel(&h, run).await;
+
+    let after = ended_run(&h, run).await;
+    assert_eq!(after["cancel"], true);
+    assert_eq!(after["job"], "unknown");
+    assert_eq!(after["generation"], held["generation"]);
+    assert_eq!(retry.unwrap_err().code, "retry-refused");
+    worker.tick().await.unwrap();
+    assert_eq!(ended_run(&h, run).await, after);
+    assert_eq!(fake.requests.lock().unwrap().len(), sent);
+}
+
+#[tokio::test]
+async fn retry_waiting_behind_a_winning_cancel_cannot_expire_an_unsent_cancelled_run() {
+    let h = harness().await;
+    let run = h.admit().await;
+    let fake = Fake::new(vec![CallOutcome::Refused {
+        code: "product-forbidden".into(),
+    }]);
+    let worker = Worker::new(h.store.clone(), fake.clone());
+    reach_message(&worker).await;
+    worker.tick().await.unwrap();
+    let held = ended_run(&h, run).await;
+    assert_eq!(held["job"], "dead-lettered");
+    assert!(!h.store.status(run).await.unwrap().uncertain);
+    let sent = fake.requests.lock().unwrap().len();
+
+    let retry = retry_behind_a_winning_cancel(&h, run).await;
+
+    let cancelled = ended_run(&h, run).await;
+    assert_eq!(cancelled["run"], "cancelled");
+    assert!(cancelled["completed"].is_string());
+    // The deadline passes later: an ended run keeps its completion time and
+    // never records that its deadline ended it.
+    h.sql("UPDATE {schema}.runs SET deadline_at=clock_timestamp()-interval '1 second'")
+        .await;
+    worker.tick().await.unwrap();
+    assert_eq!(ended_run(&h, run).await, cancelled);
+    assert_eq!(cancelled["job"], "dead-lettered");
+    assert_eq!(cancelled["generation"], held["generation"]);
+    assert_eq!(retry.unwrap_err().code, "retry-refused");
+    assert_eq!(fake.requests.lock().unwrap().len(), sent);
+}
+
 #[tokio::test]
 async fn concurrent_workers_claim_once_and_stale_completion_cannot_advance() {
     let h = harness().await;

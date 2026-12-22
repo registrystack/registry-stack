@@ -392,3 +392,24 @@ test('Coordinator confirms the inspected job in a single retry request', async (
   })
   assert.deepEqual(requests, [{ reasonCode: 'receiver-recovered', expected }])
 })
+
+test('Coordinator refuses a retry confirmation that JSON would drop before sending', async () => {
+  let sent = 0
+  const client = new Coordinator(new Transport({
+    baseUrl: 'https://coordinator.example',
+    token: () => 'fixture',
+    fetch: async () => {
+      sent += 1
+      return Response.json({ runId, status: 'retry-scheduled' })
+    },
+  }))
+  const inherited = Object.assign(Object.create({ expected: { step: 'notify', generation: 3 } }),
+    { reasonCode: 'receiver-recovered' })
+  for (const body of [{ reasonCode: 'receiver-recovered', expected: undefined }, inherited]) {
+    await assert.rejects(client.call('retrySame', { path: { runId }, body }),
+      { name: 'TypeError', message: 'Request body field expected has no JSON value. Omit it or give it a value' })
+  }
+  assert.equal(sent, 0)
+  await client.call('retrySame', { path: { runId }, body: { reasonCode: 'receiver-recovered' } })
+  assert.equal(sent, 1)
+})
