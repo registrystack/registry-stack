@@ -429,7 +429,7 @@
             "type": "array",
             "uniqueItems": true
           },
-          "description": "Assertion authorities each client may exchange a subject token from,\nkeyed by client identifier. Omitted, no assertion-issuer rule applies\nand a token that arrived through an exchange is refused. Written, it\nlists at least one client, each with at least one authority. Once a\nclient is listed, an assertion minted by an unrelated authority the\nissuer happens to federate cannot become a booking credential here.",
+          "description": "Assertion authorities each client may exchange a subject token from,\nkeyed by client identifier. Omitted, a token carrying\n`registry_assertion_issuer` is refused. Written, it\nlists at least one client, each with at least one authority. Once a\nclient is listed, an assertion minted by an unrelated authority the\nissuer happens to federate cannot become a booking credential here.",
           "maxProperties": 64,
           "minProperties": 1,
           "propertyNames": {

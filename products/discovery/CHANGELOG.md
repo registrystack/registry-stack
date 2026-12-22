@@ -5,7 +5,10 @@
 - BREAKING: `listener.tlsTermination` is now required (adopting the shared
   `PrivateListenerConfig` posture check). Plaintext listeners are limited to
   loopback addresses (`loopback-plaintext` or `development-loopback`); private
-  non-loopback binds require `operator-controlled-upstream`.
+  non-loopback binds require `operator-controlled-upstream`. A wildcard
+  address also needs `networkExposure: container-private`, and the refusal
+  names both settings. v0.60.x refuses `tlsTermination`, so change the binary
+  and its runtime file together, including on rollback.
 
 ## 0.60.0
 

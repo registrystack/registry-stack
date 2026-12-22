@@ -105,8 +105,8 @@ authentication:
         #   scheduling-booking-agent: service
         # `assertionIssuers` maps a client id to the assertion authorities it
         # may exchange a subject token from. A deployment that performs no
-        # token exchange leaves it empty, and an exchanged token is then
-        # refused. Once a client is listed, a token it exchanged is accepted
+        # token exchange leaves it out, and a token carrying the
+        # `registry_assertion_issuer` claim is then refused. Once a client is listed, a token it exchanged is accepted
         # only for one of that client's declared authorities.
         # assertionIssuers:
         #   scheduling-booking-agent: [https://issuer.example.test/assertions]

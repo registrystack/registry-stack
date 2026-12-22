@@ -88,6 +88,7 @@ pub struct Harness {
     pub resource: String,
     pub directory: TempDir,
     pub gateway_key: PrivateJwk,
+    issuer_key: PrivateJwk,
     exchanges: Arc<AtomicUsize>,
     exchange_response: Arc<Mutex<Option<(StatusCode, Value)>>>,
     config_path: PathBuf,
@@ -110,7 +111,9 @@ impl Harness {
         let origin = format!("http://{host}:{}", address.port());
         let resource = format!("{origin}/mcp");
         let gateway_key = generate_private_jwk(GeneratedKeyAlgorithm::Es384).expect("key");
+        let issuer_key = generate_private_jwk(GeneratedKeyAlgorithm::Ed25519).expect("key");
         let authorization = TestAuthorizationServer::builder()
+            .with_signing_key(issuer_key.clone())
             .client(
                 TestClient::new(GATEWAY)
                     .with_public_jwk(gateway_key.public())
@@ -180,6 +183,7 @@ impl Harness {
             resource,
             directory,
             gateway_key,
+            issuer_key,
             exchanges,
             exchange_response,
             config_path,
@@ -204,6 +208,20 @@ impl Harness {
     ) -> String {
         self.authorization
             .issue_access_token(client, citizen, audience, SCOPE, expires_at)
+    }
+
+    /// A token the issuer minted from another authority's assertion: the
+    /// direct token's claims with the assertion authority beside them.
+    pub fn exchanged_token(&self, citizen: &str, authority: &str) -> String {
+        let mut claims = crate::mock_registry::token_claims(&self.token(citizen)).expect("claims");
+        claims[registry_platform_oidc::ASSERTION_ISSUER_CLAIM] = json!(authority);
+        let kid = self.issuer_key.kid.as_deref().expect("issuer key id");
+        registry_platform_testing::sign_compact_jwt_with_key(
+            &self.issuer_key,
+            "at+jwt",
+            kid,
+            claims,
+        )
     }
 
     /// How many requests reached the gateway's token endpoint.

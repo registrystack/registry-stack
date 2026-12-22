@@ -444,6 +444,21 @@ async fn production_and_development_refusals_preserve_status_and_posture_detail(
             "registry_actor_kind": "service"
         }),
     );
+    let exchanged = sign_compact_jwt_with_key(
+        &key,
+        "at+jwt",
+        key.kid.as_deref().unwrap(),
+        json!({
+            "iss": ISSUER,
+            "sub": "fixture-subject",
+            "aud": RESOURCE,
+            "client_id": "chat-host",
+            "scope": "citizen:self",
+            "iat": now,
+            "exp": now + 300,
+            registry_platform_oidc::ASSERTION_ISSUER_CLAIM: "https://people.example.test",
+        }),
+    );
     let mcp_call = |host: &str, token: Option<&str>| {
         let mut req = Request::builder()
             .method("POST")
@@ -537,6 +552,25 @@ async fn production_and_development_refusals_preserve_status_and_posture_detail(
         } else {
             assert_eq!(dev_resp.status(), StatusCode::OK);
         }
+
+        // No setting of this service admits a token that names its assertion
+        // authority.
+        let exchanged_resp = app
+            .clone()
+            .oneshot(mcp_call("gateway.example.test", Some(&exchanged)))
+            .await
+            .unwrap();
+        assert_eq!(exchanged_resp.status(), StatusCode::UNAUTHORIZED);
+        let body: Value =
+            serde_json::from_slice(&to_bytes(exchanged_resp.into_body(), 65_536).await.unwrap())
+                .unwrap();
+        assert_eq!(body["code"], "invalid-token");
+        assert_eq!(
+            body.get("failedCheck"),
+            (posture == Posture::Development)
+                .then(|| json!("token-assertion-issuer"))
+                .as_ref()
+        );
 
         let response = app
             .clone()

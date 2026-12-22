@@ -826,8 +826,7 @@ $defs:
           platform verifier's `registry_assertion_issuer` claim, keyed by the
           client identifier the token's `client_id`/`azp` names and naming the
           issuers that client may present the claim as. Omitting the key
-          applies no rule, so every exchanged token is admitted regardless of
-          the claim. A token that carries no such claim is never affected by
+          refuses every token that carries the claim. A token that carries no such claim is never affected by
           this admission.
         type: object
         minProperties: 1

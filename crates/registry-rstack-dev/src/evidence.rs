@@ -394,6 +394,18 @@ impl ProductRunner<'_> {
             &entry.audience,
             self.input.plan.jwks_uri().is_some(),
         )?;
+        if let Some(exchanges) = self
+            .external_preview_session
+            .as_ref()
+            .and_then(|session| session.assertion_issuers_for(entry.key()))
+        {
+            let issuer = oidc["issuers"]
+                .as_object_mut()
+                .and_then(|entries| entries.values_mut().next())
+                .and_then(Value::as_object_mut)
+                .context("rstack dev needs exactly one Evidence caller issuer entry")?;
+            admit_exchange_clients(issuer, exchanges);
+        }
         target["authentication"]["callContext"] = self.call_context()?.verifier();
         copy_session_jwks(self.root, secrets, entry.key())?;
         target["listener"]["bind"] = json!(bind);

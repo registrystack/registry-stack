@@ -264,7 +264,7 @@ fn assertion_issuers_schema(generator: &mut schemars::SchemaGenerator) -> schema
     let mut client = generator.subschema_for::<ExternalId>();
     client.insert("maxLength".to_owned(), 128.into());
     schemars::json_schema!({
-        "description": "External client identifiers mapped to the exact issuer strings they may assert. Omitted, no assertion-issuer rule applies and a token that arrived through an exchange is refused. A present map has one to 32 clients, each within 128 bytes, with one to eight distinct nonempty issuers within 512 bytes.",
+        "description": "External client identifiers mapped to the exact issuer strings they may assert. Omitted, a token carrying registry_assertion_issuer is refused. A present map has one to 32 clients, each within 128 bytes, with one to eight distinct nonempty issuers within 512 bytes.",
         "type": "object",
         "minProperties": 1,
         "maxProperties": 32,

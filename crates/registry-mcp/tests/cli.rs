@@ -127,6 +127,37 @@ fn legacy_audit_basename_refusals_are_positioned_and_value_free() {
 }
 
 #[test]
+fn a_missing_audit_retention_names_the_setting_and_other_refusals_do_not() {
+    let template = std::fs::read_to_string(example()).unwrap();
+    let directory = private_fixture_directory().unwrap();
+    for (audit, missing_retention) in [
+        ("  destination: file\n  path: /var/lib/audit.jsonl", true),
+        ("  path: /var/lib/audit.jsonl", true),
+        (
+            "  destination: file\n  path: audit.jsonl\n  retentionDays: 90",
+            false,
+        ),
+        ("  destination: stdout\n  retentionDays: 90", false),
+    ] {
+        let text = template.replace("  destination: stdout", audit);
+        let path = stage_runtime(directory.path().join("runtime.yaml"), text.as_bytes());
+        let report = registry_mcp::config::RuntimeConfig::check(&path, false);
+        let finding = report
+            .diagnostics()
+            .iter()
+            .find(|finding| finding.code == "platform.mcp-runtime.audit-invalid")
+            .expect("audit refusal");
+        assert_eq!(finding.path, "/audit", "{audit}");
+        assert_eq!(
+            finding.suggested_action.contains("Add audit.retentionDays"),
+            missing_retention,
+            "{audit}: {}",
+            finding.suggested_action
+        );
+    }
+}
+
+#[test]
 fn unreadable_configuration_is_an_operational_failure_with_exit_three() {
     let directory = private_fixture_directory().unwrap();
     let path = directory

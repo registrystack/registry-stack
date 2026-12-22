@@ -19,6 +19,10 @@
   refuses exchanged access tokens carrying `registry_assertion_issuer` instead
   of accepting any authority. List each exchange client and its permitted
   assertion authorities under `assertionIssuers` (updated invariant `V1-I55`).
+- BREAKING: `evidence-oid4vci` and `evidence-oid4vp` now refuse access tokens
+  carrying `registry_assertion_issuer`. Neither has an `assertionIssuers`
+  setting, so give their callers a token the issuer grants directly, without a
+  token exchange. Tokens without the claim are unaffected.
 
 - Import and review a linked Tracker status lookup separately from the
   existing single-read recipe. Synthetic examples also cover a repeated

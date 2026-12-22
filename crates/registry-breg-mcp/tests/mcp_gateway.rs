@@ -120,6 +120,17 @@ async fn a_token_for_another_audience_is_refused_before_any_exchange() {
 }
 
 #[tokio::test]
+async fn a_token_naming_its_assertion_authority_is_refused_before_any_exchange() {
+    let harness = Harness::start(Limits::default()).await;
+    let exchanged = harness.exchanged_token(CITIZEN_A, "https://people.example.test");
+    let response = post_mcp(&harness, Some(&exchanged)).await;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert!(challenge(&response).contains("invalid_token"));
+    assert_eq!(harness.exchanges(), 0);
+    assert!(harness.registry.seen().is_empty());
+}
+
+#[tokio::test]
 async fn registry_requests_follow_the_current_list_or_call_trace() {
     let harness = Harness::start(Limits::default()).await;
     let token = harness.token(CITIZEN_A);

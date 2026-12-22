@@ -264,7 +264,8 @@ fn read_runtime(
                 "/listener/bind",
                 "listener.bind is not allowed for its tlsTermination and networkExposure",
                 "Bind a loopback address for loopback-plaintext or development-loopback, or a \
-                 private address behind operator-controlled-upstream.",
+                 private address behind operator-controlled-upstream. A wildcard address also \
+                 needs networkExposure: container-private.",
             ));
         }
         if let Err(error) = loaded.config.package.check() {
@@ -488,6 +489,34 @@ logLevel: info
         assert_eq!(
             codes(&non_loopback_plaintext),
             [("discovery.runtime.public-bind", "/listener/bind")]
+        );
+        let wildcard = RUNTIME.replace(
+            "bind: 127.0.0.1:8080, tlsTermination: loopback-plaintext",
+            "bind: 0.0.0.0:8080, tlsTermination: operator-controlled-upstream",
+        );
+        let refused_wildcard = check(&wildcard, true);
+        assert_eq!(
+            codes(&refused_wildcard),
+            [("discovery.runtime.public-bind", "/listener/bind")]
+        );
+        assert!(
+            refused_wildcard.diagnostics[0]
+                .suggested_action
+                .contains("networkExposure: container-private"),
+            "{:?}",
+            refused_wildcard.diagnostics
+        );
+        let admitted_wildcard = check(
+            &wildcard.replace(
+                "tlsTermination: operator-controlled-upstream",
+                "tlsTermination: operator-controlled-upstream, networkExposure: container-private",
+            ),
+            true,
+        );
+        assert!(
+            admitted_wildcard.diagnostics.is_empty(),
+            "{:?}",
+            admitted_wildcard.diagnostics
         );
         let missing_tls = check(
             &RUNTIME.replace("tlsTermination: loopback-plaintext, ", ""),

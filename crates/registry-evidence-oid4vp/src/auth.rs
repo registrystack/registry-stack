@@ -360,6 +360,8 @@ mod verifier_key_source_status_tests {
 
     #[tokio::test]
     async fn a_delegated_token_is_refused() {
+        // This service has no assertionIssuers setting, so an exchanged token
+        // that names its assertion authority is refused beside the others.
         use registry_platform_testing::{access_token_test_key, sign_compact_jwt_with_key};
         use serde_json::json;
 
@@ -438,6 +440,11 @@ mod verifier_key_source_status_tests {
                 "cnf",
                 json!({"jkt": "thumbprint"}),
                 FailedCheck::SenderConstraint,
+            ),
+            (
+                registry_platform_oidc::ASSERTION_ISSUER_CLAIM,
+                json!("https://people.example.test"),
+                FailedCheck::TokenAssertionIssuer,
             ),
         ] {
             let error = auth

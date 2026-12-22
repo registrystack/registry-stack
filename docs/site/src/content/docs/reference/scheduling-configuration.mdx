@@ -60,7 +60,7 @@ Non-loopback HTTP issuers require development and `allowInsecureHttp: true`.
 
 - **Required `allowedClients`:** every issuer entry must list at least one explicit client ID in every posture (`unrestricted` is refused with `scheduling.runtime.allowed-clients-required`).
 - **Scopes and key sets:** `scopeClaim` defaults to `scope`, `readsScope` to `scheduling:read`, and `explainScope` to `scheduling:explain` (must differ). `jwksSource` defaults to `type: discovery` (replacing removed `jwksUri`).
-- **`assertionIssuers`:** maps each admitted client to allowed token-exchange assertion authorities (empty refuses all exchanged tokens).
+- **`assertionIssuers`:** maps each admitted client to allowed token-exchange assertion authorities (when omitted, tokens carrying `registry_assertion_issuer` are refused).
 - **Commitments:** scopes authorise reads only. Commitments require a task grant ([Scheduling task grants](../scheduling-task-grants/)).
 
 {/* Evidence: crates/registry-scheduling/src/config.rs OidcConfig, default_reads_scope, default_explain_scope,

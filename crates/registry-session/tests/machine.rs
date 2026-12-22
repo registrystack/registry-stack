@@ -101,6 +101,23 @@ async fn the_machine_door_answers_identically_before_authentication() {
 }
 
 #[tokio::test]
+async fn a_machine_token_naming_its_assertion_authority_is_refused() {
+    let harness = machine(None).await;
+    let direct = claims(&harness, "scheduler-client", "renew");
+    let mut exchanged = direct.clone();
+    exchanged["registry_assertion_issuer"] = json!("https://people.example.test");
+    for (claims, admitted) in [(direct, true), (exchanged, false)] {
+        let token = harness.issuer.machine_jwt("at+jwt", claims);
+        let answer = call_method(&harness, "GET", "renew", &token, &[]).await;
+        if admitted {
+            assert_eq!(answer.status, StatusCode::OK);
+        } else {
+            assert_refused(&answer);
+        }
+    }
+}
+
+#[tokio::test]
 async fn a_verified_machine_caller_gets_not_found_for_an_unserved_function() {
     let harness = machine(None).await;
     let token = harness

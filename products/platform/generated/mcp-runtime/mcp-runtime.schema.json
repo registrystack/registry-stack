@@ -110,7 +110,7 @@
           "type": "string"
         },
         "retentionDays": {
-          "description": "Days a rotated file is kept, for a `file` destination. Default: 90.",
+          "description": "Days a rotated file is kept; required for a `file` destination.",
           "format": "uint32",
           "maximum": 36500,
           "minimum": 1,

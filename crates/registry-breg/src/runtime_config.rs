@@ -13,7 +13,9 @@ use std::{
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use jsonwebtoken::jwk::JwkSet;
-use registry_platform_audit::{AuditDestination, AuditDestinationKind, AuditProfile};
+use registry_platform_audit::{
+    AuditDestination, AuditDestinationError, AuditDestinationKind, AuditProfile,
+};
 use registry_platform_config::{
     check_metrics_bind_address, check_metrics_bind_apart, claims, Admitted, AllowedClients,
     AuditKeyConfig, CallContextVerifierConfig, CallerIssuerCore, CallerIssuerEntry, CallerIssuers,
@@ -495,6 +497,8 @@ pub enum RuntimeConfigError {
     IssuerSet(Vec<Diagnostic>),
     #[error("runtime configuration contains an invalid audit binding")]
     InvalidAudit,
+    #[error("audit.retentionDays is required when audit.destination is file or omitted")]
+    MissingAuditRetention,
     #[error("runtime configuration contains an invalid cursor binding")]
     InvalidCursor,
     #[error("runtime configuration contains an invalid event destination binding")]
@@ -587,7 +591,7 @@ impl RuntimeConfigError {
             Self::IssuerSet(problems) => problems
                 .first()
                 .map_or("breg.runtime.invalid-oidc", |problem| problem.code.as_str()),
-            Self::InvalidAudit => "breg.runtime.invalid-audit",
+            Self::InvalidAudit | Self::MissingAuditRetention => "breg.runtime.invalid-audit",
             Self::InvalidCursor => "breg.runtime.invalid-cursor",
             Self::InvalidEventDestination => "breg.runtime.invalid-hook-destination",
             Self::InvalidDeliveryKey { .. } => "breg.runtime.invalid-delivery-key",
@@ -647,7 +651,7 @@ impl RuntimeConfigError {
             Self::IssuerSet(problems) => problems
                 .first()
                 .map_or(ISSUERS_POINTER, |problem| problem.path.as_str()),
-            Self::InvalidAudit => "/audit",
+            Self::InvalidAudit | Self::MissingAuditRetention => "/audit",
             Self::InvalidCursor => "/cursor",
             Self::InvalidEventDestination => "/destinations/hooks",
             Self::EventDestinationIdCollision => "/destinations/hooks",
@@ -727,6 +731,9 @@ impl RuntimeConfigError {
                 .map_or("", |problem| problem.suggested_action.as_str()),
             Self::InvalidAudit => {
                 "Give the file audit destination an absolute path, and leave audit.path, audit.rotateBytes, and audit.retentionDays out for the stdout destination."
+            }
+            Self::MissingAuditRetention => {
+                "Add audit.retentionDays (1 to 36500), the days a rotated audit file is kept, or write audit.destination: stdout."
             }
             Self::InvalidCursor => "Name cursor.secretRef by secret reference.",
             Self::InvalidDeliveryKey { action, .. } => action,
@@ -3853,7 +3860,10 @@ impl AuditConfig {
             raw.rotate_bytes,
             raw.retention_days,
         )
-        .map_err(|_| RuntimeConfigError::InvalidAudit)?;
+        .map_err(|error| match error {
+            AuditDestinationError::MissingRetainDays => RuntimeConfigError::MissingAuditRetention,
+            _ => RuntimeConfigError::InvalidAudit,
+        })?;
         Ok(Self {
             hash_key_ref,
             destination,
@@ -4485,9 +4495,10 @@ struct RawOidcVerifierConfig {
     #[serde(default, deserialize_with = "non_empty_revoked_key_ids")]
     revoked_key_ids: Vec<String>,
     /// The assertion authorities each client may exchange a subject token
-    /// from, keyed by client identifier. Omitted, no assertion-issuer rule
-    /// applies; written, it lists at least one client, each with at least one
-    /// authority, and a client not listed may exchange from no authority.
+    /// from, keyed by client identifier. Omitted, a token carrying
+    /// `registry_assertion_issuer` is refused. Written, it lists at least
+    /// one client, each with at least one authority, and a client not
+    /// listed may exchange from no authority.
     #[serde(
         default,
         skip_serializing_if = "BTreeMap::is_empty",

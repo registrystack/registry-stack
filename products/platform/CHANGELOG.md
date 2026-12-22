@@ -345,6 +345,32 @@
   read the outcome back, so as many failed commits at once as a pool has
   connections no longer block each other and record a readable outcome as
   `unknown` or unfinished. After an uncertain failure the session is closed.
+- BREAKING: Before upgrading, set `audit.retentionDays` (1 to 36500) in every
+  Session and `registry-mcp` runtime file that writes audit to a file,
+  including files that omit `audit.destination`. Use `90` to keep the previous
+  default. Omit it with `destination: stdout`, which refuses it. A file
+  destination without it now fails `check` and startup: the Session check names
+  `/audit/retentionDays`, and the `registry-mcp` check reports
+  `platform.mcp-runtime.audit-invalid` at `/audit` and says to add
+  `audit.retentionDays`. Add the value and start again. A value below `90`
+  deletes older sealed files at the first start.
+  `registry-platform-audit` (`AuditDestination::from_settings`) applies the
+  same rule to file audit in Adapter, BReg, `breg-mcp`, `breg-review`,
+  Casework, Document Store, Evidence, `evidence-oid4vci`, `evidence-oid4vp`,
+  Messaging, Render and Scheduling.
+- BREAKING: `registry-mcp` and Session's machine callers now refuse access
+  tokens carrying `registry_assertion_issuer`. Neither has an
+  `assertionIssuers` setting, so give those callers a token the issuer grants
+  directly, without a token exchange. Tokens without the claim are unaffected.
+- `registry-platform-oidc`: the logged remedy for a refused assertion authority
+  now names `assertionIssuers` and says which services cannot admit such a
+  token. Production answers a development-marked exchanged token with
+  `platform.task-grant.development-assertion` before it checks the assertion
+  authority. `TokenVerifier::leaving_assertion_issuer_to_source` is for a
+  service that presents the same token to a source that decides the authority.
+- `rstack dev` now admits the clients of an external sign-in preview in the
+  Evidence deployment target, with their assertion authorities. Evidence
+  refused their exchanged tokens before.
 - BREAKING: Implement `LentClient` for custom `DispatchStore` or `DeliverySeams` clients.
   `DispatchConnection` and its `registry-platform-hooks` alias
   `DeliveryConnection` are now `Box<dyn LentClient>`. Implement `close` to end
