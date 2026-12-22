@@ -2514,7 +2514,10 @@ impl Store {
                     next_due_at: row.get(4),
                     lease_expires_at: row.get(5),
                     command_prepared: row.get(6),
-                    uncertain: row.get(7),
+                    // Nobody knows how an unconfirmed withdrawal ended. The
+                    // stored mark is cleared so that its duty can be closed.
+                    uncertain: row.get::<_, bool>(7)
+                        || row.get::<_, Option<&str>>(9) == Some(WITHDRAWAL_UNCONFIRMED),
                     receipt_expired: row.get(8),
                     failure_code: row.get(9),
                     failure_path: row.get(10),
@@ -2599,9 +2602,7 @@ impl Store {
                 let open = review_ids
                     .as_ref()
                     .is_some_and(|ids| ids.open_request(&step.step).is_some());
-                let state = if step.uncertain
-                    || step.failure_code.as_deref() == Some(WITHDRAWAL_UNCONFIRMED)
-                {
+                let state = if step.uncertain {
                     Some(EffectState::Unknown)
                 } else if delivered
                     || open

@@ -2816,7 +2816,7 @@ impl Harness {
     }
 
     async fn inspected(&self, run: Uuid) -> Value {
-        serde_json::to_value(self.store.inspect(run, "binding-a").await.unwrap()).unwrap()
+        read_by_the_client(self.store.inspect(run, "binding-a").await.unwrap())
     }
 
     /// Close the handover on an operator's word, or give the refusal.
@@ -2825,7 +2825,7 @@ impl Harness {
         self.store
             .resolve_follow_up_owned(run, &operator(), &settled)
             .await
-            .map(|closed| serde_json::to_value(closed).unwrap())
+            .map(read_by_the_client)
             .map_err(|refusal| {
                 assert!(refusal.code.starts_with("handover-"), "{refusal}");
                 refusal.message
@@ -4545,6 +4545,16 @@ impl Harness {
     }
 }
 
+/// The inspection in its public form. The maintained client reads it whole:
+/// it refuses evidence that disagrees and drops what it does not know.
+fn read_by_the_client(inspection: registry_coordinator::store::RunInspection) -> Value {
+    let sent = serde_json::to_value(inspection).unwrap();
+    let read: registry_coordinator_client::RunInspection = serde_json::from_value(sent.clone())
+        .unwrap_or_else(|refusal| panic!("the client refuses this inspection: {refusal}: {sent}"));
+    assert_eq!(serde_json::to_value(read).unwrap(), sent);
+    sent
+}
+
 fn step<'a>(inspected: &'a Value, name: &str) -> &'a Value {
     inspected["steps"]
         .as_array()
@@ -4565,6 +4575,11 @@ async fn an_answer_before_the_withdrawal_is_the_result_of_the_wait() {
     h.drain(&worker).await;
     let finished = h.store.status(run).await.unwrap();
     assert_eq!(finished.outcome.as_deref(), Some("notice-sent"));
+    // Casework withdrew nothing, so the withdrawal is not among the effects.
+    let effects = h.inspected(run).await["effects"].clone();
+    let steps = effects.as_array().unwrap().iter();
+    let steps: Vec<_> = steps.map(|effect| effect["step"].clone()).collect();
+    assert_eq!(steps, ["submit-review", "notify"]);
     // The answer counts from when Casework recorded it, not from the reply.
     assert_eq!(
         finished.output,
@@ -4601,6 +4616,7 @@ async fn a_withdrawal_that_came_first_leaves_the_wait_without_a_result() {
             status(&h, run).await,
             ("finished".into(), Some("withdrawn".into()), None)
         );
+        assert_eq!(effect(&h.inspected(run).await, "withdraw"), "accepted");
         assert_eq!(
             fake.operations(),
             [
@@ -4867,13 +4883,14 @@ async fn assert_unconfirmed(h: &Harness, run: Uuid) {
         step(&ended, "withdraw")["failureCode"],
         "withdrawal-unconfirmed"
     );
-    let effect = ended["effects"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|effect| effect["step"] == "withdraw")
-        .expect("the withdrawal stays listed");
-    assert_eq!(effect["state"], "unknown");
+    assert_eq!(effect(&ended, "withdraw"), "unknown");
+    assert_eq!(step(&ended, "withdraw")["uncertain"], true);
+}
+
+fn effect<'a>(inspected: &'a Value, name: &str) -> &'a Value {
+    let effects = inspected["effects"].as_array().unwrap();
+    let effect = effects.iter().find(|effect| effect["step"] == name);
+    &effect.unwrap_or_else(|| panic!("no effect of {name}: {inspected}"))["state"]
 }
 
 #[tokio::test]
