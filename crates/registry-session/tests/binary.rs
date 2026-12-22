@@ -1465,8 +1465,9 @@ async fn pinned_envoy_keeps_only_a_200_non_html_hashed_asset_answer() {
 /// A browser's second load of a signed-in page, by ordinary navigation, asks
 /// the page host for the page and for what lies outside the hashed asset
 /// prefix, and for no hashed asset. An HTML fallback page answered with 200
-/// under the prefix is asked for again too. The count is taken at the page
-/// host, behind real Session and the pinned gateway.
+/// under the prefix is asked for again too. A 304 for a hashed asset between
+/// two loads changes none of this. The count is taken at the page host, behind
+/// real Session and the pinned gateway.
 #[tokio::test]
 #[ignore = "requires Docker, the pinned Envoy image, Node and Chromium"]
 async fn a_browsers_second_page_load_fetches_no_hashed_asset_through_pinned_envoy() {
@@ -1496,8 +1497,16 @@ async fn a_browsers_second_page_load_fetches_no_hashed_asset_through_pinned_envo
     let log = asked.clone();
     let stub = Router::new().fallback(move |request: Request| {
         let path = request.uri().path().to_owned();
-        log.lock().expect("lock").push(path.clone());
+        let current = request.headers().contains_key("if-none-match");
+        log.lock().expect("lock").push(if current {
+            format!("304 {path}")
+        } else {
+            path.clone()
+        });
         async move {
+            if current {
+                return StatusCode::NOT_MODIFIED.into_response();
+            }
             let (content_type, body) = match path.as_str() {
                 "/apply/" => ("text/html; charset=utf-8", PAGE),
                 "/apply/config.js" => ("text/javascript", "window.configured = true"),
@@ -1506,7 +1515,12 @@ async fn a_browsers_second_page_load_fetches_no_hashed_asset_through_pinned_envo
                 "/apply/assets/fallback-9c2e.js" => ("text/html; charset=utf-8", "<!doctype html>"),
                 _ => return (StatusCode::NOT_FOUND, "missing").into_response(),
             };
-            ([("content-type", content_type)], body).into_response()
+            let mut answer = ([("content-type", content_type)], body).into_response();
+            if path == "/apply/assets/app-3f9a.js" {
+                let tag = axum::http::HeaderValue::from_static("\"3f9a\"");
+                answer.headers_mut().insert("etag", tag);
+            }
+            answer
         }
     });
     let gateway = HashedAssetGateway::start("second-load", stub).await;
@@ -1565,6 +1579,14 @@ async fn a_browsers_second_page_load_fetches_no_hashed_asset_through_pinned_envo
                 "/apply/assets/fallback-9c2e.js",
                 "/apply/config.js",
             ],
+            vec![
+                "/apply/",
+                "/apply/assets/fallback-9c2e.js",
+                "/apply/config.js",
+                // The browser asks whether its copy is current, and hears 304.
+                "304 /apply/assets/app-3f9a.js",
+            ],
+            // That answer leaves the copy as long-lived as it was.
             vec![
                 "/apply/",
                 "/apply/assets/fallback-9c2e.js",
