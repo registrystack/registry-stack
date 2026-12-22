@@ -24,7 +24,10 @@ use axum::{
     Json, Router,
 };
 use serde_json::{json, Value};
-use tokio::{sync::watch, task::JoinHandle};
+use tokio::{
+    sync::{watch, Notify},
+    task::JoinHandle,
+};
 use uuid::Uuid;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -456,6 +459,9 @@ struct ProxyState {
     recorded_calls: Mutex<Vec<RecordedCaseworkCall>>,
     drop_next_create: AtomicBool,
     drop_next_cancel: AtomicBool,
+    /// The request whose withdrawal waits here before Casework sees it.
+    held_cancel: watch::Sender<Option<Uuid>>,
+    cancel_arrived: Notify,
     dropped_create_tx: watch::Sender<Option<Uuid>>,
     // Retained so the watch channel never closes before a subscriber attaches.
     _dropped_create_rx: watch::Receiver<Option<Uuid>>,
@@ -481,6 +487,8 @@ impl CaseworkProxy {
             recorded_calls: Mutex::new(Vec::new()),
             drop_next_create: AtomicBool::new(false),
             drop_next_cancel: AtomicBool::new(false),
+            held_cancel: watch::channel(None).0,
+            cancel_arrived: Notify::new(),
             dropped_create_tx,
             _dropped_create_rx: dropped_create_rx,
             result_tamper: Mutex::new(ResultTamper::None),
@@ -515,6 +523,25 @@ impl CaseworkProxy {
     #[allow(dead_code)]
     pub fn arm_drop_next_cancel_response(&self) {
         self.state.drop_next_cancel.store(true, Ordering::SeqCst);
+    }
+
+    /// Keep the withdrawal of this request back, so that the office can act
+    /// between its departure and its arrival.
+    #[allow(dead_code)]
+    pub fn hold_withdrawal(&self, request: Uuid) {
+        self.state.held_cancel.send_replace(Some(request));
+    }
+
+    #[allow(dead_code)]
+    pub async fn wait_for_held_withdrawal(&self, timeout: Duration) {
+        tokio::time::timeout(timeout, self.state.cancel_arrived.notified())
+            .await
+            .expect("timed out waiting for the withdrawal");
+    }
+
+    #[allow(dead_code)]
+    pub fn release_withdrawal(&self) {
+        self.state.held_cancel.send_replace(None);
     }
 
     #[allow(dead_code)]
@@ -701,6 +728,15 @@ async fn proxy_request(
             continue;
         }
         forward_headers.append(name.clone(), value.clone());
+    }
+
+    let mut held = state.held_cancel.subscribe();
+    let holds = |request: &Option<Uuid>| {
+        request.is_some_and(|request| path == format!("/v1/review-requests/{request}/cancel"))
+    };
+    if method == Method::POST && holds(&held.borrow()) {
+        state.cancel_arrived.notify_one();
+        let _released = held.wait_for(|request| !holds(request)).await;
     }
 
     let upstream = state

@@ -768,12 +768,22 @@ impl Graph {
                         next,
                         on_failure,
                         on_declared_refusal,
+                        result_of,
                         ..
-                    }) => open.extend(
-                        std::iter::once(next)
-                            .chain(on_failure)
-                            .chain(on_declared_refusal),
-                    ),
+                    }) => {
+                        open.extend(
+                            std::iter::once(next)
+                                .chain(on_failure)
+                                .chain(on_declared_refusal),
+                        );
+                        // A withdrawal that comes too late continues where
+                        // the wait it names would.
+                        if let Some(AuthoredStep::WaitFor { next, .. }) =
+                            result_of.as_ref().and_then(|wait| self.steps.get(wait))
+                        {
+                            open.push(next);
+                        }
+                    }
                     Some(AuthoredStep::WaitFor {
                         next,
                         on_timeout,

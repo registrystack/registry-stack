@@ -1231,6 +1231,69 @@ fn result_of_is_refused_where_the_request_can_already_be_answered() {
     );
 }
 
+/// Every step that settles the request counts, not only those that name the
+/// wait.
+#[test]
+fn result_of_is_refused_after_a_step_that_settles_the_request_under_its_own_name() {
+    let to_second = (
+        "      onTimeout: withdraw\n",
+        "      onTimeout: wait-again\n",
+    );
+    // The second wait keeps the answer for itself and later withdraws.
+    let own = second_wait("");
+    let acts_first = own
+        .1
+        .replacen("      next: decide\n", "      next: withdraw\n", 1);
+    finding(
+        &checked(&[RESULT_OF, to_second, (own.0, &acts_first)]),
+        "/workflow/steps/withdraw/resultOf",
+        "coordinator.definition.result-of",
+        &["withdraw", "answered or withdrawn"],
+    );
+    // An earlier withdrawal ended the request, and the second wait would read
+    // that end as the answer of the first one.
+    let after = second_wait("      resultOf: await-review\n");
+    let after = after.1.replacen(
+        "      onTimeout: withdraw\n",
+        "      onTimeout: decided-late\n",
+        1,
+    );
+    finding(
+        &checked(&[
+            (own.0, &after),
+            (
+                "        already-terminal: decided-late\n",
+                "        already-terminal: wait-again\n",
+            ),
+        ]),
+        "/workflow/steps/wait-again/resultOf",
+        "coordinator.definition.result-of",
+        &["wait-again", "answered or withdrawn"],
+    );
+}
+
+/// The path of a service deadline never joins the ordinary one, and an answer
+/// would continue there.
+#[test]
+fn the_path_of_a_service_deadline_cannot_use_an_answer_to_a_withdrawal() {
+    finding(
+        &checked(&[
+            RESULT_OF,
+            (
+                "      onTimeout: withdraw\n",
+                "      onTimeout: not-decided\n",
+            ),
+            (
+                "  start: submit-review\n",
+                "  start: submit-review\n  serviceDeadlineSeconds: 60\n  onDeadline: withdraw\n",
+            ),
+        ]),
+        "/workflow/onDeadline",
+        "coordinator.definition.deadline",
+        &["overlaps the ordinary workflow path"],
+    );
+}
+
 #[test]
 fn an_operator_cancel_cannot_reach_a_withdrawal_that_may_continue_the_case() {
     finding(

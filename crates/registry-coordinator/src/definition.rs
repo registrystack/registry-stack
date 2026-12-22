@@ -3998,7 +3998,8 @@ pub(crate) fn output_routes(flow: &Workflow) -> BTreeMap<String, AvailableOutput
 
 /// Why a step may not deliver the result of an earlier wait. The graph runs
 /// each step at most once, so the wait's result has one source on every route:
-/// no other step that could deliver it follows an answer or a withdrawal.
+/// no step that could deliver it follows an answer or a withdrawal, whichever
+/// step received that.
 fn result_of_findings(flow: &Workflow) -> Vec<CoordinatorError> {
     let mut findings = Vec::new();
     for (name, step) in &flow.steps {
@@ -4079,21 +4080,30 @@ fn result_of_findings(flow: &Workflow) -> Vec<CoordinatorError> {
             );
             continue;
         }
+        // After any wait for this request has its answer, or any withdrawal of
+        // it its reply, the request is settled.
+        let settled = flow
+            .steps
+            .iter()
+            .filter_map(|(at, step)| match step {
+                Step::WaitFor {
+                    wait_for: again,
+                    next,
+                    ..
+                } if again.step == wait_for.step => Some(next),
+                Step::Call { next, .. } if flow.withdraws(at) == Some(wait_for.step.as_str()) => {
+                    Some(next)
+                }
+                _ => None,
+            })
+            .chain([next])
+            .flat_map(|next| reachable_from(flow, next))
+            .collect::<BTreeSet<_>>();
         // The wait and every step that delivers its result.
-        let doors = flow
+        if let Some((door, _)) = flow
             .steps
             .iter()
             .filter(|(door, step)| *door == wait || step.result_of() == Some(wait))
-            .collect::<Vec<_>>();
-        let settled = std::iter::once(next)
-            .chain(doors.iter().filter_map(|(_, step)| match step {
-                Step::Call { next, .. } | Step::WaitFor { next, .. } => Some(next),
-                _ => None,
-            }))
-            .flat_map(|next| reachable_from(flow, next))
-            .collect::<BTreeSet<_>>();
-        if let Some((door, _)) = doors
-            .iter()
             .find(|(door, _)| settled.contains(door.as_str()))
         {
             refuse(

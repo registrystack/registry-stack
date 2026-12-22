@@ -206,13 +206,17 @@ impl Activity {
         }
         // Each interior step is reached by one specific edge. Counting incoming
         // edges as well as predecessors catches two outcomes with the same target.
+        // A step that hands its answer to the wait before it adds no other way.
         for pair in self.elements.windows(2) {
             let from = pair[0].as_str();
             let to = pair[1].as_str();
             let incoming = flow.steps.keys().flat_map(|step| {
                 flow.edges(step)
                     .into_iter()
-                    .filter_map(move |(_, target)| (target == to).then_some(step.as_str()))
+                    .filter_map(move |(member, target)| {
+                        (target == to && !answers(flow, step, member, from))
+                            .then_some(step.as_str())
+                    })
             });
             if to == flow.start
                 || flow.service_deadline.as_ref().is_some_and(|d| d.next == to)
@@ -354,6 +358,31 @@ impl Activity {
             _ => false,
         }
     }
+}
+
+/// Whether this edge carries the answer that `step` delivers for `wait`, and
+/// no route reaches `step` without passing `wait`.
+fn answers(flow: &Workflow, step: &str, member: &str, wait: &str) -> bool {
+    let delivers = match &flow.steps[step] {
+        Step::Call { .. } => member == "resultOf",
+        Step::WaitFor { .. } => member == "next",
+        _ => false,
+    };
+    if !delivers || flow.steps[step].result_of() != Some(wait) {
+        return false;
+    }
+    let mut pending = vec![flow.start.as_str()];
+    pending.extend(flow.service_deadline.as_ref().map(|d| d.next.as_str()));
+    let mut visited = BTreeSet::from([wait]);
+    while let Some(at) = pending.pop() {
+        if at == step {
+            return false;
+        }
+        if visited.insert(at) && flow.steps.contains_key(at) {
+            pending.extend(flow.edges(at).into_iter().map(|(_, next)| next));
+        }
+    }
+    true
 }
 
 fn passes_status(flow: &Workflow, wait: &str, gateway: &str, source: Source) -> bool {
