@@ -4038,3 +4038,76 @@ async fn a_form_context_field_serves_the_human_reviewer_and_refuses_a_non_person
     );
     fixture.finish().await;
 }
+
+/// The answering project, whose Action registers a new Record at the place its
+/// `target` reference input names. `allocation` gives the Record a generated
+/// number issued at that time.
+fn registration_source(allocation: Option<&str>) -> Value {
+    let mut source = answer_source();
+    let mut fields = vec![
+        json!({"id":"name","type":"string","required":true,"maximumLength":64,"classification":"internal"}),
+        json!({"id":"jurisdiction","type":"string","required":true,"maximumLength":64,"classification":"internal"}),
+        json!({"id":"place","type":"reference","target":"target","required":true,"classification":"internal"}),
+    ];
+    let action = &mut source["actions"]["correct-name"];
+    if let Some(allocation) = allocation {
+        fields.push(json!({"id":"number","type":"string","required":true,"maximumLength":64,"classification":"internal",
+            "generate":{"type":"sequence","prefix":"REG-","minimumDigits":4,"scope":["jurisdiction"]}}));
+        action["execution"]["proposal"]["allocateIdentifiers"] = json!(allocation);
+    }
+    action.as_object_mut().unwrap().remove("commitGuards");
+    action["plan"] = json!({"type":"fixed","effects":[{"id":"register","target":{"recordType":"registration"},"operation":"create",
+        "set":{"name":{"fromInput":"value"},"jurisdiction":{"value":"zone-a"},"place":{"fromInput":"target"}}}]});
+    source["recordTypes"]["registration"] = json!({"primaryDataset":"directory","route":"registrations","mutationMode":"mutable","fields":fields});
+    for profile in source["accessProfiles"]
+        .as_object_mut()
+        .unwrap()
+        .values_mut()
+    {
+        for kind in ["actions", "proposals"] {
+            for grant in profile["permissions"][kind]
+                .as_array_mut()
+                .into_iter()
+                .flatten()
+            {
+                grant["targets"].as_array_mut().unwrap().push(json!({"recordType":"registration",
+                    "rowBoundaries":[{"field":"jurisdiction","claim":"jurisdiction","operator":"equals"}]}));
+            }
+        }
+    }
+    source
+}
+
+#[tokio::test]
+async fn a_corrected_registration_names_its_changed_inputs_unless_submit_issues_its_number() {
+    for (allocation, named) in [(None, true), (Some("apply"), true), (Some("submit"), false)] {
+        let authority = Authority::start(false, true).await;
+        let fixture = answer_fixture_from_source(
+            &authority,
+            registry_breg::attachment_verification::AttachmentVerification::Disabled,
+            registration_source(allocation),
+        )
+        .await;
+        let id = submitted(&fixture, "registration").await;
+        let elsewhere = submitted(&fixture, "elsewhere").await;
+        accepted_by_the_authority(&fixture, id, 1).await;
+        let mut input = corrected_input(&fixture, id, "Corrected").await;
+        let second = resubmit_with(&fixture, id, input.clone(), "registration-2").await;
+        assert_eq!(
+            second.get("changedInputs"),
+            named.then(|| json!(["value"])).as_ref(),
+            "{allocation:?}: a corrected value"
+        );
+        accepted_by_the_authority(&fixture, id, 2).await;
+        // The place is a reference input that no effect targets and no guard
+        // reads, so it is an input like any other.
+        input["target"] = corrected_input(&fixture, elsewhere, "").await["target"].clone();
+        let third = resubmit_with(&fixture, id, input, "registration-3").await;
+        assert_eq!(
+            third.get("changedInputs"),
+            named.then(|| json!(["target"])).as_ref(),
+            "{allocation:?}: a corrected reference"
+        );
+        fixture.finish().await;
+    }
+}

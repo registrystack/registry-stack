@@ -3170,22 +3170,17 @@ impl PostgresStore {
         // first (a revision with shorter retention) would no longer match. Any
         // later erased request of this producer and policy may be that round,
         // so it stops the resumption and the request starts at the first stage.
-        // The request resumes only when this revision has the earlier round's
-        // stage ids, in the same order, up to and including the returning
-        // stage, so earlier stage indices mean the same stages in both rounds.
-        // An earlier round that was itself resumed resumes only under its own
-        // policy revision: the approvals it carried, or skipped before carried
-        // approvals were recorded, were admitted under that revision's
-        // correctable inputs, which a later revision may narrow. Only a resumed
-        // round has earlier-stage reviewers, and every resumed round has them,
-        // since they include the decision it resumed from.
+        // The request resumes only under the earlier round's exact policy
+        // revision: its approvals met that revision's stages, thresholds and
+        // correctable inputs, which another revision may have tightened. It
+        // also keeps a later round deleted under a shorter retention from
+        // leaving an older round looking like the latest one.
         let returning = if policy.resubmission == ReviewResubmissionPolicy::ResumeAtReturningStage
             && correctable_change
         {
             let row = transaction
                 .query_opt(
-                    "SELECT settling.stage_id,r.request_id,settling.stage_index,
-                        jsonb_path_query_array(r.policy_snapshot->'stages','$[*].id')
+                    "SELECT settling.stage_id,r.request_id,settling.stage_index
                  FROM casework_review_requests r
                  LEFT JOIN LATERAL (
                      SELECT t.stage_id,d.stage_index FROM casework_review_decisions d
@@ -3197,9 +3192,7 @@ impl PostgresStore {
                          WHERE later.producer_id=r.producer_id AND later.policy_id=r.policy_id
                            AND later.result_erased_at IS NOT NULL
                            AND (later.created_at,later.request_id)>(r.created_at,r.request_id))
-                       AND (r.policy_digest=$9 OR NOT EXISTS(
-                         SELECT 1 FROM casework_review_prior_stage_reviewers p
-                         WHERE p.request_id=r.request_id))
+                       AND r.policy_digest=$9
                      ORDER BY d.stage_index DESC,d.decided_at DESC,d.decision_id DESC LIMIT 1
                  ) settling ON true
                  WHERE r.producer_id=$1 AND r.producer_issuer=$2 AND r.producer_subject=$3
@@ -3226,19 +3219,12 @@ impl PostgresStore {
                     row.get::<_, Option<i32>>(2),
                 ) {
                     (Some(stage_id), Some(settling_index)) => {
-                        let earlier_stage_ids: Vec<String> =
-                            serde_json::from_value(row.get::<_, Value>(3))
-                                .map_err(|_| ReviewRuntimeError::Corrupt)?;
                         let index = usize::try_from(settling_index)
                             .map_err(|_| ReviewRuntimeError::Corrupt)?;
-                        let same_stages = earlier_stage_ids.get(index) == Some(&stage_id)
-                            && policy.stages.len() > index
-                            && policy.stages[..=index]
-                                .iter()
-                                .map(|stage| &stage.id)
-                                .eq(earlier_stage_ids[..=index].iter());
-                        same_stages
-                            .then(|| (index, stage_id, (row.get::<_, Uuid>(1), settling_index)))
+                        if policy.stages.get(index).map(|stage| &stage.id) != Some(&stage_id) {
+                            return Err(ReviewRuntimeError::Corrupt);
+                        }
+                        Some((index, stage_id, (row.get::<_, Uuid>(1), settling_index)))
                     }
                     _ => None,
                 },
