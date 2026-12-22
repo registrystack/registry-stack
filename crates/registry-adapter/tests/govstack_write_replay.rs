@@ -387,3 +387,36 @@ async fn fixed_write_replay_maps_native_shape_rejection_to_bad_gateway() {
     assert_eq!(body["traceId"].as_str().map(str::len), Some(32));
     assert!(!body.to_string().contains("sourceOnlyMember"));
 }
+
+/// BReg refuses a direct write that `mutationPolicy` sends to a Proposal with
+/// its own code. The refusal is final, so it has to settle like the other
+/// rejected requests and not read as a write that may have happened.
+#[tokio::test]
+async fn fixed_write_replay_maps_a_proposal_required_refusal_to_bad_gateway() {
+    let key = r#""governed-contact-1""#;
+    let refused = replay(&fixture(
+        "govstack-write-proposal-required",
+        "create",
+        COLLECTION_PATH,
+        key,
+        json!({"idempotency-key": key}),
+        json!({"data": {"name": "Ada Lovelace", "email": "ada@example.test"}}),
+        json!({
+            "status": 409,
+            "code": "mutation.proposal-required",
+            "actions": ["register-contact"]
+        }),
+        409,
+    ))
+    .await;
+
+    assert_eq!(refused.problem_class, Some(ErrorClass::OutcomeRejected));
+    assert_eq!(refused.status, 502);
+    assert_eq!(
+        refused.problem_code.as_deref(),
+        Some("https://govstack.global/problems/digital-registries/bad-gateway")
+    );
+    let body = refused.body.expect("502 returns a problem");
+    assert_eq!(body["status"], 502);
+    assert!(!body.to_string().contains("register-contact"));
+}
