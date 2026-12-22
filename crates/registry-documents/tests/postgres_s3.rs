@@ -439,6 +439,70 @@ async fn content_that_meets_a_removal_is_refused_or_counted() {
     reservation(&reserve().await);
 }
 
+/// Storing content waits for a removal that has not committed yet, and is then
+/// refused before anything reaches the bucket.
+#[tokio::test]
+async fn content_waits_for_a_removal_that_is_not_committed() {
+    let fixture = Fixture::new().await;
+    let (_prepared, api) = fixture.start().await;
+    let content = pdf(400, 32);
+    let (_, version, path) = reservation(
+        &api.reserve(APP, "citizen-delivery", CITIZEN.subject, &content, PDF)
+            .await,
+    );
+    let (mut remover, connection) =
+        tokio_postgres::connect(&support::database_url(), tokio_postgres::NoTls)
+            .await
+            .unwrap();
+    tokio::spawn(async move { connection.await.expect("the removing connection") });
+    let removal = remover.transaction().await.unwrap();
+    let removing: i32 = removal
+        .query_one("SELECT pg_backend_pid()", &[])
+        .await
+        .unwrap()
+        .get(0);
+    removal
+        .execute(
+            &format!(
+                "UPDATE {}.documents_versions
+                    SET erasure_state = 'pending', erasure_requested_at = now(),
+                        erasure_due_at = now() + interval '1 day'
+                  WHERE version_id = '{version}'",
+                fixture.deployment.schema
+            ),
+            &[],
+        )
+        .await
+        .unwrap();
+    let writer = api.clone();
+    let late = tokio::spawn(async move { writer.put(APP, &path, PDF, Body::from(content)).await });
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while fixture
+            .count(&format!(
+                "SELECT count(*) FROM pg_stat_activity
+                  WHERE {removing} = ANY (pg_blocking_pids(pid))"
+            ))
+            .await
+            == 0
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the upload waits for the removal");
+    removal.commit().await.unwrap();
+    late.await
+        .unwrap()
+        .assert_problem(ProblemCode::UploadExpired);
+    assert_eq!(fixture.state.puts.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        fixture
+            .count("SELECT count(*) FROM documents_staged_objects")
+            .await,
+        0
+    );
+}
+
 #[tokio::test]
 async fn a_failed_object_write_keeps_the_staged_row_and_finalizes_nothing() {
     let fixture = Fixture::new().await;

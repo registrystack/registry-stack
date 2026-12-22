@@ -381,8 +381,8 @@ invariants:
       unexpired reserved bytes for that same identity and policy and checks
       the quota before it inserts. A reservation whose removal was requested
       counts only while a staged object names it. Staging an object holds the
-      version's row and refuses a removed one, so no content is stored without
-      being counted.
+      version's row and refuses a removed one, so within the upload window a
+      removal never frees the space of content that may still be stored.
     refusal: >-
       Answer 422 custody.quota-exceeded and reserve nothing.
     negativeTest:

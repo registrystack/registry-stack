@@ -136,6 +136,7 @@ entries:
       - {path: crates/registry-documents/tests/postgres_documents.rs, name: custodian_quotas_are_independent_for_humans_and_services_with_the_same_subject}
       - {path: crates/registry-documents/tests/postgres_documents.rs, name: a_removed_document_counts_against_the_quota_only_while_it_has_content}
       - {path: crates/registry-documents/tests/postgres_s3.rs, name: content_that_meets_a_removal_is_refused_or_counted}
+      - {path: crates/registry-documents/tests/postgres_s3.rs, name: content_waits_for_a_removal_that_is_not_committed}
   - id: DOCUMENTS-SEC-21
     tests:
       - {path: crates/registry-documents/tests/postgres_documents.rs, name: custody_is_placed_only_by_a_custody_profile_and_a_human_only_into_its_own}
