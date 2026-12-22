@@ -14,8 +14,10 @@
 //! gap or fold is an explicit error, never a silent shift, so a caller can
 //! never derive an invisible duplicate or shifted commitment.
 //!
-//! Two evaluators live here:
+//! Three evaluators live here:
 //!
+//! - [`CalendarLimit`]: the end of a limit in calendar days, months or years,
+//!   and the bounds that put two such limits in order.
 //! - [`crate::working_day`]: working-day deadlines pinned to a calendar and
 //!   holiday-set revision, as used by Registry Casework clocks.
 //! - [`crate::weekly`]: expansion of a bounded weekly opening pattern into
@@ -23,9 +25,11 @@
 //!   blocking closure wins over an ordinary opening and an exceptional
 //!   reopening requires explicit authority.
 
+mod calendar_limit;
 mod weekly;
 mod working_day;
 
+pub use calendar_limit::*;
 pub use weekly::*;
 pub use working_day::*;
 
@@ -61,6 +65,14 @@ pub enum CalendarEvaluationError {
         "the reminder offset {value} is out of range; use 1 to {limit} working days before the due date"
     )]
     InvalidReminderOffset { value: u32, limit: u32 },
+    #[error("the limit of {value} {unit} is out of range; use 1 to {limit} {unit}")]
+    InvalidCalendarLimit {
+        value: u32,
+        unit: &'static str,
+        limit: u32,
+    },
+    #[error("the calendar limit starts or ends outside the years 1 to 9999")]
+    CalendarLimitOutsideYears,
     #[error("the calculated local time does not exist in the calendar timezone")]
     NonexistentLocalTime,
     #[error("the calculated local time is ambiguous in the calendar timezone")]
