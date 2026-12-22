@@ -87,8 +87,12 @@ impl MachineVerifier {
             Ok(Err(note)) => note,
             Err(_) => RefusalNote::new(FailedCheck::KeySourceUnavailable),
         };
-        record_refusal!(self.refusals, note);
+        self.log_refusal(note);
         None
+    }
+
+    fn log_refusal(&self, note: RefusalNote) {
+        record_refusal!(self.refusals, note);
     }
 
     async fn authenticate(
@@ -176,14 +180,15 @@ struct VerifiedMachine {
 }
 
 impl VerifiedMachine {
+    /// The caller `function` admits this machine as, or the check it failed.
     fn caller<'a>(
         &self,
         config: &RuntimeConfig,
         function: &'a FunctionConfig,
-    ) -> Option<Caller<'a>> {
+    ) -> Result<Caller<'a>, FailedCheck> {
         let required_scope = format!("function:{}", function.id.as_str());
         if !self.scopes.contains(&required_scope) {
-            return None;
+            return Err(FailedCheck::Scope);
         }
         let client = self.client.as_str();
         if let Some(entry) = function
@@ -204,9 +209,9 @@ impl VerifiedMachine {
                 default
             };
             if !admitted {
-                return None;
+                return Err(FailedCheck::RequesterClient);
             }
-            return Some(Caller {
+            return Ok(Caller {
                 client: entry.client_id.as_str(),
                 role: entry.role.as_ref().map(|role| role.as_str()),
                 via: "machine",
@@ -222,6 +227,7 @@ impl VerifiedMachine {
                 role: None,
                 via: "coordinator",
             })
+            .ok_or(FailedCheck::RequesterClient)
     }
 }
 
@@ -512,8 +518,12 @@ impl<G: Grants> Door<G> {
         else {
             return Decision::NotFound;
         };
-        let Some(caller) = verified.caller(config, function) else {
-            return Decision::MachineRefused;
+        let caller = match verified.caller(config, function) {
+            Ok(caller) => caller,
+            Err(check) => {
+                self.verifier.log_refusal(RefusalNote::new(check));
+                return Decision::MachineRefused;
+            }
         };
         if !matches!(*method, Method::GET | Method::HEAD)
             && !single_header(headers, IDEMPOTENCY_KEY_HEADER)
