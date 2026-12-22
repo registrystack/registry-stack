@@ -449,6 +449,7 @@ fn review_request_for_subject(
             subject: "initiator".to_owned(),
         }),
         changed_inputs: None,
+        compared_submission_digest: None,
         context: ReviewContext::CurrentSource {
             binding: SourceContextBinding {
                 reference: format!("registry:record:{subject_id}"),

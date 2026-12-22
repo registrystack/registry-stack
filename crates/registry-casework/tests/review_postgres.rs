@@ -15,8 +15,8 @@ use chrono::{TimeDelta, Utc};
 use registry_casework::{
     claim_review_completion_for_test, dispatch_review_completions_once_for_test,
     finish_review_completion_for_test, validate_retained_completion_destinations_for_test,
-    CaseworkService, CompletionBacklog, DatabaseConfig, PostgresStore, ReviewResultRead,
-    ReviewRuntimeError, ReviewTaskDecisionRequest, RuntimeError, StoreError,
+    CaseworkService, CompletionBacklog, DatabaseConfig, PostgresStore, ReviewCreateOutcome,
+    ReviewResultRead, ReviewRuntimeError, ReviewTaskDecisionRequest, RuntimeError, StoreError,
 };
 use registry_casework_core::*;
 use registry_platform_authcommon::FailedCheck;
@@ -30,6 +30,8 @@ use tracing_subscriber::fmt::MakeWriter;
 use uuid::Uuid;
 #[path = "support/ask_limit.rs"]
 mod ask_limit;
+#[path = "support/schema_backup.rs"]
+mod schema_backup;
 #[path = "support/source_ask_answers.rs"]
 mod source_ask_answers;
 
@@ -528,6 +530,7 @@ fn request(subject_id: &str, requester_reference: &str) -> ReviewCreateRequest {
             subject: "initiator".to_owned(),
         }),
         changed_inputs: None,
+        compared_submission_digest: None,
         context: ReviewContext::Submitted {
             snapshot: json!({"summary": format!("Review {subject_id}")}),
         },
@@ -13979,7 +13982,7 @@ async fn c2_resubmission_resumes_at_the_returning_stage_with_a_fresh_clock() {
         .unwrap();
     let mut next = bind_request(&service, request("resume", "ref-resume-2"));
     next.subject.version = "2".into();
-    next.changed_inputs = Some(vec!["name".into()]);
+    c2_changed_since_latest(&fixture, &mut next, &["name"]).await;
     next.subject.digest = ContentDigest::for_bytes(b"resume-2");
     let second = service
         .create_review_request(&fixture.producer, next, "create-2")
@@ -14019,7 +14022,7 @@ async fn c2_resubmission_resumes_at_the_returning_stage_with_a_fresh_clock() {
     assert_eq!(decisions, 0);
     let mut foreign = bind_request(&service, request("resume", "ref-resume-other"));
     foreign.subject.version = "3".into();
-    foreign.changed_inputs = Some(vec!["name".into()]);
+    c2_changed_since_latest(&fixture, &mut foreign, &["name"]).await;
     foreign.subject.digest = ContentDigest::for_bytes(b"other-producer-round");
     let foreign = service
         .create_review_request(&other_producer(), foreign, "create-other")
@@ -14047,7 +14050,7 @@ async fn c2_resubmission_resumes_at_the_returning_stage_with_a_fresh_clock() {
     let revised = CaseworkService::new(fixture.store.clone(), revised, Vec::new()).unwrap();
     let mut fallback = bind_request(&revised, request("resume", "ref-resume-fallback"));
     fallback.subject.version = "4".into();
-    fallback.changed_inputs = Some(vec!["name".into()]);
+    c2_changed_since_latest(&fixture, &mut fallback, &["name"]).await;
     fallback.subject.digest = ContentDigest::for_bytes(b"missing-stage-round");
     let fallback = revised
         .create_review_request(&fixture.producer, fallback, "create-fallback")
@@ -14135,7 +14138,7 @@ fn c2_resumption_service(fixture: &Fixture) -> CaseworkService {
 async fn c2_next_round_stage(fixture: &Fixture, service: &CaseworkService, label: &str) -> i32 {
     let mut next = bind_request(service, request(label, &format!("ref-{label}-2")));
     next.subject.version = "2".into();
-    next.changed_inputs = Some(vec!["name".into()]);
+    c2_changed_since_latest(fixture, &mut next, &["name"]).await;
     next.subject.digest = ContentDigest::for_bytes(format!("{label}-2").as_bytes());
     let accepted = service
         .create_review_request(&fixture.producer, next, "create-next")
@@ -14203,7 +14206,7 @@ async fn c2_sod_resumed_round_keeps_earlier_stage_reviewers_out_of_the_returning
         let earlier = c2_returning_stage_round(&fixture, &service, "sod").await;
         let mut next = bind_request(&service, request("sod", "ref-sod-2"));
         next.subject.version = "2".into();
-        next.changed_inputs = Some(vec!["name".into()]);
+        c2_changed_since_latest(&fixture, &mut next, &["name"]).await;
         next.subject.digest = ContentDigest::for_bytes(b"sod-2");
         let resumed = service
             .create_review_request(&fixture.producer, next, "create-sod-2")
@@ -14323,7 +14326,7 @@ async fn c2_sod_resumed_round_keeps_earlier_stage_reviewers_out_of_the_returning
         // A third round inherits the second round's prior-stage reviewers.
         let mut third = bind_request(&service, request("sod", "ref-sod-3"));
         third.subject.version = "3".into();
-        third.changed_inputs = Some(vec!["name".into()]);
+        c2_changed_since_latest(&fixture, &mut third, &["name"]).await;
         third.subject.digest = ContentDigest::for_bytes(b"sod-3");
         let third = service
             .create_review_request(&fixture.producer, third, "create-sod-3")
@@ -14426,7 +14429,7 @@ async fn c2_round_initiated_by(
         .expect("the test request names an initiator")
         .subject = initiator.to_owned();
     next.subject.version = version.to_string();
-    next.changed_inputs = Some(vec!["name".into()]);
+    c2_changed_since_latest(fixture, &mut next, &["name"]).await;
     next.subject.digest = ContentDigest::for_bytes(format!("{label}-{version}").as_bytes());
     service
         .create_review_request(
@@ -15159,7 +15162,7 @@ async fn c2_later_round_fallback(lifecycle: &str) {
     c2_returning_stage_round(&fixture, &service, "latest-round").await;
     let mut next = bind_request(&service, request("latest-round", "ref-latest-round-2"));
     next.subject.version = "2".into();
-    next.changed_inputs = Some(vec!["name".into()]);
+    c2_changed_since_latest(&fixture, &mut next, &["name"]).await;
     next.subject.digest = ContentDigest::for_bytes(b"latest-round-2");
     let second = service
         .create_review_request(&fixture.producer, next.clone(), "create-second")
@@ -15212,7 +15215,7 @@ async fn c2_later_round_fallback(lifecycle: &str) {
     }
     let mut third = bind_request(&service, request("latest-round", "ref-latest-round-3"));
     third.subject.version = "3".into();
-    third.changed_inputs = Some(vec!["name".into()]);
+    c2_changed_since_latest(&fixture, &mut third, &["name"]).await;
     third.subject.digest = ContentDigest::for_bytes(b"latest-round-3");
     let third = service
         .create_review_request(&fixture.producer, third, "create-third")
@@ -15270,7 +15273,7 @@ async fn c2_fix_resumption_isolates_subject_and_policy() {
     // A correctable change, so only the policy isolation restarts it.
     let mut next = request("isolated-return", "ref-other-policy");
     next.policy.id = "other-policy".into();
-    next.changed_inputs = Some(vec!["name".into()]);
+    c2_changed_since_latest(&fixture, &mut next, &["name"]).await;
     let next = bind_request(&other, next);
     let next = other
         .create_review_request(&fixture.producer, next, "other-policy")
@@ -15306,8 +15309,9 @@ async fn c2_carry_rounds(
     let mut next = bind_request(&service, request(label, &format!("ref-{label}-2")));
     next.subject.version = "2".into();
     next.subject.digest = ContentDigest::for_bytes(format!("{label}-2").as_bytes());
-    next.changed_inputs =
-        changed.map(|names| names.iter().map(|name| (*name).to_owned()).collect());
+    if let Some(names) = changed {
+        c2_changed_since_latest(fixture, &mut next, names).await;
+    }
     let resumed = service
         .create_review_request(&fixture.producer, next, &format!("create-{label}-2"))
         .await
@@ -15522,7 +15526,7 @@ async fn c2_a_revised_policy_restarts_a_round_that_carried_approvals_under_the_o
     let mut next = bind_request(&wide, request("narrow", "ref-narrow-2"));
     next.subject.version = "2".into();
     next.subject.digest = ContentDigest::for_bytes(b"narrow-2");
-    next.changed_inputs = Some(vec!["address".into()]);
+    c2_changed_since_latest(&fixture, &mut next, &["address"]).await;
     let second = wide
         .create_review_request(&fixture.producer, next, "create-narrow-2")
         .await
@@ -15672,6 +15676,479 @@ async fn c2_a_resubmission_without_changed_inputs_from_an_older_sender_restarts(
     let fixture = fixture().await;
     let (_, _, request_id) = c2_carry_rounds(&fixture, "older-sender", &["name"], None).await;
     c2_assert_restarted(&fixture, request_id, "older sender").await;
+}
+
+/// Report `names` as the inputs changed since the submission `compared`.
+fn c2_changed_since(next: &mut ReviewCreateRequest, names: &[&str], compared: &ContentDigest) {
+    next.changed_inputs = Some(names.iter().map(|name| (*name).to_owned()).collect());
+    next.compared_submission_digest = Some(compared.clone());
+}
+
+/// Report `names` as the inputs changed since the latest round of the same
+/// subject that Casework still holds, or the latest round of any subject, so
+/// the compared submission is never what restarts the review.
+async fn c2_changed_since_latest(
+    fixture: &Fixture,
+    next: &mut ReviewCreateRequest,
+    names: &[&str],
+) {
+    let latest: Uuid = fixture
+        .database
+        .query_one(
+            "SELECT request_id FROM casework_review_requests
+             ORDER BY subject_id=$1 DESC,created_at DESC LIMIT 1",
+            &[&next.subject.id],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    c2_changed_since(next, names, &c2_submission_digest(fixture, latest).await);
+}
+
+/// Version `version` of the subject `label`, reporting `names` as the inputs
+/// changed since the submission `compared`.
+async fn c2_submit_changed_since(
+    service: &CaseworkService,
+    producer: &ActorContext,
+    label: &str,
+    version: u32,
+    names: &[&str],
+    compared: &ContentDigest,
+) -> ReviewCreateOutcome {
+    let mut next = request(label, &format!("ref-{label}-{version}"));
+    next.policy.version = None;
+    next.policy.digest = None;
+    next.subject.version = version.to_string();
+    next.subject.digest = ContentDigest::for_bytes(format!("{label}-{version}").as_bytes());
+    c2_changed_since(&mut next, names, compared);
+    service
+        .create_review_request(producer, next, &format!("create-{label}-{version}"))
+        .await
+        .unwrap()
+}
+
+/// The submission digest Casework stored for a request.
+async fn c2_submission_digest(fixture: &Fixture, request_id: Uuid) -> ContentDigest {
+    let digest: String = fixture
+        .database
+        .query_one(
+            "SELECT submission_digest FROM casework_review_requests WHERE request_id=$1",
+            &[&request_id],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    ContentDigest::parse(&digest).unwrap()
+}
+
+#[tokio::test]
+async fn c2_a_later_round_lost_to_a_database_restore_does_not_let_an_older_round_resume() {
+    // Round 2 changes the address, which is not correctable. Casework is then
+    // restored to a backup from before round 2. The producer still holds
+    // round 2, so round 3 names only the name, and nothing tells Casework
+    // that the address changed since round 1.
+    let fixture = fixture().await;
+    let service = c2_resumption_service(&fixture);
+    let first = c2_returning_stage_round(&fixture, &service, "restored").await;
+    let first_digest = c2_submission_digest(&fixture, first).await;
+    let backup = schema_backup::SchemaBackup::take(&fixture.database).await;
+    let second = c2_submit_changed_since(
+        &service,
+        &fixture.producer,
+        "restored",
+        2,
+        &["address"],
+        &first_digest,
+    )
+    .await
+    .accepted;
+    backup.restore(&fixture.database).await;
+    assert_eq!(
+        c2_result_erased(&fixture, second.request_id).await,
+        None,
+        "the restore lost round 2"
+    );
+    assert_eq!(c2_result_erased(&fixture, first).await, Some(false));
+    let third = c2_submit_changed_since(
+        &service,
+        &fixture.producer,
+        "restored",
+        3,
+        &["name"],
+        &second.submission_digest,
+    )
+    .await
+    .accepted
+    .request_id;
+    c2_assert_restarted(&fixture, third, "round 2 lost to a restore").await;
+}
+
+#[tokio::test]
+async fn c2_a_restored_policy_revision_does_not_resume_past_another_producer_identity() {
+    // The producer's service identity changes between rounds 1 and 2, then the
+    // exact package of round 1 is restored. Round 2 is retained, but under
+    // the other identity, so round 1 looks like the latest round again.
+    let fixture = fixture().await;
+    let restored = c2_resumption_service(&fixture);
+    let first = c2_returning_stage_round(&fixture, &restored, "identity").await;
+    let mut project = asks_project(true, true);
+    project.review_policies[0].resubmission = ReviewResubmissionPolicy::ResumeAtReturningStage;
+    project.review_policies[0].correctable = vec!["name".into()];
+    project.trusted_producers[0].subject = "renamed-service".into();
+    let renamed = CaseworkService::new(fixture.store.clone(), project, Vec::new()).unwrap();
+    let second = c2_submit_changed_since(
+        &renamed,
+        &actor("renamed-service", CaseworkActsAs::Requester, "producer"),
+        "identity",
+        2,
+        &["address"],
+        &c2_submission_digest(&fixture, first).await,
+    )
+    .await
+    .accepted;
+    let third = c2_submit_changed_since(
+        &restored,
+        &fixture.producer,
+        "identity",
+        3,
+        &["name"],
+        &second.submission_digest,
+    )
+    .await
+    .accepted
+    .request_id;
+    assert_eq!(
+        c2_result_erased(&fixture, second.request_id).await,
+        Some(false),
+        "round 2 is still retained"
+    );
+    c2_assert_restarted(&fixture, third, "round 2 under another identity").await;
+}
+
+/// Hold round 2 of `label` before it reads round 1, then let round 1's result
+/// expire. Round 2 read its clock before the expiry, so it may still resume
+/// round 1, while erasure may already take it. Returns the connection whose
+/// advisory lock holds round 2.
+async fn c2_hold_round_2_and_expire<F>(
+    fixture: &Fixture,
+    label: &str,
+    first: Uuid,
+    create: std::pin::Pin<&mut F>,
+) -> tokio_postgres::Client
+where
+    F: std::future::Future<Output = ReviewCreateOutcome>,
+{
+    let gate = connect_review_test_database(&review_test_database_url()).await;
+    let holder: i32 = gate
+        .query_one(
+            "SELECT pg_backend_pid() FROM pg_advisory_lock(hashtextextended($1,0))",
+            &[&format!(
+                "registry\u{1f}registry\u{1f}record\u{1f}{label}\u{1f}registry-correction"
+            )],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    tokio::select! {
+        result = create => panic!("round 2 must wait on its subject lock: {result:?}"),
+        _ = c2_wait_for_blocked_session(fixture, holder, "round 2 on its subject") => {}
+    }
+    let expired = now_micros();
+    for statement in [
+        "UPDATE casework_review_results
+         SET completed_at=completed_at-interval '1 day',available_until=$2 WHERE request_id=$1",
+        "UPDATE casework_review_terminal_events
+         SET completed_at=completed_at-interval '1 day',retained_until=$2 WHERE request_id=$1",
+        "UPDATE casework_review_requests
+         SET terminal_at=terminal_at-interval '1 day',result_available_until=$2
+         WHERE request_id=$1",
+    ] {
+        let updated = fixture
+            .database
+            .execute(statement, &[&first, &expired])
+            .await
+            .unwrap();
+        assert_eq!(updated, 1);
+    }
+    gate
+}
+
+async fn c2_backend_pid(fixture: &Fixture) -> i32 {
+    fixture
+        .database
+        .query_one("SELECT pg_backend_pid()", &[])
+        .await
+        .unwrap()
+        .get(0)
+}
+
+#[tokio::test]
+async fn c2_erasure_waits_for_a_resumption_that_already_selected_the_round() {
+    // Round 2 has selected round 1 and stops before it copies the approvals.
+    // Erasure must leave round 1 alone until round 2 commits; otherwise
+    // round 2 resumes with no approval and no excluded reviewer.
+    let fixture = fixture().await;
+    let service = c2_resumption_service(&fixture);
+    let first = c2_returning_stage_round(&fixture, &service, "race").await;
+    let compared = c2_submission_digest(&fixture, first).await;
+    let create =
+        c2_submit_changed_since(&service, &fixture.producer, "race", 2, &["name"], &compared);
+    tokio::pin!(create);
+    let gate = c2_hold_round_2_and_expire(&fixture, "race", first, create.as_mut()).await;
+    // An uncommitted reservation for the same version stops round 2 between
+    // selecting round 1 and copying from it.
+    let holder = c2_backend_pid(&fixture).await;
+    fixture.database.batch_execute("BEGIN").await.unwrap();
+    let reserved = fixture
+        .database
+        .execute(
+            "INSERT INTO casework_review_submission_reservations(
+                binding_digest,producer_id,source_namespace,subject_source,subject_type,
+                subject_id,subject_version,policy_id,submission_digest,request_id,
+                recovery_deadline,retained_until,created_at)
+             SELECT $2,producer_id,source_namespace,subject_source,subject_type,
+                    subject_id,'2',policy_id,submission_digest,NULL,
+                    recovery_deadline,retained_until,created_at
+             FROM casework_review_submission_reservations WHERE request_id=$1",
+            &[
+                &first,
+                &ContentDigest::for_bytes(
+                    b"registry\x1fregistry\x1frecord\x1frace\x1f2\x1fregistry-correction",
+                )
+                .as_str(),
+            ],
+        )
+        .await
+        .unwrap();
+    assert_eq!(reserved, 1);
+    drop(gate);
+    tokio::select! {
+        result = &mut create => panic!("round 2 must wait on its reservation: {result:?}"),
+        _ = c2_wait_for_blocked_session(&fixture, holder, "round 2 on its reservation") => {}
+    }
+    service.erase_expired_reviews().await.unwrap();
+    assert_eq!(
+        c2_result_erased(&fixture, first).await,
+        Some(false),
+        "erasure skips the round while round 2 holds it"
+    );
+    release_lock(&fixture).await;
+    let second = create.await.accepted.request_id;
+    assert_eq!(c2_sod2_active_stage(&fixture, second).await, 1);
+    assert_eq!(
+        c2_carried_approvals(&fixture, second)
+            .await
+            .into_iter()
+            .map(|row| (row.0, row.1))
+            .collect::<Vec<_>>(),
+        [(0, "reviewer-a".to_owned())],
+        "a resumed round carries the approval it resumed on"
+    );
+    let excluded: i64 = fixture
+        .database
+        .query_one(
+            "SELECT count(*) FROM casework_review_prior_stage_reviewers WHERE request_id=$1",
+            &[&second],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(excluded, 2);
+    service.erase_expired_reviews().await.unwrap();
+    assert_eq!(c2_result_erased(&fixture, first).await, Some(true));
+}
+
+#[tokio::test]
+async fn c2_a_resubmission_restarts_when_erasure_takes_the_round_first() {
+    let fixture = fixture().await;
+    let service = c2_resumption_service(&fixture);
+    let first = c2_returning_stage_round(&fixture, &service, "race").await;
+    let compared = c2_submission_digest(&fixture, first).await;
+    let create =
+        c2_submit_changed_since(&service, &fixture.producer, "race", 2, &["name"], &compared);
+    tokio::pin!(create);
+    let gate = c2_hold_round_2_and_expire(&fixture, "race", first, create.as_mut()).await;
+    // Erasure holds round 1 and stops on the drafts table before it commits.
+    let holder = c2_backend_pid(&fixture).await;
+    hold_lock(&fixture, "casework_review_task_drafts").await;
+    let erase = service.erase_expired_reviews();
+    tokio::pin!(erase);
+    let eraser = tokio::select! {
+        result = &mut erase => panic!("erasure must wait on the drafts: {result:?}"),
+        pid = c2_wait_for_blocked_session(&fixture, holder, "erasure on the drafts") => pid,
+    };
+    drop(gate);
+    tokio::select! {
+        result = &mut create => panic!("round 2 must wait behind erasure: {result:?}"),
+        _ = c2_wait_for_blocked_session(&fixture, eraser, "round 2 behind erasure") => {}
+    }
+    release_lock(&fixture).await;
+    let (erased, second) = tokio::join!(erase, create);
+    erased.unwrap();
+    assert_eq!(c2_result_erased(&fixture, first).await, Some(true));
+    c2_assert_restarted(&fixture, second.accepted.request_id, "round 1 erased first").await;
+}
+
+#[tokio::test]
+async fn c2_changed_inputs_resume_only_beside_the_compared_submission() {
+    // Each request names one correctable change. Only the one that also names
+    // round 1's submission digest resumes it.
+    let fixture = fixture().await;
+    let service = c2_resumption_service(&fixture);
+    for (label, resumes) in [
+        ("no-digest", false),
+        ("wrong-digest", false),
+        ("same", true),
+    ] {
+        let first = c2_returning_stage_round(&fixture, &service, label).await;
+        let mut next = bind_request(&service, request(label, &format!("ref-{label}-2")));
+        next.subject.version = "2".into();
+        next.subject.digest = ContentDigest::for_bytes(format!("{label}-2").as_bytes());
+        c2_changed_since(
+            &mut next,
+            &["name"],
+            &c2_submission_digest(&fixture, first).await,
+        );
+        match label {
+            "no-digest" => next.compared_submission_digest = None,
+            // The subject digest of the same round names content, not the
+            // submission Casework reviewed.
+            "wrong-digest" => {
+                next.compared_submission_digest =
+                    Some(ContentDigest::parse(&c2_subject_digest(&fixture, first).await).unwrap());
+            }
+            _ => {}
+        }
+        let second = service
+            .create_review_request(&fixture.producer, next, &format!("create-{label}-2"))
+            .await
+            .unwrap()
+            .accepted
+            .request_id;
+        if resumes {
+            assert_eq!(c2_sod2_active_stage(&fixture, second).await, 1, "{label}");
+            assert_eq!(c2_carried_approvals(&fixture, second).await.len(), 1);
+        } else {
+            c2_assert_restarted(&fixture, second, label).await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn c2_a_resubmission_compared_with_an_older_round_restarts() {
+    // The producer's database is restored to a backup from before round 2, so
+    // it compares round 3 with round 1. Casework still holds round 2, which
+    // was returned at the same stage, and must not resume it.
+    let fixture = fixture().await;
+    let service = c2_resumption_service(&fixture);
+    let first = c2_returning_stage_round(&fixture, &service, "older-round").await;
+    let compared = c2_submission_digest(&fixture, first).await;
+    let second = c2_submit_changed_since(
+        &service,
+        &fixture.producer,
+        "older-round",
+        2,
+        &["name"],
+        &compared,
+    )
+    .await
+    .accepted
+    .request_id;
+    assert_eq!(c2_sod2_active_stage(&fixture, second).await, 1);
+    c2_sod2_claim_and_decide(
+        &service,
+        &fixture.reviewer_b,
+        task_id(&fixture, second, 1).await,
+        c2_sod2_return(),
+        "older-round-2",
+    )
+    .await;
+    let third = c2_submit_changed_since(
+        &service,
+        &fixture.producer,
+        "older-round",
+        3,
+        &["name"],
+        &compared,
+    )
+    .await
+    .accepted
+    .request_id;
+    c2_assert_restarted(&fixture, third, "compared with round 1, not round 2").await;
+}
+
+#[tokio::test]
+async fn c2_a_compared_submission_without_changed_inputs_is_refused() {
+    let fixture = fixture().await;
+    let service = c2_resumption_service(&fixture);
+    let first = c2_returning_stage_round(&fixture, &service, "digest-only").await;
+    let mut next = bind_request(&service, request("digest-only", "ref-digest-only-2"));
+    next.subject.version = "2".into();
+    next.compared_submission_digest = Some(c2_submission_digest(&fixture, first).await);
+    assert!(matches!(
+        service
+            .create_review_request(&fixture.producer, next, "create-digest-only-2")
+            .await,
+        Err(ReviewRuntimeError::Invalid)
+    ));
+}
+
+#[tokio::test]
+async fn c2_a_replayed_resubmission_keeps_its_result_and_binds_the_compared_submission() {
+    let fixture = fixture().await;
+    let service = c2_resumption_service(&fixture);
+    let first = c2_returning_stage_round(&fixture, &service, "replay").await;
+    let mut next = bind_request(&service, request("replay", "ref-replay-2"));
+    next.subject.version = "2".into();
+    next.subject.digest = ContentDigest::for_bytes(b"replay-2");
+    let compared = c2_submission_digest(&fixture, first).await;
+    c2_changed_since(&mut next, &["name"], &compared);
+    let created = service
+        .create_review_request(&fixture.producer, next.clone(), "create-replay-2")
+        .await
+        .unwrap();
+    assert_eq!(
+        c2_sod2_active_stage(&fixture, created.accepted.request_id).await,
+        1
+    );
+    // Round 1 is erased, so the same submission would restart if it were
+    // decided again. A replay answers from the first acceptance instead,
+    // under the same key and under another one.
+    expire_review_results(&fixture, &[first]).await;
+    service.erase_expired_reviews().await.unwrap();
+    for key in ["create-replay-2", "create-replay-2-again"] {
+        let replayed = service
+            .create_review_request(&fixture.producer, next.clone(), key)
+            .await
+            .unwrap();
+        assert!(replayed.recovered, "{key}");
+        assert_eq!(replayed.accepted, created.accepted, "{key}");
+    }
+    assert_eq!(
+        c2_carried_approvals(&fixture, created.accepted.request_id)
+            .await
+            .len(),
+        1
+    );
+    // The digest is part of the submission: another one, or none, is a
+    // different submission of the same version.
+    for digest in [None, Some(ContentDigest::for_bytes(b"another round"))] {
+        let mut altered = next.clone();
+        altered.compared_submission_digest = digest;
+        for (key, reused) in [("create-replay-2", true), ("create-replay-2-other", false)] {
+            let refused = service
+                .create_review_request(&fixture.producer, altered.clone(), key)
+                .await;
+            assert!(
+                if reused {
+                    matches!(refused, Err(ReviewRuntimeError::IdempotencyConflict))
+                } else {
+                    matches!(refused, Err(ReviewRuntimeError::SubmissionConflict))
+                },
+                "{key}: {refused:?}"
+            );
+        }
+    }
 }
 
 #[tokio::test]

@@ -35,6 +35,7 @@ void initiated
 // @ts-expect-error a human identity must carry the claim that gives its value meaning
 const unboundInitiator: HumanIdentity = { issuer: 'https://issuer.example.test', subject: 'person-1' }
 void unboundInitiator
+const corrected: ReviewCreateRequest = { ...submitted, changedInputs: ['child-name'], comparedSubmissionDigest: digest }
 const current: ReviewCreateRequest = { ...submitted, context: { mode: 'current-source', binding: { reference: 'proposal-1' } } }
 void client.createOrRecoverReviewRequest(token, 'requester', 'submit-1', current, digest)
 const computed: ContentDigest = submissionDigest('producer', subject.source, submitted)

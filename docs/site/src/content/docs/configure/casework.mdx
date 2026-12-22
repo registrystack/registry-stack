@@ -382,19 +382,24 @@ with `Registry-Casework-Validation-Allowed`.
   returned `changes-requested` only when every input the producer names as changed
   (`changedInputs`, names without values) is in the policy's `correctable` list, for example
   `correctable: [child-name, place-of-birth]`. Name each input once by its identifier, up to 256
-  inputs. An empty `changedInputs` says nothing changed and also resumes. For a Base Registry Engine
-  (BReg) source, list the Action's input IDs. BReg names changed inputs only when the Action's
-  plan is declarative and nothing else in the reviewed effect moved. An Action that creates a
+  inputs. An empty `changedInputs` says nothing changed and also resumes. Beside the list, the
+  producer sends `comparedSubmissionDigest`: the `submissionDigest` Casework returned for the
+  earlier submission it compared with. Casework resumes only when that is the latest round it holds
+  for the request, so the two sides mean the same earlier version. For a Base Registry Engine
+  (BReg) source, list the Action's input IDs. BReg sends the digest itself. It names changed
+  inputs only when the Action's plan is declarative and nothing else in the reviewed effect moved.
+  An Action that creates a
   Record with generated identifiers must issue them at apply
   (`execution.proposal.allocateIdentifiers: apply`). A reference input can be correctable, but
   changing one that selects the Record to update or check restarts the review. The subject
   (`source`, `type`, `id`) and the policy revision must also match, within result retention, with
   no later request for that producer and policy erased. The earlier stages' approvals then carry to the
   corrected version, each recorded with the request it was given on, the digest approved and the
-  digest it was carried to. A change to any other input, a request without `changedInputs`, or a
-  policy without `correctable` starts at the first stage, so every stage reviews the change. Any
-  revision of the policy also restarts a returned review once, so a tighter rule takes effect at
-  once. An approval is not carried to a request its own
+  digest it was carried to. A change to any other input, a request without `changedInputs` or
+  `comparedSubmissionDigest`, a digest of another round, or a policy without `correctable` starts
+  at the first stage, so every stage reviews the change. A digest without `changedInputs` is
+  refused as invalid. Any revision of the policy also restarts a returned review once, so a
+  tighter rule takes effect at once. An approval is not carried to a request its own
   approver initiated on a stage that excludes the initiator. The review starts at the first stage
   instead.
   `correctable` relaxes separation of duties for the inputs it names, and `caseworkctl explain`
@@ -419,6 +424,8 @@ with `Registry-Casework-Validation-Allowed`.
     c2_carried_approvals_keep_the_request_and_digest_they_were_given_on,
     c2_any_revised_policy_restarts_a_returned_round,
     c2_a_deleted_later_round_does_not_let_an_older_round_resume,
+    c2_changed_inputs_resume_only_beside_the_compared_submission,
+    c2_a_compared_submission_without_changed_inputs_is_refused,
     c2_an_approval_by_the_new_initiator_on_an_initiator_excluding_stage_is_not_carried;
     crates/registry-casework-core/src/config.rs, resume-without-correctable;
     crates/registry-casework-core/src/review.rs, MAXIMUM_CORRECTABLE_INPUTS,

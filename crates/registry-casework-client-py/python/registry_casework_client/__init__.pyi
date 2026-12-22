@@ -478,6 +478,7 @@ class _ReviewCreateRequestOptional(TypedDict, total=False):
     title: str
     initiator: HumanIdentity
     changedInputs: list[str]
+    comparedSubmissionDigest: ContentDigest
     resultConstraints: JsonObject | None
 
 class ReviewCreateRequest(_ReviewCreateRequestOptional):

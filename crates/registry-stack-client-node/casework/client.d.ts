@@ -247,6 +247,8 @@ export interface ReviewCreateRequest {
   initiator?: HumanIdentity
   /** On a resubmission, the names (never the values) of the inputs that changed. */
   changedInputs?: ReadonlyArray<string>
+  /** The submission digest accepted for the earlier version `changedInputs` compares with. Send it only beside that list. */
+  comparedSubmissionDigest?: ContentDigest
   context: ReviewContext
   resultConstraints?: JsonObject | null
 }

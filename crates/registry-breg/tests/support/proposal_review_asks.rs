@@ -3150,13 +3150,34 @@ async fn accepted_by_the_authority(fixture: &client_http::ClientFixture, id: Uui
         .admin
         .execute(
             "UPDATE registry_internal.registry_proposal_review_submissions
-                SET state='accepted',accepted_binding=jsonb_build_object('requestId',gen_random_uuid())
+                SET state='accepted',accepted_binding=jsonb_build_object(
+                    'requestId',gen_random_uuid(),'submissionDigest',expected_submission_digest)
               WHERE proposal_id=$1 AND submission_version=$2",
             &[&id, &version],
         )
         .await
         .unwrap();
     assert_eq!(updated, 1);
+}
+
+/// The submission digest the review authority accepted for `version` of `id`.
+async fn accepted_submission_digest(
+    fixture: &client_http::ClientFixture,
+    id: Uuid,
+    version: i64,
+) -> Value {
+    fixture
+        .database
+        .admin
+        .query_one(
+            "SELECT accepted_binding->'submissionDigest'
+               FROM registry_internal.registry_proposal_review_submissions
+              WHERE proposal_id=$1 AND submission_version=$2",
+            &[&id, &version],
+        )
+        .await
+        .unwrap()
+        .get(0)
 }
 
 #[tokio::test]
@@ -3195,9 +3216,20 @@ async fn a_resubmission_names_the_inputs_changed_since_the_reviewed_version() {
         unreviewed.get("changedInputs").is_none(),
         "no version reached the authority, so nothing narrows the change"
     );
+    for request in [&first, &unreviewed] {
+        assert!(
+            request.get("comparedSubmissionDigest").is_none(),
+            "nothing was compared: {request}"
+        );
+    }
     accepted_by_the_authority(&fixture, id, 1).await;
     let second = resubmit_with(&fixture, id, corrected.clone(), "changed-inputs-3").await;
     assert_eq!(second["changedInputs"], json!(["value"]));
+    let first_accepted = accepted_submission_digest(&fixture, id, 1).await;
+    assert_eq!(
+        second["comparedSubmissionDigest"], first_accepted,
+        "the names go with the accepted submission they were compared with"
+    );
     assert!(
         !second.to_string().contains("Corrected-value-canary"),
         "names only, never values"
@@ -3206,12 +3238,19 @@ async fn a_resubmission_names_the_inputs_changed_since_the_reviewed_version() {
     // version 1's and the change since then is named again.
     let undelivered = resubmit_with(&fixture, id, corrected.clone(), "changed-inputs-4").await;
     assert_eq!(undelivered["changedInputs"], json!(["value"]));
+    assert_eq!(undelivered["comparedSubmissionDigest"], first_accepted);
     accepted_by_the_authority(&fixture, id, 4).await;
     let unchanged = resubmit_with(&fixture, id, corrected, "changed-inputs-5").await;
     assert_eq!(
         unchanged["changedInputs"],
         json!([]),
         "compared with the version the authority last accepted"
+    );
+    let fourth_accepted = accepted_submission_digest(&fixture, id, 4).await;
+    assert_eq!(unchanged["comparedSubmissionDigest"], fourth_accepted);
+    assert_ne!(
+        first_accepted, fourth_accepted,
+        "each submission has its own digest"
     );
     fixture.finish().await;
 }
@@ -3273,11 +3312,32 @@ async fn a_resubmission_over_an_unreadable_or_erased_version_names_no_changed_in
         )
         .await
         .unwrap();
-    let erased = resubmit_with(&fixture, id, corrected, "unreadable-version-5").await;
+    let erased = resubmit_with(&fixture, id, corrected.clone(), "unreadable-version-5").await;
     assert!(
         erased.get("changedInputs").is_none(),
         "an erased version narrows nothing: {erased}"
     );
+    // Without the accepted submission's digest, the authority could not tell
+    // what the names were compared with, so none are sent.
+    accepted_by_the_authority(&fixture, id, 5).await;
+    fixture
+        .database
+        .admin
+        .execute(
+            "UPDATE registry_internal.registry_proposal_review_submissions
+                SET accepted_binding='{}'::jsonb
+              WHERE proposal_id=$1 AND submission_version=5",
+            &[&id],
+        )
+        .await
+        .unwrap();
+    let unbound = resubmit_with(&fixture, id, corrected, "unreadable-version-6").await;
+    for member in ["changedInputs", "comparedSubmissionDigest"] {
+        assert!(
+            unbound.get(member).is_none(),
+            "an erased acceptance narrows nothing: {unbound}"
+        );
+    }
     fixture.finish().await;
 }
 
