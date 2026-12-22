@@ -10719,7 +10719,7 @@ fn a_proposal_action_nobody_can_start_compiles_with_a_finding() {
             .findings()
             .iter()
             .filter(|finding| finding.code == "breg.proposal.start-grant-missing")
-            .map(|finding| finding.path.clone())
+            .map(|finding| (finding.path.clone(), finding.message.clone()))
             .collect::<Vec<_>>()
     };
     let mut project = proposal_recovery_project(json!(["get", "cancel"]));
@@ -10728,7 +10728,16 @@ fn a_proposal_action_nobody_can_start_compiles_with_a_finding() {
         .as_object_mut()
         .unwrap()
         .remove("actions");
-    assert_eq!(findings(&project), ["actions[id=correct-name]"]);
+    let closed = findings(&project);
+    assert_eq!(closed.len(), 1);
+    assert_eq!(closed[0].0, "actions[id=correct-name]");
+    assert!(
+        closed[0]
+            .1
+            .contains("Rebase needs Start too, so an open Proposal a later package blocks can only be cancelled"),
+        "{}",
+        closed[0].1
+    );
 }
 
 fn recovery_findings(operations: Value) -> Vec<String> {

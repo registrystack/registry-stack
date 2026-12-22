@@ -2508,6 +2508,9 @@ fn valid_application_shape(
         ))
         || (reason == Some(EvidenceNotAccepted)
             && recovery == Some(BRegApplicationRecoveryHint::Revise))
+        // Nobody can start the Action any more, so nobody can Rebase.
+        || (reason == Some(PackageChanged)
+            && recovery == Some(BRegApplicationRecoveryHint::Cancel))
         || recovery
             == reason.map(|reason| match reason {
                 DependencyOutage | EvidenceNotAccepted | IdentifierExhausted | LeaseExpired => {
@@ -2645,7 +2648,8 @@ fn canonical_proposal_id(value: &str) -> bool {
     Uuid::parse_str(value).is_ok_and(|id| !id.is_nil() && id.to_string() == value)
 }
 /// An available link carries no reason or recovery. On unavailable links,
-/// BReg pairs the reason with its recovery, such as rebase for a changed package.
+/// BReg pairs the reason with its recovery, such as rebase for a changed package,
+/// or cancel when nobody can start the Action any more.
 /// Thread replies may carry availability without a Proposal lifecycle state.
 fn valid_availability_pair(availability: &BRegAvailability, revision: u64) -> bool {
     use BRegAvailabilityReason as Reason;
@@ -2677,7 +2681,7 @@ fn valid_availability_pair(availability: &BRegAvailability, revision: u64) -> bo
                         | Reason::AskClosed
                         | Reason::AskDuePassed,
                     Recovery::ReceiptOnly
-                ) | (Reason::PackageChanged, Recovery::Rebase)
+                ) | (Reason::PackageChanged, Recovery::Rebase | Recovery::Cancel)
                     | (
                         Reason::TargetOutsideParty | Reason::TransferRefused,
                         Recovery::Cancel
@@ -2939,6 +2943,9 @@ fn unavailable(availability: &BRegAvailability) -> BaseRegistryClientError {
         }
         (Some(Reason::PackageChanged), Some(Recovery::Rebase)) => {
             named!("package-changed", "rebase")
+        }
+        (Some(Reason::PackageChanged), Some(Recovery::Cancel)) => {
+            named!("package-changed", "cancel")
         }
         (Some(Reason::TargetOutsideParty), Some(Recovery::Cancel)) => {
             named!("target-outside-party", "cancel")
@@ -4565,7 +4572,7 @@ mod tests {
     }
 
     #[test]
-    fn package_change_requires_rebase_in_closed_recovery_vocabularies() {
+    fn package_change_names_rebase_or_cancel_in_closed_recovery_vocabularies() {
         let mut value = application_status_document("blocked", "manual");
         value["blockedReason"] = json!("package-changed");
         value["applicationStatus"]["reason"] = json!("package-changed");
@@ -4581,6 +4588,16 @@ mod tests {
         assert_eq!(
             serde_json::to_value(decoded.application_status().unwrap()).unwrap(),
             value["applicationStatus"]
+        );
+
+        let mut closed = value.clone();
+        closed["applicationStatus"]["recovery"] = json!("cancel");
+        closed["links"]["apply"]["availability"]["recovery"] = json!("cancel");
+        let decoded = BRegProposal::from_slice(&serde_json::to_vec(&closed).unwrap())
+            .expect("a package block on an Action nobody can start is a typed cancel recovery");
+        assert_eq!(
+            serde_json::to_value(decoded.application_status().unwrap()).unwrap(),
+            closed["applicationStatus"]
         );
 
         for (reason, recovery) in [

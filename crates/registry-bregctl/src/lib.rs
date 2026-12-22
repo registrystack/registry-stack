@@ -7966,11 +7966,22 @@ fn push_planned_blocks(
     let Some(command) = apply_command else {
         return;
     };
-    if proposals.iter().any(|impact| impact.blocked > 0) {
+    let blocks = |closed| {
+        proposals
+            .iter()
+            .any(|impact| impact.blocked > 0 && impact.closed_to_new_work == closed)
+    };
+    if blocks(false) {
         lines.blank();
         lines.prose(
             0,
             "The requester takes a blocked Proposal further with Rebase and Submit, or ends it with Cancel. An operator can end it with `bregctl review-recovery cancel-proposal`.",
+        );
+    } else if blocks(true) {
+        lines.blank();
+        lines.prose(
+            0,
+            "The requester can only end a blocked Proposal with Cancel. An operator can end it with `bregctl review-recovery cancel-proposal`.",
         );
     }
     if runs.blocked > 0 {
@@ -8029,6 +8040,12 @@ fn push_open_proposals(impacts: &[OpenProposalImpact], lines: &mut report::Lines
         }
         line.push_str(&oldest_blocked(impact.oldest_blocked_at));
         lines.bullet(&line);
+        if impact.closed_to_new_work && impact.blocked + impact.may_be_blocked > 0 {
+            lines.listed(
+                2,
+                "no profile can start this Action, so nobody can Rebase a blocked Proposal: it can only be cancelled. Grant Start again to let its requester Rebase",
+            );
+        }
         if impact.may_be_blocked > 0 {
             lines.listed(
                 2,
@@ -25469,6 +25486,7 @@ fn open_proposals_are_reported_by_action() {
     let impacts = [
         OpenProposalImpact {
             action_id: "correct-name".to_owned(),
+            closed_to_new_work: true,
             continues: 3,
             blocked: 3,
             oldest_blocked_at: Some("2026-03-02T08:30:00Z".parse().unwrap()),
@@ -25488,6 +25506,7 @@ fn open_proposals_are_reported_by_action() {
         },
         OpenProposalImpact {
             action_id: "register-contact".to_owned(),
+            closed_to_new_work: true,
             continues: 1,
             blocked: 0,
             oldest_blocked_at: None,
@@ -25511,6 +25530,7 @@ fn open_proposals_are_reported_by_action() {
     );
     let unwrapped = text.split_whitespace().collect::<Vec<_>>().join(" ");
     for line in [
+        "no profile can start this Action, so nobody can Rebase a blocked Proposal: it can only be cancelled. Grant Start again to let its requester Rebase",
         "3 more may be blocked: they change a Record of a type a migration of this package rewrites",
         "1 review request(s) of continuing Proposals may have been sent under the replaced review pin, outcome not known yet",
         "2 open Proposal(s) hold an additional form entry this package asks for in another form; they continue, and the entry shows as changed without its content",
@@ -25522,6 +25542,7 @@ fn open_proposals_are_reported_by_action() {
         serde_json::to_value(&impacts[0]).unwrap(),
         json!({
             "actionId": "correct-name",
+            "closedToNewWork": true,
             "continues": 3,
             "blocked": 3,
             "oldestBlockedAt": "2026-03-02T08:30:00Z",
@@ -25536,8 +25557,9 @@ fn open_proposals_are_reported_by_action() {
 
 #[test]
 fn a_plan_that_blocks_open_work_prints_the_command_that_accepts_it() {
-    let proposals = [OpenProposalImpact {
+    let mut proposals = [OpenProposalImpact {
         action_id: "correct-name".to_owned(),
+        closed_to_new_work: false,
         continues: 0,
         blocked: 2,
         oldest_blocked_at: None,
@@ -25579,11 +25601,23 @@ fn a_plan_that_blocks_open_work_prints_the_command_that_accepts_it() {
     let unwrapped = text.split_whitespace().collect::<Vec<_>>().join(" ");
     for sentence in [
         "The blocked counts leave out Proposals whose target Record moved after Submit",
+        "takes a blocked Proposal further with Rebase and Submit",
         "`bregctl review-recovery cancel-proposal`",
         "`bregctl import-authority open`",
     ] {
         assert!(unwrapped.contains(sentence), "{text}");
     }
+
+    proposals[0].closed_to_new_work = true;
+    let mut lines = report::Lines::new();
+    push_planned_blocks(&proposals, &runs, Some(&command), &mut lines);
+    let text = lines.finish();
+    let unwrapped = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(!unwrapped.contains("Rebase"), "nobody can Rebase: {text}");
+    assert!(
+        unwrapped.contains("`bregctl review-recovery cancel-proposal`"),
+        "{text}"
+    );
 
     let mut lines = report::Lines::new();
     push_open_import_runs(&OpenImportRunImpact::default(), &mut lines);

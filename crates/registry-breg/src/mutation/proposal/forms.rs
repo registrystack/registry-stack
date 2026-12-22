@@ -250,6 +250,7 @@ impl MutationTransaction {
                 None => Some(LinkRefusal::WrongState),
             }
         };
+        let refusal = refusal.map(|refusal| reachable_refusal(action, document, refusal));
         let mut visible = Map::new();
         for (id, form) in &proposal.additional_forms {
             let mut description = json!({"id":id,"maximumCount":form.maximum_count});
