@@ -11,6 +11,8 @@ use std::{
     sync::atomic::AtomicBool,
 };
 
+use super::refusal_steps::BregRules;
+
 type ReviewStatusScopes = BTreeMap<(String, String, String), BTreeSet<String>>;
 
 /// What `bregctl explain access` and `bregctl explain model` report about one
@@ -38,6 +40,8 @@ pub(super) struct BregFacts {
     pub review_context_fields: ReviewContextFields,
     /// The profiles holding each read grant, keyed by statistical dataset.
     pub statistical_datasets: BTreeMap<String, StatisticalReaders>,
+    /// The declared rules a journey step can show being refused.
+    pub rules: BregRules,
 }
 
 /// The access profiles that hold each read grant on one statistical dataset.
@@ -191,6 +195,7 @@ fn facts_from_reports(access: &Value, model: &Value) -> Result<BregFacts> {
         review_context_profiles,
         review_context_fields,
         statistical_datasets: statistical_readers(access)?,
+        rules: BregRules::from_reports(access, model)?,
     })
 }
 
@@ -443,6 +448,8 @@ mod tests {
                     ),
                     set(&["read-status"]),
                 )]),
+                rules: BregRules::from_reports(&access["explanation"], &model["explanation"])
+                    .unwrap(),
                 statistical_datasets: BTreeMap::new(),
             }
         );

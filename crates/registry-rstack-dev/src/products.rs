@@ -50,7 +50,9 @@ use super::{
     operational,
     owner_report::CASEWORK_REPORT_API_VERSION,
     plan::{self, ApplicationPlan, Plan, Product},
-    private_directory, retained_proof,
+    private_directory,
+    refusal_steps::{BregProject, BregRules, CaseworkRules, Rules},
+    retained_proof,
     session_run::{self, SessionRuntime},
     sinks::GatewayServer,
     stopping, write_private, BregAuthority, RunInput, CLEAN_START_HINT, MAILPIT_MARKER, POLL,
@@ -5759,6 +5761,7 @@ pub(super) struct ProductInspection {
     pub(super) breg_projects: BTreeMap<LocalId, BregAuthority>,
     pub(super) breg_authority: Option<BregAuthority>,
     pub(super) casework_principals: BTreeMap<String, String>,
+    pub(super) rules: Rules,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -5897,6 +5900,7 @@ pub(super) fn inspect_with(
     let mut preview_review_source = None;
     let mut review_context_grant = None;
     let mut breg_projects = BTreeMap::new();
+    let mut rules = Rules::default();
     for (index, entry) in plan
         .products
         .iter()
@@ -5907,7 +5911,7 @@ pub(super) fn inspect_with(
         let primary = entry.key() == plan.product(Product::Breg).key();
         let source_preview = preview.filter(|_| primary);
         let access = review_access.filter(|_| primary);
-        let (authority, source, grant) = breg_authority_for(
+        let (authority, source, grant, breg_rules) = breg_authority_for(
             plan,
             entry,
             &project,
@@ -5916,6 +5920,11 @@ pub(super) fn inspect_with(
             terminate,
             &tool,
         )?;
+        rules.breg.push(BregProject {
+            id: entry.id.clone(),
+            root: project.root,
+            rules: breg_rules,
+        });
         if source.is_some() {
             preview_review_source = source;
         }
@@ -5936,6 +5945,7 @@ pub(super) fn inspect_with(
         plan,
         breg_authority.as_ref(),
         review_context_grant.as_ref(),
+        &mut rules.casework,
         terminate,
         &tool,
     )?;
@@ -5964,6 +5974,7 @@ pub(super) fn inspect_with(
         breg_authority,
         breg_projects,
         casework_principals,
+        rules,
     })
 }
 
@@ -6034,6 +6045,7 @@ fn breg_authority_for(
     BregAuthority,
     Option<PreviewReviewSource>,
     Option<ReviewContextGrant>,
+    BregRules,
 )> {
     let tool = resolve_tool(Product::Breg).map_err(|_| {
         InspectionUnavailable::new(
@@ -6112,7 +6124,7 @@ fn breg_authority_for(
         requires_postgis: facts.requires_postgis,
         encrypts_fields: facts.encrypts_fields,
     };
-    Ok((authority, source, review_grant))
+    Ok((authority, source, review_grant, facts.rules))
 }
 
 struct ReviewContextGrant {
@@ -6396,6 +6408,7 @@ fn casework_principals(
     plan: &Plan,
     breg: Option<&BregAuthority>,
     review_grant: Option<&ReviewContextGrant>,
+    rules: &mut CaseworkRules,
     terminate: &AtomicBool,
     resolve_tool: &impl Fn(Product) -> Result<PathBuf>,
 ) -> Result<BTreeMap<String, String>> {
@@ -6436,6 +6449,7 @@ fn casework_principals(
                 ));
             }
         };
+    *rules = inspection.rules;
     let mut facts = inspection.facts;
     let status_profile = plan
         .bindings
@@ -6567,6 +6581,7 @@ fn explain_casework_facts(
         return Ok(CaseworkInspection {
             facts,
             review_displays,
+            rules: CaseworkRules::from_report(&report)?,
         });
     }
     if status.code() == Some(1) && casework_domain_refusal(&report, "explain") {
@@ -6927,6 +6942,7 @@ struct CaseworkFacts {
 struct CaseworkInspection {
     facts: CaseworkFacts,
     review_displays: Vec<CaseworkReviewDisplay>,
+    rules: CaseworkRules,
 }
 
 struct CaseworkReviewDisplay {
@@ -7511,6 +7527,127 @@ struct JourneyStep {
     purpose: Option<String>,
 }
 
+impl JourneyStep {
+    /// What the step writes that differs from a person's grant. An external
+    /// issuer sets the scopes and purpose, so only the profile is compared.
+    fn differences(&self, plan: &Plan, grant: &plan::Grant) -> Vec<StepDifference> {
+        let mut differences = Vec::new();
+        if !grant.holds(&self.access_profile) {
+            differences.push(StepDifference::Profile);
+        }
+        if plan.jwks_uri().is_some() {
+            return differences;
+        }
+        if self.scopes.as_ref().is_some_and(|scopes| {
+            scopes.iter().collect::<BTreeSet<_>>() != grant.scopes.iter().collect()
+        }) {
+            differences.push(StepDifference::Scopes);
+        }
+        if self.purpose.as_ref().is_some_and(|purpose| {
+            grant.claims.get("registry_purpose").and_then(Value::as_str) != Some(purpose)
+        }) {
+            differences.push(StepDifference::Purpose);
+        }
+        differences
+    }
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum StepDifference {
+    Profile,
+    Scopes,
+    Purpose,
+}
+
+/// Says why a BReg journey step has no single test person: several match, no
+/// one holds its profile, or its holders carry other scopes or another purpose.
+fn unresolved_step(
+    plan: &Plan,
+    entry: &plan::ProductPlan,
+    step: &JourneyStep,
+    named: Option<&String>,
+    matching: &[&String],
+    field: String,
+) -> plan::SemanticRefusal {
+    let subject = format!(
+        "Step `{}` of journey `{}` in the BReg project's tests/journeys.yaml",
+        step.step_id, step.journey_id
+    );
+    let profile = &step.access_profile;
+    if let [first, ..] = matching {
+        let people: Vec<_> = matching.iter().map(|name| format!("`{name}`")).collect();
+        return plan::SemanticRefusal::new(
+            field,
+            format!(
+                "{subject} matches several test people: {}.",
+                people.join(", ")
+            ),
+            format!("Name the person the step acts as, for example `actor: {first}` on the step."),
+        );
+    }
+    let holders: Vec<_> = plan
+        .people
+        .iter()
+        .filter(|(name, _)| named.is_none_or(|named| named == *name))
+        .filter_map(|(name, person)| {
+            let grant = person.grant_for(entry)?;
+            let differences = step.differences(plan, grant);
+            (!differences.contains(&StepDifference::Profile)).then_some((name, grant, differences))
+        })
+        .collect();
+    if holders.is_empty() {
+        let (who, remedy) = named.map_or_else(
+            || {
+                (
+                    "no test person in dev.yaml holds".to_owned(),
+                    format!("Give a test person in dev.yaml a role that maps to `{profile}`, or correct the step's accessProfile."),
+                )
+            },
+            |named| {
+                (
+                    format!("its person `{named}` does not hold"),
+                    format!("Name a person who holds `{profile}`, or correct the step's accessProfile."),
+                )
+            },
+        );
+        return plan::SemanticRefusal::new(
+            field,
+            format!("{subject} uses access profile `{profile}`, which {who}."),
+            remedy,
+        );
+    }
+    let mut reasons = Vec::new();
+    let mut remedies = BTreeSet::new();
+    for (name, grant, differences) in holders {
+        let mut parts = Vec::new();
+        let mut steps = Vec::new();
+        if differences.contains(&StepDifference::Scopes) {
+            parts.push("claims.scopes");
+            steps.push(if grant.additional_profiles.is_empty() {
+                format!("Set the step's claims.scopes to exactly the scopes `{profile}` requires.")
+            } else {
+                format!("`{name}` holds several access profiles and carries the scopes of all of them. Add a test person whose only role maps to `{profile}`, and name that person in the step's actor.")
+            });
+        }
+        if differences.contains(&StepDifference::Purpose) {
+            parts.push("claims.purpose");
+            steps.push(format!(
+                "Set the step's claims.purpose and `people.{name}.purposes.breg` in dev.yaml to the same purpose."
+            ));
+        }
+        reasons.push(format!("{} from `{name}`", parts.join(" and ")));
+        remedies.insert(steps.join(" "));
+    }
+    plan::SemanticRefusal::new(
+        field,
+        format!(
+            "{subject} uses access profile `{profile}`, but differs in {}.",
+            reasons.join(", and in ")
+        ),
+        remedies.into_iter().collect::<Vec<_>>().join(" Or: "),
+    )
+}
+
 fn journey_steps(path: &Path, bytes: &[u8]) -> Result<Vec<JourneyStep>> {
     let document = registry_platform_yaml::Reader::new(path.display().to_string())
         .scan(bytes)
@@ -7678,18 +7815,6 @@ fn schema_people_for(
     }
     let mut bindings = Vec::new();
     for step in steps {
-        let eligible = |person: &plan::TestPerson| {
-            person.grant_for(entry).is_some_and(|grant| {
-                grant.holds(&step.access_profile)
-                    && (plan.jwks_uri().is_some()
-                        || (step.scopes.as_ref().is_none_or(|scopes| {
-                            scopes.iter().collect::<BTreeSet<_>>() == grant.scopes.iter().collect()
-                        }) && step.purpose.as_ref().is_none_or(|purpose| {
-                            grant.claims.get("registry_purpose").and_then(Value::as_str)
-                                == Some(purpose)
-                        })))
-            })
-        };
         let authored = plan
             .schema_test_people
             .get(&step.journey_id)
@@ -7709,17 +7834,18 @@ fn schema_people_for(
             .people
             .iter()
             .filter(|(name, person)| {
-                explicit.is_none_or(|selected| selected == *name) && eligible(person)
+                explicit.is_none_or(|selected| selected == *name)
+                    && person
+                        .grant_for(entry)
+                        .is_some_and(|grant| step.differences(plan, grant).is_empty())
             })
             .map(|(name, _)| name)
             .collect();
         let [person] = aliases.as_slice() else {
             let field = schema_assignment_pointer(&step.journey_id, &step.step_id);
-            return plan::refuse(
-                &field,
-                "A BReg fixture step must resolve to exactly one test person with matching profile, scopes, and purpose.",
-                "Add or update a matching BReg grant, or select the matching person in schemaTestPeople.",
-            );
+            return Err(unresolved_step(
+                plan, entry, &step, explicit, &aliases, field,
+            ));
         };
         bindings.push(SchemaPerson {
             project: entry.id.clone(),
@@ -8454,18 +8580,22 @@ mod tests {
             assert_eq!(grant.claims["administrative_boundaries"], json!([district]));
         }
 
-        let assert_refused = |root: &Path, plan: &Plan, step| {
+        let assert_refused = |root: &Path, plan: &Plan, step, why: &str| {
             let Err(refusal) = schema_people(root, plan, true) else {
                 panic!("expected the facility schema assignment to fail for {step}");
             };
             assert_eq!(
                 refusal.to_string(),
                 format!(
-                    "dev.yaml /schemaTestPeople/{JOURNEY}/{step}: A BReg fixture step must resolve to exactly one test person with matching profile, scopes, and purpose. Next: Add or update a matching BReg grant, or select the matching person in schemaTestPeople."
+                    "dev.yaml /schemaTestPeople/{JOURNEY}/{step}: Step `{step}` of journey `{JOURNEY}` in the BReg project's tests/journeys.yaml {why}"
                 )
             );
         };
+        let profile = plan.people[NORTH].grants[&Product::Breg].profile.clone();
         for (alias, step) in [(NORTH, FIRST), (SOUTH, CONCEALED)] {
+            let scopes_differ = format!(
+                "uses access profile `{profile}`, but differs in claims.scopes from `{alias}`. Next: Set the step's claims.scopes to exactly the scopes `{profile}` requires."
+            );
             let mut plan = facility_schema_plan(&root);
             let grant = plan
                 .people
@@ -8475,7 +8605,7 @@ mod tests {
                 .get_mut(&Product::Breg)
                 .unwrap();
             let scopes = std::mem::take(&mut grant.scopes);
-            assert_refused(&root, &plan, step);
+            assert_refused(&root, &plan, step, &scopes_differ);
 
             let grant = plan
                 .people
@@ -8486,7 +8616,47 @@ mod tests {
                 .unwrap();
             grant.scopes = scopes;
             grant.scopes.push("registry:facility:extra".to_owned());
-            assert_refused(&root, &plan, step);
+            assert_refused(&root, &plan, step, &scopes_differ);
+
+            let grant = plan
+                .people
+                .get_mut(alias)
+                .unwrap()
+                .grants
+                .get_mut(&Product::Breg)
+                .unwrap();
+            grant.additional_profiles.push("another".to_owned());
+            assert_refused(&root, &plan, step, &format!(
+                "uses access profile `{profile}`, but differs in claims.scopes from `{alias}`. Next: `{alias}` holds several access profiles and carries the scopes of all of them. Add a test person whose only role maps to `{profile}`, and name that person in the step's actor."
+            ));
+
+            let grant = plan
+                .people
+                .get_mut(alias)
+                .unwrap()
+                .grants
+                .get_mut(&Product::Breg)
+                .unwrap();
+            grant.scopes.pop();
+            grant.additional_profiles.clear();
+            grant
+                .claims
+                .insert("registry_purpose".to_owned(), json!("elsewhere"));
+            assert_refused(&root, &plan, step, &format!(
+                "uses access profile `{profile}`, but differs in claims.purpose from `{alias}`. Next: Set the step's claims.purpose and `people.{alias}.purposes.breg` in dev.yaml to the same purpose."
+            ));
+
+            let grant = plan
+                .people
+                .get_mut(alias)
+                .unwrap()
+                .grants
+                .get_mut(&Product::Breg)
+                .unwrap();
+            grant.profile = "another".to_owned();
+            assert_refused(&root, &plan, step, &format!(
+                "uses access profile `{profile}`, which its person `{alias}` does not hold. Next: Name a person who holds `{profile}`, or correct the step's accessProfile."
+            ));
         }
 
         // The canonical journey names its actors. Remove one actor in a copy
@@ -8516,7 +8686,16 @@ mod tests {
             serde_json::to_vec(&journeys).unwrap(),
         )
         .unwrap();
-        assert_refused(&unassigned, &plan, CONCEALED);
+        assert_refused(&unassigned, &plan, CONCEALED, &format!(
+            "matches several test people: `{NORTH}`, `{SOUTH}`. Next: Name the person the step acts as, for example `actor: {NORTH}` on the step."
+        ));
+        let mut nobody = facility_schema_plan(&root);
+        for person in nobody.people.values_mut() {
+            person.grants.get_mut(&Product::Breg).unwrap().profile = "another".to_owned();
+        }
+        assert_refused(&unassigned, &nobody, FIRST, &format!(
+            "uses access profile `{profile}`, which its person `{NORTH}` does not hold. Next: Name a person who holds `{profile}`, or correct the step's accessProfile."
+        ));
 
         plan.schema_test_people.insert(
             JOURNEY.to_owned(),
