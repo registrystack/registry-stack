@@ -142,19 +142,113 @@ pub(crate) fn verify(
     Ok(())
 }
 
-/// Whether a frozen guard names a capability that the active guards also
-/// name under a different Evidence configuration revision. Evidence signs
-/// its current revision, so a request built from such a frozen guard can
-/// never be accepted; only a new submission under the active guards can be.
-pub(crate) fn configuration_revision_changed(
+/// The rules a carried submission froze, asked through the Evidence contract
+/// the active Action names. A person decided the rule: its selectors, outputs,
+/// condition and maximum age stay frozen. The published definition only says
+/// how to ask, and Evidence signs its current revision alone, so it follows
+/// the active Action. Activation carried the submission only because the
+/// active Action names every frozen capability and the two definitions ask
+/// the same ([`evidence_terms`]).
+pub(crate) fn under_active_contract(
     frozen: &[CompiledCommitEvidence],
     active: &[CompiledCommitEvidence],
+) -> Vec<CompiledCommitEvidence> {
+    frozen
+        .iter()
+        .map(|rule| {
+            let mut rule = rule.clone();
+            if let Some(active) = active
+                .iter()
+                .find(|active| active.capability.id == rule.capability.id)
+            {
+                rule.capability.definition = active.capability.definition.clone();
+                rule.capability.contract_fingerprint =
+                    active.capability.contract_fingerprint.clone();
+            }
+            rule
+        })
+        .collect()
+}
+
+/// Members of a compiled capability [`evidence_terms`] leaves out: the rule's
+/// own choices, which stay frozen, and what its definition derives.
+pub(crate) const CAPABILITY_MEMBERS_OUTSIDE_TERMS: [&str; 4] = [
+    "contractFingerprint",
+    "definition",
+    "maximumObservationAgeSeconds",
+    "outputs",
+];
+
+/// Members of a published definition that change nothing a frozen rule asks
+/// or reads. Any member not named here counts, so a new one blocks until
+/// someone decides that it may move.
+pub(crate) const DEFINITION_MEMBERS_OUTSIDE_TERMS: [&str; 8] = [
+    "alternatives",
+    "concepts",
+    "configurationRevision",
+    "display",
+    "handle",
+    "label",
+    "referenceFrameworks",
+    "responseFormats",
+];
+
+/// What `rules` ask Evidence, by capability identifier: who answers and
+/// signs, for which requirement, type, purpose and selectors, and each output
+/// by handle. A frozen rule may adopt a definition only when these are equal
+/// for the outputs it reads.
+pub(crate) fn evidence_terms(rules: &[CompiledCommitEvidence]) -> Value {
+    let terms = rules
+        .iter()
+        .map(|rule| {
+            let mut capability =
+                serde_json::to_value(&rule.capability).expect("a compiled capability serializes");
+            let mut definition = capability["definition"].take();
+            let outputs = definition["concepts"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|concept| {
+                    let mut concept = concept.clone();
+                    let handle = concept["handle"].as_str().unwrap_or_default().to_owned();
+                    without(&mut concept, &["label"]);
+                    (handle, concept)
+                })
+                .collect::<Map<_, _>>();
+            without(&mut capability, &CAPABILITY_MEMBERS_OUTSIDE_TERMS);
+            without(&mut definition, &DEFINITION_MEMBERS_OUTSIDE_TERMS);
+            (
+                rule.capability.id.clone(),
+                serde_json::json!({
+                    "capability": capability,
+                    "definition": definition,
+                    "outputs": outputs,
+                }),
+            )
+        })
+        .collect::<Map<_, _>>();
+    Value::Object(terms)
+}
+
+fn without(value: &mut Value, members: &[&str]) {
+    if let Some(object) = value.as_object_mut() {
+        for member in members {
+            object.remove(*member);
+        }
+    }
+}
+
+/// Whether `after` names a capability of `before` under another Evidence
+/// configuration revision.
+pub(crate) fn configuration_revision_changed(
+    before: &[CompiledCommitEvidence],
+    after: &[CompiledCommitEvidence],
 ) -> bool {
-    frozen.iter().any(|frozen| {
-        active.iter().any(|active| {
-            active.capability.id == frozen.capability.id
-                && active.capability.definition.configuration_revision
-                    != frozen.capability.definition.configuration_revision
+    before.iter().any(|before| {
+        after.iter().any(|after| {
+            after.capability.id == before.capability.id
+                && after.capability.definition.configuration_revision
+                    != before.capability.definition.configuration_revision
         })
     })
 }
@@ -195,6 +289,63 @@ mod tests {
             &[guard("status", '1')],
             &[guard("status", '2')]
         ));
+    }
+
+    #[test]
+    fn a_carried_rule_keeps_its_condition_and_follows_the_active_definition() {
+        let mut frozen = guard("status", '1');
+        frozen.capability.maximum_observation_age_seconds = 30;
+        let mut active = guard("status", '2');
+        active.capability.contract_fingerprint = "sha256:next".to_owned();
+        let adopted = under_active_contract(
+            &[frozen.clone(), guard("category", '1')],
+            std::slice::from_ref(&active),
+        );
+        assert_eq!(
+            adopted[0].capability.definition,
+            active.capability.definition
+        );
+        assert_eq!(adopted[0].capability.contract_fingerprint, "sha256:next");
+        assert_eq!(adopted[0].capability.maximum_observation_age_seconds, 30);
+        assert_eq!(adopted[0].when, frozen.when);
+        assert_eq!(adopted[0].subjects, frozen.subjects);
+        assert_eq!(
+            adopted[1],
+            guard("category", '1'),
+            "a capability the active Action no longer names stands as frozen"
+        );
+    }
+
+    #[test]
+    fn the_terms_ignore_the_revision_and_words_and_see_everything_else() {
+        let base = guard("status", '1');
+        let terms = |edit: &dyn Fn(&mut CompiledCommitEvidence)| {
+            let mut edited = base.clone();
+            edit(&mut edited);
+            evidence_terms(&[edited])
+        };
+        let same = evidence_terms(std::slice::from_ref(&base));
+        assert_eq!(same, evidence_terms(&[guard("status", '2')]));
+        assert_eq!(
+            same,
+            terms(&|rule| rule.capability.maximum_observation_age_seconds = 5)
+        );
+        for changed in [
+            terms(&|rule| rule.capability.issued_by = "urn:example:other".to_owned()),
+            terms(&|rule| rule.capability.audience = "urn:example:other".to_owned()),
+            terms(&|rule| rule.capability.definition.purpose = "other".to_owned()),
+            terms(&|rule| {
+                rule.capability.definition.subjects[0]
+                    .selector
+                    .maximum_aggregate_bytes = 1;
+            }),
+            terms(&|rule| rule.capability.definition.concepts[0].required = false),
+            terms(&|rule| {
+                rule.capability.definition.concepts[0].handle = "renamed".to_owned();
+            }),
+        ] {
+            assert_ne!(same, changed);
+        }
     }
 
     #[test]

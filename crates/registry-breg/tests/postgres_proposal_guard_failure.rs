@@ -837,7 +837,7 @@ async fn manual_proposal_commit_evidence_refuses_unavailable_provider_without_ef
     let (harness, submitted, target_id) =
         ProposalCommitEvidenceHarness::start_manual_submitted("commit-evidence-unavailable").await;
 
-    harness.provider.mode("unavailable");
+    harness.provider.mode("service-unavailable-problem");
     let refusal = harness
         .apply_once(&submitted, "commit-evidence-unavailable-apply")
         .await
@@ -906,8 +906,7 @@ async fn manual_apply_evidence_deadline_returns_service_unavailable_without_bloc
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn manual_apply_evidence_failures_keep_the_static_503_and_leave_the_proposal_submitted_and_unblocked(
-) {
+async fn manual_apply_evidence_failures_keep_the_static_503_and_hold_only_an_unaccepted_answer() {
     use action_evidence_provider::{assert_commit_evidence_problem, COMMIT_EVIDENCE_FAILURES};
     use proposal_commit_evidence::{ProposalCommitEvidenceHarness, FARMER_NUMBER};
 
@@ -915,21 +914,33 @@ async fn manual_apply_evidence_failures_keep_the_static_503_and_leave_the_propos
         let (harness, submitted, target_id) =
             ProposalCommitEvidenceHarness::start_manual_submitted("manual-evidence").await;
         harness.provider.mode(mode);
+        let stored = harness.proposal_state(submitted.id()).await;
         let before = harness.fixture.audit_capture.entries().len();
         let (status, problem) = harness.apply_over_http(&submitted, "manual-refusal").await;
         assert_commit_evidence_problem(mode, expected_status, status, &problem);
         harness.assert_single_provider_request(FARMER_NUMBER);
-        harness.provider.assert_refusal_audit(
-            &harness.fixture.audit_capture.entries()[before..],
-            Some(reason),
-            None,
-        );
+        let mut entries = harness.fixture.audit_capture.entries()[before..].to_vec();
+        let current = if reason == "evidence_not_accepted" {
+            // The Apply commits its terminal refused entry with the hold.
+            assert_eq!(entries.len(), 3, "{mode}");
+            let terminal = entries.remove(1);
+            assert_eq!(terminal["record"]["phase"], "terminal", "{mode}");
+            assert_eq!(terminal["record"]["outcome"], "refused", "{mode}");
+            harness
+                .assert_manual_held_for_retry(&submitted, &target_id, &stored)
+                .await
+        } else {
+            harness
+                .assert_manual_refusal_had_no_effect(&submitted, &target_id, FARMER_NUMBER)
+                .await;
+            submitted
+        };
         harness
-            .assert_manual_refusal_had_no_effect(&submitted, &target_id, FARMER_NUMBER)
-            .await;
+            .provider
+            .assert_refusal_audit(&entries, Some(reason), None);
 
         harness.provider.mode("");
-        harness.assert_fresh_manual_apply(&submitted).await;
+        harness.assert_fresh_manual_apply(&current).await;
         harness.finish().await;
     }
 }
@@ -1422,119 +1433,6 @@ async fn automatic_proposal_evidence_revision_mismatch_holds_for_an_official_ret
     harness.provider.mode("");
     operator_retry_application(&harness, &submitted, "evidence-not-accepted").await;
     assert_released_evidence_job_applies_once(harness, &submitted, &target_id).await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn automatic_proposal_frozen_under_an_earlier_evidence_revision_returns_to_the_party_to_revise(
-) {
-    use proposal_commit_evidence::{
-        ProposalCommitEvidenceHarness, AUTOMATIC_MAXIMUM_ATTEMPTS, FARMER_NUMBER,
-    };
-    use registry_breg::review_recovery::{ReviewRecoveryError, ReviewRecoveryRefusal};
-    use registry_breg_client::{
-        BRegApplicationRecoveryHint, BRegProposalApplicationReason, BRegProposalApplicationState,
-        BRegProposalAutomaticRetry, BRegProposalStatus, BRegProposalTurn,
-    };
-    use std::sync::Arc;
-
-    let (mut harness, submitted, target_id) =
-        ProposalCommitEvidenceHarness::start_automatic_submitted("auto-evidence-earlier-revision")
-            .await;
-    // The submission froze the capability under revision 1. Serve the worker
-    // an active Action that names revision 2 for the same capability, as a
-    // carried submission meets after the Evidence configuration moved, and
-    // let the provider sign revision 2.
-    let earlier = format!("sha256:{}", "1".repeat(64));
-    let served = serde_json::to_string(&*harness.fixture.registry).unwrap();
-    assert!(served.contains(&earlier));
-    let active: registry_breg::CompiledRegistry =
-        serde_json::from_str(&served.replace(&earlier, &format!("sha256:{}", "2".repeat(64))))
-            .unwrap();
-    harness.fixture.mutations = Arc::new(
-        registry_breg::postgres::PostgresRecordMutationService::new(
-            harness.fixture.pool.clone(),
-            Arc::new(active),
-            harness.fixture.identity.clone(),
-            "client-capability-test",
-            registry_breg::postgres::RegistryLockKey::derive(
-                harness.fixture.registry.registry_id(),
-            )
-            .unwrap(),
-            std::time::Duration::from_secs(2),
-            harness.fixture.audit_capture.audit(
-                registry_platform_audit::AuditProfile::production_from_secret_bytes(
-                    vec![0x61; 32].into(),
-                )
-                .unwrap(),
-            ),
-        )
-        .with_evidence_evaluator(Arc::new(
-            registry_breg::action_evidence::ActionEvidenceEvaluator::new(harness.provider.client()),
-        )),
-    );
-    harness.provider.mode("revision");
-    let before = harness.fixture.audit_capture.entries().len();
-    assert!(harness.run_automatic_once().await);
-    harness.assert_single_provider_request(FARMER_NUMBER);
-    harness.assert_automatic_refusal_audit(before, "evidence_not_accepted", FARMER_NUMBER);
-    harness
-        .assert_refusal_left_no_effects_or_retained_use(&submitted, &target_id, FARMER_NUMBER)
-        .await;
-
-    let job = harness.application_job(&submitted).await;
-    assert_eq!(job.state, "blocked");
-    assert_eq!(job.attempt_count, 1);
-    assert_eq!(
-        job.last_error_code.as_deref(),
-        Some("evidence-revision-changed")
-    );
-    assert_eq!(job.claim_token, None);
-    let current = harness.read_proposal(&submitted).await;
-    // No retry can be accepted, so the Proposal is blocked for Revise; the
-    // public marker stays `package-changed` only.
-    assert_eq!(current.blocked_reason(), None);
-    assert_eq!(
-        harness
-            .proposal_state(submitted.id())
-            .await
-            .blocked_reason
-            .as_deref(),
-        Some("evidence-revision-changed")
-    );
-    assert_eq!(current.status(), Some(BRegProposalStatus::AwaitingParty));
-    assert_eq!(current.turn(), Some(BRegProposalTurn::Party));
-    let status = current.application_status().unwrap();
-    assert_eq!(status.state, BRegProposalApplicationState::Blocked);
-    assert_eq!(
-        status.reason,
-        Some(BRegProposalApplicationReason::EvidenceNotAccepted)
-    );
-    assert_eq!(status.recovery, Some(BRegApplicationRecoveryHint::Revise));
-    assert_eq!(
-        status.automatic_retry,
-        Some(BRegProposalAutomaticRetry {
-            scheduled: false,
-            attempts: 1,
-            maximum_attempts: u16::try_from(AUTOMATIC_MAXIMUM_ATTEMPTS).unwrap(),
-        })
-    );
-
-    // A retry would send the same frozen revision again, so neither the
-    // worker nor an operator may release the job.
-    harness
-        .assert_no_automatic_retry(&submitted, &target_id, &job)
-        .await;
-    assert_eq!(
-        try_operator_retry_application(&harness, &submitted)
-            .await
-            .unwrap_err(),
-        ReviewRecoveryError::Ineligible {
-            reason: ReviewRecoveryRefusal::ApplicationRefused,
-            state: "blocked".into(),
-            code: Some("evidence-revision-changed".into()),
-        }
-    );
-    harness.finish().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -2834,11 +2732,12 @@ async fn automatic_apply_on_a_concealed_target_reads_the_same_as_an_unmet_predic
     harness.finish().await;
 }
 
-/// A carried submission froze its Evidence rule, so the plan counts it when
-/// the candidate names another configuration revision for the same
-/// capability, and only then. Nothing asks Evidence.
+/// A submission froze its Evidence rule. The plan carries it while the
+/// candidate asks the same under any configuration revision, and blocks it
+/// when the capability asks something else or is no longer named. Nothing
+/// asks Evidence.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn the_open_proposal_report_counts_a_changed_evidence_configuration_revision() {
+async fn the_open_proposal_report_blocks_a_frozen_evidence_rule_the_candidate_cannot_ask() {
     use proposal_commit_evidence::{ProposalCommitEvidenceHarness, FARMER_NUMBER};
     use registry_breg::migration_plan::{OpenWorkMode, OpenWorkStatement};
     use registry_breg::open_work_report::open_proposal_impacts;
@@ -2878,20 +2777,63 @@ async fn the_open_proposal_report_counts_a_changed_evidence_configuration_revisi
         edit(action);
         serde_json::from_value(model).unwrap()
     };
-    for (name, candidate, affected) in [
+    let capability = |edit: &dyn Fn(&mut Value)| {
+        edited(&|action| edit(&mut action["commitEvidence"][0]["capability"]))
+    };
+    for (name, candidate, blocked) in [
         ("the same Evidence rule", edited(&|_| {}), 0),
         (
-            "another configuration revision",
-            edited(&|action| {
-                action["commitEvidence"][0]["capability"]["definition"]["configurationRevision"] =
+            "another configuration revision and fingerprint",
+            capability(&|capability| {
+                capability["definition"]["configurationRevision"] =
                     json!(format!("sha256:{}", "d".repeat(64)));
+                capability["contractFingerprint"] = json!(format!("sha256:{}", "c".repeat(64)));
             }),
-            1,
+            0,
+        ),
+        (
+            "another rule over the same answer",
+            edited(&|action| {
+                action["commitEvidence"][0]["when"] = json!({"output":"active","equals":false});
+            }),
+            0,
         ),
         (
             "the capability no longer declared",
             edited(&|action| action["commitEvidence"] = json!([])),
-            0,
+            1,
+        ),
+        (
+            "another purpose",
+            capability(&|capability| capability["definition"]["purpose"] = json!("other")),
+            1,
+        ),
+        (
+            "another signer",
+            capability(&|capability| capability["issuedBy"] = json!("urn:example:other")),
+            1,
+        ),
+        (
+            "a narrower selector",
+            capability(&|capability| {
+                capability["definition"]["subjects"][0]["selector"]["maximumAggregateBytes"] =
+                    json!(3);
+            }),
+            1,
+        ),
+        (
+            "the output under another concept",
+            capability(&|capability| {
+                capability["definition"]["concepts"][0]["concept"] = json!("urn:example:other");
+            }),
+            1,
+        ),
+        (
+            "the output gone",
+            capability(&|capability| {
+                capability["definition"]["concepts"][0]["handle"] = json!("renamed");
+            }),
+            1,
         ),
     ] {
         let impacts = open_proposal_impacts(
@@ -2904,11 +2846,15 @@ async fn the_open_proposal_report_counts_a_changed_evidence_configuration_revisi
         .await
         .unwrap();
         assert_eq!(impacts.len(), 1, "{name}");
-        assert_eq!(impacts[0].carried, 1, "{name}: {impacts:?}");
-        assert_eq!(impacts[0].blocked, 0, "{name}: {impacts:?}");
+        assert_eq!(impacts[0].carried, 1 - blocked, "{name}: {impacts:?}");
+        assert_eq!(impacts[0].blocked, blocked, "{name}: {impacts:?}");
         assert_eq!(
-            impacts[0].evidence_revision_changed, affected,
-            "{name}: {impacts:?}"
+            impacts[0].blocked_by_detail,
+            (blocked == 1)
+                .then(|| ("evidence-changed".to_owned(), 1))
+                .into_iter()
+                .collect(),
+            "{name}"
         );
     }
     assert_eq!(harness.provider.calls(), 0);

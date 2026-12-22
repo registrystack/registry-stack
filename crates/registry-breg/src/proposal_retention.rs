@@ -1800,7 +1800,10 @@ pub(crate) async fn lift_target_row_security(
 /// that says why, which replaces an application block.
 ///
 /// A compatible Proposal keeps whatever block it has, with its Review and
-/// jobs: activation is a no-op for it. A block is never lifted.
+/// jobs: activation is a no-op for it. A block is never lifted. The exception
+/// is an application that waits because Evidence answered under another
+/// configuration revision: a candidate that adopts one queues it again, or
+/// lets an official apply it again.
 ///
 /// Each Proposal this activation newly blocks advances its workflow revision,
 /// has its Review withdrawn and its application jobs closed, and gets one
@@ -1951,6 +1954,32 @@ pub(crate) async fn mark_incompatible_proposals(
         )
         .await
         .map_err(|_| ProposalRetentionError::Unavailable)?;
+        let adopts_evidence = predecessor.is_some_and(|predecessor| {
+            predecessor.actions.actions.iter().any(|before| {
+                before.id == action.id
+                    && crate::commit_evidence::configuration_revision_changed(
+                        &before.commit_evidence,
+                        &action.commit_evidence,
+                    )
+            })
+        });
+        if adopts_evidence {
+            let continuing = rows
+                .iter()
+                .filter(|row| row.get::<_, bool>(1) && row.get::<_, Option<&str>>(8).is_none())
+                .map(|row| row.get::<_, Uuid>(0))
+                .collect::<Vec<_>>();
+            crate::review_store::requeue_unaccepted_evidence(transaction, &action.id, &continuing)
+                .await
+                .map_err(map_retention_error)?;
+            crate::proposal_store::release_manual_applications(
+                transaction,
+                &action.id,
+                &continuing,
+            )
+            .await
+            .map_err(map_retention_error)?;
+        }
         for row in rows.iter().filter(|row| row.get::<_, bool>(2)) {
             let proposal_id: Uuid = row.get(0);
             let state: String = row.get(3);

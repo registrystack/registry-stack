@@ -71,9 +71,8 @@ Commit-time Evidence only admits or refuses frozen effects and never alters them
 
 - Automatic Apply retries transport errors, valid `429`/`5xx` Problems, and stale-before-commit Evidence after 5 seconds while attempts remain.
 - Exhausted outage retries block the job (`state: blocked`, `reason: dependency-outage`, `recovery: retry`), and unverifiable or malformed responses (including bare proxy `502`) and expired or future-dated observations block it with `reason: evidence-not-accepted` and `recovery: retry`, for human Retry or operator `retry-application` (up to 1,000 attempts total, after which only manual Apply remains).
-- When the submission froze an Evidence configuration revision that the active Action no longer names, a refusal blocks with `reason: evidence-not-accepted` and `recovery: revise`: a retry would send the same revision again, so the requester Revises and Submits again.
 - A provider `422` (no Evidence), rejected selector, or unmet predicate blocks with `reason: application-refused` and `recovery: revise` (`attempts-exhausted` with `correct-input` on the final attempt) with no automatic retry.
-- Manual Apply makes no automatic retry: provider failures return `503 action.evidence-failed`, deadlines return `503 service.unavailable`, unmet predicates return `412 precondition.failed`, and the submitted Proposal remains unblocked.
+- Manual Apply makes no automatic retry: provider failures return `503 action.evidence-failed`, deadlines return `503 service.unavailable`, and unmet predicates return `412 precondition.failed`. An answer BReg could not accept also records the wait (`state: blocked`, `reason: evidence-not-accepted`, `recovery: retry`), and the official applies again. After the others the Proposal remains unblocked.
 
 {/* Evidence: crates/registry-breg/src/immediate_actions.rs breg.action.proposal-capability-unsupported;
     crates/registry-breg/src/action_evidence_contracts.rs breg.action.evidence-ceiling-invalid;
@@ -195,7 +194,7 @@ At runtime, follow promoted links and refetch after every transition:
 - Required attachment slots block Submit (`attachment-required` / `422 attachment.required` with `fieldPath`) while empty or rejected, and `attachment-pending` / `409 attachment.verification-pending` while verification runs.
 - `decision` (`approved`, `rejected`, `changes-requested`, or `answered`, plus optional `publicReason`) appears on Get, List, per-version submission reads, and command responses for Get holders. Reviewer notes and identity stay in Casework.
 - `rejected` is terminal (`409 proposal.rejected` on every mutation): start a new Proposal. `changes-requested` returns the turn to `party` for Revise and fresh Submit.
-- An automatic Apply refused for a stale target, a failed guard, a unique conflict, an unsatisfied Evidence rule, a changed Evidence configuration revision (`evidence-revision-changed`) or its party scope blocks the Proposal as a manual refusal does, with no lifecycle event; only an outage or an expired lease is retryable.
+- An automatic Apply refused for a stale target, a failed guard, a unique conflict, an unsatisfied Evidence rule or its party scope blocks the Proposal as a manual refusal does, with no lifecycle event. An outage, an expired lease or an Evidence answer BReg does not accept is retryable.
 - Unique conflicts on manual Apply return `409 mutation.conflict` (`recovery: revise`). Stale target revisions, failed commit guards (`412 action.guard-failed` when the caller can read the guard field, otherwise `412 precondition.failed`), and changed Evidence selectors block with `recovery: rebase`.
 - Read historical submission versions at `GET /v1/proposals/{id}/submissions/{version}` (`410 proposal.submission-expired` once neither result nor receipt remains). Settle followed Proposals from BReg submission reads, never from Casework directly.
 
@@ -212,15 +211,17 @@ BReg may add reasons, so treat one you do not know as blocked, never as a decisi
 | `application-rebase` | Requester | Rebase and Submit again. A target Record moved, or a commit guard or Evidence rule failed |
 | `application-refused`, `attempts-exhausted` | Requester | Correct the input with Revise, then Submit again |
 | `target-outside-party`, `transfer-refused` | Requester | Cancel. The change leaves the party it acts for |
-| `dependency-outage`, `evidence-not-accepted`, `identifier-exhausted`, `lease-expired` | Staff | Fix the cause, then run `retry` with a grant for it. The approval stands |
+| `evidence-not-accepted` | Staff | Correct the Evidence binding, or activate a package that names the configuration revision Evidence signs now, which queues an automatic application again. Otherwise `retry` it, or `apply` again when an official applies. The approval stands |
+| `dependency-outage`, `identifier-exhausted`, `lease-expired` | Staff | Fix the cause, then run `retry` with a grant for it. The approval stands |
 
-The requester is told by a `proposal.blocked` event when an activation or an ended Review blocks the Proposal.
+A `proposal.blocked` event is sent when an activation or an ended Review blocks the Proposal, and when an application waits as `evidence-not-accepted`.
 `applicationStatus` still describes the application alone, so it reads `awaiting-review` after `review-ended`.
 An attempt that BReg will repeat by itself is not blocked and has no `blockedReason`.
 
 {/* Evidence: crates/registry-breg/src/mutation/proposal.rs public_blocked_reason, automatic_application_recovery, blocked_application_status, record_review_change;
     crates/registry-breg/tests/support/proposal_walk.rs every_command_answers_what_its_link_says_in_every_state;
-    crates/registry-breg/tests/support/review_go_live.rs a_review_its_authority_ended_unasked_blocks_the_proposal_until_a_new_submission. */}
+    crates/registry-breg/tests/support/review_go_live.rs a_review_its_authority_ended_unasked_blocks_the_proposal_until_a_new_submission;
+    crates/registry-breg/tests/postgres_proposal_open_work.rs an_evidence_change_holds_an_approved_proposal_until_a_package_adopts_it. */}
 
 ### When the review authority refuses the hand-off
 
@@ -271,6 +272,9 @@ Even when the table allows the Action to continue, BReg checks each submission.
   BReg cannot make this comparison for submissions from v0.60.0 or earlier because they recorded no revision.
 - **Evidence inputs.** Older submissions did not record which inputs their commit Evidence rules compare as timestamps.
   Removing an input those rules read or changing its type blocks the submission regardless of `openWork` (`evidence-input-changed`).
+- **Evidence contract.** A carried submission keeps its Evidence rule and asks under the configuration revision the candidate names.
+  It blocks when the candidate no longer names the capability, or when its contract asks something else or no longer answers an output the rule reads as before (`evidence-changed`).
+- **Guard evaluation.** This release must still check guards as they were checked at Submit (`evaluation-contract-retired`).
 - **Frozen changes.** A field the submission writes has disappeared or changed contract (`field-changed`), or the Record type has changed shape (`shape-changed`).
   Adding an index alone does not change the shape.
   A file in a Proposal slot also blocks the submission if the rules for promoting it to Record slots change (`promotion-changed`).
