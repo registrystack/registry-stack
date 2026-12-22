@@ -30,7 +30,7 @@ temporal:
 Add a `temporal-non-overlap` constraint over `scopeFields` and the same boundary fields to forbid overlaps.
 Grant `snapshot` explicitly in an access profile (`list` and `revisions` do not grant snapshot access).
 
-Declare an IANA `project.timezone` (for example `Asia/Colombo` or `UTC`) whenever the project resolves "today": `:current` on date intervals, Action `currentDate` comparisons, derived-field `registry_context.evaluation_date()`, or statistics current periods (`breg.timezone.required` if omitted, `breg.timezone.unknown` if invalid).
+Declare an IANA `project.timezone` (for example `Asia/Colombo` or `UTC`) whenever the project resolves "today": `:current` on date intervals, conditions that compare with `today`, derived-field `registry_context.evaluation_date()`, or statistics current periods (`breg.timezone.required` if omitted, `breg.timezone.unknown` if invalid).
 
 {/* Evidence: crates/registry-breg/tests/postgres_temporal_corrections.rs real_postgres_last_day_interval_is_in_force_through_its_last_day;
     crates/registry-breg/src/compiler.rs breg.temporal.end-conflict, breg.temporal.last-day-type;

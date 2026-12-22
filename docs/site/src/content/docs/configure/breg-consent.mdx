@@ -123,7 +123,7 @@ It creates or reuses a `consent` dataset under `manifestProjection` (failing wit
 
 Every Action writing consent rows declares `consentIssuer`:
 
-- `self`: fixed-effect Action taking subject `S` and an active principal-link input `L` (`equalsFromInput: S` and `active = true`) bounded to the caller's principal.
+- `self`: fixed-effect Action taking subject `S` and an active principal-link input `L` (its guard compares the subject field with `equals: { input: S }` and requires `active` to equal `true`) bounded to the caller's principal.
   Self Actions return identical refusals for unknown and unlinked subjects (no existence oracle).
   See [Let a person claim an existing Record](../breg-claim-record/) to bootstrap links with one-use codes.
 - `steward`: privileged officer write for assisted capture, invalidation, or import without the subject's principal.

@@ -251,7 +251,7 @@ See [load records through an import window](../../operate/breg-data/#load-record
   Revisions written by applying a Proposal include `proposal: {"actionId", "proposalId", "submissionVersion"}` only when the reading profile holds a plain (non-task) Proposal `get` grant that can read that Proposal and its active targets (`503 source.unavailable` if the check fails).
   `bregctl proposal-retention erase --apply` erases eligible Proposal detail while keeping the link, identifier, and state (without `--apply`, it previews only).
 - **Temporal queries:** temporal Record types (`temporal.startField` plus `endField` or inclusive `lastDayField`) expose `:current` and `:as-of` (`asOf` is a calendar date for `date` fields or UTC RFC 3339 timestamp for `timestamp` fields, echoed in `meta.asOf`).
-  Date-based `:current`, `currentDate` rules, evaluation-date derived fields, and statistical datasets require an IANA `project.timezone` (`breg.timezone.required` / `breg.timezone.unknown` at compile time).
+  Date-based `:current`, conditions that compare with `today`, evaluation-date derived fields, and statistical datasets require an IANA `project.timezone` (`breg.timezone.required` / `breg.timezone.unknown` at compile time).
 - **Snapshots (`GET /v1/records/{route}:snapshot`):** omit `snapshot` to capture the latest committed state and receive an opaque token (at most 4,096 bytes), or pass `snapshot` (or a Batch response token) to repeat that state under current authority and row boundaries.
   `validAt` filters temporal Records inside a snapshot (`asOf` and `recordedAsOf` are refused).
   Erased history, incompatible metadata, or an exceeded 2-second query budget answers `503 source.unavailable`.

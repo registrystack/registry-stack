@@ -28,7 +28,7 @@ Add entries under top-level `statisticalDatasets` in the root `registry.yaml` (m
 declare statistical datasets). Each dataset declares:
 
 - `recordType`: the unit Record type.
-- `population`: a typed `$filter` expression using the unit's API field names.
+- `population`: a [predicate](../../reference/breg-configuration/#unified-predicates) over the unit's field IDs.
 - `period`: `granularity` (`day`, `month`, `quarter`, or `year`, coded `YYYY-MM-DD`, `YYYY-MM`,
   `YYYY-Qn`, `YYYY`), `firstPeriod`, and either `type: flow` with a `date` field (`[start, end)`)
   or `type: stock` with `validity: temporal` or `validity: {from, until}` (`[from, until)`,
@@ -491,7 +491,7 @@ and `.../versions/1` returns version 1 at any later time (synthetic values, shor
 {
   "format": "id.registrystack.org/formats/breg/statistics/v2",
   "dataset": {"id": "residents-by-district", "unitType": "residence", "measures": [{"id": "residents", "type": "count"}],
-              "periodKind": "stock", "granularity": "month", "population": "person ne null", "definitionDigest": "sha256:<...>"},
+              "periodKind": "stock", "granularity": "month", "population": "{\"field\":\"person\",\"isNull\":false}", "definitionDigest": "sha256:<...>"},
   "periods": [
     {"code": "2026-02", "start": "2026-02-01", "end": "2026-03-01", "referenceDate": "2026-02-28", "ended": true}
   ],
@@ -525,7 +525,7 @@ and `.../versions/1` returns version 1 at any later time (synthetic values, shor
 - `periods[0]` gives the period bounds as `[start, end)` and the `referenceDate` a stock is
   counted on, the period's last day once it has ended. A stock is a count on that one day, not
   an average over the month.
-- `dataset.population` is the filter every value counts within. The metadata entry omits it, so
+- `dataset.population` is the predicate every value counts within, as JSON text. The metadata entry omits it, so
   read it from a release.
 - `definitionDigest` identifies what the dataset computes. Changing the population or `minimumCount`
   starts a new series, and releases under the old digest are then served only to a reader that names
@@ -642,7 +642,7 @@ A `mean` divides the sum by the number of Records that have a value, while `coun
 Record. Take values 1.00, 2.00, and 6.00 and one Record without a value. The mean is 3.00, but sum
 divided by count gives 9.00 / 4 = 2.25. Divide a sum by `count` only when the field is required.
 Otherwise use a denominator the publisher declares, such as the `count` of a dataset whose
-population adds `<field> ne null`. Never average means: BReg computes every table from the Records.
+population requires the field with `isNull: false`. Never average means: BReg computes every table from the Records.
 
 {/* Evidence: crates/registry-breg/src/statistics.rs Measure, is_additive;
     crates/registry-breg/src/compiler/statistics.rs breg.statistical-dataset.sum-release-held;
