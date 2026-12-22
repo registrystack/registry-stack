@@ -59,6 +59,16 @@ async fn a_document_store_that_never_answers_holds_up_no_other_case() {
         .await
         .unwrap();
     }
+    // Complete before the work starts, and not due: a pass that met it half
+    // prepared would plan it from today.
+    let (_, clock_task) = due_clock(&f, "due-clock").await;
+    f.db.execute(
+        "UPDATE casework_review_clock_occurrences
+            SET next_action_at=now()+interval '1 hour' WHERE task_id=$1",
+        &[&clock_task],
+    )
+    .await
+    .unwrap();
     let (stop, stopping) = tokio::sync::watch::channel(false);
     let work = tokio::spawn(background_work_for_test(
         service,
@@ -74,7 +84,13 @@ async fn a_document_store_that_never_answers_holds_up_no_other_case() {
     .expect("a file deletion is asked for");
 
     // Everything below falls due after the deletion started to wait.
-    due_clock(&f, "due-clock").await;
+    f.db.execute(
+        "UPDATE casework_review_clock_occurrences
+            SET next_action_at=now()-interval '1 second' WHERE task_id=$1",
+        &[&clock_task],
+    )
+    .await
+    .unwrap();
     eventually(
         &f,
         "a due clock is handled",
