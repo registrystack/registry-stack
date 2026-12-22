@@ -81,6 +81,9 @@ pub enum ReviewRecoveryRefusal {
     PackageChanged,
     /// Apply was refused for the current submission. Its status names the recovery.
     ApplicationRefused,
+    /// The review authority ended the review without a decision; the requester
+    /// revises and submits again.
+    ReviewEnded,
     /// The submission's state and code do not call for this operation.
     SubmissionState,
     /// The retained initiator predates claim binding and requires the previous release.
@@ -105,6 +108,7 @@ impl ReviewRecoveryRefusal {
             Self::ProposalNotSubmitted => "proposal-not-submitted",
             Self::PackageChanged => "package-changed",
             Self::ApplicationRefused => "application-refused",
+            Self::ReviewEnded => crate::mutation::REVIEW_ENDED_BLOCK,
             Self::SubmissionState => "submission-state",
             Self::InitiatorUpgrade => "initiator-upgrade",
             Self::ApplicationState => "application-state",
@@ -930,6 +934,8 @@ fn cancellation_refusal(
 fn block_refusal(blocked_reason: &str) -> ReviewRecoveryRefusal {
     if crate::mutation::ApplicationRefusal::from_storage(blocked_reason).is_some() {
         ReviewRecoveryRefusal::ApplicationRefused
+    } else if blocked_reason == crate::mutation::REVIEW_ENDED_BLOCK {
+        ReviewRecoveryRefusal::ReviewEnded
     } else {
         ReviewRecoveryRefusal::PackageChanged
     }

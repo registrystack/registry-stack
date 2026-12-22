@@ -339,13 +339,13 @@ impl TurnCondition {
                 "An office message on the thread is unread by the party. This changes the turn only, never the status."
             }
             Self::SubmittedParty => {
-                "The submission package is blocked; Review is pending or retrying with an open ask; Review ended without a usable approval; or, after approval or when Review is not required, application is not manual and is blocked without recovery retry."
+                "The submission is blocked; Review is pending or retrying with an open ask; Review ended without a usable approval; or, after approval or when Review is not required, application is not manual and is blocked without recovery retry."
             }
             Self::SubmittedOfficial => {
-                "The submission package is not blocked, no office message is unread by the party, and either Review is pending or being retried without an open ask, or, after approval or when Review is not required, application is manual or is blocked with recovery retry."
+                "The submission is not blocked, no office message is unread by the party, and either Review is pending or being retried without an open ask, or, after approval or when Review is not required, application is manual or is blocked with recovery retry."
             }
             Self::SubmittedNobody => {
-                "The submission package is not blocked, no office message is unread by the party, Review is approved or not required, and application is neither manual nor blocked, including queued, running, or unreported application status."
+                "The submission is not blocked, no office message is unread by the party, Review is approved or not required, and application is neither manual nor blocked, including queued, running, or unreported application status."
             }
         }
     }
@@ -496,9 +496,9 @@ impl StatusCondition {
         match self {
             Self::Always => "Always while the Proposal is in this state.",
             Self::Party => TurnCondition::SubmittedParty.description(),
-            Self::ReviewPending => "The submission package is not blocked, Review is pending or retrying, and no ask is open.",
-            Self::ReviewApproved => "Review is approved and neither the submission package nor application needs action by the party.",
-            Self::ReviewNotRequired => "Review is not required and neither the submission package nor application needs action by the party.",
+            Self::ReviewPending => "The submission is not blocked, Review is pending or retrying, and no ask is open.",
+            Self::ReviewApproved => "Review is approved and neither the submission nor the application needs action by the party.",
+            Self::ReviewNotRequired => "Review is not required and neither the submission nor the application needs action by the party.",
         }
     }
 

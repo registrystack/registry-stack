@@ -1033,7 +1033,7 @@ impl ProposalCommitEvidenceHarness {
         let current = self.read_proposal(submitted).await;
         assert_eq!(current.state(), BRegProposalState::Submitted);
         assert_eq!(current.status(), Some(BRegProposalStatus::AwaitingParty));
-        assert_eq!(current.blocked_reason(), None);
+        assert_eq!(current.blocked_reason(), Some("application-rebase"));
         assert!(current.application().is_none());
         assert_eq!(
             current.application_status(),
@@ -1116,7 +1116,6 @@ impl ProposalCommitEvidenceHarness {
 
         let current = self.read_proposal(submitted).await;
         assert_eq!(current.state(), BRegProposalState::Submitted);
-        assert_eq!(current.blocked_reason(), None);
         assert!(current.application().is_none());
         let status = current
             .application_status()
@@ -1124,6 +1123,11 @@ impl ProposalCommitEvidenceHarness {
         assert_eq!(status.mode, BRegProposalApplicationMode::Automatic);
         assert_ne!(status.state, BRegProposalApplicationState::Applied);
         assert_ne!(status.state, BRegProposalApplicationState::Applying);
+        assert_eq!(
+            current.blocked_reason().is_some(),
+            status.state == BRegProposalApplicationState::Blocked,
+            "only a blocked application names a reason: {current:?}"
+        );
         let retry = status
             .automatic_retry
             .as_ref()
@@ -1205,7 +1209,7 @@ impl ProposalCommitEvidenceHarness {
         }
         let current = self.read_proposal(submitted).await;
         assert_eq!(current.state(), BRegProposalState::Submitted);
-        assert_eq!(current.blocked_reason(), None);
+        assert_eq!(current.blocked_reason(), code.as_str());
         assert!(current.application().is_none());
         assert_eq!(current.submission_version(), submitted.submission_version());
         assert_eq!(current.effect_digest(), submitted.effect_digest());
