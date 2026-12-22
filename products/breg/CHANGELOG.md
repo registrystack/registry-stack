@@ -851,6 +851,13 @@
   value its revisions keep in `request_reference`, so an operator can find the
   Records it wrote. Refused and replayed Batches do not carry it.
 
+- After a lost reply to an immediate Action, send the original command
+  inside `lookupReceipt` with the original `Idempotency-Key` to the Action
+  endpoint. BReg checks current access before returning the retained receipt.
+  The lookup cannot perform the Action. A missing or expired receipt leaves
+  the outcome unconfirmed. The generated request schema for immediate Actions
+  changes, so check the compiled revision when rebuilding a registry.
+
 ## 0.60.0
 
 - Added: `bregctl test --format junit` writes a JUnit XML report.

@@ -449,7 +449,8 @@
       "id": "action-recovery",
       "rust": [
         "prepare_action",
-        "recover_action"
+        "recover_action",
+        "lookup_action_receipt"
       ],
       "node": [
         "prepareAction",

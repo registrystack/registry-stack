@@ -306,7 +306,7 @@ test('a receipt lookup keeps its classification when its operation is renamed', 
   }))), /listed receipt lookup post \/v1\/messages\/receipt is missing/u)
 })
 
-test('the committed clients require an original key for exactly the two receipt lookups', () => {
+test('the committed clients have exactly two routes dedicated to receipt lookup', () => {
   const found: string[] = []
   for (const name of ['adapter-dhis2-tracker', 'breg-facility', 'breg-minimal', 'casework', 'coordinator', 'documents', 'evidence', 'messaging', 'scheduling']) {
     const output = readFileSync(new URL('../generated/' + name + '.ts', import.meta.url), 'utf8')
@@ -361,6 +361,42 @@ function checkGeneratedTypes(source: string, checks: string, settings: Parameter
   host.readFile = name => name === entry ? output : readFile(name)
   assert.equal(ts.formatDiagnostics(ts.getPreEmitDiagnostics(ts.createProgram([entry], options, host)), host), '')
 }
+
+test('an Action with receipt lookup still requires its declared input and target conditions on invoke', () => {
+  const source = JSON.parse(readFileSync(new URL('../../../products/breg/generated/minimal/generated/openapi.json', import.meta.url), 'utf8'))
+  source.paths['/v1/actions/update-contact-email'].post.requestBody.content['application/json'].schema.oneOf.reverse()
+  checkGeneratedTypes(JSON.stringify(source), `
+declare const client: Client
+const input = { contactId: 'contact', email: 'alice@example.org' }
+const preconditions = { contactId: { ifMatch: 'condition' } }
+const command = { input, preconditions }
+client.invoke('update-contact-email', input, { preconditions })
+// @ts-expect-error only the operation call can look up a receipt
+client.invoke('update-contact-email', { lookupReceipt: command }, { preconditions })
+// @ts-expect-error the target condition must name the declared field
+client.invoke('update-contact-email', input, { preconditions: { anotherId: { ifMatch: 'condition' } } })
+client.call('actions.update-contact-email.invoke', { body: command })
+client.call('actions.update-contact-email.invoke', { body: { lookupReceipt: command }, idempotencyKey: 'original' })
+// @ts-expect-error a receipt lookup requires the original key
+client.call('actions.update-contact-email.invoke', { body: { lookupReceipt: command } })
+// @ts-expect-error a lookup must repeat the conditions too
+client.call('actions.update-contact-email.invoke', { body: { lookupReceipt: { input } }, idempotencyKey: 'original' })
+// @ts-expect-error a lookup cannot also invoke the Action
+client.call('actions.update-contact-email.invoke', { body: { ...command, lookupReceipt: command }, idempotencyKey: 'original' })
+`)
+})
+
+test('a BReg receipt lookup must wrap the same command under a required key', () => {
+  const source = JSON.parse(readFileSync(new URL('../../../products/breg/generated/minimal/generated/openapi.json', import.meta.url), 'utf8'))
+  const action = source.paths['/v1/actions/update-contact-email'].post
+  const lookup = action.requestBody.content['application/json'].schema.oneOf[1]
+  const original = lookup.properties.lookupReceipt
+  lookup.properties.lookupReceipt = { type: 'string' }
+  assert.throws(() => generate(JSON.stringify(source), { breg: true }), /receipt lookup must wrap the Action command/u)
+  lookup.properties.lookupReceipt = original
+  action.parameters = action.parameters.filter((entry: { name: string }) => entry.name.toLowerCase() !== 'idempotency-key')
+  assert.throws(() => generate(JSON.stringify(source), { breg: true }), /receipt lookup needs a required Idempotency-Key/u)
+})
 
 test('availability requires the selected reference to be non-null and allows other references to be null', () => {
   const source = JSON.parse(readFileSync(new URL('../../../products/breg/generated/minimal/generated/openapi.json', import.meta.url), 'utf8'))

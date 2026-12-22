@@ -849,6 +849,43 @@ fn invocation_uses_public_names_and_a_closed_typed_envelope() {
     assert!(parsed.input.contains_key("case-ref"));
     assert_eq!(parsed.preconditions["case-ref"], "\"opaque\"");
 
+    let command: Value = serde_json::from_slice(body).unwrap();
+    let lookup = json!({"lookupReceipt": command});
+    let wrapped = serde_json::to_vec(&lookup).unwrap();
+    let held = parse_body(&registry, action, ActionRouteKind::Invoke, &wrapped).unwrap();
+    assert!(!parsed.lookup_receipt);
+    assert!(held.lookup_receipt);
+    assert!(parse_action_envelope(
+        &registry,
+        action,
+        ActionRouteKind::Invoke,
+        lookup.as_object().unwrap()
+    )
+    .is_err());
+    assert_eq!(held.input, parsed.input);
+    assert_eq!(held.preconditions, parsed.preconditions);
+    for other in [
+        ActionRouteKind::Availability,
+        ActionRouteKind::TargetConditions,
+    ] {
+        assert!(parse_body(&registry, action, other, &wrapped).is_err());
+    }
+    let mut mixed = command.clone();
+    mixed["lookupReceipt"] = command.clone();
+    for invalid in [
+        mixed,
+        json!({"lookupReceipt": lookup}),
+        json!({"lookupReceipt": null}),
+    ] {
+        assert!(parse_body(
+            &registry,
+            action,
+            ActionRouteKind::Invoke,
+            &serde_json::to_vec(&invalid).unwrap()
+        )
+        .is_err());
+    }
+
     for refused in [
         br#"{"input":{"case-ref":"00000000-0000-4000-8000-000000000001","newLabel":"Changed"},"preconditions":{"caseId":{"ifMatch":"\"opaque\""}}}"#.as_slice(),
         br#"{"input":{"caseId":"00000000-0000-4000-8000-000000000001","newLabel":4},"preconditions":{"caseId":{"ifMatch":"\"opaque\""}}}"#,

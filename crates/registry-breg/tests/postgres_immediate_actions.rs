@@ -119,6 +119,20 @@ async fn sdk_action_only_conditions_invocation_and_exact_replay_use_real_postgre
     )
     .unwrap();
     let key = BRegIdempotencyKey::parse("sdk-immediate-action").unwrap();
+    let prepared = client.prepare_action(&binding, &invocation, &key).unwrap();
+    let original = inputs.as_object().unwrap();
+    let missing = client
+        .lookup_action_receipt(&binding, &prepared, original, &key)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        missing.problem_code(),
+        Some(BRegProblemCode::MutationConflict)
+    );
+    assert_eq!(
+        entity_count(&fixture.database, &fixture.registry, "person").await,
+        0
+    );
     let first = client
         .invoke_action(&binding, &invocation, &key)
         .await
@@ -134,6 +148,11 @@ async fn sdk_action_only_conditions_invocation_and_exact_replay_use_real_postgre
         .await
         .unwrap();
     assert_eq!(replay.value, first.value);
+    let held = client
+        .lookup_action_receipt(&binding, &prepared, original, &key)
+        .await
+        .unwrap();
+    assert_eq!(held.value, first.value);
 
     let mut different = inputs.as_object().unwrap().clone();
     different.insert("personCode".into(), json!("SDK-P-002"));
@@ -472,6 +491,72 @@ async fn immediate_action_acquires_conditions_applies_atomically_and_replays_by_
     .await;
     assert_eq!(profile_conflict.status, StatusCode::CONFLICT);
 
+    database.cleanup().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn receipt_lookup_never_creates_a_first_write_and_rechecks_disclosure() {
+    let (database, registry, identity) = setup_action_registry().await;
+    let app = action_router(&database, registry.clone(), identity);
+    let post = async |value: &Value| {
+        response_parts(
+            send(
+                &app,
+                Method::POST,
+                "/v1/actions/create-local-person",
+                Some(action_claims()),
+                &[
+                    ("content-type", "application/json"),
+                    ("idempotency-key", "check-held-action"),
+                ],
+                serde_json::to_vec(value).unwrap(),
+            )
+            .await,
+        )
+        .await
+    };
+    let command = json!({"input": {
+        "personCode": "P-LOOKUP",
+        "legalName": "Receipt Check",
+        "jurisdiction": "zone-a"
+    }});
+    let lookup = json!({"lookupReceipt": command});
+    let missing = post(&lookup).await;
+    assert_eq!(missing.status, StatusCode::CONFLICT, "{}", missing.body);
+    assert_eq!(missing.body["code"], "mutation.conflict");
+    assert_eq!(entity_count(&database, &registry, "person").await, 0);
+    assert_eq!(immediate_action_receipt_count(&database).await, 0);
+    let applied = post(&command).await;
+    assert_eq!(applied.status, StatusCode::OK, "{}", applied.body);
+    let held = post(&lookup).await;
+    assert_eq!(held.status, StatusCode::OK, "{}", held.body);
+    assert_eq!(held.body, applied.body);
+    let mut changed = lookup.clone();
+    changed["lookupReceipt"]["input"]["legalName"] = json!("Changed");
+    let mismatch = post(&changed).await;
+    assert_eq!(mismatch.status, StatusCode::CONFLICT);
+    assert_eq!(mismatch.body["code"], "idempotency.key-reused");
+    move_person_by_code_to_jurisdiction(&database, &registry, "P-LOOKUP", "zone-b").await;
+    let hidden = post(&lookup).await;
+    assert_eq!(hidden.status, StatusCode::PRECONDITION_FAILED);
+    assert!(hidden.body.get("results").is_none());
+    move_person_by_code_to_jurisdiction(&database, &registry, "P-LOOKUP", "zone-a").await;
+    database
+        .admin
+        .execute(
+            "UPDATE registry_internal.registry_idempotency
+            SET created_at = CURRENT_TIMESTAMP - INTERVAL '9 days',
+                receipt_expires_at = CURRENT_TIMESTAMP - INTERVAL '2 days'
+          WHERE result_kind = 'immediate_action'",
+            &[],
+        )
+        .await
+        .unwrap();
+    let expired = post(&lookup).await;
+    assert_eq!(expired.status, StatusCode::GONE, "{}", expired.body);
+    assert_eq!(expired.body["code"], "idempotency.expired");
+    assert_eq!(entity_count(&database, &registry, "person").await, 1);
+    assert_eq!(immediate_action_receipt_count(&database).await, 1);
     database.cleanup().await;
 }
 

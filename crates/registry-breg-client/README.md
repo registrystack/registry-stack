@@ -416,6 +416,12 @@ network exchange and never acquires replacement conditions. `invoke_action` or
 `start_proposal` remains the explicit send, including after recovery. The saved
 bytes contain input values and must be treated as private application state.
 
+If a first write would now be too late, use
+`lookup_action_receipt(&binding, &prepared, &inputs, &key)` for an immediate
+Action without attachments. This checks the original inputs and key and makes
+one receipt request. It never invokes the Action. A missing receipt leaves
+the outcome unresolved. Keep the attempt for reconciliation.
+
 These APIs do not authenticate saved evidence or bind a token provider to a
 principal. The application must protect its state and bind attempts to its exact
 inputs, selected client/profile, governed package, and database generation.

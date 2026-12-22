@@ -336,6 +336,18 @@ The [mandate check](../../reference/mandate-checks/) lets a service ask whether 
 
 ### Actions, Proposals, reviews, and files
 
+For a supported Immediate Action, a caller can [look up a receipt](../../reference/breg-api/) using the original command and key.
+BReg checks current authority and visibility before releasing the original result.
+A lookup does not check `requiredWhen` and `allowedWhen` again, because the key and the digest bind the inputs that met them at the first call, and a rule on the current date must not hide an effect that happened.
+The `lookupReceipt` request cannot start a new Action.
+An unavailable receipt leaves the outcome unknown. Never infer permission to send a new write from a failed lookup.
+
+{/* Evidence: crates/registry-breg/src/api/actions.rs parse_body;
+    crates/registry-breg/src/postgres/mutation.rs invoke_or_lookup_action;
+    crates/registry-breg/tests/postgres_immediate_actions.rs receipt_lookup_never_creates_a_first_write_and_rechecks_disclosure;
+    crates/registry-breg/tests/postgres_field_rules.rs receipt_lookup_finds_an_effect_whose_date_rule_no_longer_holds;
+    crates/registry-breg/tests/postgres_within.rs a_receipt_lookup_answers_like_a_repeated_action_after_the_record_left_the_area. */}
+
 - **Immediate Actions**: `concurrency: current-revision` (`BREG-SEC-224`) locks and checks guards without a revision condition, requiring `bregctl check` proof that every patched Record has an `equals`/`isNull` guard falsified by the write (forbidding `revision: unchanged`, scripted patches, `fromInput`/`fromEffect` on existing Records, and Proposals). Action Creates falling outside the caller's target row boundary fail early with `403 write.outside-boundary` before target reads, guards, or Evidence calls (`BREG-SEC-246`, while derived, Evidence, and timer Creates keep `412 precondition.failed`).
 - **Dry-run availability and conditional field rules**: availability checks run authority first (refusing `403` or concealed `404` regardless of guard outcome) and evaluate guards, input rules, Plan dry runs, and candidate Record rules inside a `READ ONLY`, `READ COMMITTED` PostgreSQL transaction that always rolls back without taking `FOR UPDATE` locks or invoking external Evidence. When a write-only intake Action or Proposal cannot read every field referenced by a conditional rule, `422 field.rule-failed` omits `rule` and `constraint` and carries `fieldPath` only when an Action input maps to the governed field. Dynamic `fields` withholding returns `not-disclosed` instead of exposing protected guard or rule outcomes. BReg releases an availability answer only after the audit journal has accepted its entry, including an answer that needs no dry run. Audit entries record `availabilityOutcome` for availability requests and `includedActions` for Record reads with `include=actions`. Date-based rules read one request-scoped `RequestClock` instant per request.
 - **Proposal parties and identity guards**: party-bound grants (`BREG-SEC-265` to `BREG-SEC-274`) match owner by filing `(issuer, principal)` and subject (verified direct humans only) by an unkeyed hash bound once at first Submit (audited via keyed pseudonym, immutable, requires `submitsFor: anyone` to file for others, cannot edit/submit/revise/apply, reads only named attachments). Submit identity guards (`BREG-SEC-292`, `BREG-SEC-293`) freeze the attesting grant label and allow at most one issuer to reach an attesting profile.

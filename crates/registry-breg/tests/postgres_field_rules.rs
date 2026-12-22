@@ -23,6 +23,7 @@ use registry_breg::api::{
 };
 use registry_breg::compiler::{compile_project, module_digest, CompileProfile};
 use registry_breg::contract::{parse_module_yaml, parse_project_json};
+use registry_breg::correlation::RequestCorrelation;
 use registry_breg::cursor::CursorCodec;
 use registry_breg::field_encryption::{FieldEncryptionProvider, FieldEncryptionService};
 use registry_breg::migration::{
@@ -71,6 +72,10 @@ fn test_cursor_codec() -> Arc<CursorCodec> {
 }
 
 fn claims_with_scopes(zone: &str, scopes: &[&str]) -> VerifiedRequestClaims {
+    claims_for(PRINCIPAL, zone, scopes)
+}
+
+fn claims_for(principal: &str, zone: &str, scopes: &[&str]) -> VerifiedRequestClaims {
     let mut direct_claims = std::collections::BTreeMap::new();
     direct_claims.insert(
         "jurisdiction".to_owned(),
@@ -78,7 +83,7 @@ fn claims_with_scopes(zone: &str, scopes: &[&str]) -> VerifiedRequestClaims {
     );
     VerifiedRequestClaims::authenticated(
         "registry_principal",
-        PRINCIPAL,
+        principal,
         scopes
             .iter()
             .map(|s| (*s).to_owned())
@@ -1478,6 +1483,101 @@ async fn action_input_today_rules_are_enforced_at_invoke() {
         "{}",
         accepted.body
     );
+
+    drop(app);
+    drop(pool);
+    database.cleanup().await;
+}
+
+/// The key and the digest bind the exact inputs of the first call, which passed
+/// the field rules on its own day. A later day must not hide that effect.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn receipt_lookup_finds_an_effect_whose_date_rule_no_longer_holds() {
+    let database = TestDatabase::create(8).await;
+    let (app, pool, _, _, _) = build_app(
+        &database,
+        person_project_json(false),
+        "field-rules-pg",
+        false,
+    )
+    .await;
+    let post = async |principal: &str, key: &str, instant: time::OffsetDateTime, body: &Value| {
+        let mut request = Request::builder()
+            .method(Method::POST)
+            .uri("/v1/actions/schedule-review")
+            .header("content-type", "application/json")
+            .header("idempotency-key", key)
+            .body(Body::from(serde_json::to_vec(body).unwrap()))
+            .unwrap();
+        request
+            .extensions_mut()
+            .insert(claims_for(principal, "zone-a", &["records:write"]));
+        // A request that already has its correlation keeps it, and its day.
+        request
+            .extensions_mut()
+            .insert(RequestCorrelation::breg_created().with_request_instant(instant));
+        let response = app.clone().call(request).await.unwrap();
+        let status = response.status();
+        let body = to_bytes(response.into_body(), 2 * 1024 * 1024)
+            .await
+            .unwrap();
+        (status, body)
+    };
+    let receipts = async || {
+        let row = database
+            .admin
+            .query_one(
+                "SELECT count(*) FROM registry_internal.registry_idempotency
+                  WHERE result_kind = 'immediate_action'",
+                &[],
+            )
+            .await
+            .unwrap();
+        row.get::<_, i64>(0)
+    };
+    let first_day = time::macros::datetime!(2026-06-10 12:00 UTC);
+    let later_day = time::macros::datetime!(2026-06-12 12:00 UTC);
+    // Without a reason this is allowed only while the date is not in the past.
+    let command = json!({"input": {"jurisdiction": "zone-a", "effectiveDate": "2026-06-10"}});
+    let lookup = json!({"lookupReceipt": command});
+
+    let (status, applied) = post(PRINCIPAL, "lost-reply", first_day, &command).await;
+    assert_eq!(status, StatusCode::OK, "{applied:?}");
+    assert_eq!(receipts().await, 1);
+
+    let (status, held) = post(PRINCIPAL, "lost-reply", later_day, &lookup).await;
+    assert_eq!(status, StatusCode::OK, "{held:?}");
+    assert_eq!(held, applied);
+
+    let mut other_input = lookup.clone();
+    other_input["lookupReceipt"]["input"]["effectiveDate"] = json!("2026-06-09");
+    for (principal, key, body, code) in [
+        (
+            PRINCIPAL,
+            "lost-reply",
+            &other_input,
+            "idempotency.key-reused",
+        ),
+        (
+            "another-registrar",
+            "lost-reply",
+            &lookup,
+            "mutation.conflict",
+        ),
+        (PRINCIPAL, "never-sent", &lookup, "mutation.conflict"),
+    ] {
+        let (status, problem) = post(principal, key, later_day, body).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{principal} {key}");
+        let problem: Value = serde_json::from_slice(&problem).unwrap();
+        assert_eq!(problem["code"], code, "{principal} {key}");
+    }
+
+    // A first call on the later day still meets the rule.
+    let (status, problem) = post(PRINCIPAL, "new-call", later_day, &command).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let problem: Value = serde_json::from_slice(&problem).unwrap();
+    assert_eq!(problem["code"], "field.rule-failed");
+    assert_eq!(receipts().await, 1);
 
     drop(app);
     drop(pool);

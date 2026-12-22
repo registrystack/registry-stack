@@ -1806,21 +1806,30 @@ pub(crate) fn openapi_action_operation(
     let mut responses = action_operation_responses(route, action, capabilities);
     append_acting_for_headers(&mut parameters, &mut responses, acting_for_mode);
     operation.insert("parameters".to_owned(), Value::Array(parameters));
-    operation.insert(
-        "requestBody".to_owned(),
-        json_request_body(json!({"$ref": format!(
-            "#/components/schemas/{}",
-            match route.kind {
-                ActionRouteKind::Availability => {
-                    openapi_action_availability_request_schema_id(&action.id)
-                }
-                ActionRouteKind::Invoke => openapi_action_input_schema_id(&action.id),
-                ActionRouteKind::TargetConditions => {
-                    openapi_action_condition_request_schema_id(&action.id)
-                }
+    let command = json!({"$ref": format!(
+        "#/components/schemas/{}",
+        match route.kind {
+            ActionRouteKind::Availability => {
+                openapi_action_availability_request_schema_id(&action.id)
             }
-        )})),
-    );
+            ActionRouteKind::Invoke => openapi_action_input_schema_id(&action.id),
+            ActionRouteKind::TargetConditions => {
+                openapi_action_condition_request_schema_id(&action.id)
+            }
+        }
+    )});
+    let request = if action.supports_receipt_lookup(route.kind) {
+        json!({"oneOf": [command, {
+            "type": "object",
+            "description": "Read the held receipt under the original key and authority. A missing receipt never invokes the Action.",
+            "additionalProperties": false,
+            "required": ["lookupReceipt"],
+            "properties": {"lookupReceipt": command}
+        }]})
+    } else {
+        command
+    };
+    operation.insert("requestBody".to_owned(), json_request_body(request));
     operation.insert("responses".to_owned(), responses);
     Value::Object(operation)
 }

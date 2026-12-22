@@ -665,11 +665,48 @@ impl BaseRegistryClient {
         if action.mode() != crate::BRegActionMode::Immediate {
             return Err(action_recovery_refusal());
         }
+        self.send_action_body(action, request.body.to_vec(), idempotency_key)
+            .await
+    }
+
+    /// Read the held result of a prepared immediate Action in one exchange.
+    /// This never sends an invocation or refreshes a target condition. A
+    /// missing receipt does not establish whether the original write took effect.
+    pub async fn lookup_action_receipt(
+        &self,
+        action: &BRegActionBinding,
+        prepared: &BRegPreparedAction,
+        original_inputs: &Map<String, Value>,
+        original_key: &BRegIdempotencyKey,
+    ) -> Result<BRegComplete<BRegActionReceipt>, BaseRegistryClientError> {
+        if action.mode() != crate::BRegActionMode::Immediate {
+            return Err(action_recovery_refusal());
+        }
+        let request = self.recover_action(action, prepared, original_inputs, original_key)?;
+        // An older server requires top-level input, so it cannot mistake
+        // a lookup for an invocation. Keep the original bytes intact.
+        let body = [
+            br#"{"lookupReceipt":"#.as_slice(),
+            request.body.as_slice(),
+            b"}",
+        ]
+        .concat();
+        self.without_mutation_retries()
+            .send_action_body(action, body, original_key)
+            .await
+    }
+
+    async fn send_action_body(
+        &self,
+        action: &BRegActionBinding,
+        body: Vec<u8>,
+        idempotency_key: &BRegIdempotencyKey,
+    ) -> Result<BRegComplete<BRegActionReceipt>, BaseRegistryClientError> {
         let raw = self
             .execute_bound_json(
                 action.invoke_path(),
                 action.access_profile(),
-                request.body.to_vec(),
+                body,
                 Some(idempotency_key),
             )
             .await?;
@@ -2124,7 +2161,13 @@ mod tests {
                             headers["idempotency-key"].to_str().unwrap().to_owned(),
                             body.to_vec(),
                         ));
+                        let result = receipt.lock().unwrap().clone();
                         (
+                            if result.is_null() {
+                                axum::http::StatusCode::SERVICE_UNAVAILABLE
+                            } else {
+                                axum::http::StatusCode::OK
+                            },
                             [
                                 (
                                     "traceparent",
@@ -2133,7 +2176,7 @@ mod tests {
                                 ("cache-control", "no-store"),
                                 ("vary", "authorization, accept"),
                             ],
-                            Json(receipt.lock().unwrap().clone()),
+                            Json(result),
                         )
                     },
                 ),
@@ -2205,6 +2248,34 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(requests.lock().unwrap().last().unwrap(), &sent);
+        let before = requests.lock().unwrap().len();
+        let different = BRegIdempotencyKey::parse("different-key").unwrap();
+        assert!(client
+            .lookup_action_receipt(&action, &restored, &input, &different)
+            .await
+            .is_err());
+        assert_eq!(requests.lock().unwrap().len(), before);
+        let held = client
+            .lookup_action_receipt(&action, &restored, &input, &key)
+            .await
+            .unwrap();
+        assert!(held.value.results().contains_key("item"));
+        {
+            let calls = requests.lock().unwrap();
+            assert_eq!(calls.len(), before + 1);
+            let (lookup_key, lookup_body) = &calls[before];
+            assert_eq!(lookup_key, &sent.0);
+            assert_eq!(
+                lookup_body,
+                &[br#"{"lookupReceipt":"#.as_slice(), &sent.1, b"}"].concat()
+            );
+        }
+        *receipt.lock().unwrap() = Value::Null;
+        assert!(client
+            .lookup_action_receipt(&action, &restored, &input, &key)
+            .await
+            .is_err());
+        assert_eq!(requests.lock().unwrap().len(), before + 2);
         server.abort();
     }
 

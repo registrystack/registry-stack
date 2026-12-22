@@ -2540,6 +2540,102 @@ async fn immediate_action_checks_each_changed_field_before_and_after() {
     fixture.finish().await;
 }
 
+/// A caller keeps the key of an Action whose record then leaves the caller's
+/// units. Neither a repeat nor a receipt lookup releases the stored answer
+/// until the record is back.
+#[tokio::test]
+async fn a_receipt_lookup_answers_like_a_repeated_action_after_the_record_left_the_area() {
+    let registry = compile_value(officer_project());
+    let admin = claims_for("admin-user", "org:admin");
+    let fixture =
+        client_http::ClientFixture::start_with_pool(registry, admin.clone(), 4, |m| m).await;
+    let mut router = registry_breg::api::router(fixture.service());
+    let units = seed_units(&mut router, &admin).await;
+    let path = "/v1/actions/reassign-dual-case";
+    for (profile, scope) in [
+        ("dual-clerk", "dual:clerk"),
+        ("dual-officer", "dual:officer"),
+    ] {
+        let alice = claims_for("alice", scope);
+        let dual = create_dual(&mut router, &admin, &units.a, &units.a).await;
+        let conditions = call_api(
+            &mut router,
+            alice.clone(),
+            profile,
+            Method::POST,
+            &format!("{path}/target-conditions"),
+            None,
+            Some(json!({"input": {"dual": dual}})),
+        )
+        .await;
+        assert_eq!(conditions.status, StatusCode::OK, "{}", conditions.body);
+        let command = json!({
+            "input": {"dual": dual, "targetOrigin": units.a1},
+            "preconditions": conditions.body["preconditions"]
+        });
+        let lookup = json!({"lookupReceipt": command});
+        let key = Uuid::new_v4().to_string();
+        let send = async |router: &mut axum::Router, body: &Value| {
+            let mut request = Request::builder()
+                .method(Method::POST)
+                .uri(format!("{path}?accessProfile={profile}"))
+                .header("idempotency-key", &key)
+                .header(ACCESS_REASON_HEADER, ACCESS_REASON_B64)
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .expect("request");
+            request.extensions_mut().insert(alice.clone());
+            let response = router.call(request).await.expect("router call");
+            let status = response.status();
+            let bytes = to_bytes(response.into_body(), usize::MAX)
+                .await
+                .expect("body");
+            let body: Value = serde_json::from_slice(&bytes).expect("JSON answer");
+            (status, body)
+        };
+        let move_to = async |router: &mut axum::Router, unit: &str| {
+            for field in ["originUnit", "assignedUnit"] {
+                let etag = read_dual(router, &admin, "org-admin", &dual).await.etag;
+                let moved = call_api(
+                    router,
+                    admin.clone(),
+                    "org-admin",
+                    Method::PATCH,
+                    &format!("/v1/records/dual-cases/{dual}"),
+                    etag.as_deref(),
+                    Some(json!([
+                        {"op": "replace", "path": format!("/data/{field}"), "value": unit}
+                    ])),
+                )
+                .await;
+                assert_eq!(moved.status, StatusCode::OK, "{field}: {}", moved.body);
+            }
+        };
+
+        let applied = send(&mut router, &command).await;
+        assert_eq!(applied.0, StatusCode::OK, "{profile}: {}", applied.1);
+        assert_eq!(send(&mut router, &lookup).await, applied, "{profile}");
+
+        move_to(&mut router, &units.b).await;
+        for body in [&command, &lookup] {
+            let (status, answer) = send(&mut router, body).await;
+            assert_eq!(
+                status,
+                StatusCode::PRECONDITION_FAILED,
+                "{profile}: {answer}"
+            );
+            assert_eq!(answer["code"], "precondition.failed", "{profile}");
+            assert!(answer.get("results").is_none(), "{profile}: {answer}");
+        }
+
+        move_to(&mut router, &units.a).await;
+        for body in [&command, &lookup] {
+            assert_eq!(send(&mut router, body).await, applied, "{profile}");
+        }
+    }
+    fixture.finish().await;
+}
+
 /// Set one unit field of a record as `alice`, past every service check. The
 /// test connection owns the tables, so no row policy applies and only the row
 /// trigger can answer.
