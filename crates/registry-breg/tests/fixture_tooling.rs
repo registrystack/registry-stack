@@ -2761,3 +2761,113 @@ fn a_member_of_another_journeys_format_says_where_this_one_holds_it() {
         "{error}"
     );
 }
+
+/// The refusal of one changed step in a product example's own journeys. A null
+/// value removes the member.
+fn refused_example_step(root: &str, step: &str, changes: &[(&str, Value)]) -> Option<StepRefusal> {
+    let mut document = registry_platform_yaml::Reader::new("journeys.yaml")
+        .scan(&product_file(&format!("{root}/tests/journeys.yaml")))
+        .unwrap()
+        .unwrap()
+        .to_json_value();
+    let changed = document["journeys"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .flat_map(|journey| journey["steps"].as_array_mut().unwrap())
+        .find(|candidate| candidate["id"] == step)
+        .unwrap();
+    for (pointer, value) in changes {
+        change_member(
+            changed,
+            pointer,
+            Some(value.clone()).filter(|v| !v.is_null()),
+        );
+    }
+    let source = serde_json::to_vec(&document).unwrap();
+    let registry = if root == "examples/facility" {
+        compiled_proposal_fixture()
+    } else {
+        compiled_product_project(root)
+    };
+    match validate_fixture_journeys(&source, &registry) {
+        Ok(_) => None,
+        Err(FixtureError::StepFailed { error, .. }) => match *error {
+            FixtureError::StepRefused(refusal) => Some(*refusal),
+            error => panic!("{error:?}"),
+        },
+        Err(error) => panic!("{error:?}"),
+    }
+}
+
+#[test]
+fn an_invalid_input_offers_an_expected_refusal_only_where_one_is_accepted() {
+    for (root, step, pointer, value, offered) in [
+        (
+            "examples/facility",
+            "register",
+            "/request/input/name",
+            json!(7),
+            true,
+        ),
+        (
+            "examples/facility",
+            "register",
+            "/request/input/name",
+            json!(["x"]),
+            false,
+        ),
+        (
+            "examples/minimal",
+            "start-registration",
+            "/request/input/name",
+            json!(7),
+            false,
+        ),
+    ] {
+        let refusal = refused_example_step(root, step, &[(pointer, value.clone())]).unwrap();
+        assert_eq!(refusal.code, "breg.journeys.input-value");
+        assert_eq!(
+            refusal.suggested_action.contains("`status: 400`"),
+            offered,
+            "{step} {value}: {}",
+            refusal.suggested_action
+        );
+        if offered {
+            let followed = [
+                (pointer, value),
+                (
+                    "/expect",
+                    json!({"outcome": "refusal", "status": 400, "problemCode": "request.invalid"}),
+                ),
+            ];
+            let after = refused_example_step(root, step, &followed);
+            assert!(
+                after
+                    .as_ref()
+                    .is_none_or(|refusal| refusal.code != "breg.journeys.input-value"),
+                "{after:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_invoke_that_no_access_profile_may_send_is_not_told_to_send_an_invoke() {
+    let refusal = refused_example_step(
+        "examples/future-activation",
+        "create-scheduled-service",
+        &[
+            ("/recordType", Value::Null),
+            ("/action", json!("activate-service")),
+            ("/request", json!({"type": "invoke", "input": {}})),
+        ],
+    )
+    .unwrap();
+    assert_eq!(refusal.code, "breg.journeys.access-profile-not-granted");
+    assert_eq!(refusal.pointer, "/accessProfile");
+    assert_eq!(
+        refusal.message,
+        "access profile `service-editor` has no permission for this request on Action `activate-service`; these access profiles have one: none"
+    );
+}
