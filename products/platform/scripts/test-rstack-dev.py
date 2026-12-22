@@ -2008,6 +2008,7 @@ def verify_restart(root, bin_dir, product):
         first = dev(bin_dir, env, checkout, "start", ".")
         first_id = first["run_id"]
         assert first["scenarios"] and all(item["result"] == "skipped" for item in first["scenarios"]), first
+        assert not any("skipReason" in item for item in first["scenarios"]), first
         runtime = Path(first["runtimeConfigs"][product])
         config = yaml.safe_load(runtime.read_text())
         audit = Path(config["audit"]["path"])
@@ -2104,6 +2105,9 @@ actions:
         assert after != before
         authored.write_text(after)
         second = dev(bin_dir, env, checkout, "start", ".")
+        for item in second["scenarios"]:
+            assert item["result"] == "skipped" and item["skipReason"] == "configuration-changed", second
+            assert f"rstack dev stop {second['run_id']} --clean" in item["action"], second
         new_runtime = Path(second["runtimeConfigs"][product])
         current = yaml.safe_load(new_runtime.read_text())
         assert current["identity"]["databaseId"] == config["identity"]["databaseId"]
