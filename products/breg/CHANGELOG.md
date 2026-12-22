@@ -129,6 +129,10 @@
   unblocked submission once no access profile can start its Action, so an
   abandoned draft no longer keeps you from removing the Action. It needs an
   operator reference, is audited, and never applies or approves anything.
+- A Proposal Action without a Start grant compiles, so you can close it to new
+  work while its open Proposals go on. `bregctl check` reports the finding
+  `breg.proposal.start-grant-missing`. An immediate Action still needs an
+  Invoke grant.
 
 - BREAKING: configuration conditions share one predicate grammar. Rewrite each
   old form, then run `bregctl check <project>` and `bregctl test <project>
