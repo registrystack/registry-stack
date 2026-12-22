@@ -1122,6 +1122,111 @@ fn with_other_parent(mut source: Value) -> Value {
     source
 }
 
+/// The phase and outcome of every availability entry in the journal, in order.
+fn availability_journal(entries: &[Value]) -> Vec<Value> {
+    entries
+        .iter()
+        .map(|entry| &entry["record"])
+        .filter(|record| record["operationId"] == "actions.register-child.availability")
+        .map(|record| json!([record["phase"], record["availabilityOutcome"]]))
+        .collect()
+}
+
+/// The profile has no ordinary read of the target, so the answer needs no
+/// dry run. It is journalled all the same, and a journal that cannot take the
+/// entry withholds the answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_undisclosed_availability_answer_follows_an_accepted_audit_entry() {
+    let (database, registry, identity) = setup().await;
+    let (app, capture) = app_with_audit(&database, registry, identity, None);
+
+    let answered = availability(app.clone(), json!({"parentId":ID})).await;
+    assert_eq!(answered, (StatusCode::OK, not_disclosed()));
+    let entries = capture.entries();
+    postgres_harness::assert_every_audit_request_answered_once(&entries);
+    assert_eq!(
+        availability_journal(&entries),
+        [
+            json!(["attempt", null]),
+            json!(["terminal", "not-disclosed"])
+        ]
+    );
+
+    capture.fail_after(0);
+    let withheld = availability(app, json!({"parentId":ID})).await;
+    assert_eq!(
+        withheld.0,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "{}",
+        withheld.1
+    );
+    assert_eq!(withheld.1.get("availability"), None, "{}", withheld.1);
+    database.cleanup().await;
+}
+
+/// The caller reads the Record, and the Action grant does not reach it. The
+/// refused answer beside the Record is journalled like any other.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_inline_answer_outside_the_action_boundary_is_journalled() {
+    let source = with_parent_get_boundaries(
+        support::project(),
+        &["status", "zone"],
+        json!("unrestricted"),
+    );
+    let (database, registry, identity) = setup_with_project(source).await;
+    insert_parent(
+        &database,
+        &registry,
+        &identity.activation_id,
+        FOREIGN_ID,
+        "active",
+        "zone-b",
+    )
+    .await;
+    let (mut app, capture) = app_with_audit(&database, registry, identity, None);
+    let mut request = Request::builder()
+        .method(Method::GET)
+        .uri(format!(
+            "/v1/records/parents/{FOREIGN_ID}?accessProfile=registrar&include=actions"
+        ))
+        .body(Body::empty())
+        .unwrap();
+    request.extensions_mut().insert(registrar_claims());
+    let response = app.call(request).await.unwrap();
+    let status = response.status();
+    let body: Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), 128 * 1024).await.unwrap()).unwrap();
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["actions"],
+        json!([{
+            "action":"register-child",
+            "kind":"immediate",
+            "availability":{
+                "available":false,
+                "reason":"outside-boundary",
+                "observedRevision":null,
+                "checked":["authority"],
+                "notChecked":{
+                    "guards":"earlier-refusal",
+                    "plan":"earlier-refusal",
+                    "write-boundary":"earlier-refusal"
+                }
+            }
+        }])
+    );
+    let entries = capture.entries();
+    postgres_harness::assert_every_audit_request_answered_once(&entries);
+    assert_eq!(
+        availability_journal(&entries),
+        [
+            json!(["attempt", null]),
+            json!(["terminal", "outside-boundary"])
+        ]
+    );
+    database.cleanup().await;
+}
+
 /// The dry run reads the target Record only, so a guard on another reference
 /// leaves the answer open, and the open answer does not depend on that Record.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
