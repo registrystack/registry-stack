@@ -307,6 +307,9 @@ When the configuration changed since a skipped journey last passed, `start` says
 Each step names `product`, `method`, `path` (under `/v1/` or `/.well-known/registry-adapter/effective-contract`), `as` (omitted for Discovery), optional `body` (JSON) or `raw` (`contentType` and `base64`), optional headers (`If-Match`, `Idempotency-Key`, `Registry-Source-Profile`), `expect` (`status`, `json`, `checks`, `code`), optional `capture` (`pointer`, `header` for `etag`, `find`, `value` with optional `query`), and optional `poll` (`maximumWaitMilliseconds` up to 60000, `pollIntervalMilliseconds` 50 to 5000).
 Reference captures in later steps of the same journey with `{{name}}`, the effective issuer with `{{run.issuer}}`, and an eSignet stand-in subject with `{{run.signInSubject.KIND.PERSON}}`.
 
+A step can also show that a person is refused. Name an access profile they do not hold with `?accessProfile=ID` and expect `403`.
+`rstack dev check` lists the access profiles, Actions, unique constraints and review stages for which no journey step expects a refusal. A rule missing from that list is not proven tested.
+
 {/* Evidence: crates/registry-rstack-dev/src/plan.rs JOURNEYS_API_VERSION, JOURNEYS_KIND, maximumWaitMilliseconds, pollIntervalMilliseconds;
     crates/registry-rstack-dev/src/journey.rs execute_step, JOURNEY_ATTEMPT_LIMIT, JOURNEY_TRANSFER_LIMIT;
     products/platform/generated/dev/journeys.v1alpha1.schema.json RStackJourneys. */}
