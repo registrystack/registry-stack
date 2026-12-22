@@ -1663,8 +1663,8 @@ impl MutationTransaction {
         })
     }
 
-    /// Move an open ingestion run to `blocked` for `reason`, recording the
-    /// attempt that names the same cause in the caller's transaction, and
+    /// Move an open import run whose authority admits no further chunk to
+    /// `blocked`, recording the attempt in the caller's transaction, and
     /// answer the refusal the caller returns with the blocked audit record it
     /// appends once that transaction commits.
     ///
@@ -1677,21 +1677,10 @@ impl MutationTransaction {
         transaction: &tokio_postgres::Transaction<'_>,
         run: &crate::ingestion_store::IngestionRunRecord,
         chunk_index: i64,
-        reason: crate::ingestion_store::IngestionBlockedReason,
         party: Option<&RunParty>,
         correlation: &RequestCorrelation,
     ) -> Result<(IngestionRefusal, Option<Value>), MutationError> {
-        let (outcome, refusal) = match reason {
-            crate::ingestion_store::IngestionBlockedReason::ActivePackageChanged => (
-                IngestionAttemptOutcome::BindingChanged,
-                IngestionRefusal::BindingChanged,
-            ),
-            crate::ingestion_store::IngestionBlockedReason::ImportAuthorityClosed => (
-                IngestionAttemptOutcome::ImportAuthorityClosed,
-                IngestionRefusal::AuthorityClosed,
-            ),
-        };
-        let changed = crate::ingestion_store::mark_blocked(transaction, run.run_id, reason)
+        let changed = crate::ingestion_store::mark_blocked(transaction, run.run_id)
             .await
             .map_err(|_| MutationError::Unavailable)?;
         if changed == 0 {
@@ -1705,12 +1694,18 @@ impl MutationTransaction {
             .map_err(|_| MutationError::Unavailable)?;
             return Ok((IngestionRefusal::RunNotOpen, None));
         }
-        record_attempt(transaction, run.run_id, outcome, chunk_index)
-            .await
-            .map_err(|_| MutationError::Unavailable)?;
+        record_attempt(
+            transaction,
+            run.run_id,
+            IngestionAttemptOutcome::ImportAuthorityClosed,
+            chunk_index,
+        )
+        .await
+        .map_err(|_| MutationError::Unavailable)?;
         let mut audited_run = run.clone();
         audited_run.status = IngestionRunStatus::Blocked;
-        audited_run.blocked_reason = Some(reason);
+        audited_run.blocked_reason =
+            Some(crate::ingestion_store::IngestionBlockedReason::ImportAuthorityClosed);
         let blocked_record = crate::ingestion_store::run_audit_record(
             "blocked",
             &audited_run,
@@ -1719,7 +1714,7 @@ impl MutationTransaction {
             party,
             Some(&correlation.request_id().to_string()),
         );
-        Ok((refusal, Some(blocked_record)))
+        Ok((IngestionRefusal::AuthorityClosed, Some(blocked_record)))
     }
 
     /// `attempt` is the batch's accepted attempt. It stays with the caller
@@ -1794,8 +1789,9 @@ impl MutationTransaction {
         .await?;
         // A durable ingestion-run chunk executes under the run row lock this
         // transaction already holds: the checkpoint decides replay, the bound
-        // digest refuses divergent bytes, and a changed active package blocks
-        // the run instead of reinterpreting the remaining source bytes.
+        // digest refuses divergent bytes, and an activation that changed a rule
+        // of the run already blocked it, so no remaining source byte is read
+        // under another rule.
         let mut ingestion_run = None;
         let mut ingestion_party = None;
         if let Some(chunk_binding) = request.ingestion {
@@ -1899,37 +1895,8 @@ impl MutationTransaction {
                     replayed: true,
                 });
             }
-            if !run.active_binding_matches(
-                &self.expected.package_digest,
-                &self.expected.schema_fingerprint,
-            ) {
-                let (refusal, blocked_record) = self
-                    .block_ingestion_run(
-                        transaction.transaction(),
-                        &run,
-                        chunk_binding.chunk_index,
-                        crate::ingestion_store::IngestionBlockedReason::ActivePackageChanged,
-                        ingestion_party.as_ref(),
-                        &request.correlation,
-                    )
-                    .await?;
-                // The blocked marking must outlive the refusal, so the refusal
-                // returns only after an explicit commit and the blocked audit
-                // entry it earned.
-                transaction
-                    .commit()
-                    .await
-                    .map_err(|_| MutationError::Unavailable)?;
-                if let Some(record) = blocked_record {
-                    crate::ingestion_store::append_run_audit(&self.audit, record)
-                        .await
-                        .map_err(|_| MutationError::Unavailable)?;
-                }
-                return Err(MutationError::IngestionRefusal(refusal));
-            }
             // An `import` run commits a chunk only while the authority it
-            // consumes is open, unexpired, opened under the active package,
-            // and has room for the chunk. The authority row lock taken here
+            // consumes is open, unexpired, and has room for the chunk. The authority row lock taken here
             // is held to the chunk commit, which counts the chunk against it,
             // so a concurrent close waits for this chunk and stops the next.
             // A run no longer stored open is answered by the window check
@@ -1956,7 +1923,6 @@ impl MutationTransaction {
                             transaction.transaction(),
                             &run,
                             chunk_binding.chunk_index,
-                            crate::ingestion_store::IngestionBlockedReason::ImportAuthorityClosed,
                             ingestion_party.as_ref(),
                             &request.correlation,
                         )

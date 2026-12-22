@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Proves an `import` grant loads records only inside an operator-opened
 //! import authority: run creation and every chunk are admitted against an
-//! open authority for the same entity and profile, under the active package,
-//! before its expiry, within its volume, and for a pinned input when inputs
+//! open authority for the same entity and profile, under the contract it was
+//! opened for, before its expiry, within its volume, and for a pinned input when inputs
 //! are pinned. Every authority transition leaves one audit record.
 
 #![cfg(all(feature = "postgres-test", feature = "tooling"))]
@@ -41,9 +41,9 @@ use registry_breg::package::{
 };
 use registry_breg::postgres::{
     initialize_compiled_registry_state_for_test, install_compiled_schema,
-    managed_schema_fingerprint, ExpectedManagedCatalog, ExpectedRegistryIdentity,
-    PostgresRecordMutationService, PostgresRecordReadService, RegistryLockKey,
-    RegistryStateTestIdentity,
+    managed_schema_fingerprint, settle_import_work_for_test, ExpectedManagedCatalog,
+    ExpectedRegistryIdentity, PostgresRecordMutationService, PostgresRecordReadService,
+    RegistryLockKey, RegistryStateTestIdentity,
 };
 use registry_breg::CompiledRegistry;
 use registry_platform_audit::AuditProfile;
@@ -113,18 +113,43 @@ fn compiled_registry() -> CompiledRegistry {
 }
 
 async fn activation_packages() -> (VerifiedPackage, VerifiedPackage) {
+    activation_packages_with(|successor| {
+        successor["recordTypes"]["widget"]["fields"]
+            .as_array_mut()
+            .expect("widget fields are an array")
+            .push(json!({
+                "id":"note", "type":"string", "maximumLength":64,
+                "classification":"public"
+            }));
+    })
+    .await
+}
+
+/// Successor packages that change no rule of an import: another Record type
+/// gains a field, and the imported one other labels.
+async fn unchanged_import_packages() -> (VerifiedPackage, VerifiedPackage) {
+    activation_packages_with(|successor| {
+        successor["recordTypes"]["widget"]["label"] = json!("Registered widget");
+        successor["recordTypes"]["ledger"]["fields"]
+            .as_array_mut()
+            .expect("ledger fields are an array")
+            .push(json!({
+                "id":"note", "type":"string", "maximumLength":64,
+                "classification":"public"
+            }));
+    })
+    .await
+}
+
+async fn activation_packages_with(
+    change: impl FnOnce(&mut Value),
+) -> (VerifiedPackage, VerifiedPackage) {
     let mut initial_source: Value = serde_json::from_str(FIXTURE).expect("fixture JSON parses");
     initial_source["package"] = json!({"sourceRevision":"import-authority-fixture"});
     let initial = activation_package(&initial_source, None).await;
 
     let mut successor_source = initial_source;
-    successor_source["recordTypes"]["widget"]["fields"]
-        .as_array_mut()
-        .expect("widget fields are an array")
-        .push(json!({
-            "id":"note", "type":"string", "maximumLength":64,
-            "classification":"public"
-        }));
+    change(&mut successor_source);
     let successor = activation_package(
         &successor_source,
         Some((initial.registry(), initial.package_digest())),
@@ -299,6 +324,84 @@ impl Harness {
         }
     }
 
+    /// The harness over a database `initial` was really applied to.
+    async fn activated(initial: &VerifiedPackage) -> Self {
+        let database = TestDatabase::create(8).await;
+        let active = apply_verified_package(activation_request(
+            &database,
+            initial,
+            ApplyPrecondition::InitialActivation,
+            false,
+        ))
+        .await
+        .expect("initial package activates");
+        let registry = Arc::new(initial.registry().clone());
+        let lock_key = RegistryLockKey::derive(PACKAGE_ID)
+            .expect("lock key derives")
+            .for_posture(initial.posture());
+        let audit_profile = AuditProfile::production_from_secret_bytes(vec![0x7c; 32].into())
+            .expect("test owns a keyed audit profile");
+        let app = build_router(
+            &database,
+            registry.clone(),
+            active.clone(),
+            lock_key,
+            audit_profile.clone(),
+        );
+        Self {
+            database,
+            registry,
+            identity: active,
+            lock_key,
+            audit_profile,
+            app,
+        }
+    }
+
+    /// Apply `successor` over the serving package and answer the harness a
+    /// restarted process serves it through.
+    async fn apply(self, successor: &VerifiedPackage) -> Self {
+        let identity = apply_verified_package(activation_request(
+            &self.database,
+            successor,
+            ApplyPrecondition::Successor {
+                current: &self.identity,
+            },
+            false,
+        ))
+        .await
+        .expect("successor package activates");
+        let registry = Arc::new(successor.registry().clone());
+        let app = build_router(
+            &self.database,
+            registry.clone(),
+            identity.clone(),
+            self.lock_key,
+            self.audit_profile.clone(),
+        );
+        Self {
+            registry,
+            identity,
+            app,
+            ..self
+        }
+    }
+
+    async fn run_state(&self, run_id: &str) -> (String, Option<String>, i64) {
+        let row = self
+            .database
+            .admin
+            .query_one(
+                "SELECT status, blocked_reason, committed_items
+                   FROM registry_internal.registry_ingestion_runs
+                  WHERE run_id = $1",
+                &[&Uuid::parse_str(run_id).expect("run id")],
+            )
+            .await
+            .expect("administrator reads the run");
+        (row.get(0), row.get(1), row.get(2))
+    }
+
     fn operator(&self) -> ImportAuthorityOperatorService {
         self.operator_under(&self.identity)
     }
@@ -398,9 +501,12 @@ impl Harness {
             .expect("the operator closes the authority")
     }
 
-    /// Activate a successor revision of the same package, as `bregctl apply`
-    /// would, and answer the HTTP surface a restarted process serves under it.
-    async fn activate_successor(&self) -> (axum::Router, ExpectedRegistryIdentity) {
+    /// Activate a successor that serves `registry`, as `bregctl apply` would,
+    /// and answer the HTTP surface a restarted process serves under it.
+    async fn activate_successor(
+        &self,
+        registry: Arc<CompiledRegistry>,
+    ) -> (axum::Router, ExpectedRegistryIdentity) {
         let successor = ExpectedRegistryIdentity {
             package_digest: registry_breg::postgres::test_package_digest(SUCCESSOR_REVISION),
             activation_id: registry_breg::postgres::test_activation_id(SUCCESSOR_REVISION),
@@ -418,9 +524,18 @@ impl Harness {
             .await
             .expect("successor revision activates");
         assert_eq!(changed, 1);
+        let (mut admin, admin_task) = self.database.connect_admin().await;
+        let audit = self.database.audit(self.audit_profile.clone());
+        for entry in settle_import_work_for_test(&mut admin, &registry, &successor)
+            .await
+            .expect("the activation settles import work")
+        {
+            audit.append(entry).await.expect("the entry is accepted");
+        }
+        admin_task.abort();
         let app = build_router(
             &self.database,
-            self.registry.clone(),
+            registry,
             successor.clone(),
             self.lock_key,
             self.audit_profile.clone(),
@@ -1141,10 +1256,14 @@ async fn an_expired_authority_admits_no_run_and_records_one_expiry() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_successor_package_supersedes_an_open_authority() {
+async fn a_successor_that_changes_a_rule_supersedes_an_open_authority() {
     let harness = Harness::create().await;
     let authority = harness.open("widget", "loader", 10, &[]).await;
-    let (successor_app, successor) = harness.activate_successor().await;
+    let changed = FIXTURE.replacen(r#""maximumLength":128"#, r#""maximumLength":129"#, 1);
+    let changed = parse_project_json(changed.as_bytes()).expect("changed fixture parses");
+    let changed = compile_project(&changed, &[], CompileProfile::Authoring)
+        .expect("changed fixture compiles");
+    let (successor_app, successor) = harness.activate_successor(Arc::new(changed)).await;
     let before = harness.run_count().await;
     let response = harness
         .create_run(
@@ -1832,39 +1951,162 @@ async fn concurrent_import_run_admissions_under_one_authority_admit_exactly_one(
     assert_eq!(harness.run_count().await, 1);
 }
 
+/// An import that spans an activation changing none of its rules finishes:
+/// the operator's authority keeps its volume and its expiry, and the run
+/// takes its next chunk through the restarted process.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_import_spans_an_activation_that_changes_none_of_its_rules() {
+    let (initial, successor) = unchanged_import_packages().await;
+    let harness = Harness::activated(&initial).await;
+    let authority = harness.open("widget", "loader", 6, &[]).await;
+    let load = plan("spanning", 6);
+    let run = harness
+        .created_run_for_active_package("widgets", "loader", &load)
+        .await;
+    harness.committed_chunk(&run, &load, 0).await;
+
+    let harness = harness.apply(&successor).await;
+    assert_eq!(harness.run_state(&run).await, ("open".to_owned(), None, 3));
+    assert_eq!(
+        harness.authority(authority.authority_id).await,
+        ("open".to_owned(), 3)
+    );
+    harness.committed_chunk(&run, &load, 1).await;
+    assert_eq!(
+        harness.run_state(&run).await,
+        ("complete".to_owned(), None, 6)
+    );
+    assert_eq!(
+        harness.authority(authority.authority_id).await,
+        ("exhausted".to_owned(), 6)
+    );
+    // The chunk committed before the activation still answers its retry.
+    harness.committed_chunk(&run, &load, 0).await;
+    assert_eq!(harness.widget_count().await, 6);
+    harness.database.cleanup().await;
+}
+
+/// An activation that changes a rule of the import ends it with a reason: the
+/// authority is superseded, the run is blocked, both in the activation and in
+/// its audit, and only a newly opened authority admits more work.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_activation_that_changes_an_import_rule_blocks_the_run() {
+    let (initial, successor) = activation_packages().await;
+    let harness = Harness::activated(&initial).await;
+    let authority = harness.open("widget", "loader", 9, &[]).await;
+    let load = plan("changed", 6);
+    let run = harness
+        .created_run_for_active_package("widgets", "loader", &load)
+        .await;
+    harness.committed_chunk(&run, &load, 0).await;
+
+    let harness = harness.apply(&successor).await;
+    assert_eq!(
+        harness.run_state(&run).await,
+        (
+            "blocked".to_owned(),
+            Some("active_package_changed".to_owned()),
+            3
+        )
+    );
+    assert_eq!(
+        harness.authority(authority.authority_id).await,
+        ("superseded".to_owned(), 3)
+    );
+    let entries = harness.database.activation_audit_entries();
+    let blocked = entries
+        .iter()
+        .find(|entry| entry["record"]["runId"] == run.as_str())
+        .expect("the activation records the run it blocked");
+    assert_eq!(blocked["record"]["outcome"], "blocked");
+    assert_eq!(blocked["record"]["blockedReason"], "active_package_changed");
+    assert!(entries.iter().any(|entry| {
+        entry["record"]["authorityId"] == authority.authority_id.to_string()
+            && entry["record"]["transition"] == "superseded"
+    }));
+
+    let refused = harness.submit("widgets", "loader", &run, &load, 1).await;
+    assert_eq!(refused.status(), StatusCode::CONFLICT);
+    assert_eq!(body_json(refused).await["code"], "ingestion.run-blocked");
+    assert_eq!(harness.widget_count().await, 3);
+    let later = plan("later", 3);
+    let refused = harness
+        .create_run_for_package_digest(
+            &harness.app,
+            "widgets",
+            "loader",
+            &later,
+            &harness.identity.package_digest,
+        )
+        .await;
+    assert_eq!(refused.status(), StatusCode::PRECONDITION_FAILED);
+    harness.open("widget", "loader", 3, &[]).await;
+    harness
+        .created_run_for_active_package("widgets", "loader", &later)
+        .await;
+    harness.database.cleanup().await;
+}
+
+/// The protection of a restored copy does not rest on the activation: a copy
+/// that activates an unchanged package still admits no import, and adopting
+/// it supersedes the authority it carried.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unchanged_activation_in_a_restored_copy_revives_no_import() {
+    let (initial, successor) = unchanged_import_packages().await;
+    let harness = Harness::activated(&initial).await;
+    let authority = harness.open("widget", "loader", 6, &[]).await;
+    let load = plan("restored", 6);
+    let run = harness
+        .created_run_for_active_package("widgets", "loader", &load)
+        .await;
+    harness.committed_chunk(&run, &load, 0).await;
+    harness.simulate_restored_copy().await;
+
+    let harness = harness.apply(&successor).await;
+    let claimed: i64 = harness
+        .database
+        .admin
+        .query_one(
+            "SELECT database_oid::bigint FROM registry_internal.registry_state WHERE singleton",
+            &[],
+        )
+        .await
+        .expect("administrator reads the claim")
+        .get(0);
+    assert_eq!(
+        claimed, 1,
+        "the activation claims nothing, so the copy refuses to serve"
+    );
+
+    let adoption = harness
+        .claims()
+        .adopt()
+        .await
+        .expect("the operator adopts the copy");
+    assert_eq!(
+        adoption.superseded_import_authorities,
+        [authority.authority_id]
+    );
+    let refused = harness.submit("widgets", "loader", &run, &load, 1).await;
+    assert_eq!(refused.status(), StatusCode::CONFLICT);
+    assert_eq!(body_json(refused).await["code"], "ingestion.run-blocked");
+    assert_eq!(
+        harness.run_state(&run).await,
+        (
+            "blocked".to_owned(),
+            Some("import_authority_closed".to_owned()),
+            3
+        )
+    );
+    assert_eq!(harness.widget_count().await, 3);
+    harness.database.cleanup().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn plan_and_apply_refuse_legacy_run_conflicts_before_maintenance_until_owner_recovery() {
     let (initial, successor) = activation_packages().await;
-    let database = TestDatabase::create(8).await;
-    let active = apply_verified_package(activation_request(
-        &database,
-        &initial,
-        ApplyPrecondition::InitialActivation,
-        false,
-    ))
-    .await
-    .expect("initial package activates");
-    let registry = Arc::new(initial.registry().clone());
-    let lock_key = RegistryLockKey::derive(PACKAGE_ID)
-        .expect("lock key derives")
-        .for_posture(initial.posture());
-    let audit_profile = AuditProfile::production_from_secret_bytes(vec![0x7c; 32].into())
-        .expect("test owns a keyed audit profile");
-    let app = build_router(
-        &database,
-        registry.clone(),
-        active.clone(),
-        lock_key,
-        audit_profile.clone(),
-    );
-    let harness = Harness {
-        database,
-        registry,
-        identity: active.clone(),
-        lock_key,
-        audit_profile,
-        app,
-    };
+    let harness = Harness::activated(&initial).await;
+    let active = harness.identity.clone();
     harness.open("widget", "loader", 9, &[]).await;
     let load = plan("legacy-conflict", 6);
     let retained = harness
@@ -2014,36 +2256,8 @@ async fn plan_and_apply_refuse_legacy_run_conflicts_before_maintenance_until_own
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn exact_target_recovery_ignores_conflicts_discovered_after_maintenance_started() {
     let (initial, successor) = activation_packages().await;
-    let database = TestDatabase::create(8).await;
-    let active = apply_verified_package(activation_request(
-        &database,
-        &initial,
-        ApplyPrecondition::InitialActivation,
-        false,
-    ))
-    .await
-    .expect("initial package activates");
-    let registry = Arc::new(initial.registry().clone());
-    let lock_key = RegistryLockKey::derive(PACKAGE_ID)
-        .expect("lock key derives")
-        .for_posture(initial.posture());
-    let audit_profile = AuditProfile::production_from_secret_bytes(vec![0x7c; 32].into())
-        .expect("test owns a keyed audit profile");
-    let app = build_router(
-        &database,
-        registry.clone(),
-        active.clone(),
-        lock_key,
-        audit_profile.clone(),
-    );
-    let harness = Harness {
-        database,
-        registry,
-        identity: active.clone(),
-        lock_key,
-        audit_profile,
-        app,
-    };
+    let harness = Harness::activated(&initial).await;
+    let active = harness.identity.clone();
     harness.open("widget", "loader", 9, &[]).await;
     let load = plan("resume-conflict", 6);
     let retained = harness
@@ -2101,38 +2315,10 @@ async fn exact_target_recovery_ignores_conflicts_discovered_after_maintenance_st
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn non_live_authority_run_conflicts_do_not_block_a_successor() {
-    for authority_state in ["expired", "stale", "terminal"] {
+    for authority_state in ["expired", "terminal"] {
         let (initial, successor) = activation_packages().await;
-        let database = TestDatabase::create(8).await;
-        let active = apply_verified_package(activation_request(
-            &database,
-            &initial,
-            ApplyPrecondition::InitialActivation,
-            false,
-        ))
-        .await
-        .expect("initial package activates");
-        let registry = Arc::new(initial.registry().clone());
-        let lock_key = RegistryLockKey::derive(PACKAGE_ID)
-            .expect("lock key derives")
-            .for_posture(initial.posture());
-        let audit_profile = AuditProfile::production_from_secret_bytes(vec![0x7c; 32].into())
-            .expect("test owns a keyed audit profile");
-        let app = build_router(
-            &database,
-            registry.clone(),
-            active.clone(),
-            lock_key,
-            audit_profile.clone(),
-        );
-        let harness = Harness {
-            database,
-            registry,
-            identity: active.clone(),
-            lock_key,
-            audit_profile,
-            app,
-        };
+        let harness = Harness::activated(&initial).await;
+        let active = harness.identity.clone();
         let authority = harness.open("widget", "loader", 9, &[]).await;
         let load = plan(&format!("{authority_state}-conflict"), 6);
         let retained = harness
@@ -2153,19 +2339,6 @@ async fn non_live_authority_run_conflicts_do_not_block_a_successor() {
                     )
                     .await
                     .expect("legacy authority is expired but not yet settled");
-            }
-            "stale" => {
-                harness
-                    .database
-                    .admin
-                    .execute(
-                        "UPDATE registry_internal.registry_import_authorities
-                            SET activation_id = $2
-                          WHERE authority_id = $1",
-                        &[&authority.authority_id, &Uuid::new_v4()],
-                    )
-                    .await
-                    .expect("legacy authority belongs to a retired activation");
             }
             "terminal" => {
                 harness

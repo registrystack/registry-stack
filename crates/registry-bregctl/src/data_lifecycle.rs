@@ -270,6 +270,16 @@ struct ImportState {
     run_id: String,
 }
 
+impl ImportState {
+    /// The package revision and schema fingerprint the run was planned
+    /// against. The service blocks a run whose rules an activation changed,
+    /// so a run it keeps open resumes under this binding although the
+    /// package at hand is a later one.
+    fn planned_binding(&self) -> (&str, &str) {
+        (&self.package_revision, &self.schema_fingerprint)
+    }
+}
+
 pub(crate) fn validate_import(
     request: DataValidateRequest<'_>,
 ) -> Result<DataValidateOutcome, DataLifecycleError> {
@@ -638,7 +648,7 @@ fn expected_ingestion_commitment(
 fn validate_ingestion_run(
     run: &BRegIngestionRun,
     plan: &DataImportPlan,
-    inspected: &InspectedDataPackage,
+    (package_revision, schema_fingerprint): (&str, &str),
     input: &[u8],
 ) -> Result<(), DataLifecycleError> {
     let chunk_count = u64::try_from(plan.chunks().len())
@@ -647,8 +657,8 @@ fn validate_ingestion_run(
         expected_ingestion_commitment(plan, input, run.next_chunk_index())?;
     if run.record_type() != plan.entity_id()
         || run.profile_id() != plan.profile_id()
-        || run.package_revision() != inspected.package_revision
-        || run.schema_fingerprint() != inspected.schema_fingerprint
+        || run.package_revision() != package_revision
+        || run.schema_fingerprint() != schema_fingerprint
         || run.operation() != ingestion_operation(plan.operation())
         || run.input_digest() != plan.input_digest()
         || run.input_length() != plan.input_length()
@@ -670,7 +680,6 @@ fn validate_ingestion_run(
 /// a local file that lags or leads it is replaced, never trusted.
 fn checkpoint_committed_to(
     plan: &DataImportPlan,
-    inspected: &InspectedDataPackage,
     state: &ImportState,
     next_chunk_index: u64,
 ) -> Result<DataImportCheckpoint, DataLifecycleError> {
@@ -679,13 +688,13 @@ fn checkpoint_committed_to(
     if next_chunk_index > chunk_count {
         return Err(DataLifecycleError::Data(DataError::InvalidResponse));
     }
-    let mut checkpoint = start_checkpoint_from_state(plan, inspected, state)?;
+    let mut checkpoint = start_checkpoint_from_state(plan, state)?;
     for chunk_index in 0..next_chunk_index {
         checkpoint
             .commit_chunk(
                 plan,
-                &inspected.package_revision,
-                &inspected.schema_fingerprint,
+                &state.package_revision,
+                &state.schema_fingerprint,
                 chunk_index,
                 &state.import_id,
             )
@@ -720,15 +729,10 @@ fn load_or_start_ingestion(
         }
         return start_new_ingestion(drive, destinations);
     }
-    let state = read_import_state(
-        &destinations.state,
-        &destinations.state_file,
-        drive.plan,
-        drive.inspected,
-    )?;
+    let state = read_import_state(&destinations.state, &destinations.state_file, drive.plan)?;
     let run_id = parse_ingestion_run_id(&state)?;
     let run = drive.read_run(run_id)?;
-    validate_ingestion_run(&run, drive.plan, drive.inspected, drive.input)?;
+    validate_ingestion_run(&run, drive.plan, state.planned_binding(), drive.input)?;
     let checkpoint = if checkpoint_exists {
         let bytes = read_bounded_entry(&destinations.checkpoint, MAX_CHECKPOINT_BYTES)
             .map_err(|_| DataLifecycleError::Checkpoint)?;
@@ -736,14 +740,14 @@ fn load_or_start_ingestion(
             &destinations.checkpoint_file,
             &bytes,
             drive.plan,
-            &drive.inspected.package_revision,
-            &drive.inspected.schema_fingerprint,
+            &state.package_revision,
+            &state.schema_fingerprint,
             &state.import_id,
         )
         .map_err(DataLifecycleError::Data)?;
-        checkpoint_committed_to(drive.plan, drive.inspected, &state, run.next_chunk_index())?
+        checkpoint_committed_to(drive.plan, &state, run.next_chunk_index())?
     } else {
-        checkpoint_committed_to(drive.plan, drive.inspected, &state, run.next_chunk_index())?
+        checkpoint_committed_to(drive.plan, &state, run.next_chunk_index())?
     };
     // The rebuilt checkpoint is what the server's boundary says, so publish it
     // now: the file pair agrees with the run even when no chunk follows this
@@ -776,7 +780,11 @@ fn start_new_ingestion(
 ) -> Result<StartedIngestion, DataLifecycleError> {
     let request = announce_ingestion_run(drive.plan, drive.inspected)?;
     let run = drive.create_run(&request)?;
-    validate_ingestion_run(&run, drive.plan, drive.inspected, drive.input)?;
+    let binding = (
+        drive.inspected.package_revision.as_str(),
+        drive.inspected.schema_fingerprint.as_str(),
+    );
+    validate_ingestion_run(&run, drive.plan, binding, drive.input)?;
     if run.status() != BRegIngestionRunStatus::Open || run.next_chunk_index() != 0 {
         return Err(DataLifecycleError::Data(DataError::InvalidResponse));
     }
@@ -848,7 +856,9 @@ fn submit_ingestion_chunks(
                 validate_ingestion_receipt(submission.receipt(), &chunk)?;
                 RecoveredSubmission::Answered(submission.run().clone())
             }
-            Err(error) => recover_lost_submission(drive, run_id, chunk_index, &chunk, error)?,
+            Err(error) => {
+                recover_lost_submission(drive, &started.state, chunk_index, &chunk, error)?
+            }
         };
         let run = match recovered {
             RecoveredSubmission::Answered(run) => run,
@@ -872,11 +882,12 @@ fn submit_ingestion_chunks(
 /// sent as a different chunk than the run names.
 fn recover_lost_submission(
     drive: &IngestionDrive<'_>,
-    run_id: Uuid,
+    state: &ImportState,
     chunk_index: u64,
     chunk: &BRegIngestionChunk,
     error: BaseRegistryClientError,
 ) -> Result<RecoveredSubmission, DataLifecycleError> {
+    let run_id = parse_ingestion_run_id(state)?;
     // A transport failure and a service-unavailable answer both leave the
     // chunk's commit state unknown: the service may have committed before
     // the answer was lost. A run-not-open refusal likewise means the next
@@ -907,7 +918,7 @@ fn recover_lost_submission(
         return Err(map_ingestion_client_error(error));
     }
     let run = drive.read_run(run_id)?;
-    validate_ingestion_run(&run, drive.plan, drive.inspected, drive.input)?;
+    validate_ingestion_run(&run, drive.plan, state.planned_binding(), drive.input)?;
     if run.status() == BRegIngestionRunStatus::Open && run.next_chunk_index() == chunk_index {
         let replayed = drive
             .submit_chunk(run_id, chunk)
@@ -960,13 +971,14 @@ fn adopt_ingestion_run(
     started: &mut StartedIngestion,
     run: BRegIngestionRun,
 ) -> Result<(), DataLifecycleError> {
-    validate_ingestion_run(&run, drive.plan, drive.inspected, drive.input)?;
-    started.checkpoint = checkpoint_committed_to(
+    validate_ingestion_run(
+        &run,
         drive.plan,
-        drive.inspected,
-        &started.state,
-        run.next_chunk_index(),
+        started.state.planned_binding(),
+        drive.input,
     )?;
+    started.checkpoint =
+        checkpoint_committed_to(drive.plan, &started.state, run.next_chunk_index())?;
     publish_import_checkpoint(&started.destinations.checkpoint, &started.checkpoint)?;
     started.run = run;
     Ok(())
@@ -976,8 +988,8 @@ fn adopt_ingestion_run(
 /// record the whole run maintained.
 fn ingestion_outcome(drive: &IngestionDrive<'_>, started: &StartedIngestion) -> DataImportOutcome {
     DataImportOutcome {
-        package_revision: drive.inspected.package_revision.clone(),
-        schema_fingerprint: drive.inspected.schema_fingerprint.clone(),
+        package_revision: started.state.package_revision.clone(),
+        schema_fingerprint: started.state.schema_fingerprint.clone(),
         entity_id: drive.plan.entity_id().to_owned(),
         profile_id: drive.plan.profile_id().to_owned(),
         operation: drive.plan.operation(),
@@ -1431,13 +1443,12 @@ fn canonical_import_state(state: &ImportState) -> Result<Vec<u8>, DataLifecycleE
 
 fn start_checkpoint_from_state(
     plan: &DataImportPlan,
-    inspected: &InspectedDataPackage,
     state: &ImportState,
 ) -> Result<DataImportCheckpoint, DataLifecycleError> {
     DataImportCheckpoint::start_with_import_id(
         plan,
-        &inspected.package_revision,
-        &inspected.schema_fingerprint,
+        &state.package_revision,
+        &state.schema_fingerprint,
         &state.import_id,
     )
     .map_err(DataLifecycleError::Data)
@@ -1449,7 +1460,6 @@ fn read_import_state(
     entry: &SafeEntry,
     file: &str,
     plan: &DataImportPlan,
-    inspected: &InspectedDataPackage,
 ) -> Result<ImportState, DataLifecycleError> {
     let bytes = read_bounded_entry(entry, MAX_CHECKPOINT_BYTES)
         .map_err(|_| DataLifecycleError::Checkpoint)?;
@@ -1457,9 +1467,7 @@ fn read_import_state(
         .decode::<ImportState>(&bytes, &Expect::one(&IMPORT_STATE_FORMAT))
         .map_err(DataLifecycleError::ImportStateDocument)?
         .value;
-    if state.package_revision != inspected.package_revision
-        || state.schema_fingerprint != inspected.schema_fingerprint
-        || state.entity_id != plan.entity_id()
+    if state.entity_id != plan.entity_id()
         || state.operation != plan.operation()
         || state.profile_id != plan.profile_id()
         || state.input_digest != plan.input_digest()
@@ -3425,6 +3433,56 @@ mod tests {
         fs::remove_dir_all(directory).unwrap();
     }
 
+    /// The run outlives an activation that changes none of its rules, and by
+    /// then the operator holds the later package. The state file still names
+    /// the package the run was planned against, and the service decides
+    /// whether the run continues.
+    #[test]
+    fn a_rerun_from_a_later_package_continues_the_named_run() {
+        let input = import_input();
+        let (plan, inspected) = import_plan_and_inspected(&input);
+        let directory = test_directory("ingestion-later-package");
+        let checkpoint_path = directory.join("import.checkpoint.json");
+        staged_import(&plan, &inspected, &checkpoint_path, Some(1));
+        let later = InspectedDataPackage {
+            package_revision: format!("sha256:{}", "9".repeat(64)),
+            schema_fingerprint: format!("sha256:{}", "8".repeat(64)),
+            registry: compiled(),
+        };
+        for (status, continues) in [("blocked", false), ("open", true)] {
+            let mut exchanges = vec![ScriptedExchange::Respond(ingestion_run_response(
+                200, "OK", &plan, &input, 1, status,
+            ))];
+            if continues {
+                exchanges.push(ScriptedExchange::Respond(ingestion_submission_response(
+                    &plan, &input, 1, false, "complete",
+                )));
+            }
+            let (address, handle) = spawn_scripted_server(exchanges);
+            let base = parse_breg_url(&format!("http://{address}")).unwrap();
+            let client =
+                ingestion_client(&base, "TEST-TOKEN", PeerPolicy::RefuseDevelopmentPeer).unwrap();
+            let drive = ingestion_drive(&plan, &later, &input, &client);
+            let destinations = ImportDestinations::resolve(&checkpoint_path).unwrap();
+            let mut started = load_or_start_ingestion(&drive, destinations).unwrap();
+            let outcome = submit_ingestion_chunks(&drive, &mut started, None);
+            handle.join().unwrap();
+            if continues {
+                let outcome = outcome.unwrap();
+                assert!(outcome.complete);
+                assert_eq!(outcome.package_revision, inspected.package_revision);
+            } else {
+                assert!(matches!(
+                    outcome,
+                    Err(DataLifecycleError::ImportRunBlocked(Some(
+                        BRegIngestionBlockedReason::ActivePackageChanged
+                    )))
+                ));
+            }
+        }
+        fs::remove_dir_all(directory).unwrap();
+    }
+
     #[test]
     fn a_lost_chunk_answer_replays_the_exact_chunk_bytes() {
         let input = import_input();
@@ -3637,7 +3695,7 @@ mod tests {
     #[test]
     fn a_state_file_an_earlier_bregctl_wrote_is_refused_by_its_retired_header() {
         let input = import_input();
-        let (plan, inspected) = import_plan_and_inspected(&input);
+        let (plan, _) = import_plan_and_inspected(&input);
         let directory = test_directory("ingestion-retired-sidecar");
         let checkpoint_path = directory.join("import.checkpoint.json");
         let state_path = import_state_path(&checkpoint_path);
@@ -3660,12 +3718,12 @@ mod tests {
                 "runId": RUN_ID,
             });
             fs::write(&state_path, canonicalize_json(&earlier).unwrap()).unwrap();
-            let error = read_import_state(&state_entry, &state_file, &plan, &inspected)
+            let error = read_import_state(&state_entry, &state_file, &plan)
                 .expect_err("an earlier header is refused");
             assert_state_refused_with(&error, code);
         }
         let DataLifecycleError::ImportStateDocument(report) =
-            read_import_state(&state_entry, &state_file, &plan, &inspected).unwrap_err()
+            read_import_state(&state_entry, &state_file, &plan).unwrap_err()
         else {
             unreachable!("the loop asserted a document refusal");
         };
@@ -4833,7 +4891,6 @@ mod tests {
             &resolve_write_destination(&state_path).unwrap(),
             &state_path.display().to_string(),
             &plan,
-            &inspected,
         )
         .unwrap();
         assert_eq!(state.run_id, RUN_ID);
@@ -5230,11 +5287,6 @@ mod tests {
             input,
         )
         .unwrap();
-        let inspected = InspectedDataPackage {
-            package_revision: PACKAGE.to_owned(),
-            schema_fingerprint: SCHEMA.to_owned(),
-            registry: compiled(),
-        };
         let directory = std::env::current_dir()
             .unwrap()
             .join(format!(".bregctl-data-test-{}", std::process::id()));
@@ -5259,7 +5311,7 @@ mod tests {
 
         let state_entry = resolve_write_destination(&state_path).unwrap();
         let state_file = state_path.display().to_string();
-        let error = read_import_state(&state_entry, &state_file, &plan, &inspected).unwrap_err();
+        let error = read_import_state(&state_entry, &state_file, &plan).unwrap_err();
         let DataLifecycleError::ImportStateDocument(report) = &error else {
             panic!("an unknown state member is a document refusal");
         };
@@ -5282,7 +5334,7 @@ mod tests {
         changed["profileId"] = json!("other-profile-canary");
         fs::write(&state_path, canonicalize_json(&changed).unwrap()).unwrap();
         assert!(matches!(
-            read_import_state(&state_entry, &state_file, &plan, &inspected),
+            read_import_state(&state_entry, &state_file, &plan),
             Err(DataLifecycleError::Checkpoint)
         ));
         fs::remove_dir_all(directory).unwrap();
