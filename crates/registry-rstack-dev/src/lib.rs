@@ -478,49 +478,57 @@ fn recorded_processes(root: &Path) -> Value {
         .unwrap_or_else(|| json!([]))
 }
 
-/// The database label and spatial flag of each database the run's plan
-/// provisions.
-fn provisioned_labels(root: &Path) -> Result<Vec<(String, bool)>> {
+/// Each database the run's plan provisions.
+fn provisioned_databases(root: &Path) -> Result<Vec<database::RunDatabase>> {
     let input = captured_input(root)?;
-    let mut labels = Vec::new();
+    let mut databases = Vec::new();
     for entry in &input.plan.products {
         match entry.product {
             Product::Breg => {
-                let spatial = input
-                    .breg_authority_for(entry)
-                    .is_some_and(|authority| authority.requires_postgis);
-                labels.push((entry.database_label(true), spatial));
-                labels.push((entry.database_label(false), spatial));
+                let authority = input.breg_authority_for(entry);
+                for rehearsal in [true, false] {
+                    databases.push(database::RunDatabase {
+                        label: entry.database_label(rehearsal),
+                        spatial: authority.is_some_and(|authority| authority.requires_postgis),
+                        access_profiles: Some(
+                            authority
+                                .map(|authority| authority.access_profiles.clone())
+                                .unwrap_or_default(),
+                        ),
+                    });
+                }
             }
-            product if product.needs_database() => {
-                labels.push((entry.database_label(false), false))
-            }
+            product if product.needs_database() => databases.push(
+                database::RunDatabase::without_policy_roles(entry.database_label(false)),
+            ),
             _ => {}
         }
     }
     if input.session_binary.is_some() {
-        labels.push((database::SESSION_LABEL.to_owned(), false));
+        databases.push(database::RunDatabase::without_policy_roles(
+            database::SESSION_LABEL,
+        ));
     }
-    Ok(labels)
+    Ok(databases)
 }
 
 /// The names of each database a lost managed run created for itself alone.
 /// The kept volume retains the others.
 fn per_run_object_names(root: &Path, run_id: &str) -> Result<Vec<Vec<String>>> {
-    provisioned_labels(root)?
-        .into_iter()
-        .filter(|(label, _)| database::is_rehearsal_label(label))
-        .map(|(label, spatial)| database::run_object_names(run_id, &label, spatial))
+    provisioned_databases(root)?
+        .iter()
+        .filter(|provisioned| database::is_rehearsal_label(&provisioned.label))
+        .map(|provisioned| database::run_object_names(run_id, provisioned))
         .collect()
 }
 
 fn provisioned_objects(root: &Path, run_id: &str) -> Result<Vec<Value>> {
-    provisioned_labels(root)?
-        .into_iter()
-        .map(|(label, spatial)| {
-            let mut names = database::run_object_names(run_id, &label, spatial)?;
+    provisioned_databases(root)?
+        .iter()
+        .map(|provisioned| {
+            let mut names = database::run_object_names(run_id, provisioned)?;
             let database = names.pop().context("run has no database name")?;
-            Ok(json!({"label": label, "database": database, "roles": names}))
+            Ok(json!({"label": provisioned.label, "database": database, "roles": names}))
         })
         .collect()
 }
@@ -3682,8 +3690,8 @@ fn recover_run(run_id: &str) -> Result<Value> {
         let stopped_groups = recovery::wait_for_guards(&root)?;
         let mut dropped = Vec::new();
         if let Some(database) = database.as_mut() {
-            for (label, spatial) in provisioned_labels(&root)? {
-                database.adopt(&label, spatial)?;
+            for provisioned in provisioned_databases(&root)? {
+                database.adopt(&provisioned)?;
             }
             dropped = database.pending_names();
             database.cleanup()?;
@@ -5239,7 +5247,7 @@ exit {exit}
             "breg_authority": {
                 "principal": "p", "purpose": false,
                 "requires_postgis": postgis, "encrypts_fields": false,
-                "named_clients": []
+                "named_clients": [], "access_profiles": ["operator"]
             },
             "casework_principals": {},
             "binaries": {}
@@ -5934,7 +5942,11 @@ exit {exit}
             project_key(&second.canonicalize().unwrap(), scratch.path())
         );
         assert_ne!(key, project_key(&first, &second));
-        let names = database::run_object_names(&key, "coordinator", false).unwrap();
+        let names = database::run_object_names(
+            &key,
+            &database::RunDatabase::without_policy_roles("coordinator"),
+        )
+        .unwrap();
         assert!(names
             .iter()
             .all(|name| name.contains(&key) && name.len() <= 63));
@@ -6246,7 +6258,7 @@ exit {exit}
     }
 
     #[test]
-    fn provisioned_labels_follow_the_plan() {
+    fn provisioned_databases_follow_the_plan() {
         let scratch = tempfile::tempdir().unwrap();
         fake_run(
             scratch.path(),
@@ -6256,12 +6268,17 @@ exit {exit}
             ]),
             true,
         );
+        let breg = |label: &str| database::RunDatabase {
+            label: label.to_owned(),
+            spatial: true,
+            access_profiles: Some(BTreeSet::from(["operator".to_owned()])),
+        };
         assert_eq!(
-            provisioned_labels(scratch.path()).unwrap(),
+            provisioned_databases(scratch.path()).unwrap(),
             [
-                ("breg_test".to_owned(), true),
-                ("breg".to_owned(), true),
-                ("casework".to_owned(), false)
+                breg("breg_test"),
+                breg("breg"),
+                database::RunDatabase::without_policy_roles("casework")
             ]
         );
     }
@@ -6278,12 +6295,21 @@ exit {exit}
             ]),
             false,
         );
-        let breg_test = database::run_object_names(RUN_ID, "breg_test", false).unwrap();
-        let session = database::run_object_names(RUN_ID, "session", false).unwrap();
-        assert!(!provisioned_labels(root)
+        let breg_test = database::run_object_names(
+            RUN_ID,
+            &database::RunDatabase {
+                label: "breg_test".to_owned(),
+                spatial: false,
+                access_profiles: Some(BTreeSet::from(["operator".to_owned()])),
+            },
+        )
+        .unwrap();
+        assert_eq!(breg_test.len(), 8, "the rehearsal owns five policy roles");
+        let session_database = database::RunDatabase::without_policy_roles("session");
+        let session = database::run_object_names(RUN_ID, &session_database).unwrap();
+        assert!(!provisioned_databases(root)
             .unwrap()
-            .iter()
-            .any(|(label, _)| label == "session"));
+            .contains(&session_database));
         assert_eq!(
             per_run_object_names(root, RUN_ID).unwrap(),
             std::slice::from_ref(&breg_test)
@@ -6294,8 +6320,8 @@ exit {exit}
         input["session_binary"] = json!("/bin/registry-session");
         fs::write(&path, input.to_string()).unwrap();
         assert_eq!(
-            provisioned_labels(root).unwrap().last().unwrap(),
-            &("session".to_owned(), false)
+            provisioned_databases(root).unwrap().last().unwrap(),
+            &session_database
         );
         // A kept volume retains BReg and Casework. Session's database goes
         // with the lost run, as the BReg rehearsal does.

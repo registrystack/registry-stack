@@ -2,6 +2,7 @@
 
 use std::{
     cell::Cell,
+    collections::BTreeSet,
     future::Future,
     net::IpAddr,
     thread,
@@ -633,30 +634,14 @@ impl Database {
         &mut self,
         label: &str,
         requires_postgis: bool,
-        access_profiles: &std::collections::BTreeSet<String>,
+        access_profiles: &BTreeSet<String>,
     ) -> Result<DatabaseUrls> {
         let project_key = self
             .project_key
             .as_deref()
             .filter(|_| !is_rehearsal_label(label));
         let names = Names::new(project_key.unwrap_or(&self.run_id), label);
-        let mut policy_roles = Vec::new();
-        for profile in access_profiles {
-            for kind in ["record", "action", "proposal"] {
-                policy_roles.push(DerivedPolicyRole {
-                    kind: kind.to_owned(),
-                    profile_id: profile.clone(),
-                    role_name: policy_role_name_for(&names.runtime_role, kind, profile),
-                });
-            }
-        }
-        for system_profile in ["system-proposal-apply", "system-record-timer"] {
-            policy_roles.push(DerivedPolicyRole {
-                kind: "system".to_owned(),
-                profile_id: system_profile.to_owned(),
-                role_name: policy_role_name_for(&names.runtime_role, "system", system_profile),
-            });
-        }
+        let policy_roles = breg_policy_roles(&names.runtime_role, access_profiles);
         self.provision_with_policy_roles(label, true, requires_postgis, &policy_roles)
     }
 
@@ -1245,8 +1230,8 @@ impl Database {
 
     /// Take ownership of everything `provision` can create for one label, so
     /// that `cleanup` releases the objects of a run whose supervisor is lost.
-    pub(super) fn adopt(&mut self, label: &str, spatial: bool) -> Result<()> {
-        let mut names = run_object_names(&self.run_id, label, spatial)?;
+    pub(super) fn adopt(&mut self, provisioned: &RunDatabase) -> Result<()> {
+        let mut names = run_object_names(&self.run_id, provisioned)?;
         let database = names.pop().context("run has no database name")?;
         self.acquisitions
             .extend(names.into_iter().map(Acquisition::Role));
@@ -1265,16 +1250,44 @@ impl Database {
     }
 }
 
-/// Every database and role name `provision` can create for one label of a
-/// run, in creation order. Recovery after a lost supervisor uses this list,
-/// since the spatial bbox role does not carry the run id.
-pub(super) fn run_object_names(run_id: &str, label: &str, spatial: bool) -> Result<Vec<String>> {
+/// One database a run provisions, as its captured plan describes it.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct RunDatabase {
+    pub(super) label: String,
+    pub(super) spatial: bool,
+    /// The access profiles `provision_breg` derives policy roles from. `None`
+    /// for a database `provision` creates without policy roles.
+    pub(super) access_profiles: Option<BTreeSet<String>>,
+}
+
+impl RunDatabase {
+    pub(super) fn without_policy_roles(label: impl Into<String>) -> Self {
+        Self {
+            label: label.into(),
+            spatial: false,
+            access_profiles: None,
+        }
+    }
+}
+
+/// Every database and role name `provision` and `provision_breg` can create
+/// for one database of a run, in creation order. Recovery after a lost
+/// supervisor uses this list, since the spatial bbox role and the derived
+/// policy roles do not carry the run id.
+pub(super) fn run_object_names(run_id: &str, provisioned: &RunDatabase) -> Result<Vec<String>> {
     validate_run_id(run_id)?;
-    validate_label(label)?;
-    let names = Names::new(run_id, label);
+    validate_label(&provisioned.label)?;
+    let names = Names::new(run_id, &provisioned.label);
     let mut owned = vec![names.migration_role.clone(), names.runtime_role.clone()];
-    if spatial {
+    if provisioned.spatial {
         owned.push(spatial_bbox_role(&names));
+    }
+    if let Some(profiles) = &provisioned.access_profiles {
+        owned.extend(
+            breg_policy_roles(&names.runtime_role, profiles)
+                .into_iter()
+                .map(|role| role.role_name),
+        );
     }
     owned.push(names.database);
     Ok(owned)
@@ -1468,6 +1481,24 @@ fn spatial_bbox_role_for(runtime_role: &str) -> String {
         .map(|byte| format!("{byte:02x}"))
         .collect();
     format!("breg_bbox_{prefix}")
+}
+
+/// The policy roles a BReg database gets for its declared access profiles.
+fn breg_policy_roles(
+    runtime_role: &str,
+    access_profiles: &BTreeSet<String>,
+) -> Vec<DerivedPolicyRole> {
+    let role = |kind: &str, profile: &str| DerivedPolicyRole {
+        kind: kind.to_owned(),
+        profile_id: profile.to_owned(),
+        role_name: policy_role_name_for(runtime_role, kind, profile),
+    };
+    let declared = access_profiles
+        .iter()
+        .flat_map(|profile| ["record", "action", "proposal"].map(|kind| role(kind, profile)));
+    let system =
+        ["system-proposal-apply", "system-record-timer"].map(|profile| role("system", profile));
+    declared.chain(system).collect()
 }
 
 /// Mirrors `registry_breg::generated_ddl::policy_role_name_str`.
@@ -2615,11 +2646,12 @@ mod tests {
 
     #[test]
     fn run_object_names_list_every_name_provision_creates() {
-        for (label, spatial) in [
-            ("breg", true),
-            ("breg_test", false),
-            ("casework", false),
-            ("messaging", false),
+        let profiles = || BTreeSet::from(["officer".to_owned(), "reader".to_owned()]);
+        for (label, spatial, access_profiles) in [
+            ("breg", true, Some(profiles())),
+            ("breg_test", false, Some(profiles())),
+            ("casework", false, None),
+            ("messaging", false, None),
         ] {
             let names = Names::new(RUN_ID, label);
             let mut expected = vec![names.migration_role.clone(), names.runtime_role.clone()];
@@ -2628,11 +2660,34 @@ mod tests {
                 assert!(!bbox.contains(RUN_ID), "the bbox role is not run-scoped");
                 expected.push(bbox);
             }
+            if access_profiles.is_some() {
+                for (kind, profile) in [
+                    ("record", "officer"),
+                    ("action", "officer"),
+                    ("proposal", "officer"),
+                    ("record", "reader"),
+                    ("action", "reader"),
+                    ("proposal", "reader"),
+                    ("system", "system-proposal-apply"),
+                    ("system", "system-record-timer"),
+                ] {
+                    let role = policy_role_name_for(&names.runtime_role, kind, profile);
+                    assert!(!role.contains(RUN_ID), "{role} is not run-scoped");
+                    expected.push(role);
+                }
+            }
             expected.push(names.database.clone());
-            assert_eq!(run_object_names(RUN_ID, label, spatial).unwrap(), expected);
+            let provisioned = RunDatabase {
+                label: label.to_owned(),
+                spatial,
+                access_profiles,
+            };
+            assert_eq!(run_object_names(RUN_ID, &provisioned).unwrap(), expected);
         }
-        assert!(run_object_names("not-a-run", "breg", false).is_err());
-        assert!(run_object_names(RUN_ID, "other", false).is_err());
+        let breg = RunDatabase::without_policy_roles("breg");
+        assert!(run_object_names("not-a-run", &breg).is_err());
+        let other = RunDatabase::without_policy_roles("other");
+        assert!(run_object_names(RUN_ID, &other).is_err());
     }
 
     #[test]
@@ -2643,7 +2698,7 @@ mod tests {
         }
         let prefix = format!("rstack_{RUN_ID}_session");
         assert_eq!(
-            run_object_names(RUN_ID, SESSION_LABEL, false).unwrap(),
+            run_object_names(RUN_ID, &RunDatabase::without_policy_roles(SESSION_LABEL)).unwrap(),
             [
                 format!("{prefix}_migration"),
                 format!("{prefix}_runtime"),
@@ -3604,7 +3659,7 @@ pub(crate) mod postgres_tests {
         assert!(!message.contains(&server.foreign()), "{message}");
         assert_eq!(
             database.pending_names(),
-            run_object_names(&run_id, "breg_test", false).unwrap(),
+            run_object_names(&run_id, &RunDatabase::without_policy_roles("breg_test")).unwrap(),
             "the run keeps every resource it could not release"
         );
         assert!(server.exists(DATABASE_EXISTS, &name));
@@ -3616,6 +3671,49 @@ pub(crate) mod postgres_tests {
             .expect("a later attempt releases the retained resources");
         assert!(database.pending_names().is_empty());
         assert!(!server.exists(DATABASE_EXISTS, &name));
+    }
+
+    #[test]
+    fn a_lost_run_leaves_no_policy_role_behind() {
+        let server = Server::start();
+        let admin_url = server.url_as(&server.owner(), &server.owner_password, "postgres");
+        let run_id = Server::run_id();
+        server.track(&run_id, "breg_test");
+        let provisioned = RunDatabase {
+            label: "breg_test".to_owned(),
+            spatial: false,
+            access_profiles: Some(BTreeSet::from(["officer".to_owned(), "reader".to_owned()])),
+        };
+        let mut run = Database::connect(&admin_url, Some(&server.ca), &run_id).unwrap();
+        run.provision_breg(
+            &provisioned.label,
+            provisioned.spatial,
+            provisioned.access_profiles.as_ref().unwrap(),
+        )
+        .unwrap();
+        let created = run.pending_names();
+        let (database, roles) = created.split_last().unwrap();
+        assert_eq!(roles.len(), 10, "two login roles and eight policy roles");
+        for role in roles {
+            assert!(server.exists(ROLE_EXISTS, role), "{role}");
+        }
+
+        // The supervisor is lost: nothing is cleaned up by the run itself.
+        let identity = run.recovery_identity().clone();
+        drop(run);
+        let mut recovery =
+            Database::connect_for_recovery(&admin_url, Some(&server.ca), &run_id, &identity)
+                .unwrap();
+        recovery.adopt(&provisioned).unwrap();
+        assert_eq!(recovery.pending_names(), created);
+        recovery.cleanup().unwrap();
+        assert!(!server.exists(DATABASE_EXISTS, database));
+        for role in roles {
+            assert!(
+                !server.exists(ROLE_EXISTS, role),
+                "{role} survived recovery"
+            );
+        }
     }
 
     #[test]
@@ -3757,7 +3855,7 @@ pub(crate) mod postgres_tests {
             }
             assert_eq!(
                 runner.pending_names(),
-                run_object_names(id, "breg_test", false).unwrap()
+                run_object_names(id, &RunDatabase::without_policy_roles("breg_test")).unwrap()
             );
             assert!(server.exists(DATABASE_EXISTS, &names.database));
             assert!(server.exists(ROLE_EXISTS, &names.migration_role));
@@ -3768,7 +3866,9 @@ pub(crate) mod postgres_tests {
             let mut recovery =
                 Database::connect_for_recovery(&admin_url, Some(&server.ca), id, &identity)
                     .expect("reattach using the same cluster and maintenance database");
-            recovery.adopt("breg_test", false).unwrap();
+            recovery
+                .adopt(&RunDatabase::without_policy_roles("breg_test"))
+                .unwrap();
             recovery.cleanup().expect("recover the interrupted cleanup");
             assert!(recovery.pending_names().is_empty());
             assert!(!server.exists(DATABASE_EXISTS, &names.database));
@@ -3868,7 +3968,9 @@ mod plaintext_postgres_tests {
         let mut recovery =
             Database::connect_for_recovery(private_url.as_str(), None, &run_id, &recorded_identity)
                 .expect("recover the private attachment from the recorded cluster");
-        recovery.adopt("documents", false).unwrap();
+        recovery
+            .adopt(&RunDatabase::without_policy_roles("documents"))
+            .unwrap();
         assert_eq!(recovery.pending_names(), names);
         recovery.cleanup().unwrap();
         assert!(recovery.pending_names().is_empty());
@@ -3944,7 +4046,9 @@ mod plaintext_postgres_tests {
         drop(database);
         let mut recovery =
             Database::connect_for_recovery(&admin_url, None, &run_id, &identity).unwrap();
-        recovery.adopt(SESSION_LABEL, false).unwrap();
+        recovery
+            .adopt(&RunDatabase::without_policy_roles(SESSION_LABEL))
+            .unwrap();
         recovery.cleanup().unwrap();
         assert!(recovery.pending_names().is_empty());
         for role in [&session.migration_role, &session.runtime_role] {
