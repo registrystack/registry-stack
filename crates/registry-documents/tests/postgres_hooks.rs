@@ -1224,35 +1224,143 @@ async fn startup_refuses_a_project_hook_whose_destination_is_not_bound() {
     assert!(source.line.is_some(), "{message}");
 }
 
+/// The binding digest v0.60.0 stored for a delivery captured under the
+/// fixture's destination: `UNREACHABLE_HOOKS_URL`, 1000 ms, 2 attempts. It is
+/// written here and never computed, so a build that records or reads those
+/// rows differently fails.
+const BINDING_CAPTURED_BY_V0600: &str =
+    "sha256:24d6bec8b723ef4985e0ed57c1b06da047c0d063b40f9701007ac5cbb80c2f83";
+
+/// The `(state, attempt)` of the one retained delivery, whose captured
+/// binding is still the one v0.60.0 stored.
+async fn delivery_from_v0600(deployment: &Deployment) -> (String, i16) {
+    let row = deployment
+        .admin
+        .query_one(
+            &format!(
+                "SELECT state.state, state.attempt, delivery.destination_binding_digest
+                   FROM {schema}.registry_webhook_delivery_state AS state
+                   JOIN {schema}.registry_webhook_deliveries AS delivery
+                     USING (event_id, compiled_delivery_id)
+                  ORDER BY delivery.created_at LIMIT 1",
+                schema = deployment.schema
+            ),
+            &[],
+        )
+        .await
+        .unwrap();
+    assert_eq!(row.get::<_, String>(2), BINDING_CAPTURED_BY_V0600);
+    (row.get(0), row.get(1))
+}
+
+/// What a runtime logs while it prepares, read by the thread that runs it.
+#[derive(Clone, Default)]
+struct StartupLog(Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for StartupLog {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Start the runtime and return it with every warning it logged on the way.
+async fn start_logged(
+    deployment: &Deployment,
+    verifier: &Arc<FakeVerifier>,
+) -> (Prepared, Api, String) {
+    let log = StartupLog::default();
+    let writer = log.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .json()
+        .with_max_level(tracing::Level::WARN)
+        .with_writer(move || writer.clone())
+        .finish();
+    let guard = tracing::subscriber::set_default(subscriber);
+    let (prepared, api) = start(deployment, verifier).await;
+    drop(guard);
+    let logged = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+    (prepared, api, logged)
+}
+
+async fn accepting_receiver() -> MockServer {
+    let receiver = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(204))
+        .mount(&receiver)
+        .await;
+    receiver
+}
+
 #[tokio::test]
-async fn a_destination_changed_under_a_pending_delivery_refuses_startup_until_it_drains() {
+async fn a_destination_changed_under_a_pending_delivery_is_blocked_and_startup_serves() {
     let mut deployment = deployment(STARTER_PROJECT).await;
     let verifier = FakeVerifier::new("binding-a", APPROVE);
     let (prepared, api) = start(&deployment, &verifier).await;
     upload(&api, 10).await;
     assert_eq!(prepared.verify_due().await, 1);
-    assert_eq!(delivery_count(&deployment).await, 1);
+    assert_eq!(
+        delivery_from_v0600(&deployment).await,
+        ("pending".to_owned(), 0)
+    );
     drop((prepared, api));
 
-    // Changing the URL in place while the delivery is pending is refused.
-    deployment.bind_hooks("https://moved.example.test/document-events");
-    let error = prepare_with_verifier(&deployment.runtime, verifier.clone(), support::TEST_POSTURE)
-        .await
-        .expect_err("a pending delivery pins its destination binding");
+    // Changing the URL in place starts, names what is blocked and why, and
+    // sends the captured event to nobody.
+    let moved = accepting_receiver().await;
+    let moved_url = format!("{}/document-events", moved.uri());
+    deployment.bind_hooks(&moved_url);
+    let (prepared, api, logged) = start_logged(&deployment, &verifier).await;
+    let blocked = logged
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .find(|line| line["fields"]["error_code"] == "hooks.delivery.retained_blocked")
+        .unwrap_or_else(|| panic!("startup reports the blocked delivery: {logged}"));
+    let fields = &blocked["fields"];
+    assert_eq!(fields["reason"], "destination-binding-refused");
+    assert_eq!(fields["logical_destination_id"], "owning-system-events");
+    assert_eq!(fields["unfinished"], 1);
+    assert_eq!(fields["dead_lettered"], 0);
     assert!(
-        error.to_string().contains("retained hook delivery"),
-        "{error}"
+        !logged.contains("document-events"),
+        "no URL is logged: {logged}"
+    );
+    assert_eq!(
+        prepared.deliver_hooks_once().await.unwrap(),
+        DeliveryOutcome::Idle
+    );
+    assert_eq!(
+        delivery_from_v0600(&deployment).await,
+        ("pending".to_owned(), 0)
     );
 
-    // Restored, the pending delivery runs out its attempts.
+    // An event captured now goes to the moved receiver, past the blocked one.
+    upload(&api, 11).await;
+    assert_eq!(prepared.verify_due().await, 1);
+    assert_eq!(
+        prepared.deliver_hooks_once().await.unwrap(),
+        DeliveryOutcome::Delivered
+    );
+    assert_eq!(moved.received_requests().await.unwrap().len(), 1);
+    drop((prepared, api));
+
+    // Restored, the captured recipient is tried again with every attempt.
     deployment.bind_hooks(UNREACHABLE_HOOKS_URL);
-    let (prepared, api) = start(&deployment, &verifier).await;
+    let (prepared, api, logged) = start_logged(&deployment, &verifier).await;
+    assert!(!logged.contains("retained_blocked"), "{logged}");
     assert_eq!(
         prepared.deliver_hooks_once().await.unwrap(),
         DeliveryOutcome::RetryScheduled
     );
     deployment
-        .execute("UPDATE registry_webhook_delivery_state SET next_attempt_at = now()")
+        .execute(
+            "UPDATE registry_webhook_delivery_state SET next_attempt_at = now()
+              WHERE state = 'pending'",
+        )
         .await;
     assert_eq!(
         prepared.deliver_hooks_once().await.unwrap(),
@@ -1260,22 +1368,19 @@ async fn a_destination_changed_under_a_pending_delivery_refuses_startup_until_it
     );
     drop((prepared, api));
 
-    // A dead letter an operator may still replay pins the binding too.
-    deployment.bind_hooks("https://moved.example.test/document-events");
-    prepare_with_verifier(&deployment.runtime, verifier.clone(), support::TEST_POSTURE)
-        .await
-        .expect_err("a replayable dead letter pins its destination binding");
-
-    // Once an operator discards it, the same change starts.
-    deployment.bind_hooks(UNREACHABLE_HOOKS_URL);
-    let (prepared, api) = start(&deployment, &verifier).await;
+    // A dead letter for the old recipient is reported too. A replay cannot
+    // send it to the new one, and an operator can still discard it.
+    deployment.bind_hooks(&moved_url);
+    let (prepared, api, logged) = start_logged(&deployment, &verifier).await;
+    assert!(logged.contains("\"dead_lettered\":1"), "{logged}");
     let (event, delivery): (uuid::Uuid, String) = {
         let row = deployment
             .admin
             .query_one(
                 &format!(
                     "SELECT event_id, compiled_delivery_id
-                       FROM {}.registry_webhook_delivery_state",
+                       FROM {}.registry_webhook_delivery_state
+                      WHERE state = 'dead-lettered'",
                     deployment.schema
                 ),
                 &[],
@@ -1284,26 +1389,61 @@ async fn a_destination_changed_under_a_pending_delivery_refuses_startup_until_it
             .unwrap();
         (row.get(0), row.get(1))
     };
-    let discarded = api
-        .send_json(
-            support::operator::OPERATOR,
-            axum::http::Method::POST,
-            &format!("/v1/operator/hook-deliveries/{event}/{delivery}/discard"),
-            Some("discard-before-moving"),
-            &json!({"expectedGeneration": 1, "reasonCode": "destination-retired"}),
-        )
-        .await;
+    let act = |action: &'static str| {
+        let path = format!("/v1/operator/hook-deliveries/{event}/{delivery}/{action}");
+        let api = &api;
+        async move {
+            api.send_json(
+                support::operator::OPERATOR,
+                axum::http::Method::POST,
+                &path,
+                Some(action),
+                &json!({"expectedGeneration": 1, "reasonCode": "destination-retired"}),
+            )
+            .await
+        }
+    };
+    assert_eq!(act("replay").await.status, 503);
+    assert_eq!(
+        delivery_from_v0600(&deployment).await.0,
+        "dead-lettered".to_owned()
+    );
+    let discarded = act("discard").await;
     assert_eq!(
         discarded.status,
         200,
         "{}",
         String::from_utf8_lossy(&discarded.body)
     );
+    assert_eq!(
+        prepared.deliver_hooks_once().await.unwrap(),
+        DeliveryOutcome::Idle
+    );
+    assert_eq!(moved.received_requests().await.unwrap().len(), 1);
     drop((prepared, api));
-    deployment.bind_hooks("https://moved.example.test/document-events");
-    prepare_with_verifier(&deployment.runtime, verifier, support::TEST_POSTURE)
-        .await
-        .expect("no retained delivery needs the old binding");
+    let (_prepared, _api, logged) = start_logged(&deployment, &verifier).await;
+    assert!(!logged.contains("retained_blocked"), "{logged}");
+}
+
+#[tokio::test]
+async fn a_changed_delivery_budget_still_sends_what_was_captured_before_it() {
+    let receiver = accepting_receiver().await;
+    let mut deployment = deployment(STARTER_PROJECT).await;
+    deployment.bind_hooks(&format!("{}/document-events", receiver.uri()));
+    let verifier = FakeVerifier::new("binding-a", APPROVE);
+    let (prepared, api) = start(&deployment, &verifier).await;
+    upload(&api, 12).await;
+    assert_eq!(prepared.verify_due().await, 1);
+    drop((prepared, api));
+
+    deployment.budget_hooks(2500, 5);
+    let (prepared, _api, logged) = start_logged(&deployment, &verifier).await;
+    assert!(!logged.contains("retained_blocked"), "{logged}");
+    assert_eq!(
+        prepared.deliver_hooks_once().await.unwrap(),
+        DeliveryOutcome::Delivered
+    );
+    assert_eq!(receiver.received_requests().await.unwrap().len(), 1);
 }
 
 #[tokio::test]

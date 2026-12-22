@@ -385,9 +385,9 @@ async fn prepare_with(
             source,
         })?;
     // Resolve and validate every hook destination, its signing material
-    // included, before the listener binds, and prove every retained
-    // delivery can still use the exact destination binding captured for
-    // it. A deployment may keep extra bindings while old deliveries drain.
+    // included, before the listener binds, and name every retained delivery
+    // whose captured recipient this deployment does not have. The worker
+    // holds those back and sends the others, so they do not refuse startup.
     let peer_policy = config.peer_policy();
     let hooks = activate_hooks(
         &config,
@@ -398,10 +398,13 @@ async fn prepare_with(
         peer_policy,
     )?;
     let hook_delivery = hooks.delivery_service(store.clone(), audit.clone());
-    hook_delivery
-        .verify_retained_bindings()
+    for blocked in hook_delivery
+        .blocked_destinations()
         .await
-        .map_err(|_| RuntimeError::HookDelivery)?;
+        .map_err(|_| RuntimeError::HookDelivery)?
+    {
+        blocked.warn();
+    }
     #[cfg(feature = "postgres-test")]
     let alternate_hook_delivery = {
         let alternate_policy = match peer_policy {
@@ -1331,9 +1334,9 @@ pub enum RuntimeError {
     /// A project hook or its deployment destination binding was refused.
     #[error(transparent)]
     HookActivation(#[from] HookActivationError),
-    /// A retained hook delivery can no longer use the destination binding
-    /// it was captured with, or the delivery tables could not be read.
-    #[error("a retained hook delivery no longer matches its destination binding in destinations.hooks, or the hook delivery tables are unavailable")]
+    /// The retained hook deliveries could not be read, or one of them names
+    /// a local handler, which the Document Store does not run.
+    #[error("the retained hook deliveries could not be read, or one of them names a handler the Document Store does not run")]
     HookDelivery,
     /// An operator replay of a content verification job was refused.
     #[error("the content verification replay was refused: {0}")]
