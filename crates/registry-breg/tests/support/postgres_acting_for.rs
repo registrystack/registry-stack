@@ -4107,6 +4107,116 @@ async fn real_postgres_acting_for_membership_write_refuses_when_its_admitting_ro
     fixture.database.cleanup().await;
 }
 
+/// The member may close a facility for one party, and tidy any facility
+/// through a grant that names no party.
+fn unnarrowed_action_project() -> Value {
+    let mut project = acting_for_project();
+    project["actions"]["tidy-facility"] = project["actions"]["close-facility"].clone();
+    project["accessProfiles"]["member"]["permissions"]["actions"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "action": "tidy-facility", "operations": ["invoke"], "results": ["close"],
+            "targets": [{"recordType": "facility", "rowBoundaries": "unrestricted"}]
+        }));
+    project
+}
+
+/// The party of a Record read binds the Actions reported beside it, as it
+/// binds Invoke: one that cannot be narrowed to the party is refused.
+#[tokio::test]
+async fn real_postgres_acting_for_narrows_the_actions_beside_a_record() {
+    let fixture = ActingForFixture::create_with(unnarrowed_action_project()).await;
+    let steward = fixture.token("steward", "records:manage membership:use");
+    let member = fixture.token("inline-member", "membership:use");
+    let org = fixture.create_org(&steward, "Inline Org", "ia-org").await;
+    fixture
+        .create_membership(&steward, &org, "inline-member", true, None, None, "ia-mem")
+        .await;
+    let (status, _, facility) = fixture
+        .send(
+            Method::POST,
+            "/v1/records/facilities?accessProfile=steward",
+            &steward,
+            &[("idempotency-key", "ia-fac")],
+            Some(json!({"data": {"organization": org, "label": "open"}})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{facility}");
+    let facility = facility["data"]["recordId"].as_str().unwrap().to_owned();
+    let party = [("registry-acting-for", org.as_str())];
+
+    let before = fixture.audit_capture.entries().len();
+    let (status, _, record) = fixture
+        .send(
+            Method::GET,
+            &format!("/v1/records/facilities/{facility}?accessProfile=member&include=actions"),
+            &member,
+            &party,
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{record}");
+    let answer = |action: &str| {
+        record["actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["action"] == action)
+            .unwrap_or_else(|| panic!("{action} is reported: {record}"))["availability"]
+            .clone()
+    };
+    assert_eq!(
+        answer("close-facility"),
+        json!({
+            "available": true,
+            "observedRevision": 1,
+            "checked": ["authority", "guards", "plan", "write-boundary"],
+            "notChecked": {"uniqueness": "dry-run"}
+        })
+    );
+    assert_eq!(
+        answer("tidy-facility"),
+        json!({
+            "available": false,
+            "reason": "outside-boundary",
+            "observedRevision": null,
+            "checked": ["authority"],
+            "notChecked": {
+                "guards": "earlier-refusal",
+                "plan": "earlier-refusal",
+                "uniqueness": "dry-run",
+                "identifiers": "dry-run"
+            }
+        })
+    );
+    let (status, _, refused) = fixture
+        .send(
+            Method::POST,
+            "/v1/actions/tidy-facility/availability?accessProfile=member",
+            &member,
+            &party,
+            Some(json!({"targetInput": "facility", "input": {"facility": facility}})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    assert_eq!(refused["code"], "request.acting-for-not-applicable");
+
+    let entries = fixture.audit_capture.entries().split_off(before);
+    let party_of = |operation: &str| {
+        entries
+            .iter()
+            .map(|entry| &entry["record"])
+            .find(|record| record["operationId"] == operation && record["phase"] == "terminal")
+            .unwrap_or_else(|| panic!("{operation} is journalled"))["actingForReference"]
+            .clone()
+    };
+    let read = party_of("records.facility.get");
+    assert!(read.is_string(), "the read names its party");
+    assert_eq!(party_of("actions.close-facility.availability"), read);
+    fixture.database.cleanup().await;
+}
+
 fn split_reader_project() -> Value {
     let mut project = acting_for_project();
     project["recordTypes"]["organization"]["titleField"] = json!("name");
