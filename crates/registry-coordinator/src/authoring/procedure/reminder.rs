@@ -89,6 +89,7 @@ pub(super) fn read<'a>(
         input,
         if_unchanged: None,
         call_as: CallAs::Service,
+        result_of: None,
     }) = bindings.remove(&local_id(task, task_id)?)
     else {
         return Err(bad(

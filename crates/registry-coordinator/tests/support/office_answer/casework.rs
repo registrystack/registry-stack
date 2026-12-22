@@ -19,7 +19,8 @@ use registry_casework_client::{
     CaseworkClientError, DecisionKind, IssuerPrincipal, PolicyBinding, ReviewCancelRequest,
     ReviewCancelResponse, ReviewRequestAccepted, ReviewRequestView, ReviewResultResponse,
     ReviewStaffingQuery, ReviewTask, ReviewTaskContext, ReviewTaskDecisionRequest,
-    ReviewTaskOwnership, ReviewTaskState, SupervisoryReviewTask, SupervisoryReviewTaskQuery, Uuid,
+    ReviewTaskDraftInput, ReviewTaskOwnership, ReviewTaskState, SupervisoryReviewTask,
+    SupervisoryReviewTaskQuery, Uuid,
 };
 use serde_json::{json, Value};
 use url::Url;
@@ -694,6 +695,21 @@ impl NativeCasework {
             .await
             .expect("claim Casework review task")
             .value
+    }
+
+    /// Save the officer's private draft of a decision.
+    #[allow(dead_code)]
+    pub async fn save_draft(&self, queue: &str, task: &ReviewTask, key: &str, body: Value) {
+        self.client
+            .save_review_task_draft(
+                self.staff_auth_for_queue(queue),
+                task.task_id,
+                task.revision,
+                key,
+                &ReviewTaskDraftInput { body },
+            )
+            .await
+            .expect("save Casework review task draft");
     }
 
     pub async fn decide(

@@ -542,6 +542,10 @@
               "$ref": "#/$defs/LocalId",
               "description": "An optional Step taken when this wait expires; no completion value is available there."
             },
+            "resultOf": {
+              "$ref": "#/$defs/LocalId",
+              "description": "The earlier wait for the same review request that stores this answer. Later steps read it there."
+            },
             "timeoutSeconds": {
               "description": "Maximum seconds to wait; it must be shorter than the Workflow deadline.",
               "format": "uint32",
@@ -598,6 +602,10 @@
             "operation": {
               "$ref": "#/$defs/LocalId",
               "description": "One local Operation alias declared under operations."
+            },
+            "resultOf": {
+              "$ref": "#/$defs/LocalId",
+              "description": "On a review withdrawal, the wait for that request. If the office answered first, its answer is stored as the result of that wait and the run continues at the wait's next Step."
             },
             "type": {
               "const": "call",
@@ -1018,6 +1026,10 @@
               "$ref": "#/$defs/LocalId",
               "description": "Local Operation alias."
             },
+            "resultOf": {
+              "$ref": "#/$defs/LocalId",
+              "description": "On a review withdrawal, the wait that takes the office's answer when it came first."
+            },
             "type": {
               "const": "call",
               "type": "string"
@@ -1041,6 +1053,10 @@
             "cutoff": {
               "$ref": "#/$defs/Cutoff",
               "description": "Inclusive completion time for a Casework decision."
+            },
+            "resultOf": {
+              "$ref": "#/$defs/LocalId",
+              "description": "The earlier wait for the same review request that stores this answer."
             },
             "type": {
               "const": "wait-for",

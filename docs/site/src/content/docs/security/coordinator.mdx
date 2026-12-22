@@ -94,7 +94,7 @@ An existing deployment continues to use its admitted definitions.
 
 ### `COORDINATOR-INV-01`: lapsed leases retry only reads
 
-Only catalogue operations marked `read-again` retry after a worker lease lapses (within existing 10-attempt and deadline budgets, after committing `lease-lapsed` audit, fenced by generation, attempt, and lease token). Mutations, evaluations, same-command calls, waits, and local steps hold as `unknown`.
+Only catalogue operations marked `read-again` retry after a worker lease lapses (within existing 10-attempt and deadline budgets, after committing `lease-lapsed` audit, fenced by generation, attempt, and lease token). Mutations, evaluations, same-command calls, waits, and local steps hold as `unknown`. The one exception is `casework.cancel-review-request/v1` (`COORDINATOR-INV-11`).
 
 A later attempt that stops or holds, for any reason, keeps the uncertainty of an earlier attempt of that step. Only an accepted answer or a confirmed receipt clears it.
 
@@ -141,6 +141,10 @@ Every profile declares 1 to 64 exact `subjects` (max 512 B, no unrestricted form
 ### `COORDINATOR-INV-11`: a run cancels only a review request it submitted
 
 `casework.cancel-review-request/v1` requires its `request` field to map the whole output of a `casework.submit-review-request/v1` step in the same workflow (`definition.review-request-not-run-owned`), enforced at check, package, and snapshot restore while Casework keeps cancel authorisation.
+
+An unclear reply never ends a withdrawal. Coordinator sends the frozen command again with its original key until Casework confirms, and Casework repeats its first reply. The run does not continue before that. At the run deadline it ends `expired` with `withdrawal-unconfirmed`, and the `deadlineFollowUp` office is told that the request may still be open.
+
+With `resultOf`, an answer that came before the withdrawal continues the run as the result of the named wait. It passes the same proof as an answer read at that wait: accepted request, subject, policy version, submission digest, contract, and a result identity not used before. Both paths call one function, repeated under the row lock before the result is stored. A reply that fails the proof holds the run and stores nothing. `already-terminal` with a `cancelled` result is a closed request, never an office's answer. The checker refuses `resultOf` where an operator's cancel could reach it, so a cancel can never continue a case.
 
 ### `COORDINATOR-INV-12`: a run whose retained definition does not restore is held alone
 
@@ -303,6 +307,8 @@ Any `wait-for` declaring `onCancel` must have its sole incoming edge be `next` o
     crates/registry-coordinator/src/definition.rs cancel_not_run_owned, graph_findings, DEFINITION_REFUSED;
     crates/registry-coordinator/tests/wait_for_authoring.rs a_run_cancels_only_a_review_request_it_submitted,
     a_review_cancel_built_by_a_function_is_refused, a_snapshot_whose_review_cancel_is_not_run_owned_does_not_restore,
+    result_of_is_refused_for_another_request, an_operator_cancel_cannot_reach_a_withdrawal_that_may_continue_the_case,
+    an_answer_through_a_withdrawal_is_held_to_the_accepted_request,
     a_wait_with_on_cancel_must_directly_follow_the_call_it_observes, a_snapshot_whose_on_cancel_wait_does_not_directly_follow_its_call_does_not_restore;
     crates/registry-coordinator/tests/catalog_scenarios.rs reviewed_notice_example_settles_each_review_route_and_withdraws_at_timeout;
     crates/registry-coordinator/src/store/recovery.rs check_runtime_bindings, hold_definition_refused, scan_live_definitions, cancel_owned, reconcile_owned;
@@ -313,7 +319,11 @@ Any `wait-for` declaring `onCancel` must have its sole incoming edge be `next` o
     cancel_while_the_submit_outcome_is_unknown_keeps_the_cleanup_and_allows_same_command_retry,
     cancel_during_a_submit_whose_worker_died_withdraws_after_recovery, a_submit_refused_after_the_cancel_ends_cancelled_without_cleanup,
     an_accepted_submit_that_cannot_correlate_its_wait_settles_cancelled_after_effect, a_repeated_cancel_during_an_in_flight_submit_keeps_the_cleanup,
+    both_doors_refuse_an_answer_that_is_not_about_the_accepted_request, a_worker_that_stops_during_a_withdrawal_sends_the_same_one_again,
+    the_run_limit_and_not_the_pause_ends_an_unconfirmed_withdrawal,
     a_decision_that_wins_the_race_takes_the_authored_late_route, reconcile_on_a_cancelled_uncertain_call_routes_directly_to_authored_cleanup;
+    crates/registry-coordinator/tests/withdrawal_native.rs an_approval_and_a_withdrawal_at_once_have_one_outcome_on_both_sides,
+    a_repeat_gets_the_first_reply_and_our_own_withdrawal_is_never_an_answer;
     crates/registry-coordinator/src/deployment.rs a_pinned_package_that_does_not_restore_gives_operator_context;
     crates/registry-coordinator/tests/authored_project.rs reads_and_evaluations_accept_on_failure_but_mutations_refuse_it,
     a_failure_route_has_no_call_output_and_names_a_declared_step;

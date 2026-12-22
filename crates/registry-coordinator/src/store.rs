@@ -734,6 +734,9 @@ pub struct Detail {
     pub follow: Option<ProposalObservation>,
     /// Why a held step is held, sealed on its job until the next attempt.
     pub hold_detail: Option<HoldDetail>,
+    /// The earlier wait whose result `output` is, when another step
+    /// delivered it.
+    pub(crate) result_of: Option<String>,
 }
 impl Detail {
     pub(crate) fn failure(code: &'static str, uncertain: bool) -> Self {
@@ -756,6 +759,7 @@ impl Detail {
             recheck_seconds: None,
             follow: None,
             hold_detail: None,
+            result_of: None,
         }
     }
 }
@@ -1156,10 +1160,14 @@ impl Store {
                             ON run.run_id = job.run_id \
                           WHERE job.state='pending' AND ",
                         claimable_run!(),
-                        "), 0)::bigint \
+                        "), 0)::bigint, \
+                       (SELECT count(*) FROM {schema}.jobs \
+                          WHERE state IN ('pending','leased') AND attempt > {attempts}) \
                      FROM {schema}.runs"
                     ),
-                    schema = self.namespace
+                    schema = self.namespace,
+                    // Only a withdrawal is sent more often than any other call.
+                    attempts = MAXIMUM_ATTEMPTS,
                 ),
                 &[],
             )
@@ -1188,6 +1196,9 @@ impl Store {
                 .map_err(|error| database_error_class(&error))?,
             oldest_due_age_seconds: row
                 .try_get(5)
+                .map_err(|error| database_error_class(&error))?,
+            withdrawals_unconfirmed: row
+                .try_get(6)
                 .map_err(|error| database_error_class(&error))?,
         })
     }
@@ -2588,7 +2599,9 @@ impl Store {
                 let open = review_ids
                     .as_ref()
                     .is_some_and(|ids| ids.open_request(&step.step).is_some());
-                let state = if step.uncertain {
+                let state = if step.uncertain
+                    || step.failure_code.as_deref() == Some(WITHDRAWAL_UNCONFIRMED)
+                {
                     Some(EffectState::Unknown)
                 } else if delivered
                     || open
@@ -2798,8 +2811,13 @@ impl Store {
                     else {
                         return None;
                     };
-                    if !(status.state != "finished"
-                        && [name, &wait_for.step].contains(&&status.step)
+                    // A later wait for the same request is not a second one.
+                    let stopped_here = *name == status.step
+                        || step.result_of().is_none()
+                            && (wait_for.step == status.step
+                                || definition.workflow.withdraws(&status.step)
+                                    == Some(wait_for.step.as_str()));
+                    if !(status.state != "finished" && stopped_here
                         || on_timeout.as_ref() == Some(&status.step) && status.state == "finished")
                         || !matches!(
                             definition.completion(wait_for).ok()?.kind,
@@ -3051,6 +3069,13 @@ impl Store {
         self.open_value(run, "command", step, &sealed)
     }
 
+    /// Whether this job withdraws a review request. A run whose definition
+    /// does not restore keeps the ordinary policy.
+    fn is_withdrawal(&self, run: Uuid, step: &str, job: &Job) -> bool {
+        self.job_definition(run, job)
+            .is_ok_and(|definition| definition.workflow.withdraws(step).is_some())
+    }
+
     fn job_definition(
         &self,
         run: Uuid,
@@ -3185,19 +3210,31 @@ impl Store {
         let mut review_ids = payload.review_ids;
         let mut review_history = payload.review_history;
         if let Some(value) = &detail.output {
+            // The step that owns this output. A withdrawal or a later wait
+            // delivers the result of an earlier wait.
+            let owner = detail.result_of.as_deref().unwrap_or(step);
             // Repeat the worker's check against the fenced checkpoint.
             // A failed attempt never spends a request or result identity.
-            if !definition
-                .workflow
-                .record_review_identity(step, value, &mut review_ids)
-            {
+            let accepted = if matches!(
+                definition.workflow.steps.get(owner),
+                Some(Step::WaitFor { .. })
+            ) {
+                definition
+                    .workflow
+                    .accept_answer(owner, value, &outputs, &mut review_ids)
+            } else {
+                definition
+                    .workflow
+                    .record_review_identity(owner, value, &mut review_ids)
+            };
+            if !accepted {
                 return Err(DispatchError::Unavailable);
             }
             // A later visit replaces the current mapping outputs. Retain the
             // correlated receipt and verdict privately, without officer text or
             // a second copy of the application. The identity limit bounds this.
             if definition.workflow.corrections().any(|[read, _, wait, _]| {
-                wait == step && definition.workflow.correction_windows.contains_key(read)
+                wait == owner && definition.workflow.correction_windows.contains_key(read)
             }) {
                 let receipt = [
                     "requestId",
@@ -3213,11 +3250,11 @@ impl Store {
                 .filter_map(|field| value.get(field).map(|v| (field.to_owned(), v.clone())))
                 .collect::<serde_json::Map<_, _>>();
                 review_history
-                    .entry(step.to_owned())
+                    .entry(owner.to_owned())
                     .or_default()
                     .push(Value::Object(receipt));
             }
-            outputs.insert(step.to_owned(), value.clone());
+            outputs.insert(owner.to_owned(), value.clone());
         }
         if let Some(next) = detail.next.as_deref() {
             definition.workflow.start_visit(step, next, &mut outputs);
@@ -3994,6 +4031,35 @@ const RETRY_INITIAL_DELAY: Duration = Duration::from_secs(1);
 pub(crate) const RETRY_MAXIMUM_DELAY: Duration =
     Duration::from_secs(crate::operations::RETRY_MAXIMUM_DELAY_SECONDS);
 
+/// Longest pause between two attempts of a withdrawal that Casework has not
+/// confirmed.
+const WITHDRAWAL_MAXIMUM_DELAY: Duration = Duration::from_secs(900);
+/// How long before the run limit the last attempt of a withdrawal starts: the
+/// attempt and its lease fit in.
+const WITHDRAWAL_LAST_ATTEMPT_SECONDS: i32 = 30;
+/// The failure code of a run, and of its withdrawal, that reached the run
+/// limit before Casework confirmed: whether the request is closed is unknown.
+pub(crate) const WITHDRAWAL_UNCONFIRMED: &str = "withdrawal-unconfirmed";
+
+/// A withdrawal is sent again for as long as the run may last. Casework
+/// repeats its first reply under the same key, and a run never goes on without
+/// it. An attempt that would start after the run limit is not an early expiry:
+/// the limit itself ends the run.
+fn withdrawal_policy(job: &Job, on_uncertain: UncertainOutcome) -> JobPolicy {
+    let ordinary = policy(job, on_uncertain);
+    JobPolicy {
+        maximum_attempts: i16::MAX,
+        retry: RetrySchedule::Backoff(Backoff {
+            initial: RETRY_INITIAL_DELAY,
+            maximum: WITHDRAWAL_MAXIMUM_DELAY,
+            multiplier: 2,
+            jitter: Jitter::Equal,
+        }),
+        expires_at: ordinary.expires_at.filter(|_| !job.before_deadline),
+        ..ordinary
+    }
+}
+
 /// A definite retryable answer waits 1, 2, 4, 8, 16, 32, 64, 128 and then 256
 /// seconds, each with equal jitter (between half and all of that delay), before
 /// the next attempt.
@@ -4086,10 +4152,16 @@ impl DispatchStore for Store {
         first: usize,
     ) -> std::result::Result<Decoded<Job>, ClaimRefusal> {
         let job = decode(row, first).map_err(|_| ClaimRefusal::Unavailable)?;
-        Ok(Decoded {
-            policy: policy(&job, UncertainOutcome::Hold),
-            job,
-        })
+        let run: Uuid = row.try_get(0).map_err(|_| ClaimRefusal::Unavailable)?;
+        let step: String = row.try_get(1).map_err(|_| ClaimRefusal::Unavailable)?;
+        // Only a reply that is not about this request is reported as maybe
+        // sent, and it holds. An unclear reply is reported as transient.
+        let policy = if self.is_withdrawal(run, &step, &job) {
+            withdrawal_policy(&job, UncertainOutcome::Hold)
+        } else {
+            policy(&job, UncertainOutcome::Hold)
+        };
+        Ok(Decoded { policy, job })
     }
     fn claim_record(&self, job: &Job) -> Job {
         job.clone()
@@ -4120,7 +4192,11 @@ impl DispatchStore for Store {
             }
             _ => UncertainOutcome::Hold,
         };
-        let mut policy = policy(&job, on_uncertain);
+        let mut policy = if self.is_withdrawal(run, &step, &job) {
+            withdrawal_policy(&job, UncertainOutcome::Retry)
+        } else {
+            policy(&job, on_uncertain)
+        };
         // No dispatch intent was recorded, so nothing was sent, and a cancelled
         // step sends nothing later. End the step instead of holding or
         // repeating it, or it would keep the run's work open for good.
@@ -4137,9 +4213,14 @@ impl DispatchStore for Store {
     }
     fn decode_expired_on_uncertain(
         &self,
-        _: &Row,
-        _: usize,
+        row: &Row,
+        first: usize,
     ) -> std::result::Result<UncertainOutcome, DispatchError> {
+        // A withdrawal has no receipt to look up, so a hold would never end.
+        // The run expires instead, and says that the request may be open.
+        if self.is_withdrawal(row.try_get(0)?, row.try_get(1)?, &decode(row, first)?) {
+            return Ok(UncertainOutcome::Retry);
+        }
         Ok(UncertainOutcome::RetryThenHold)
     }
     fn decode_target(
@@ -4321,6 +4402,12 @@ impl DispatchStore for Store {
             )
             .await?;
         let cancelled: bool = cancellation.get(0);
+        // A cancelled run sends nothing again, so its unclear attempt is held.
+        let state = if cancelled && detail.uncertain && disposition == Disposition::RetryPending {
+            "attention"
+        } else {
+            state
+        };
         let authored_cancel_step: Option<String> = cancellation.get(1);
         let cancel = StepCancelIntent::for_step(cancelled, authored_cancel_step.as_deref(), step);
         if authored_cancel_step.as_deref() == Some(step) {
@@ -4488,6 +4575,22 @@ impl DispatchStore for Store {
     ) -> std::result::Result<(), DispatchError> {
         let (run, step) = (job.key.id(), job.key.part());
         if disposition == Disposition::RetryPending {
+            if self.is_withdrawal(run, step, &job.job) {
+                // The last attempt starts shortly before the run limit. After
+                // it, the job is due at the limit, where it expires.
+                tx.execute(
+                    &format!(
+                        "UPDATE {0}.jobs j SET next_attempt_at=LEAST(j.next_attempt_at,
+                            CASE WHEN r.deadline_at-$3::integer*interval '1 second'>transaction_timestamp()
+                                 THEN r.deadline_at-$3::integer*interval '1 second'
+                                 ELSE GREATEST(r.deadline_at,transaction_timestamp()) END)
+                         FROM {0}.runs r WHERE j.run_id=$1 AND j.step=$2 AND j.state='pending' AND r.run_id=j.run_id",
+                        self.namespace
+                    ),
+                    &[&run, &step, &WITHDRAWAL_LAST_ATTEMPT_SECONDS],
+                )
+                .await?;
+            }
             // A failed correction read still spends an attempt. Delay its
             // retry to the durable observation floor, otherwise a premature
             // claim would look like a successful poll and reset the budget.
@@ -4580,11 +4683,24 @@ impl DispatchStore for Store {
                 return Ok(());
             }
         }
-        let uncertain = audit.record.uncertain;
+        // A withdrawal that reached the run limit without a confirmation ends
+        // here. Its own failure code keeps saying that the outcome is unknown.
+        // A cancel before anything was sent ends the run as cancelled instead.
+        let unconfirmed = matches!(
+            audit.transition,
+            Transition::Expired {
+                disposition: Disposition::Expired,
+                ..
+            } | Transition::LeaseLapsed(Disposition::Expired)
+        ) && (audit.record.uncertain || !cancel_requested)
+            && self.is_withdrawal(audit.key.id(), audit.key.part(), &audit.record);
+        let uncertain = audit.record.uncertain && !unconfirmed;
         let convert_to_ordinary_cancel = !cancel_requested
             && authored_cancel_step.as_deref() == Some(audit.key.part())
             && !uncertain;
-        let state = if matches!(audit.transition, Transition::Cancelled)
+        let state = if unconfirmed {
+            "expired"
+        } else if matches!(audit.transition, Transition::Cancelled)
             || (cancel_requested || convert_to_ordinary_cancel) && !uncertain
         {
             let definition = self.job_definition(audit.key.id(), &audit.record)?;
@@ -4594,7 +4710,8 @@ impl DispatchStore for Store {
         } else if matches!(
             audit.transition,
             Transition::LeaseLapsed(Disposition::RetryPending)
-        ) {
+        ) && !cancel_requested
+        {
             "running"
         } else if !uncertain && matches!(audit.transition, Transition::Expired { .. }) {
             "expired"
@@ -4604,6 +4721,7 @@ impl DispatchStore for Store {
         // Dispatch expires a pending job only once its run deadline passed,
         // so the run records the code every other deadline path records.
         let code = match audit.transition {
+            _ if unconfirmed => WITHDRAWAL_UNCONFIRMED,
             Transition::Expired { .. } => "deadline-reached",
             transition => transition.as_str(),
         };

@@ -7483,6 +7483,7 @@ async fn run_holds_count_attention_restore_review_holds_and_the_oldest_due_age()
             restore_hold: true,
             admissions_hold: true,
             oldest_due_age_seconds: 0,
+            withdrawals_unconfirmed: 0,
         },
         "held jobs are not due work, so nothing is overdue"
     );
