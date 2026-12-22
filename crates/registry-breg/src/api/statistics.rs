@@ -2127,6 +2127,30 @@ mod tests {
         );
     }
 
+    /// Earlier releases left memberships out of this digest, so the audit
+    /// journal of an upgraded registry keeps one digest per boundary.
+    #[test]
+    fn a_membership_boundary_adds_nothing_to_the_statistics_digest() {
+        let source = registry_platform_yaml::Reader::new("registry.yaml")
+            .scan(include_bytes!(
+                "../../../../products/breg/fixtures/organization-membership-access/registry.yaml"
+            ))
+            .unwrap()
+            .unwrap()
+            .to_json_value();
+        let project =
+            crate::contract::parse_project_json(&serde_json::to_vec(&source).unwrap()).unwrap();
+        let registry = crate::compiler::compile_project(
+            &project,
+            &[],
+            crate::compiler::CompileProfile::Authoring,
+        )
+        .unwrap();
+        let facility = &registry.entities()["facility"];
+        assert!(!crate::membership::row_probes(facility, "member").is_empty());
+        assert_eq!(within_entries(facility, "member").count(), 0);
+    }
+
     #[test]
     fn work_deadline_reserves_terminal_audit_without_extending_short_budgets() {
         let now = tokio::time::Instant::now();
