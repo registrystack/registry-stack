@@ -530,11 +530,13 @@ struct Reply {
 }
 
 impl Reply {
+    #[track_caller]
     fn success(self, expected: StatusCode) -> Self {
         assert_eq!(self.status, expected, "{}", self.body);
         self
     }
 
+    #[track_caller]
     fn problem(&self, status: StatusCode, code: &str) {
         assert_eq!(self.status, status, "{}", self.body);
         assert_eq!(self.body["code"], code);
@@ -3403,14 +3405,17 @@ async fn proposal_apply_refuses_a_key_move_when_only_the_old_key_is_admitted() {
     fixture.database.cleanup().await;
 }
 
-#[tokio::test]
-async fn proposal_cannot_invalidate_its_own_membership_proof() {
+const RETIRING_ACTIONS: [&str; 2] = [
+    "register-and-retire-membership",
+    "retire-membership-and-register",
+];
+
+/// The write fixture with both membership-retiring Actions as Proposals. The
+/// maintainer reads their targets only through its Proposal grant, never
+/// through a Record grant.
+fn retiring_proposal_project() -> Value {
     let mut project = membership_write_project::project();
-    let actions = [
-        "register-and-retire-membership",
-        "retire-membership-and-register",
-    ];
-    for id in actions {
+    for id in RETIRING_ACTIONS {
         let action = &mut project["actions"][id];
         action["execution"] = json!({"mode":"proposal","proposal":{
             "review":{"type":"none"},"application":{"mode":"manual"},"retention":{"mode":"operator-erase"}
@@ -3420,7 +3425,7 @@ async fn proposal_cannot_invalidate_its_own_membership_proof() {
     let mut proposals = Vec::new();
     for action in permissions["actions"].as_array_mut().unwrap() {
         let id = action["action"].as_str().unwrap();
-        if !actions.contains(&id) {
+        if !RETIRING_ACTIONS.contains(&id) {
             continue;
         }
         proposals.push(json!({"action":id,"operations":["get","submit","apply"],
@@ -3429,12 +3434,232 @@ async fn proposal_cannot_invalidate_its_own_membership_proof() {
         action.as_object_mut().unwrap().remove("results");
     }
     permissions["proposals"] = json!(proposals);
-    let fixture = Fixture::configured(Duration::from_secs(10), project, Vec::new(), |service| {
-        service
-    })
+    project
+}
+
+const GUARDED_ACTION: &str = "retire-membership-and-register";
+
+/// One Proposal Action guarding three Records. Submit reads them by Record
+/// type, so the facility comes first, the membership second and the
+/// organization last. The maintainer holds only the Proposal grant and reads
+/// memberships in its own name. `maintainer-reader` can also read them.
+fn three_guard_proposal_project() -> Value {
+    let mut project = retiring_proposal_project();
+    let action = &mut project["actions"][GUARDED_ACTION];
+    action["inputs"].as_array_mut().unwrap().push(json!({
+        "id":"related","type":"reference","target":"facility","required":true,
+        "classification":"internal"
+    }));
+    for effect in action["plan"]["effects"].as_array_mut().unwrap() {
+        if effect["id"] == "register" {
+            effect["set"]["related"] = json!({"fromInput":"related"});
+        }
+    }
+    action["commitGuards"]["targets"] = json!([
+        {"input":"organization","when":{"field":"name","equals":"allowed"}},
+        {"input":"membership","when":{"field":"active","equals":true}},
+        {"input":"related","when":{"field":"label","equals":"open"}}
+    ]);
+    let own = json!([{"field":"principal","claim":"sub","operator":"equals"}]);
+    let maintainer = &mut project["accessProfiles"]["maintainer"];
+    for kind in ["actions", "proposals"] {
+        for grant in maintainer["permissions"][kind].as_array_mut().unwrap() {
+            for target in grant["targets"].as_array_mut().unwrap() {
+                if target["recordType"] == "membership" {
+                    target["rowBoundaries"] = own.clone();
+                }
+            }
+        }
+    }
+    let mut reader = maintainer.clone();
+    reader["permissions"]["records"] = json!([{
+        "recordType":"membership","operations":["get"],"rowBoundaries":own,
+        "readableFields":["organization","principal","active"]
+    }]);
+    project["accessProfiles"]["maintainer-reader"] = reader;
+    // The steward reads each Record it changes for the revision to change from.
+    for grant in project["accessProfiles"]["steward"]["permissions"]["records"]
+        .as_array_mut()
+        .unwrap()
+    {
+        let operations = grant["operations"].as_array_mut().unwrap();
+        for needed in ["get", "patch"] {
+            if !operations.iter().any(|operation| operation == needed) {
+                operations.push(json!(needed));
+            }
+        }
+    }
+    project["recordTypes"]["membership"]["membership"]["profiles"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("maintainer-reader"));
+    project
+}
+
+async fn steward_change(fixture: &Fixture, path: &str, method: Method, body: Value) {
+    let steward = fixture.steward();
+    let current = request(
+        &fixture.app,
+        &steward,
+        Method::GET,
+        path,
+        MEMBERSHIP_WRITER,
+        Value::Null,
+        None,
+    )
+    .await
+    .success(StatusCode::OK);
+    request(
+        &fixture.app,
+        &steward,
+        method,
+        path,
+        MEMBERSHIP_WRITER,
+        body,
+        Some(current.etag()),
+    )
+    .await
+    .success(StatusCode::OK);
+}
+
+#[tokio::test]
+async fn proposal_guard_reads_its_own_record_wherever_it_falls_in_the_read_order() {
+    let fixture = Fixture::configured(
+        Duration::from_secs(10),
+        three_guard_proposal_project(),
+        Vec::new(),
+        |service| service,
+    )
+    .await;
+    let token = mint(&fixture.idp, MEMBER, "records:retire", &[]);
+    let related = fixture
+        .seed(Some(&fixture.keys.allowed), "open")
+        .await
+        .record_id();
+    // The caller stays a member of `allowed` throughout, so its boundary on
+    // the new facility holds and only the guards can refuse.
+    let membership = format!("/v1/records/memberships/{}", fixture.keys.second_membership);
+    let start = async |profile: &str, membership: &str| {
+        action(
+            &fixture.app,
+            &token,
+            &format!("{GUARDED_ACTION}/proposals"),
+            profile,
+            json!({"organization":fixture.keys.allowed,"membership":membership,
+                "related":related,"label":"guarded"}),
+        )
+        .await
+    };
+    let draft = async |profile: &str| {
+        start(profile, &fixture.keys.second_membership)
+            .await
+            .success(StatusCode::CREATED)
+    };
+    let submit = async |profile: &str, draft: &Reply| {
+        proposal_transition(&fixture.app, &token, profile, draft, "submit", json!({})).await
+    };
+    let availability = async || {
+        let observed = request(
+            &fixture.app,
+            &token,
+            Method::GET,
+            &membership,
+            "maintainer-reader&include=actions",
+            Value::Null,
+            None,
+        )
+        .await
+        .success(StatusCode::OK);
+        observed.body["actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["action"] == GUARDED_ACTION)
+            .expect("the Action is offered on its guarded Record")["availability"]
+            .clone()
+    };
+
+    for profile in ["maintainer", "maintainer-reader"] {
+        submit(profile, &draft(profile).await)
+            .await
+            .success(StatusCode::OK);
+    }
+    let dry_run = availability().await;
+    assert_eq!(dry_run["available"], true, "{dry_run}");
+
+    let mut refusals = Vec::new();
+    for (path, field, failing, passing) in [
+        (record(&related), "label", json!("closed"), json!("open")),
+        (membership.clone(), "active", json!(false), json!(true)),
+        (
+            format!("/v1/records/organizations/{}", fixture.keys.allowed),
+            "name",
+            json!("renamed"),
+            json!("allowed"),
+        ),
+    ] {
+        steward_change(&fixture, &path, Method::PATCH, patch(field, failing)).await;
+        let refused = submit("maintainer", &draft("maintainer").await).await;
+        refused.problem(StatusCode::PRECONDITION_FAILED, "precondition.failed");
+        refusals.push(refused);
+        if field == "active" {
+            let dry_run = availability().await;
+            assert_eq!(dry_run["available"], false, "{dry_run}");
+            assert_eq!(dry_run["reason"], "guard-not-satisfied", "{dry_run}");
+        }
+        steward_change(&fixture, &path, Method::PATCH, patch(field, passing)).await;
+        submit("maintainer", &draft("maintainer").await)
+            .await
+            .success(StatusCode::OK);
+    }
+
+    // A target the caller can no longer see, a target that is gone and a
+    // failed guard are one answer, headers and body.
+    let (unseen, gone) = (draft("maintainer").await, draft("maintainer").await);
+    steward_change(
+        &fixture,
+        &membership,
+        Method::PATCH,
+        patch("principal", "someone-else"),
+    )
+    .await;
+    refusals.push(submit("maintainer", &unseen).await);
+    let start_unseen = start("maintainer", &fixture.keys.second_membership).await;
+    let start_absent = start("maintainer", &Uuid::new_v4().to_string()).await;
+    start_unseen.problem(StatusCode::PRECONDITION_FAILED, "precondition.failed");
+    start_unseen.assert_same_problem(&start_absent);
+    steward_change(&fixture, &membership, Method::DELETE, Value::Null).await;
+    refusals.push(submit("maintainer", &gone).await);
+    // Exactly the reply every unmet precondition gets, with nothing about the
+    // guard or the target that caused it.
+    assert_eq!(
+        refusals[0].golden()["body"],
+        json!({
+            "type": "https://id.registrystack.org/problems/registry-breg/precondition/failed",
+            "title": "Precondition Failed",
+            "status": 412,
+            "detail": "The mutation precondition failed.",
+            "code": "precondition.failed",
+            "traceId": "00000000000000000000000000000000"
+        })
+    );
+    for refused in &refusals[1..] {
+        refused.assert_same_problem(&refusals[0]);
+    }
+    fixture.database.cleanup().await;
+}
+
+#[tokio::test]
+async fn proposal_cannot_invalidate_its_own_membership_proof() {
+    let fixture = Fixture::configured(
+        Duration::from_secs(10),
+        retiring_proposal_project(),
+        Vec::new(),
+        |service| service,
+    )
     .await;
     let maintainer = mint(&fixture.idp, MEMBER, "records:retire", &[]);
-    for id in actions {
+    for id in RETIRING_ACTIONS {
         let draft = action(
             &fixture.app, &maintainer, &format!("{id}/proposals"), "maintainer",
             json!({"organization":fixture.keys.allowed,"membership":fixture.keys.membership,"label":"proposal-rollback"}),

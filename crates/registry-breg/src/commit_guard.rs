@@ -57,12 +57,12 @@ pub(crate) async fn guard_matches_sql_on_locked_row(
     registry: &CompiledRegistry,
     now: time::OffsetDateTime,
     for_update: bool,
-) -> Result<bool, crate::mutation::MutationError> {
+) -> Result<Option<bool>, crate::mutation::MutationError> {
     if guard.revision_unchanged {
-        return Ok(false);
+        return Ok(Some(false));
     }
     let Some(when) = &guard.when else {
-        return Ok(false);
+        return Ok(Some(false));
     };
     let today = if guard.uses_today() {
         Some(
@@ -113,7 +113,9 @@ pub(crate) async fn guard_matches_sql_on_locked_row(
         .query_opt(sql.as_str(), &refs)
         .await
         .map_err(|_| crate::mutation::MutationError::Unavailable)?;
-    Ok(row
-        .and_then(|r| r.try_get::<_, bool>(0).ok())
-        .unwrap_or(false))
+    row.map(|row| {
+        row.try_get(0)
+            .map_err(|_| crate::mutation::MutationError::Unavailable)
+    })
+    .transpose()
 }

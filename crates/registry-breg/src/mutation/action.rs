@@ -4133,6 +4133,7 @@ async fn verify_action_requirements(
             for_update,
         )
         .await?
+        .ok_or(MutationError::PreconditionFailed)?
             && guard_failure.is_none()
         {
             *guard_failure = Some(requirement.input.clone());
