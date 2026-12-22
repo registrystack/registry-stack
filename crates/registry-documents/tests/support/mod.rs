@@ -137,6 +137,7 @@ pub struct Deployment {
     extra: String,
     metrics_port: Option<u16>,
     hooks_url: String,
+    hooks_budget: (u32, u8),
     allowed_clients: String,
     jwks_source: String,
 }
@@ -195,6 +196,7 @@ impl Deployment {
             extra: String::new(),
             metrics_port: None,
             hooks_url: UNREACHABLE_HOOKS_URL.to_owned(),
+            hooks_budget: (1000, 2),
             allowed_clients:
                 "[civil-registry-app, citizen-portal, case-portal, partner-portal, partner-service, operations-console]"
                     .to_owned(),
@@ -265,6 +267,13 @@ impl Deployment {
     /// names to `url`, as an operator does between restarts.
     pub fn bind_hooks(&mut self, url: &str) {
         self.hooks_url = url.to_owned();
+        self.write_runtime();
+    }
+
+    /// Give that destination another attempt timeout in milliseconds and
+    /// attempt ceiling, as an operator does between restarts.
+    pub fn budget_hooks(&mut self, attempt_timeout_ms: u32, maximum_attempts: u8) {
+        self.hooks_budget = (attempt_timeout_ms, maximum_attempts);
         self.write_runtime();
     }
 
@@ -371,8 +380,8 @@ destinations:
     owning-system-events:
       url: {hooks_url}
       hmacSha256KeyRef: secret:file/hook-key
-      attemptTimeoutMilliseconds: 1000
-      maximumAttempts: 2
+      attemptTimeoutMilliseconds: {hooks_timeout}
+      maximumAttempts: {hooks_attempts}
 {metrics}{extra}",
             package = self.directory.path().join("package").display(),
             secrets = self.secrets.display(),
@@ -386,6 +395,8 @@ destinations:
                 .map(|port| format!("metricsListener:\n  bind: 127.0.0.1:{port}\n"))
                 .unwrap_or_default(),
             hooks_url = self.hooks_url,
+            hooks_timeout = self.hooks_budget.0,
+            hooks_attempts = self.hooks_budget.1,
             allowed_clients = self.allowed_clients,
             jwks_source = self.jwks_source,
         );

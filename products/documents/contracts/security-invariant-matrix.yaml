@@ -1029,16 +1029,20 @@ invariants:
       configuration, through the shared URL hook destination block.
       Activation requires every named destination to be bound and every
       signing key to resolve to 32 to 64 exact bytes without trimming or
-      decoding. No two destinations may share signing key bytes. Before the
-      worker starts, retained deliveries must match their captured binding.
-      This identity covers the destination id, URL, current HMAC key reference,
-      timeout, attempt budget, and any selected private plaintext transport
-      and configured private ranges.
+      decoding. No two destinations may share signing key bytes. The
+      worker compares every retained delivery with the active destinations
+      before it takes a lease, and sends it only to the recipient it was
+      captured for. This identity covers the destination id, URL, current HMAC
+      key reference, and any selected private plaintext transport and
+      configured private ranges. The timeout and attempt budget name no
+      recipient, so a delivery keeps the ones it was captured with.
     refusal: >-
       Refuse startup for an unbound destination, an unresolved or invalid
-      signing key, signing keys with identical bytes, or a retained delivery
-      whose binding is no longer configured. Name the configuration paths
-      involved in a signing key refusal.
+      signing key, or signing keys with identical bytes. Name the
+      configuration paths involved in a signing key refusal. Leave a retained
+      delivery whose recipient is no longer configured pending with its
+      attempts unspent, and report it at startup with the reason
+      destination-binding-refused.
     negativeTest:
       path: crates/registry-documents/src/config.rs
       name: hook_signing_keys_report_both_destinations_when_their_keys_match

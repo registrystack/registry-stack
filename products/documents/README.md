@@ -523,12 +523,17 @@ Hooks are part of the package. Adding, removing, or changing a hook changes
 the package digest, so run `documentsctl package` and `documentsctl apply`
 before restarting; `serve` refuses a package that is not the active one.
 
-Every captured delivery records the binding of its destination: the
-destination id, URL, signing key reference, timeout, and attempt budget.
-Startup refuses to serve while a pending or leased delivery records a
-binding the runtime configuration no longer holds, so changing any of those
-values in place, or removing the entry, fails the next start until that
-work is gone. To move a hook to a new URL or key:
+Every captured delivery is pinned to its recipient: the destination id, URL,
+signing key reference, and any private transport and ranges. If you change
+one of those in place or remove the entry, the runtime starts, but the
+deliveries already captured are blocked. They stay pending, spend no attempt,
+and are sent nowhere. Startup logs a warning for them with the error code
+`hooks.delivery.retained_blocked`, the reason `destination-binding-refused`,
+the destination id, and the counts. They continue when the old recipient is
+configured again, and otherwise expire at the end of
+`retention.hookPayloadRetentionDays`. A changed timeout or attempt count
+applies to new captures and blocks nothing. To move a hook to a new URL or
+key without blocking anything:
 
 1. Add a destination under a new id in `destinations.hooks` and leave the
    old entry exactly as it is.
@@ -538,8 +543,9 @@ work is gone. To move a hook to a new URL or key:
    one.
 3. Remove the old entry only once its deliveries have drained: delivered,
    discarded by an operator, or expired at the end of
-   `retention.hookPayloadRetentionDays`. A dead-lettered delivery still pins
-   its binding, because an operator may replay it.
+   `retention.hookPayloadRetentionDays`. A dead-lettered delivery can be
+   replayed only while its old recipient is configured. It can be discarded
+   either way.
 
 There is no command that abandons pending deliveries.
 
