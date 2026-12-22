@@ -13,6 +13,7 @@ use crate::{
     config::{AccessTokenAlgorithm, AssuranceProfile, RuntimeConfig, EVIDENCE_BUNDLE_FORMAT},
 };
 use axum::{response::IntoResponse as _, routing::get, Json, Router};
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use registry_platform_authcommon::{FailedCheck, RefusalClass};
 use registry_platform_config::{DeclaredPosture, Posture, PostureSource};
 use registry_platform_testing::{
@@ -22,6 +23,7 @@ use registry_platform_testing::{
 use registry_platform_yaml::{Expect, Reader};
 use serde_json::{json, Value};
 use std::sync::Arc;
+use tower::ServiceExt as _;
 
 /// The audience the product under test is configured with.
 const PRODUCT_AUDIENCE: &str = "evidence-fixture";
@@ -203,6 +205,147 @@ fn corpus_package_refuses_incompatible_assurance_in_both_postures() {
     }
 }
 
+/// A package on disk that omits `assertionIssuers` refuses a token an exchange
+/// issued, and the operator's log line names the setting to add. The same
+/// package with the client and authority listed admits the same token.
+#[tokio::test]
+async fn a_package_without_assertion_issuers_refuses_an_exchanged_token_and_logs_the_remedy() {
+    use tracing::instrument::WithSubscriber as _;
+
+    const AUTHORITY: &str = "https://authority.example.test";
+    const CLIENT: &str = "portal-exchange";
+    let key = registry_platform_crypto::generate_private_jwk(
+        registry_platform_crypto::GeneratedKeyAlgorithm::Es256,
+    )
+    .expect("ES256 key");
+    let origin = serve_key_set(json!({"keys": [key.public()]})).await;
+    let mut unlisted = fixture_package();
+    unlisted["authentication"]["oidc"]["issuers"] = json!({"primary": {
+        "issuer": origin,
+        "audience": PRODUCT_AUDIENCE,
+        "jwksSource": {"type": "uri", "uri": format!("{origin}/jwks.json")},
+        "algorithms": ["ES256"],
+        "maximumTokenLifetimeSeconds": 300,
+        "allowedClients": [CLIENT],
+        "clientActorKinds": {CLIENT: "service"},
+        "revokedKeyIds": []
+    }});
+    unlisted["authentication"]["oidc"]["requiredScopes"] = json!([FALLBACK_SCOPE]);
+    let mut listed = unlisted.clone();
+    listed["authentication"]["oidc"]["issuers"]["primary"]["assertionIssuers"] =
+        json!({CLIENT: [AUTHORITY]});
+    let oidc = &unlisted["authentication"]["oidc"];
+    let member = |name: &str| oidc[name].as_str().expect("claim name").to_owned();
+
+    let now = chrono::Utc::now().timestamp();
+    let mut claims = json!({
+        "iss": origin,
+        "aud": PRODUCT_AUDIENCE,
+        "client_id": CLIENT,
+        "sub": "canary-principal",
+        "scope": FALLBACK_SCOPE,
+        "iat": now,
+        "exp": now + 120,
+        "registry_assertion_issuer": AUTHORITY
+    });
+    claims[member("requesterTagsClaim")] = json!(["agency"]);
+    claims[member("evidenceAudienceClaim")] = json!("https://relying-party.invalid");
+    let encoded = |value: &Value| {
+        URL_SAFE_NO_PAD.encode(serde_json::to_vec(value).expect("the token part serializes"))
+    };
+    let header = json!({"alg": "ES256", "typ": "at+jwt", "kid": key.public().kid});
+    let input = format!("{}.{}", encoded(&header), encoded(&claims));
+    let signature = registry_platform_crypto::sign(input.as_bytes(), &key).expect("signature");
+    let token = format!("{input}.{}", URL_SAFE_NO_PAD.encode(signature));
+
+    for (package, admitted) in [(unlisted, false), (listed, true)] {
+        let bundle = load_package(
+            package,
+            Posture::Production,
+            AssuranceProfile::EvidenceGrade,
+        )
+        .expect("the package loads");
+        let authenticator = Arc::new(
+            super::runtime_authenticator(
+                &bundle.config.authentication,
+                Default::default(),
+                Posture::Production,
+            )
+            .expect("the verifier initializes"),
+        );
+        let logs = registry_platform_testing::CapturedDiagnosticLogs::default();
+        let request = axum::http::Request::get("/")
+            .header(axum::http::header::AUTHORIZATION, format!("Bearer {token}"))
+            .body(axum::body::Body::empty())
+            .expect("request");
+        let response = authentication_router(
+            authenticator,
+            bundle.config.service.public_origin.as_str(),
+            Posture::Production,
+        )
+        .oneshot(request)
+        .with_subscriber(logs.subscriber())
+        .await
+        .expect("the router responds");
+        if admitted {
+            assert_eq!(response.status(), axum::http::StatusCode::OK);
+            continue;
+        }
+        assert_eq!(response.status(), axum::http::StatusCode::UNAUTHORIZED);
+        let body = axum::body::to_bytes(response.into_body(), 64 * 1024)
+            .await
+            .expect("problem body");
+        let body = std::str::from_utf8(&body).expect("UTF-8 problem");
+        assert!(!body.contains("ssertionIssuer"), "{body}");
+        let written = logs.text();
+        let line: Value = written
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).expect("JSON log line"))
+            .find(|line| line["fields"]["message"] == "request refused")
+            .expect("a refusal line");
+        assert_eq!(line["fields"]["failed_check"], "token-assertion-issuer");
+        assert!(
+            line["fields"]["remedy"]
+                .as_str()
+                .is_some_and(|remedy| remedy.contains("assertionIssuers")),
+            "{line}"
+        );
+        for value in [token.as_str(), AUTHORITY, CLIENT, "canary-principal"] {
+            assert!(!written.contains(value), "{written}");
+        }
+    }
+}
+
+/// The corpus refusal route: the real authenticator behind the response layers
+/// the server builds.
+fn authentication_router(
+    authenticator: Arc<crate::auth::Authenticator>,
+    public_origin: &str,
+    posture: Posture,
+) -> Router {
+    let router = Router::new().route(
+        "/",
+        get(move |request: axum::extract::Request| {
+            let authenticator = Arc::clone(&authenticator);
+            async move {
+                let bearer = request.headers()[axum::http::header::AUTHORIZATION]
+                    .to_str()
+                    .expect("authorization");
+                let token = registry_platform_authcommon::parse_bearer_token(bearer)
+                    .expect("syntactic corpus bearer");
+                match authenticator.authenticate(token).await {
+                    Ok(_) => axum::http::StatusCode::OK.into_response(),
+                    Err(error) => crate::server::corpus_refusal(
+                        super::authentication_refusal(&error),
+                        request.extensions(),
+                    ),
+                }
+            }
+        }),
+    );
+    crate::server::corpus_response_layers(router, public_origin, posture)
+}
+
 /// Serve the signer's public key set from a loopback listener and return the
 /// origin, which doubles as the issuer.
 async fn serve_key_set(key_set: Value) -> String {
@@ -242,28 +385,8 @@ async fn authenticate(case: FixtureCase, key_set_uri: String, posture: Posture) 
     let admission = authenticator.authenticate(case.token.expose()).await;
     if let Err(error) = &admission {
         let check = error.failed_check();
-        let router = Router::new().route(
-            "/",
-            get(move |request: axum::extract::Request| {
-                let authenticator = Arc::clone(&authenticator);
-                async move {
-                    let bearer = request.headers()[axum::http::header::AUTHORIZATION]
-                        .to_str()
-                        .expect("authorization");
-                    let token = registry_platform_authcommon::parse_bearer_token(bearer)
-                        .expect("syntactic corpus bearer");
-                    match authenticator.authenticate(token).await {
-                        Ok(_) => axum::http::StatusCode::OK.into_response(),
-                        Err(error) => crate::server::corpus_refusal(
-                            super::authentication_refusal(&error),
-                            request.extensions(),
-                        ),
-                    }
-                }
-            }),
-        );
-        let router = crate::server::corpus_response_layers(
-            router,
+        let router = authentication_router(
+            authenticator,
             bundle.config.service.public_origin.as_str(),
             posture,
         );

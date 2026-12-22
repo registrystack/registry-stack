@@ -19,7 +19,7 @@ use crate::api::{
 };
 use crate::auth::RegistryAuthenticator;
 use crate::cursor::CursorCodec;
-use crate::runtime_config::parse_runtime_config;
+use crate::runtime_config::{load_runtime_config, parse_runtime_config, RuntimeConfig};
 use crate::{compile_project, parse_project_yaml, CompileProfile};
 use axum::body::Body;
 use axum::http::header::AUTHORIZATION;
@@ -28,7 +28,7 @@ use registry_platform_authcommon::{FailedCheck, RefusalClass, RefusalNote};
 use registry_platform_config::{DeclaredPosture, Posture, PostureSource};
 use registry_platform_oidc::{ActorKind, JwksFetcher, JwksFetcherConfig};
 use registry_platform_testing::{
-    assert_token_refusal, golden_with_request_trace, Against, ClaimValue, Configuration,
+    assert_token_refusal, golden_with_request_trace, Against, Binding, ClaimValue, Configuration,
     FixtureCase, Observation, Outcome, Stage, TokenCorpus, TokenFixture, TokenSigner,
 };
 use serde_json::{json, Value};
@@ -125,6 +125,109 @@ async fn assert_exchange_profiles(holder: &FixtureCase, other: &FixtureCase, pos
             FailedCheck::RequesterClient,
             "{profile}"
         );
+    }
+}
+
+/// A runtime file on disk that omits `assertionIssuers` refuses a token an
+/// exchange issued, and the operator's log line names the setting to add. The
+/// same file with the client and authority listed serves the same token.
+#[tokio::test]
+async fn a_runtime_file_without_assertion_issuers_refuses_an_exchanged_token_and_logs_the_remedy() {
+    use tracing::instrument::WithSubscriber as _;
+
+    let corpus = TokenCorpus::load().expect("the corpus loads");
+    let signer = TokenSigner::new();
+    let fixture = corpus.fixture(EXCHANGED_HOLDER).expect("fixture").clone();
+    let token = signer
+        .sign(
+            &fixture,
+            &Binding {
+                issuer: ISSUER.to_owned(),
+                audience: AUDIENCE.to_owned(),
+            },
+        )
+        .expect("the fixture signs");
+    let case = FixtureCase {
+        fixture,
+        against: Against::HumanOnlyProfile,
+        configuration: Configuration::Recipe,
+        declared_kind: Some(ActorKind::Human),
+        issuer: ISSUER.to_owned(),
+        audience: AUDIENCE.to_owned(),
+        token,
+        jwks: signer.public_key_set(),
+    };
+    let shape = Shape::of(&case);
+    let project = shape.project(&case);
+    let listed = shape.runtime_yaml(&case);
+    let setting = shape.assertion_issuers_yaml();
+    assert!(!setting.is_empty() && listed.contains(&setting));
+
+    for (runtime, admitted) in [
+        (listed.replace(&setting, ""), false),
+        (listed.clone(), true),
+    ] {
+        let home = tempfile::tempdir().expect("home directory");
+        let root = home.path().canonicalize().expect("physical home directory");
+        for directory in ["package", "secrets", "audit"] {
+            std::fs::create_dir(root.join(directory)).expect("runtime directory");
+        }
+        let path = root.join("runtime.yaml");
+        let runtime = runtime.replace("/var/lib/breg", root.to_str().expect("UTF-8 path"));
+        assert_eq!(runtime.contains("assertionIssuers"), admitted);
+        std::fs::write(&path, runtime).expect("write the runtime file");
+        let config = load_runtime_config(
+            &path,
+            DeclaredPosture {
+                posture: Posture::Production,
+                source: PostureSource::Flag,
+            },
+        )
+        .expect("the runtime file loads");
+        let (registry, authenticator, report) = Shape::serve(&config, &case, &project);
+
+        let logs = registry_platform_testing::CapturedDiagnosticLogs::default();
+        let response = request_record(
+            &registry,
+            &authenticator,
+            case.token.expose(),
+            "people",
+            report,
+        )
+        .with_subscriber(logs.subscriber())
+        .await;
+        if admitted {
+            assert_eq!(response.status(), StatusCode::OK);
+            continue;
+        }
+        // A number, because `only_the_noting_constructors_build_a_401` scans this
+        // file for the named status.
+        assert_eq!(response.status().as_u16(), 401);
+        let body = axum::body::to_bytes(response.into_body(), 64 * 1024)
+            .await
+            .expect("problem body");
+        let body = std::str::from_utf8(&body).expect("UTF-8 problem");
+        assert!(!body.contains("ssertion"), "{body}");
+        let written = logs.text();
+        let line: Value = written
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).expect("JSON log line"))
+            .find(|line| line["fields"]["message"] == "request refused")
+            .expect("a refusal line");
+        assert_eq!(line["fields"]["failed_check"], "token-assertion-issuer");
+        assert!(
+            line["fields"]["remedy"]
+                .as_str()
+                .is_some_and(|remedy| remedy.contains("assertionIssuers")),
+            "{line}"
+        );
+        for value in [
+            case.token.expose(),
+            "https://identity.example.test",
+            PORTAL_EXCHANGE_CLIENT,
+        ] {
+            assert!(!written.contains(value), "{written}");
+        }
     }
 }
 
@@ -400,6 +503,18 @@ accessProfiles:
             },
         )
         .expect("the runtime file for this row parses");
+        Self::serve(&config, case, project)
+    }
+
+    fn serve(
+        config: &RuntimeConfig,
+        case: &FixtureCase,
+        project: &crate::RegistryProject,
+    ) -> (
+        Arc<crate::CompiledRegistry>,
+        Arc<RegistryAuthenticator>,
+        registry_platform_config::PostureReport,
+    ) {
         let registry = Arc::new(
             compile_project(project, &[], CompileProfile::Authoring).expect("project compiles"),
         );

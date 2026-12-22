@@ -584,10 +584,10 @@ pub(crate) fn operator_reference(text: &str) -> Result<OperatorReference, String
 
 /// An idempotency key the service accepts, for `--idempotency-key`.
 pub(crate) fn idempotency_key(text: &str) -> Result<String, String> {
-    if (1..=128).contains(&text.len()) && text.bytes().all(|byte| byte.is_ascii_graphic()) {
+    if (1..=256).contains(&text.len()) && text.bytes().all(|byte| byte.is_ascii_graphic()) {
         Ok(text.to_owned())
     } else {
-        Err("--idempotency-key must be 1 to 128 visible ASCII characters".to_owned())
+        Err("--idempotency-key must be 1 to 256 visible ASCII characters".to_owned())
     }
 }
 
@@ -632,7 +632,11 @@ mod tests {
         }
         assert!(operator_reference(&format!("A{}", "9".repeat(63))).is_ok());
         assert!(operator_reference(&format!("A{}", "9".repeat(64))).is_err());
-        assert!(idempotency_key(&"k".repeat(128)).is_ok());
+        assert!(idempotency_key(&"k".repeat(256)).is_ok());
+        assert_eq!(
+            idempotency_key(&"k".repeat(257)),
+            Err("--idempotency-key must be 1 to 256 visible ASCII characters".to_owned())
+        );
         assert!(delivery_id("document-ready").is_ok());
     }
 

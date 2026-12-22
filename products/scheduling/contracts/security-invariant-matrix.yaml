@@ -173,7 +173,7 @@ invariants:
       A retried commitment books twice, or a replayed key under a different
       body commits a second decision under the first one's answer.
     enforcementPoint: >-
-      A caller-chosen Idempotency-Key bounded to 128 graphical bytes on the
+      A caller-chosen Idempotency-Key bounded to 256 graphical bytes on the
       four caller-driven commitments, hashed with the canonical request, and
       the hold's own identifier as the key for a release.
     refusal: >-

@@ -427,6 +427,11 @@ Requests without a valid machine bearer receive 401 `session.refused` for
 any function name. After authenticating the bearer, Session returns 404
 `session.not-found` for an unknown function or one without a declared machine
 or Coordinator caller.
+The 401 does not say why a bearer was refused. Session logs `request refused`
+with the reason in `failed_check`, such as `token-assertion-issuer` or
+`token-audience`, and a `remedy` where one exists. It logs at most five lines
+for each reason per minute, and `suppressed` counts the refusals left out. The
+line never carries the token or a claim value.
 
 ### Webhook functions
 

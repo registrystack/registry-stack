@@ -375,6 +375,10 @@
   `DispatchConnection` and its `registry-platform-hooks` alias
   `DeliveryConnection` are now `Box<dyn LentClient>`. Implement `close` to end
   the session. `PooledClient` and `Box<tokio_postgres::Client>` already do this.
+- Registry Session logs why it refused a machine or Coordinator bearer:
+  `request refused` with the reason in `failed_check` and a fixed `remedy`
+  where one exists, never the token or a claim value. The answer is still a
+  `401 session.refused` that does not name the reason.
 
 ## 0.60.0
 
