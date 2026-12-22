@@ -299,7 +299,7 @@ On day 17 the register still shows the first revision, so the permits office tak
 
 You can place checks between the record read and the review request.
 A correction runs all of them again on the new revision, so the officer never decides on an earlier report.
-Use only record reads, record lookups, in-force reads, report checks and questions there. The checker names any other call and asks you to place it after the decision.
+Use only record reads, record lookups, in-force reads, report checks and questions there. The checker names any other call and asks you to place it after the decision. The one exception is a [withdrawal with `resultOf`](#take-a-review-request-back).
 Each repeated question is a new request. A lost reply or a restart uses the original request again.
 Until a check has run again, no step can use its earlier result.
 A lookup or in-force read takes its `onDeclaredRefusal` route on the visit that finds no single record, and can answer on the next.
@@ -534,7 +534,22 @@ Its answer is stored under the first wait, and the run continues at the second w
 - It names a step that is not the first wait for that request's Casework result.
 - The step can run after the request was answered or withdrawn, also by a step without `resultOf`.
 - An `onCancel` route can reach the withdrawal. Give the cancel its own withdrawal without `resultOf`.
-- A correction asks for that review again. A withdrawal in such a procedure cannot use `resultOf` yet.
+- A correction repeats the withdrawal, and something other than the time limit of its wait leads to it.
+- A correction repeats the review, and a second wait carries `resultOf`. Only a withdrawal can.
+- The withdrawal takes back the review whose decision can return the application, and its `next` leads back into the correction.
+
+#### Withdrawals in a correction
+
+A correction can repeat a withdrawal with `resultOf`. Each time, it withdraws the request about the current revision.
+
+| What came first | A question before the review | The review that can return the application |
+|---|---|---|
+| The office's answer | `next` of its wait | `next` of its wait. "Changes requested" starts another correction, also after the time limit |
+| The withdrawal | `next` of the withdrawal, for example the review | `next` of the withdrawal, outside the correction |
+
+Only the run deadline limits the number of corrections.
+After a withdrawal, no step can read the result of that wait, because the last decision is about an earlier revision. The checker refuses it (`coordinator.mapping.dominance`).
+In an offline example, give the withdrawal one reply for each time it runs.
 
 The path of `onDeadline` cannot use the answer either, because it never joins the ordinary path (`coordinator.definition.deadline`).
 At the service deadline, a wait with `cutoff: completedAt` still reads the result once more before the run takes that path.
@@ -550,6 +565,11 @@ An [`ask-for-decision` activity](../../reference/coordinator-configuration/#acti
     crates/registry-coordinator/tests/withdrawal_native.rs an_approval_and_a_withdrawal_at_once_have_one_outcome_on_both_sides;
     crates/registry-coordinator/tests/result_of_procedures.rs a_decision_activity_takes_an_answer_that_came_before_the_withdrawal,
     a_decision_activity_refuses_a_withdrawal_reached_without_the_wait;
+    crates/registry-coordinator/tests/repeated_checks.rs only_the_time_limit_of_its_own_wait_leads_to_a_repeated_withdrawal,
+    no_step_after_a_withdrawal_reads_the_result_of_the_wait, a_withdrawn_review_leaves_the_correction_for_good,
+    a_second_wait_in_a_correction_does_not_deliver_a_result, an_example_gives_one_reply_for_each_time_a_withdrawal_runs;
+    crates/registry-coordinator/tests/repeated_checks_postgres.rs answers_that_beat_the_withdrawal_correct_and_then_approve_the_case,
+    a_withdrawal_in_the_second_visit_ends_the_case_without_a_decision;
     crates/registry-coordinator/tests/reviewed_disposition_native.rs an_approval_that_arrives_through_the_withdrawal_changes_the_register_once. */}
 
 {/* Evidence: crates/registry-coordinator/src/definition.rs graph_findings, wait_findings;

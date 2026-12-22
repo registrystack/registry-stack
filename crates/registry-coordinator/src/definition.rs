@@ -960,7 +960,8 @@ impl Workflow {
                     return false;
                 }
                 // A completed withdrawal closed the request, whichever reply
-                // it got. No correction repeats a withdrawal.
+                // it got. A repeated one marks its request as ended instead:
+                // the next visit drops its output.
                 let withdrawn = self.steps.keys().any(|step| {
                     self.withdraws(step) == Some(wait_for.step.as_str())
                         && outputs.contains_key(step)
@@ -2053,11 +2054,12 @@ pub(crate) struct ReviewIdentities {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct LatestRequest {
     pub(crate) request_id: uuid::Uuid,
+    /// Whether the request has ended, by a result or a confirmed withdrawal.
     pub(crate) answered: bool,
 }
 
 impl ReviewIdentities {
-    /// The request of this question that has no result yet.
+    /// The request of this question that has not ended yet.
     pub(crate) fn open_request(&self, step: &str) -> Option<uuid::Uuid> {
         self.latest
             .get(step)
@@ -2219,9 +2221,17 @@ impl Workflow {
     }
 
     /// What this step does that may not run again for a corrected record. A
-    /// repeated question keeps its own request and result identities.
+    /// repeated question keeps its own request and result identities. A
+    /// withdrawal may repeat only with `resultOf`, whose own check proves that
+    /// it ends the question of the same visit.
     fn unrepeatable(&self, step: &Step, steps: &BTreeSet<&str>) -> Option<&'static str> {
         match step {
+            Step::Call { call, .. }
+                if call.operation == Operation::CancelReviewRequest
+                    && step.result_of().is_some() =>
+            {
+                None
+            }
             Step::Call { call, .. } => (!matches!(
                 call.operation,
                 Operation::ReadRecord
@@ -2272,7 +2282,7 @@ impl Workflow {
                     "definition.correction",
                     &format!("steps.{name}"),
                     &format!("A correction would run step {name} again, and {kind} may not repeat."),
-                    &format!("Place {name} after the decision. Before it, use only record reads and lookups, report checks and questions."),
+                    &format!("Place {name} after the decision. Before it, use only record reads and lookups, report checks and questions. A question may be withdrawn there with resultOf."),
                 ));
             }
             if self.asks_about_a_fixed_version(name, &steps) {
@@ -2374,7 +2384,14 @@ impl Workflow {
                 |(_, reference)| matches!(reference, Reference::Step { step, .. } if step == read),
             )
             || incoming[*wait].as_slice() != [(*submit, "next")]
-            || incoming[*gateway].as_slice() != [(*wait, "next")]
+            // The one other way in is the answer of a withdrawal, which is
+            // the result of this same wait.
+            || !incoming[*gateway]
+                .iter()
+                .filter(|(source, member)| {
+                    *member != "resultOf" || self.steps[*source].result_of() != Some(*wait)
+                })
+                .eq([&(*wait, "next")])
         {
             return false;
         }
@@ -2713,14 +2730,15 @@ impl Workflow {
         accepted: &Value,
         identities: &mut ReviewIdentities,
     ) -> bool {
-        !self.asks_review(step)
+        (!self.asks_review(step)
             || self.correction_routes.is_empty()
-            || (accepted["subject"] == request["subject"]
-                && self.record_review_identity(step, accepted, identities))
+            || accepted["subject"] == request["subject"])
+            && self.record_review_identity(step, accepted, identities)
     }
 
     /// In a workflow with a correction, every question and result has an
-    /// identity that no step used before.
+    /// identity that no step used before. A withdrawal with `resultOf` whose
+    /// own output is stored came first, so its request has ended.
     /// Compare parsed UUIDs so alternate spellings cannot bypass the check.
     pub(crate) fn record_review_identity(
         &self,
@@ -2735,6 +2753,13 @@ impl Workflow {
             }
             _ => None,
         };
+        if let Some(request) = self
+            .withdraws(step)
+            .filter(|_| self.steps[step].result_of().is_some())
+            .and_then(|request| identities.latest.get_mut(request))
+        {
+            request.answered = true;
+        }
         let kind = field(step);
         let Some(member) = kind.filter(|_| !self.correction_routes.is_empty()) else {
             return true;
@@ -3889,9 +3914,21 @@ fn reachable_steps(flow: &Workflow) -> BTreeSet<&str> {
 }
 
 fn reachable_from<'a>(flow: &'a Workflow, start: &'a str) -> BTreeSet<&'a str> {
+    reachable_until(flow, start, None)
+}
+
+/// The steps a route from `start` can reach without going on after `last`.
+fn reachable_until<'a>(
+    flow: &'a Workflow,
+    start: &'a str,
+    last: Option<&str>,
+) -> BTreeSet<&'a str> {
     let mut reachable = BTreeSet::from([start]);
     let mut frontier = vec![start];
     while let Some(name) = frontier.pop() {
+        if Some(name) == last {
+            continue;
+        }
         for (_, next) in flow.edges(name) {
             if reachable.insert(next) {
                 frontier.push(next);
@@ -3996,11 +4033,11 @@ pub(crate) fn output_routes(flow: &Workflow) -> BTreeMap<String, AvailableOutput
         .collect()
 }
 
-/// Why a step may not deliver the result of an earlier wait. The graph runs
-/// each step at most once, so the wait's result has one source on every route:
-/// no step that could deliver it follows an answer or a withdrawal, whichever
-/// step received that.
-fn result_of_findings(flow: &Workflow) -> Vec<CoordinatorError> {
+/// Why a step may not deliver the result of an earlier wait. The wait's result
+/// has one source for each request: no step that could deliver it follows an
+/// answer or a withdrawal, whichever step received that, before the request is
+/// asked again. Only a correction asks again.
+fn result_of_findings(flow: &Workflow, incoming: &Incoming<'_>) -> Vec<CoordinatorError> {
     let mut findings = Vec::new();
     for (name, step) in &flow.steps {
         let Some(wait) = step.result_of() else {
@@ -4060,15 +4097,38 @@ fn result_of_findings(flow: &Workflow) -> Vec<CoordinatorError> {
             );
             continue;
         }
-        if let Some((gateway, _)) = flow.correction_routes.iter().find(|(gateway, read)| {
+        let correction = flow.correction_routes.iter().find_map(|(gateway, read)| {
             let steps = flow.correction_steps(gateway, read);
-            steps.contains(name.as_str()) || steps.contains(wait)
-        }) {
-            refuse(
-                &format!("The correction at {gateway} asks for the review of wait {wait} again, so resultOf cannot be used for it."),
-                "Remove resultOf and give the withdrawal its own next step, or remove the correction.",
-            );
-            continue;
+            (steps.contains(name.as_str()) || steps.contains(wait)).then_some((gateway, steps))
+        });
+        if let Some((gateway, steps)) = correction {
+            let Step::Call {
+                next: withdrawn, ..
+            } = step
+            else {
+                refuse(
+                    &format!("The correction at {gateway} asks for the review of wait {wait} again, so a second wait cannot deliver its result."),
+                    &format!("Withdraw the request at the time limit of {wait}, with resultOf on the withdrawal, or remove resultOf."),
+                );
+                continue;
+            };
+            // The request it withdraws is then always the one of this visit.
+            if incoming[name.as_str()].as_slice() != [(wait, "onTimeout")] {
+                refuse(
+                    &format!("The correction at {gateway} repeats withdrawal {name}, and a route reaches it without the time limit of wait {wait}."),
+                    &format!("Reach {name} only from the time limit of {wait}."),
+                );
+                continue;
+            }
+            // Without a decision on this version, the previous one still
+            // stands under the wait. No step of the correction may follow it.
+            if next == gateway && steps.contains(withdrawn.as_str()) {
+                refuse(
+                    &format!("After withdrawal {name} there is no decision on this version, and next leads back into the correction at {gateway}."),
+                    &format!("Send next of {name} to a step outside the correction."),
+                );
+                continue;
+            }
         }
         if flow.steps.values().any(|other| {
             matches!(other, Step::WaitFor { on_cancel: Some(target), .. }
@@ -4097,7 +4157,7 @@ fn result_of_findings(flow: &Workflow) -> Vec<CoordinatorError> {
                 _ => None,
             })
             .chain([next])
-            .flat_map(|next| reachable_from(flow, next))
+            .flat_map(|next| reachable_until(flow, next, Some(&wait_for.step)))
             .collect::<BTreeSet<_>>();
         // The wait and every step that delivers its result.
         if let Some((door, _)) = flow
@@ -4143,7 +4203,7 @@ fn graph_findings<'a>(
             return vec![fail("definition.correction")];
         }
     }
-    let misplaced = result_of_findings(flow);
+    let misplaced = result_of_findings(flow, incoming);
     if !misplaced.is_empty() {
         return misplaced;
     }
@@ -4729,6 +4789,43 @@ mod correction_tests {
             &mut identities
         ));
         assert_eq!(identities.used["request-review"].len(), 256);
+    }
+
+    /// The output of a repeated withdrawal is dropped on the next visit, so
+    /// the request itself must say that it ended.
+    #[test]
+    fn a_withdrawal_with_result_of_ends_its_request() {
+        use serde_json::json;
+        let mut flow = repeated_checks();
+        let id = uuid::Uuid::from_u128(1);
+        for (named, open) in [(Some("await-answer".to_owned()), None), (None, Some(id))] {
+            let mut withdraw = flow.steps["ask-site"].clone();
+            let Step::Call {
+                call,
+                input,
+                result_of,
+                ..
+            } = &mut withdraw
+            else {
+                unreachable!()
+            };
+            call.operation = Operation::CancelReviewRequest;
+            *input = serde_json::from_value(
+                json!({"fields":{"request":{"type":"step","step":"ask-site"}}}),
+            )
+            .unwrap();
+            *result_of = named;
+            flow.steps.insert("withdraw".into(), withdraw);
+            let mut identities = ReviewIdentities::default();
+            assert!(flow.record_review_identity(
+                "ask-site",
+                &json!({"requestId":id}),
+                &mut identities
+            ));
+            assert_eq!(identities.open_request("ask-site"), Some(id));
+            assert!(flow.record_review_identity("withdraw", &json!({}), &mut identities));
+            assert_eq!(identities.open_request("ask-site"), open);
+        }
     }
 
     #[test]

@@ -4,6 +4,10 @@ use registry_coordinator::{definition::Definition, scenarios};
 use serde_json::{json, Value};
 use std::{fs, path::PathBuf, process::Command};
 
+#[path = "support/repeat_withdrawals.rs"]
+mod repeat_withdrawals;
+use repeat_withdrawals::TAKE_BACK;
+
 fn project() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/repeat-checks")
 }
@@ -570,4 +574,388 @@ fn a_mandate_lost_before_the_correction_replaces_the_earlier_lookup() {
     assert_eq!(report["outcome"], "not-approved");
     assert_eq!(report["callAttempts"]["find-holder"], 2);
     assert_eq!(report["callAttempts"]["read-holder"], 1);
+}
+
+/// The project that takes its question and its review back.
+fn taking_back() -> [String; 2] {
+    ["workflow.yaml", "procedure.bpmn"].map(|name| {
+        let changes = TAKE_BACK.iter().filter(|(file, ..)| *file == name);
+        let changes: Vec<_> = changes.map(|(_, from, to)| (*from, *to)).collect();
+        replace(&read(name), &changes)
+    })
+}
+
+/// Send the flow `id` from `source` to another step.
+fn send(xml: &str, id: &str, source: &str, [from, to]: [&str; 2]) -> String {
+    let incoming = format!("<incoming>{id}</incoming>");
+    let mut xml = replace(
+        xml,
+        &[
+            (&incoming, ""),
+            (
+                &format!(r#"id="{id}" sourceRef="{source}" targetRef="{from}""#),
+                &format!(r#"id="{id}" sourceRef="{source}" targetRef="{to}""#),
+            ),
+        ],
+    );
+    let node = ["serviceTask", "exclusiveGateway", "subProcess", "endEvent"]
+        .iter()
+        .find_map(|kind| xml.find(&format!(r#"<{kind} id="{to}""#)))
+        .unwrap();
+    let inside = node + xml[node..].find('>').unwrap() + 1;
+    xml.insert_str(inside, &incoming);
+    xml
+}
+
+#[track_caller]
+fn refused(
+    yaml: &str,
+    xml: &str,
+    code: &str,
+    words: &str,
+) -> registry_coordinator::CoordinatorError {
+    let error = load(yaml, xml).err().expect("this shape is refused");
+    assert_eq!(error.code, format!("coordinator.{code}"), "{error}");
+    assert!(error.message.contains(words), "{error}");
+    error
+}
+
+#[test]
+fn a_correction_may_take_back_its_question_and_its_review() {
+    let [yaml, xml] = taking_back();
+    load(&yaml, &xml).unwrap();
+    // The review is a decision activity as well.
+    let activity = "workflow:\n  activities:\n    review:\n      kind: ask-for-decision\n      label: Decide\n      elements: [request-review, await-review, decide]\n      outputs:\n        approval: {onExit: approved}\n";
+    load(&replace(&yaml, &[("workflow:\n", activity)]), &xml).unwrap();
+}
+
+/// Without `resultOf`, the officer's answer and the withdrawal lead to the
+/// same step, and the correction would go on without knowing which it was.
+#[test]
+fn a_correction_does_not_repeat_a_withdrawal_without_result_of() {
+    let [yaml, xml] = taking_back();
+    let without = |wait: &str| replace(&yaml, &[(&format!("      resultOf: {wait}\n"), "")]);
+    refused(
+        &without("await-answer"),
+        &xml,
+        "definition.correction",
+        "run step take-back-question again",
+    );
+    // The withdrawal of the review leaves the correction, as before.
+    load(&without("await-review"), &xml).unwrap();
+}
+
+/// On another route, the withdrawal could name the request of an earlier
+/// visit, or a request that nobody made.
+#[test]
+fn only_the_time_limit_of_its_own_wait_leads_to_a_repeated_withdrawal() {
+    let [yaml, xml] = taking_back();
+    for (withdrawal, id, source, from) in [
+        // Past the question.
+        ("take-back-question", "F29", "SiteLimit", "unanswered"),
+        ("take-back-review", "F29", "SiteLimit", "unanswered"),
+        // From the other withdrawal.
+        (
+            "take-back-review",
+            "F33",
+            "take-back-question",
+            "request-review",
+        ),
+        // After the answer.
+        ("take-back-question", "F13", "site-answer", "not-approved"),
+        ("take-back-review", "F24", "decide", "not-approved"),
+        // From the overdue correction, with the result of the last visit.
+        ("take-back-review", "F26", "RevisionLimit", "ask-office"),
+    ] {
+        refused(
+            &yaml,
+            &send(&xml, id, source, [from, withdrawal]),
+            "definition.result-of",
+            &format!("repeats withdrawal {withdrawal}, and a route reaches it without"),
+        );
+    }
+}
+
+/// The most important rule: after a withdrawal that came first, nothing reads
+/// the decision on the previous version. It still stands under the wait.
+#[test]
+fn no_step_after_a_withdrawal_reads_the_result_of_the_wait() {
+    let [yaml, xml] = taking_back();
+    let unread = "not available on every incoming path";
+    // The question of the overdue route reads the officer's decision.
+    let overdue = send(
+        &xml,
+        "F34",
+        "take-back-review",
+        ["unanswered", "ask-office"],
+    );
+    let error = refused(&yaml, &overdue, "mapping.dominance", unread);
+    assert!(error.field.unwrap().contains("ask-office"));
+
+    // An ending may show that decision after it was made, and not after the
+    // withdrawal.
+    let ending = "    office-answered: {type: finish, outcome: office-answered}\n";
+    let shows = "    office-answered:\n      type: finish\n      outcome: office-answered\n      output: {type: step, step: await-review, path: /status}\n";
+    let yaml_shows = replace(
+        &yaml,
+        &[
+            (ending, shows),
+            (
+                "    office-answered: {type: 'null'}",
+                "    office-answered: {type: string}",
+            ),
+        ],
+    );
+    load(&yaml_shows, &xml).unwrap();
+    let ends = send(
+        &xml,
+        "F34",
+        "take-back-review",
+        ["unanswered", "office-answered"],
+    );
+    let error = refused(&yaml_shows, &ends, "mapping.dominance", unread);
+    assert!(error.field.unwrap().contains("office-answered"));
+
+    // The same for a question: its gateway reads the answer.
+    let routed = send(
+        &xml,
+        "F33",
+        "take-back-question",
+        ["request-review", "site-answer"],
+    );
+    let error = refused(&yaml, &routed, "mapping.dominance", unread);
+    assert!(error.field.unwrap().contains("site-answer"));
+}
+
+/// A withdrawn review has no decision on this version.
+#[test]
+fn a_withdrawn_review_leaves_the_correction_for_good() {
+    let [yaml, xml] = taking_back();
+    for step in [
+        "read-application",
+        "check-site",
+        "ask-site",
+        "request-review",
+        "await-review",
+        "decide",
+    ] {
+        refused(
+            &yaml,
+            &send(&xml, "F34", "take-back-review", ["unanswered", step]),
+            "definition.result-of",
+            "leads back into the correction",
+        );
+    }
+    // A step in between does not hide the way back.
+    let detour = send(
+        &xml,
+        "F34",
+        "take-back-review",
+        ["unanswered", "ask-office"],
+    );
+    let detour = send(
+        &detour,
+        "F32",
+        "OfficeLimit",
+        ["unanswered", "request-review"],
+    );
+    refused(
+        &yaml,
+        &detour,
+        "definition.result-of",
+        "leads back into the correction",
+    );
+}
+
+/// A withdrawn question goes on, but not back to a step of the same visit.
+#[test]
+fn a_withdrawn_question_is_not_asked_again_in_the_same_visit() {
+    let [yaml, xml] = taking_back();
+    for step in ["read-application", "check-site", "ask-site"] {
+        refused(
+            &yaml,
+            &send(&xml, "F33", "take-back-question", ["request-review", step]),
+            "definition.cycle",
+            step,
+        );
+    }
+    // Nor does it stand in for the decision of the officer.
+    refused(
+        &yaml,
+        &send(
+            &xml,
+            "F33",
+            "take-back-question",
+            ["request-review", "decide"],
+        ),
+        "definition.correction",
+        "current review",
+    );
+}
+
+#[test]
+fn a_withdrawal_does_not_deliver_the_result_of_another_question() {
+    let [yaml, xml] = taking_back();
+    for (own, other) in [
+        ("await-answer", "await-review"),
+        ("await-review", "await-answer"),
+    ] {
+        // Both withdrawals would otherwise name the same wait.
+        let changed = replace(
+            &yaml,
+            &[(
+                &format!("      resultOf: {own}\n"),
+                &format!("      resultOf: {other}\n"),
+            )],
+        );
+        refused(
+            &changed,
+            &xml,
+            "definition.result-of",
+            "another review request",
+        );
+    }
+}
+
+#[test]
+fn a_second_wait_in_a_correction_does_not_deliver_a_result() {
+    let [yaml, xml] = taking_back();
+    let start = yaml.find("    take-back-question:\n").unwrap();
+    let end = yaml.find("    take-back-review:\n").unwrap();
+    let mut second = yaml.clone();
+    second.replace_range(
+        start..end,
+        "    take-back-question:\n      type: wait-for\n      cutoff: completedAt\n      resultOf: await-answer\n      completion: {step: ask-site, name: result}\n",
+    );
+    let task = r#"<serviceTask id="take-back-question" name="Take the question back"><incoming>F30</incoming><outgoing>F33</outgoing></serviceTask>"#;
+    let wait = r#"<subProcess id="take-back-question"><incoming>F30</incoming><outgoing>F33</outgoing>
+      <startEvent id="again_s"><outgoing>again_1</outgoing></startEvent>
+      <intermediateCatchEvent id="again_m"><incoming>again_1</incoming><outgoing>again_2</outgoing><messageEventDefinition messageRef="ask-site.result"/></intermediateCatchEvent>
+      <endEvent id="again_e"><incoming>again_2</incoming></endEvent>
+      <sequenceFlow id="again_1" sourceRef="again_s" targetRef="again_m"/>
+      <sequenceFlow id="again_2" sourceRef="again_m" targetRef="again_e"/>
+    </subProcess>
+    <boundaryEvent id="AgainLimit" attachedToRef="take-back-question" cancelActivity="true"><outgoing>F35</outgoing><timerEventDefinition><timeDuration>P7D</timeDuration></timerEventDefinition></boundaryEvent>"#;
+    let xml = replace(
+        &xml,
+        &[
+            (task, wait),
+            (
+                r#"<sequenceFlow id="F29""#,
+                r#"<sequenceFlow id="F35" sourceRef="AgainLimit" targetRef="unanswered"/>
+    <sequenceFlow id="F29""#,
+            ),
+            (
+                "<incoming>F34</incoming><incoming>F32</incoming>",
+                "<incoming>F34</incoming><incoming>F35</incoming><incoming>F32</incoming>",
+            ),
+        ],
+    );
+    refused(
+        &second,
+        &xml,
+        "definition.result-of",
+        "a second wait cannot deliver its result",
+    );
+}
+
+/// Both reviews time out on both visits. On the first visit the withdrawal of
+/// the question comes first and the officer has asked for changes. On the
+/// second, both offices answered before the withdrawal.
+fn taken_back_twice() -> Value {
+    let mut case = case(REPEATED);
+    let result = |case: &Value, wait: &str, visit: usize, at: &str| {
+        let mut result = case["waits"][wait]["values"][visit].clone();
+        result["completedAt"] = json!(at);
+        result
+    };
+    let mut withdrawn = result(&case, "await-answer", 0, "2026-12-08T09:01:00Z");
+    withdrawn["status"] = json!("cancelled");
+    withdrawn.as_object_mut().unwrap().remove("outcome");
+    let answered =
+        |result| json!({"type":"success","value":{"outcome":"already-terminal","result":result}});
+    let question = json!([
+        {"type":"success","value":{"outcome":"cancelled","result":withdrawn}},
+        answered(result(&case, "await-answer", 1, "2026-12-29T09:00:00Z")),
+    ]);
+    let review = json!([
+        answered(result(&case, "await-review", 0, "2026-12-20T09:00:00Z")),
+        answered(result(&case, "await-review", 1, "2027-01-12T09:00:00Z")),
+    ]);
+    case["replies"]["take-back-question"] = question;
+    case["replies"]["take-back-review"] = review;
+    for wait in ["await-answer", "await-review"] {
+        case["waits"][wait] = json!({"type":"timeout"});
+    }
+    let read = &mut case["replies"]["read-application"][1];
+    read["at"] = json!("2026-12-23T09:00:00Z");
+    read["value"]["data"]["domainData"]["submittedAt"] = json!("2026-12-22T12:00:00Z");
+    let checks = [
+        "read-application",
+        "check-site",
+        "await-site",
+        "report-state",
+        "site-finding",
+        "ask-site",
+        "await-answer",
+        "take-back-question",
+    ];
+    let review = [
+        "request-review",
+        "await-review",
+        "take-back-review",
+        "decide",
+    ];
+    let path = [
+        &checks[..],
+        &review,
+        &checks,
+        &["site-answer"],
+        &review,
+        &["approved"],
+    ]
+    .concat();
+    case["expect"]["path"] = json!(path);
+    case["expect"]["workflowElapsedSeconds"] = json!(43 * 86400);
+    case
+}
+
+#[test]
+fn an_example_gives_one_reply_for_each_time_a_withdrawal_runs() {
+    let [yaml, xml] = taking_back();
+    let definition = load(&yaml, &xml).unwrap();
+    let report = rehearse_in(&definition, &taken_back_twice()).unwrap();
+    assert_eq!(report["outcome"], "approved");
+    for step in ["take-back-question", "take-back-review"] {
+        assert_eq!(report["callAttempts"][step], 2, "{report}");
+        let mut short = taken_back_twice();
+        short["replies"][step].as_array_mut().unwrap().pop();
+        let error = rehearse_in(&definition, &short).unwrap_err();
+        assert_eq!(error.code, "scenario.reply", "{error}");
+        assert_eq!(
+            error.field.as_deref(),
+            Some(format!("/replies/{step}").as_str())
+        );
+        assert!(error.message.contains("no reply for this visit"), "{error}");
+    }
+}
+
+/// The offline examples hold a repeated withdrawal to the request of its own
+/// visit, as a run does.
+#[test]
+fn an_example_refuses_the_result_of_the_previous_visit() {
+    let [yaml, xml] = taking_back();
+    let definition = load(&yaml, &xml).unwrap();
+    let mut stale = taken_back_twice();
+    let first = stale["replies"]["take-back-review"][0].clone();
+    stale["replies"]["take-back-review"][1] = first;
+    let error = rehearse_in(&definition, &stale).unwrap_err();
+    assert_eq!(error.code, "scenario.wait-event", "{error}");
+    assert!(
+        error
+            .field
+            .as_deref()
+            .is_some_and(|field| field.starts_with("/replies/take-back-review/1/value/result")),
+        "{error}"
+    );
 }
