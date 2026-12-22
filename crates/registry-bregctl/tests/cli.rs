@@ -11825,6 +11825,7 @@ fn lifecycle_parser_surfaces_are_exact_and_value_free() {
         "--package <ABSOLUTE_DIRECTORY>",
         "--initial",
         "--backup <BINDING_PATH=BINDING_FILE>",
+        "--accept-blocked <COUNT>",
     ] {
         assert!(apply_help.contains(required));
     }

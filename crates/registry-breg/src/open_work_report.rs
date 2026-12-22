@@ -1,24 +1,28 @@
 // SPDX-License-Identifier: Apache-2.0
-//! What a successor activation does to the open submitted Proposals of each
-//! changed Proposal Action, as `bregctl plan` and `bregctl apply` report it.
+//! What an activation does to open work, as `bregctl plan` and
+//! `bregctl apply` report it: the open submitted Proposals of each changed
+//! Proposal Action, and the open import runs.
 //!
 //! The report adds no rule of its own: the blocks come from the count the
-//! activation guard uses, and the carried submissions are the ones the same
-//! per-submission predicate does not block. The unsettled review requests and
-//! the dropped recovery targets come from the counts kept beside it.
+//! activation guard uses, and the submissions that continue are the ones the
+//! same per-submission predicate does not block. The unsettled review requests
+//! and the dropped recovery targets come from the counts kept beside it, and
+//! the import runs from the check that blocks them when the activation
+//! commits.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
+use chrono::{DateTime, Utc};
 use serde::Serialize;
 use tokio_postgres::GenericClient;
 use uuid::Uuid;
 
-use crate::model::{CompiledAction, CompiledRegistry};
+use crate::model::{CompiledAction, CompiledActionExecution, CompiledRegistry};
 use crate::package::CompiledRegistryMigrationBaseline;
 use crate::postgres::ExpectedRegistryIdentity;
 use crate::proposal_retention::{
     count_blocks_reading, count_dropped_recovery_targets, count_unsettled_reading, ActivationCarry,
-    OpenWorkStatements, ProposalRetentionError, RecordReads, Result,
+    BlockDetail, OpenWorkStatements, ProposalRetentionError, RecordReads, Result,
 };
 
 /// The open submitted Proposals of one changed Proposal Action, as one
@@ -28,15 +32,28 @@ use crate::proposal_retention::{
 #[serde(rename_all = "camelCase")]
 pub struct OpenProposalImpact {
     pub action_id: String,
-    /// Submissions the activation carries under the candidate's Action.
-    pub carried: u64,
+    /// Submissions frozen under another revision of the Action that continue
+    /// under the candidate's.
+    pub continues: u64,
     /// Submissions the activation would newly block `package-changed`.
     pub blocked: u64,
+    /// When the oldest blocked submission was submitted.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub oldest_blocked_at: Option<DateTime<Utc>>,
     /// The blocked submissions by detail code.
     pub blocked_by_detail: BTreeMap<String, u64>,
-    /// Carried submissions under an exact review pin the candidate replaces,
-    /// whose review request may have been sent with no outcome known yet.
+    /// Submissions in neither count of blocks that change a Record of a type
+    /// a reviewed migration of the package rewrites. Activation blocks those
+    /// whose own Record the migration rewrote, which only running it tells.
+    pub may_be_blocked: u64,
+    /// Continuing submissions under an exact review pin the candidate
+    /// replaces, whose review request may have been sent with no outcome known
+    /// yet.
     pub review_requests_unsettled: u64,
+    /// Open Proposals, drafts included, that hold an additional form entry the
+    /// candidate asks for in another form. They continue, and the entry shows
+    /// as `contractChanged` with no content.
+    pub additional_forms_changed: u64,
     /// Record types the candidate leaves out of a recovery grant on the
     /// Action that open Proposals still store as an input target.
     pub dropped_recovery_targets: Vec<DroppedTarget>,
@@ -53,14 +70,105 @@ pub struct DroppedTarget {
     pub open: u64,
 }
 
+/// The open import runs, as one activation would leave them.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenImportRunImpact {
+    pub continues: u64,
+    /// Runs whose Record type or access profile the activation changes a rule
+    /// of, or removes.
+    pub blocked: u64,
+    /// When the oldest blocked run was opened.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub oldest_blocked_at: Option<DateTime<Utc>>,
+}
+
+/// Open work an activation would block because of what the package changes,
+/// which is what `--accept-blocked` accepts.
+///
+/// A submission whose target Record moved is left out. A plan reads no Record,
+/// so it cannot count one, and Apply refuses to write at a moved target with or
+/// without the block.
+#[must_use]
+pub fn blocked_open_work(proposals: &[OpenProposalImpact], runs: &OpenImportRunImpact) -> u64 {
+    blocked_by_reason(proposals).values().sum::<u64>() + runs.blocked
+}
+
+/// An activation refused because it would block more open work than the
+/// operator accepted.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct OpenWorkBlocked {
+    /// The count `--accept-blocked` accepted.
+    pub accepted: u64,
+    /// The submissions the package blocks, by detail code.
+    pub proposals: BTreeMap<String, u64>,
+    /// The import runs the package blocks.
+    pub import_runs: u64,
+}
+
+impl OpenWorkBlocked {
+    /// The refusal of an activation that accepts `accepted` blocks, when it
+    /// finds more.
+    pub(crate) fn check(
+        accepted: u64,
+        proposals: &[OpenProposalImpact],
+        runs: &OpenImportRunImpact,
+    ) -> Option<Self> {
+        (blocked_open_work(proposals, runs) > accepted).then(|| Self {
+            accepted,
+            proposals: blocked_by_reason(proposals),
+            import_runs: runs.blocked,
+        })
+    }
+
+    #[must_use]
+    pub fn blocked(&self) -> u64 {
+        self.proposals.values().sum::<u64>() + self.import_runs
+    }
+}
+
+impl std::fmt::Display for OpenWorkBlocked {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut items = self
+            .proposals
+            .iter()
+            .map(|(detail, count)| format!("{count} Proposal(s) `{detail}`"))
+            .collect::<Vec<_>>();
+        if self.import_runs > 0 {
+            items.push(format!("{} import run(s)", self.import_runs));
+        }
+        write!(
+            formatter,
+            "this package would block {} item(s) of open work ({}) and --accept-blocked accepts {}, so nothing was changed",
+            self.blocked(),
+            items.join(", "),
+            self.accepted
+        )
+    }
+}
+
+/// The submissions [`blocked_open_work`] counts, by detail code.
+#[must_use]
+pub fn blocked_by_reason(proposals: &[OpenProposalImpact]) -> BTreeMap<String, u64> {
+    let mut reasons = BTreeMap::new();
+    for (detail, count) in proposals
+        .iter()
+        .flat_map(|impact| &impact.blocked_by_detail)
+        .filter(|(detail, _)| detail.as_str() != BlockDetail::TargetChanged.code())
+    {
+        *reasons.entry(detail.clone()).or_default() += count;
+    }
+    reasons
+}
+
 /// Report every Proposal Action of the candidate whose revision differs from
 /// the verified `predecessor`'s, and any other with a submission frozen under
 /// another revision than the candidate's, one the candidate's review context
-/// schema blocks, or a dropped recovery target. `replaced` is the activation the
-/// candidate replaces.
+/// schema blocks, a changed additional form, or a dropped recovery target.
+/// `replaced` is the activation the candidate replaces.
 ///
 /// This reads no target record, so a submission activation blocks
-/// `target-changed` counts as carried. A Proposal already blocked
+/// `target-changed` counts as continuing. A Proposal already blocked
 /// `package-changed` is in no count.
 pub async fn open_proposal_impacts(
     client: &impl GenericClient,
@@ -76,6 +184,7 @@ pub async fn open_proposal_impacts(
         replaced,
         statements,
         RecordReads::LeftOut,
+        &BTreeSet::new(),
     )
     .await
 }
@@ -83,7 +192,7 @@ pub async fn open_proposal_impacts(
 /// See [`open_proposal_impacts`]. With [`RecordReads::Included`] the caller
 /// passes a transaction whose record tables the migration role can read, and
 /// a submission whose target moved before the reviewed migrations counts as
-/// blocked.
+/// blocked. `rewritten` names the Record types those migrations rewrite.
 pub(crate) async fn open_proposal_impacts_reading(
     client: &impl GenericClient,
     candidate: &CompiledRegistry,
@@ -91,6 +200,7 @@ pub(crate) async fn open_proposal_impacts_reading(
     replaced: &ExpectedRegistryIdentity,
     statements: &OpenWorkStatements,
     reads: RecordReads,
+    rewritten: &BTreeSet<String>,
 ) -> Result<Vec<OpenProposalImpact>> {
     let installed: bool = client
         .query_one(
@@ -126,24 +236,39 @@ pub(crate) async fn open_proposal_impacts_reading(
         if !action.execution.is_proposal() {
             continue;
         }
-        let carried = count_carried(client, &carries, action, statements, replaced, reads).await?;
+        let before = predecessor.and_then(|predecessor| {
+            predecessor
+                .actions
+                .actions
+                .iter()
+                .find(|before| before.id == action.id)
+        });
+        let counts = count_submissions(
+            client, &carries, action, statements, replaced, reads, rewritten,
+        )
+        .await?;
         let blocked_by_detail = blocks.remove(&action.id).unwrap_or_default();
         let impact = OpenProposalImpact {
             action_id: action.id.clone(),
-            carried,
+            continues: counts.continues,
             blocked: blocked_by_detail.values().sum(),
+            oldest_blocked_at: counts.oldest_blocked_at,
             blocked_by_detail,
+            may_be_blocked: counts.may_be_blocked,
             review_requests_unsettled: unsettled.remove(&action.id).unwrap_or_default(),
+            additional_forms_changed: match before {
+                Some(before) => count_changed_forms(client, before, action).await?,
+                None => 0,
+            },
             dropped_recovery_targets: dropped.remove(&action.id).unwrap_or_default(),
         };
-        let changed = predecessor.is_some_and(|predecessor| {
-            predecessor.actions.actions.iter().any(|before| {
-                before.id == action.id && before.definition_revision != action.definition_revision
-            })
-        });
+        let changed =
+            before.is_some_and(|before| before.definition_revision != action.definition_revision);
         if changed
-            || impact.carried > 0
+            || impact.continues > 0
             || impact.blocked > 0
+            || impact.may_be_blocked > 0
+            || impact.additional_forms_changed > 0
             || !impact.dropped_recovery_targets.is_empty()
         {
             impacts.push(impact);
@@ -152,33 +277,48 @@ pub(crate) async fn open_proposal_impacts_reading(
     Ok(impacts)
 }
 
-/// The submissions of `action` the activation carries.
-async fn count_carried(
+struct SubmissionCounts {
+    continues: u64,
+    may_be_blocked: u64,
+    oldest_blocked_at: Option<DateTime<Utc>>,
+}
+
+/// The submissions of `action` frozen under another revision that continue,
+/// those a rewrite of the `rewritten` types can still block, and when the
+/// oldest submission the activation blocks was submitted.
+async fn count_submissions(
     client: &impl GenericClient,
     carries: &ActivationCarry<'_>,
     action: &CompiledAction,
     statements: &OpenWorkStatements,
     replaced: &ExpectedRegistryIdentity,
     reads: RecordReads,
-) -> Result<u64> {
+    rewritten: &BTreeSet<String>,
+) -> Result<SubmissionCounts> {
     let replaced_activation = Uuid::parse_str(&replaced.activation_id)
         .map_err(|_| ProposalRetentionError::Unavailable)?;
     let checks = carries
         .checks(action, statements.get(&action.id))?
         .reading(reads);
+    let detail = checks.detail_sql(3);
+    let checks = checks.assuming_rewritten(rewritten);
     let row = client
         .query_one(
             &format!(
-                "SELECT count(*)::bigint FROM (
-                   SELECT ({}) AS detail
+                "SELECT count(*) FILTER (WHERE detail IS NULL AND action_revision<>$2)::bigint,
+                        min(created_at) FILTER (WHERE detail IS NOT NULL),
+                        count(*) FILTER (WHERE detail IS NULL
+                                           AND assumed='{target_changed}')::bigint
+                   FROM (
+                   SELECT ({detail}) AS detail,({assumed}) AS assumed,
+                          s.action_revision,p.created_at
                      FROM registry_internal.registry_proposal_state s
                      JOIN registry_internal.registry_proposal_submissions p
                        USING(action_id,proposal_id,submission_version)
                     WHERE s.action_id=$1 AND s.state='submitted'
-                      AND s.action_revision<>$2
-                      AND s.blocked_reason IS DISTINCT FROM 'package-changed') d
-                 WHERE detail IS NULL",
-                checks.detail_sql(3)
+                      AND s.blocked_reason IS DISTINCT FROM 'package-changed') d",
+                assumed = checks.detail_sql(3),
+                target_changed = BlockDetail::TargetChanged.code(),
             ),
             &[
                 &action.id as &(dyn tokio_postgres::types::ToSql + Sync),
@@ -190,5 +330,125 @@ async fn count_carried(
         )
         .await
         .map_err(|_| ProposalRetentionError::Unavailable)?;
+    let count = |index| {
+        u64::try_from(row.get::<_, i64>(index)).map_err(|_| ProposalRetentionError::Unavailable)
+    };
+    Ok(SubmissionCounts {
+        continues: count(0)?,
+        may_be_blocked: count(2)?,
+        oldest_blocked_at: row.get(1),
+    })
+}
+
+/// The open Proposals of `candidate` that hold an entry of an additional form
+/// this activation changes or removes. An entry an earlier activation already
+/// left behind is not counted again.
+async fn count_changed_forms(
+    client: &impl GenericClient,
+    predecessor: &CompiledAction,
+    candidate: &CompiledAction,
+) -> Result<u64> {
+    let digests = |action: &CompiledAction| -> BTreeMap<String, String> {
+        let CompiledActionExecution::Proposal { proposal } = &action.execution else {
+            return BTreeMap::new();
+        };
+        proposal
+            .additional_forms
+            .iter()
+            .map(|(id, form)| {
+                let digest = crate::mutation::additional_form_digest(&action.id, id, form);
+                (id.clone(), digest)
+            })
+            .collect()
+    };
+    let after = digests(candidate);
+    let (form_ids, form_digests): (Vec<_>, Vec<_>) = digests(predecessor)
+        .into_iter()
+        .filter(|(id, digest)| after.get(id) != Some(digest))
+        .unzip();
+    if form_ids.is_empty() {
+        return Ok(0);
+    }
+    // An earlier release may have left the database without the table.
+    let installed: bool = client
+        .query_one(
+            "SELECT to_regclass('registry_internal.registry_proposal_form_entries') IS NOT NULL",
+            &[],
+        )
+        .await
+        .map_err(|_| ProposalRetentionError::Unavailable)?
+        .get(0);
+    if !installed {
+        return Ok(0);
+    }
+    let row = client
+        .query_one(
+            "SELECT count(*)::bigint
+               FROM registry_internal.registry_proposal_state s
+              WHERE s.action_id=$1 AND s.state IN ('draft','submitted')
+                AND EXISTS (
+                    SELECT 1
+                      FROM registry_internal.registry_proposal_form_entries f
+                      JOIN unnest($2::text[],$3::text[]) AS changed(form_id,contract_digest)
+                        USING(form_id,contract_digest)
+                     WHERE f.action_id=s.action_id AND f.proposal_id=s.proposal_id
+                       AND f.submission_version=s.submission_version
+                       AND f.detail_erased_at IS NULL)",
+            &[&candidate.id, &form_ids, &form_digests],
+        )
+        .await
+        .map_err(|_| ProposalRetentionError::Unavailable)?;
     u64::try_from(row.get::<_, i64>(0)).map_err(|_| ProposalRetentionError::Unavailable)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn impact(blocked: &[(&str, u64)]) -> OpenProposalImpact {
+        OpenProposalImpact {
+            action_id: "correct-name".to_owned(),
+            continues: 4,
+            blocked: blocked.iter().map(|(_, count)| count).sum(),
+            oldest_blocked_at: None,
+            blocked_by_detail: blocked
+                .iter()
+                .map(|(detail, count)| ((*detail).to_owned(), *count))
+                .collect(),
+            review_requests_unsettled: 0,
+            may_be_blocked: 0,
+            additional_forms_changed: 2,
+            dropped_recovery_targets: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn the_accepted_count_is_what_the_package_blocks() {
+        let proposals = [
+            impact(&[("shape-changed", 2), ("target-changed", 5)]),
+            impact(&[("evidence-changed", 1), ("shape-changed", 1)]),
+        ];
+        let runs = OpenImportRunImpact {
+            continues: 7,
+            blocked: 3,
+            oldest_blocked_at: None,
+        };
+        assert_eq!(
+            blocked_by_reason(&proposals),
+            BTreeMap::from([
+                ("evidence-changed".to_owned(), 1),
+                ("shape-changed".to_owned(), 3),
+            ]),
+            "a moved target Record is not this package's doing"
+        );
+        assert_eq!(blocked_open_work(&proposals, &runs), 7);
+        assert_eq!(blocked_open_work(&[], &OpenImportRunImpact::default()), 0);
+        assert_eq!(OpenWorkBlocked::check(7, &proposals, &runs), None);
+        let refused = OpenWorkBlocked::check(6, &proposals, &runs).expect("one more than accepted");
+        assert_eq!(refused.blocked(), 7);
+        assert_eq!(
+            refused.to_string(),
+            "this package would block 7 item(s) of open work (1 Proposal(s) `evidence-changed`, 3 Proposal(s) `shape-changed`, 3 import run(s)) and --accept-blocked accepts 6, so nothing was changed"
+        );
+    }
 }

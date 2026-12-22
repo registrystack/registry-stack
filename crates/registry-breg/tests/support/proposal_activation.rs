@@ -647,6 +647,18 @@ pub async fn reactivate_for_role_change(
     package: &registry_breg::package::VerifiedPackage,
     current: &ExpectedRegistryIdentity,
 ) -> ExpectedRegistryIdentity {
+    change_roles(fixture, package, current, 0)
+        .await
+        .expect("a role change activates the active package again")
+}
+
+/// [`reactivate_for_role_change`], accepting `accepted` blocks of open work.
+pub async fn change_roles(
+    fixture: &ClientFixture,
+    package: &registry_breg::package::VerifiedPackage,
+    current: &ExpectedRegistryIdentity,
+    accepted: u64,
+) -> Result<ExpectedRegistryIdentity, registry_breg::migration::MigrationError> {
     fixture
         .database
         .admin
@@ -656,20 +668,22 @@ pub async fn reactivate_for_role_change(
         ))
         .await
         .unwrap();
-    apply_verified_package(ApplyVerifiedPackageRequest::new(
-        &fixture.database.migration_config,
-        package,
-        ActivationDeployment::new("local", "proposal-role-change", &current.database_id),
-        ApplyPrecondition::RoleChange { current },
-        ApplyRoles::new(
-            &fixture.database.migration_role,
-            &fixture.database.runtime_role,
-        ),
-        ApplyTimeouts::new(Duration::from_secs(2), Duration::from_secs(10)).unwrap(),
-        fixture.database.activation_audit(),
-    ))
+    apply_verified_package(
+        ApplyVerifiedPackageRequest::new(
+            &fixture.database.migration_config,
+            package,
+            ActivationDeployment::new("local", "proposal-role-change", &current.database_id),
+            ApplyPrecondition::RoleChange { current },
+            ApplyRoles::new(
+                &fixture.database.migration_role,
+                &fixture.database.runtime_role,
+            ),
+            ApplyTimeouts::new(Duration::from_secs(2), Duration::from_secs(10)).unwrap(),
+            fixture.database.activation_audit(),
+        )
+        .with_accepted_blocks(accepted),
+    )
     .await
-    .expect("a role change activates the active package again")
 }
 
 /// Activate a successor with no verified predecessor: activation carries no
@@ -718,6 +732,7 @@ pub async fn apply(
             ApplyTimeouts::new(Duration::from_secs(2), Duration::from_secs(10)).unwrap(),
             fixture.database.activation_audit(),
         )
+        .with_accepted_blocks(u64::MAX)
         .with_verified_predecessor(&predecessor),
     )
     .await
@@ -754,7 +769,8 @@ async fn activate(
         ),
         ApplyTimeouts::new(Duration::from_secs(2), Duration::from_secs(10)).unwrap(),
         fixture.database.activation_audit(),
-    );
+    )
+    .with_accepted_blocks(u64::MAX);
     let request = match predecessor {
         Predecessor::None => request,
         Predecessor::Verified(archive) => request.with_verified_predecessor(archive),

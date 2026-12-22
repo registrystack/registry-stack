@@ -23,7 +23,9 @@ const LIFECYCLE_METADATA_BYTES: usize = 128 * 1024
 // separator, including a contract-changed marker for a small retained input.
 const FORM_ENTRY_FRAMING_BYTES: usize = 128;
 
-fn digest(action: &str, id: &str, form: &CompiledAdditionalForm) -> String {
+/// The contract an additional form entry is added under. An entry is served
+/// only while the active Action asks for the form under the same digest.
+pub(crate) fn digest(action: &str, id: &str, form: &CompiledAdditionalForm) -> String {
     crate::artifacts::additional_form_contract(action, id, &form.inputs)["digest"]
         .as_str()
         .expect("an additional form contract has a digest")
