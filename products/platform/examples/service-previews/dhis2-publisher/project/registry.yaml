@@ -48,7 +48,9 @@ statisticalDatasets:
   births:
     label: Registered births by district and sex
     recordType: birth
-    population: district ne null
+    population:
+      field: district
+      isNull: false
     period:
       type: flow
       field: birth-date
