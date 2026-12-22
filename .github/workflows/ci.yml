@@ -1245,6 +1245,11 @@ jobs:
           persist-credentials: false
           submodules: false
 
+      # Both ports lie in the range Linux gives to outgoing connections, so one
+      # of those could hold a port when the tutorial needs it.
+      - name: Reserve the tutorial's ports
+        run: sudo sysctl -w net.ipv4.ip_local_reserved_ports=38080,38090
+
       - name: Setup Node
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
