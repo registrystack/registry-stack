@@ -595,6 +595,20 @@ fn reload_diagnostic(
     build.cloned().or_else(|| declaration.cloned())
 }
 
+/// The project files the preview build bundled into its functions.
+pub(super) fn build_inputs(artifact: &Path) -> Result<BTreeSet<PathBuf>> {
+    let file = artifact.join(INPUTS);
+    if !file.try_exists()? {
+        return Ok(BTreeSet::new());
+    }
+    let paths: Vec<PathBuf> = read_json(&file, 512 * 1024)?;
+    ensure!(
+        paths.len() <= MAX_FILES && paths.iter().all(|path| safe_relative(path)),
+        "invalid function build inputs"
+    );
+    Ok(paths.into_iter().collect())
+}
+
 pub(super) struct Watcher {
     root: PathBuf,
     dev: Value,
@@ -778,14 +792,8 @@ impl Watcher {
     }
 
     fn capture_inputs(&mut self, artifact: &Path) -> Result<()> {
-        let file = artifact.join(INPUTS);
-        if file.try_exists()? {
-            let paths: Vec<PathBuf> = read_json(&file, 512 * 1024)?;
-            ensure!(
-                paths.len() <= MAX_FILES && paths.iter().all(|path| safe_relative(path)),
-                "invalid function build inputs"
-            );
-            self.inputs = paths.into_iter().collect();
+        if artifact.join(INPUTS).try_exists()? {
+            self.inputs = build_inputs(artifact)?;
         }
         Ok(())
     }
