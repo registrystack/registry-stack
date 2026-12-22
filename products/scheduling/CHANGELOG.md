@@ -2,16 +2,19 @@
 
 ## Unreleased
 
-- A changed hook destination no longer refuses `schedulingctl apply` or
-  startup. A hook event already captured for another URL, key reference,
-  transport or private range under the same destination id, or for a removed
-  destination, is blocked with the reason `destination-binding-refused`. It
-  stays pending, spends no attempt and is never sent to the new recipient.
-  `schedulingctl plan` reports `retainedHookBindings: blocked` where it
-  reported `refused`, `plan` and `apply` list the groups in the added
-  `blockedHookDeliveries`, and startup logs each one. A changed
-  `attemptTimeoutMilliseconds` or `maximumAttempts` applies to later events and
-  blocks nothing. Events captured by v0.60.0 are read the same way (#3420).
+- BREAKING: a changed hook destination no longer refuses `schedulingctl apply`
+  or startup, so a pipeline that relied on that refusal now continues. Before
+  `apply`, check that `blockedHookDeliveries` in `schedulingctl plan` is
+  empty, and stop there if those events must still be sent. A hook event
+  already captured for another URL, key reference, transport or private range
+  under the same destination id, or for a removed destination, is blocked with
+  the reason `destination-binding-refused`. It stays pending, spends no
+  attempt and is never sent to the new recipient. `schedulingctl plan` reports
+  `retainedHookBindings: blocked` where it reported `refused`, `plan` and
+  `apply` list the groups in the added `blockedHookDeliveries`, and startup
+  logs each one. A changed `attemptTimeoutMilliseconds` or `maximumAttempts`
+  applies to later events and blocks nothing. Events captured by v0.60.0 are
+  read the same way (#3420).
 - The runtime request pool now opens at most
   `database.pool.maximumConnections` PostgreSQL connections (`2` to `128`,
   default `10`, was a fixed `32`) and its sessions carry a 30-second `statement_timeout` and
