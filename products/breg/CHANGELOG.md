@@ -141,11 +141,13 @@
   Activate a package that names the new revision with `openWork: continue`, and
   BReg applies the Proposal under it, or your official applies it again.
   A package that no longer names the capability, asks something else, or no
-  longer answers an output the rule reads, blocks the submission instead
-  (`blockedDetail: evidence-changed`).
+  longer answers an output the rule reads, blocks the submission instead.
+  `bregctl proposal-retention list` shows it as
+  `blockedDetail: evidence-changed`.
 - Activation blocks a submission whose guards this release no longer checks as
-  they were checked at Submit (`blockedDetail: evaluation-contract-retired`).
-  That is every submission from v0.60.x or earlier.
+  they were checked at Submit. That is every submission from v0.60.x or
+  earlier. `bregctl proposal-retention list` shows it as
+  `blockedDetail: evaluation-contract-retired`.
 - `bregctl review-recovery cancel-proposal` also cancels a draft or an
   unblocked submission once no access profile can start its Action, so an
   abandoned draft no longer keeps you from removing the Action. It needs an
