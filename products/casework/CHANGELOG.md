@@ -199,7 +199,7 @@
   compatible defaults, then run `caseworkctl check`, `package`, `plan`, and
   `apply`. If pinned active reviews block activation, keep the previous
   compatible Casework binary and package running to settle them following the
-  [pinned-work recovery steps](../../docs/site/src/content/docs/operate/casework.mdx#refuse-a-package-that-strands-pinned-work).
+  [pinned-work recovery steps](../../docs/site/src/content/docs/operate/casework.mdx).
 
 - Native Casework clients (`registry-casework-client` and its Node.js and
   Python bindings) now require an explicit boolean `heldByCaller` on every

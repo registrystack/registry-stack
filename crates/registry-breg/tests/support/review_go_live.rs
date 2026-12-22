@@ -1790,9 +1790,6 @@ async fn operator_cancel_refuses_work_on_an_action_open_to_new_work_and_changes_
     fixture.finish().await;
 }
 
-/// Retiring an Action needs nobody but the operator: closing it to new work
-/// blocks nothing, the operator then ends what is open, and only then does
-/// the package that removes it activate.
 /// Without a start grant nobody can file, and nothing offers it. What is open
 /// goes on under its own grants. Rebase starts over, so it needs Start too.
 #[tokio::test]

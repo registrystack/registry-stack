@@ -1121,10 +1121,6 @@ impl PostgresRecordMutationService {
         let _ = ingestion_store::record_attempt(client, run_id, outcome, chunk_index).await;
     }
 
-    /// Render one run against the binding that decides it. Callers pass the
-    /// package identity the database holds active, never the process's own:
-    /// a stale instance must report runs the way the durable state sees
-    /// them, not the way its retired identity wishes it did.
     /// Open one ingestion run.
     pub async fn create_ingestion_run(
         &self,
