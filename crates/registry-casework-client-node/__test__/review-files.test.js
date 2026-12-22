@@ -18,7 +18,7 @@ async function fixture(t) {
       requests.push({ method: request.method, url: request.url, headers: request.headers, body: Buffer.concat(chunks) });
       const traceparent = '00-0123456789abcdef0123456789abcdef-0123456789abcdef-01';
       if (request.method === 'DELETE') return response.writeHead(204, { traceparent }).end();
-      const bytes = request.url.includes('/content') || request.url.includes('/result/file');
+      const bytes = ['/file/content', '/context/file', '/result/file'].some(path => request.url.includes(path));
       response.writeHead(200, { 'content-type': bytes ? 'application/pdf' : 'application/json', traceparent });
       return response.end(bytes ? report : JSON.stringify({ file, status: 'ready' }));
     });
@@ -38,8 +38,9 @@ test('a held task file is attached, read, opened and removed as bytes', async t 
   const opened = await client.openReviewTaskFile('staff-token', 'staff', id, file);
   assert.ok(Buffer.isBuffer(opened.value));
   assert.deepEqual(opened.value, report);
+  assert.deepEqual((await client.openReviewTaskContextFile('staff-token', 'staff', id, file)).value, report);
   assert.equal((await client.removeReviewTaskFile('staff-token', 'staff', id)).value, null);
-  assert.deepEqual(requests.map(({ method }) => method), ['PUT', 'GET', 'GET', 'DELETE']);
+  assert.deepEqual(requests.map(({ method }) => method), ['PUT', 'GET', 'GET', 'GET', 'DELETE']);
 });
 
 test('a producer opens only the version its result names', async t => {

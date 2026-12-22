@@ -259,6 +259,18 @@
       "jsonBody": false
     },
     {
+      "operationId": "openReviewTaskContextFile",
+      "method": "GET",
+      "path": "/v1/review-tasks/{taskId}/context/file",
+      "query": [
+        "accessProfile"
+      ],
+      "headers": [
+        "traceparent"
+      ],
+      "jsonBody": false
+    },
+    {
       "operationId": "decideReviewTask",
       "method": "POST",
       "path": "/v1/review-tasks/{taskId}/decisions",

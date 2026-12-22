@@ -46,7 +46,7 @@ class _Handler(BaseHTTPRequestHandler):
         self._answer(200, "application/json", json.dumps({"file": FILE, "status": "ready"}).encode())
 
     def do_GET(self) -> None:  # noqa: N802
-        if "/content" in self.path or "/result/file" in self.path:
+        if any(path in self.path for path in ("/file/content", "/context/file", "/result/file")):
             self._answer(200, "application/pdf", REPORT)
         else:
             self._task_file()
@@ -90,6 +90,8 @@ class ReviewFileTests(unittest.TestCase):
         opened = self.client.open_review_task_file("staff-token", "staff", ITEM_ID, FILE)
         self.assertIsInstance(opened["value"], bytes)
         self.assertEqual(opened["value"], REPORT)
+        shown = self.client.open_review_task_context_file("staff-token", "staff", ITEM_ID, FILE)
+        self.assertEqual(shown["value"], REPORT)
         self.assertIsNone(
             self.client.remove_review_task_file("staff-token", "staff", ITEM_ID)["value"]
         )

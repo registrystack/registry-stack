@@ -10287,6 +10287,7 @@ async fn session_mode_serves_every_source_pair_shape_with_one_bearer() {
         "attachReviewTaskFile"
         | "getReviewTaskFile"
         | "openReviewTaskFile"
+        | "openReviewTaskContextFile"
         | "removeReviewTaskFile" => 5,
         "previewReviewTaskTemplates" | "previewReviewClockRecompute" => 5,
         "approveReviewTaskGrant" | "applyReviewClockRecompute" => 6,
@@ -10537,7 +10538,7 @@ async fn session_mode_serves_every_source_pair_shape_with_one_bearer() {
             "attachReviewTaskFile" => {
                 assert_eq!(response["code"], "review.file-not-accepted", "{operation}")
             }
-            "getReviewTaskFile" | "openReviewTaskFile" => {
+            "getReviewTaskFile" | "openReviewTaskFile" | "openReviewTaskContextFile" => {
                 assert_eq!(response["code"], "request.not-found", "{operation}")
             }
             _ => assert!(status.is_success(), "{operation}: {status} {response}"),

@@ -21,6 +21,10 @@ pub(super) fn upload_edge(state: HttpState, recorder: Arc<RefusalRecorder>) -> R
         .route(
             "/v1/review-tasks/{task_id}/file/content",
             get(open_review_task_file),
+        )
+        .route(
+            "/v1/review-tasks/{task_id}/context/file",
+            get(open_review_task_context_file),
         );
     bounded_contract_edge(
         router,
@@ -91,6 +95,21 @@ async fn open_review_task_file(
     let file = state
         .service
         .open_review_task_file(&actor, task_id, source_profile_id)
+        .await?;
+    Ok(file_response(file))
+}
+
+async fn open_review_task_context_file(
+    RequestState(state): RequestState,
+    headers: HeaderMap,
+    OptionalAccessProfile(profile): OptionalAccessProfile,
+    Path(task_id): Path<Uuid>,
+) -> Result<Response, HttpError> {
+    let source_profile_id = source_profile_optional(&headers)?;
+    let (actor, _) = authenticate(&state, &headers, profile.as_deref(), REVIEWER_ROLES).await?;
+    let file = state
+        .service
+        .open_review_task_context_file(&actor, task_id, source_profile_id)
         .await?;
     Ok(file_response(file))
 }

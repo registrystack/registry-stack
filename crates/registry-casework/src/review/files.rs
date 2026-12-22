@@ -46,12 +46,21 @@ enum FileReader<'a> {
         producer: &'a ReviewProducerPolicy,
         request_id: Uuid,
     },
+    /// The person who holds the task now, for the file its sender shows on
+    /// it, for as long as that sender may open the file itself.
+    ShownTo {
+        actor: &'a ActorContext,
+        producers: &'a [ReviewProducerPolicy],
+        task_id: Uuid,
+    },
 }
 
 impl FileReader<'_> {
     fn audit_request(self) -> Value {
         let (actor, identifiers) = match self {
-            Self::Holder { actor, task_id } => (actor, json!({"reviewTaskId": task_id})),
+            Self::Holder { actor, task_id } | Self::ShownTo { actor, task_id, .. } => {
+                (actor, json!({"reviewTaskId": task_id}))
+            }
             Self::Producer {
                 actor, request_id, ..
             } => (actor, json!({"reviewRequestId": request_id})),
@@ -219,6 +228,24 @@ impl CaseworkService {
         self.preflight_held_file(actor, task_id, source_profile_id)
             .await?;
         self.open_file(FileReader::Holder { actor, task_id }).await
+    }
+
+    /// Open the file of an earlier result that the sender shows on a task its
+    /// caller holds.
+    pub async fn open_review_task_context_file(
+        &self,
+        actor: &ActorContext,
+        task_id: Uuid,
+        source_profile_id: Option<&str>,
+    ) -> Result<OpenedFile, ReviewRuntimeError> {
+        self.preflight_held_file(actor, task_id, source_profile_id)
+            .await?;
+        self.open_file(FileReader::ShownTo {
+            actor,
+            producers: &self.project.trusted_producers,
+            task_id,
+        })
+        .await
     }
 
     /// Open the file a result names, for the producer of that result.
@@ -583,12 +610,7 @@ async fn readable_file(
 ) -> Result<(Uuid, StoredFile), ReviewRuntimeError> {
     let (request_id, file) = match reader {
         FileReader::Holder { actor, task_id } => {
-            let record = match held_task(transaction, actor, task_id).await {
-                Err(ReviewRuntimeError::TaskNotHeld | ReviewRuntimeError::ResultExpired) => {
-                    return Err(ReviewRuntimeError::NotFound)
-                }
-                record => record?,
-            };
+            let record = task_held_by(transaction, actor, task_id).await?;
             let file = stored_file(transaction, "f.task_id=$1", &task_id).await?;
             (record.request_id, file)
         }
@@ -600,9 +622,73 @@ async fn readable_file(
             let record = load_request(transaction, producer, request_id, true).await?;
             (request_id, result_file(transaction, &record).await?)
         }
+        FileReader::ShownTo {
+            actor,
+            producers,
+            task_id,
+        } => {
+            let record = task_held_by(transaction, actor, task_id).await?;
+            let file = shown_file(transaction, &record, producers).await?;
+            (record.request_id, file)
+        }
     };
     file.map(|file| (request_id, file))
         .ok_or(ReviewRuntimeError::NotFound)
+}
+
+/// [`held_task`] for a reader, who is not told why a task shows no file.
+async fn task_held_by(
+    transaction: &Transaction<'_>,
+    actor: &ActorContext,
+    task_id: Uuid,
+) -> Result<ReviewRequestRecord, ReviewRuntimeError> {
+    match held_task(transaction, actor, task_id).await {
+        Err(ReviewRuntimeError::TaskNotHeld | ReviewRuntimeError::ResultExpired) => {
+            Err(ReviewRuntimeError::NotFound)
+        }
+        record => record,
+    }
+}
+
+/// The file the sender of `record` shows on it, if that sender may open the
+/// file now. Only the property the policy marks counts, and only a file that
+/// a retained result of the same sender names. Showing a file does not make
+/// it a file of this case, so it opens nothing further.
+async fn shown_file(
+    transaction: &Transaction<'_>,
+    record: &ReviewRequestRecord,
+    producers: &[ReviewProducerPolicy],
+) -> Result<Option<StoredFile>, ReviewRuntimeError> {
+    let Some(registry_casework_core::ReviewContext::Submitted { snapshot }) = &record.context
+    else {
+        return Ok(None);
+    };
+    let shown = record
+        .policy
+        .shown_file()
+        .and_then(|rule| rule.read(snapshot).ok().flatten());
+    let sender = producers
+        .iter()
+        .find(|producer| ensure_review_producer_access(record, producer).is_ok());
+    let (Some(shown), Some(sender)) = (shown, sender) else {
+        return Ok(None);
+    };
+    let Some(row) = transaction
+        .query_opt(
+            "SELECT request_id FROM casework_review_files WHERE document_id=$1",
+            &[&shown.document_id],
+        )
+        .await?
+    else {
+        return Ok(None);
+    };
+    // The earlier case is read without a lock, so an opening never holds two
+    // cases at once.
+    let earlier = load_request(transaction, sender, row.get(0), false).await?;
+    match result_file(transaction, &earlier).await {
+        Err(ReviewRuntimeError::ResultExpired) => Ok(None),
+        file => Ok(file?.filter(|stored| stored.file == shown)),
+    }
 }
 
 /// The file the retained result of `record` names, if it has one.

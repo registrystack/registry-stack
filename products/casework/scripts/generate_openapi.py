@@ -88,6 +88,7 @@ ENDPOINTS = [
     Endpoint("PUT","/v1/review-tasks/{task_id}/file","attachReviewTaskFile","ReviewTaskFile",source=True,upload=True),
     Endpoint("DELETE","/v1/review-tasks/{task_id}/file","removeReviewTaskFile",source=True),
     Endpoint("GET","/v1/review-tasks/{task_id}/file/content","openReviewTaskFile",source=True,download=True),
+    Endpoint("GET","/v1/review-tasks/{task_id}/context/file","openReviewTaskContextFile",source=True,download=True),
     Endpoint("POST","/v1/review-tasks/{task_id}/asks","askApplicant","ReviewTaskAsked","ReviewTaskAskRequest",source=True,revision="positive",idempotency=True),
     Endpoint("POST","/v1/review-tasks/{task_id}/decisions","decideReviewTask",body="ReviewTaskDecisionRequest",source=True,revision="positive",idempotency=True),
     Endpoint("GET","/v1/review-tasks/{task_id}/task-templates","previewReviewTaskTemplates","TaskTemplatePreviews",source=True),

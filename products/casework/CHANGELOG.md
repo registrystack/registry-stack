@@ -14,11 +14,14 @@
   `resultSchema` property with `x-registry-file` and connect a Document Store
   with the new `documentStore` runtime block. The reviewer attaches the file
   to the task they hold, and the producer opens that exact version with the
-  result. Nobody else can. Policies without a file need no Document Store and
+  result. The producer can also show the file on a later case, in a
+  `displaySchema` property with the same marker, and the person who holds that
+  case opens it for as long as the producer can. Nobody else can. Policies without a file need no Document Store and
   keep their digest. Production also needs a content verifier, which Registry
   Stack does not ship. The new routes are
-  `/v1/review-tasks/{taskId}/file`, `/v1/review-tasks/{taskId}/file/content`
-  and `/v1/review-requests/{requestId}/result/file`, and the Rust, Node.js and
+  `/v1/review-tasks/{taskId}/file`, `/v1/review-tasks/{taskId}/file/content`,
+  `/v1/review-tasks/{taskId}/context/file` and
+  `/v1/review-requests/{requestId}/result/file`, and the Rust, Node.js and
   Python clients cover them. See
   `products/casework/examples/laboratory-report`.
 - BREAKING: Apply schema version 206 even with an unchanged package.

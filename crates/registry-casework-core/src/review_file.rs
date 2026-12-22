@@ -1,8 +1,10 @@
-//! The one file a review result may name.
+//! The one file a review result may name, and a later case may show.
 //!
 //! A policy author marks one property of `resultSchema` with
 //! [`RESULT_FILE_KEYWORD`]. The result then carries a reference to one exact
-//! version in a document store, never the bytes. The keyword lives inside the
+//! version in a document store, never the bytes. The same keyword in
+//! `displaySchema` marks the property in which a producer shows a reviewer
+//! the file of an earlier result. The keyword lives inside the
 //! authored JSON Schema, so a schema without it reads as it always did.
 
 use registry_review_protocol::ContentDigest;
@@ -57,17 +59,18 @@ pub struct ReviewTaskFile {
     pub status: ReviewTaskFileStatus,
 }
 
-/// What a policy accepts as the file of its result.
+/// What a policy accepts as the file of its result, or as the file its case
+/// shows.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ResultFileRule {
-    /// The result property that holds the reference.
+    /// The property that holds the reference.
     pub field: String,
     pub media_types: Vec<String>,
     pub maximum_bytes: u64,
 }
 
 impl ResultFileRule {
-    /// The marked property's pointer inside `resultSchema`.
+    /// The marked property's pointer inside its schema.
     pub(crate) fn pointer(&self) -> String {
         format!("/properties/{}", escape(&self.field))
     }
@@ -79,10 +82,10 @@ impl ResultFileRule {
             && self.media_types.iter().any(|allowed| allowed == media_type)
     }
 
-    /// The reference `result` holds in the marked property, or none when the
+    /// The reference `values` holds in the marked property, or none when the
     /// property is absent.
-    pub fn read(&self, result: &Value) -> Result<Option<ReviewResultFile>, InvalidResultFile> {
-        let Some(value) = result.get(&self.field) else {
+    pub fn read(&self, values: &Value) -> Result<Option<ReviewResultFile>, InvalidResultFile> {
+        let Some(value) = values.get(&self.field) else {
             return Ok(None);
         };
         serde_json::from_value::<ReviewResultFile>(value.clone())
@@ -136,15 +139,15 @@ pub(crate) fn result_file_rule(
             return Err(FileMarkerRefusal {
                 pointer,
                 message: format!(
-                    "{RESULT_FILE_KEYWORD} is read only on a property directly under resultSchema.properties"
+                    "{RESULT_FILE_KEYWORD} is read only on a property directly under the schema's properties"
                 ),
-                action: "Move the file property to the top level of resultSchema.properties.",
+                action: "Move the file property to the top level of the schema's properties.",
             });
         };
         if rule.is_some() {
             return Err(FileMarkerRefusal {
                 pointer,
-                message: "a result names at most one file".to_owned(),
+                message: "a schema marks at most one file".to_owned(),
                 action: "Keep one property marked as the file.",
             });
         }
@@ -153,9 +156,9 @@ pub(crate) fn result_file_rule(
     Ok(rule)
 }
 
-/// The file rule of a policy's `resultSchema`, if it has one.
-pub(crate) fn declared_result_file(result_schema: Option<&Value>) -> Option<ResultFileRule> {
-    result_schema.and_then(|schema| result_file_rule(schema).ok().flatten())
+/// The file rule of one of a policy's schemas, if it has one.
+pub(crate) fn declared_result_file(schema: Option<&Value>) -> Option<ResultFileRule> {
+    schema.and_then(|schema| result_file_rule(schema).ok().flatten())
 }
 
 /// The first marker anywhere in `schema`, for a schema that may hold none.

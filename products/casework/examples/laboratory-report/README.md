@@ -10,9 +10,15 @@ It states the media types and the largest size the policy accepts. The result
 carries a reference with five values: `documentId`, `versionId`, `digest`,
 `mediaType` and `length`. The bytes stay in Document Store.
 
+The example has a second policy, `certify-seed-lots`. The certification office
+sends its own officer a case that shows the report. `x-registry-file` in the
+`displaySchema` marks the property that shows it. The officer opens the report
+while they hold the case, for as long as the office itself can. A reference in
+any other property opens nothing.
+
 The files here work together.
 
-- `casework.yaml` holds the review policy with the marked `report`.
+- `casework.yaml` holds both review policies with the marked `report`.
 - `runtime.example.yaml` connects Casework to Document Store in `documentStore`.
 - `document-store/documents.yaml` is the Document Store project. Casework is its
   only custodian, and it issues no grants.

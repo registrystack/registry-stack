@@ -1491,7 +1491,7 @@ impl RuntimeConfig {
         }
     }
 
-    /// A policy that asks for a file needs somewhere to keep it. `check`,
+    /// A policy that returns or shows a file needs somewhere to keep it. `check`,
     /// `plan` and `apply` refuse the pair. A start does not: it serves every
     /// other case and blocks only the ones that need a file.
     #[must_use]
@@ -1502,7 +1502,7 @@ impl RuntimeConfig {
         project
             .review_policies
             .iter()
-            .find(|policy| policy.result_file().is_some())
+            .find(|policy| policy.uses_files())
             .map(|policy| RuntimeConfigError::MissingDocumentStore {
                 policy: policy.id.clone(),
             })
@@ -4806,14 +4806,22 @@ mod tests {
             .unwrap()
         };
         let (report, plain) = (load("laboratory-report"), load("laboratory-results"));
+        let only = |policy: &str| {
+            let mut project = report.clone();
+            project.review_policies.retain(|kept| kept.id == policy);
+            project
+        };
 
         let config = read_operator(&operator, temp.path());
         assert!(config.missing_document_store(&plain).is_none());
-        let missing = config.missing_document_store(&report).unwrap();
-        assert_eq!(missing.code(), "casework.runtime.missing-document-store");
-        assert_eq!(missing.pointer(), "/documentStore");
-        assert!(missing.to_string().contains("seed-tests"), "{missing}");
-        assert!(missing.suggested_action().contains("documentStore"));
+        // One policy returns a file and the other only shows it.
+        for policy in ["seed-tests", "certify-seed-lots"] {
+            let missing = config.missing_document_store(&only(policy)).unwrap();
+            assert_eq!(missing.code(), "casework.runtime.missing-document-store");
+            assert_eq!(missing.pointer(), "/documentStore");
+            assert!(missing.to_string().contains(policy), "{missing}");
+            assert!(missing.suggested_action().contains("documentStore"));
+        }
 
         operator["documentStore"] = document_store_block();
         let config = read_operator(&operator, temp.path());
@@ -6064,7 +6072,7 @@ pub enum RuntimeConfigError {
         member: &'static str,
         reason: String,
     },
-    #[error("review policy {policy} asks for a file in its result, and this runtime file connects no Document Store to keep it")]
+    #[error("review policy {policy} returns or shows a file, and this runtime file connects no Document Store to keep it")]
     MissingDocumentStore { policy: String },
     #[error(transparent)]
     DatabaseTransport(DatabaseTransportError),
@@ -6345,7 +6353,7 @@ impl RuntimeConfigError {
                 "Correct the documentStore member so it meets the rule the message names."
             }
             Self::MissingDocumentStore { .. } => {
-                "Add the documentStore block that connects Casework to a Document Store, or remove x-registry-file from the policy's resultSchema."
+                "Add the documentStore block that connects Casework to a Document Store, or remove x-registry-file from the policy's resultSchema and displaySchema."
             }
             Self::InvalidContextProvider { .. } => {
                 "Correct the context provider member so it meets the rule the message names."

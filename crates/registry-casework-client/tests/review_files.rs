@@ -155,6 +155,10 @@ async fn an_opened_file_is_released_only_when_it_is_the_one_named() {
                 get(|| async { answer(StatusCode::OK, "application/pdf", REPORT) }),
             )
             .route(
+                "/tenant/v1/review-tasks/{id}/context/file",
+                get(|| async { answer(StatusCode::OK, "application/pdf", REPORT) }),
+            )
+            .route(
                 "/tenant/v1/review-requests/{id}/result/file",
                 get(|| async { answer(StatusCode::OK, "application/pdf", REPORT) }),
             ),
@@ -168,6 +172,11 @@ async fn an_opened_file_is_released_only_when_it_is_the_one_named() {
         .await
         .unwrap();
     assert_eq!(held.value, REPORT);
+    let shown = client
+        .open_review_task_context_file(CaseworkAuth::new(&token, "staff"), id, &named)
+        .await
+        .unwrap();
+    assert_eq!(shown.value, REPORT);
     let settled = client
         .open_review_result_file(CaseworkAuth::new(&token, "requester"), id, &named)
         .await

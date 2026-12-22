@@ -391,11 +391,11 @@ test('the registrar-only reference still passes the checked Session inventory', 
   await deployedRoutes(scratch, registrarReference)
 })
 
-test('all 25 Casework review calls use ordinary module routing and one credential', async t => {
+test('all 30 Casework review calls use ordinary module routing and one credential', async t => {
   const scratch = await mkdtemp(join(tmpdir(), 'registry-route-parity-'))
   try {
     const { shapes } = JSON.parse(await readFile(join(root, 'products/casework/contracts/source-pair-routes.json'), 'utf8'))
-    assert.equal(shapes.length, 25)
+    assert.equal(shapes.length, 30)
     await developmentRoutes(t, scratch, 'permit-review', { caseworkShapes: shapes })
   } finally {
     await rm(scratch, { recursive: true })

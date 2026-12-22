@@ -1157,6 +1157,15 @@ pub const OPERATION_CONTRACTS: &[OperationContract] = &[
     },
     OperationContract {
         method: "GET",
+        path: "/v1/review-tasks/{task_id}/context/file",
+        success_statuses: &[200],
+        extracts_path: true,
+        extracts_query: false,
+        accepts_json: false,
+        problems: FILE_OPEN,
+    },
+    OperationContract {
+        method: "GET",
         path: "/v1/review-tasks/{task_id}/draft",
         success_statuses: &[200, 404],
         extracts_path: true,

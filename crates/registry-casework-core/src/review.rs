@@ -12,7 +12,9 @@ use thiserror::Error;
 use uuid::Uuid;
 
 use crate::finding::{ConfigFinding, Findings, IDENTIFIER_ACTION, IDENTIFIER_MESSAGE};
-use crate::review_file::{declared_result_file, first_file_marker, result_file_rule};
+use crate::review_file::{
+    declared_result_file, first_file_marker, result_file_rule, FileMarkerRefusal,
+};
 use crate::{ClockPolicy, InvalidResultFile, IssuerPrincipal, ResultFileRule, RESULT_FILE_KEYWORD};
 
 pub const MAXIMUM_REVIEW_POLICIES: usize = 64;
@@ -990,6 +992,19 @@ impl ReviewPolicy {
         declared_result_file(self.result_schema.as_ref())
     }
 
+    /// The file a case under this policy may show the person who holds it, or
+    /// none for a policy without one.
+    #[must_use]
+    pub fn shown_file(&self) -> Option<ResultFileRule> {
+        declared_result_file(Some(&self.display_schema))
+    }
+
+    /// Whether cases under this policy hold or show a file.
+    #[must_use]
+    pub fn uses_files(&self) -> bool {
+        self.result_file().is_some() || self.shown_file().is_some()
+    }
+
     /// A file marker Casework would not read is refused, so an author never
     /// believes a file is asked for or checked when it is not.
     fn file_findings(&self, findings: &mut Findings) {
@@ -1011,14 +1026,28 @@ impl ReviewPolicy {
                 Ok(_) => {}
             }
         }
-        if let Some(pointer) = first_file_marker(&self.display_schema) {
-            findings.push(
-                CODE,
-                format!("/displaySchema{pointer}"),
-                format!("{RESULT_FILE_KEYWORD} is read in resultSchema, not in displaySchema"),
-                "Remove the marker from displaySchema.",
-            );
-        }
+        let shown = match first_file_marker(&self.display_schema) {
+            None => return,
+            Some(pointer) if self.context != crate::ReviewContextPolicy::Submitted => {
+                FileMarkerRefusal {
+                    pointer,
+                    message: format!(
+                        "{RESULT_FILE_KEYWORD} shows a file only in a context the producer submits"
+                    ),
+                    action: "Make context.mode submitted, or remove the marker from displaySchema.",
+                }
+            }
+            Some(_) => match result_file_rule(&self.display_schema) {
+                Err(refusal) => refusal,
+                Ok(_) => return,
+            },
+        };
+        findings.push(
+            CODE,
+            format!("/displaySchema{}", shown.pointer),
+            shown.message,
+            shown.action,
+        );
     }
 
     fn digest_with(
@@ -1214,6 +1243,19 @@ impl ReviewPolicyClosure {
     #[must_use]
     pub fn result_file(&self) -> Option<ResultFileRule> {
         declared_result_file(self.result_schema.as_ref())
+    }
+
+    /// The file a case under this policy may show the person who holds it, or
+    /// none for a policy without one.
+    #[must_use]
+    pub fn shown_file(&self) -> Option<ResultFileRule> {
+        declared_result_file(Some(&self.display_schema))
+    }
+
+    /// Whether cases under this policy hold or show a file.
+    #[must_use]
+    pub fn uses_files(&self) -> bool {
+        self.result_file().is_some() || self.shown_file().is_some()
     }
 
     pub fn validate_result_constraints(
@@ -2792,6 +2834,14 @@ fn validate_display(schema: &Value, display: &Value) -> Result<(), ReviewValidat
             path,
             ReviewValidationReason::SchemaMismatch,
         ));
+    }
+    if let Ok(Some(rule)) = result_file_rule(schema) {
+        rule.read(display).map_err(|InvalidResultFile| {
+            ReviewValidationError::new(
+                result_field_path("$.display", &rule.field),
+                ReviewValidationReason::SchemaMismatch,
+            )
+        })?;
     }
     Ok(())
 }
@@ -4532,6 +4582,39 @@ mod tests {
     }
 
     #[test]
+    fn a_case_shows_a_file_only_as_an_exact_reference_in_the_marked_property() {
+        let mut policy = answer_policy();
+        policy.display_schema["properties"]["report"] = file_property();
+        assert!(policy.uses_files() && policy.result_file().is_none());
+        assert!(!answer_policy().uses_files());
+        let snapshot = policy
+            .closure_with(crate::ReviewPolicyDependencies::default())
+            .unwrap();
+        assert_eq!(snapshot.shown_file().unwrap().field, "report");
+        let mut display = json!({"question": "Certify?", "report": {
+            "documentId": Uuid::from_u128(1),
+            "versionId": Uuid::from_u128(2),
+            "digest": ContentDigest::for_bytes(b"report"),
+            "mediaType": "application/pdf",
+            "length": 6
+        }});
+        snapshot.validate_display(&display).unwrap();
+        snapshot
+            .validate_display(&json!({"question": "Certify?"}))
+            .unwrap();
+        display["report"]["fileName"] = json!("smith-results.pdf");
+        let ReviewDecisionValidationError::Structured(error) = snapshot
+            .validate_display(&display)
+            .expect_err("anything but the reference is refused")
+        else {
+            panic!("expected a structured display validation failure");
+        };
+        assert_eq!(error.path, "$.display/report");
+        assert_eq!(error.reason, ReviewValidationReason::SchemaMismatch);
+        assert!(!error.to_string().contains("smith"));
+    }
+
+    #[test]
     fn a_requester_cannot_choose_the_file_a_reviewer_attaches() {
         let snapshot = file_answer_policy()
             .closure_with(crate::ReviewPolicyDependencies::default())
@@ -4557,13 +4640,31 @@ mod tests {
         };
         assert_eq!(codes(&file_answer_policy()), vec![]);
 
+        // A current source decides itself what it shows and to whom.
         let mut shown = answer_policy();
         shown.display_schema["properties"]["report"] = file_property();
+        assert_eq!(codes(&shown), vec![]);
+        shown.context = crate::ReviewContextPolicy::CurrentSource {
+            provider: "provider".into(),
+            contract: crate::ReviewContextContract {
+                id: "contract".into(),
+                revision: ContentDigest::for_bytes(b"contract"),
+                schema_digest: ContentDigest::for_bytes(b"schema"),
+            },
+        };
+        assert!(codes(&shown).contains(&(
+            "casework.review-policy.invalid-file-property",
+            "/displaySchema/properties/report".to_owned()
+        )));
+
+        let mut twice = answer_policy();
+        twice.display_schema["properties"]["report"] = file_property();
+        twice.display_schema["properties"]["second"] = file_property();
         assert_eq!(
-            codes(&shown),
+            codes(&twice),
             vec![(
                 "casework.review-policy.invalid-file-property",
-                "/displaySchema/properties/report".to_owned()
+                "/displaySchema/properties/second".to_owned()
             )]
         );
 

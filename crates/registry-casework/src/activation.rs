@@ -971,10 +971,10 @@ async fn analyze(
             .project
             .review_policies
             .iter()
-            .find(|policy| policy.result_file().is_some())
+            .find(|policy| policy.uses_files())
         {
             refusals.push(ActivationRefusal::document_store_missing(format!(
-                "review policy {} asks for a file in its result",
+                "review policy {} returns or shows a file",
                 policy.id
             )));
         }
@@ -1076,13 +1076,13 @@ async fn evaluate_effects(
         let waiting = inventory
             .reviews
             .iter()
-            .filter(|group| group.policy.result_file().is_some())
+            .filter(|group| group.policy.uses_files())
             .map(|group| group.reviews)
             .sum::<u64>();
         let kept = crate::review::files::kept_files(transaction).await?;
         if waiting + kept.cases + kept.erasures > 0 {
             refusals.push(ActivationRefusal::document_store_missing(format!(
-                "{waiting} open case(s) ask for a file, {} settled case(s) name one and {} \
+                "{waiting} open case(s) return or show a file, {} settled case(s) name one and {} \
                  file deletion(s) are waiting",
                 kept.cases, kept.erasures
             )));

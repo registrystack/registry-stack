@@ -1088,6 +1088,39 @@ impl CaseworkClient {
     }
 
     #[napi]
+    pub async fn open_review_task_context_file(
+        &self,
+        token: String,
+        profile: Option<String>,
+        task_id: String,
+        file: Value,
+        source_profile: Option<String>,
+        source_credential: Option<HumanSourceCredential>,
+    ) -> Result<CaseworkFileOutcome> {
+        let token = bearer(token)?;
+        let source_token = source_credential
+            .as_ref()
+            .map(|source| bearer(source.token.clone()))
+            .transpose()?;
+        let file: ReviewResultFile = input(file)?;
+        file_outcome(
+            self.inner
+                .open_review_task_context_file(
+                    optional_source_auth(
+                        &token,
+                        profile.as_deref(),
+                        source_profile.as_deref(),
+                        source_credential.as_ref(),
+                        source_token.as_ref(),
+                    ),
+                    uuid(&task_id)?,
+                    &file,
+                )
+                .await,
+        )
+    }
+
+    #[napi]
     pub async fn open_review_result_file(
         &self,
         token: String,

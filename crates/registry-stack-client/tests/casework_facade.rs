@@ -106,6 +106,9 @@ async fn every_casework_method_names_its_types(
     let _: CaseworkComplete<()> = client.remove_review_task_file(auth(), task_id).await?;
     let _: CaseworkComplete<Vec<u8>> = client.open_review_task_file(auth(), task_id, file).await?;
     let _: CaseworkComplete<Vec<u8>> = client
+        .open_review_task_context_file(auth(), task_id, file)
+        .await?;
+    let _: CaseworkComplete<Vec<u8>> = client
         .open_review_result_file(auth(), request_id, file)
         .await?;
     let _: CaseworkComplete<()> = client

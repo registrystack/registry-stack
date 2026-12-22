@@ -66,6 +66,7 @@ void client.attachReviewTaskFile(token, profile, id, 'application/pdf', Buffer.f
 void client.reviewTaskFile(token, profile, id).then(({ value }) => { const ready: boolean = value.status === 'ready'; void ready })
 void client.removeReviewTaskFile(token, profile, id)
 void client.openReviewTaskFile(token, profile, id, file).then(({ value }) => { const bytes: Buffer = value; void bytes })
+void client.openReviewTaskContextFile(token, profile, id, file).then(({ value }) => { const bytes: Buffer = value; void bytes })
 void client.openReviewResultFile(token, 'requester', id, file).then(({ value }) => { const bytes: Buffer = value; void bytes })
 // @ts-expect-error a file reference names one exact version
 void client.openReviewResultFile(token, 'requester', id, { documentId: id })

@@ -184,22 +184,40 @@ A staff application makes these calls with the reviewer's own Casework token:
 5. Send the decision with the `file` object from step 3 as the value of the marked property.
 
 The producer reads the result, then opens `GET /v1/review-requests/{requestId}/result/file`. Only the
-person who holds the task and the producer can open the file. Everyone else gets the answer for a file
-that does not exist.
+person who holds the task and the producer can open the file, unless the producer
+[shows it on a later case](#show-the-file-on-a-later-case). Everyone else gets the answer for a file that
+does not exist.
 
 The file belongs to the case. If another person takes over the task, they can open the file, replace it
 or settle with it. History shows who attached it and who decided.
+
+#### Show the file on a later case
+
+The office that asked can send its own officer a case that shows the report. Mark a property of that
+policy's `displaySchema` with `x-registry-file`, in a policy with `context: {mode: submitted}`. The
+producer repeats the reference it read in the result as the value of that property.
+
+The officer opens `GET /v1/review-tasks/{taskId}/context/file` while they hold the task. Casework checks
+at each opening that the same producer sent both cases and can still open the file itself. A reference
+in any other property opens nothing, and another producer's reference opens nothing.
+
+The file closes for the officer when the first result expires. If the office decides later than that,
+set a longer `terminalRetentionDays` on the first policy.
 
 The [laboratory report example](https://github.com/registrystack/registry-stack/tree/main/products/casework/examples/laboratory-report)
 has the policy, the runtime file and the Document Store project.
 
 {/* Evidence: crates/registry-casework-core/src/review_file.rs, result_file_rule, MAXIMUM_RESULT_FILE_BYTES;
     crates/registry-casework/src/http/files.rs; crates/registry-casework/src/review/files.rs, readable_file;
+    crates/registry-casework/src/review/files.rs, shown_file;
     crates/registry-casework/src/config.rs, missing_document_store;
     crates/registry-casework/tests/review_files_postgres.rs,
     the_requester_opens_the_exact_report_the_laboratory_attached_and_nobody_else_does,
     only_the_current_holder_reads_changes_or_settles_with_the_file,
-    a_lost_reply_or_an_outage_leaves_a_case_the_person_continues;
+    a_lost_reply_or_an_outage_leaves_a_case_the_person_continues,
+    a_later_officer_opens_the_report_their_case_shows_while_they_hold_it,
+    a_shown_file_opens_only_where_its_sender_declared_it_and_may_open_it,
+    a_shown_file_closes_when_its_sender_loses_it;
     products/casework/scripts/report-file-journey.py. */}
 
 ## Give the stage a deadline

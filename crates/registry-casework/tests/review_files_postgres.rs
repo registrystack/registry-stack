@@ -55,7 +55,8 @@ impl Logs {
     }
 }
 
-/// The example, with a second requester that is trusted for the same policy.
+/// The example, with a second requester that is trusted for the same policies.
+/// Its second policy also shows two properties that no marker declares a file.
 fn project(issuer: &str) -> CaseworkProject {
     let example = CaseworkProject::from_slice(PROJECT.as_bytes()).expect("the example parses");
     let mut value = serde_json::to_value(&example).unwrap();
@@ -63,6 +64,12 @@ fn project(issuer: &str) -> CaseworkProject {
     let mut other = value["trustedProducers"]["requester"].clone();
     other["subject"] = json!("other-requester");
     value["trustedProducers"]["other-requester"] = other;
+    let shown = &mut value["reviewPolicies"]["certify-seed-lots"]["displaySchema"]["properties"];
+    shown["remarks"] = json!({"type": "string", "maxLength": 2000});
+    let text = json!({"type": "string", "maxLength": 200});
+    shown["unmarked"] = json!({"type": "object", "additionalProperties": false, "properties": {
+        "documentId": text, "versionId": text, "digest": text, "mediaType": text,
+        "length": {"type": "integer"}}});
     let project = CaseworkProject::from_slice(&serde_json::to_vec(&value).unwrap()).unwrap();
     project.check().expect("the example is valid");
     project
@@ -148,19 +155,25 @@ impl Fixture {
         db.batch_execute(
             "INSERT INTO casework_teams(team_id,revision) VALUES('laboratory',1);
              INSERT INTO casework_queue_service(queue_id,team_id,revision)
-             VALUES('laboratory','laboratory',1);",
+             VALUES('laboratory','laboratory',1);
+             INSERT INTO casework_teams(team_id,revision) VALUES('certification',1);
+             INSERT INTO casework_queue_service(queue_id,team_id,revision)
+             VALUES('certification','certification',1);",
         )
         .await
         .unwrap();
-        for (subject, kind) in [
-            ("analyst", "staff"),
-            ("colleague", "staff"),
-            ("lead", "supervisor"),
+        for (team, subject, kind) in [
+            ("laboratory", "analyst", "staff"),
+            ("laboratory", "colleague", "staff"),
+            ("laboratory", "lead", "supervisor"),
+            ("certification", "officer", "staff"),
+            ("certification", "second-officer", "staff"),
+            ("certification", "lead", "supervisor"),
         ] {
             db.execute(
                 "INSERT INTO casework_memberships(team_id,issuer,subject,membership_kind)
-                 VALUES('laboratory',$1,$2,$3)",
-                &[&idp.issuer(), &subject, &kind],
+                 VALUES($1,$2,$3,$4)",
+                &[&team, &idp.issuer(), &subject, &kind],
             )
             .await
             .unwrap();
@@ -208,6 +221,14 @@ impl Fixture {
         })
     }
 
+    /// The same deployment, started again with the project as it is now.
+    async fn restart(&mut self) {
+        self.service = CaseworkService::new(self.store.clone(), self.project.clone(), [])
+            .unwrap()
+            .with_document_store(Some(self.documents.connect().await));
+        self.app = Self::router(&self.idp, &self.service, &self.project);
+    }
+
     /// The same deployment, started again without the `documentStore` block.
     fn without_document_store(&mut self) {
         self.service = CaseworkService::new(self.store.clone(), self.project.clone(), []).unwrap();
@@ -218,6 +239,7 @@ impl Fixture {
         let (scope, kind) = match who {
             "requester" | "other-requester" => ("casework:request", "service"),
             "lead" => ("casework:supervisor", "human"),
+            "officer" | "second-officer" => ("casework:certify", "human"),
             _ => ("casework:staff", "human"),
         };
         self.idp.mint_token(json!({
@@ -276,17 +298,28 @@ impl Fixture {
 
     /// A case the requester sent, and its task.
     async fn case(&self, reference: &str) -> (Uuid, Uuid) {
+        let snapshot = json!({"lot": "lot-0008", "samplingVisit": "visit-2"});
+        self.case_from("requester", "seed-tests", reference, snapshot)
+            .await
+    }
+
+    async fn case_from(
+        &self,
+        sender: &str,
+        policy: &str,
+        reference: &str,
+        snapshot: Value,
+    ) -> (Uuid, Uuid) {
         let accepted = self
             .send(
-                "requester",
+                sender,
                 "/v1/review-requests",
                 None,
                 json!({
-                    "policy": {"id": "seed-tests"},
+                    "policy": {"id": policy},
                     "subject": subject(reference),
                     "requesterReference": reference,
-                    "context": {"mode": "submitted",
-                                "snapshot": {"lot": "lot-0008", "samplingVisit": "visit-2"}}
+                    "context": {"mode": "submitted", "snapshot": snapshot}
                 }),
             )
             .await
@@ -355,6 +388,16 @@ impl Fixture {
     async fn held(&self, reference: &str) -> (Uuid, Uuid) {
         let (request, task) = self.case(reference).await;
         self.claim("analyst", task).await;
+        (request, task)
+    }
+
+    /// A certification case that `sender` sent with `snapshot` and the officer
+    /// holds.
+    async fn certifying(&self, sender: &str, reference: &str, snapshot: Value) -> (Uuid, Uuid) {
+        let (request, task) = self
+            .case_from(sender, "certify-seed-lots", reference, snapshot)
+            .await;
+        self.claim("officer", task).await;
         (request, task)
     }
 
@@ -481,6 +524,10 @@ fn content_path(task: Uuid) -> String {
     format!("/v1/review-tasks/{task}/file/content")
 }
 
+fn shown_path(task: Uuid) -> String {
+    format!("/v1/review-tasks/{task}/context/file")
+}
+
 fn result_path(request: Uuid) -> String {
     format!("/v1/review-requests/{request}/result/file")
 }
@@ -559,6 +606,189 @@ async fn the_requester_opens_the_exact_report_the_laboratory_attached_and_nobody
         assert!(release["documentVersionPseudonym"].is_string(), "{release}");
     }
     assert_eq!(f.files().await, (1, 0), "the named file is kept");
+}
+
+#[tokio::test]
+async fn a_later_officer_opens_the_report_their_case_shows_while_they_hold_it() {
+    let f = Fixture::new().await;
+    let (_, tested) = f.held("lot-shown").await;
+    let report = f.attach("analyst", tested, REPORT).await.ok().json()["file"].clone();
+    f.settle("analyst", tested, &report).await.ok();
+    let (request, task) = f
+        .certifying(
+            "requester",
+            "lot-shown",
+            json!({"lot": "l", "report": report}),
+        )
+        .await;
+
+    let opened = f.get("officer", &shown_path(task)).await.ok();
+    assert_eq!(opened.body, REPORT);
+    assert_eq!(opened.headers["content-type"], "application/pdf");
+    assert_eq!(opened.headers["content-disposition"], "attachment");
+    let released = f.released();
+    assert_eq!(released.len(), 1, "{released:?}");
+    assert_eq!(
+        released[0]["reviewRequestPseudonym"],
+        f.audit.reference("reviewRequestId", &request.to_string()),
+        "the release names the later case: {}",
+        released[0]
+    );
+    assert_eq!(
+        released[0]["principalPseudonym"],
+        f.audit.principal(&f.idp.issuer(), "officer")
+    );
+
+    // The file the case shows is not one it holds: no result can name it.
+    f.get("officer", &file_path(task))
+        .await
+        .refused(404, "request.not-found");
+    for who in ["second-officer", "lead", "analyst"] {
+        f.get(who, &shown_path(task))
+            .await
+            .refused(404, "request.not-found");
+    }
+    f.get("requester", &shown_path(task))
+        .await
+        .refused(403, "profile.not-authorized");
+    f.release("officer", task).await;
+    f.get("officer", &shown_path(task))
+        .await
+        .refused(404, "request.not-found");
+    f.claim("second-officer", task).await;
+    assert_eq!(
+        f.get("second-officer", &shown_path(task)).await.ok().body,
+        REPORT
+    );
+}
+
+#[tokio::test]
+async fn a_shown_file_opens_only_where_its_sender_declared_it_and_may_open_it() {
+    let f = Fixture::new().await;
+    let (_, tested) = f.held("lot-declared").await;
+    let report = f.attach("analyst", tested, REPORT).await.ok().json()["file"].clone();
+
+    // Not yet a result: its sender cannot open it either.
+    let (_, early) = f
+        .certifying("requester", "early", json!({"lot": "l", "report": report}))
+        .await;
+    f.get("officer", &shown_path(early))
+        .await
+        .refused(404, "request.not-found");
+    f.settle("analyst", tested, &report).await.ok();
+    f.get("officer", &shown_path(early)).await.ok();
+
+    let mut altered = report.clone();
+    altered["digest"] = json!(digest(OTHER_REPORT));
+    let mut unknown = report.clone();
+    unknown["documentId"] = json!(Uuid::new_v4());
+    for (sender, reference, snapshot) in [
+        (
+            "other-requester",
+            "another-sender",
+            json!({"lot": "l", "report": report}),
+        ),
+        (
+            "requester",
+            "in-text",
+            json!({"lot": "l", "remarks": report.to_string()}),
+        ),
+        (
+            "requester",
+            "in-an-unmarked-property",
+            json!({"lot": "l", "unmarked": report}),
+        ),
+        (
+            "requester",
+            "altered",
+            json!({"lot": "l", "report": altered}),
+        ),
+        (
+            "requester",
+            "unknown",
+            json!({"lot": "l", "report": unknown}),
+        ),
+    ] {
+        let (_, task) = f.certifying(sender, reference, snapshot).await;
+        let answer = f.get("officer", &shown_path(task)).await;
+        assert_eq!(answer.status, 404, "{reference}");
+        answer.refused(404, "request.not-found");
+    }
+    let malformed = f
+        .send(
+            "requester",
+            "/v1/review-requests",
+            None,
+            json!({
+                "policy": {"id": "certify-seed-lots"}, "subject": subject("malformed"),
+                "requesterReference": "malformed",
+                "context": {"mode": "submitted",
+                            "snapshot": {"lot": "l", "report": "report.pdf"}}
+            }),
+        )
+        .await;
+    assert_eq!(malformed.status, 400, "a shown file has the exact shape");
+    assert_eq!(f.released().len(), 1);
+}
+
+#[tokio::test]
+async fn a_shown_file_closes_when_its_sender_loses_it() {
+    let mut f = Fixture::new().await;
+    // A cancelled first case never had a result.
+    let (cancelled, tested) = f.held("lot-cancelled-first").await;
+    let report = f.attach("analyst", tested, REPORT).await.ok().json()["file"].clone();
+    let (_, task) = f
+        .certifying(
+            "requester",
+            "of-cancelled",
+            json!({"lot": "l", "report": report}),
+        )
+        .await;
+    f.send(
+        "requester",
+        &format!("/v1/review-requests/{cancelled}/cancel"),
+        None,
+        json!({"subject": subject("lot-cancelled-first"), "reason": "Sent twice"}),
+    )
+    .await
+    .ok();
+    f.get("officer", &shown_path(task))
+        .await
+        .refused(404, "request.not-found");
+
+    let (first, tested) = f.held("lot-expiring").await;
+    let report = f.attach("analyst", tested, REPORT).await.ok().json()["file"].clone();
+    f.settle("analyst", tested, &report).await.ok();
+    let (_, task) = f
+        .certifying(
+            "requester",
+            "of-expiring",
+            json!({"lot": "l", "report": report}),
+        )
+        .await;
+    f.get("officer", &shown_path(task)).await.ok();
+
+    // The sender is no longer trusted, so it could not open the file itself.
+    let trusted = f.project.clone();
+    f.project
+        .trusted_producers
+        .retain(|producer| producer.id != "requester");
+    f.restart().await;
+    f.get("officer", &shown_path(task))
+        .await
+        .refused(404, "request.not-found");
+    f.project = trusted;
+    f.restart().await;
+    f.get("officer", &shown_path(task)).await.ok();
+
+    f.expire(first).await;
+    f.get("officer", &shown_path(task))
+        .await
+        .refused(404, "request.not-found");
+    f.service.erase_expired_reviews().await.unwrap();
+    f.get("officer", &shown_path(task))
+        .await
+        .refused(404, "request.not-found");
 }
 
 #[tokio::test]
@@ -1048,10 +1278,18 @@ async fn a_start_without_the_store_serves_every_case_that_needs_no_file() {
 #[tokio::test]
 async fn plan_and_apply_refuse_to_drop_the_store_while_a_case_needs_it() {
     let f = Fixture::new().await;
-    // The package that no longer asks for a file. Cases stored under the
-    // earlier one still do.
+    // The package that no longer returns or shows a file. Cases stored under
+    // the earlier one still do.
     let mut plain = f.project.clone();
-    let schema = plain.review_policies[0].result_schema.as_mut().unwrap();
+    let [certify, test] = plain.review_policies.as_mut_slice() else {
+        panic!("the example has two policies");
+    };
+    certify.display_schema["properties"]
+        .as_object_mut()
+        .unwrap()
+        .remove("report");
+    certify.version = "2".to_owned();
+    let schema = test.result_schema.as_mut().unwrap();
     schema["properties"]
         .as_object_mut()
         .unwrap()
@@ -1060,7 +1298,7 @@ async fn plan_and_apply_refuse_to_drop_the_store_while_a_case_needs_it() {
         .as_array_mut()
         .unwrap()
         .retain(|name| name != "report");
-    plain.review_policies[0].version = "2".to_owned();
+    test.version = "2".to_owned();
     plain.check().unwrap();
     let digest = digest(b"package");
     let candidate = |project, document_store| ActivationCandidate {
@@ -1087,14 +1325,18 @@ async fn plan_and_apply_refuse_to_drop_the_store_while_a_case_needs_it() {
         message.clone()
     };
 
-    // A package that asks for a file needs the block even in a new database.
+    // A package that returns or shows a file needs the block even in a new
+    // database.
     let asked = f
         .store
         .plan_activation(&candidate(&f.project, false))
         .await
         .unwrap();
     let message = store_refusal(refusals(asked));
-    assert!(message.contains("review policy seed-tests"), "{message}");
+    assert!(
+        message.contains("review policy certify-seed-lots"),
+        "{message}"
+    );
     let connected = f
         .store
         .plan_activation(&candidate(&f.project, true))
@@ -1117,7 +1359,7 @@ async fn plan_and_apply_refuse_to_drop_the_store_while_a_case_needs_it() {
     let message = store_refusal(refusals(dropped));
     assert!(
         message.contains(
-            "1 open case(s) ask for a file, 1 settled case(s) name one and 1 file deletion(s) are waiting"
+            "1 open case(s) return or show a file, 1 settled case(s) name one and 1 file deletion(s) are waiting"
         ),
         "{message}"
     );

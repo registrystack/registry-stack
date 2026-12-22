@@ -180,7 +180,7 @@ function humanSourceCredentialValue(value) {
   return source;
 }
 
-const sourceCredentialIndexes = new Map([["nextReviewTask", 4], ["reviewTasks", 4], ["supervisoryReviewTasks", 4], ["ownReviewDecisions", 4], ["reviewTask", 4], ["reviewTaskContext", 4], ["approveReviewTaskGrant", 7], ["claimReviewTask", 6], ["assignReviewTask", 7], ["delegateReviewTask", 7], ["reviewTaskDraft", 4], ["saveReviewTaskDraft", 7], ["deleteReviewTaskDraft", 6], ["attachReviewTaskFile", 6], ["reviewTaskFile", 4], ["removeReviewTaskFile", 4], ["openReviewTaskFile", 5], ["decideReviewTask", 7], ["askApplicant", 7], ["reviewHistory", 5], ["addReviewNote", 6], ["reviewClocks", 4], ["reviewTaskHoldings", 4], ["previewClockRecompute", 3], ["applyClockRecompute", 4], ["previewCaseloadMove", 4], ["applyCaseloadMove", 5]]);
+const sourceCredentialIndexes = new Map([["nextReviewTask", 4], ["reviewTasks", 4], ["supervisoryReviewTasks", 4], ["ownReviewDecisions", 4], ["reviewTask", 4], ["reviewTaskContext", 4], ["approveReviewTaskGrant", 7], ["claimReviewTask", 6], ["assignReviewTask", 7], ["delegateReviewTask", 7], ["reviewTaskDraft", 4], ["saveReviewTaskDraft", 7], ["deleteReviewTaskDraft", 6], ["attachReviewTaskFile", 6], ["reviewTaskFile", 4], ["removeReviewTaskFile", 4], ["openReviewTaskFile", 5], ["openReviewTaskContextFile", 5], ["decideReviewTask", 7], ["askApplicant", 7], ["reviewHistory", 5], ["addReviewNote", 6], ["reviewClocks", 4], ["reviewTaskHoldings", 4], ["previewClockRecompute", 3], ["applyClockRecompute", 4], ["previewCaseloadMove", 4], ["applyCaseloadMove", 5]]);
 for (const [method, jsonIndexes] of [
   ['description', []],
   ['createOrRecoverReviewRequest', [3]],
@@ -215,6 +215,7 @@ for (const [method, jsonIndexes] of [
   ['reviewTaskFile', []],
   ['removeReviewTaskFile', []],
   ['openReviewTaskFile', [3]],
+  ['openReviewTaskContextFile', [3]],
   ['openReviewResultFile', [3]],
   ['decideReviewTask', [5]],
   ['askApplicant', [5]],

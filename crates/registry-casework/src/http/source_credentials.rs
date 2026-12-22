@@ -89,7 +89,12 @@ fn target(method: &Method, path: &str) -> Option<Target> {
         return None;
     }
     let suffix = parts.get(4).copied().unwrap_or("");
-    if parts[2] == "review-tasks" && parts[4..] == ["file", "content"] && method == Method::GET {
+    if parts[2] == "review-tasks"
+        && [["file", "content"], ["context", "file"]]
+            .iter()
+            .any(|path| parts[4..] == *path)
+        && method == Method::GET
+    {
         return Some(Target::Task {
             id,
             kind: TaskTargetKind::Other,
@@ -634,7 +639,7 @@ mod tests {
                 "duplicate shape {key:?}"
             );
         }
-        assert_eq!(listed.len(), 29);
+        assert_eq!(listed.len(), 30);
 
         let id = "00000000-0000-4000-8000-000000000001";
         let mut operations = 0;

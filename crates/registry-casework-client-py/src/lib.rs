@@ -1433,6 +1433,35 @@ impl CaseworkClient {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
+    #[pyo3(signature = (token, profile, task_id, file, source_profile=None, source_credential=None))]
+    fn open_review_task_context_file<'py>(
+        &self,
+        py: Python<'py>,
+        token: &str,
+        profile: Option<&str>,
+        task_id: &str,
+        file: &Bound<'_, PyAny>,
+        source_profile: Option<&str>,
+        source_credential: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let token = bearer(py, token)?;
+        let source_credential = parse_human_source_credential(py, source_credential)?;
+        let task_id = uuid(py, task_id)?;
+        let file: ReviewResultFile = input(py, file)?;
+        complete_bytes(
+            py,
+            py.detach(|| {
+                self.runtime
+                    .block_on(self.inner.open_review_task_context_file(
+                        auth(&token, profile, source_profile, source_credential.as_ref()),
+                        task_id,
+                        &file,
+                    ))
+            }),
+        )
+    }
+
     #[pyo3(signature = (token, profile, request_id, file))]
     fn open_review_result_file<'py>(
         &self,

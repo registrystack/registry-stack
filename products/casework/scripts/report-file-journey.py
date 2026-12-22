@@ -45,6 +45,7 @@ REFUSED = b"%PDF-1.7\nsynthetic report the verifier refuses\n"
 PEOPLE = {
     "analyst": ("casework:staff", "human"),
     "colleague": ("casework:staff", "human"),
+    "officer": ("casework:certify", "human"),
     "lead": ("casework:supervisor", "human"),
     "administrator": ("casework:admin", "human"),
     "requester": ("casework:request", "service"),
@@ -440,22 +441,28 @@ cleanup: {{erasure: active}}
 
     def staff(self) -> None:
         people = lambda *names: [{"issuer": self.issuer, "subject": name} for name in names]  # noqa: E731
-        self.as_("administrator", "POST", "/v1/directory/bootstrap", {
-            "teamId": "laboratory-team", "queueId": "laboratory",
-            "staff": people("analyst", "colleague"), "supervisors": people("lead"),
-        }, revision=0).expect(200)
+        for revision, (queue, staff) in enumerate((
+            ("laboratory", people("analyst", "colleague")), ("certification", people("officer")),
+        )):
+            self.as_("administrator", "POST", "/v1/directory/bootstrap", {
+                "teamId": f"{queue}-team", "queueId": queue, "staff": staff, "supervisors": people("lead"),
+            }, revision=revision).expect(200)
 
-    def held_case(self, reference: str) -> tuple[str, str]:
+    def held_case(self, reference: str, shown: dict | None = None) -> tuple[str, str]:
+        """A test the analyst holds or, with a file to show, a lot the officer holds."""
+        policy, queue, who, snapshot = ("seed-tests", "laboratory", "analyst", {"samplingVisit": "visit-7"})
+        if shown:
+            policy, queue, who, snapshot = ("certify-seed-lots", "certification", "officer", {"report": shown})
         request = self.as_("requester", "POST", "/v1/review-requests", {
-            "policy": {"id": "seed-tests"},
+            "policy": {"id": policy},
             "subject": {"source": "seed-certification", "type": "seed-lot", "id": reference,
                         "version": "1", "digest": sha256(reference.encode())},
             "requesterReference": reference,
-            "context": {"mode": "submitted", "snapshot": {"lot": reference, "samplingVisit": "visit-7"}},
+            "context": {"mode": "submitted", "snapshot": {"lot": reference, **snapshot}},
         }).expect(201).json()["requestId"]
-        tasks = self.as_("analyst", "GET", "/v1/review-tasks?queue=laboratory&limit=100").expect(200).json()["items"]
+        tasks = self.as_(who, "GET", f"/v1/review-tasks?queue={queue}&limit=100").expect(200).json()["items"]
         task = next(item for item in tasks if item["requestId"] == request)
-        self.as_("analyst", "POST", f"/v1/review-tasks/{task['taskId']}/claim",
+        self.as_(who, "POST", f"/v1/review-tasks/{task['taskId']}/claim",
                  revision=task["revision"]).expect(200)
         return request, task["taskId"]
 
@@ -510,6 +517,16 @@ cleanup: {{erasure: active}}
             answer = call(direct, mint(self.key, self.issuer, "requester", audience, scope, kind))
             assert answer.status in (401, 403), (audience, answer.status)
 
+        step("the requester shows the report to its own officer, who opens it while holding that case")
+        _, certifying = self.held_case("LOT-1-CERTIFY", shown=report)
+        shown = f"/v1/review-tasks/{certifying}/context/file"
+        assert self.as_("officer", "GET", shown).expect(200).body == REPORT
+        for who in ("analyst", "lead"):
+            self.as_(who, "GET", shown).expect(404, "request.not-found")
+        revision = self.as_("officer", "GET", f"/v1/review-tasks/{certifying}").expect(200).json()["revision"]
+        self.as_("officer", "POST", f"/v1/review-tasks/{certifying}/release", revision=revision).expect(200)
+        self.as_("officer", "GET", shown).expect(404, "request.not-found")
+
         step("a refused and a replaced file are never named by a result")
         request, task = self.held_case("LOT-2")
         self.attach(task, REFUSED).expect(200)
@@ -550,7 +567,7 @@ cleanup: {{erasure: active}}
         # A refused opening closes its record as unfinished and names no document.
         released = [entry for entry in records if entry["record"].get("event") == "casework.review-file-opened"
                     and "documentPseudonym" in entry["record"]]
-        assert len(released) == 3, f"three files were released and {len(released)} are recorded"
+        assert len(released) == 4, f"four openings were released and {len(released)} are recorded"
         written = self.casework_audit.read_text() + self.casework.log.read_text() + self.documents.log.read_text()
         for private in ("synthetic seed test", sha256(REPORT), report["documentId"], "LAB-2026-118", "eyJ"):
             assert private not in written, f"{private!r} was written"

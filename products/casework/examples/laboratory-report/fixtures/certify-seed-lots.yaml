@@ -1,0 +1,16 @@
+apiVersion: id.registrystack.org/formats/casework/fixture/v1
+kind: CaseworkFixture
+id: certify-seed-lots-offline
+review:
+  policy: certify-seed-lots
+  display:
+    lot: lot-0008
+    report:
+      documentId: 6f1f7c1e-6e0c-4d6f-9b7d-0a51f0a3c001
+      versionId: 6f1f7c1e-6e0c-4d6f-9b7d-0a51f0a3c002
+      digest: sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08
+      mediaType: application/pdf
+      length: 48210
+expect:
+  queue: certification
+  outcomes: [certified, refused]

@@ -8,6 +8,10 @@ accessProfiles:
     principalClaim: sub
     requiredScopes: [casework:staff]
     actsAs: staff
+  certification-staff:
+    principalClaim: sub
+    requiredScopes: [casework:certify]
+    actsAs: staff
   supervisor:
     principalClaim: sub
     requiredScopes: [casework:supervisor]
@@ -23,6 +27,8 @@ accessProfiles:
 queues:
   laboratory:
     label: Seed tests to carry out
+  certification:
+    label: Seed lots to certify
 reviewPolicies:
   seed-tests:
     version: "1"
@@ -100,12 +106,56 @@ reviewPolicies:
         settlement: answered
         reasonRequired: false
         publicReason: required
+  # The requesting system asks its own officer to decide on the lot, with the
+  # laboratory's report in front of them.
+  certify-seed-lots:
+    version: "1"
+    purpose: approval
+    context:
+      mode: submitted
+    stages:
+      - id: decide
+        queue: certification
+        decidingProfiles: [certification-staff]
+        requiredApprovals: 1
+        excludeInitiator: false
+    retention:
+      terminalRetentionDays: 90
+      accountabilityRetentionDays: 365
+    displaySchema:
+      type: object
+      additionalProperties: false
+      required: [lot]
+      properties:
+        lot:
+          title: Seed lot
+          type: string
+          maxLength: 64
+        # The requesting system repeats the reference it read in the result.
+        # The officer who holds the case can then open the file, for as long
+        # as the requesting system can.
+        report:
+          title: Laboratory report
+          x-registry-file:
+            mediaTypes: [application/pdf]
+            maximumBytes: 10485760
+    outcomes:
+      certified:
+        label: Certify
+        settlement: approved
+        reasonRequired: false
+        publicReason: optional
+      refused:
+        label: Refuse
+        settlement: rejected
+        reasonRequired: true
+        publicReason: required
 trustedProducers:
   requester:
     profile: requester
     issuer: https://identity.laboratory.example.test
     subject: requester
     sourceNamespaces: [seed-certification]
-    reviewPolicies: [seed-tests]
+    reviewPolicies: [seed-tests, certify-seed-lots]
     retention:
       receiptRetentionDays: 30

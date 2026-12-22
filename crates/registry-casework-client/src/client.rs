@@ -1094,6 +1094,24 @@ impl CaseworkClient {
         self.open_file(auth, url, file).await
     }
 
+    /// Open the file of an earlier result that a review task the caller holds
+    /// shows. `file` is the reference in the task's context.
+    pub async fn open_review_task_context_file(
+        &self,
+        auth: CaseworkAuth<'_>,
+        task_id: Uuid,
+        file: &ReviewResultFile,
+    ) -> Result<CaseworkComplete<Vec<u8>>, CaseworkClientError> {
+        let url = self.url(&[
+            "v1",
+            "review-tasks",
+            &task_id.to_string(),
+            "context",
+            "file",
+        ])?;
+        self.open_file(auth, url, file).await
+    }
+
     /// Open the file a result names, as the producer that asked for the
     /// review. `file` is the reference the result holds.
     pub async fn open_review_result_file(
