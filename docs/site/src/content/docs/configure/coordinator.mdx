@@ -411,7 +411,7 @@ It cannot prove that two people acted or issue a certificate.
   A Casework routing predicate that matches the JSON integer `4` will miss `4.0`.
   Use the same number format in both products when you share a rule.
 - `onFailure` (on `read` or `evaluation` calls only, never mutations): routes to a fallback step once automatic retries exhaust definite availability failures (never on authentication, authorisation, credential configuration, preparation, binding, validation, or protocol errors, or uncertain outcomes), receiving no call output. For a missing mandate, use [the party call's refusal route](#handle-a-missing-mandate).
-- `workflow.serviceDeadlineSeconds` + `workflow.onDeadline`: routes a run still waiting at that offset (shorter than hard `workflow.deadlineSeconds`) into a disjoint cleanup graph without carrying output from the interrupted wait. Operator `cancel` takes precedence over the service deadline.
+- `workflow.serviceDeadlineSeconds` + `workflow.onDeadline`: routes a run still waiting at that offset (shorter than the hard limit in `workflow.deadlineSeconds` or `workflow.limit`) into a disjoint cleanup graph without carrying output from the interrupted wait. Operator `cancel` takes precedence over the service deadline.
 
 ### Transform helpers
 
@@ -488,6 +488,7 @@ await-review:
 ```
 
 `timeoutSeconds` must be shorter than `workflow.deadlineSeconds`.
+For "one month" or "until the end of the last day", draw the wait in a procedure and give it a [calendar limit](../../reference/coordinator-configuration/#calendar-limits).
 Timing out a wait never cancels downstream work in the owning product, and refused or mismatched observations hold the wait instead of routing as a negative outcome.
 A `wait-for` declaring `onCancel` must directly follow its `completion.step` as its sole incoming transition (`coordinator.definition.wait` otherwise).
 See [Waits](../../operate/coordinator/#waits) for read floors, budgets, and cancellation timing.

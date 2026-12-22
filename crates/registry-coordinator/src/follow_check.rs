@@ -7,8 +7,9 @@ use registry_platform_yaml::{escape_pointer_segment, Diagnostic, Document, Sever
 
 use crate::definition::{CompletionKind, Step, Workflow};
 
-/// Ninety days: the longest Proposal follow `check` accepts without a warning.
-const LONG_FOLLOW_SECONDS: u32 = 90 * 86_400;
+/// Ninety days: the longest Proposal follow, and the longest case, that
+/// `check` accepts without a warning.
+pub(crate) const LONG_FOLLOW_SECONDS: u32 = 90 * 86_400;
 
 /// The follow warnings for every wait-for step on a Proposal completion,
 /// placed at the authored step in `document`.

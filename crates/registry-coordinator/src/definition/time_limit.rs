@@ -80,11 +80,23 @@ pub enum WaitAnchorType {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum CalendarAmount {
     /// Calendar days. Each is a local date, whether it lasts 23, 24 or 25 hours.
-    CalendarDays(BoundedU32<1, MAXIMUM_LIMIT_CALENDAR_DAYS>),
+    CalendarDays(
+        #[cfg_attr(feature = "schema", schemars(description = "How many calendar days."))]
+        BoundedU32<1, MAXIMUM_LIMIT_CALENDAR_DAYS>,
+    ),
     /// Calendar months. A month too short for the first day ends on its last day.
-    Months(BoundedU32<1, MAXIMUM_LIMIT_MONTHS>),
+    Months(
+        #[cfg_attr(
+            feature = "schema",
+            schemars(description = "How many calendar months.")
+        )]
+        BoundedU32<1, MAXIMUM_LIMIT_MONTHS>,
+    ),
     /// Calendar years, each of twelve calendar months.
-    Years(BoundedU32<1, MAXIMUM_LIMIT_YEARS>),
+    Years(
+        #[cfg_attr(feature = "schema", schemars(description = "How many calendar years."))]
+        BoundedU32<1, MAXIMUM_LIMIT_YEARS>,
+    ),
 }
 
 impl CalendarAmount {
@@ -207,5 +219,49 @@ impl Step {
             } => Some(TimeLimit::Calendar(limit.after)),
             _ => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn amount(value: serde_json::Value) -> TimeLimit {
+        TimeLimit::Calendar(serde_json::from_value(value).unwrap())
+    }
+
+    /// The bounds of a unit are those of the calendar, so reading an amount
+    /// is the only place that can refuse it.
+    #[test]
+    fn every_amount_that_can_be_written_has_a_length() {
+        let longest = [
+            amount(serde_json::json!({"calendarDays": MAXIMUM_LIMIT_CALENDAR_DAYS})),
+            amount(serde_json::json!({"months": MAXIMUM_LIMIT_MONTHS})),
+            amount(serde_json::json!({"years": MAXIMUM_LIMIT_YEARS})),
+        ];
+        // An example case counts elapsed seconds up to the same bound.
+        assert_eq!(
+            longest.map(TimeLimit::most_seconds).into_iter().max(),
+            Some(315_792_000)
+        );
+        for unit in ["calendarDays", "months", "years"] {
+            assert!(amount(serde_json::json!({unit: 1})).least_seconds() < 366 * 86_400);
+        }
+    }
+
+    #[test]
+    fn a_limit_reads_as_its_author_wrote_it() {
+        for (value, text) in [
+            (serde_json::json!({"calendarDays": 30}), "30 calendar days"),
+            (serde_json::json!({"months": 1}), "1 month"),
+            (serde_json::json!({"years": 2}), "2 years"),
+        ] {
+            assert_eq!(amount(value.clone()).to_string(), text);
+            let TimeLimit::Calendar(read) = amount(value.clone()) else {
+                unreachable!()
+            };
+            assert_eq!(serde_json::to_value(read).unwrap(), value);
+        }
+        assert_eq!(TimeLimit::Seconds(60).to_string(), "60 seconds");
     }
 }
