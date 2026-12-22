@@ -756,8 +756,8 @@ impl MutationTransaction {
             &document,
             input.authority,
         )
-            .await
-            .map_err(|error| proposal_mutation_target_error(input.operation, error))?;
+        .await
+        .map_err(|error| proposal_mutation_target_error(input.operation, error))?;
         let tx = guarded.transaction();
         let (binding, _) = self
             .proposal_document_binding(tx, registry, input, Some(&document))
@@ -1360,17 +1360,16 @@ impl MutationTransaction {
                 .switch_policy_role(kind, profile)
                 .await
                 .map_err(|_| MutationError::Unavailable)?;
-            super::membership::verify_target_acting_for_held(
+            let held = super::membership::verify_target_acting_for_held(
                 guarded.transaction(),
                 authority.common.access_profile(),
                 authority.target_memberships(),
                 party,
             )
-            .await?;
+            .await;
             guarded
-                .reset_policy_role()
-                .await
-                .map_err(|_| MutationError::Unavailable)?;
+                .leave_policy_role(held, MutationError::Unavailable)
+                .await?;
         }
         Ok(guarded)
     }
@@ -1498,7 +1497,7 @@ impl MutationTransaction {
                     document.proposal_id,
                     false,
                 )
-                        .await?;
+                .await?;
                 let frozen = workflow
                     .current_proposal()
                     .ok_or(MutationError::PreconditionFailed)?;
@@ -1569,23 +1568,7 @@ impl MutationTransaction {
                             | ProposalOperation::GetApplicationActor
                     )
                 );
-            guarded
-                .switch_policy_role(policy_kind, policy_profile)
-                .await
-                .map_err(|_| MutationError::Unavailable)?;
-            let row = load_proposal_row(guarded.transaction(), entity, *id, lock).await?;
-            require_proposal_target_snapshot(
-                guarded.transaction(),
-                authority,
-                entity,
-                *id,
-                &row.data,
-            )
-            .await?;
-            guarded
-                .reset_policy_role()
-                .await
-                .map_err(|_| MutationError::Unavailable)?;
+            load_admitted_proposal_row(guarded, authority, entity, *id, lock).await?;
         }
         if document.header.state == "submitted" && !document.header.current_proposal_erased {
             let workflow = proposal_store::load(
@@ -1633,18 +1616,17 @@ impl MutationTransaction {
                     .switch_policy_role(policy_kind, policy_profile)
                     .await
                     .map_err(|_| MutationError::Unavailable)?;
-                require_proposal_target_snapshot(
+                let admitted = require_proposal_target_snapshot(
                     guarded.transaction(),
                     authority,
                     entity,
                     target.record_id,
                     &target.after,
                 )
-                .await?;
+                .await;
                 guarded
-                    .reset_policy_role()
-                    .await
-                    .map_err(|_| MutationError::Unavailable)?;
+                    .leave_policy_role(admitted, MutationError::Unavailable)
+                    .await?;
             }
         }
         if document.header.state == "applied" {
@@ -1678,23 +1660,7 @@ impl MutationTransaction {
                     )
                     .await
                     .map_err(target_install_error)?;
-                guarded
-                    .switch_policy_role(policy_kind, policy_profile)
-                    .await
-                    .map_err(|_| MutationError::Unavailable)?;
-                let current = load_proposal_row(guarded.transaction(), entity, id, false).await?;
-                require_proposal_target_snapshot(
-                    guarded.transaction(),
-                    authority,
-                    entity,
-                    id,
-                    &current.data,
-                )
-                .await?;
-                guarded
-                    .reset_policy_role()
-                    .await
-                    .map_err(|_| MutationError::Unavailable)?;
+                load_admitted_proposal_row(guarded, authority, entity, id, false).await?;
             }
         }
         Ok(())
@@ -2001,7 +1967,7 @@ impl MutationTransaction {
                     &document,
                     input.authority,
                 )
-                    .await?;
+                .await?;
                 document
             };
             let disclosure = self
@@ -2100,7 +2066,7 @@ impl MutationTransaction {
                     &document,
                     input.authority,
                 )
-                    .await?;
+                .await?;
                 (id, "none".to_owned(), "started")
             }
             ProposalAuthorityOperation::Lifecycle(operation) => {
@@ -2332,6 +2298,7 @@ impl MutationTransaction {
                     }
                     ProposalOperation::Submit => {
                         let submit = async {
+                            let tx = guarded.transaction();
                             if workflow.state() != ProposalState::Draft {
                                 return Err(MutationError::PreconditionFailed);
                             }
@@ -2361,7 +2328,7 @@ impl MutationTransaction {
                             )?;
                             let document = &bind_input_targets(tx, action, id, values).await?;
                             self.authorize_start_inputs(
-                            &mut guarded,
+                                &mut guarded,
                                 registry,
                                 action,
                                 document,
@@ -2369,14 +2336,14 @@ impl MutationTransaction {
                             )
                             .await
                             .map_err(submit_start_error)?;
-                        let tx = guarded.transaction();
+                            let tx = guarded.transaction();
                             let CompiledActionExecution::Proposal { proposal: policy } =
                                 &action.execution
                             else {
                                 return Err(MutationError::InvalidRequest);
                             };
-                        self.verify_proposal_attachment_binding(guarded.transaction())
-                            .await?;
+                            self.verify_proposal_attachment_binding(guarded.transaction())
+                                .await?;
                             let attachments = crate::attachment_store::submission_manifest(
                                 tx,
                                 &action.id,
@@ -2427,7 +2394,7 @@ impl MutationTransaction {
                             )?;
                             let (mut bases, guards, subject_field) = self
                                 .load_submission_bases(
-                                &mut guarded,
+                                    &mut guarded,
                                     registry,
                                     action,
                                     document,
@@ -2437,7 +2404,7 @@ impl MutationTransaction {
                                     trusted_now,
                                 )
                                 .await?;
-                        let tx = guarded.transaction();
+                            let tx = guarded.transaction();
                             bound_subject = self
                                 .bind_proposal_subject(
                                     tx,
@@ -2453,28 +2420,27 @@ impl MutationTransaction {
                             let mut create_fields = proposal_prepare::materialize_create_fields(
                                 registry, &values, &resolved,
                             )?;
-                        let (policy_kind, policy_profile) = input.authority.policy_role();
-                        guarded
-                            .switch_policy_role(policy_kind, policy_profile)
-                            .await
-                            .map_err(|_| MutationError::Unavailable)?;
-                        let patches_result =
-                            proposal_prepare::authorize_candidates_before_allocation(
-                                guarded.transaction(),
-                                registry,
-                                input.authority,
-                                &values,
-                                &resolved,
-                                &create_fields,
-                                &bases,
-                            )
-                            .await;
-                        guarded
-                            .reset_policy_role()
-                            .await
-                            .map_err(|_| MutationError::Unavailable)?;
-                        let patches = patches_result?;
-                        let tx = guarded.transaction();
+                            let (policy_kind, policy_profile) = input.authority.policy_role();
+                            guarded
+                                .switch_policy_role(policy_kind, policy_profile)
+                                .await
+                                .map_err(|_| MutationError::Unavailable)?;
+                            let patches_result =
+                                proposal_prepare::authorize_candidates_before_allocation(
+                                    guarded.transaction(),
+                                    registry,
+                                    input.authority,
+                                    &values,
+                                    &resolved,
+                                    &create_fields,
+                                    &bases,
+                                )
+                                .await;
+                            let patches_result = guarded
+                                .leave_policy_role(patches_result, MutationError::Unavailable)
+                                .await;
+                            let patches = patches_result?;
+                            let tx = guarded.transaction();
                             check_party_scope(
                                 registry,
                                 document.header.acting_for_party,
@@ -2650,6 +2616,7 @@ impl MutationTransaction {
                     | ProposalOperation::Revise
                     | ProposalOperation::Rebase => {
                         let edit = async {
+                            let tx = guarded.transaction();
                             if let Some(attachment) = &input.attachment {
                                 if operation != ProposalOperation::Edit {
                                     return Err(MutationError::InvalidRequest);
@@ -2726,14 +2693,14 @@ impl MutationTransaction {
                             }
                             let replacement = bind_input_targets(tx, action, id, &values).await?;
                             self.authorize_start_inputs(
-                            &mut guarded,
+                                &mut guarded,
                                 registry,
                                 action,
                                 &replacement,
                                 input.rebase_start_authority.unwrap_or(input.authority),
                             )
                             .await?;
-                        let tx = guarded.transaction();
+                            let tx = guarded.transaction();
                             proposal_store::save_draft_input(
                                 tx,
                                 &action.id,
@@ -2859,6 +2826,7 @@ impl MutationTransaction {
                     }
                     ProposalOperation::Apply => {
                         let apply = async {
+                            let tx = guarded.transaction();
                             let applied = 'apply: {
                                 let frozen = workflow
                                     .current_proposal()
@@ -2920,8 +2888,8 @@ impl MutationTransaction {
                                         }
                                     }
                                 };
-                        self.verify_proposal_attachment_binding(guarded.transaction())
-                            .await?;
+                                self.verify_proposal_attachment_binding(guarded.transaction())
+                                    .await?;
                                 let manifest = crate::attachment_store::manifest(
                                     tx,
                                     &action.id,
@@ -2954,21 +2922,21 @@ impl MutationTransaction {
                                     registry, action, frozen, &targets,
                                 )?;
                                 let application_id = Uuid::new_v4();
-                        // Ensure the savepoint is entered under the login role so
-                        // ROLLBACK TO SAVEPOINT always restores the login role.
-                        guarded
-                            .reset_policy_role()
-                            .await
-                            .map_err(|_| MutationError::Unavailable)?;
-                        guarded
-                            .transaction()
-                            .batch_execute("SAVEPOINT proposal_application_effects")
+                                // Ensure the savepoint is entered under the login role so
+                                // ROLLBACK TO SAVEPOINT always restores the login role.
+                                guarded
+                                    .reset_policy_role()
+                                    .await
+                                    .map_err(|_| MutationError::Unavailable)?;
+                                guarded
+                                    .transaction()
+                                    .batch_execute("SAVEPOINT proposal_application_effects")
                                     .await
                                     .map_err(map_database_error)?;
                                 let application = async {
                                     let current = self
                                         .lock_frozen_scope(
-                                    &mut guarded,
+                                            &mut guarded,
                                             registry,
                                             action,
                                             document,
@@ -2979,7 +2947,7 @@ impl MutationTransaction {
                                         )
                                         .await?;
                                     self.verify_frozen_guards(
-                                &mut guarded,
+                                        &mut guarded,
                                         registry,
                                         action,
                                         document,
@@ -3014,7 +2982,7 @@ impl MutationTransaction {
                                     // are pending. Check before allocating and again at commit.
                                     verify_current_approval(id, frozen, review_evidence)?;
                                     self.apply_frozen_proposal(
-                                &mut guarded,
+                                        &mut guarded,
                                         registry,
                                         document,
                                         input.authority,
@@ -3042,16 +3010,18 @@ impl MutationTransaction {
                                                 })
                                                 .collect::<Vec<_>>(),
                                         );
-                                guarded
-                                    .reset_policy_role()
-                                    .await
-                                    .map_err(|_| MutationError::Unavailable)?;
-                                guarded
-                                    .transaction()
-                                    .batch_execute("RELEASE SAVEPOINT proposal_application_effects")
-                                        .await
-                                        .map_err(map_database_error)?;
-                                let tx = guarded.transaction();
+                                        guarded
+                                            .reset_policy_role()
+                                            .await
+                                            .map_err(|_| MutationError::Unavailable)?;
+                                        guarded
+                                            .transaction()
+                                            .batch_execute(
+                                                "RELEASE SAVEPOINT proposal_application_effects",
+                                            )
+                                            .await
+                                            .map_err(map_database_error)?;
+                                        let tx = guarded.transaction();
                                         result_count = u16::try_from(links.len())
                                             .map_err(|_| MutationError::Unavailable)?;
                                         let application = PreparedApplication::new(
@@ -3101,7 +3071,7 @@ impl MutationTransaction {
                                         (workflow, "applied")
                                     }
                                     Err(error) => {
-                                guarded
+                                        guarded
                                     .transaction()
                                     .batch_execute(
                                             "ROLLBACK TO SAVEPOINT proposal_application_effects;
@@ -3109,8 +3079,9 @@ impl MutationTransaction {
                                         )
                                         .await
                                         .map_err(map_database_error)?;
-                                guarded.clear_tracked_policy_role_after_savepoint_rollback();
-                                let tx = guarded.transaction();
+                                        guarded
+                                            .clear_tracked_policy_role_after_savepoint_rollback();
+                                        let tx = guarded.transaction();
                                         // A manual Apply and the automatic worker block
                                         // the Proposal alike; Retry cannot cure it.
                                         if let Some(refusal) = ApplicationRefusal::for_error(&error)
@@ -3531,7 +3502,6 @@ impl MutationTransaction {
         document: &ProposalDocument,
         authority: &ProposalAuthority,
     ) -> Result<(), MutationError> {
-        let (policy_kind, policy_profile) = authority.policy_role();
         let mut current = Vec::new();
         for (entity_id, id) in &document.input_targets {
             let entity = registry
@@ -3564,30 +3534,7 @@ impl MutationTransaction {
                 )
                 .await
                 .map_err(|_| MutationError::PreconditionFailed)?;
-            guarded
-                .switch_policy_role(policy_kind, policy_profile)
-                .await
-                .map_err(|_| MutationError::Unavailable)?;
-            let row = load_proposal_row(guarded.transaction(), entity, *id, true).await;
-            let snapshot_ok = match &row {
-                Ok(row) => {
-                    require_proposal_target_snapshot(
-                        guarded.transaction(),
-                        authority,
-                        entity,
-                        *id,
-                        &row.data,
-                    )
-                    .await
-                }
-                Err(_) => Ok(()),
-            };
-            guarded
-                .reset_policy_role()
-                .await
-                .map_err(|_| MutationError::Unavailable)?;
-            let row = row?;
-            snapshot_ok?;
+            let row = load_admitted_proposal_row(guarded, authority, entity, *id, true).await?;
             if document.header.acting_for_party.is_some() {
                 current.push((entity_id.as_str(), *id, row.data));
             }
@@ -3667,47 +3614,50 @@ impl MutationTransaction {
                 .switch_policy_role(policy_kind, policy_profile)
                 .await
                 .map_err(|_| MutationError::Unavailable)?;
-            let tx = guarded.transaction();
-            let row = load_proposal_row(tx, entity, id, true).await?;
-            require_proposal_target_snapshot(tx, authority, entity, id, &row.data).await?;
-            // Row security shows only the target installed last, so a guard
-            // reads its Record here, before the next target replaces it. A
-            // failed guard is answered after every target is read, so it never
-            // hides that another target is refused.
-            for (position, guard) in action.requires.iter().enumerate() {
-                if guard.entity_id != entity_id
-                    || input
-                        .get(&guard.input)
-                        .and_then(Value::as_str)
-                        .and_then(|value| Uuid::parse_str(value).ok())
-                        != Some(id)
-                {
-                    continue;
-                }
-                match verify_guard_sql(
-                    tx,
-                    entity,
-                    guard,
-                    id,
-                    input,
-                    row.record_revision,
-                    Some(row.record_revision),
-                    registry,
-                    trusted_now,
-                )
-                .await
-                {
-                    Ok(()) => {}
-                    Err(error @ MutationError::ProposalGuardFailed(_)) => {
-                        failed_guards.insert(position, error);
+            let checked = async {
+                let tx = guarded.transaction();
+                let row = load_proposal_row(tx, entity, id, true).await?;
+                require_proposal_target_snapshot(tx, authority, entity, id, &row.data).await?;
+                // Row security shows only the target installed last, so a guard
+                // reads its Record here, before the next target replaces it. A
+                // failed guard is answered after every target is read, so it never
+                // hides that another target is refused.
+                for (position, guard) in action.requires.iter().enumerate() {
+                    if guard.entity_id != entity_id
+                        || input
+                            .get(&guard.input)
+                            .and_then(Value::as_str)
+                            .and_then(|value| Uuid::parse_str(value).ok())
+                            != Some(id)
+                    {
+                        continue;
                     }
-                    Err(error) => return Err(error),
+                    match verify_guard_sql(
+                        tx,
+                        entity,
+                        guard,
+                        id,
+                        input,
+                        row.record_revision,
+                        Some(row.record_revision),
+                        registry,
+                        trusted_now,
+                    )
+                    .await
+                    {
+                        Ok(()) => {}
+                        Err(error @ MutationError::ProposalGuardFailed(_)) => {
+                            failed_guards.insert(position, error);
+                        }
+                        Err(error) => return Err(error),
+                    }
                 }
+                Ok(row)
             }
-            guarded
-                .reset_policy_role()
-                .await
-                .map_err(|_| MutationError::Unavailable)?;
+            .await;
+            let row = guarded
+                .leave_policy_role(checked, MutationError::Unavailable)
+                .await?;
             rows.insert((entity_id, id), (row.record_revision, row.data));
         }
         if let Some((_, error)) = failed_guards.pop_first() {
@@ -3881,15 +3831,15 @@ impl MutationTransaction {
                 )
                 .await
                 .map_err(target_install_error)?;
-            guarded
-                .switch_policy_role(policy_kind, policy_profile)
-                .await
-                .map_err(|_| MutationError::Unavailable)?;
-            let row = load_proposal_row(guarded.transaction(), entity, record_id, false).await?;
-            guarded
-                .reset_policy_role()
-                .await
-                .map_err(|_| MutationError::Unavailable)?;
+            let row = load_proposal_row_as(
+                guarded,
+                policy_kind,
+                policy_profile,
+                entity,
+                record_id,
+                false,
+            )
+            .await?;
             let keys = keys_for_row(boundaries, Some(record_id), &row.data);
             for (boundary, field_keys) in boundaries.iter().zip(&keys) {
                 MembershipLocks::collect_many(&mut needed, profile, boundary, field_keys);
@@ -3912,11 +3862,10 @@ impl MutationTransaction {
             .switch_policy_role(policy_kind, policy_profile)
             .await
             .map_err(|_| MutationError::Unavailable)?;
-        let locks = MembershipLocks::acquire(guarded.transaction(), needed).await?;
-        guarded
-            .reset_policy_role()
-            .await
-            .map_err(|_| MutationError::Unavailable)?;
+        let locks = MembershipLocks::acquire(guarded.transaction(), needed).await;
+        let locks = guarded
+            .leave_policy_role(locks, MutationError::Unavailable)
+            .await?;
         let mut admit = |entity: &str, keys: &[Vec<Option<Uuid>>]| {
             let boundaries = authority.target_membership(entity);
             if !boundaries
@@ -4067,7 +4016,7 @@ impl MutationTransaction {
                             document,
                             input.authority,
                         )
-                            .await?;
+                        .await?;
                     }
                     return Err(error);
                 }
@@ -4186,11 +4135,10 @@ impl MutationTransaction {
             .switch_policy_role(policy_kind, policy_profile)
             .await
             .map_err(|_| MutationError::Unavailable)?;
-        let locks = MembershipLocks::acquire(guarded.transaction(), needed).await?;
-        guarded
-            .reset_policy_role()
-            .await
-            .map_err(|_| MutationError::Unavailable)?;
+        let locks = MembershipLocks::acquire(guarded.transaction(), needed).await;
+        let locks = guarded
+            .leave_policy_role(locks, MutationError::Unavailable)
+            .await?;
         let mut audited = BTreeSet::new();
         for (profile, boundary, key) in collected {
             if let Some(row) = locks.locked_row(profile, boundary, Some(key)) {
@@ -4236,15 +4184,8 @@ impl MutationTransaction {
                 )
                 .await
                 .map_err(|_| MutationError::PreconditionFailed)?;
-            guarded
-                .switch_policy_role(policy_kind, policy_profile)
-                .await
-                .map_err(|_| MutationError::Unavailable)?;
-            let row = load_proposal_row(guarded.transaction(), entity, id, true).await?;
-            guarded
-                .reset_policy_role()
-                .await
-                .map_err(|_| MutationError::Unavailable)?;
+            let row = load_proposal_row_as(guarded, policy_kind, policy_profile, entity, id, true)
+                .await?;
             if let Some(expected) =
                 membership.and_then(|locks| locks.observed.get(&(entity_id.clone(), id)))
             {
@@ -4341,40 +4282,43 @@ impl MutationTransaction {
                 .await
                 .map_err(|_| MutationError::Unavailable)?;
             // The guards read the Record again under the same policy role.
-            let tx = guarded.transaction();
-            let row = load_proposal_row(tx, entity, id, true).await?;
-            if !authority
-                .authorizes_snapshot(entity, id, &row.data)
-                .map_err(|_| MutationError::PreconditionFailed)?
-            {
-                return Err(MutationError::PreconditionFailed);
-            }
-            for guard in preconditions
-                .contract
-                .iter()
-                .filter(|guard| guard.input == target.id)
-            {
-                if guard.revision_unchanged && row.record_revision != target.expected_revision {
-                    return Err(MutationError::ProposalTargetChanged);
+            let checked = async {
+                let tx = guarded.transaction();
+                let row = load_proposal_row(tx, entity, id, true).await?;
+                if !authority
+                    .authorizes_snapshot(entity, id, &row.data)
+                    .map_err(|_| MutationError::PreconditionFailed)?
+                {
+                    return Err(MutationError::PreconditionFailed);
                 }
-                verify_guard_sql(
-                    tx,
-                    entity,
-                    guard,
-                    id,
-                    &input,
-                    row.record_revision,
-                    Some(target.expected_revision),
-                    registry,
-                    trusted_now,
-                )
-                .await
-                .map_err(|error| restore_guard_label(error, action))?;
+                for guard in preconditions
+                    .contract
+                    .iter()
+                    .filter(|guard| guard.input == target.id)
+                {
+                    if guard.revision_unchanged && row.record_revision != target.expected_revision {
+                        return Err(MutationError::ProposalTargetChanged);
+                    }
+                    verify_guard_sql(
+                        tx,
+                        entity,
+                        guard,
+                        id,
+                        &input,
+                        row.record_revision,
+                        Some(target.expected_revision),
+                        registry,
+                        trusted_now,
+                    )
+                    .await
+                    .map_err(|error| restore_guard_label(error, action))?;
+                }
+                Ok(row)
             }
-            guarded
-                .reset_policy_role()
-                .await
-                .map_err(|_| MutationError::Unavailable)?;
+            .await;
+            let row = guarded
+                .leave_policy_role(checked, MutationError::Unavailable)
+                .await?;
             if let Some(fields) =
                 crate::commit_evidence::target_fields(&preconditions.evidence).get(&target.id)
             {
@@ -4538,17 +4482,15 @@ impl MutationTransaction {
                     )
                     .await
                     .map_err(|_| MutationError::PreconditionFailed)?;
-                guarded
-                    .switch_policy_role(policy_kind, policy_profile)
-                    .await
-                    .map_err(|_| MutationError::Unavailable)?;
-                let current =
-                    load_proposal_row(guarded.transaction(), entity, target.record_id, true)
-                        .await?;
-                guarded
-                    .reset_policy_role()
-                    .await
-                    .map_err(|_| MutationError::Unavailable)?;
+                let current = load_proposal_row_as(
+                    guarded,
+                    policy_kind,
+                    policy_profile,
+                    entity,
+                    target.record_id,
+                    true,
+                )
+                .await?;
                 if current.record_revision != revision
                     || Some(&current.data) != target.before.as_ref()
                 {
@@ -4643,25 +4585,28 @@ impl MutationTransaction {
                 .switch_policy_role(policy_kind, policy_profile)
                 .await
                 .map_err(|_| MutationError::Unavailable)?;
-            let current = write_plan_row(
-                guarded.transaction(),
-                entity,
-                disclosure_writer(authority, frozen),
-                target.record_id,
-                target.expected_revision,
-                write_fields,
-                target.before.as_ref(),
-                self.field_encryption.as_deref(),
-                PlanWriteOrigin::ProposalApplication,
-            )
-            .await?;
-            if let Some(locks) = membership.filter(|locks| locks.sources.contains(&entity.id)) {
-                locks.recheck(guarded.transaction()).await?;
+            let written = async {
+                let current = write_plan_row(
+                    guarded.transaction(),
+                    entity,
+                    disclosure_writer(authority, frozen),
+                    target.record_id,
+                    target.expected_revision,
+                    write_fields,
+                    target.before.as_ref(),
+                    self.field_encryption.as_deref(),
+                    PlanWriteOrigin::ProposalApplication,
+                )
+                .await?;
+                if let Some(locks) = membership.filter(|locks| locks.sources.contains(&entity.id)) {
+                    locks.recheck(guarded.transaction()).await?;
+                }
+                Ok(current)
             }
-            guarded
-                .reset_policy_role()
-                .await
-                .map_err(|_| MutationError::Unavailable)?;
+            .await;
+            let current = guarded
+                .leave_policy_role(written, MutationError::Unavailable)
+                .await?;
             let tx = guarded.transaction();
             // The count of a move is the runtime login's own measurement: only
             // the login may execute the internal functions that count it.
@@ -5403,7 +5348,7 @@ impl MutationTransaction {
                         self.check_proposal_document_guarded(
                             guarded, registry, document, thread, false,
                         )
-                            .await,
+                        .await,
                     )? {
                         if let Some(mut messages) = self
                             .proposal_messages_member(
@@ -5501,7 +5446,7 @@ impl MutationTransaction {
             &released,
             correlation,
         )
-            .await
+        .await
     }
 
     pub(crate) async fn proposal_public_value(
@@ -5639,7 +5584,7 @@ impl MutationTransaction {
                 self.check_proposal_document_guarded(
                     guarded, registry, document, &authority, false,
                 )
-                    .await,
+                .await,
             )?
             .then_some(authority),
             None => None,
@@ -5837,7 +5782,7 @@ impl MutationTransaction {
                     self.check_proposal_document_guarded(
                         guarded, registry, document, &authority, false,
                     )
-                        .await,
+                    .await,
                 )?
             {
                 continue;
@@ -6017,7 +5962,7 @@ impl MutationTransaction {
                     self.check_proposal_document_guarded(
                         guarded, registry, document, &authority, false,
                     )
-                        .await,
+                    .await,
                 )?
                 .then_some(authority),
                 None => None,
@@ -7229,23 +7174,23 @@ async fn read_admitting_row(
         .await
         .map_err(target_install_error)?;
     let (policy_kind, policy_profile) = authority.policy_role();
-    guarded
-        .switch_policy_role(policy_kind, policy_profile)
-        .await
-        .map_err(|_| MutationError::Unavailable)?;
-    let row = load_proposal_row(guarded.transaction(), entity, record_id, false).await;
-    guarded
-        .reset_policy_role()
-        .await
-        .map_err(|_| MutationError::Unavailable)?;
+    let row = load_proposal_row_as(
+        guarded,
+        policy_kind,
+        policy_profile,
+        entity,
+        record_id,
+        false,
+    )
+    .await;
     guarded
         .transaction()
         .execute(
-        "SELECT set_config('registry.proposal_target_context', $1, true)",
-        &[&previous.unwrap_or_default()],
-    )
-    .await
-    .map_err(map_database_error)?;
+            "SELECT set_config('registry.proposal_target_context', $1, true)",
+            &[&previous.unwrap_or_default()],
+        )
+        .await
+        .map_err(map_database_error)?;
     row
 }
 
@@ -7441,6 +7386,52 @@ async fn check_proposal_candidate_field_rules(
         }
     };
     Err(MutationError::FieldRuleFailed(Box::new(failure)))
+}
+
+/// [`load_proposal_row`] as one policy role. The transaction is back under the
+/// login role whatever the answer.
+async fn load_proposal_row_as(
+    guarded: &mut crate::postgres::GuardedTransaction<'_>,
+    kind: crate::generated_ddl::PolicyRoleKind,
+    profile: &str,
+    entity: &CompiledEntity,
+    id: Uuid,
+    lock: bool,
+) -> Result<CurrentRow, MutationError> {
+    guarded
+        .switch_policy_role(kind, profile)
+        .await
+        .map_err(|_| MutationError::Unavailable)?;
+    let row = load_proposal_row(guarded.transaction(), entity, id, lock).await;
+    guarded
+        .leave_policy_role(row, MutationError::Unavailable)
+        .await
+}
+
+/// The current Record of an installed target, once the Proposal grant admits
+/// it. The transaction is back under the login role whatever the answer.
+async fn load_admitted_proposal_row(
+    guarded: &mut crate::postgres::GuardedTransaction<'_>,
+    authority: &ProposalAuthority,
+    entity: &CompiledEntity,
+    id: Uuid,
+    lock: bool,
+) -> Result<CurrentRow, MutationError> {
+    let (kind, profile) = authority.policy_role();
+    guarded
+        .switch_policy_role(kind, profile)
+        .await
+        .map_err(|_| MutationError::Unavailable)?;
+    let admitted = async {
+        let tx = guarded.transaction();
+        let row = load_proposal_row(tx, entity, id, lock).await?;
+        require_proposal_target_snapshot(tx, authority, entity, id, &row.data).await?;
+        Ok(row)
+    }
+    .await;
+    guarded
+        .leave_policy_role(admitted, MutationError::Unavailable)
+        .await
 }
 
 async fn load_proposal_row(
@@ -8091,8 +8082,8 @@ mod disclosure_tests {
                 crate::membership::target_function_name("household-head", "alternate-headship");
             let derived_roles =
                 crate::postgres::list_derived_policy_roles(&database.admin, &database.runtime_role)
-                .await
-                .unwrap();
+                    .await
+                    .unwrap();
             let mut revoke_sql = format!(
                 "REVOKE EXECUTE ON FUNCTION registry_context.{}(uuid) FROM {};\n",
                 quote_identifier(&probe),

@@ -227,20 +227,16 @@ pub(super) async fn fields(
                             .as_str()
                             .and_then(|id| Uuid::parse_str(id).ok())
                             .ok_or(MutationError::PreconditionFailed)?;
-                        guarded
-                            .switch_policy_role(
-                                crate::generated_ddl::PolicyRoleKind::Record,
-                                record.context.access_profile(),
-                            )
-                            .await
-                            .map_err(|_| MutationError::Unavailable)?;
-                        let row =
-                            load_proposal_row(guarded.transaction(), entity, id, false).await?;
+                        let row = load_proposal_row_as(
+                            guarded,
+                            crate::generated_ddl::PolicyRoleKind::Record,
+                            record.context.access_profile(),
+                            entity,
+                            id,
+                            false,
+                        )
+                        .await?;
                         require_snapshot(guarded, entity, record, authority, id, &row.data).await?;
-                        guarded
-                            .reset_policy_role()
-                            .await
-                            .map_err(|_| MutationError::Unavailable)?;
                         released.entry(target.clone()).or_default().insert(id);
                         let optional = !entity
                             .fields
@@ -285,15 +281,10 @@ pub(super) async fn fields(
                     // visibility. A moved or erased row cannot disclose its
                     // formerly visible values through a retained Proposal.
                     if target.operation == Operation::Patch || document.header.state == "applied" {
-                        guarded
-                            .switch_policy_role(
-                                crate::generated_ddl::PolicyRoleKind::Record,
-                                record.context.access_profile(),
-                            )
-                            .await
-                            .map_err(|_| MutationError::Unavailable)?;
-                        row = load_proposal_row(
-                            guarded.transaction(),
+                        row = load_proposal_row_as(
+                            guarded,
+                            crate::generated_ddl::PolicyRoleKind::Record,
+                            record.context.access_profile(),
                             entity,
                             target.record_id,
                             false,
@@ -308,10 +299,6 @@ pub(super) async fn fields(
                             &row.data,
                         )
                         .await?;
-                        guarded
-                            .reset_policy_role()
-                            .await
-                            .map_err(|_| MutationError::Unavailable)?;
                         current = &row.data;
                         released
                             .entry(record_type.clone())
@@ -354,10 +341,6 @@ pub(super) async fn fields(
                         &target.after,
                     )
                     .await?;
-                    guarded
-                        .reset_policy_role()
-                        .await
-                        .map_err(|_| MutationError::Unavailable)?;
                     changes.push(json!({
                         "recordId":target.record_id,"operation":target.operation,
                         "before":target.before.as_ref().map(&visible),
@@ -455,14 +438,15 @@ pub(super) async fn target_reads(
         let row;
         let mut current = &target.after;
         if target.operation == Operation::Patch || document.header.state == "applied" {
-            guarded
-                .switch_policy_role(
-                    crate::generated_ddl::PolicyRoleKind::Record,
-                    record.context.access_profile(),
-                )
-                .await
-                .map_err(|_| MutationError::Unavailable)?;
-            row = load_proposal_row(guarded.transaction(), entity, target.record_id, false).await?;
+            row = load_proposal_row_as(
+                guarded,
+                crate::generated_ddl::PolicyRoleKind::Record,
+                record.context.access_profile(),
+                entity,
+                target.record_id,
+                false,
+            )
+            .await?;
             current = &row.data;
             released
                 .entry(target.entity_id.clone())
@@ -478,10 +462,6 @@ pub(super) async fn target_reads(
             current,
         )
         .await?;
-        guarded
-            .reset_policy_role()
-            .await
-            .map_err(|_| MutationError::Unavailable)?;
         withheld_members(entity, record, current)?;
     }
     Ok(released)
@@ -528,7 +508,25 @@ async fn install_disclosure(
     Ok(())
 }
 
+/// Whether the reviewer's ordinary read and the Proposal grant both admit
+/// `snapshot`. The transaction is back under the login role whatever the
+/// answer.
 async fn require_snapshot(
+    guarded: &mut crate::postgres::GuardedTransaction<'_>,
+    entity: &CompiledEntity,
+    record: &ProposalRecordReadAuthority,
+    authority: &ProposalAuthority,
+    id: Uuid,
+    snapshot: &Map<String, Value>,
+) -> Result<(), MutationError> {
+    let admitted =
+        require_snapshot_as_policy_roles(guarded, entity, record, authority, id, snapshot).await;
+    guarded
+        .leave_policy_role(admitted, MutationError::Unavailable)
+        .await
+}
+
+async fn require_snapshot_as_policy_roles(
     guarded: &mut crate::postgres::GuardedTransaction<'_>,
     entity: &CompiledEntity,
     record: &ProposalRecordReadAuthority,
@@ -593,13 +591,7 @@ async fn require_snapshot(
         .switch_policy_role(kind, profile)
         .await
         .map_err(|_| MutationError::Unavailable)?;
-    require_proposal_target_snapshot(guarded.transaction(), authority, entity, id, snapshot)
-        .await?;
-    guarded
-        .reset_policy_role()
-        .await
-        .map_err(|_| MutationError::Unavailable)?;
-    Ok(())
+    require_proposal_target_snapshot(guarded.transaction(), authority, entity, id, snapshot).await
 }
 
 /// The members the profile may not see on `state`. A record the profile

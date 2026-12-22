@@ -609,8 +609,6 @@ pub(super) async fn recheck_replayed_membership(
     }
     .await;
     guarded
-        .reset_policy_role()
+        .leave_policy_role(probe_result, MutationError::Unavailable)
         .await
-        .map_err(|_| MutationError::Unavailable)?;
-    probe_result
 }

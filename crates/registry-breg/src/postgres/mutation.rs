@@ -1099,11 +1099,10 @@ impl PostgresRecordMutationService {
             party,
         )
         .await
-        .map_err(|_| IngestionServiceError::Unavailable)?;
-        guarded
-            .reset_policy_role()
-            .await
-            .map_err(|_| IngestionServiceError::Unavailable)?;
+        .map_err(|_| IngestionServiceError::Unavailable);
+        let held = guarded
+            .leave_policy_role(held, IngestionServiceError::Unavailable)
+            .await?;
         if !held {
             return Err(IngestionServiceError::ActingForNotHeld);
         }
@@ -1864,7 +1863,7 @@ impl PostgresRecordMutationService {
                 &run.entity_id,
                 &claims,
             )
-                .await?;
+            .await?;
             let tx: &tokio_postgres::Transaction<'_> = disclosure_transaction.transaction();
             let stored = ingestion_store::load_chunk(tx, run.run_id, input.chunk_index)
                 .await

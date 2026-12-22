@@ -2189,6 +2189,22 @@ impl GuardedTransaction<'_> {
         Ok(())
     }
 
+    /// Ends a step that ran as a policy role: back to the login role, whatever
+    /// the step found, then the step's own answer. A caller may turn a refusal
+    /// into an ordinary answer and go on in this transaction, so a function
+    /// that borrows the transaction must not return while a role it chose is
+    /// still active. `unavailable` answers a reset that failed.
+    pub(crate) async fn leave_policy_role<T, E>(
+        &mut self,
+        outcome: std::result::Result<T, E>,
+        unavailable: E,
+    ) -> std::result::Result<T, E> {
+        let reset = self.reset_policy_role().await;
+        let value = outcome?;
+        reset.map_err(|_| unavailable)?;
+        Ok(value)
+    }
+
     /// Clear the tracked active policy role after rolling back to a savepoint
     /// that was entered at `SET LOCAL ROLE NONE`.
     pub(crate) fn clear_tracked_policy_role_after_savepoint_rollback(&mut self) {

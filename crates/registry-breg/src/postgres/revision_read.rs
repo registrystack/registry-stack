@@ -1135,34 +1135,34 @@ async fn row_probes_authorized(
         )
         .await
         .map_err(|_| ReadServiceError::Unavailable)?;
-    let mut authorized = true;
-    for probe in probes {
-        let mut matched = false;
-        for field_id in &probe.fields {
-            let Some(value) = decoded.by_field_id.get(field_id).and_then(Value::as_str) else {
-                continue;
-            };
-            let key = Uuid::parse_str(value).map_err(|_| ReadServiceError::Unavailable)?;
-            let row = guarded
-                .transaction()
-                .query_one(&format!("SELECT {}", probe.sql("$1::uuid")), &[&key])
-                .await
-                .map_err(|_| ReadServiceError::Unavailable)?;
-            if row.get::<_, bool>(0) {
-                matched = true;
-                break;
+    let authorized = async {
+        for probe in probes {
+            let mut matched = false;
+            for field_id in &probe.fields {
+                let Some(value) = decoded.by_field_id.get(field_id).and_then(Value::as_str) else {
+                    continue;
+                };
+                let key = Uuid::parse_str(value).map_err(|_| ReadServiceError::Unavailable)?;
+                let row = guarded
+                    .transaction()
+                    .query_one(&format!("SELECT {}", probe.sql("$1::uuid")), &[&key])
+                    .await
+                    .map_err(|_| ReadServiceError::Unavailable)?;
+                if row.get::<_, bool>(0) {
+                    matched = true;
+                    break;
+                }
+            }
+            if !matched {
+                return Ok(false);
             }
         }
-        if !matched {
-            authorized = false;
-            break;
-        }
+        Ok(true)
     }
+    .await;
     guarded
-        .reset_policy_role()
+        .leave_policy_role(authorized, ReadServiceError::Unavailable)
         .await
-        .map_err(|_| ReadServiceError::Unavailable)?;
-    Ok(authorized)
 }
 
 fn row_authorized(
