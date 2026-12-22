@@ -393,6 +393,43 @@ impl ActingForFixture {
         (database, expected)
     }
 
+    /// Activate `project` over the same database, marking Proposals frozen
+    /// under a changed Action revision as an activation does, and serve it.
+    async fn activate(self, project: &Value, name: &str) -> Self {
+        let compiled = Self::compile(project);
+        let Self {
+            database,
+            mut expected,
+            idp,
+            ..
+        } = self;
+        expected.activation_id = registry_breg::postgres::test_activation_id(name);
+        expected.package_digest = format!("sha256:{}", "a".repeat(64));
+        let (mut client, task) = database.connect_migration().await;
+        let tx = client.transaction().await.unwrap();
+        registry_breg::proposal_retention::mark_incompatible_proposals_for_test(
+            &tx,
+            &compiled,
+            &expected.package_digest,
+            &expected.activation_id,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            tx.execute(
+                "UPDATE registry_internal.registry_state
+            SET active_package_digest=$1, active_activation_id=$2::text::uuid WHERE singleton",
+                &[&expected.package_digest, &expected.activation_id]
+            )
+            .await
+            .unwrap(),
+            1
+        );
+        tx.commit().await.unwrap();
+        task.abort();
+        Self::serve(database, expected, compiled, idp, None, None)
+    }
+
     fn compile(project: &Value) -> Arc<registry_breg::CompiledRegistry> {
         Arc::new(
             compile_project(
@@ -1255,6 +1292,8 @@ struct PartyCreate {
     party: String,
     record_id: String,
     etag: String,
+    /// The Record id of the membership the Create relied on.
+    membership: String,
 }
 
 impl PartyCreate {
@@ -1265,7 +1304,7 @@ impl PartyCreate {
         let steward = fixture.token("steward", "records:manage membership:use");
         let member = fixture.token(Self::MEMBER, "membership:use");
         let party = fixture.create_org(&steward, "Org", "org").await;
-        fixture
+        let (membership, _) = fixture
             .create_membership(&steward, &party, Self::MEMBER, true, None, None, "mem")
             .await;
         let (status, headers, body) = Self::post(&fixture, &member, &party, None).await;
@@ -1276,6 +1315,7 @@ impl PartyCreate {
             party,
             record_id: body["data"]["recordId"].as_str().unwrap().to_owned(),
             etag: etag_of(&headers),
+            membership,
         }
     }
 
@@ -1368,6 +1408,63 @@ async fn replay_with_another_basis_is_key_reused_and_never_the_stored_answer() {
     create.assert_refused(Some(signed.as_str())).await;
 }
 
+/// An activation that changes no rule leaves an exact retry exact, and the
+/// caller's membership is still read as it stands now.
+#[tokio::test]
+async fn a_replay_after_an_activation_needs_the_membership_the_caller_holds_now() {
+    let mut create = PartyCreate::start(None).await;
+    let steward = create
+        .fixture
+        .token("steward", "records:manage membership:use");
+    create.fixture = create
+        .fixture
+        .activate(&acting_for_project(), "acting-for-2")
+        .await;
+    let (status, _, replay) =
+        PartyCreate::post(&create.fixture, &create.member, &create.party, None).await;
+    assert_eq!(status, StatusCode::CREATED, "{replay}");
+    assert_eq!(replay["data"]["recordId"], json!(create.record_id));
+
+    // An ETag names the package it was served under, so read the current one.
+    let membership = format!(
+        "/v1/records/memberships/{}?accessProfile=steward",
+        create.membership
+    );
+    let (status, headers, current) = create
+        .fixture
+        .send(Method::GET, &membership, &steward, &[], None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{current}");
+    let (status, _, ended) = create
+        .fixture
+        .send(
+            Method::PATCH,
+            &membership,
+            &steward,
+            &[
+                ("idempotency-key", "end-membership"),
+                ("if-match", &etag_of(&headers)),
+            ],
+            Some(json!([{"op": "replace", "path": "/data/active", "value": false}])),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{ended}");
+    create.fixture = create
+        .fixture
+        .activate(&acting_for_project(), "acting-for-3")
+        .await;
+    let (status, headers, problem) =
+        PartyCreate::post(&create.fixture, &create.member, &create.party, None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{problem}");
+    assert_eq!(problem["code"], "acting-for.not-held");
+    assert!(!headers.contains_key("location"));
+    assert!(
+        !problem.to_string().contains(&create.record_id),
+        "{problem}"
+    );
+    create.fixture.database.cleanup().await;
+}
+
 fn binding_reference(prefix: &[&str], value: &Value) -> String {
     use sha2::{Digest, Sha256};
 
@@ -1399,11 +1496,16 @@ async fn a_party_receipt_without_a_basis_answers_key_reused_and_does_not_run_aga
             "actingFor": create.party,
         },
         "method": request["method"], "route": request["route"], "targetRecord": null,
-        "packageRevision": create.fixture.expected.activation_id,
+        "contractReference": registry_breg::mutation::MutationPlan::from_compiled(
+            &ActingForFixture::compile(&acting_for_project()),
+            "records.facility.create",
+        )
+        .unwrap()
+        .contract_reference("member"),
         "responseFields": ["label", "number", "organization", "related"],
         "canonicalRequestDigest": hex::encode(Sha256::digest(canonicalize_json(&request).unwrap())),
     });
-    let reference = |value: &Value| binding_reference(&["breg-idempotency-binding-v2"], value);
+    let reference = |value: &Value| binding_reference(&["breg-idempotency-binding-v3"], value);
     // Match the live receipt first so the only difference is the missing basis.
     let legacy = reference(&binding);
     binding["context"]["basis"] = json!("own-token");
@@ -10208,42 +10310,9 @@ impl ScopedLink {
         (status, response)
     }
 
-    /// Activate `project` over the same database, marking Proposals frozen
-    /// under a changed Action revision as an activation does, and serve it.
     async fn activate(self, project: &Value, name: &str) -> Self {
-        let compiled = ActingForFixture::compile(project);
-        let ActingForFixture {
-            database,
-            mut expected,
-            idp,
-            ..
-        } = self.fixture;
-        expected.activation_id = registry_breg::postgres::test_activation_id(name);
-        expected.package_digest = format!("sha256:{}", "a".repeat(64));
-        let (mut client, task) = database.connect_migration().await;
-        let tx = client.transaction().await.unwrap();
-        registry_breg::proposal_retention::mark_incompatible_proposals_for_test(
-            &tx,
-            &compiled,
-            &expected.package_digest,
-            &expected.activation_id,
-        )
-        .await
-        .unwrap();
-        assert_eq!(
-            tx.execute(
-                "UPDATE registry_internal.registry_state
-            SET active_package_digest=$1, active_activation_id=$2::text::uuid WHERE singleton",
-                &[&expected.package_digest, &expected.activation_id]
-            )
-            .await
-            .unwrap(),
-            1
-        );
-        tx.commit().await.unwrap();
-        task.abort();
         Self {
-            fixture: ActingForFixture::serve(database, expected, compiled, idp, None, None),
+            fixture: self.fixture.activate(project, name).await,
             ..self
         }
     }

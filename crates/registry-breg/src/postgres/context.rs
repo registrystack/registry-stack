@@ -3831,6 +3831,7 @@ mod caller_issuer_tests {
                 route: "/requests",
                 target_record: None,
                 package_revision: "package",
+                contract_reference: "sha256:contract",
                 response_fields: &fields,
                 canonical_request_digest: [1; 32],
                 key_domain: IdempotencyKeyDomain::Caller,
