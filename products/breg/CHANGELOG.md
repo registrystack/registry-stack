@@ -106,6 +106,10 @@
             equals: { input: jurisdiction }
   ```
 
+  Leave the active v0.60.x package as it is: `bregctl` reads the old forms
+  in it. A rewritten condition with the same meaning is not a change in
+  `bregctl diff`, and a unique constraint without an `id` keeps its index.
+
 - BREAKING: API answers changed. Update callers, then repeat your `bregctl
   test` journeys, expecting the new answers.
   - A `compare`, `int-range` or `vocabulary` violation answers `422
@@ -113,7 +117,8 @@
     mutation.conflict` with flat members.
   - Action availability answers require `checked` and `notChecked`, add
     reasons, and drop `guardReason`, `guardLabel` and `recovery`. Read `code`
-    and `label` instead.
+    and `label` instead. `available` is `null` with `dry-run`, not `true`,
+    when the Action also guards a value of a Record in another input.
   - `$filter` `ne` also matches Records where the field is empty. Add `and
     <field> ne null` to keep the old result.
 - BREAKING: a Proposal submitted before the upgrade cannot be applied and
@@ -254,9 +259,9 @@
 - BREAKING: a statistical dataset's definition digest no longer hashes dimension
   member codes, so adding a value to a vocabulary keeps the active series and
   each release header records the code lists it used in `code_lists`. The
-  digest changes once for every dataset with a dimension or another vocabulary
-  field, and for every `minimum-count-and-rounding` dataset, whose `contributor`
-  now enters it. Releases stored before this change then form an earlier series. A protected dataset under
+  digest changes once for every dataset: its `population` now enters it as a
+  predicate, and the `contributor` of a `minimum-count-and-rounding` dataset
+  enters it too. Releases stored before this change then form an earlier series. A protected dataset under
   `minimum-count-and-rounding` must withdraw any unwithdrawn release of a period
   from an earlier series before publishing that period under the new series.
   Refs #3373.

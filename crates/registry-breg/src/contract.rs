@@ -7722,6 +7722,9 @@ pub(crate) struct PredecessorMemberships {
     pub legacy_display: bool,
     // The statistical datasets whose population was filter text over API names.
     pub legacy_populations: BTreeSet<String>,
+    /// The conditions as an earlier release sealed them, for the module lock.
+    #[cfg(feature = "tooling")]
+    pub sealed_conditions: BTreeMap<String, Value>,
 }
 
 fn current_membership_site(value: &mut Value) -> Option<String> {
@@ -8070,6 +8073,10 @@ fn read_with_value_types<T: DeserializeOwned>(
     let mut translated = if sealed {
         let action_plans = normalize_sealed_action_plans(&mut value, &document)?;
         let proposal_parties = normalize_sealed_proposal_parties(&mut value, &document)?;
+        #[cfg(feature = "tooling")]
+        if let Some(memberships) = &mut predecessor_memberships {
+            memberships.sealed_conditions = crate::sealed_predicates::sealed_conditions(&value);
+        }
         let populations = rewrite_populations(&mut value);
         let predicates = rewrite_sources(&mut value) || !populations.is_empty();
         if let Some(memberships) = &mut predecessor_memberships {

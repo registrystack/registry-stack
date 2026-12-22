@@ -3407,28 +3407,38 @@ fn partial_unique_predicate(
     active_only: bool,
     when: Option<&registry_platform_predicate::PredicateExpr>,
 ) -> String {
-    let mut parts = Vec::new();
-    if active_only {
-        parts.push("record_lifecycle = 'active'".to_owned());
+    let resolve = |field: &str| {
+        let compiled = entity.fields.get(field)?;
+        Some((
+            quote_identifier(&compiled.physical_name),
+            compiled.field_type.clone(),
+        ))
+    };
+    let resolver = crate::predicate::sql::SqlColumnResolver {
+        resolve: &resolve,
+        inputs: None,
+        today: None,
+    };
+    let render = |expr| {
+        crate::predicate::sql::render_where_sql(expr, &resolver, 0, true)
+            .expect("validated partial unique predicate renders to SQL")
+            .sql
+    };
+    let lifecycle = || "record_lifecycle = 'active'".to_owned();
+    // The schema fingerprint covers the text of this predicate, so a condition
+    // an earlier release could write keeps the order that release gave it.
+    if let Some(tests) = crate::compiler::closed_unique_tests(active_only, when) {
+        return tests
+            .iter()
+            .map(|test| test.expr.map_or_else(lifecycle, render))
+            .collect::<Vec<_>>()
+            .join(" AND ");
     }
-    if let Some(expr) = when {
-        let resolve = |field: &str| {
-            let compiled = entity.fields.get(field)?;
-            Some((
-                quote_identifier(&compiled.physical_name),
-                compiled.field_type.clone(),
-            ))
-        };
-        let resolver = crate::predicate::sql::SqlColumnResolver {
-            resolve: &resolve,
-            inputs: None,
-            today: None,
-        };
-        let rendered = crate::predicate::sql::render_where_sql(expr, &resolver, 0, true)
-            .expect("validated partial unique predicate renders to SQL");
-        parts.push(rendered.sql);
-    }
-    parts.join(" AND ")
+    when.map(render)
+        .into_iter()
+        .chain(active_only.then(lifecycle))
+        .collect::<Vec<_>>()
+        .join(" AND ")
 }
 
 fn sql_type(field_type: &FieldTypeSource) -> String {
