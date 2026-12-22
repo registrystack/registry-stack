@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.61.0
+
 - A simulator collection retry can report a verified payer cancellation or
   decline under a separate `registry.failureReport` credential. The original
   attempt stays reserved. Only the reference billing service can authorise

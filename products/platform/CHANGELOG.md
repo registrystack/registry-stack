@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.61.0
+
 - `registry-platform-postgres` adds `set_runtime_session_defaults` (30-second
   `statement_timeout` and `idle_in_transaction_session_timeout` startup options
   prepended before caller URL options) and `migration_lock_timeout_sql`

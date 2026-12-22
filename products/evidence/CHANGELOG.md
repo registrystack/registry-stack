@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.61.0
+
 - Import and review a linked Tracker status lookup separately from the
   existing single-read recipe. Synthetic examples also cover a repeated
   event search, household membership and residence across two registers.

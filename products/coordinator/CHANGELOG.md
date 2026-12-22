@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.61.0
+
 - Set `checkoutBaseUrl` on a payment connection to let the exact run owner
   reopen a pending simulator checkout through
   `POST /v1/runs/{runId}/collection-checkout`. The origin is pinned for the

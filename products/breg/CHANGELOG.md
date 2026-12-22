@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.61.0
+
 - A Proposal resubmitted for review now names, in its review request, the
   inputs whose values changed since the latest version the same review
   authority accepted for the same policy (`changedInputs`, names only).

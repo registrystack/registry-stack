@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.61.0
+
 - BREAKING: Drain Document Store and apply migrations 103 and 104 together.
   Migration `0104_verification_job_part.sql` records each
   finalized version's current verification job part on

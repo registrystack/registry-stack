@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.61.0
+
 - BREAKING: `resubmission: resume-at-returning-stage` now resumes at the
   returning stage, and carries the earlier stages' approvals, only when every
   input the producer names as changed is in the policy's new `correctable`
@@ -37,14 +39,14 @@
   precedence. Migration and activation connections keep socket bounds only, a
   pool of `2`, and set a 5-second transaction `lock_timeout` before applying
   schema migrations.
-- BREAKING: Apply schema version 204 even with an unchanged package.
+- BREAKING: Apply migrations 204 and 205 even with an unchanged package.
   Migration `0204_performance_indexes.sql` adds indexes for
   review accountability, submission reservations, completion outbox, review
   asks, cursors, clock occurrences, and active/erased requests (with a 5-second
   transaction `lock_timeout`). The 5-second `lock_timeout` bounds the wait for
   each lock, not the upgrade. Writes to these tables wait while the indexes
   build, so apply in a quiet window. On upgrade, run
-  `caseworkctl apply --runtime-config FILE`. Confirm schema version `204` with
+  `caseworkctl apply --runtime-config FILE`. Confirm schema version `205` with
   `caseworkctl status --runtime-config FILE` before restarting.
 - Casework write transactions no longer run a full-table scan of
   `casework_review_history` before commit, and `create_review` scopes its

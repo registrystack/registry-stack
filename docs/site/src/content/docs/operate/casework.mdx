@@ -226,9 +226,12 @@ Find them in `backupReferences`.
     crates/registry-platform-activation/src/lib.rs, Activation. */}
 
 Run `apply` for pending schema versions even when the package digest is unchanged.
-For v0.61.0, allow time for index builds and confirm `schemaVersion` is `204` in `status` before restarting.
+For v0.61.0, allow time for the index builds in migration 204.
+Migration 205 adds the table that records approvals carried over to a corrected request.
+Confirm `schemaVersion` is `205` in `status` before restarting.
 
-{/* Evidence: crates/registry-casework/src/store.rs, MIGRATIONS, crates/registry-casework/src/activation.rs, ActivationStatus. */}
+{/* Evidence: crates/registry-casework/src/store.rs, MIGRATIONS, crates/registry-casework/src/activation.rs, ActivationStatus,
+    crates/registry-casework/migrations/0205_review_carried_approvals.sql, casework_review_carried_approvals. */}
 
 If `apply` returns `casework.activation.applied-unaudited`, the database committed without audit: repair audit, inspect `status`, and record recovery.
 If the runtime role hits `casework.activation.ledger-unreadable`, rerun `apply` (or `provision` if `USAGE` on `public` was lost).

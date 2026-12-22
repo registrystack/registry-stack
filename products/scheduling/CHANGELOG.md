@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.61.0
+
 - The runtime request pool now opens at most
   `database.pool.maximumConnections` PostgreSQL connections (`2` to `128`,
   default `10`, was a fixed `32`) and its sessions carry a 30-second `statement_timeout` and

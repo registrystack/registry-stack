@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.61.0
+
 - When the issuer network policy refuses an issuer or a `jwksSource.uri`, the startup refusal now names the endpoint and the fix instead of only saying the OIDC issuer could not be initialized. A `jwksSource.uri` on a cloud metadata or link-local address now refuses startup instead of the first key fetch (#2138).
 - The Messaging dispatch worker now runs lapsed-lease recovery and
   undispatched-message expiry sweeps on the shared periodic maintenance cadence
