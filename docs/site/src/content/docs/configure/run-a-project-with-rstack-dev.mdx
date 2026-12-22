@@ -84,6 +84,7 @@ Use `rstack --format json dev status <run-id>` to get a `registry.rstack.dev.v1`
 
 - `runtimeConfigs` maps each product to the runtime configuration path generated for the run (for example `<run>/evidence-candidate/runtime.yaml` for `evidencectl request prepare --runtime-config`).
 - `bregHookSink` gives the loopback URL for reading captured BReg hooks (raw synthetic payloads and signatures).
+- `bregHookBindings` gives the Coordinator trigger each BReg hook destination starts, or the URL where the run captures it.
 - `sinks` maps each Registry Messaging provider to its loopback Mailpit (`smtp`) or mock gateway (`http`, with `GET /sent`) sink.
 - `hookSinks` gives `receivedUrl` for captured Document Store and Registry Scheduling webhook deliveries.
 
@@ -346,6 +347,31 @@ Set `issuer` and `externalJwksUri` to numeric loopback HTTP addresses with expli
 Tokens from an external issuer carry no development mark, so use an issuer trusted only by this run.
 Store fixture keys and `externalBreg.schemaTestHeaders` as `chmod 600` files under `fixture/` referenced via `secret:file/NAME`.
 Optional external bindings include `externalBreg.reviewAuthority`, `externalBreg.taskGrant`, and `externalScheduling.taskGrant` (with separate Casework status clients per product).
+
+### Start a Coordinator workflow from a BReg hook
+
+When a project runs BReg and Coordinator together, the run connects their events.
+Declare the hook in `registry.yaml` with a `url` handler, and the trigger in `workflow.yaml` under `eventTriggers`.
+Leave `eventSources` out of the Coordinator `runtime.yaml`, because the run writes the source and the signing key for each trigger.
+Your deployment still needs its own [`eventSources`](../../reference/coordinator-configuration/) entries.
+
+A destination starts a trigger when the trigger's `eventType` and `dataSchema` are exactly what its hook sends, and the destination sends nothing else:
+
+- For a Record hook, `eventType` is the hook `id`.
+- For a Proposal hook, `eventType` is `proposal.` and the transition, such as `proposal.submitted`. Give the hook that one transition.
+
+Run `bregctl hook sample PROJECT --event HOOK_ID` to see the `type` and `dataschema` a hook sends.
+A Record hook's `dataschema` changes when you edit its projection, so update the trigger with it.
+If two destinations send the same event, name the trigger after the one it should receive.
+
+The start output names each connection, and why a trigger that nearly matches is not connected.
+A hook that starts no trigger is captured, and you can read it at `bregHookSink`.
+A destination in `externalBreg.hooks` keeps the receiver you name.
+A project with several BReg or several Coordinator projects gets no connections, so name the receivers yourself.
+
+{/* Evidence: crates/registry-rstack-dev/src/bindings.rs BregEventTriggers, near_misses, check_runtime_text;
+    crates/registry-rstack-dev/src/products.rs breg_fed_coordinator;
+    products/platform/scripts/test-rstack-dev.py verify_hook_delivery. */}
 
 ### Use a BReg hook receiver you run
 
