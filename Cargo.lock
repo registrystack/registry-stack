@@ -6415,6 +6415,7 @@ dependencies = [
  "registry-casework-client",
  "registry-cli-api",
  "registry-cli-report",
+ "registry-coordinator-client",
  "registry-evidence-client",
  "registry-messaging-client",
  "registry-messaging-core",

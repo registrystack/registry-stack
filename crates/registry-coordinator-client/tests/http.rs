@@ -55,6 +55,40 @@ fn inspection_with_work() -> Value {
     data
 }
 
+/// The run limit ended a withdrawal that Casework never confirmed.
+#[test]
+fn an_unconfirmed_withdrawal_is_an_unknown_effect_of_an_uncertain_step() {
+    use registry_coordinator_client::{EffectState, RunInspection};
+    let mut ended = inspection();
+    for (at, value) in [
+        ("/run/state", json!("expired")),
+        ("/run/failureCode", json!("withdrawal-unconfirmed")),
+        ("/steps/0/state", json!("expired")),
+        ("/steps/0/failureCode", json!("withdrawal-unconfirmed")),
+        ("/recovery/retryAllowed", json!(false)),
+        ("/recovery/reason", json!("deadline-reached")),
+    ] {
+        *ended.pointer_mut(at).unwrap() = value;
+    }
+    ended["effects"] = json!([{
+        "step":"notify", "state":"unknown", "operationRevision":ended["run"]["workflowRevision"],
+        "operation":ended["recovery"]["operation"]
+    }]);
+    ended["followUp"] = json!({
+        "office":"permits", "work":"Find out whether the request is closed",
+        "resolution":"recorded-reference", "recordedAt":"2026-10-10T12:05:00Z",
+        "resolvedAt":null, "requestMayBeOpen":true
+    });
+    let read: RunInspection = serde_json::from_value(ended.clone()).unwrap();
+    assert_eq!(read.effects[0].state, EffectState::Unknown);
+    assert_eq!(serde_json::to_value(read).unwrap(), ended);
+
+    // Released clients refuse an unknown effect of a step that is settled, so
+    // the service must never send one.
+    ended["steps"][0]["uncertain"] = json!(false);
+    assert!(serde_json::from_value::<RunInspection>(ended).is_err());
+}
+
 #[test]
 fn inspection_preserves_each_reminder_and_the_offices_independent_work() {
     use registry_coordinator_client::RunInspection;
