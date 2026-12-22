@@ -1515,6 +1515,14 @@ pub struct ReviewTask {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "schema", schemars(with = "String"))]
     pub title: Option<String>,
+    /// When Casework received the review request.
+    pub received_at: DateTime<Utc>,
+    /// When the producer says the application was first submitted. A revision
+    /// keeps it, so it can be earlier than `receivedAt`. Lists of work put the
+    /// earliest of these first, or of `receivedAt` when it is absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(with = "DateTime<Utc>"))]
+    pub first_submitted_at: Option<DateTime<Utc>>,
     pub deadline_at: Option<DateTime<Utc>>,
     /// When this task was opened.
     pub created_at: DateTime<Utc>,
@@ -1556,6 +1564,15 @@ pub struct ReviewTask {
     /// only when positive. Computed for each read and never stored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unread_messages: Option<u32>,
+}
+
+impl ReviewTask {
+    /// What orders a list of work: the first submission, or the receipt when
+    /// the producer gave none.
+    #[must_use]
+    pub fn waiting_since(&self) -> DateTime<Utc> {
+        self.first_submitted_at.unwrap_or(self.received_at)
+    }
 }
 
 /// What an ask of the applicant means for the task that made it.
@@ -3643,6 +3660,8 @@ mod tests {
             requester_reference: "reference".into(),
             title: None,
             held_by_caller: false,
+            received_at: Utc::now(),
+            first_submitted_at: None,
             deadline_at: None,
             created_at: Utc::now(),
             display_reference: None,

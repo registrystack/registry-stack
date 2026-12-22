@@ -377,7 +377,7 @@ impl PostgresStore {
                         t.holder_issuer,t.holder_subject,t.revision,r.policy_snapshot,
                         r.lifecycle,r.result_available_until,r.result_erased_at,
                         d.decision,d.outcome,d.decided_at,
-                        r.subject_source,r.subject_type,r.subject_id,r.subject_version,r.subject_digest,r.requester_reference,r.title,t.deadline_at,t.created_at,t.staffing_diagnostic,t.ask_marker
+                        r.subject_source,r.subject_type,r.subject_id,r.subject_version,r.subject_digest,r.requester_reference,r.title,r.first_submitted_at,r.created_at AS received_at,t.deadline_at,t.created_at,t.staffing_diagnostic,t.ask_marker
                  FROM casework_review_tasks t
                  JOIN casework_review_requests r ON r.request_id=t.request_id
                  JOIN casework_queue_service q ON q.queue_id=t.queue_id
@@ -478,19 +478,19 @@ impl PostgresStore {
         };
         let order = match query.sort {
             ReviewTaskSort::Due => {
-                "COALESCE(t.deadline_at,'infinity'::timestamptz),t.created_at,t.task_id"
+                "COALESCE(t.deadline_at,'infinity'::timestamptz),t.waiting_since,t.task_id"
             }
             ReviewTaskSort::Subject => {
-                "r.subject_source COLLATE \"C\",r.subject_type COLLATE \"C\",r.subject_id COLLATE \"C\",r.subject_version COLLATE \"C\",r.subject_digest COLLATE \"C\",t.created_at,t.task_id"
+                "r.subject_source COLLATE \"C\",r.subject_type COLLATE \"C\",r.subject_id COLLATE \"C\",r.subject_version COLLATE \"C\",r.subject_digest COLLATE \"C\",t.waiting_since,t.task_id"
             }
             ReviewTaskSort::Reference => return Err(ReviewRuntimeError::Invalid),
         };
         let boundary = match query.sort {
             ReviewTaskSort::Due => {
-                "(COALESCE(t.deadline_at,'infinity'::timestamptz),t.created_at,t.task_id) > (COALESCE(($5->>'deadlineAt')::timestamptz,'infinity'::timestamptz),($5->>'createdAt')::timestamptz,($5->>'taskId')::uuid)"
+                "(COALESCE(t.deadline_at,'infinity'::timestamptz),t.waiting_since,t.task_id) > (COALESCE(($5->>'deadlineAt')::timestamptz,'infinity'::timestamptz),($5->>'waitingSince')::timestamptz,($5->>'taskId')::uuid)"
             }
             ReviewTaskSort::Subject => {
-                "(r.subject_source COLLATE \"C\",r.subject_type COLLATE \"C\",r.subject_id COLLATE \"C\",r.subject_version COLLATE \"C\",r.subject_digest COLLATE \"C\",t.created_at,t.task_id) > ($5->>'source',$5->>'type',$5->>'id',$5->>'version',$5->>'digest',($5->>'createdAt')::timestamptz,($5->>'taskId')::uuid)"
+                "(r.subject_source COLLATE \"C\",r.subject_type COLLATE \"C\",r.subject_id COLLATE \"C\",r.subject_version COLLATE \"C\",r.subject_digest COLLATE \"C\",t.waiting_since,t.task_id) > ($5->>'source',$5->>'type',$5->>'id',$5->>'version',$5->>'digest',($5->>'waitingSince')::timestamptz,($5->>'taskId')::uuid)"
             }
             ReviewTaskSort::Reference => return Err(ReviewRuntimeError::Invalid),
         };
@@ -499,7 +499,7 @@ impl PostgresStore {
             .query(
                 &format!("SELECT t.task_id,t.request_id,t.stage_index,t.stage_id,t.queue_id,t.state,
                         t.holder_issuer,t.holder_subject,t.revision,r.policy_snapshot,
-                        r.subject_source,r.subject_type,r.subject_id,r.subject_version,r.subject_digest,r.requester_reference,r.title,t.deadline_at,t.created_at,t.staffing_diagnostic,t.ask_marker
+                        r.subject_source,r.subject_type,r.subject_id,r.subject_version,r.subject_digest,r.requester_reference,r.title,r.first_submitted_at,r.created_at AS received_at,t.deadline_at,t.created_at,t.staffing_diagnostic,t.ask_marker
                  FROM casework_review_tasks t
                  JOIN casework_review_requests r ON r.request_id=t.request_id
                  WHERE NOT $6 AND r.result_erased_at IS NULL
