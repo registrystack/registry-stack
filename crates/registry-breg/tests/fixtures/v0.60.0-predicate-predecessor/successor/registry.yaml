@@ -1,0 +1,277 @@
+apiVersion: id.registrystack.org/formats/breg/project/v1
+kind: BRegProject
+project:
+  id: permit-register
+  canonicalBaseIri: https://permits.example.test
+  version: 0.1.0
+  defaultLanguage: en
+  timezone: UTC
+package:
+  sourceRevision: permit-register-predicates
+
+datasets:
+  registry: {}
+
+vocabularies:
+  permit-status:
+    values: [draft, active, suspended, closed]
+
+recordTypes:
+  permit:
+    primaryDataset: registry
+    route: permits
+    mutationMode: mutable
+    tombstone: true
+    fields:
+      - {id: number, type: string, required: true, minimumLength: 1, maximumLength: 40, classification: internal}
+      - {id: holder, type: string, required: true, minimumLength: 1, maximumLength: 40, classification: internal}
+      - {id: status, type: vocabulary-code, vocabulary: permit-status, required: true, classification: internal}
+      - {id: capacity, type: int64, required: true, classification: internal}
+      - {id: sealed, type: boolean, required: true, classification: internal}
+      - {id: issued-on, type: date, required: true, classification: internal}
+      - {id: expires-on, type: date, required: true, classification: internal}
+      - {id: closed-on, type: date, classification: internal}
+      - {id: activates-at, type: timestamp, classification: internal}
+      - {id: note, type: string, maximumLength: 120, classification: internal}
+    constraints:
+      - type: unique
+        fields: [number]
+        activeOnly: true
+      - type: unique
+        fields: [holder, note]
+        activeOnly: true
+        when:
+          allOf:
+            - {field: closed-on, isNull: true}
+            - {field: status, equals: active}
+            - {field: note, isNull: false}
+    disclosureConditions:
+      sealed-permit:
+        when:
+          allOf:
+            - {field: sealed, equals: true}
+            - {field: closed-on, isNull: false}
+        withhold: fields
+        fields: [activates-at]
+        exemptProfiles: [permit-officer]
+      hide-notes:
+        when:
+          field: status
+          in: [closed, suspended]
+        withhold: fields
+        fields: [note]
+        exemptProfiles: [permit-officer]
+    timers:
+      - id: activate
+        at: activates-at
+        when:
+          allOf:
+            - {field: status, equals: draft}
+            - {field: sealed, equals: false}
+        invoke: activate-permit
+        input:
+          permit: {fromRecordId: true}
+    hooks:
+      - id: permit-suspended-v1
+        phase: after
+        trigger: patched
+        projection: [status]
+        when:
+          changed: [status]
+          before:
+            allOf:
+              - {field: status, equals: active}
+              - {field: sealed, equals: false}
+          after:
+            allOf:
+              - {field: status, equals: suspended}
+              - {field: closed-on, isNull: true}
+        handler: {type: url, destinationId: permit-events}
+      - id: permit-created-v1
+        phase: after
+        trigger: created
+        projection: [status]
+        when:
+          after: {field: status, equals: active}
+        handler: {type: url, destinationId: permit-events}
+
+timerGrants:
+  - {recordType: permit, timer: activate}
+
+modules:
+  inspections:
+    version: 0.1.0
+    digest: "sha256:bd5ffd0e1cd6b0e54034b9046d0bf58fa07cd4b6451d259a29225d92e7acb349"
+
+statisticalDatasets:
+  active-permits:
+    recordType: permit
+    population:
+      allOf:
+        - {field: status, equals: active}
+        - {field: capacity, atLeast: 1}
+    period: {type: flow, field: issued-on, granularity: month, firstPeriod: 2025-01}
+    dimensions: [sealed]
+    disclosure: {type: minimum-count-and-rounding, minimumCount: 5, roundingBase: 5}
+
+evidenceProviders:
+  farmer-registry:
+    contracts: evidence/contracts.json
+    subjectResolution: trusted-provider-exact-selector
+
+actions:
+  activate-permit:
+    execution: {mode: immediate}
+    inputs:
+      - {id: permit, type: reference, target: permit, required: true, classification: internal}
+    plan:
+      type: fixed
+      effects:
+        - id: activated
+          target: {fromInput: permit}
+          operation: patch
+          set:
+            status: {value: active}
+  renew-permit:
+    execution: {mode: immediate}
+    commitGuards:
+      targets:
+        - {input: permit, reason: permit-not-active, label: The permit is not active., when: {field: status, equals: active}}
+        - {input: permit, when: {field: sealed, equals: false}}
+        - {input: permit, when: {field: capacity, atLeast: 1}}
+        - {input: permit, when: {field: closed-on, isNull: true}}
+        - {input: permit, when: {field: expires-on, atLeast: {today: {offsetMonths: -1}}}}
+        - {input: permit, when: {field: issued-on, atMost: {input: expires-on}}}
+        - {input: permit, when: {field: holder, equals: {input: holder}}}
+    inputs:
+      - {id: permit, type: reference, target: permit, required: true, classification: internal}
+      - {id: expires-on, type: date, required: true, classification: internal}
+      - {id: holder, type: string, required: true, minimumLength: 1, maximumLength: 40, classification: internal}
+    plan:
+      type: fixed
+      effects:
+        - id: renewed
+          target: {fromInput: permit}
+          operation: patch
+          set:
+            expires-on: {fromInput: expires-on}
+  downsize-permit:
+    execution: {mode: immediate}
+    commitGuards:
+      targets:
+        - {input: permit, when: {field: capacity, atMost: 100}}
+        - {input: permit, when: {field: issued-on, atMost: {today: {offsetDays: 1}}}}
+        - {input: permit, when: {field: expires-on, atLeast: {input: effective-on}}}
+    inputs:
+      - {id: permit, type: reference, target: permit, required: true, classification: internal}
+      - {id: effective-on, type: date, required: true, classification: internal}
+    plan:
+      type: fixed
+      effects:
+        - id: downsized
+          target: {fromInput: permit}
+          operation: patch
+          set:
+            capacity: {value: 1}
+  certify-permit:
+    execution: {mode: immediate}
+    commitGuards:
+      evidence:
+        - id: status
+          provider: farmer-registry
+          requirement: urn:example:farmer:status-v1
+          subjects:
+            farmer:
+              profile: farmer-number-v1
+              selectors:
+                farmer-number: {type: input, input: farmer}
+          when: {output: active, equals: true}
+          maximumObservationAgeSeconds: 60
+        - id: category
+          provider: farmer-registry
+          requirement: urn:example:farmer:category-v1
+          subjects:
+            farmer:
+              profile: farmer-number-v1
+              selectors:
+                farmer-number: {type: input, input: farmer}
+          when: {output: category, equals: {input: category}}
+          maximumObservationAgeSeconds: 60
+    inputs:
+      - {id: permit, type: reference, target: permit, required: true, classification: internal}
+      - {id: farmer, type: string, required: true, minimumLength: 3, maximumLength: 77, classification: internal}
+      - {id: category, type: string, required: true, maximumLength: 40, classification: internal}
+    plan:
+      type: fixed
+      effects:
+        - id: certified
+          target: {fromInput: permit}
+          operation: patch
+          set:
+            note: {value: certified}
+  suspend-permit:
+    execution:
+      mode: proposal
+      proposal:
+        review: {type: none}
+        application: {mode: manual}
+        retention: {mode: retain}
+    commitGuards:
+      targets:
+        - {input: permit, revision: unchanged}
+        - {input: permit, when: {field: status, equals: active}}
+    inputs:
+      - {id: permit, type: reference, target: permit, required: true, classification: internal}
+    plan:
+      type: fixed
+      effects:
+        - id: suspended
+          target: {fromInput: permit}
+          operation: patch
+          set:
+            status: {value: suspended}
+
+accessProfiles:
+  permit-officer:
+    default: true
+    principalClaim: registry_principal
+    requiredScopes: [registry:permits:write]
+    requiredPurposes: [permit-administration]
+    permissions:
+      datasets:
+        - {dataset: active-permits, operations: [read-live]}
+      records:
+        - recordType: permit
+          operations: [create, get, list, patch, tombstone]
+          readableFields: [number, holder, status, capacity, sealed, issued-on, expires-on, closed-on, activates-at, note]
+          writableFields: [number, holder, status, capacity, sealed, issued-on, expires-on, closed-on, activates-at, note]
+          filterableFields: [status, sealed, capacity, issued-on]
+          allowCount: true
+          rowBoundaries: unrestricted
+        - recordType: inspection
+          operations: [create, get, list]
+          readableFields: [reference, outcome, inspected-on]
+          writableFields: [reference, outcome, inspected-on]
+          rowBoundaries: unrestricted
+      actions:
+        - action: renew-permit
+          operations: [invoke]
+          targets: [{recordType: permit, rowBoundaries: unrestricted}]
+          results: [renewed]
+        - action: downsize-permit
+          operations: [invoke]
+          targets: [{recordType: permit, rowBoundaries: unrestricted}]
+          results: [downsized]
+        - action: certify-permit
+          operations: [invoke]
+          targets: [{recordType: permit, rowBoundaries: unrestricted}]
+          results: [certified]
+        - action: suspend-permit
+          operations: [start]
+          targets: [{recordType: permit, rowBoundaries: unrestricted}]
+      proposals:
+        - action: suspend-permit
+          operations: [get, list, edit, submit, cancel, apply]
+          readableInputs: [permit]
+          party: owner
+          targets: [{recordType: permit, rowBoundaries: unrestricted}]

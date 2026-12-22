@@ -183,6 +183,7 @@ pub mod rhai_planner;
 pub mod runtime_config;
 #[cfg(feature = "schema")]
 pub mod schema;
+pub(crate) mod sealed_predicates;
 #[cfg(feature = "runtime")]
 pub mod startup;
 pub(crate) mod statistical_artifacts;
