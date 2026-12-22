@@ -3327,14 +3327,26 @@ def verify_hook_delivery(root, bin_dir):
         assert {item["type"] for item in captured(received)} == {"contact-audited-v1"}, captured(received)
 
         def stop_keeping(run, report, name):
-            """Ends the run while BReg holds an event it has not sent. The run
-            stops itself when a product stops answering."""
+            """Ends the run while BReg holds an event no trigger took. The hook
+            receiver is part of the supervisor, so while that is frozen nothing
+            reaches Coordinator and nothing ends the run. Coordinator is gone
+            when the receiver continues, so any attempt finds no trigger."""
             editor = credential(bin_dir, env, checkout, run, "editor")
-            [frozen] = listener_pids(report["products"]["coordinator"])
-            os.kill(int(frozen), signal.SIGSTOP)
-            contact = create(report, editor, name)
+            [supervisor] = listener_pids(report["bregHookSink"]["receivedUrl"])
+            [coordinator] = listener_pids(report["products"]["coordinator"])
+            os.kill(int(supervisor), signal.SIGSTOP)
+            try:
+                os.kill(int(coordinator), signal.SIGKILL)
+                eventually(lambda: not listener_pids(report["products"]["coordinator"]),
+                           "Coordinator did not end", timeout=30)
+                contact = create(report, editor, name)
+            finally:
+                os.kill(int(supervisor), signal.SIGCONT)
             command(bin_dir / "rstack", "dev", "stop", run, env=env, cwd=checkout)
             eventually(lambda: not live_runs(state), "the run did not end", timeout=120)
+            [record] = state.glob("development-project-*/breg-hook-deliveries.jsonl")
+            last = {entry["event"]: entry["state"] for entry in map(json.loads, record.read_text().splitlines())}
+            assert "sent" not in last.values(), f"a trigger may have taken {name}: {last}"
             return contact
 
         # An rstack that sent hooks to Coordinator directly kept another
