@@ -994,7 +994,10 @@ Two groups of tests are ignored by default. The ones that run the generated
 Lua filters need a Lua 5.2 or later interpreter (`lua5.4`, `lua5.3`,
 `lua5.2` or `lua`) on `PATH`, and fail without one. The ones that run the
 generated configuration under Envoy need Docker and the pinned Envoy image.
-Run both with:
+One of them also drives a browser, so it needs Node, the pinned Playwright
+(`npm --prefix clients/typescript ci`) and its Chromium
+(`node clients/typescript/node_modules/playwright-core/cli.js install chromium`).
+Run both groups with:
 
 ```sh
 cargo test --locked -p registry-session --all-features -- --include-ignored
