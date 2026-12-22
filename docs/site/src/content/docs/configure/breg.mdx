@@ -149,7 +149,9 @@ Without anchors PostgreSQL matches substrings.
 An [encrypted field](../breg-field-encryption/) cannot use a pattern.
 
 Run [a schema test](../breg-journeys/#run-a-schema-test) with both valid and invalid values.
-Offline checks cannot verify PostgreSQL expressions, and generated JSON Schema and OpenAPI omit them.
+Offline checks cannot verify PostgreSQL expressions.
+Generated JSON Schema and OpenAPI carry a pattern written in the portable subset: literals, `.`, sets, ranges, anchors, plain groups, alternation and quantifiers.
+They omit any other pattern, such as one using `[[:digit:]]`, and name its rule in `x-registry-serverChecked`.
 Installation checks stored patterns, but PostgreSQL first evaluates an input pattern when the Action receives a value.
 For a direct write or immediate Action that violates a stored pattern or another row-local field rule (`requiredWhen`, `allowedWhen`, `compare`, `int-range`, or `vocabulary`), expect `outcome: refusal`,
 `status: 422`, and `problemCode: field.rule-failed` with `fieldPath`, `rule`, and `constraint` (when the caller may read every field referenced by the rule).

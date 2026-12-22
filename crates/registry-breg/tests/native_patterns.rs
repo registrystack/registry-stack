@@ -27,8 +27,51 @@ fn project(pattern: Option<&str>) -> registry_breg::contract::RegistryProject {
     parse_project_json(&serde_json::to_vec(&value).unwrap()).unwrap()
 }
 
+/// Every `pattern` served on a property called `name`, at any depth.
+fn served_patterns<'a>(value: &'a serde_json::Value, name: &str, found: &mut Vec<&'a str>) {
+    match value {
+        serde_json::Value::Object(object) => {
+            if let Some(property) = object.get("properties").and_then(|p| p.get(name)) {
+                let branches = property.get("anyOf").and_then(|b| b.as_array());
+                for schema in std::iter::once(property).chain(branches.into_iter().flatten()) {
+                    found.extend(schema.get("pattern").and_then(|p| p.as_str()));
+                }
+            }
+            for child in object.values() {
+                served_patterns(child, name, found);
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for child in items {
+                served_patterns(child, name, found);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The served JSON Schema and OpenAPI documents, by artifact path.
+fn served_documents(
+    registry: &registry_breg::CompiledRegistry,
+) -> Vec<(String, serde_json::Value)> {
+    registry
+        .artifacts()
+        .entries()
+        .values()
+        .filter(|a| {
+            a.path.ends_with(".json") && (a.path.contains("schema") || a.path.contains("openapi"))
+        })
+        .map(|a| {
+            (
+                a.path.clone(),
+                serde_json::from_slice(&a.bytes).expect("served documents are JSON"),
+            )
+        })
+        .collect()
+}
+
 #[test]
-fn native_pattern_is_persisted_bounded_and_not_a_portable_schema_pattern() {
+fn native_pattern_is_persisted_bounded_and_served_only_when_portable() {
     let pattern = r"^[0-9]{13}$";
     let registry =
         compile_project(&project(Some(pattern)), &[], CompileProfile::Authoring).unwrap();
@@ -50,15 +93,43 @@ fn native_pattern_is_persisted_bounded_and_not_a_portable_schema_pattern() {
         .sql
         .contains(&field_pattern_constraint_name("entry", "identifier")));
     assert!(!statement.sql.contains("NOT VALID"));
-    for artifact in registry.artifacts().entries().values().filter(|a| {
-        a.path.ends_with(".json") && (a.path.contains("schema") || a.path.contains("openapi"))
-    }) {
-        let value: serde_json::Value = serde_json::from_slice(&artifact.bytes).unwrap();
+    for path in [
+        "generated/schemas/entry.schema.json",
+        "generated/openapi.json",
+    ] {
+        let documents = served_documents(&registry);
+        let (_, document) = documents.iter().find(|(found, _)| found == path).unwrap();
+        let mut found = Vec::new();
+        served_patterns(document, "identifier", &mut found);
+        assert!(!found.is_empty(), "{path} must serve the portable pattern");
         assert!(
-            !value.to_string().contains("[0-9]{13}"),
-            "native expressions must not become portable regex constraints"
+            found.iter().all(|served| *served == pattern),
+            "{path}: {found:?}"
         );
     }
+
+    let postgres_only = r"^[[:digit:]]{13}$";
+    let registry = compile_project(
+        &project(Some(postgres_only)),
+        &[],
+        CompileProfile::Authoring,
+    )
+    .unwrap();
+    let documents = served_documents(&registry);
+    for (path, document) in &documents {
+        assert!(
+            !document.to_string().contains("[[:digit:]]"),
+            "{path} must not carry a PostgreSQL-only expression"
+        );
+    }
+    let (_, schema) = documents
+        .iter()
+        .find(|(path, _)| path == "generated/schemas/entry.schema.json")
+        .unwrap();
+    assert_eq!(
+        schema["x-registry-serverChecked"],
+        json!(["identifier.pattern"])
+    );
     // Compilation is deliberately structural: only PostgreSQL validates ARE syntax.
     assert!(compile_project(&project(Some("[")), &[], CompileProfile::Authoring).is_ok());
     assert!(compile_project(&project(Some("")), &[], CompileProfile::Authoring).is_ok());
