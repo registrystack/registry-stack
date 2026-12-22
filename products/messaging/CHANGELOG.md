@@ -24,7 +24,7 @@
   migration waits up to 5 seconds per lock. Index builds can take longer
   and hold up writes, so use a quiet window. Run
   `messagingctl apply --runtime-config FILE` even if the package digest
-  is unchanged. Confirm schema version `103` with
+  is unchanged. Confirm schema version `104`, this release's latest, with
   `messagingctl status --runtime-config FILE` before restarting.
 - The runtime request pool opens at most 10 PostgreSQL connections by default
   instead of 32, sized by `database.pool.maximumConnections` (2 to 128,
