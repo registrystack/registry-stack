@@ -1844,6 +1844,17 @@ fn implicit_fixture_person_refusals_keep_the_intended_assignment_pointer() {
 
         let result = check(scratch.path(), &state, true);
 
+        let (message, next) = if ambiguous {
+            (
+                "Step `real-step` of journey `real-journey` in the BReg project's tests/journeys.yaml matches several test people: `operator`, `second`.",
+                "Name the person the step acts as, for example `actor: operator` on the step.",
+            )
+        } else {
+            (
+                "Step `real-step` of journey `real-journey` in the BReg project's tests/journeys.yaml uses access profile `operator`, but differs in claims.scopes from `operator`.",
+                "Set the step's claims.scopes to exactly the scopes `operator` requires.",
+            )
+        };
         assert_eq!(result.status.code(), Some(1), "{result:?}");
         let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
         let diagnostic = &report["diagnostics"][0];
@@ -1851,14 +1862,8 @@ fn implicit_fixture_person_refusals_keep_the_intended_assignment_pointer() {
             diagnostic["path"],
             "/schemaTestPeople/real-journey/real-step"
         );
-        assert_eq!(
-            diagnostic["message"],
-            "A BReg fixture step must resolve to exactly one test person with matching profile, scopes, and purpose."
-        );
-        assert_eq!(
-            diagnostic["suggestedAction"],
-            "Add or update a matching BReg grant, or select the matching person in schemaTestPeople."
-        );
+        assert_eq!(diagnostic["message"], message);
+        assert_eq!(diagnostic["suggestedAction"], next);
         assert!(!state.exists());
     }
 }
