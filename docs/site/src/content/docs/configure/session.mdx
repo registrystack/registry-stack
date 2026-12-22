@@ -525,6 +525,27 @@ Keep each provider's Records separate because two providers can issue the same `
 Keep client registrations stable so `sub` stays the same.
 Limit product token lifetimes to 3,600 seconds.
 
+A product refuses an exchanged token that carries `registry_assertion_issuer` unless `assertionIssuers` lists its client and that exact value.
+For external sign-in, whether you need this entry depends on how the issuer was configured:
+
+- **Configured with `rstack identity generate thunderid`**: leave `assertionIssuers` as it is. The generated external sign-in connection does not add the claim to product tokens.
+- **Configured another way**: decode one product token from a test sign-in. If it carries the claim, map `productTokens.clientId` to the claim's exact value in each product that receives the token:
+
+  ```yaml
+  # In the product's authentication.oidc.issuers.<id> entry
+  assertionIssuers:
+    citizen-product-exchange: [https://esignet.example.org]
+  ```
+
+  Without this entry, the product answers `401` and its log shows `failed_check` as `token-assertion-issuer`.
+
+Agents that use Casework task grants always need an entry. See [Admit the exchanged token](../../reference/breg-task-grants/#admit-the-exchanged-token).
+
+{/* Evidence: crates/registry-thunderid-tooling/src/render.rs ExchangeMapping::IdentityToken;
+    crates/registry-thunderid-tooling/src/identity_generate_tests.rs external_session_identity_projects_exchange_only;
+    crates/registry-platform-oidc/src/diagnostics.rs AssertionIssuerNotAllowed;
+    crates/registry-breg/src/token_characterisation.rs a_runtime_file_without_assertion_issuers_refuses_an_exchanged_token_and_logs_the_remedy. */}
+
 ### Scope hold and product paths
 
 The registry owner approves each `sessionExchangeClients` grant in `identity-deployment.yaml`.
