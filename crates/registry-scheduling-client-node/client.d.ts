@@ -326,6 +326,7 @@ export type SchedulingProblemCode =
   | 'hook.unavailable'
   | 'horizon.outside'
   | 'idempotency.expired'
+  | 'idempotency.key-invalid'
   | 'idempotency.key-reused'
   | 'location.closed'
   | 'operation.not-authorized'

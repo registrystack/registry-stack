@@ -31,7 +31,7 @@ preview = client.preview(
 
 The client keeps service configuration, but never a bearer token. Supply it
 explicitly on each call; `health` and `ready` take none. A submission requires
-the idempotency key chosen by the caller, 1 to 128 visible ASCII characters;
+the idempotency key chosen by the caller, 1 to 256 visible ASCII characters;
 the binding refuses any other key before a request is sent, never invents or
 replaces a key, and never resends a cancellation. A message
 identifier, template identifier, or version outside the runtime's grammar is

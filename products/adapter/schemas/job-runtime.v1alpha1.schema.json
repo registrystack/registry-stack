@@ -61,7 +61,7 @@
         "attemptTimeoutMilliseconds": {
           "description": "A finite attempt-timeout override in milliseconds. Evidence may raise\nor lower its pack default under the acquisition's remaining deadline;\nfacade and job admit only a lower value within their ten-second policy.",
           "format": "uint64",
-          "maximum": 18446744073709551615,
+          "maximum": 300000,
           "minimum": 1,
           "type": "integer"
         },

@@ -1224,6 +1224,7 @@ export async function startLiveEnvironment(options: StartLiveEnvironmentOptions 
       'audit:',
       '  destination: file',
       `  path: ${join(oid4vpDir, 'audit.jsonl')}`,
+      '  retentionDays: 90',
       '  hashKeyRef: secret:file/audit-hash-key',
       oid4vpTokenRoles(issuer, oid4vpAudience),
       'clientIdentifiers:',
@@ -1291,6 +1292,7 @@ export async function startLiveEnvironment(options: StartLiveEnvironmentOptions 
       'audit:',
       '  destination: file',
       `  path: ${join(oid4vciDir, 'audit.jsonl')}`,
+      '  retentionDays: 90',
       '  hashKeyRef: secret:file/audit-hash-key',
       'evidence:',
       `  baseUrl: ${evidenceDefinitions.origin}`,
@@ -1344,6 +1346,7 @@ export async function startLiveEnvironment(options: StartLiveEnvironmentOptions 
         hashKeyRef: 'secret:file/audit-key',
         destination: 'file',
         path: join(mcpDir, 'audit.jsonl'),
+        retentionDays: 90,
       },
       rateLimits: {
         perPrincipal: { requestsPerMinute: 600, burst: 100 },
@@ -1482,6 +1485,7 @@ export async function startLiveEnvironment(options: StartLiveEnvironmentOptions 
       'audit:',
       '  hashKeyRef: secret:file/audit-key',
       `  path: ${join(sessionAuditDir, 'audit.jsonl')}`,
+      '  retentionDays: 90',
       writeSessionStore(sessionSecrets, sessionDatabaseUrl),
     ].join('\n'))
     const sessionProc = spawn(

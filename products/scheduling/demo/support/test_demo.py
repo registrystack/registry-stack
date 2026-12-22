@@ -173,6 +173,7 @@ class RuntimeConfigTest(unittest.TestCase):
             "documentRef: secret:file/jwks",
             "taskGrantStatus: unchecked-final-fifteen-minutes",
             "path: /run/audit",
+            "retentionDays: 90",
             "hashKeyRef: secret:file/audit-key",
         ):
             self.assertIn(required, config)

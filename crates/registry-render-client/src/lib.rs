@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Thin client for the Render HTTP adapter. Rendering and sealing are one
-//! exchange each; a correlation key is never treated as an idempotency or
-//! deduplication promise.
+//! exchange each, sent without an `Idempotency-Key`: neither route promises
+//! deduplication.
 use base64::Engine as _;
 use registry_platform_canonical_json::parse_json_strict;
 use registry_platform_httpsec::{response_trace_id, ProblemDocument, TraceContext};

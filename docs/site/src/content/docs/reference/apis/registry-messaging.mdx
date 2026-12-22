@@ -26,7 +26,7 @@ Refusals use the [shared RFC 9457 problem envelope](../../errors/#problem-envelo
 
 ### Idempotency and receipt recovery
 
-`POST /v1/messages` requires an `Idempotency-Key` (1 to 128 visible ASCII chars), scoped per verified issuer and principal (`principalClaim`, default `sub`).
+`POST /v1/messages` requires an `Idempotency-Key` (1 to 256 visible ASCII chars), scoped per verified issuer and principal (`principalClaim`, default `sub`).
 Choose a random key (such as a UUID): after `retention.receiptRetentionDays`, Messaging clears raw caller fields and stores an unsalted SHA-256 digest of issuer, principal, and key so the key stays spent (`410 idempotency.expired` on exact repeat, `409 idempotency.key-reused` on a different request, and after `retention.recordRetentionDays`, any reuse returns `410 idempotency.expired`).
 Rotating the audit reference key frees no spent key.
 
