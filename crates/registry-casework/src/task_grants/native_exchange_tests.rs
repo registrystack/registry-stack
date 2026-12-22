@@ -41,7 +41,7 @@ const SCHEDULING_RESOURCE: &str = "urn:registry:scheduling:fixture";
 const EVIDENCE_REQUIREMENT: &str = "urn:example:fixture:requirement:adult-status:v1";
 const EVIDENCE_AUDIENCE: &str = "https://relying.invalid/procedure";
 const EVIDENCE_TAG: &str = "fixture-agency";
-const AUTHORITY: &str = "https://casework.example";
+pub(super) const AUTHORITY: &str = "https://casework.example";
 const SCHEDULING_AUTH_PROBE_ENV: &str = "SCHEDULING_AUTH_PROBE_BIN";
 const OIDC_NETWORK_PROBE_ENV: &str = "BREG_OIDC_NETWORK_PROBE_BIN";
 const OIDC_NETWORK_PROBE_IMAGE_ENV: &str = "BREG_OIDC_NETWORK_PROBE_IMAGE";
@@ -426,7 +426,10 @@ fn rewrite_evidence_fixture(
         ),
         (
             "allowedClients: unrestricted",
-            "allowedClients: [evidence-task-agent, other-agent]",
+            &format!(
+                "allowedClients: [evidence-task-agent, other-agent]\n        \
+                 assertionIssuers: {{evidence-task-agent: [{AUTHORITY}], other-agent: [{AUTHORITY}]}}"
+            ),
         ),
         (
             "  statutory-caseworker-v1:\n    kind: statutory",
@@ -1442,7 +1445,11 @@ async fn assert_development_grant_refused(issuer: &Issuer, bearer: &str, grant_i
         vec![jsonwebtoken::Algorithm::RS256],
         vec!["JWT".into(), "at+jwt".into(), "application/at+jwt".into()],
     )
-    .with_allowed_clients(vec!["task-agent".into()]);
+    .with_allowed_clients(vec!["task-agent".into()])
+    .with_assertion_issuers(BTreeMap::from([(
+        "task-agent".into(),
+        vec![AUTHORITY.into()],
+    )]));
     let verifier = TokenVerifier::new(
         profile,
         Arc::new(JwksFetcher::new_static(keys, JwksFetcherConfig::defaults())),

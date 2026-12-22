@@ -426,14 +426,13 @@ export function registerServerLiveMatrix(
       accept: 'application/json',
     })
     assert.equal(rendered.status, 200)
-    assert.ok(rendered.idempotencyKey)
+    assert.equal(rendered.idempotencyKey, undefined, 'Render takes no Idempotency-Key')
     assert.ok('pdfDigest' in rendered.data)
 
     const replayed = await client.call('postV1RenderByType', {
       path: { documentType: manifest.metadata.renderDocumentType },
       body: renderBody,
       accept: 'application/json',
-      idempotencyKey: rendered.idempotencyKey,
     })
     assert.ok('pdfDigest' in replayed.data)
     assert.equal(replayed.data.pdfDigest, rendered.data.pdfDigest)
