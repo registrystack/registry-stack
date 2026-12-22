@@ -148,6 +148,7 @@ entries:
       - {path: crates/registry-messaging/tests/postgres_messages.rs, name: readiness_rechecks_the_database_identity_recorded_after_startup}
       - {path: crates/registry-messaging/src/http_provider/tests.rs, name: aws_credentials_are_explicit_secret_references_and_debug_is_redacted}
       - {path: crates/registry-messaging/src/http_provider/aws_tests.rs, name: aws_credentials_are_not_in_the_prepare_script_views}
+      - {path: crates/registry-messaging/src/config.rs, name: an_audit_file_without_retention_is_refused_and_stdout_needs_none}
       - {path: crates/registry-messaging/tests/postgres_package.rs, name: startup_opens_the_audit_writer_before_serving}
       - {path: crates/registry-messaging/tests/postgres_messages.rs, name: an_audit_request_refusal_records_no_submission}
       - {path: crates/registry-messaging/tests/postgres_messages.rs, name: a_post_commit_audit_refusal_replays_one_committed_submission_receipt}
