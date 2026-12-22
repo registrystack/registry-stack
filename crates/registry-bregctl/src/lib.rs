@@ -1237,12 +1237,13 @@ enum ReviewRecoveryCommand {
     /// grants one more attempt. After 1,000 attempts, the registry refuses retries. A separately
     /// authorised person can still apply the Proposal manually.
     RetryApplication(ReviewRecoveryExactArgs),
-    /// Cancel a blocked Proposal its requester cannot reach.
+    /// Cancel an open Proposal its requester cannot or will not end.
     ///
     /// Use the migration role, matching posture and a writable audit journal.
     /// The Proposal must be submitted and blocked, for example package-changed
-    /// after an activation changed or removed its Action. Any other Proposal
-    /// is refused and nothing changes.
+    /// after an activation changed its Action. Once no access profile can
+    /// start the Action, its drafts and unblocked submissions qualify too.
+    /// Any other Proposal is refused and nothing changes.
     ///
     /// The command works from stored state only: it reads no target Record
     /// and uses no caller authority, so it works when the Action or a target
@@ -5091,17 +5092,13 @@ fn review_recovery_failure(command: &'static str, error: ReviewRecoveryCliError)
             "review-recovery.request.invalid",
             OPERATOR_REFERENCE_GRAMMAR_MESSAGE.to_owned(),
         ),
-        ReviewRecoveryCliError::Ineligible { reason: "not-blocked", state, .. } => (
+        ReviewRecoveryCliError::Ineligible { reason: "action-open", state, .. } => (
             "review-recovery.proposal.ineligible",
-            format!("the Proposal is {state} and not blocked (not-blocked); its requester can still act on it, so an operator does not cancel it"),
+            format!("the Proposal is {state}, not blocked, and its Action still accepts new work (action-open), so an operator does not cancel it; its requester can act on it, or activate a package that removes the Action's Start grants and run this again"),
         ),
         ReviewRecoveryCliError::Ineligible { reason: "already-ended", state, .. } => (
             "review-recovery.proposal.ineligible",
             format!("the Proposal has already ended (already-ended): it is {state}"),
-        ),
-        ReviewRecoveryCliError::Ineligible { reason: "proposal-not-submitted", state, .. } if state == "draft" => (
-            "review-recovery.proposal.ineligible",
-            "the Proposal is a draft (proposal-not-submitted); an operator cancels only a blocked submitted Proposal".to_owned(),
         ),
         ReviewRecoveryCliError::Ineligible { reason: "initiator-upgrade", .. } => (
             "review-recovery.submission.ineligible",
@@ -11654,7 +11651,7 @@ fn compiler_findings(compiled: &CompiledRegistry) -> Vec<registry_platform_yaml:
 
 /// The drain path before an Action leaves Proposal mode: close it to new work,
 /// let its requesters or the operator end what is open, then remove it.
-const DRAIN_BEFORE_REMOVAL: &str = "first keep the Action and remove its Start grants so no new Proposal starts; requesters then apply or cancel the open ones, the operator can cancel blocked ones, and the removal passes once none is open";
+const DRAIN_BEFORE_REMOVAL: &str = "first keep the Action and remove its Start grants so no new Proposal starts; requesters then finish or cancel the open ones, the operator can end the rest with `bregctl review-recovery cancel-proposal`, and the removal passes once none is open";
 
 /// Name each Action whose open Proposals the candidate would strand, how many,
 /// and how to resolve that case.
@@ -11724,7 +11721,7 @@ fn stranded_proposals_message(
                 ),
                 ProposalRecoveryGap::DraftRecordTypeRemoved { record_type } => (
                     format!("the candidate removes Record type `{record_type}`, which these drafts reference"),
-                    "keep the Record type until their requesters cancel those drafts; no `openWork` statement or operator command ends a draft".to_owned(),
+                    "keep the Record type until those drafts are cancelled: by their requesters, or by the operator with `bregctl review-recovery cancel-proposal` once the Action has no Start grant".to_owned(),
                 ),
             };
             let proposals = if entry.open == 1 {
@@ -17519,7 +17516,7 @@ fn write_proposal_cancellation_success(
     } else {
         let cancellation = &report.outcome.cancellation;
         render_report(
-            "Cancelled the blocked Proposal.",
+            "Cancelled the Proposal.",
             &[
                 ("action", cancellation.action_id.clone()),
                 ("proposal id", cancellation.proposal_id.clone()),
@@ -17528,7 +17525,13 @@ fn write_proposal_cancellation_success(
                     cancellation.submission_version.to_string(),
                 ),
                 ("previous state", cancellation.previous_state.clone()),
-                ("blocked reason", cancellation.blocked_reason.clone()),
+                (
+                    "blocked reason",
+                    cancellation
+                        .blocked_reason
+                        .clone()
+                        .unwrap_or_else(|| "none".to_owned()),
+                ),
                 ("state", cancellation.state.to_owned()),
             ],
             stdout,
@@ -24043,7 +24046,7 @@ fn plan_and_apply_name_each_action_whose_open_proposals_would_be_stranded() {
             "keep `parcel` in that grant's targets until they are closed, or state `openWork: resubmit` for the Action and end them with `bregctl review-recovery cancel-proposal`",
             "keep `parcel` in that grant's targets until they are closed, or end the blocked ones with `bregctl review-recovery cancel-proposal`",
             "`drop-site` has 4 open Proposals: the candidate removes Record type `parcel`",
-            "`drop-site` has 5 open Proposals: the candidate removes Record type `parcel`, which these drafts reference; keep the Record type until their requesters cancel those drafts",
+            "`drop-site` has 5 open Proposals: the candidate removes Record type `parcel`, which these drafts reference; keep the Record type until those drafts are cancelled: by their requesters, or by the operator with `bregctl review-recovery cancel-proposal` once the Action has no Start grant",
         ] {
             assert!(diagnostic.message.contains(expected), "{}", diagnostic.message);
         }
