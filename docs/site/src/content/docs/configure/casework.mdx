@@ -129,10 +129,11 @@ state through a [context provider](../../reference/glossary/#context-provider).
 When a policy excludes its initiator, the producer must set `trustedInitiatorIssuer` and
 `trustedInitiatorPrincipalClaim` matching every human profile's `principalClaim`.
 
-A policy's digest closes over all behaviour it depends on: stages, context, outcomes, access
-profiles, queues, teams, inbox, producers, clocks, and calendars. A producer naming only `id`
-binds to the active version and digest on acceptance. Pinning `version` and `digest` refuses
-submissions with `review.policy-mismatch` once the digest changes.
+A policy's digest covers its own rules (stages, context, outcomes, schemas, retention, and
+resubmission) and [only what it uses](#pin-a-policy-and-submit-a-request) of the rest of the project.
+The `inbox` limits are not part of it. A producer naming only `id` binds to the active version and
+digest on acceptance. Pinning `version` and `digest` refuses submissions with
+`review.policy-mismatch` once the digest changes.
 
 {/* Evidence: crates/registry-caseworkctl/src/templates.rs, approval_project;
     crates/registry-casework-core/src/review.rs, ReviewNegativeDecisionMode, record_review_decision,
@@ -327,8 +328,8 @@ its bearer, and the institution must approve the source agent profile's disclosu
 
 Labels are single-line presentation text (control characters are refused) and do not affect policy
 digests. A policy digest covers the policy and only what it uses. That is its queues, the teams that
-serve them, its deciding access profiles, producers, clocks, calendars and context provider.
-Adding an unrelated queue, team or profile leaves it unchanged.
+serve them, its deciding access profiles, producers, clocks, calendars, task templates and context
+provider. Adding an unrelated queue, team or profile leaves it unchanged, and so does an `inbox` limit.
 
 Authenticated calls carry `Authorization: Bearer ...` and optional `accessProfile` query selection
 when multiple profiles admit the token. For strict policy pinning, read `policyBindings[]` from
@@ -619,11 +620,12 @@ disclosure (opaque task IDs and cursors grant no access):
 - `GET /v1/review-tasks/holdings`: caller's claimed or assigned tasks.
 - `GET /v1/review-tasks`: filter by exact five-part `SubjectBinding` or visible reference (for
   BReg, `breg:{registry}:{action}:{proposal}:{version}`, not business numbers) and sort by due
-  date, subject, or reference. Without a `sort`, the task waiting longest comes first: by
-  `firstSubmittedAt`, the time the producer says the application was first submitted, or by
-  `receivedAt` when it sends none. No deadline or clock uses `firstSubmittedAt`.
-  Casework trusts the producer for it, so a producer can place its own applications as early in the
-  queue as it says. A time later than the receipt counts as the receipt time.
+  date, subject, or reference. Without a `sort`, the earliest deadline comes first and tasks without
+  one come last. Among equal deadlines the task waiting longest comes first: by `firstSubmittedAt`,
+  the time the producer says the application was first submitted, or by `receivedAt` when it sends
+  none. No deadline or clock uses `firstSubmittedAt`.
+  Casework trusts the producer for it, so a producer can place its own applications as early among
+  equal deadlines as it says. A time later than the receipt counts as the receipt time.
 - `POST /v1/directory/caseload/preview` and `/apply`: atomically move up to 100 of one officer's
   claimed tasks (apply preview within 15 minutes, applied retries replay for 24 hours). Use
   individual assignments for subsets.
