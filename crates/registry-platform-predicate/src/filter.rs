@@ -186,10 +186,12 @@ fn tokenize(input: &str) -> Result<Vec<Token>, FilterParseError> {
                 if has_dot {
                     out.push(Token::Literal(FilterLiteral::Decimal(slice.to_owned())));
                 } else {
-                    let n = slice
-                        .parse::<i64>()
-                        .map_err(|_| FilterParseError::InvalidSyntax)?;
-                    out.push(Token::Literal(FilterLiteral::Integer(n)));
+                    // Only a decimal field holds a number wider than 64 bits,
+                    // and a decimal literal is its text.
+                    out.push(Token::Literal(slice.parse::<i64>().map_or_else(
+                        |_| FilterLiteral::Decimal(slice.to_owned()),
+                        FilterLiteral::Integer,
+                    )));
                 }
             }
             b'a'..=b'z' | b'A'..=b'Z' | b'_' => {
@@ -425,6 +427,20 @@ impl<'a> Parser<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_integer_literal_wider_than_64_bits_keeps_its_digits() {
+        assert_eq!(
+            parse_filter("amount ge 99999999999999999999").unwrap(),
+            PredicateExpr::Test(FieldTest {
+                subject_kind: SubjectKind::Field,
+                subject: "amount".to_owned(),
+                operator: FieldOperator::AtLeast(Operand::Literal(ScalarValue::String(
+                    "99999999999999999999".to_owned()
+                ))),
+            })
+        );
+    }
 
     #[test]
     fn parses_ne_and_null_into_unified_tree() {

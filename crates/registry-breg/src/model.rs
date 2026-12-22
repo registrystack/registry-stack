@@ -242,6 +242,11 @@ pub struct CompiledStatisticalDataset {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) measure_display: BTreeMap<String, crate::contract::PresentationSource>,
     pub unit_entity_id: String,
+    /// A model sealed by v0.60.x can hold a string function here. The compiler
+    /// refuses one in an authored population.
+    #[serde(
+        deserialize_with = "registry_platform_predicate::ast::deserialize_with_string_functions"
+    )]
     pub population: registry_platform_predicate::PredicateExpr,
     pub period: CompiledStatisticalPeriod,
     pub dimensions: Vec<CompiledStatisticalDimension>,

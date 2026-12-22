@@ -16,7 +16,7 @@ use serde::{de::DeserializeOwned, Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
 use crate::diagnostics::{CompileFailure, Diagnostic};
-use crate::sealed_predicates::{rewrite_populations, rewrite_sources};
+use crate::sealed_predicates::{rewrite_sources, take_populations};
 pub use crate::unique_set::UniqueSet;
 
 pub(crate) mod presentation;
@@ -7765,8 +7765,8 @@ pub(crate) struct PredecessorMemberships {
     pub unprofiled_declarations: Vec<String>,
     pub current_site: Option<String>,
     pub legacy_display: bool,
-    // The statistical datasets whose population was filter text over API names.
-    pub legacy_populations: BTreeSet<String>,
+    // The populations that were filter text over API names, by dataset ID.
+    pub legacy_populations: BTreeMap<String, registry_platform_predicate::PredicateExpr>,
     /// The conditions as an earlier release sealed them, for the module lock.
     #[cfg(feature = "tooling")]
     pub sealed_conditions: BTreeMap<String, Value>,
@@ -8122,7 +8122,7 @@ fn read_with_value_types<T: DeserializeOwned>(
         if let Some(memberships) = &mut predecessor_memberships {
             memberships.sealed_conditions = crate::sealed_predicates::sealed_conditions(&value);
         }
-        let populations = rewrite_populations(&mut value);
+        let populations = take_populations(&mut value);
         let predicates = rewrite_sources(&mut value) || !populations.is_empty();
         if let Some(memberships) = &mut predecessor_memberships {
             memberships.legacy_populations = populations;

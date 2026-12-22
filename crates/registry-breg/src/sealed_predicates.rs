@@ -12,8 +12,8 @@
 //! Every function leaves a value it does not recognize as it is, and the typed
 //! decode that follows refuses it.
 
-#[cfg(feature = "runtime")]
 use std::collections::BTreeMap;
+#[cfg(any(feature = "runtime", feature = "tooling"))]
 use std::collections::BTreeSet;
 
 use registry_platform_predicate::PredicateExpr;
@@ -27,7 +27,7 @@ use crate::logical_names::default_api_name;
 type Members = Map<String, Value>;
 
 /// Rewrite the conditions in one sealed project or module document, before its
-/// typed decode. Returns whether any was rewritten. [`rewrite_populations`]
+/// typed decode. Returns whether any was rewritten. [`take_populations`]
 /// covers the statistical datasets.
 pub(crate) fn rewrite_sources(document: &mut Value) -> bool {
     let mut rewritten = false;
@@ -96,7 +96,7 @@ pub(crate) fn sealed_conditions(document: &Value) -> BTreeMap<String, Value> {
 
 /// Put the conditions of [`sealed_conditions`] back into the serialization of
 /// the rewritten module. `None` when the module no longer holds one of them.
-#[cfg(feature = "tooling")]
+#[cfg(all(feature = "tooling", feature = "runtime"))]
 pub(crate) fn restore_sealed_conditions(
     module: &mut Value,
     sealed: &BTreeMap<String, Value>,
@@ -157,13 +157,14 @@ fn sealed_guard(guard: &Value) -> Value {
     sealed
 }
 
-/// Name the fields of the rewritten `datasets` by ID. The API name a field
-/// answers to is declared wherever the field is, in the project or a module.
+/// Put the `populations` of [`take_populations`] back in the decoded project,
+/// naming their fields by ID. The API name a field answers to is declared
+/// wherever the field is, in the project or a module.
 #[cfg(feature = "runtime")]
 pub(crate) fn resolve_population_fields(
     project: &mut RegistryProject,
     modules: &[RegistryModule],
-    datasets: &BTreeSet<String>,
+    populations: &BTreeMap<String, PredicateExpr>,
 ) {
     let mut api_names = BTreeMap::<&str, BTreeMap<String, String>>::new();
     let entities = project
@@ -188,34 +189,37 @@ pub(crate) fn resolve_population_fields(
             }));
     }
     for dataset in &mut project.statistical_datasets {
-        if !datasets.contains(dataset.id.as_str()) {
+        let Some(population) = populations.get(dataset.id.as_str()) else {
             continue;
-        }
+        };
+        dataset.population.clone_from(population);
         if let Some(names) = api_names.get(dataset.record_type.as_str()) {
             rename_subjects(&mut dataset.population, names);
         }
     }
 }
 
-/// Rewrite the statistical dataset populations in a sealed project document.
-/// Returns the IDs of the datasets that carried filter text.
+/// Take the statistical dataset populations written as filter text out of a
+/// sealed project document, by dataset ID.
 ///
-/// Filter text names fields by API name. The rewritten predicate still does,
-/// because a module can declare the field: [`resolve_population_fields`]
-/// finishes it once every source is read.
-pub(crate) fn rewrite_populations(document: &mut Value) -> BTreeSet<String> {
+/// v0.60.x accepted the string functions of `$filter` in a population. The
+/// typed decode refuses them, as it must for an authored project, so each text
+/// leaves an empty predicate behind and [`resolve_population_fields`] puts the
+/// parsed one back. It also names the fields by ID there, because filter text
+/// uses API names and a module can declare the field.
+pub(crate) fn take_populations(document: &mut Value) -> BTreeMap<String, PredicateExpr> {
     let Some(datasets) = document
         .get_mut("statisticalDatasets")
         .and_then(Value::as_object_mut)
     else {
-        return BTreeSet::new();
+        return BTreeMap::new();
     };
     datasets
         .iter_mut()
         .filter_map(|(id, dataset)| {
             let population = population_predicate(dataset.get("population")?.as_str()?)?;
-            dataset["population"] = json!(population);
-            Some(id.clone())
+            dataset["population"] = json!(PredicateExpr::AllOf(Vec::new()));
+            Some((id.clone(), population))
         })
         .collect()
 }

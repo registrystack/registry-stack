@@ -172,6 +172,72 @@ fn a_v060_seal_with_retired_conditions_rehearses_and_is_never_served() {
     assert!(load_package(&fixture("package"), &PRODUCTION).is_err());
 }
 
+/// v0.60.x accepted the string functions of `$filter` in a population, which
+/// an authored project of this release cannot write.
+#[test]
+fn a_v060_seal_whose_populations_search_text_plans_an_upgrade() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/v0.60.0-text-population-predecessor/package");
+    let predecessor = load_predecessor_package(&root, &PRODUCTION)
+        .expect("the v0.60.0 package loads as a predecessor");
+    let archived = predecessor.migration_baseline();
+    let population =
+        |id: &str| serde_json::to_value(&archived.statistical_datasets[id].population).unwrap();
+    assert_eq!(
+        population("northern-grants"),
+        json!({"allOf": [
+            {"field": "area-code", "startswith": "N-"},
+            {"field": "budget", "lessThan": "99999999999999999999"},
+        ]})
+    );
+    assert_eq!(
+        population("renewed-grants"),
+        json!({"anyOf": [
+            {"not": {"field": "remarks", "contains": "refused"}},
+            {"field": "remarks", "contains": "renewed"},
+        ]})
+    );
+    // The manifest of the successor embeds this model and is read again when
+    // the successor is served.
+    let embedded = serde_json::to_value(archived).unwrap();
+    assert_eq!(
+        &serde_json::from_value::<CompiledRegistryMigrationBaseline>(embedded).unwrap(),
+        archived
+    );
+    let (_, rehearsed) = load_predecessor_rehearsal_baseline(&root, &PRODUCTION)
+        .expect("the archived sources rehearse");
+    assert_eq!(
+        rehearsed.statistical_datasets(),
+        &archived.statistical_datasets
+    );
+
+    let source = fs::read_to_string(root.join("source/registry.yaml")).unwrap();
+    let authored = source
+        .replace(
+            "population: startswith(areaCode, 'N-') and budget lt 99999999999999999999",
+            "population: {field: area-code, startswith: N-}",
+        )
+        .replace(
+            "population: not (contains(remarks, 'refused')) or contains(remarks, 'renewed')",
+            "population: {field: remarks, contains: renewed}",
+        );
+    assert_ne!(source, authored);
+    let failure = crate::contract::parse_project_yaml(authored.as_bytes())
+        .expect_err("an authored population cannot search text");
+    let refused = failure
+        .diagnostics()
+        .iter()
+        .map(|diagnostic| (diagnostic.code.as_str(), diagnostic.path.as_str()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        refused,
+        [(
+            "config.invalid-value",
+            "project.statisticalDatasets.northern-grants.population"
+        )]
+    );
+}
+
 #[test]
 fn a_project_that_writes_the_retired_conditions_is_still_refused() {
     let source = fs::read(fixture("package/source/registry.yaml")).unwrap();
