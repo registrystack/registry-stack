@@ -6967,6 +6967,13 @@ fn data_lifecycle_failure(
             DiagnosticArtifact::DataOperation,
             SuggestedAction::VerifyDataCheckpoint,
         ),
+        DataLifecycleError::ImportProposalRequired => (
+            format!("{prefix}.ingestion-run.proposal-required"),
+            "ingestionRun",
+            "the ingestion run was refused because the Record type's mutationPolicy sends this operation to a Proposal; load new Records with a profile that grants import while an import authority is open, and change existing Records through a Proposal",
+            DiagnosticArtifact::DataOperation,
+            SuggestedAction::CorrectDataBinding,
+        ),
         DataLifecycleError::IngestionRunNotFound => (
             format!("{prefix}.ingestion-run.not-found"),
             "ingestionRun",
@@ -19459,6 +19466,11 @@ mod tests {
                 },
                 "data.import.ingestion-run.precondition-failed",
                 "precondition",
+            ),
+            (
+                DataLifecycleError::ImportProposalRequired,
+                "data.import.ingestion-run.proposal-required",
+                "a profile that grants import",
             ),
         ] {
             let report =

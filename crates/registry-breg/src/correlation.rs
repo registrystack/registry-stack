@@ -138,6 +138,9 @@ pub(crate) struct PublicProblem {
     /// The sorted access profile identifiers that admitted the token on an
     /// ambiguous route.
     access_profiles: Option<Vec<String>>,
+    /// The sorted Actions the caller may start instead of a write that needs a
+    /// Proposal.
+    actions: Option<Vec<String>>,
 }
 
 /// Build one value-free public problem. The boundary replaces this provisional
@@ -169,6 +172,7 @@ pub(crate) fn problem_response(
         statistical_message: None,
         required_filters: None,
         access_profiles: None,
+        actions: None,
     };
     let mut response = Problem::new(&type_uri, title, status)
         .detail(detail)
@@ -222,6 +226,7 @@ pub(crate) fn problem_response_with_field_path(
         statistical_message: None,
         required_filters: None,
         access_profiles: None,
+        actions: None,
     };
     let mut response = Problem::new(&type_uri, title, status)
         .detail(detail)
@@ -418,6 +423,24 @@ pub(crate) fn ambiguous_access_profile_response(access_profiles: Vec<String>) ->
     response
 }
 
+/// Answer 409 `mutation.proposal-required` when mutation policy sends a direct
+/// write to a Proposal. `actions` names only Actions the caller may start.
+pub(crate) fn proposal_required_response(actions: Vec<String>) -> Response {
+    let code = crate::problem::ProblemCode::MutationProposalRequired;
+    let mut response = problem_response(
+        StatusCode::CONFLICT,
+        code.title(),
+        code.description(),
+        code.code(),
+    );
+    response
+        .extensions_mut()
+        .get_mut::<PublicProblem>()
+        .expect("problem response carries public metadata")
+        .actions = Some(actions);
+    response
+}
+
 /// Observe a router that is not already owned by an outer correlation layer.
 /// Nested use is deliberately idempotent so the production timeout wrapper
 /// and focused test routers share one request ID and emit one log record.
@@ -540,6 +563,9 @@ pub(crate) fn finish_response(
                 "accessProfiles".to_owned(),
                 serde_json::json!(access_profiles),
             );
+        }
+        if let Some(actions) = &problem.actions {
+            object.insert("actions".to_owned(), serde_json::json!(actions));
         }
         if let Some((at_field, not_after_field)) = &problem.timer_window_fields {
             object.insert("atField".to_owned(), Value::String(at_field.clone()));

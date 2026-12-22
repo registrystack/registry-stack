@@ -164,6 +164,32 @@ pub(super) fn metadata(
         .collect()
 }
 
+/// The Proposal Actions that perform `operation` on this Record type and that
+/// the caller may start. They come from the discovery behind [`metadata`], so
+/// the list names no Action the caller's own metadata omits, and no Record is
+/// read to build it.
+pub(super) fn startable_for(
+    service: &HttpService,
+    claims: &VerifiedRequestClaims,
+    entity_id: &str,
+    operation: Operation,
+) -> Vec<String> {
+    let options = QueryOptions::default();
+    let mut actions = discover_actions(service, claims, &options, valid_action_grant)
+        .into_iter()
+        .filter(|surface| {
+            surface.route.kind == ActionRouteKind::Invoke
+                && surface.action.execution.is_proposal()
+                && surface.action.effects.iter().any(|effect| {
+                    effect.target.entity_id == entity_id && effect.operation == operation
+                })
+        })
+        .map(|surface| surface.action.id.clone())
+        .collect::<Vec<_>>();
+    actions.sort_unstable();
+    actions
+}
+
 fn ordinary_action_grant(grant: &CompiledActionPermission) -> bool {
     grant.acting_for.is_none()
 }

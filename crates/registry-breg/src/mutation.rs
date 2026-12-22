@@ -2755,6 +2755,11 @@ pub enum MutationError {
         at_field: String,
         not_after_field: String,
     },
+    /// The Record type's mutation policy sends this operation to a Proposal.
+    /// Policy alone decides it, so the refusal says nothing about the Record
+    /// the write names. A batch reports the operation of the refused item.
+    #[error("the Record type requires a Proposal for this change")]
+    ProposalRequired { operation: Operation },
     #[error("mutation is outside the caller's authorized record boundary")]
     AuthorizationRefused(registry_platform_authcommon::FailedCheck),
     /// A direct create or patch produced a row outside the selected access
@@ -2957,6 +2962,7 @@ impl MutationError {
             | Self::ActingForNotApplicable
             | Self::InvalidRequestAt(_)
             | Self::InvalidTimerWindow { .. }
+            | Self::ProposalRequired { .. }
             | Self::PreconditionFailed
             | Self::MembershipPreconditionFailed
             | Self::MembershipKeyDrift
@@ -3385,7 +3391,9 @@ async fn apply_current_row(
                     && request.plan.route.operation == Operation::Create)
         })
     {
-        return Err(MutationError::InvalidRequest);
+        return Err(MutationError::ProposalRequired {
+            operation: request.plan.route.operation,
+        });
     }
     match request.plan.route.operation {
         Operation::Create => {

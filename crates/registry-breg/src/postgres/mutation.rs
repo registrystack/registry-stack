@@ -158,6 +158,11 @@ pub enum IngestionServiceError {
         at_field: String,
         not_after_field: String,
     },
+    /// The Record type's mutation policy sends the chunk's operation to a
+    /// Proposal.
+    ProposalRequired {
+        operation: crate::contract::Operation,
+    },
     PreconditionFailed,
     ActingForNotHeld,
     NotFound,
@@ -2223,6 +2228,10 @@ impl PostgresRecordMutationService {
                     MutationError::InvalidRequestAt(location) => (
                         IngestionAttemptOutcome::InvalidItem,
                         Some(IngestionServiceError::RequestInvalidAt(location)),
+                    ),
+                    MutationError::ProposalRequired { operation } => (
+                        IngestionAttemptOutcome::Refused,
+                        Some(IngestionServiceError::ProposalRequired { operation }),
                     ),
                     MutationError::MembershipPreconditionFailed
                     | MutationError::MembershipWriteOutsideBoundary => {

@@ -397,3 +397,5 @@ traceability:
   - {id: BREG-SEC-316, state: enforced, negativeId: BREG-NEG-316, negativeTest: {path: crates/registry-breg/tests/postgres_proposal_recovery_permissions.rs, name: without_a_verified_predecessor_a_moved_revision_still_blocks}}
   - {"id": "BREG-SEC-320", "state": "enforced", "negativeId": "BREG-NEG-320", "negativeTest": {"path": "crates/registry-breg/tests/support/review_go_live.rs", "name": "operator_cancel_refuses_an_unblocked_or_draft_proposal_and_changes_nothing"}}
   # Operator cancellation proofs: crates/registry-breg/tests/support/review_go_live.rs::operator_cancels_a_package_blocked_proposal_from_stored_state and operator_cancels_a_blocked_proposal_whose_action_left_the_active_package
+  - {id: BREG-SEC-326, state: enforced, negativeId: BREG-NEG-326, negativeTest: {path: crates/registry-breg/tests/postgres_proposal_security.rs, name: a_governed_direct_write_refusal_does_not_reveal_whether_the_record_exists}}
+  # Action list proof: crates/registry-breg/tests/postgres_proposal_security.rs::a_governed_direct_write_names_only_the_actions_its_caller_may_start

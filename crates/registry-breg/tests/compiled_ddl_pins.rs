@@ -189,6 +189,9 @@
 //! input's `pattern` joins the Action definition fingerprint only when it is
 //! declared, and no fixture here declares one, so DDL digests and Action
 //! definition fingerprints stay fixed.
+//! The `mutation.proposal-required` code and its `actions` member in the shared
+//! OpenAPI Problem schema likewise move all four compiled artifact revisions
+//! only.
 
 use registry_breg::compiler::{compile_project, compile_project_with_assets, CompileProfile};
 use registry_breg::contract::{parse_module_yaml, parse_project_yaml};
@@ -222,7 +225,7 @@ const FIXTURES: &[Fixture] = &[
             "../../../products/breg/fixtures/asset-registration-actions/modules/asset-registration-actions-core/module.yaml"
         )),
         ddl_sha256: "1686684e16ddb9356d96eb1c423198c12b86a62a7aad2a77aeca52c87721f777",
-        revision: "sha256:623c9a04b4e0c724af7a5e3024226285b4441504890a2133a85019518d7feee4",
+        revision: "sha256:021d4769a79bf43b37957217bd65214557035190e3c850a2c6c2377bb6620009",
     },
     Fixture {
         name: "facility-registry-actions",
@@ -233,7 +236,7 @@ const FIXTURES: &[Fixture] = &[
             "../../../products/breg/fixtures/facility-registry-actions/modules/facility-registry-actions-core/module.yaml"
         )),
         ddl_sha256: "17ef9a0e4055b18060957ba9bc285251dda8b62192ee7c508aaa6b84bca8445d",
-        revision: "sha256:51c4a0aaf2d9f3d70cf60e275901027d55377296f5b51183d5d7c2c79de76047",
+        revision: "sha256:a839468e89e1f1357595aaaa09d416e391ec3cf7106a0db3d0311a17a1dd1b59",
     },
     Fixture {
         name: "household-contact-actions",
@@ -244,7 +247,7 @@ const FIXTURES: &[Fixture] = &[
             "../../../products/breg/fixtures/household-contact-actions/modules/household-contact-actions-core/module.yaml"
         )),
         ddl_sha256: "b26399ef0490f27519a5779d4f0be202474978cd0d041fb53b73992498e8822d",
-        revision: "sha256:848f7ad456275f92ceb5f82ff7d5697b0c799ee987efa7cc01f1abe986eaba3c",
+        revision: "sha256:4579284c61278d90c1f951be1f2f36363c59493718295a9cdc4b8e6648cc867c",
     },
 ];
 
