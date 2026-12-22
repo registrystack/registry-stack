@@ -4702,7 +4702,7 @@
         "type": "object"
       },
       "ReviewPolicyClosureFormat": {
-        "description": "The form a review policy closure is stored in, named inside the closure.\n\nThis is the one list of forms this release reads. A change that adds a\nmember, or changes what one means, adds a variant here and moves\n[`Self::CURRENT`] to it. Earlier variants stay, because an open review keeps\nthe closure it was accepted under. A review whose closure names a form\noutside this list is blocked, never read as one of these.\n\nThe name also heads the digest preimage, so a closure cannot be relabelled\nas another form without changing its digest.",
+        "description": "The form a review policy closure is stored in, named inside the closure.\n\nThis is the one list of forms this release reads. A change that adds a\nmember, or changes what one means, adds a variant here and moves\n[`Self::CURRENT`] to it. Earlier variants stay, because an open review keeps\nthe closure it was accepted under. A review whose closure names a form\noutside this list is blocked, never read as one of these.\n\nCasework lists, shows and cancels even a review it cannot run by reading\n`identity`, `stages`, `outcomes`, `context` and `retention` from the stored\ndocument, so a new form keeps those members where they are.\n\nThe name also heads the digest preimage, so a closure cannot be relabelled\nas another form without changing its digest.",
         "oneOf": [
           {
             "const": "registry-casework-review-policy/v1",
