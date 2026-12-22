@@ -1782,8 +1782,8 @@ mod tests {
     }
 
     #[test]
-    fn checked_session_review_uses_the_25_route_contract_and_authored_actor_route() {
-        assert_eq!(source_pair_routes().len(), 25);
+    fn checked_session_review_uses_the_30_route_contract_and_authored_actor_route() {
+        assert_eq!(source_pair_routes().len(), 30);
         let mut input = polling_input(1000, 50);
         input.plan.products.push(plan::ProductPlan {
             id: None,
