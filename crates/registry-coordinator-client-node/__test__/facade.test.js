@@ -220,7 +220,7 @@ test('inspect preserves open follow-up and reminder history without extra source
   const followUp = {
     office: 'permits', work: 'Check the original request', resolution: 'source-confirmation-required',
     recordedAt: STATUS.deadlineAt, resolvedAt: null, requestLink: 'https://casework.example.invalid/requests/42',
-    continuation: '7b7d2950-da90-493d-80fa-6f6ed2c7fa90', noticeRequired: true,
+    continuation: '7b7d2950-da90-493d-80fa-6f6ed2c7fa90', noticeRequired: true, requestMayBeOpen: true,
   };
   const reminder = { step: 'await-review', visit: 1, state: 'unknown', recordedAt: '2026-10-10T01:30:00Z' };
   const document = {

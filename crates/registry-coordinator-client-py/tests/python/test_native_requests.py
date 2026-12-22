@@ -393,6 +393,7 @@ class NativeRequestTests(unittest.TestCase):
             "recordedAt": STATUS["deadlineAt"], "resolvedAt": None,
             "requestLink": "https://casework.example.invalid/requests/one",
             "continuation": "7b7d2950-da90-493d-80fa-6f6ed2c7fa90", "noticeRequired": True,
+            "requestMayBeOpen": True,
         }
         reminder = {"step": "notify", "visit": 1, "state": "unknown", "recordedAt": STATUS["admittedAt"]}
         document = {

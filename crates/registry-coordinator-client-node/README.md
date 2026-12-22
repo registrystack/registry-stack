@@ -42,7 +42,9 @@ For a late decision, `followUp.continuation` gives the linked run ID when availa
 The original run stays closed. If the linked run reports `recovery.nextAction` as
 `reconcile`, check the original receipt with `reconcile`. Never retry that write.
 If `followUp.noticeRequired` is true, the receipt
-arrived late and the office must record the outcome and notice. Optional `reminders`
+arrived late and the office must record the outcome and notice.
+If `followUp.requestMayBeOpen` is true, a withdrawal was never confirmed: the office looks
+in Casework whether the request is still open before it closes the work. Optional `reminders`
 record the state for each wait visit. Messaging acceptance does not confirm delivery.
 Coordinator keeps original inputs, raw product responses and prepared requests in protected custody.
 The reviewed Workflow declares any terminal output projection.

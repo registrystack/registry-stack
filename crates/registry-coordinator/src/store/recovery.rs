@@ -907,6 +907,21 @@ impl Store {
         .await?;
         Ok(())
     }
+    /// End a held step whose run limit has passed: nothing else reaches it, so
+    /// a cancel makes the handover that the limit makes for a running case.
+    async fn expire_held(
+        &self,
+        tx: &Transaction<'_>,
+        run: Uuid,
+        step: &str,
+        code: &str,
+        snapshot: &Value,
+    ) -> std::result::Result<(), DispatchError> {
+        tx.execute(&format!("UPDATE {}.runs SET cancel_requested=true,state='expired',failure_code=$2,failure_path=NULL,completed_at=clock_timestamp() WHERE run_id=$1",self.namespace),&[&run,&code]).await?;
+        self.settle_unsent(tx, run).await?;
+        self.deadline_handover(tx, run, step, snapshot).await?;
+        self.end_waits(tx, run, step, false).await
+    }
     /// Stop further progression. An in-flight effect remains uncertain until an
     /// authoritative receipt is observed. Cancellation never undoes a product effect.
     pub async fn cancel_owned(
@@ -939,7 +954,8 @@ impl Store {
                                 ),
                                 r.workflow_id,
                                 r.cancel_requested,r.outputs,
-                                EXISTS(SELECT 1 FROM {0}.run_work w WHERE w.run_id=j.run_id AND w.visit=0)
+                                EXISTS(SELECT 1 FROM {0}.run_work w WHERE w.run_id=j.run_id AND w.visit=0),
+                                j.failure_code
                          FROM {0}.jobs j
                          JOIN {0}.runs r ON r.run_id=j.run_id AND r.step=j.step
                          WHERE j.run_id=$1
@@ -981,6 +997,25 @@ impl Store {
                 None if waiting => return Err(unavailable("active wait has no snapshot")),
                 _ => None,
             };
+            let overdue_hold=!matches!(state.as_str(),"pending"|"leased") && !row.get::<_,bool>(4)
+                && tx.query_one(&format!("SELECT deadline_at<=clock_timestamp() FROM {}.runs WHERE run_id=$1",self.namespace),&[&run]).await.map_err(unavailable)?.get::<_,bool>(0);
+            // Whatever held a withdrawal, and whichever route led to it, this
+            // run will not learn more. Its code then says that the request may
+            // still be open, so the call no longer has to. A result that
+            // Casework no longer keeps proves that the request has ended.
+            if let Some(sealed)=snapshot.as_ref().filter(|_|overdue_hold && definition.as_deref().is_some_and(|definition|definition.workflow.withdraws(&step).is_some())) {
+                let code=if row.get::<_,Option<&str>>(12)==Some(RESULT_EXPIRED) {
+                    "deadline-reached"
+                } else {
+                    tx.execute(&format!("UPDATE {}.jobs SET uncertain=false,failure_code=$3,failure_path=NULL,hold_detail=NULL WHERE run_id=$1 AND step=$2",self.namespace),&[&run,&step,&WITHDRAWAL_UNCONFIRMED]).await.map_err(unavailable)?;
+                    WITHDRAWAL_UNCONFIRMED
+                };
+                self.expire_held(&tx,run,&step,code,sealed).await.map_err(unavailable)?;
+                tx.commit().await.map_err(unavailable)?;
+                drop(client);
+                self.metrics.record_run_finished(RunOutcome::Expired);
+                return self.status(run).await;
+            }
             if row.get::<_,bool>(6) {
                 tx.commit().await.map_err(unavailable)?;
                 drop(client);
@@ -1031,17 +1066,10 @@ impl Store {
                 let StoredOutputs {outputs,review_ids,..}=self.open_value(run,"outputs","",&row.get::<_,Value>(10)).map_err(unavailable)?;
                 let in_flight=(uncertain||state=="leased").then_some(step.as_str());
                 if definition.workflow.cancel_leaves_review_open(in_flight,&outputs,&review_ids) {
-                    // Nothing else reaches held work once the run deadline has
-                    // passed, so cancel then makes that same handover.
-                    let overdue_hold=!matches!(state.as_str(),"pending"|"leased") && !row.get::<_,bool>(4)
-                        && tx.query_one(&format!("SELECT deadline_at<=clock_timestamp() FROM {}.runs WHERE run_id=$1",self.namespace),&[&run]).await.map_err(unavailable)?.get::<_,bool>(0);
-                    if !overdue_hold {
+                    let Some(sealed)=snapshot.as_ref().filter(|_|overdue_hold) else {
                         return Err(refused("cancel-refused","a review may still be open and no onCancel route withdraws it"));
-                    }
-                    tx.execute(&format!("UPDATE {}.runs SET cancel_requested=true,state='expired',failure_code='deadline-reached',failure_path=NULL,completed_at=clock_timestamp() WHERE run_id=$1",self.namespace),&[&run]).await.map_err(unavailable)?;
-                    self.settle_unsent(&tx,run).await.map_err(unavailable)?;
-                    self.record_handover(&tx,run,&step,definition.workflow.deadline_follow_up.as_ref()).await.map_err(unavailable)?;
-                    self.end_waits(&tx,run,&step,false).await.map_err(unavailable)?;
+                    };
+                    self.expire_held(&tx,run,&step,"deadline-reached",sealed).await.map_err(unavailable)?;
                     tx.commit().await.map_err(unavailable)?;
                     drop(client);
                     self.metrics.record_run_finished(RunOutcome::Expired);

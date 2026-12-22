@@ -66,9 +66,12 @@ fn inspection_preserves_each_reminder_and_the_offices_independent_work() {
     notice_only["followUp"]["noticeRequired"] = json!(true);
     let mut linked = inspection_with_work();
     linked["followUp"]["noticeRequired"] = json!(false);
+    let mut unconfirmed = ordinary.clone();
+    unconfirmed["followUp"]["requestMayBeOpen"] = json!(true);
     for original in [
         inspection(),
         ordinary,
+        unconfirmed,
         notice_only,
         linked,
         inspection_with_work(),
@@ -90,10 +93,13 @@ fn inspection_preserves_each_reminder_and_the_offices_independent_work() {
         ("/followUp/continuation", json!(Uuid::nil())),
         ("/followUp/noticeRequired", json!(null)),
         ("/followUp/noticeRequired", json!("true")),
+        ("/followUp/requestMayBeOpen", json!(null)),
+        ("/followUp/requestMayBeOpen", json!("true")),
         ("/recovery/nextAction", json!(null)),
         ("/recovery/nextAction", json!("resend")),
     ] {
         let mut data = inspection_with_work();
+        data["followUp"]["requestMayBeOpen"] = json!(true);
         *data.pointer_mut(key).unwrap() = bad;
         assert!(
             serde_json::from_value::<RunInspection>(data).is_err(),
@@ -1190,6 +1196,7 @@ fn resolved_handover() -> Value {
     data["followUp"]["resolvedAt"] = json!("2026-10-10T12:03:00Z");
     data["followUp"]["resolvedBy"] = json!("person");
     data["followUp"]["noticeRequired"] = json!(false);
+    data["followUp"]["requestMayBeOpen"] = json!(false);
     data["reminders"][0]["state"] = json!("accepted");
     data
 }

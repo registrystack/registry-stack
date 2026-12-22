@@ -9,7 +9,7 @@ use crate::{
         AdapterSet, AttemptCaller, CallOutcome, CallRequest, CompletionObservation, SubmitFailure,
     },
     store::{
-        Detail, FrozenCommand, Job, RunSnapshot, Store, RETRY_MAXIMUM_DELAY,
+        Detail, FrozenCommand, Job, RunSnapshot, Store, RESULT_EXPIRED, RETRY_MAXIMUM_DELAY,
         WAIT_READ_SPACING_SECONDS,
     },
     CoordinatorError, Result,
@@ -203,9 +203,7 @@ fn call_result_with_failure(
         }
         // Casework no longer keeps the result of a request that has ended.
         // Only a person can find out how it ended.
-        CallOutcome::Refused { code } if code == "review-result-expired" => {
-            held("review-result-expired")
-        }
+        CallOutcome::Refused { code } if code == RESULT_EXPIRED => held(RESULT_EXPIRED),
         // Two records in force on one date is a fault in the register, not in
         // the run. Retrying cannot clear it and failing the run would hide it,
         // so the run is held for a person to correct the register.
@@ -637,11 +635,12 @@ impl Worker {
                 else {
                     return Ok(held("protected-state-invalid"));
                 };
-                if !self
+                if self
                     .store
                     .before_io(job, false)
                     .await
                     .map_err(|_| DispatchError::Unavailable)?
+                    .is_some()
                 {
                     return Ok(failed("deadline-reached", false));
                 }
@@ -1080,11 +1079,12 @@ impl Worker {
                         // but must never dispatch a mutation or model evaluation.
                         // A crash here can prepare
                         // again because no external effect has been dispatched.
-                        if !self
+                        if self
                             .store
                             .before_io(job, false)
                             .await
                             .map_err(|_| DispatchError::Unavailable)?
+                            .is_some()
                         {
                             return Ok(failed("deadline-reached", job.job.uncertain));
                         }
@@ -1297,14 +1297,14 @@ impl Worker {
                 }
                 let withdraws =
                     request.operation == crate::protocol::Operation::CancelReviewRequest;
-                if !self
+                if let Some(reason) = self
                     .store
                     .before_io(job, request.operation.has_dispatch_risk())
                     .await
                     .map_err(|_| DispatchError::Unavailable)?
                 {
                     if withdraws {
-                        return Ok(withdraw_later("deadline-reached", job.job.uncertain));
+                        return Ok(withdraw_later(reason, job.job.uncertain));
                     }
                     return Ok(failed("deadline-reached", job.job.uncertain));
                 }
@@ -1461,6 +1461,18 @@ impl Worker {
                         if sent.detail.recovery_hold {
                             return Ok(failed("invalid-response", true));
                         }
+                        // Casework never shows an expired result at the wait,
+                        // but it repeats its first reply to a withdrawal.
+                        let now = self
+                            .store
+                            .database_now()
+                            .await
+                            .map_err(|_| DispatchError::Unavailable)?;
+                        if !crate::definition::parse_timestamp(&answer["availableUntil"])
+                            .is_ok_and(|until| until > now)
+                        {
+                            return Ok(held(RESULT_EXPIRED));
+                        }
                         sent.detail.result_of = Some(wait.clone());
                         return Ok(sent);
                     }
@@ -1483,7 +1495,7 @@ impl Worker {
                             use crate::definition::RevisionObservation;
                             let read_finished = self
                                 .store
-                                .revision_read_finished_at()
+                                .database_now()
                                 .await
                                 .map_err(|_| DispatchError::Unavailable)?;
                             // The case follows its own clock either way. Only
@@ -1619,6 +1631,10 @@ impl DispatchTransport for Worker {
 #[cfg(all(test, feature = "postgres-test"))]
 #[path = "../tests/support/leased_wait_deadline.rs"]
 mod leased_wait_deadline_tests;
+
+#[cfg(all(test, feature = "postgres-test"))]
+#[path = "../tests/support/leased_withdrawal.rs"]
+mod leased_withdrawal_tests;
 
 #[cfg(test)]
 mod tests {

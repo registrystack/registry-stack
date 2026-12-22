@@ -611,24 +611,48 @@ To see that a withdrawal keeps failing:
 
 The last attempt starts 30 seconds before the run deadline.
 If Casework has not confirmed by the deadline, the run ends as `expired` with `failureCode: withdrawal-unconfirmed`, and `effects` lists the withdrawal as `unknown`.
-Nobody knows then whether the request is closed. The `deadlineFollowUp` office gets the duty: open the request in Casework, and close it there if it is still open.
+Nobody knows then whether the request is closed. The `deadlineFollowUp` office gets the duty, and `followUp.requestMayBeOpen` is `true` until someone closes it.
+Before the office closes the duty, it looks in Casework whether the request is still open, and closes it there if it is.
 
-Some replies are not repeated and hold the run in `attention`:
+Some replies are not repeated. They hold the run in `attention` or `failed`, and `coordinator_withdrawals_unconfirmed` does not count them:
 
-- `review-result-expired`: the request had ended, and Casework no longer keeps its result. Ask the office how it ended.
-- `invalid-response`: the reply is not a valid answer to this request. Check the connection before you use `retry-same`.
+| `failureCode` | What happened | What to do before the run deadline |
+|---|---|---|
+| `credential-refused`, `product-forbidden` | Casework refused the service identity | Restore its access, then use `retry-same` |
+| `product-not-found` | Casework does not know the request | Check the connection, and whether Casework was restored from a backup |
+| `receipt-expired` | Casework no longer keeps its first reply to this key | Look in Casework how the request stands |
+| `invalid-response` | The reply is not a valid answer to this request | Check the connection, then use `retry-same` |
+| `review-result-expired` | The request had ended, and Casework no longer keeps its result | Ask the office how it ended. A retry gets the same reply |
 
-An operator can cancel while the withdrawal repeats:
+Use `retry-same` only if [inspection allows it](#recover-a-run).
+Other codes can also hold the run, for example `invalid-command`. Treat them the same way.
 
-- With `deadlineFollowUp`, the cancel answers `run.cancel-refused` and the withdrawal goes on, because the request may still be open. Restore the connection to Casework: the next attempt then settles the case. You can also leave the run alone. At the run deadline, the named office gets the duty to check the request.
+The run deadline alone does not end a held run. After the run deadline, cancel the run.
+It then ends as `expired` with `withdrawal-unconfirmed`, and the office gets the duty with `requestMayBeOpen`.
+After `review-result-expired` it ends with `deadline-reached` instead, because that request is closed.
+The office can then close the duty, and retention can erase the case.
+
+Plan for a long outage of Casework:
+
+- A worker sends one call at a time, and one attempt can take 10 seconds. If Casework hangs, about 70 repeating withdrawals fill one worker, and other cases wait. Alert on `coordinator_oldest_due_age_seconds` too.
+- Each attempt writes two audit records. At the longest pause that is about 260 records for each case and day.
+- One withdrawal is sent at most 32,767 times. At the longest pause that is about eight months, so a run with a longer deadline can stop repeating before it.
+
+An operator can also cancel before the run deadline, while the withdrawal repeats or is held:
+
+- With `deadlineFollowUp`, the cancel answers `run.cancel-refused` and changes nothing, because the request may still be open. A withdrawal that repeats goes on. Restore the connection to Casework: the next attempt then settles the case. You can also leave the run alone. At the run deadline, the named office gets the duty to check the request.
 - After an `onCancel` route, the withdrawal already belongs to the cancel, and a second cancel changes nothing.
-- Without either, the run is held in `attention` and nothing is sent again. At the run deadline it ends as `withdrawal-unconfirmed`. Check the request in Casework yourself, because no office is named.
+- Without either, the run is held in `attention` and nothing is sent again. Cancel it again after the run deadline to end it. Check the request in Casework yourself, because no office is named.
 
 {/* Evidence: crates/registry-coordinator/src/store.rs withdrawal_policy, WITHDRAWAL_MAXIMUM_DELAY, WITHDRAWAL_LAST_ATTEMPT_SECONDS, WITHDRAWAL_UNCONFIRMED;
     crates/registry-coordinator/src/review.rs withdrawal_failure;
     crates/registry-coordinator/tests/review_wait_postgres.rs a_lost_reply_repeats_the_same_withdrawal_across_a_restart,
     a_withdrawal_that_keeps_failing_is_counted_until_it_is_confirmed, the_run_limit_and_not_the_pause_ends_an_unconfirmed_withdrawal,
-    an_operator_cancel_while_a_withdrawal_repeats_never_hides_the_open_request. */}
+    an_operator_cancel_while_a_withdrawal_repeats_never_hides_the_open_request,
+    a_held_withdrawal_can_always_be_ended_closed_and_erased, a_cancel_before_the_limit_does_not_block_the_one_after_it,
+    an_answer_that_expired_before_its_reply_arrived_is_held;
+    crates/registry-coordinator/src/store/recovery.rs cancel_owned, expire_held;
+    crates/registry-coordinator/src/store/continuity.rs request_may_be_open. */}
 
 ### External reads and commands
 

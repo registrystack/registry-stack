@@ -85,6 +85,8 @@ available. The original run stays closed. If the linked run reports
 `recovery.get("nextAction") == "reconcile"`, check the original receipt with
 `client.reconcile`. Never retry that write. If `followUp.get("noticeRequired")`
 is true, the receipt arrived late and the office must record the outcome and notice.
+If `followUp.get("requestMayBeOpen")` is true, a withdrawal was never confirmed: the
+office looks in Casework whether the request is still open before it closes the work.
 Each reminder identifies the step and visit. Its state describes submission to
 Messaging. An accepted submission does not confirm delivery.
 

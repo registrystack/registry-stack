@@ -204,6 +204,7 @@ class FollowUpStatus(TypedDict):
     requestLink: NotRequired[str]
     continuation: NotRequired[RunId]
     noticeRequired: NotRequired[bool]
+    requestMayBeOpen: NotRequired[bool]
 
 ReminderState: TypeAlias = Literal["unknown", "accepted", "rejected"]
 

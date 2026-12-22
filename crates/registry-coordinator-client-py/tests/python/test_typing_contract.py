@@ -53,6 +53,7 @@ class TypingContractTests(unittest.TestCase):
             "office": "str", "work": "str", "resolution": "WorkResolution",
             "recordedAt": "Instant", "resolvedAt": "Instant | None", "resolvedBy": "NotRequired[ResolvedBy]", "requestLink": "NotRequired[str]",
             "continuation": "NotRequired[RunId]", "noticeRequired": "NotRequired[bool]",
+            "requestMayBeOpen": "NotRequired[bool]",
         })
         self.assertEqual(fields["ReminderStatus"], {
             "step": "str", "visit": "int", "state": "ReminderState", "recordedAt": "Instant",

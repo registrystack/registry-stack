@@ -80,7 +80,9 @@ including work on finished runs. Inspection can include `followUp` with the
 office, its task and resolution policy. A null `resolvedAt` means the work is
 open. For a late decision, `continuation` identifies the linked run if one
 exists. The original run stays closed. When `noticeRequired` is true, the
-office must record both the outcome and notice.
+office must record both the outcome and notice. When `requestMayBeOpen` is true,
+a withdrawal was never confirmed: the office looks in Casework whether the
+request is still open before it closes the work.
 Each entry in `reminders` identifies a wait and visit. An accepted
 submission says nothing about delivery or whether the office finished its work.
 The reviewed Workflow declares any terminal output projection.

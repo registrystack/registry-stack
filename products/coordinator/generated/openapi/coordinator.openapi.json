@@ -1207,6 +1207,10 @@
                 "format": "uri",
                 "type": "string"
               },
+              "requestMayBeOpen": {
+                "description": "The review request may still be open, because its withdrawal was never confirmed. Look in Casework before closing the work. Absent once the work is closed.",
+                "type": "boolean"
+              },
               "resolution": {
                 "enum": [
                   "source-confirmation-required",
