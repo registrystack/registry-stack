@@ -164,7 +164,7 @@ impl BregRules {
         for action in entries(&model["actions"]) {
             let proposal = &action["execution"]["proposal"];
             let mut rule = ActionRule {
-                guards: entries(&action["commitGuards"]).map(guard).collect(),
+                guards: entries(&action["commitGuards"]).flat_map(guard).collect(),
                 review: (proposal["review"]["type"] == "required")
                     .then(|| text(&proposal["review"], "authority", "required review"))
                     .transpose()?,
@@ -232,12 +232,15 @@ fn texts_of<'a>(value: &'a Value, member: &'a str) -> impl Iterator<Item = Strin
         .map(str::to_owned)
 }
 
-/// Names what a commit guard compares and never a value it compares with.
-fn guard(guard: &Value) -> String {
+/// Names each field a commit guard compares and never a value it compares with.
+fn guard(guard: &Value) -> Vec<String> {
     let record_type = guard["recordType"].as_str().unwrap_or_default();
-    match guard["field"].as_str() {
-        Some(field) if !field.is_empty() => format!("{record_type}.{field}"),
-        _ => format!("{record_type} revision"),
+    match guard["fieldTypes"].as_object() {
+        Some(fields) if !fields.is_empty() => fields
+            .keys()
+            .map(|field| format!("{record_type}.{field}"))
+            .collect(),
+        _ => vec![format!("{record_type} revision")],
     }
 }
 
@@ -348,8 +351,10 @@ impl Call {
         let granted = self.held && !self.profiles.is_disjoint(&rule.profiles);
         granted
             && self.expected.accepts(&[403, 404, 409, 412, 422], |code| {
-                !matches!(code, "profile.not-authorized" | "mutation.conflict")
-                    && !code.starts_with("idempotency.")
+                !matches!(
+                    code,
+                    "profile.not-authorized" | "mutation.conflict" | "field.rule-failed"
+                ) && !code.starts_with("idempotency.")
             })
     }
 }
