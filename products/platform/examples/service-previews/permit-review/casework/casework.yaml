@@ -44,6 +44,8 @@ reviewPolicies:
       - id: decide
         queue: permit-officers
         decidingProfiles: [permit-officer]
+        # The producer names no initiator, so Casework has nobody to exclude.
+        excludeInitiator: false
         requiredApprovals: 1
     retention:
       terminalRetentionDays: 90

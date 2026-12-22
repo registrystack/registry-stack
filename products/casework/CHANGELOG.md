@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- `caseworkctl check` warns with
+  `casework.review-policy.undeclared-initiator-exclusion` at each review stage
+  that leaves out `excludeInitiator`. Such a stage lets the person who asked
+  for a review decide it. Write `excludeInitiator: true` or, when that is
+  intended, `excludeInitiator: false`. Writing `false` keeps the policy digest.
+  With `true`, every producer of the policy needs a trusted initiator and must
+  name the initiator in each request. The runtime default is unchanged, and
+  the warning does not stop `caseworkctl package`.
+- `caseworkctl provider add` writes deployment paths into
+  `runtime.example.yaml` instead of directories of the machine it ran on. With
+  `--package-output`, `package.root` still names the directory you chose, and
+  the output says to replace it before you commit the file. The generated
+  `dev.yaml` now uses the issuer and subject of the producer that
+  `casework.yaml` trusts.
+- The human output of `caseworkctl provider add` says what each created file
+  is for, and which files a run with the Base Registry Engine (BReg) project
+  does not need.
 - BREAKING: `resubmission: resume-at-returning-stage` now resumes at the
   returning stage, and carries the earlier stages' approvals, only when every
   input the producer names as changed is in the policy's new `correctable`

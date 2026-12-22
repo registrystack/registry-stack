@@ -91,6 +91,7 @@ stages:
     publicProgressCode: final-validation
     queue: facility-addresses
     decidingProfiles: [supervisor]
+    excludeInitiator: true
     excludePreviousStageReviewers: true
     requiredApprovals: 1
 ```
