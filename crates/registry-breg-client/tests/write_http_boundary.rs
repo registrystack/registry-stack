@@ -2449,7 +2449,7 @@ fn problem_detail(code: BRegProblemCode) -> &'static str {
         Code::RequestInvalid => "The request is invalid.",
         Code::FieldRuleFailed => "A field rule was not satisfied.",
         Code::ProposalEvaluationContractRetired => {
-            "This submission was frozen under an earlier guard evaluation contract. Submit again to freeze it under the current contract."
+            "This submission was made before an upgrade that changed how guards are checked, so it can no longer be applied. File a new Proposal."
         }
         Code::RequestTimeout => "The request timed out.",
         Code::ResourceNotFound => "The requested resource was not found.",

@@ -576,7 +576,7 @@ impl BRegProblemCode {
             Self::PreconditionRequired => "The mutation precondition is required.",
             Self::ProfileNotAuthorized => "No access profile admits this caller for this request.",
             Self::ProposalEvaluationContractRetired => {
-                "This submission was frozen under an earlier guard evaluation contract. Submit again to freeze it under the current contract."
+                "This submission was made before an upgrade that changed how guards are checked, so it can no longer be applied. File a new Proposal."
             }
             Self::ProposalRejected => {
                 "The review rejected this Proposal, and a rejection is final. A review result of changes-requested is what lets a Proposal be revised for another attempt."
