@@ -413,6 +413,7 @@ pub fn activate_url_hook_destination(
 }
 
 struct PreparedUrlHookDestination<'a> {
+    binding_schema: &'a str,
     logical_id: &'a str,
     config: &'a UrlHookDestinationConfig,
     binding_digest: String,
@@ -424,7 +425,7 @@ struct PreparedUrlHookDestination<'a> {
 }
 
 fn prepare_url_hook_destination<'a>(
-    binding_schema: &str,
+    binding_schema: &'a str,
     logical_id: &'a str,
     config: &'a UrlHookDestinationConfig,
     maximum_payload_bytes: usize,
@@ -466,11 +467,9 @@ fn prepare_url_hook_destination<'a>(
         digest_value["allowedPrivateCidrs"] =
             json!(ranges.iter().map(ToString::to_string).collect::<Vec<_>>());
     }
-    let binding_digest = canonical_digest(&json!({
-        "schemaVersion": binding_schema,
-        "destination": digest_value,
-    }))?;
+    let binding_digest = destination_digest(binding_schema, &digest_value)?;
     Ok(PreparedUrlHookDestination {
+        binding_schema,
         logical_id,
         config,
         binding_digest,
@@ -510,6 +509,7 @@ impl PreparedUrlHookDestination<'_> {
         resolve: &mut impl FnMut(&SecretReference) -> Result<ProtectedSecret, SecretError>,
     ) -> Result<(UrlDestination, Value), UrlHookActivationError> {
         let Self {
+            binding_schema,
             logical_id,
             config,
             binding_digest,
@@ -554,6 +554,15 @@ impl PreparedUrlHookDestination<'_> {
             },
             request_template,
         );
+        let (binding_schema, value) = (binding_schema.to_owned(), digest_value.clone());
+        let destination = destination
+            .with_digest_for_budget(move |attempt_timeout_ms, maximum_attempts| {
+                let mut value = value.clone();
+                value["attemptTimeoutMilliseconds"] = json!(attempt_timeout_ms);
+                value["maximumAttempts"] = json!(maximum_attempts);
+                destination_digest(&binding_schema, &value).ok()
+            })
+            .map_err(|_| UrlHookActivationError::InvalidDestination)?;
         Ok((destination, digest_value))
     }
 }
@@ -610,6 +619,16 @@ fn invalid_signing_key_message(
         "Destination {destination} member {member} has {length} bytes (trailing newline: \
          {trailing_newline}). {action}"
     )
+}
+
+fn destination_digest(
+    binding_schema: &str,
+    destination: &Value,
+) -> Result<String, UrlHookActivationError> {
+    canonical_digest(&json!({
+        "schemaVersion": binding_schema,
+        "destination": destination,
+    }))
 }
 
 fn inventory_digest(

@@ -2,12 +2,14 @@
 
 use std::os::unix::fs::PermissionsExt;
 
+use registry_platform_config::SecretReference;
 use registry_platform_config::{
     RuntimeConfigLoader, RuntimeEnvelope, SecretProvider, MAX_HOOK_ATTEMPTS,
     MAX_HOOK_ATTEMPT_TIMEOUT_MILLISECONDS, MIN_HOOK_ATTEMPT_TIMEOUT_MILLISECONDS,
 };
 use registry_platform_httputil::select::DestinationSelectionError;
 
+use super::super::{CapturedBinding, HookDestination, SharedUrlDestination};
 use super::*;
 
 const SCHEDULING_BINDING_SCHEMA: &str = "registry.scheduling-hook-destinations/v1";
@@ -1223,4 +1225,218 @@ async fn a_key_rotation_keeps_every_retained_delivery_acceptable() {
         DestinationAnswer::Delivered { .. }
     ));
     server.await.unwrap();
+}
+
+/// A URL delivery row as v0.60.0 recorded it: the digest under the budget the
+/// destination had then, and that same budget in the row's own columns.
+fn captured_by_v0600(
+    logical_destination_id: &'static str,
+    binding_digest: &'static str,
+) -> CapturedBinding<'static> {
+    CapturedBinding {
+        handler_kind: Some(crate::HookHandlerKind::Url),
+        logical_destination_id: Some(logical_destination_id),
+        compiled_delivery_id: "events.permit.granted.webhook",
+        package_revision: "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        binding_digest,
+        attempt_timeout_ms: 5_000,
+        maximum_attempts: 8,
+    }
+}
+
+fn accepts(
+    binding_schema: &str,
+    logical_id: &str,
+    config: &UrlHookDestinationConfig,
+    secrets: &SecretResolver,
+    captured: &CapturedBinding<'_>,
+) -> bool {
+    let (destination, _) = activate_url_hook_destination(
+        binding_schema,
+        logical_id,
+        config,
+        secrets,
+        MAXIMUM_PAYLOAD_BYTES,
+        registry_platform_httputil::PeerPolicy::RefuseDevelopmentPeer,
+    )
+    .expect("the destination activates");
+    SharedUrlDestination(std::sync::Arc::new(destination)).accepts(captured)
+}
+
+/// The literals are digests v0.60.0 stored in delivery rows. They are written
+/// here and never computed, so a build that reads those rows differently
+/// fails.
+#[test]
+fn a_delivery_v0600_retained_is_accepted_under_any_budget_and_no_other_recipient() {
+    const PUBLIC: &str = "sha256:519db07c7b8250700c34939c5212b9fabf77b2c37c42e72dfa997214e4da985d";
+    const PRIVATE_NETWORK: &str =
+        "sha256:a6ffcfd9783a766f1d32c8d4b9ef60bdd9342acdbc42d446e01ddaf3138acb14";
+    let (directory, secrets) = keyed_secrets();
+    write_test_key(&directory, "other-key", &[0; 32]);
+
+    let public = captured_by_v0600("appointment-events", PUBLIC);
+    let url = "https://events.example.test/scheduling";
+    let accepted = |id, config: &UrlHookDestinationConfig| {
+        accepts(SCHEDULING_BINDING_SCHEMA, id, config, &secrets, &public)
+    };
+    for (timeout, attempts) in [(5_000, 8), (250, 8), (5_000, 1), (10_000, 3)] {
+        assert!(
+            accepted("appointment-events", &destination(url, timeout, attempts)),
+            "budget {timeout} ms, {attempts} attempts"
+        );
+    }
+    let mut rotated = destination(url, 5_000, 8);
+    rotated.previous_hmac_sha256_key_ref =
+        Some(SecretReference::parse("secret:file/other-key").unwrap());
+    assert!(accepted("appointment-events", &rotated));
+
+    assert!(!accepted("audit-mirror", &destination(url, 5_000, 8)));
+    for changed in [
+        "https://events.example.test/other",
+        "https://events.example.test/scheduling/",
+        "https://events.example.test:8443/scheduling",
+        "https://other.example.test/scheduling",
+        "https://127.0.0.1/scheduling",
+    ] {
+        assert!(
+            !accepted("appointment-events", &destination(changed, 5_000, 8)),
+            "{changed}"
+        );
+    }
+    let mut rekeyed = destination(url, 5_000, 8);
+    rekeyed.hmac_sha256_key_ref = SecretReference::parse("secret:file/other-key").unwrap();
+    assert!(!accepted("appointment-events", &rekeyed));
+    let mut widened = declared_destination(url, None, &["10.0.0.0/8"]);
+    widened.attempt_timeout_milliseconds = 5_000;
+    widened.maximum_attempts = 8;
+    assert!(!accepted("appointment-events", &widened));
+    assert!(!accepts(
+        "registry.documents-hook-destinations/v1",
+        "appointment-events",
+        &destination(url, 5_000, 8),
+        &secrets,
+        &public,
+    ));
+
+    let private = captured_by_v0600("events", PRIVATE_NETWORK);
+    let accepted = |url: &str, transport, ranges: &[&str]| {
+        accepts(
+            SCHEDULING_BINDING_SCHEMA,
+            "events",
+            &declared_destination(url, transport, ranges),
+            &secrets,
+            &private,
+        )
+    };
+    let receiver = "http://receiver:9000/hooks";
+    assert!(accepted(receiver, PRIVATE, &["172.16.0.0/12"]));
+    for ranges in [
+        &["172.16.0.0/12", "10.0.0.0/8"][..],
+        &["172.16.0.0/16"],
+        &["10.0.0.0/8"],
+    ] {
+        assert!(!accepted(receiver, PRIVATE, ranges), "{ranges:?}");
+    }
+    assert!(!accepted(
+        "https://receiver:9000/hooks",
+        None,
+        &["172.16.0.0/12"]
+    ));
+}
+
+/// A row whose budget columns are not the ones its digest was taken over is
+/// not a delivery any deployment captured.
+#[test]
+fn a_delivery_whose_budget_its_digest_does_not_cover_is_refused() {
+    let (_directory, secrets) = keyed_secrets();
+    let captured = captured_by_v0600(
+        "appointment-events",
+        "sha256:519db07c7b8250700c34939c5212b9fabf77b2c37c42e72dfa997214e4da985d",
+    );
+    let config = destination("https://events.example.test/scheduling", 5_000, 8);
+    for (attempt_timeout_ms, maximum_attempts) in
+        [(5_001, 8), (5_000, 9), (-1, 8), (i64::MAX, 8), (5_000, -1)]
+    {
+        assert!(!accepts(
+            SCHEDULING_BINDING_SCHEMA,
+            "appointment-events",
+            &config,
+            &secrets,
+            &CapturedBinding {
+                attempt_timeout_ms,
+                maximum_attempts,
+                ..captured
+            },
+        ));
+    }
+}
+
+/// A product that computes its own binding digest and does not say how the
+/// budget enters it keeps the whole binding pinned.
+#[test]
+fn a_product_digest_is_accepted_only_exactly_until_it_can_be_recomputed() {
+    use registry_platform_crypto::delivery_signature::DeliveryKey;
+    const RECIPIENT: &str = "https://hooks.example/events key-a";
+    let product_digest = |recipient: &str, timeout: u32, attempts: u8| {
+        canonical_digest(&json!([recipient, timeout, attempts])).unwrap()
+    };
+    let destination = |recipient: &str, timeout: u32, attempts: u8| {
+        UrlDestination::new(UrlDestinationParts {
+            binding_digest: product_digest(recipient, timeout, attempts),
+            request_target: "/events".to_owned(),
+            policy: EventDestinationPolicy::new(
+                "events",
+                "https://hooks.example",
+                registry_platform_httputil::destination::DestinationProfile::ProductionHttps,
+                &[],
+            )
+            .unwrap(),
+            maximum_payload_bytes: MAXIMUM_PAYLOAD_BYTES,
+            keys: DeliveryKeys::new(DeliveryKey::new(&[1; 32]).unwrap(), None).unwrap(),
+            attempt_timeout: Duration::from_millis(u64::from(timeout)),
+            maximum_attempts: attempts,
+        })
+        .unwrap()
+    };
+    let digest = product_digest(RECIPIENT, 5_000, 8);
+    let captured = CapturedBinding {
+        binding_digest: &digest,
+        ..captured_by_v0600("events", "")
+    };
+    let accepts =
+        |destination| SharedUrlDestination(std::sync::Arc::new(destination)).accepts(&captured);
+
+    assert!(accepts(destination(RECIPIENT, 5_000, 8)));
+    assert!(!accepts(destination(RECIPIENT, 250, 8)));
+    assert!(!accepts(destination(RECIPIENT, 5_000, 3)));
+    assert!(!accepts(destination("https://other.example/", 5_000, 8)));
+    for (attempt_timeout_ms, maximum_attempts) in [(5_001, 8), (5_000, 9)] {
+        let exact = std::sync::Arc::new(destination(RECIPIENT, 5_000, 8));
+        assert!(!SharedUrlDestination(exact).accepts(&CapturedBinding {
+            attempt_timeout_ms,
+            maximum_attempts,
+            ..captured
+        }));
+    }
+
+    let recomputed = |recipient: &'static str, timeout, attempts| {
+        destination(recipient, timeout, attempts)
+            .with_digest_for_budget(move |timeout, attempts| {
+                Some(product_digest(recipient, timeout, attempts))
+            })
+            .unwrap()
+    };
+    assert!(accepts(recomputed(RECIPIENT, 250, 3)));
+    assert!(!accepts(recomputed("https://other.example/", 250, 3)));
+    assert!(!accepts(recomputed("https://other.example/", 5_000, 8)));
+
+    // A function that answers for some other binding is refused outright.
+    assert_eq!(
+        destination(RECIPIENT, 5_000, 8)
+            .with_digest_for_budget(move |timeout, attempts| {
+                Some(product_digest("https://other.example/", timeout, attempts))
+            })
+            .unwrap_err(),
+        UrlDestinationError::InvalidBinding
+    );
 }
