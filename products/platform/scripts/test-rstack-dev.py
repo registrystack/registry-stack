@@ -3384,6 +3384,11 @@ def verify_hook_delivery(root, bin_dir):
                 "destination": "contact-events", "event": uncertain, "state": "sent",
                 "trigger": "/v1/events/notices/contact-created", "at": int(time.time()),
             }) + "\n")
+        # Without its trigger the event has nowhere to go. BReg keeps it, and
+        # the refusal says how to deliver it.
+        write_triggers({"registration": "registrations"})
+        refused = dev(bin_dir, env, checkout, "start", ".", expected=1)
+        assert "Restore the trigger" in refused["error"]["message"], refused
         write_triggers({"contact-issued": "contact-events", "registration": "registrations"})
         third = dev(bin_dir, env, checkout, "start", ".")
         run = third["run_id"]
