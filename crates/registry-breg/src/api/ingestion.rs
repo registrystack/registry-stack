@@ -696,16 +696,26 @@ async fn submit_chunk(
         // A refusal after the ingestion request entry is already answered in
         // the ingestion schema; any other refusal owes the journal its
         // single refusal entry here, so an audit outage gates it.
-        Err(refusal) if refusal.answered => {
-            ingestion_problem_for_fields(refusal.error, &surface.readable_fields)
-        }
+        Err(refusal) if refusal.answered => ingestion_chunk_problem(
+            refusal.error,
+            &service,
+            &claims,
+            &binding.base.entity_id,
+            &surface.readable_fields,
+        ),
         Err(refusal) => {
             audited_mutation_refusal(
                 mutations,
                 &binding.base,
                 &surface.context,
                 None,
-                ingestion_problem_for_fields(refusal.error, &surface.readable_fields),
+                ingestion_chunk_problem(
+                    refusal.error,
+                    &service,
+                    &claims,
+                    &binding.base.entity_id,
+                    &surface.readable_fields,
+                ),
                 &correlation,
             )
             .await
@@ -824,6 +834,10 @@ fn ingestion_problem(error: IngestionServiceError) -> Response {
         IngestionServiceError::RequestInvalid
         | IngestionServiceError::InvalidTimerWindow { .. } => invalid_request(),
         IngestionServiceError::RequestInvalidAt(location) => invalid_request_at(&location),
+        // Only `ingestion_chunk_problem` knows the caller, so only it names Actions.
+        IngestionServiceError::ProposalRequired { .. } => {
+            crate::correlation::proposal_required_response(Vec::new())
+        }
         IngestionServiceError::PreconditionFailed => precondition_failed(),
         IngestionServiceError::ActingForNotHeld => super::acting_for::acting_for_not_held(),
         IngestionServiceError::NotFound => concealed(FailedCheck::Visibility),
@@ -839,11 +853,21 @@ fn ingestion_problem(error: IngestionServiceError) -> Response {
     }
 }
 
-fn ingestion_problem_for_fields(
+/// The answer to a refused chunk. Its items are direct Record writes, so
+/// policy refuses them as it refuses the write routes.
+fn ingestion_chunk_problem(
     error: IngestionServiceError,
+    service: &HttpService,
+    claims: &VerifiedRequestClaims,
+    entity_id: &str,
     readable_fields: &BTreeSet<String>,
 ) -> Response {
     match error {
+        IngestionServiceError::ProposalRequired { operation } => {
+            crate::correlation::proposal_required_response(super::actions::startable_for(
+                service, claims, entity_id, operation,
+            ))
+        }
         IngestionServiceError::InvalidTimerWindow {
             at_field,
             not_after_field,
@@ -1449,6 +1473,7 @@ mod tests {
             "201",
             json!({"description": "Created"}),
             &[ProblemCode::AuthenticationRefused],
+            false,
             false,
         );
         let header = &responses["401"]["headers"]["WWW-Authenticate"];

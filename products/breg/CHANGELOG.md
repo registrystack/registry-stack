@@ -223,6 +223,16 @@
   `409 proposal.start-authority-refused`, which does not say which. Clients
   that match problem codes exhaustively add it. Correct the draft's inputs
   and references before submitting again, or cancel it.
+- BREAKING: A direct write that a Record type's `mutationPolicy` sends to a
+  Proposal now returns `409 mutation.proposal-required` instead of
+  `400 request.invalid`. This covers Create, Patch, Tombstone, Batch items and
+  ingestion chunks. The answer says that the change needs a Proposal, and its
+  `actions` member lists the Proposal Actions that perform that operation on
+  the Record type and that the caller may start. The list is empty when there
+  are none. A caller without the write grant gets the same answer as before,
+  and the refusal still does not reveal whether the Record exists. Change any
+  client that matches `request.invalid` for this case.
+
 - Changed: an Action input's `pattern` is part of the Action's revision, so
   an Action that declares one gets another revision from this release. Open
   submitted Proposals carry across that, and drafts follow the new revision.

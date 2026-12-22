@@ -7307,6 +7307,7 @@ fn operation_responses(spec: OpenApiOperationSpec<'_>) -> Value {
         spec.route.operation,
         operation_may_refuse_write(spec),
         required_filters.is_some(),
+        operation_may_require_proposal(spec),
     ) {
         let examples = problems
             .iter()
@@ -8079,6 +8080,39 @@ fn operation_may_refuse_write(spec: OpenApiOperationSpec<'_>) -> bool {
         .any(profile_may_be_refused)
 }
 
+/// Whether mutation policy sends a write this operation describes to a
+/// Proposal.
+fn operation_may_require_proposal(spec: OpenApiOperationSpec<'_>) -> bool {
+    if spec.route.operation == Operation::Batch {
+        return batch_item_may_require_proposal(
+            spec.entity,
+            spec.access_profiles
+                .route_profiles(&spec.route.access_profiles),
+        );
+    }
+    spec.entity
+        .change_control
+        .as_ref()
+        .is_some_and(|control| control.required_for.contains(&spec.route.operation))
+}
+
+/// Whether mutation policy sends to a Proposal an item that one of these
+/// profiles may put in a Batch or an ingestion chunk.
+pub(crate) fn batch_item_may_require_proposal<'a>(
+    entity: &CompiledEntity,
+    profile_ids: impl IntoIterator<Item = &'a str>,
+) -> bool {
+    let Some(control) = &entity.change_control else {
+        return false;
+    };
+    profile_ids.into_iter().any(|profile_id| {
+        let granted = &entity.access_profiles[profile_id].operations;
+        [Operation::Create, Operation::Patch]
+            .iter()
+            .any(|item| granted.contains(item) && control.required_for.contains(item))
+    })
+}
+
 /// The search criteria a list by a profile the document describes must carry,
 /// projected as `{fields, minimumLength?}` using API field names: those of the
 /// first such profile whose grant requires any. `None` when no described
@@ -8097,6 +8131,7 @@ fn problem_responses(
     operation: Operation,
     may_refuse_write: bool,
     may_require_filter: bool,
+    may_require_proposal: bool,
 ) -> BTreeMap<&'static str, Vec<ProblemExample>> {
     let mut responses = BTreeMap::from([
         (
@@ -8213,6 +8248,14 @@ fn problem_responses(
             .or_default()
             .push(WRITE_OUTSIDE_BOUNDARY);
     }
+    if may_require_proposal {
+        responses
+            .entry("409")
+            .or_default()
+            .push(ProblemExample::from_code(
+                crate::problem::ProblemCode::MutationProposalRequired,
+            ));
+    }
     if operation == Operation::Batch && may_refuse_write {
         responses.insert(
             "412",
@@ -8315,6 +8358,12 @@ fn problem_schema() -> Value {
                 "uniqueItems": true,
                 "items": {"type": "string", "minLength": 1, "maxLength": 128}
             },
+            "actions": {
+                "type": "array",
+                "description": "The sorted IDs of the Proposal Actions that perform the refused operation on this Record type and that the caller may start.",
+                "uniqueItems": true,
+                "items": {"type": "string", "minLength": 1, "maxLength": 64}
+            },
             "code": {
                 "type": "string",
                 "enum": crate::problem::ProblemCode::DOCUMENTED
@@ -8415,6 +8464,17 @@ fn problem_schema() -> Value {
                 "then": {"not": {"required": ["accessProfiles"]}}
             },
             {
+                "if": {"properties": {"code": {"const": "mutation.proposal-required"}}},
+                "then": {
+                    "required": ["actions"],
+                    "properties": {"status": {"const": 409}}
+                }
+            },
+            {
+                "if": {"properties": {"code": {"not": {"const": "mutation.proposal-required"}}}},
+                "then": {"not": {"required": ["actions"]}}
+            },
+            {
                 "if": {"properties": {"code": {"const": "query.filter-required"}}},
                 "then": {
                     "required": ["requiredFilters"],
@@ -8489,7 +8549,7 @@ fn problem_schema() -> Value {
     })
 }
 
-fn problem_example(status: &str, code: &str, detail: &str) -> Value {
+pub(crate) fn problem_example(status: &str, code: &str, detail: &str) -> Value {
     let mut example = json!({
         "type": crate::problem::type_uri(code),
         "title": match status {
@@ -8516,6 +8576,9 @@ fn problem_example(status: &str, code: &str, detail: &str) -> Value {
     });
     if code == crate::problem::ProblemCode::AccessProfileAmbiguous.code() {
         example["accessProfiles"] = json!(["profile-a", "profile-b"]);
+    }
+    if code == crate::problem::ProblemCode::MutationProposalRequired.code() {
+        example["actions"] = json!(["action-a"]);
     }
     example
 }

@@ -854,7 +854,12 @@ def reviewed_correction(h, source, casework, policy, record_id):
             "Content-Type": "application/json-patch+json",
         },
     )
-    h.check("direct-patch-cannot-bypass-review", status == 400 and refused["code"] == "request.invalid")
+    h.check(
+        "direct-patch-cannot-bypass-review",
+        status == 409
+        and refused["code"] == "mutation.proposal-required"
+        and refused["actions"] == ["correct-status"],
+    )
     status, draft, headers = source_call(
         "/v1/actions/correct-status/proposals",
         body={"input": {"subjectId": record_id, "status": "active"}},
