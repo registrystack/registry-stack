@@ -6967,6 +6967,13 @@ fn data_lifecycle_failure(
             DiagnosticArtifact::DataOperation,
             SuggestedAction::VerifyDataCheckpoint,
         ),
+        DataLifecycleError::ImportProposalRequired => (
+            format!("{prefix}.ingestion-run.proposal-required"),
+            "ingestionRun",
+            "the ingestion chunk was refused and nothing from it was committed, because the Record type's mutationPolicy sends this operation to a Proposal; to load new Records, start a new import with a fresh checkpoint path and a profile that grants import while an import authority is open; change existing Records through a Proposal. The refused run stays open until its creator cancels it with `bregctl data runs cancel`",
+            DiagnosticArtifact::DataOperation,
+            SuggestedAction::CorrectDataBinding,
+        ),
         DataLifecycleError::IngestionRunNotFound => (
             format!("{prefix}.ingestion-run.not-found"),
             "ingestionRun",
@@ -8159,21 +8166,6 @@ fn test_lifecycle_failure(error: TestLifecycleError) -> FailureReport {
         TestLifecycleError::DatabaseConnection(cause) => {
             return schema_test_database_connection_failure(cause);
         }
-        TestLifecycleError::Journeys { message } => {
-            return FailureReport {
-                ok: false,
-                command: "test",
-                diagnostics: vec![tool_diagnostic(
-                    diagnostic(
-                        "test.journeys.refused",
-                        FIXTURE_JOURNEYS_PATH,
-                        &format!("the packaged schema-test journey suite was refused: {message}"),
-                    ),
-                    DiagnosticArtifact::FixtureJourneys,
-                    SuggestedAction::CorrectFixtureJourneys,
-                )],
-            };
-        }
         TestLifecycleError::Rehearsal(error) => return migration_rehearsal_failure(*error),
         // Both values are schema digests, not secrets: naming them lets the
         // author tell a stale review from a candidate that changed since.
@@ -8224,7 +8216,6 @@ fn test_lifecycle_failure(error: TestLifecycleError) -> FailureReport {
             DiagnosticArtifact::FixtureJourneys,
             SuggestedAction::CorrectFixtureJourneys,
         ),
-        TestLifecycleError::Journeys { .. } => unreachable!("handled before match"),
         TestLifecycleError::Credentials { .. } => unreachable!("handled before match"),
         TestLifecycleError::CredentialsDocument(_) => (
             "test.credentials.refused",
@@ -19459,6 +19450,11 @@ mod tests {
                 },
                 "data.import.ingestion-run.precondition-failed",
                 "precondition",
+            ),
+            (
+                DataLifecycleError::ImportProposalRequired,
+                "data.import.ingestion-run.proposal-required",
+                "a fresh checkpoint path and a profile that grants import",
             ),
         ] {
             let report =

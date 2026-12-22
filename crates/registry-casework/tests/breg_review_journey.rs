@@ -4,6 +4,8 @@
 #[path = "../../registry-breg/tests/support/client_http.rs"]
 #[allow(dead_code)]
 mod client_http;
+#[path = "support/compared_submission.rs"]
+mod compared_submission;
 #[path = "../../registry-breg/tests/support/postgres_harness.rs"]
 #[allow(dead_code)]
 mod postgres_harness;
@@ -11,6 +13,8 @@ mod postgres_harness;
 mod provider_add_sealed_package;
 #[path = "support/registration_review.rs"]
 mod registration_review;
+#[path = "support/schema_backup.rs"]
+mod schema_backup;
 
 use axum::{response::IntoResponse, Router};
 use registry_breg::{
@@ -285,7 +289,7 @@ fn approval_pattern_project(
         .keys()
         .cloned()
         .collect::<Vec<_>>();
-    let policy = json!({
+    let mut policy = json!({
         "apiVersion":"id.registrystack.org/formats/casework/project/v1","kind":"CaseworkProject",
         "project":{"id":pattern.id(),"version":"1"},
         "accessProfiles":access_profiles,
@@ -307,6 +311,11 @@ fn approval_pattern_project(
             "subject":"facility-review-producer","trustedInitiatorIssuer":idp.issuer(),"trustedInitiatorPrincipalClaim":"registry_principal",
             "sourceNamespaces":[SOURCE],"reviewPolicies":[pattern.id()],"retention":{"receiptRetentionDays":7}}}
     });
+    if matches!(pattern, ApprovalPattern::TechnicalThenAuthorization) {
+        let review = &mut policy["reviewPolicies"][pattern.id()];
+        review["resubmission"] = json!("resume-at-returning-stage");
+        review["correctable"] = json!(["address-line"]);
+    }
     fs::write(
         root.join("casework.yaml"),
         serde_norway::to_string(&policy).unwrap(),

@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- A signed-in Session page can set `hashedAssetPrefix`, such as
+  `/apply/assets/`, so browsers keep files whose names carry a content hash.
+  Under the prefix, a `200` answer that is not HTML gets
+  `private, max-age=31536000, immutable`, and a `304` names no cache header.
+  Every other answer of a signed-in page stays `no-cache`, and so does a page
+  that does not set the key. Before you set it, make sure that every file
+  under the prefix gets a new name when its content changes, and that the
+  page host answers a missing file with `404`. Browsers keep these files for
+  up to a year, also after you remove the key.
+- `rstack dev` starts Coordinator workflows from the BReg hooks of the same
+  project, and keeps undelivered events over a restart. It refuses to start
+  while BReg keeps an event for a trigger the project no longer has.
 - Set `directBrowserAccess: false` on a Registry Session module to keep
   product calls behind a declared `asCaller` function. The module's sign-in
   restrictions and the product's permissions still apply. Existing
@@ -9,6 +21,45 @@
 - Generated TypeScript server clients can read a BReg project's
   caller-filtered package and action summary with `registryMetadata()`.
   The helper is also available on a function's declared BReg caller client.
+- `registry-platform-hooks` no longer strands open deliveries when a
+  destination's delivery budget changes. A retained URL delivery is pinned to
+  its recipient: the destination id, the URL, its transport and private ranges,
+  and the signing key reference. A changed attempt timeout or attempt count
+  applies to later captures, and a delivery already captured keeps its own. When
+  the recipient itself changed, the worker leaves the delivery blocked: it stays
+  pending, spends no attempt, is sent nowhere, and continues once a deployment
+  has that recipient again. Before, the worker spent its attempts and
+  dead-lettered it. `DeliveryService::blocked_deliveries` reports blocked
+  deliveries with their reason, `DeliveryService::blocked_destinations` does so
+  for a product that runs no local handler and may start with them, and
+  `DeliveryStatus` gains `blocked_reason`.
+  `HookDestination` gains a required `accepts` method. The recorded digests are
+  unchanged, so deliveries captured by v0.60.0 are read the same way. A product
+  that computes its own binding digest keeps its whole binding pinned until it
+  calls `UrlDestination::with_digest_for_budget`.
+
+- `rstack dev check` lists the declared rules for which no journey step expects
+  a refusal: access profiles, Actions with guards, row boundaries or a required
+  review, unique constraints, and Casework stages that exclude a person. The
+  JSON report has them in `rulesWithoutRefusalStep`. The list is information.
+  It changes no exit status, and a rule missing from it is not proven tested.
+- A step in the `journeyFile` may name an access profile its person does not
+  hold when every status it accepts is a refusal, so a journey can show that
+  the person is turned away. The profile must be one the product declares.
+  Messages about a step's person and profile now name both and say which of
+  profile, scopes or purpose differs.
+- `rstack dev start` on kept development data runs a Base Registry Engine
+  (BReg) project's tests again when the tests, the compiled project, `dev.yaml`
+  or `service.yaml` changed since they last passed. Before, an edit to
+  `tests/journeys.yaml` alone was not tested. The tests use a rehearsal
+  database, so a failure stops the start and leaves kept data as it was.
+- `rstack dev start` says when a skipped development journey has no pass for
+  the current configuration. The journey keeps `result: skipped` and gains
+  `skipReason: configuration-changed` and an `action` in the JSON report. The
+  human report prints the count and the commands that test it again, and says
+  that `--clean` deletes the development data.
+- `rstack dev` names the claim when a function's service role holds a BReg
+  access profile that reads a claim the function's identity cannot carry.
 - `registry-platform-postgres` adds `set_runtime_session_defaults` (30-second
   `statement_timeout` and `idle_in_transaction_session_timeout` startup options
   prepended before caller URL options) and `migration_lock_timeout_sql`
@@ -169,6 +220,9 @@
   runs out. A connection whose query timed out is discarded.
 - `rstack dev` explains that a migration edit, even one reverted, pauses
   rebuilding until the run is stopped and started.
+- `rstack dev` no longer repeats the `accessProfile` value of a journey step's
+  path in a refusal when the value is not a local identifier, so text pasted
+  there by mistake stays out of the output.
 - `rstack identity` refusals of a user or machine client claim now name the
   claim (`/users/0/claims/review_districts`) and, for a list value, its
   position. A list given for `ouHandle` or `registry_actor_kind` is refused

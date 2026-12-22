@@ -106,9 +106,6 @@ pub(crate) enum TestLifecycleError {
         measured: String,
     },
     Rehearsal(Box<MigrationRehearsalError>),
-    Journeys {
-        message: String,
-    },
     JourneyDocument(registry_platform_yaml::Report),
     JourneyStep {
         path: String,
@@ -263,9 +260,12 @@ pub(crate) fn run(
             return Err(TestLifecycleError::JourneyDocument(report));
         }
         Err(error) => {
-            return Err(TestLifecycleError::Journeys {
-                message: error.to_string(),
-            });
+            return Err(TestLifecycleError::JourneyDocument(
+                crate::file_check::refused_project_journeys(
+                    request.candidate.fixture_journeys(),
+                    error,
+                ),
+            ));
         }
     };
     let credentials = match request.credentials {
@@ -1519,15 +1519,19 @@ bindings:
     }
 
     #[test]
-    fn a_refused_logical_reference_reports_which_reference_and_why() {
-        use registry_breg::fixtures::LogicalReferenceRefusal;
-
+    fn a_step_refused_while_it_runs_reports_its_cause() {
         let error = execution_error(FixtureError::StepFailed {
             journey_index: 0,
             step_index: 3,
-            error: Box::new(FixtureError::LogicalReference(
-                LogicalReferenceRefusal::FieldNotWritable,
-            )),
+            error: Box::new(FixtureError::StepRefused(Box::new(
+                registry_breg::fixtures::StepRefusal {
+                    code: "breg.journeys.credential-claims",
+                    pointer: "/claims/scopes".to_owned(),
+                    at_key: false,
+                    message: "the bearer token does not carry the stated scopes".to_owned(),
+                    suggested_action: "Correct the claims.".to_owned(),
+                },
+            ))),
         });
         let report = serde_json::to_value(crate::test_lifecycle_failure(error))
             .expect("step failure report serializes");
@@ -1535,10 +1539,8 @@ bindings:
         assert_eq!(report["diagnostics"][0]["path"], "journeys[0].steps[3]");
         assert_eq!(
             report["diagnostics"][0]["message"],
-            "the fixture logical reference was refused: the request writes a field the access profile grant does not make writable"
+            "the bearer token does not carry the stated scopes"
         );
-        // The named cause carries no authored field, value or profile.
-        assert!(!report.to_string().contains("recreate"));
     }
 
     /// The shared reader's refusal of a journeys document, as `bregctl test`

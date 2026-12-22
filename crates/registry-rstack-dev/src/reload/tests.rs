@@ -1,4 +1,5 @@
 use super::*;
+use crate::retained_proof;
 use serde_json::json;
 
 #[test]
@@ -1355,4 +1356,38 @@ fn a_reverted_migration_edit_keeps_rebuilding_paused_until_a_restart_resumes_it(
         .is_file());
     assert_eq!(fixture.pointer(), json!({"generation": 2}));
     assert_reload_clean(&fixture, Some(2));
+}
+
+#[test]
+fn function_edits_but_not_page_edits_change_what_kept_journeys_prove() {
+    let fixture = forwarded_session_fixture(|_, _| {});
+    let page = &fixture.input.preview.as_ref().unwrap().plan.ui.project;
+    let artifact = fixture._scratch.path().join("artifact");
+    fs::create_dir(&artifact).unwrap();
+    let relative = |path: &Path| path.strip_prefix(&fixture.project).unwrap().to_owned();
+    let shared = fixture.project.join("shared/input.ts");
+    let script = page.join("src/main.ts");
+    fs::write(
+        artifact.join(INPUTS),
+        json!([relative(&shared), relative(&script)]).to_string(),
+    )
+    .unwrap();
+    let digest = || {
+        retained_proof::authored_sources(&fixture.input, &fixture.root, Some(&artifact)).unwrap()
+    };
+    let write = |path: &Path| {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, "export {}\n").unwrap();
+    };
+
+    fs::create_dir_all(fixture.project.join("functions")).unwrap();
+    let before = digest();
+    write(&script);
+    write(&fixture.project.join("functions/node_modules/dependency.js"));
+    assert_eq!(digest(), before, "page and installed files");
+    write(&shared);
+    let imported = digest();
+    assert_ne!(imported, before, "a file a function imports");
+    write(&fixture.project.join("functions/draft/index.ts"));
+    assert_ne!(digest(), imported, "a function");
 }

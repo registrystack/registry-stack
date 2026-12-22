@@ -7364,6 +7364,7 @@ fn generated_openapi_routes_and_physical_names_share_one_compiled_inventory() {
             "lookup.unresolved",
             "membership.validity-overlap",
             "mutation.conflict",
+            "mutation.proposal-required",
             "precondition.failed",
             "precondition.required",
             "profile.not-authorized",

@@ -138,6 +138,11 @@
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
+  "dependentRequired": {
+    "comparedSubmissionDigest": [
+      "changedInputs"
+    ]
+  },
   "properties": {
     "changedInputs": {
       "description": "On a resubmission, the names of the inputs whose values differ from\nthe version reviewed before, never the values. Absent when the\nproducer does not report them; an empty list says no input changed.",
@@ -147,6 +152,10 @@
       "maxItems": 256,
       "type": "array",
       "uniqueItems": true
+    },
+    "comparedSubmissionDigest": {
+      "$ref": "#/$defs/ContentDigest",
+      "description": "The submission digest the provider returned for the exact earlier\nsubmission that `changedInputs` compares with. Without it, the provider\ncannot tell which earlier review the names refer to. Valid only beside\n`changedInputs`."
     },
     "context": {
       "$ref": "#/$defs/ReviewContext"

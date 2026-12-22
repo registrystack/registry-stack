@@ -40,6 +40,16 @@ input is correctable under its policy. The list is part of the submission
 digest, so a retry sends the same list. A request without it has the same
 digest as before the member existed.
 
+`comparedSubmissionDigest` goes beside the list. It is the `submissionDigest`
+the provider returned when it accepted the exact earlier submission the list
+was compared with. The names say nothing about changes made before that
+submission, so a provider that holds another round as its latest must not
+carry approvals from it. Casework resumes only when the digest equals the
+submission digest of the round it would resume. A list without the digest
+stays valid, and the provider then treats the whole subject as changed. A
+digest without the list is refused, like a policy version without its digest.
+The digest is part of the submission digest too, so a retry repeats it.
+
 The default selector is `{"id":"review-policy"}` and delegates version choice
 to the trusted provider at first acceptance. Strict mode adds both `version`
 and `digest`; partial pins are invalid. The provider atomically persists the

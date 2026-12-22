@@ -1491,9 +1491,11 @@ fn write_yaml(path: &Path, value: &Value) -> Result<()> {
     Ok(())
 }
 
+/// The placeholder issuer of the producer in a created project.
+const PRODUCER_ISSUER: &str = "https://identity.example.test";
+
 fn configure_project(
     project: &Path,
-    final_project: &Path,
     package_output: Option<&Path>,
     pattern: &str,
     plan: &AddPlan,
@@ -1537,9 +1539,9 @@ fn configure_project(
         producer_id.clone(),
         json!({
             "profile":"requester",
-            "issuer":"https://identity.example.test",
+            "issuer":PRODUCER_ISSUER,
             "subject":format!("{producer_id}.example.test"),
-            "trustedInitiatorIssuer":"https://identity.example.test",
+            "trustedInitiatorIssuer":PRODUCER_ISSUER,
             "trustedInitiatorPrincipalClaim":plan.human_principal_claim,
             "sourceNamespaces":[plan.source_namespace],
             "reviewPolicies":[plan.policy_id],
@@ -1573,14 +1575,15 @@ fn configure_project(
         .context("runtime example is empty")?
         .to_json_value();
     runtime["identity"]["databaseId"] = json!(local_id(&plan.policy_id, "casework"));
-    let absolute = std::path::absolute(final_project)?;
-    let package_root = package_output
-        .map(std::path::absolute)
-        .transpose()?
-        .unwrap_or_else(|| absolute.join(".casework/package"));
-    runtime["package"]["root"] = json!(package_root);
-    runtime["secretProviders"]["file"]["root"] = json!(absolute.join("secrets"));
-    runtime["audit"]["path"] = json!(absolute.join("state/audit.ndjson"));
+    // The reader accepts absolute paths only. Name the directories of a
+    // deployment, never of this machine, because people commit this file.
+    // A package that this command writes is the one path the caller chose.
+    runtime["package"]["root"] = match package_output {
+        Some(output) => json!(std::path::absolute(output)?),
+        None => json!("/srv/registry-casework/package"),
+    };
+    runtime["secretProviders"]["file"]["root"] = json!("/run/secrets/registry-casework");
+    runtime["audit"]["path"] = json!("/var/lib/registry-casework/audit.ndjson");
     let mut provider_runtime = json!({
         "humanSourceAuthentication": {
             "audience": format!("urn:breg:{}", plan.source_namespace),
@@ -1599,6 +1602,7 @@ fn configure_project(
     runtime["contextProviders"] =
         Value::Object(Map::from_iter([(provider_id.clone(), provider_runtime)]));
     write_yaml(&project.join("runtime.example.yaml"), &runtime)?;
+    crate::project::write_development_plan(project, PRODUCER_ISSUER)?;
     Ok(provider_id)
 }
 
@@ -1965,7 +1969,6 @@ pub(super) fn add(
     crate::project::init(&staged_project, pattern)?;
     let provider_id = configure_project(
         &staged_project,
-        project,
         package_output,
         pattern,
         &plan,
@@ -2081,6 +2084,11 @@ pub(super) fn add(
     } else {
         "Create a BReg deployment package, then run provider add again with --breg-package to verify the native export and dry-run the Casework package."
     };
+    let next = if package_output.is_some() {
+        format!("{next} In runtime.example.yaml, package.root names a directory on this machine because --package-output selected it. Replace it with the deployment's package directory before you commit the file.")
+    } else {
+        next.to_owned()
+    };
     report(
         true,
         ProviderAddData {
@@ -2102,7 +2110,7 @@ pub(super) fn add(
             pairing,
             package,
             source_writes: false,
-            next: next.into(),
+            next,
         },
     )
 }
@@ -3672,11 +3680,45 @@ exit 1
             runtime["contextProviders"]["correct-address-context"]["scopes"],
             json!(["registry:facility:review-status"])
         );
+        assert_eq!(runtime["package"]["root"], "/srv/registry-casework/package");
         assert_eq!(
-            runtime["package"]["root"],
-            json!(std::path::absolute(&project)
+            runtime["secretProviders"]["file"]["root"],
+            "/run/secrets/registry-casework"
+        );
+        assert_eq!(
+            runtime["audit"]["path"],
+            "/var/lib/registry-casework/audit.ndjson"
+        );
+        let this_machine = temporary.path().to_str().unwrap();
+        for file in [
+            "casework.yaml",
+            "runtime.example.yaml",
+            "service.yaml",
+            "dev.yaml",
+            "dev-journeys.yaml",
+            "context-providers/correct-address-context.json",
+        ] {
+            assert!(
+                !fs::read_to_string(project.join(file))
+                    .unwrap()
+                    .contains(this_machine),
+                "{file} names a directory of the machine that created it"
+            );
+        }
+        let read = |file: &str| {
+            Reader::new(file)
+                .scan(&fs::read(project.join(file)).unwrap())
                 .unwrap()
-                .join(".casework/package"))
+                .unwrap()
+                .to_json_value()
+        };
+        let producer =
+            read("casework.yaml")["trustedProducers"]["correct-address-review-producer"].clone();
+        let plan = read("dev.yaml");
+        assert_eq!(plan["issuer"], producer["issuer"]);
+        assert_eq!(
+            plan["people"]["requester"]["subject"], producer["subject"],
+            "running the review project alone uses the producer it trusts"
         );
 
         let mut unrestricted_runtime = runtime.clone();
@@ -4506,6 +4548,68 @@ exit 1
 
     #[cfg(unix)]
     #[test]
+    fn human_output_says_what_each_created_file_is_for() {
+        let temporary = crate::canonical_tempdir();
+        let fake_root = temporary.path().join("fake");
+        fs::create_dir(&fake_root).unwrap();
+        let (proposals, actions, access) = facility_explanations();
+        let bregctl = fake_bregctl(&fake_root, &proposals, &actions, &access, true, None);
+        let breg_project = temporary.path().join("breg-project");
+        fs::create_dir(&breg_project).unwrap();
+        let project = temporary.path().join("review");
+        let run = || {
+            let mut stdout = Vec::new();
+            let mut stderr = Vec::new();
+            let exit = crate::main_entry_with_posture_resolver(
+                [
+                    "caseworkctl",
+                    "provider",
+                    "add",
+                    project.to_str().unwrap(),
+                    "--breg-project",
+                    breg_project.to_str().unwrap(),
+                    "--action",
+                    "correct-address",
+                    "--pattern",
+                    "single-reviewer-approval",
+                    "--bregctl-bin",
+                    bregctl.to_str().unwrap(),
+                ]
+                .into_iter()
+                .map(std::ffi::OsString::from),
+                &mut stdout,
+                &mut stderr,
+                |flag| registry_platform_config::declared_from(flag, None),
+            );
+            assert_eq!(exit, std::process::ExitCode::SUCCESS);
+            String::from_utf8(stdout)
+                .unwrap()
+                .replace(project.to_str().unwrap(), "PROJECT")
+        };
+        let created = run();
+        let guide = created
+            .find("Created in PROJECT:")
+            .map(|start| &created[start..])
+            .expect("the output lists the created files");
+        assert_eq!(
+            guide,
+            include_str!("../tests/fixtures/provider-add-created.txt")
+        );
+        for line in guide.lines().filter_map(|line| line.strip_prefix("- ")) {
+            let (names, _) = line.split_once(": ").unwrap();
+            for name in names.split(", ") {
+                assert!(project.join(name).exists(), "{name} is not a created file");
+            }
+        }
+        let repeated = run();
+        assert!(
+            !repeated.contains("Created in"),
+            "an existing project gains no files"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn sealed_package_pairing_and_refusal_are_atomic_and_report_final_destinations() {
         let temporary = crate::canonical_tempdir();
         let breg_project = temporary.path().join("breg-project");
@@ -4540,6 +4644,10 @@ exit 1
         assert_eq!(created["ok"], true, "sealed package generation");
         assert_eq!(created["check"]["project"], json!(project));
         assert_eq!(created["package"]["output"], json!(package_output));
+        assert_eq!(
+            created["next"],
+            "Replace the .test identities and bind the declared endpoints and secret references before deployment. In runtime.example.yaml, package.root names a directory on this machine because --package-output selected it. Replace it with the deployment's package directory before you commit the file."
+        );
         assert!(project.is_dir());
         assert!(package_output.is_dir());
         let runtime_path = project.join("runtime.example.yaml");

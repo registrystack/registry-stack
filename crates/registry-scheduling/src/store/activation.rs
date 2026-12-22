@@ -14,6 +14,7 @@ use std::future::Future;
 use registry_platform_activation::{
     self as platform_activation, KnownTrigger, Layout, NewActivation,
 };
+use registry_platform_hooks::delivery::BlockedDeliveries;
 use registry_scheduling_core::SchedulingPolicy;
 use tokio_postgres::GenericClient;
 use uuid::Uuid;
@@ -214,6 +215,9 @@ pub struct ActivationOutcome {
     /// Whether this apply claimed an unadopted database for the policy's
     /// scheduling id.
     pub scheduling_id_adopted: bool,
+    /// Retained hook deliveries captured for a recipient the accepted
+    /// package's destinations do not have. The worker holds them back.
+    pub blocked_hook_deliveries: Vec<BlockedDeliveries>,
 }
 
 /// What an apply of the candidate would do, read without writing.
@@ -226,9 +230,12 @@ pub struct ActivationPlan {
     /// the policy check reads are still pending: apply runs the check inside
     /// its transaction once they are applied.
     pub publication: Option<PolicyPublication>,
-    /// Whether retained hook bindings were verified against the candidate.
-    /// Absent when the database retains no hook state to verify.
+    /// Whether retained hook deliveries were compared with the candidate's
+    /// destinations. Absent when the database retains no hook state.
     pub retained_hook_bindings_verified: Option<bool>,
+    /// Retained hook deliveries captured for a recipient the candidate's
+    /// destinations do not have. An apply is not refused for them.
+    pub blocked_hook_deliveries: Vec<BlockedDeliveries>,
     /// Every refusal apply would raise that is known without writing.
     pub refusals: Vec<StoreError>,
     /// The PostgreSQL user the planning credential connects as.
@@ -341,19 +348,19 @@ impl PostgresStore {
     /// runtime role the service's privileges without the ledger's, and
     /// record the ledger row with the role mode those grants leave it.
     ///
-    /// `verify_retained` proves retained hook events stay deliverable under
-    /// the candidate. It runs on its own connection against the committed
+    /// `blocked_retained` names the retained hook deliveries the candidate's
+    /// destinations block. It runs on its own connection against the committed
     /// state, before this transaction takes the publication locks or runs a
-    /// migration, because the verification reads the activation record and
+    /// migration, because it reads the activation record and
     /// the delivery tables those statements lock.
     pub async fn activate<F, Fut>(
         &self,
         request: &ActivationRequest<'_>,
-        verify_retained: F,
+        blocked_retained: F,
     ) -> Result<ActivationOutcome, StoreError>
     where
         F: FnOnce(DeployedPolicy) -> Fut,
-        Fut: Future<Output = Result<(), StoreError>>,
+        Fut: Future<Output = Result<Vec<BlockedDeliveries>, StoreError>>,
     {
         let mut client = self.client().await?;
         let transaction = client.transaction().await?;
@@ -412,10 +419,11 @@ impl PostgresStore {
         }
         schema.check()?;
         let deployed = deployed_policy_in(&*transaction, active.as_ref()).await?;
+        let mut blocked_hook_deliveries = Vec::new();
         if let Some(deployed) = &deployed {
             refuse_foreign_scheduling_id(deployed, request.policy)?;
             if retains_hook_state(deployed, &schema) {
-                verify_retained(deployed.clone()).await?;
+                blocked_hook_deliveries = blocked_retained(deployed.clone()).await?;
             }
         }
 
@@ -508,6 +516,7 @@ impl PostgresStore {
             schema_versions_applied,
             publication,
             scheduling_id_adopted,
+            blocked_hook_deliveries,
         })
     }
 
@@ -521,11 +530,11 @@ impl PostgresStore {
         package_digest: &str,
         policy: &SchedulingPolicy,
         posture: Posture,
-        verify_retained: F,
+        blocked_retained: F,
     ) -> Result<ActivationPlan, StoreError>
     where
         F: FnOnce(DeployedPolicy) -> Fut,
-        Fut: Future<Output = Result<(), StoreError>>,
+        Fut: Future<Output = Result<Vec<BlockedDeliveries>, StoreError>>,
     {
         let mut client = self.client().await?;
         let transaction = client
@@ -581,6 +590,7 @@ impl PostgresStore {
                 deployed: None,
                 publication: None,
                 retained_hook_bindings_verified: None,
+                blocked_hook_deliveries: Vec::new(),
                 refusals,
                 runtime_role,
                 effective_role_mode,
@@ -589,15 +599,17 @@ impl PostgresStore {
         }
         let deployed = deployed_policy_in(&*transaction, active.as_ref()).await?;
         let mut retained_hook_bindings_verified = None;
+        let mut blocked_hook_deliveries = Vec::new();
         if let Some(deployed) = &deployed {
             if let Err(refusal) = refuse_foreign_scheduling_id(deployed, policy) {
                 refusals.push(refusal);
             }
             if retains_hook_state(deployed, &schema) {
-                let verified = verify_retained(deployed.clone()).await;
-                retained_hook_bindings_verified = Some(verified.is_ok());
-                if let Err(refusal) = verified {
-                    refusals.push(refusal);
+                let blocked = blocked_retained(deployed.clone()).await;
+                retained_hook_bindings_verified = Some(blocked.is_ok());
+                match blocked {
+                    Ok(blocked) => blocked_hook_deliveries = blocked,
+                    Err(refusal) => refusals.push(refusal),
                 }
             }
         }
@@ -637,6 +649,7 @@ impl PostgresStore {
             deployed,
             publication,
             retained_hook_bindings_verified,
+            blocked_hook_deliveries,
             refusals,
             runtime_role,
             effective_role_mode,

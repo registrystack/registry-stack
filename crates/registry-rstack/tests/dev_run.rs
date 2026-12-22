@@ -1189,6 +1189,38 @@ fn authored_stack_journeys_coexist_with_native_breg_fixture_journeys() {
     assert!(!state.exists());
 }
 
+#[test]
+fn check_never_repeats_free_text_written_as_an_access_profile() {
+    let scratch = tempfile::tempdir().unwrap();
+    let state = scratch.path().join("state");
+    fixture_project(scratch.path(), "");
+    let dev = fs::read_to_string(scratch.path().join("dev.yaml")).unwrap();
+    let (prefix, _) = dev.split_once("journeyFile:").unwrap();
+    fs::write(
+        scratch.path().join("dev.yaml"),
+        format!("{prefix}journeyFile: dev-journeys.yaml\n"),
+    )
+    .unwrap();
+    for status in [200, 403] {
+        fs::write(
+            scratch.path().join("dev-journeys.yaml"),
+            format!("apiVersion: id.registrystack.org/formats/rstack/journeys/v1alpha1\nkind: RStackJourneys\njourneys:\n  - id: read\n    steps:\n      - {{id: list, product: breg, as: operator, method: GET, path: \"/v1/records?accessProfile=Bearer%20SECRET-1\", expect: {{status: {status}}}}}\n"),
+        )
+        .unwrap();
+        for json in [true, false] {
+            let result = check(scratch.path(), &state, json);
+
+            assert_eq!(result.status.code(), Some(1), "{result:?}");
+            let output = [result.stdout, result.stderr].concat();
+            let output = String::from_utf8(output).unwrap();
+            assert!(!output.contains("SECRET"), "{output}");
+            assert!(output.contains("/journeys/0/steps/0/path"), "{output}");
+            assert!(output.contains("Step `list`"), "{output}");
+        }
+    }
+    assert!(!state.exists());
+}
+
 fn check(root: &std::path::Path, state: &std::path::Path, json: bool) -> std::process::Output {
     rstack_dev(state, json)
         .args(["check", utf8(root), "--deny-warnings"])
@@ -1844,6 +1876,17 @@ fn implicit_fixture_person_refusals_keep_the_intended_assignment_pointer() {
 
         let result = check(scratch.path(), &state, true);
 
+        let (message, next) = if ambiguous {
+            (
+                "Step `real-step` of journey `real-journey` in the BReg project's tests/journeys.yaml matches several test people: `operator`, `second`.",
+                "Name the person the step acts as, for example `actor: operator` on the step.",
+            )
+        } else {
+            (
+                "Step `real-step` of journey `real-journey` in the BReg project's tests/journeys.yaml uses access profile `operator`, but differs in claims.scopes from `operator`.",
+                "Set the step's claims.scopes to exactly the scopes `operator` requires.",
+            )
+        };
         assert_eq!(result.status.code(), Some(1), "{result:?}");
         let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
         let diagnostic = &report["diagnostics"][0];
@@ -1851,14 +1894,8 @@ fn implicit_fixture_person_refusals_keep_the_intended_assignment_pointer() {
             diagnostic["path"],
             "/schemaTestPeople/real-journey/real-step"
         );
-        assert_eq!(
-            diagnostic["message"],
-            "A BReg fixture step must resolve to exactly one test person with matching profile, scopes, and purpose."
-        );
-        assert_eq!(
-            diagnostic["suggestedAction"],
-            "Add or update a matching BReg grant, or select the matching person in schemaTestPeople."
-        );
+        assert_eq!(diagnostic["message"], message);
+        assert_eq!(diagnostic["suggestedAction"], next);
         assert!(!state.exists());
     }
 }
@@ -3948,6 +3985,111 @@ fn managed_restart_adds_a_first_encrypted_field_and_keeps_records() {
             path.as_str()
                 .is_some_and(|path| path.ends_with("/field-key"))
         }));
+}
+
+#[test]
+#[ignore = "requires the managed PostgreSQL Docker image and the BReg runtime"]
+fn managed_restart_says_which_tests_and_journeys_prove_the_current_project() {
+    let scratch = tempfile::tempdir().unwrap();
+    let state = scratch.path().join("state");
+    let project = scratch.path().join("project");
+    copy_tree(&example_project("breg/examples/minimal"), &project);
+    let command = |arguments: &[&str]| {
+        let mut command = rstack_dev(&state, true);
+        command
+            .args(arguments)
+            .env("PATH", std::env::var_os("PATH").unwrap())
+            .env("RSTACK_BREG_BIN", host("breg"));
+        command.output().unwrap()
+    };
+    let report = |output: &std::process::Output| -> serde_json::Value {
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+    let restart = || {
+        let started = command(&["start", utf8(&project)]);
+        let ready = report(&started);
+        if started.status.success() {
+            let run = ready["run_id"].as_str().unwrap();
+            assert!(command(&["stop", run]).status.success());
+        }
+        (started.status.code(), ready)
+    };
+    let tests = project.join("tests/journeys.yaml");
+    let authored = fs::read_to_string(&tests).unwrap();
+    // The offline check accepts this answer, so only running the tests refuses it.
+    let wrong = authored.replacen(
+        "fields:\n            name: Example contact",
+        "fields:\n            name: Another contact",
+        1,
+    );
+    assert_ne!(wrong, authored);
+    let registry = project.join("registry.yaml");
+    let original = fs::read_to_string(&registry).unwrap();
+
+    let first = restart();
+    let unchanged = restart();
+    fs::write(&tests, &wrong).unwrap();
+    let failed = [restart(), restart()];
+    // An older version leaves neither record.
+    for entry in fs::read_dir(&state).unwrap() {
+        let kept = entry.unwrap().path();
+        for name in ["breg-tests-passed", "journey-configurations.json"] {
+            if kept.join(name).exists() {
+                fs::remove_file(kept.join(name)).unwrap();
+            }
+        }
+    }
+    let older = restart();
+    fs::write(&tests, format!("{authored}# Reviewed.\n")).unwrap();
+    let fixed = restart();
+    fs::write(
+        &registry,
+        original.replacen(
+            "\nactions:\n",
+            concat!(
+                "\n  directory-note:\n",
+                "    route: directory-notes\n",
+                "    primaryDataset: directory\n",
+                "    mutationMode: mutable\n",
+                "    fields:\n",
+                "      - {id: name, type: string, maximumLength: 160, classification: internal}\n",
+                "\nactions:\n",
+            ),
+            1,
+        ),
+    )
+    .unwrap();
+    let changed = restart();
+    let clean = |run: &(Option<i32>, serde_json::Value)| {
+        let cleaned = command(&["stop", run.1["run_id"].as_str().unwrap(), "--clean"]);
+        assert!(cleaned.status.success(), "{cleaned:?}");
+    };
+    clean(&changed);
+    let again = restart();
+    clean(&again);
+
+    let journey = |run: &(Option<i32>, serde_json::Value)| {
+        assert_eq!(run.0, Some(0), "{}", run.1);
+        let journey = &run.1["scenarios"][0];
+        (
+            journey["result"].as_str().unwrap().to_owned(),
+            journey["skipReason"].as_str().map(str::to_owned),
+        )
+    };
+    let untested = (
+        "skipped".to_owned(),
+        Some("configuration-changed".to_owned()),
+    );
+    assert_eq!(journey(&first), ("passed".to_owned(), None));
+    assert_eq!(journey(&unchanged), ("skipped".to_owned(), None));
+    for failed in failed.iter().chain([&older]) {
+        assert_eq!(failed.0, Some(1), "{}", failed.1);
+        let message = failed.1["error"]["message"].as_str().unwrap();
+        assert!(message.contains("breg test failed"), "{message}");
+    }
+    assert_eq!(journey(&fixed), untested, "the older state has no record");
+    assert_eq!(journey(&changed), untested);
+    assert_eq!(journey(&again), ("passed".to_owned(), None));
 }
 
 #[test]

@@ -40,12 +40,15 @@ reviewPolicies:
         label: Local review
         queue: local-review
         decidingProfiles: [local-reviewer]
+        # The producer names no initiator, so Casework has nobody to exclude.
+        excludeInitiator: false
         requiredApprovals: 1
         outcomes: [approved, changes-requested, rejected]
       - id: final-review
         label: Final review
         queue: final-review
         decidingProfiles: [final-reviewer]
+        excludeInitiator: false
         requiredApprovals: 1
         outcomes: [approved, rejected]
         excludePreviousStageReviewers: true

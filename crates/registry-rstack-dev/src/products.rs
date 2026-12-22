@@ -51,6 +51,8 @@ use super::{
     owner_report::CASEWORK_REPORT_API_VERSION,
     plan::{self, ApplicationPlan, Plan, Product},
     private_directory,
+    refusal_steps::{BregProject, BregRules, CaseworkRules, Rules},
+    retained_proof,
     session_run::{self, SessionRuntime},
     sinks::GatewayServer,
     stopping, write_private, BregAuthority, RunInput, CLEAN_START_HINT, MAILPIT_MARKER, POLL,
@@ -164,6 +166,9 @@ impl RuntimeKind {
 
 /// The refusal for a product that needs the run's database when the run has none.
 const NEEDS_DATABASE: &str = "the product needs a database but the run has none";
+
+/// What BReg says when it keeps a hook delivery for another address.
+const KEPT_HOOKS_REFUSAL: &str = "retained hook deliveries require superseded bindings";
 
 /// How long a started product has to answer `/ready`.
 const READINESS_WAIT: Duration = Duration::from_secs(30);
@@ -756,7 +761,9 @@ pub(super) struct ProductRunner<'a> {
     /// The mock gateway Messaging's `http` providers send to, stopped with the
     /// run.
     gateway: Option<GatewayServer>,
-    hook_sink: Option<GatewayServer>,
+    /// Where the run's BReg sends its hooks. It passes a destination bound to
+    /// a Coordinator trigger on and captures the others.
+    hook_receiver: Option<GatewayServer>,
     signed_hook_sinks: BTreeMap<String, GatewayServer>,
     project_breg_hooks: BTreeMap<String, GatewayServer>,
     /// The run's BReg hook destinations matched to the Coordinator's event
@@ -772,6 +779,8 @@ pub(super) struct ProductRunner<'a> {
     runtime_configs: BTreeMap<String, PathBuf>,
     created_kept_keys: RefCell<Vec<PathBuf>>,
     breg_client_declarations: BregClientDeclarations,
+    /// The compiled revision of each kept BReg project this run activated.
+    breg_revisions: BTreeMap<String, String>,
     dev_ui_url: Option<url::Url>,
 }
 
@@ -945,7 +954,7 @@ impl<'a> ProductRunner<'a> {
             review_door: None,
             journey_session: None,
             gateway: None,
-            hook_sink: None,
+            hook_receiver: None,
             signed_hook_sinks: BTreeMap::new(),
             project_breg_hooks: BTreeMap::new(),
             breg_event_triggers: None,
@@ -954,8 +963,13 @@ impl<'a> ProductRunner<'a> {
             runtime_configs: BTreeMap::new(),
             created_kept_keys: RefCell::default(),
             breg_client_declarations,
+            breg_revisions: BTreeMap::new(),
             dev_ui_url: None,
         })
+    }
+
+    pub(super) fn breg_revisions(&self) -> &BTreeMap<String, String> {
+        &self.breg_revisions
     }
 
     pub(super) fn created_kept_keys(&self) -> std::cell::Ref<'_, Vec<PathBuf>> {
@@ -1091,8 +1105,8 @@ impl<'a> ProductRunner<'a> {
     /// feeds its event triggers and the authored runtime.yaml leaves some
     /// without a key entry. The run writes those entries, so the copy's
     /// runtime.yaml adds them as [`super::bindings::check_runtime_text`]
-    /// describes. The copy holds what the check reads: the root files,
-    /// `fixtures/` and the directories the workflow names.
+    /// describes. The copy holds what the check reads: the YAML files of the
+    /// project root and of `fixtures/`, and the assets the workflow declares.
     fn coordinator_check_copy(
         &self,
         entry: &plan::ProductPlan,
@@ -1117,31 +1131,12 @@ impl<'a> ProductRunner<'a> {
         let Some(text) = super::bindings::check_runtime_text(&text, &runtime, &workflow)? else {
             return Ok(None);
         };
-        let mut named = BTreeSet::new();
-        workflow_path_heads(&workflow, &mut named);
         let copy = tempfile::Builder::new()
             .prefix("coordinator-check-")
             .tempdir_in(self.root)?;
-        copy_tree(
-            project,
-            &copy.path().join("project"),
-            "Coordinator",
-            &|name, info| {
-                let read = name == "fixtures"
-                    || named.contains(name)
-                    || name.ends_with(".yaml")
-                    || name.ends_with(".yml");
-                if info.is_dir() {
-                    return Ok(name == "fixtures" || named.contains(name));
-                }
-                ensure!(
-                    info.is_file() || !read,
-                    "the Coordinator project entry {name} is not a regular file or directory, so the run cannot check a copy of the project. Replace it with a regular file or directory."
-                );
-                Ok(info.is_file())
-            },
-        )?;
-        write_private(&copy.path().join("project/runtime.yaml"), text.as_bytes())?;
+        let target = copy.path().join("project");
+        copy_coordinator_check_files(project, &workflow, &target)?;
+        write_private(&target.join("runtime.yaml"), text.as_bytes())?;
         Ok(Some(copy))
     }
 
@@ -1348,6 +1343,16 @@ impl<'a> ProductRunner<'a> {
             &urls,
         )?);
         let mut breg_package = None;
+        // A BReg that feeds the run's Coordinator starts right before it, once
+        // every slower product is up. It resumes kept deliveries as it starts,
+        // and each has only a few attempts, which last longer than a product
+        // has to become ready. It starts first because Coordinator resumes
+        // kept workflows, whose calls BReg must answer.
+        let feeds_coordinator = self
+            .breg_event_triggers
+            .as_ref()
+            .is_some_and(super::bindings::BregEventTriggers::feeds);
+        let mut waiting_breg = None;
         let input = self.input.clone();
         let identity_client = input
             .session_binary
@@ -1362,13 +1367,14 @@ impl<'a> ProductRunner<'a> {
             let bind = url.strip_prefix("http://").expect("local URL");
             let config = match product {
                 Product::Breg => {
-                    let (config, package) = self.activate_breg(
+                    let activated = self.activate_breg(
                         database.as_deref_mut().context(NEEDS_DATABASE)?,
                         &issuer,
                         entry,
                         &project,
                         bind,
-                    )?;
+                    );
+                    let (config, package) = self.explain_kept_hooks(activated)?;
                     if entry.id.is_none() {
                         breg_package = Some(package);
                     }
@@ -1424,9 +1430,70 @@ impl<'a> ProductRunner<'a> {
                     id: id.as_str().to_owned(),
                     name,
                 });
-            self.start_runtime(kind, command, reservation, "/ready")?;
+            let feeding = feeds_coordinator && entry.id.is_none();
+            if feeding && product == Product::Breg {
+                waiting_breg = Some((kind, command, reservation));
+                continue;
+            }
+            let fed = feeding && product == Product::Coordinator;
+            if fed {
+                let (kind, command, reservation) = waiting_breg
+                    .take()
+                    .context("the BReg that feeds the Coordinator was not prepared")?;
+                self.start_breg_runtime(kind, command, reservation)?;
+            }
+            if product == Product::Breg {
+                self.start_breg_runtime(kind, command, reservation)?;
+            } else {
+                self.start_runtime(kind, command, reservation, "/ready")?;
+            }
+            if fed {
+                if let Some(receiver) = &self.hook_receiver {
+                    receiver.open();
+                }
+            }
         }
         Ok(urls)
+    }
+
+    fn start_breg_runtime(
+        &mut self,
+        kind: RuntimeKind,
+        command: guard::Command,
+        reservation: TcpListener,
+    ) -> Result<()> {
+        let started = self.start_runtime(kind, command, reservation, "/ready");
+        self.explain_kept_hooks(started)?;
+        // BReg starts only when no kept delivery waits on an earlier address.
+        if let Some(file) = self.earlier_hook_address() {
+            fs::remove_file(&file)
+                .with_context(|| format!("cannot remove {}", file.display()))
+                .map_err(operational)?;
+        }
+        Ok(())
+    }
+
+    /// The port file of a project last run by an rstack whose BReg sent its
+    /// hooks to Coordinator directly.
+    fn earlier_hook_address(&self) -> Option<PathBuf> {
+        self.input
+            .project_state(self.root)
+            .map(|state| state.join("coordinator-event-port"))
+            .filter(|file| file.exists())
+    }
+
+    /// BReg refuses to start while it keeps a delivery for an address the run
+    /// no longer writes, so its refusal names the way out.
+    fn explain_kept_hooks<T>(&self, result: Result<T>) -> Result<T> {
+        if self.earlier_hook_address().is_some() {
+            return result.with_context(|| format!("BReg did not start. An earlier rstack version last ran this project, and BReg may keep hook deliveries for the address that version used. Start the project unchanged with that version until they are delivered, then use this one. {CLEAN_START_HINT}"));
+        }
+        result.map_err(|error| {
+            if !format!("{error:#}").contains(KEPT_HOOKS_REFUSAL) {
+                return error;
+            }
+            error.context(format!("BReg did not start. It keeps events for a hook destination that has since lost its Coordinator trigger, gained one or been removed. Editing the hook's projection or the trigger's dataSchema also disconnects them, without removing either. Restore the trigger and the hook as they were and start the project, so that BReg delivers the events. While it runs, list those BReg gave up on with bregctl hook list --posture development --runtime-config FILE, where FILE is runtimeConfigs.breg in the start report, and settle each with bregctl hook replay or bregctl hook discard and the same two options. Then make the change again. {CLEAN_START_HINT}"))
+        })
     }
 
     fn start_runtime(
@@ -2983,7 +3050,6 @@ impl<'a> ProductRunner<'a> {
             .context("missing BReg project authority")?;
         let requires_postgis = authority.requires_postgis;
         let name = entry.resource_name();
-        let rehearsal_name = format!("{name}-test");
         self.write_project_field_key(entry)?;
         self.prepare_breg_project_hooks(entry, project)?;
         let urls = database
@@ -2991,12 +3057,28 @@ impl<'a> ProductRunner<'a> {
             .map_err(operational)?;
         let build = self.root.join(format!("{name}-build"));
         let candidate = build.join("package");
-        let baseline = if let Some(state) = self.product_state(&name) {
+        let receipt = self.root.join(if entry.id.is_none() {
+            "schema-test-receipt.json".to_owned()
+        } else {
+            format!("{name}-schema-test-receipt.json")
+        });
+        let state = self.product_state(&name);
+        // Taken before the tests read the project, so an edit made meanwhile
+        // leaves a record that no longer matches.
+        let test_inputs = if state.is_some() {
+            let revision = self.breg_revision(project)?;
+            let inputs = retained_proof::breg_test_inputs(&self.input, project, &revision)?;
+            self.breg_revisions.insert(entry.key().to_owned(), revision);
+            Some(inputs)
+        } else {
+            None
+        };
+        let baseline = if let Some(state) = &state {
             // Status validates the runtime file before it reads the ledger.
             let probe = self.root.join(format!("{name}-status-package"));
             private_directory(&probe)?;
             let config = self.project_config(entry, &name, bind, &probe, urls.clone())?;
-            self.breg_baseline(&config, &state)?
+            self.breg_baseline(&config, state)?
         } else {
             None
         };
@@ -3016,6 +3098,15 @@ impl<'a> ProductRunner<'a> {
                 report_codes(serde_json::to_vec(&diff)?.as_slice())?
             );
             if diff["changes"].as_array().is_some_and(Vec::is_empty) {
+                // There is no migration to rehearse, so the tests run on a
+                // fresh rehearsal database and the active package stays.
+                retained_proof::breg_tests(
+                    state.as_deref(),
+                    &name,
+                    test_inputs.as_deref(),
+                    true,
+                    || self.test_breg(database, issuer, entry, project, None, &receipt),
+                )?;
                 let config = self.project_config(entry, &name, bind, baseline, urls)?;
                 self.tool(
                     Product::Breg,
@@ -3049,60 +3140,29 @@ impl<'a> ProductRunner<'a> {
                 retained_changes.push(format!("{remaining} more"));
             }
         }
-        // A server that cannot provision, for example without PostGIS or the
-        // privilege to create it, is an environment failure.
-        let rehearsal = database
-            .provision(&entry.database_label(true), true, requires_postgis)
-            .map_err(operational)?;
-        let empty_package = self.root.join(format!("{rehearsal_name}-package"));
-        fs::create_dir(&empty_package)?;
-        let config = self.project_config(
-            entry,
-            &rehearsal_name,
-            "127.0.0.1:0",
-            &empty_package,
-            rehearsal,
-        )?;
-        let receipt = self.root.join(if entry.id.is_none() {
-            "schema-test-receipt.json".to_owned()
-        } else {
-            format!("{name}-schema-test-receipt.json")
-        });
-        let mut test_args = vec![
-            project.as_os_str(),
-            "--runtime-config".as_ref(),
-            config.as_os_str(),
-            "--output".as_ref(),
-            receipt.as_os_str(),
-        ];
-        let credentials;
-        if entry.id.is_none()
-            && self.input.plan.jwks_uri().is_none()
-            && self
-                .input
-                .schema_people
-                .iter()
-                .filter(|actor| actor.project.is_none())
-                .all(|actor| actor.named)
-        {
-            test_args.extend([
-                std::ffi::OsStr::new("--dev-run"),
-                std::ffi::OsStr::new(&self.input.run_id),
-            ]);
-        } else {
-            credentials = self.project_schema_credentials(issuer, entry)?;
-            test_args.extend(["--credentials".as_ref(), credentials.as_os_str()]);
-        }
         let mut package_args = breg_package_arguments(project, &receipt, &build).to_vec();
         if let Some(baseline) = &baseline {
-            for args in [&mut test_args, &mut package_args] {
-                args.extend(["--baseline-package".as_ref(), baseline.as_os_str()]);
-            }
+            package_args.extend(["--baseline-package".as_ref(), baseline.as_os_str()]);
         }
         let retained_refusal =
             |error| retained_breg_refusal(error, baseline.is_some(), &retained_changes);
-        self.tool(Product::Breg, "test", &test_args)
-            .map_err(retained_refusal)?;
+        retained_proof::breg_tests(
+            state.as_deref(),
+            &name,
+            test_inputs.as_deref(),
+            false,
+            || {
+                self.test_breg(
+                    database,
+                    issuer,
+                    entry,
+                    project,
+                    baseline.as_deref(),
+                    &receipt,
+                )
+            },
+        )
+        .map_err(retained_refusal)?;
         self.tool(Product::Breg, "package", &package_args)
             .map_err(retained_refusal)?;
         let package = if let Some(state) = self.product_state(&name) {
@@ -3142,6 +3202,83 @@ impl<'a> ProductRunner<'a> {
             &["--runtime-config".as_ref(), config.as_os_str()],
         )?;
         Ok((config, package))
+    }
+
+    /// Run the project's BReg tests on a run-scoped rehearsal database, never
+    /// on kept data.
+    fn test_breg(
+        &self,
+        database: &mut Database,
+        issuer: &Issuer,
+        entry: &plan::ProductPlan,
+        project: &Path,
+        baseline: Option<&Path>,
+        receipt: &Path,
+    ) -> Result<()> {
+        let requires_postgis = self
+            .input
+            .breg_authority_for(entry)
+            .context("missing BReg project authority")?
+            .requires_postgis;
+        let rehearsal_name = format!("{}-test", entry.resource_name());
+        // A server that cannot provision, for example without PostGIS or the
+        // privilege to create it, is an environment failure.
+        let rehearsal = database
+            .provision(&entry.database_label(true), true, requires_postgis)
+            .map_err(operational)?;
+        let empty_package = self.root.join(format!("{rehearsal_name}-package"));
+        fs::create_dir(&empty_package)?;
+        let config = self.project_config(
+            entry,
+            &rehearsal_name,
+            "127.0.0.1:0",
+            &empty_package,
+            rehearsal,
+        )?;
+        let mut test_args = vec![
+            project.as_os_str(),
+            "--runtime-config".as_ref(),
+            config.as_os_str(),
+            "--output".as_ref(),
+            receipt.as_os_str(),
+        ];
+        let credentials;
+        if entry.id.is_none()
+            && self.input.plan.jwks_uri().is_none()
+            && self
+                .input
+                .schema_people
+                .iter()
+                .filter(|actor| actor.project.is_none())
+                .all(|actor| actor.named)
+        {
+            test_args.extend([
+                std::ffi::OsStr::new("--dev-run"),
+                std::ffi::OsStr::new(&self.input.run_id),
+            ]);
+        } else {
+            credentials = self.project_schema_credentials(issuer, entry)?;
+            test_args.extend(["--credentials".as_ref(), credentials.as_os_str()]);
+        }
+        if let Some(baseline) = baseline {
+            test_args.extend(["--baseline-package".as_ref(), baseline.as_os_str()]);
+        }
+        self.tool(Product::Breg, "test", &test_args)
+    }
+
+    /// The revision of the compiled registry, which ignores comments, the
+    /// tests and unrelated files in the project directory.
+    fn breg_revision(&self, project: &Path) -> Result<String> {
+        let (status, report) = self.breg_report("check", &[project.as_os_str()])?;
+        ensure!(
+            status.success(),
+            "bregctl check refused the project: {}",
+            report_codes(serde_json::to_vec(&report)?.as_slice())?
+        );
+        Ok(report["revision"]
+            .as_str()
+            .context("bregctl check did not report the registry revision")?
+            .to_owned())
     }
 
     fn breg_report(&self, stage: &str, args: &[&std::ffi::OsStr]) -> Result<(ExitStatus, Value)> {
@@ -3328,12 +3465,27 @@ impl<'a> ProductRunner<'a> {
             .breg_event_triggers
             .as_ref()
             .filter(|_| entry.id.is_none());
-        let sink = if external_hooks.is_none()
-            && destinations
-                .keys()
-                .any(|id| triggers.is_none_or(|triggers| triggers.receiver(id).is_none()))
-        {
-            Some(GatewayServer::start_hooks()?)
+        // BReg refuses to start while a retained delivery waits on a binding
+        // the run no longer writes, and a binding holds the address. So BReg
+        // sends every hook to one receiver at an address the project keeps,
+        // and only gaining or losing a Coordinator trigger changes its path.
+        let forwards = triggers.map(|triggers| triggers.urls()).unwrap_or_default();
+        let fed: BTreeSet<_> = forwards.keys().cloned().collect();
+        let receiver = if external_hooks.is_none() {
+            let state = self.product_state(&name);
+            let listener = retained_loopback_listener(
+                state.as_deref(),
+                &format!("{name}-hook-port"),
+                "the BReg hook receiver",
+                "for the hook deliveries this project keeps",
+            )
+            .map_err(operational)?;
+            let deliveries = state.map(|state| state.join(format!("{name}-hook-deliveries.jsonl")));
+            Some(GatewayServer::start_hooks(
+                listener,
+                forwards,
+                deliveries.as_deref(),
+            )?)
         } else {
             None
         };
@@ -3349,21 +3501,12 @@ impl<'a> ProductRunner<'a> {
                     self.secret(&file, &key)?,
                 )
             } else {
-                // A bound destination signs with its own key, which the
+                // Each destination signs with its own key, which the
                 // Coordinator trigger it feeds verifies.
-                let (origin, path) = match triggers.and_then(|triggers| triggers.receiver(&id)) {
-                    Some((origin, path)) => (origin.to_owned(), path),
-                    None => (
-                        sink.as_ref()
-                            .expect("internal hook receiver")
-                            .origin
-                            .clone(),
-                        "/events".to_owned(),
-                    ),
-                };
+                let receiver = receiver.as_ref().expect("internal hook receiver");
                 (
-                    origin,
-                    path,
+                    receiver.origin.clone(),
+                    super::sinks::hook_path(&id, fed.contains(&id)),
                     self.retained_secret(&name, &file, random_secret()?.as_bytes())?,
                 )
             };
@@ -3390,11 +3533,12 @@ impl<'a> ProductRunner<'a> {
             &serde_json::to_vec(&hooks)?,
         )?;
         if let Some(id) = &entry.id {
-            if let Some(sink) = sink {
-                self.project_breg_hooks.insert(id.as_str().to_owned(), sink);
+            if let Some(receiver) = receiver {
+                self.project_breg_hooks
+                    .insert(id.as_str().to_owned(), receiver);
             }
         } else {
-            self.hook_sink = sink;
+            self.hook_receiver = receiver;
         }
         Ok(())
     }
@@ -3428,32 +3572,14 @@ impl<'a> ProductRunner<'a> {
         (!self.breg_client_declarations.is_empty()).then(|| json!(self.breg_client_declarations))
     }
 
-    /// A loopback listener for each product in the plan, in plan order. A
-    /// kept project keeps its Coordinator's port when the run's BReg hooks
-    /// feed its event triggers: BReg binds each retained delivery to its
-    /// receiver's address and refuses to start while one waits on an address
-    /// the run no longer serves.
+    /// A loopback listener for each product in the plan, in plan order.
     fn reserve_product_listeners(&self) -> Result<Vec<TcpListener>> {
-        let input = self.input.clone();
-        let fed = self
-            .breg_fed_coordinator(&input)?
-            .map(|(_, coordinator, _)| coordinator);
         self.input
             .plan
             .products
             .iter()
-            .map(|entry| match &fed {
-                Some(coordinator) if coordinator.key() == entry.key() => {
-                    retained_loopback_listener(
-                        self.product_state(&entry.resource_name()).as_deref(),
-                        "coordinator-event-port",
-                        "the Coordinator event route",
-                        "for the BReg hook deliveries this project keeps",
-                    )
-                }
-                _ => Ok(TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?),
-            })
-            .collect::<Result<_>>()
+            .map(|_| TcpListener::bind((Ipv4Addr::LOCALHOST, 0)))
+            .collect::<std::io::Result<_>>()
             .context("reserve loopback listeners")
             .map_err(operational)
     }
@@ -3531,7 +3657,11 @@ impl<'a> ProductRunner<'a> {
     /// the capture sink.
     pub(super) fn breg_hook_bindings_report(&self) -> Option<Value> {
         self.breg_event_triggers.as_ref().map(|triggers| {
-            triggers.report(self.hook_sink.as_ref().map(|sink| sink.origin.as_str()))
+            triggers.report(
+                self.hook_receiver
+                    .as_ref()
+                    .map(|receiver| receiver.origin.as_str()),
+            )
         })
     }
 
@@ -3554,13 +3684,21 @@ impl<'a> ProductRunner<'a> {
             .context("bregctl explain events did not return an event inventory")
     }
 
+    /// The receiver, when it captures a destination no trigger takes.
     pub(super) fn breg_hook_report(&self) -> Option<Value> {
-        self.hook_sink.as_ref().map(|sink| {
-            json!({
-                "origin": sink.origin,
-                "receivedUrl": format!("{}/received", sink.origin),
+        self.hook_receiver
+            .as_ref()
+            .filter(|_| {
+                self.breg_event_triggers
+                    .as_ref()
+                    .is_none_or(super::bindings::BregEventTriggers::captures)
             })
-        })
+            .map(|receiver| {
+                json!({
+                    "origin": receiver.origin,
+                    "receivedUrl": format!("{}/received", receiver.origin),
+                })
+            })
     }
 
     pub(super) fn signed_hook_reports(&self) -> serde_json::Map<String, Value> {
@@ -4760,7 +4898,7 @@ impl<'a> ProductRunner<'a> {
         drop(self.jwks.take());
         self.coordinator_issuers.clear();
         drop(self.gateway.take());
-        drop(self.hook_sink.take());
+        drop(self.hook_receiver.take());
         self.signed_hook_sinks.clear();
         self.project_breg_hooks.clear();
         self.breg_event_triggers = None;
@@ -5502,54 +5640,16 @@ fn random_secret() -> Result<zeroize::Zeroizing<String>> {
 /// users can read. Copied files are writable so provider pairing can update
 /// them in place.
 fn copy_project(source: &Path, target: &Path) -> Result<()> {
-    copy_tree(source, target, "Casework", &|_, _| Ok(true))
-}
-
-/// The first segment of each relative path the workflow names, as a
-/// Transform source or an `asset:` reference, so a check copy keeps the
-/// directories it reads.
-fn workflow_path_heads(value: &Value, heads: &mut BTreeSet<String>) {
-    match value {
-        Value::String(text) => {
-            let path = Path::new(text.strip_prefix("asset:").unwrap_or(text));
-            if let Some(std::path::Component::Normal(head)) = path.components().next() {
-                if path
-                    .components()
-                    .all(|part| matches!(part, std::path::Component::Normal(_)))
-                {
-                    heads.insert(head.to_string_lossy().into_owned());
-                }
-            }
-        }
-        Value::Array(values) => values
-            .iter()
-            .for_each(|value| workflow_path_heads(value, heads)),
-        Value::Object(members) => members
-            .values()
-            .for_each(|value| workflow_path_heads(value, heads)),
-        _ => {}
-    }
-}
-
-/// Chooses, by name and metadata, whether to copy an entry of a project root.
-type KeepEntry<'a> = &'a dyn Fn(&str, &fs::Metadata) -> Result<bool>;
-
-/// Copies the `product` project at `source` to the new directory `target`
-/// within the limits of a development copy, with owner-only permissions.
-/// `keep` chooses which entries of the project root to copy.
-fn copy_tree(source: &Path, target: &Path, product: &str, keep: KeepEntry) -> Result<()> {
     fn copy_dir(
         source: &Path,
         target: &Path,
-        product: &str,
-        keep: Option<KeepEntry>,
         depth: usize,
         count: &mut usize,
         bytes: &mut u64,
     ) -> Result<()> {
         ensure!(
             depth <= 16,
-            "{product} project directories exceed the depth limit"
+            "Casework project directories exceed the depth limit"
         );
         super::private_directory(target)?;
         for entry in fs::read_dir(source)? {
@@ -5557,37 +5657,24 @@ fn copy_tree(source: &Path, target: &Path, product: &str, keep: KeepEntry) -> Re
             if entry.file_name() == ".git" {
                 continue;
             }
-            let info = fs::symlink_metadata(entry.path())?;
-            if let Some(keep) = keep {
-                if !keep(&entry.file_name().to_string_lossy(), &info)? {
-                    continue;
-                }
-            }
             *count += 1;
             ensure!(
                 *count <= 256,
-                "{product} project exceeds the file count limit"
+                "Casework project exceeds the file count limit"
             );
+            let info = fs::symlink_metadata(entry.path())?;
             let destination = target.join(entry.file_name());
             if info.is_dir() {
-                copy_dir(
-                    &entry.path(),
-                    &destination,
-                    product,
-                    None,
-                    depth + 1,
-                    count,
-                    bytes,
-                )?;
+                copy_dir(&entry.path(), &destination, depth + 1, count, bytes)?;
             } else {
                 ensure!(
                     info.is_file(),
-                    "{product} project contains a symlink or non-file entry"
+                    "Casework project contains a symlink or non-file entry"
                 );
                 *bytes = bytes.saturating_add(info.len());
                 ensure!(
                     *bytes <= 32 * 1024 * 1024,
-                    "{product} project exceeds the copy size limit"
+                    "Casework project exceeds the copy size limit"
                 );
                 fs::copy(entry.path(), &destination)?;
                 let owner_only = 0o600 | (info.permissions().mode() & 0o100);
@@ -5596,7 +5683,77 @@ fn copy_tree(source: &Path, target: &Path, product: &str, keep: KeepEntry) -> Re
         }
         Ok(())
     }
-    copy_dir(source, target, product, Some(keep), 0, &mut 0, &mut 0)
+    copy_dir(source, target, 0, &mut 0, &mut 0)
+}
+
+/// Copies what `coordinatorctl check` reads of the Coordinator `project` to
+/// the new directory `target`: the YAML files of its root and of `fixtures/`,
+/// and the assets its `workflow` declares. The check refuses a directory
+/// inside `fixtures/`, so the copy keeps one there, empty.
+fn copy_coordinator_check_files(project: &Path, workflow: &Value, target: &Path) -> Result<()> {
+    fn copy_yaml_files(source: &Path, target: &Path, directories: bool) -> Result<()> {
+        private_directory(target)?;
+        for entry in fs::read_dir(source)? {
+            let entry = entry?;
+            let path = entry.path();
+            let kind = entry.file_type()?;
+            if kind.is_dir() {
+                if directories {
+                    private_directory(&target.join(entry.file_name()))?;
+                }
+                continue;
+            }
+            if !matches!(
+                path.extension().and_then(|value| value.to_str()),
+                Some("yaml" | "yml")
+            ) {
+                continue;
+            }
+            ensure!(
+                kind.is_file(),
+                "the Coordinator project entry {} is not a regular file, so the run cannot check a copy of the project. Replace it with a regular file.",
+                path.display()
+            );
+            fs::copy(&path, target.join(entry.file_name()))?;
+        }
+        Ok(())
+    }
+    copy_yaml_files(project, target, false)?;
+    let fixtures = project.join("fixtures");
+    if let Ok(info) = fs::symlink_metadata(&fixtures) {
+        ensure!(
+            info.is_dir(),
+            "the Coordinator project entry {} is not a directory, so the run cannot check a copy of the project. Replace it with a directory of fixture files.",
+            fixtures.display()
+        );
+        copy_yaml_files(&fixtures, &target.join("fixtures"), true)?;
+    }
+    let root = project.canonicalize()?;
+    for asset in ["contracts", "transforms"]
+        .iter()
+        .filter_map(|member| workflow[member].as_object())
+        .flat_map(serde_json::Map::values)
+        .filter_map(|declared| declared["source"].as_str())
+    {
+        let relative = Path::new(asset);
+        // The check reports an asset it cannot read, at the entry naming it.
+        let Ok(source) = root.join(relative).canonicalize() else {
+            continue;
+        };
+        let destination = target.join(relative);
+        if !relative
+            .components()
+            .all(|part| matches!(part, std::path::Component::Normal(_)))
+            || !source.starts_with(&root)
+            || !source.is_file()
+            || destination.exists()
+        {
+            continue;
+        }
+        fs::create_dir_all(destination.parent().context("asset has no directory")?)?;
+        fs::copy(&source, &destination)?;
+    }
+    Ok(())
 }
 
 pub(super) struct ProductInspection {
@@ -5604,6 +5761,7 @@ pub(super) struct ProductInspection {
     pub(super) breg_projects: BTreeMap<LocalId, BregAuthority>,
     pub(super) breg_authority: Option<BregAuthority>,
     pub(super) casework_principals: BTreeMap<String, String>,
+    pub(super) rules: Rules,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -5742,6 +5900,7 @@ pub(super) fn inspect_with(
     let mut preview_review_source = None;
     let mut review_context_grant = None;
     let mut breg_projects = BTreeMap::new();
+    let mut rules = Rules::default();
     for (index, entry) in plan
         .products
         .iter()
@@ -5752,7 +5911,7 @@ pub(super) fn inspect_with(
         let primary = entry.key() == plan.product(Product::Breg).key();
         let source_preview = preview.filter(|_| primary);
         let access = review_access.filter(|_| primary);
-        let (authority, source, grant) = breg_authority_for(
+        let (authority, source, grant, breg_rules) = breg_authority_for(
             plan,
             entry,
             &project,
@@ -5761,6 +5920,11 @@ pub(super) fn inspect_with(
             terminate,
             &tool,
         )?;
+        rules.breg.push(BregProject {
+            id: entry.id.clone(),
+            root: project.root,
+            rules: breg_rules,
+        });
         if source.is_some() {
             preview_review_source = source;
         }
@@ -5781,6 +5945,7 @@ pub(super) fn inspect_with(
         plan,
         breg_authority.as_ref(),
         review_context_grant.as_ref(),
+        &mut rules.casework,
         terminate,
         &tool,
     )?;
@@ -5809,6 +5974,7 @@ pub(super) fn inspect_with(
         breg_authority,
         breg_projects,
         casework_principals,
+        rules,
     })
 }
 
@@ -5879,6 +6045,7 @@ fn breg_authority_for(
     BregAuthority,
     Option<PreviewReviewSource>,
     Option<ReviewContextGrant>,
+    BregRules,
 )> {
     let tool = resolve_tool(Product::Breg).map_err(|_| {
         InspectionUnavailable::new(
@@ -5957,7 +6124,7 @@ fn breg_authority_for(
         requires_postgis: facts.requires_postgis,
         encrypts_fields: facts.encrypts_fields,
     };
-    Ok((authority, source, review_grant))
+    Ok((authority, source, review_grant, facts.rules))
 }
 
 struct ReviewContextGrant {
@@ -6241,6 +6408,7 @@ fn casework_principals(
     plan: &Plan,
     breg: Option<&BregAuthority>,
     review_grant: Option<&ReviewContextGrant>,
+    rules: &mut CaseworkRules,
     terminate: &AtomicBool,
     resolve_tool: &impl Fn(Product) -> Result<PathBuf>,
 ) -> Result<BTreeMap<String, String>> {
@@ -6281,6 +6449,7 @@ fn casework_principals(
                 ));
             }
         };
+    *rules = inspection.rules;
     let mut facts = inspection.facts;
     let status_profile = plan
         .bindings
@@ -6412,6 +6581,7 @@ fn explain_casework_facts(
         return Ok(CaseworkInspection {
             facts,
             review_displays,
+            rules: CaseworkRules::from_report(&report)?,
         });
     }
     if status.code() == Some(1) && casework_domain_refusal(&report, "explain") {
@@ -6772,6 +6942,7 @@ struct CaseworkFacts {
 struct CaseworkInspection {
     facts: CaseworkFacts,
     review_displays: Vec<CaseworkReviewDisplay>,
+    rules: CaseworkRules,
 }
 
 struct CaseworkReviewDisplay {
@@ -7356,6 +7527,136 @@ struct JourneyStep {
     purpose: Option<String>,
 }
 
+impl JourneyStep {
+    /// What the step writes that differs from a person's grant. An external
+    /// issuer sets the scopes and purpose, so only the profile is compared.
+    fn differences(&self, plan: &Plan, grant: &plan::Grant) -> Vec<StepDifference> {
+        let mut differences = Vec::new();
+        if !grant.holds(&self.access_profile) {
+            differences.push(StepDifference::Profile);
+        }
+        if plan.jwks_uri().is_some() {
+            return differences;
+        }
+        if self.scopes.as_ref().is_some_and(|scopes| {
+            scopes.iter().collect::<BTreeSet<_>>() != grant.scopes.iter().collect()
+        }) {
+            differences.push(StepDifference::Scopes);
+        }
+        if self.purpose.as_ref().is_some_and(|purpose| {
+            grant.claims.get("registry_purpose").and_then(Value::as_str) != Some(purpose)
+        }) {
+            differences.push(StepDifference::Purpose);
+        }
+        differences
+    }
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum StepDifference {
+    Profile,
+    Scopes,
+    Purpose,
+}
+
+/// Says why a BReg journey step has no single test person: several match, no
+/// one holds its profile, or its holders carry other scopes or another purpose.
+fn unresolved_step(
+    plan: &Plan,
+    entry: &plan::ProductPlan,
+    step: &JourneyStep,
+    named: Option<&String>,
+    matching: &[&String],
+    field: String,
+) -> plan::SemanticRefusal {
+    let subject = format!(
+        "Step `{}` of journey `{}` in the BReg project's tests/journeys.yaml",
+        step.step_id, step.journey_id
+    );
+    let profile = &step.access_profile;
+    if let [first, ..] = matching {
+        let people: Vec<_> = matching.iter().map(|name| format!("`{name}`")).collect();
+        return plan::SemanticRefusal::new(
+            field,
+            format!(
+                "{subject} matches several test people: {}.",
+                people.join(", ")
+            ),
+            format!("Name the person the step acts as, for example `actor: {first}` on the step."),
+        );
+    }
+    if let Some(named) = named.filter(|named| !plan.people.contains_key(*named)) {
+        return plan::SemanticRefusal::new(
+            field,
+            format!("{subject} names the test person `{named}`, which dev.yaml does not declare."),
+            format!("Declare `{named}` under people in dev.yaml, or name a declared person in the step's actor."),
+        );
+    }
+    let holders: Vec<_> = plan
+        .people
+        .iter()
+        .filter(|(name, _)| named.is_none_or(|named| named == *name))
+        .filter_map(|(name, person)| {
+            let grant = person.grant_for(entry)?;
+            let differences = step.differences(plan, grant);
+            (!differences.contains(&StepDifference::Profile)).then_some((name, grant, differences))
+        })
+        .collect();
+    if holders.is_empty() {
+        let (who, remedy) = named.map_or_else(
+            || {
+                (
+                    "no test person in dev.yaml holds".to_owned(),
+                    format!("Give a test person in dev.yaml a role that maps to `{profile}`, or correct the step's accessProfile."),
+                )
+            },
+            |named| {
+                (
+                    format!("its person `{named}` does not hold"),
+                    format!("Name a person who holds `{profile}`, or correct the step's accessProfile."),
+                )
+            },
+        );
+        return plan::SemanticRefusal::new(
+            field,
+            format!("{subject} uses access profile `{profile}`, which {who}."),
+            remedy,
+        );
+    }
+    let mut reasons = Vec::new();
+    let mut remedies = BTreeSet::new();
+    for (name, grant, differences) in holders {
+        let mut parts = Vec::new();
+        let mut steps = Vec::new();
+        if differences.contains(&StepDifference::Scopes) {
+            parts.push("claims.scopes");
+            steps.push(if grant.additional_profiles.is_empty() {
+                format!("Set the step's claims.scopes to exactly the scopes `{profile}` requires.")
+            } else {
+                format!("`{name}` holds several access profiles and carries the scopes of all of them. Add a test person whose only role maps to `{profile}`, and name that person in the step's actor.")
+            });
+        }
+        if differences.contains(&StepDifference::Purpose) {
+            parts.push("claims.purpose");
+            steps.push(if grant.claims.contains_key("registry_purpose") {
+                format!("Set the step's claims.purpose and `people.{name}.purposes.breg` in dev.yaml to the same purpose.")
+            } else {
+                format!("Remove claims.purpose from the step, because no access profile of `{name}` uses a purpose.")
+            });
+        }
+        reasons.push(format!("{} from `{name}`", parts.join(" and ")));
+        remedies.insert(steps.join(" "));
+    }
+    plan::SemanticRefusal::new(
+        field,
+        format!(
+            "{subject} uses access profile `{profile}`, but differs in {}.",
+            reasons.join(", and in ")
+        ),
+        remedies.into_iter().collect::<Vec<_>>().join(" Or: "),
+    )
+}
+
 fn journey_steps(path: &Path, bytes: &[u8]) -> Result<Vec<JourneyStep>> {
     let document = registry_platform_yaml::Reader::new(path.display().to_string())
         .scan(bytes)
@@ -7367,6 +7668,13 @@ fn journey_steps(path: &Path, bytes: &[u8]) -> Result<Vec<JourneyStep>> {
             .as_str()
             .map(str::to_owned)
             .with_context(|| format!("a journeys entry has no {member}"))
+    };
+    // A later refusal names these, so free text sends the author to `bregctl
+    // check`, which locates the mistake without repeating it.
+    let identifier = |name: String| {
+        LocalId::new(name)
+            .map(String::from)
+            .map_err(|_| anyhow::anyhow!("a journeys entry has an invalid identifier"))
     };
     let mut steps = Vec::new();
     for journey in document["journeys"]
@@ -7394,10 +7702,13 @@ fn journey_steps(path: &Path, bytes: &[u8]) -> Result<Vec<JourneyStep>> {
                 None => None,
             };
             steps.push(JourneyStep {
-                journey_id: text(journey, "id")?,
-                step_id: text(step, "id")?,
-                actor: step["actor"].as_str().map(str::to_owned),
-                access_profile: text(step, "accessProfile")?,
+                journey_id: identifier(text(journey, "id")?)?,
+                step_id: identifier(text(step, "id")?)?,
+                actor: step["actor"]
+                    .as_str()
+                    .map(|actor| identifier(actor.to_owned()))
+                    .transpose()?,
+                access_profile: identifier(text(step, "accessProfile")?)?,
                 scopes,
                 purpose: step["claims"]["purpose"].as_str().map(str::to_owned),
             });
@@ -7523,18 +7834,6 @@ fn schema_people_for(
     }
     let mut bindings = Vec::new();
     for step in steps {
-        let eligible = |person: &plan::TestPerson| {
-            person.grant_for(entry).is_some_and(|grant| {
-                grant.holds(&step.access_profile)
-                    && (plan.jwks_uri().is_some()
-                        || (step.scopes.as_ref().is_none_or(|scopes| {
-                            scopes.iter().collect::<BTreeSet<_>>() == grant.scopes.iter().collect()
-                        }) && step.purpose.as_ref().is_none_or(|purpose| {
-                            grant.claims.get("registry_purpose").and_then(Value::as_str)
-                                == Some(purpose)
-                        })))
-            })
-        };
         let authored = plan
             .schema_test_people
             .get(&step.journey_id)
@@ -7554,17 +7853,18 @@ fn schema_people_for(
             .people
             .iter()
             .filter(|(name, person)| {
-                explicit.is_none_or(|selected| selected == *name) && eligible(person)
+                explicit.is_none_or(|selected| selected == *name)
+                    && person
+                        .grant_for(entry)
+                        .is_some_and(|grant| step.differences(plan, grant).is_empty())
             })
             .map(|(name, _)| name)
             .collect();
         let [person] = aliases.as_slice() else {
             let field = schema_assignment_pointer(&step.journey_id, &step.step_id);
-            return plan::refuse(
-                &field,
-                "A BReg fixture step must resolve to exactly one test person with matching profile, scopes, and purpose.",
-                "Add or update a matching BReg grant, or select the matching person in schemaTestPeople.",
-            );
+            return Err(unresolved_step(
+                plan, entry, &step, explicit, &aliases, field,
+            ));
         };
         bindings.push(SchemaPerson {
             project: entry.id.clone(),
@@ -8299,18 +8599,22 @@ mod tests {
             assert_eq!(grant.claims["administrative_boundaries"], json!([district]));
         }
 
-        let assert_refused = |root: &Path, plan: &Plan, step| {
+        let assert_refused = |root: &Path, plan: &Plan, step, why: &str| {
             let Err(refusal) = schema_people(root, plan, true) else {
                 panic!("expected the facility schema assignment to fail for {step}");
             };
             assert_eq!(
                 refusal.to_string(),
                 format!(
-                    "dev.yaml /schemaTestPeople/{JOURNEY}/{step}: A BReg fixture step must resolve to exactly one test person with matching profile, scopes, and purpose. Next: Add or update a matching BReg grant, or select the matching person in schemaTestPeople."
+                    "dev.yaml /schemaTestPeople/{JOURNEY}/{step}: Step `{step}` of journey `{JOURNEY}` in the BReg project's tests/journeys.yaml {why}"
                 )
             );
         };
+        let profile = plan.people[NORTH].grants[&Product::Breg].profile.clone();
         for (alias, step) in [(NORTH, FIRST), (SOUTH, CONCEALED)] {
+            let scopes_differ = format!(
+                "uses access profile `{profile}`, but differs in claims.scopes from `{alias}`. Next: Set the step's claims.scopes to exactly the scopes `{profile}` requires."
+            );
             let mut plan = facility_schema_plan(&root);
             let grant = plan
                 .people
@@ -8320,7 +8624,7 @@ mod tests {
                 .get_mut(&Product::Breg)
                 .unwrap();
             let scopes = std::mem::take(&mut grant.scopes);
-            assert_refused(&root, &plan, step);
+            assert_refused(&root, &plan, step, &scopes_differ);
 
             let grant = plan
                 .people
@@ -8331,7 +8635,47 @@ mod tests {
                 .unwrap();
             grant.scopes = scopes;
             grant.scopes.push("registry:facility:extra".to_owned());
-            assert_refused(&root, &plan, step);
+            assert_refused(&root, &plan, step, &scopes_differ);
+
+            let grant = plan
+                .people
+                .get_mut(alias)
+                .unwrap()
+                .grants
+                .get_mut(&Product::Breg)
+                .unwrap();
+            grant.additional_profiles.push("another".to_owned());
+            assert_refused(&root, &plan, step, &format!(
+                "uses access profile `{profile}`, but differs in claims.scopes from `{alias}`. Next: `{alias}` holds several access profiles and carries the scopes of all of them. Add a test person whose only role maps to `{profile}`, and name that person in the step's actor."
+            ));
+
+            let grant = plan
+                .people
+                .get_mut(alias)
+                .unwrap()
+                .grants
+                .get_mut(&Product::Breg)
+                .unwrap();
+            grant.scopes.pop();
+            grant.additional_profiles.clear();
+            grant
+                .claims
+                .insert("registry_purpose".to_owned(), json!("elsewhere"));
+            assert_refused(&root, &plan, step, &format!(
+                "uses access profile `{profile}`, but differs in claims.purpose from `{alias}`. Next: Set the step's claims.purpose and `people.{alias}.purposes.breg` in dev.yaml to the same purpose."
+            ));
+
+            let grant = plan
+                .people
+                .get_mut(alias)
+                .unwrap()
+                .grants
+                .get_mut(&Product::Breg)
+                .unwrap();
+            grant.profile = "another".to_owned();
+            assert_refused(&root, &plan, step, &format!(
+                "uses access profile `{profile}`, which its person `{alias}` does not hold. Next: Name a person who holds `{profile}`, or correct the step's accessProfile."
+            ));
         }
 
         // The canonical journey names its actors. Remove one actor in a copy
@@ -8361,7 +8705,59 @@ mod tests {
             serde_json::to_vec(&journeys).unwrap(),
         )
         .unwrap();
-        assert_refused(&unassigned, &plan, CONCEALED);
+        assert_refused(&unassigned, &plan, CONCEALED, &format!(
+            "matches several test people: `{NORTH}`, `{SOUTH}`. Next: Name the person the step acts as, for example `actor: {NORTH}` on the step."
+        ));
+        let mut nobody = facility_schema_plan(&root);
+        for person in nobody.people.values_mut() {
+            person.grants.get_mut(&Product::Breg).unwrap().profile = "another".to_owned();
+        }
+        assert_refused(&unassigned, &nobody, FIRST, &format!(
+            "uses access profile `{profile}`, which its person `{NORTH}` does not hold. Next: Name a person who holds `{profile}`, or correct the step's accessProfile."
+        ));
+
+        let mut undeclared = facility_schema_plan(&root);
+        let person = undeclared.people.remove(NORTH).unwrap();
+        assert_refused(&root, &undeclared, FIRST, &format!(
+            "names the test person `{NORTH}`, which dev.yaml does not declare. Next: Declare `{NORTH}` under people in dev.yaml, or name a declared person in the step's actor."
+        ));
+        undeclared.people.insert(NORTH.to_owned(), person);
+        let grant = undeclared
+            .people
+            .get_mut(NORTH)
+            .unwrap()
+            .grants
+            .get_mut(&Product::Breg)
+            .unwrap();
+        grant.claims.remove("registry_purpose").unwrap();
+        assert_refused(&root, &undeclared, FIRST, &format!(
+            "uses access profile `{profile}`, but differs in claims.purpose from `{NORTH}`. Next: Remove claims.purpose from the step, because no access profile of `{NORTH}` uses a purpose."
+        ));
+
+        // These names come from a file that no identifier rule has read yet.
+        let written = serde_json::to_string(&journeys).unwrap();
+        for member in ["accessProfile", "actor", "id"] {
+            let mut free_text: Value = serde_json::from_str(&written).unwrap();
+            let journey = free_text["journeys"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|journey| journey["id"] == JOURNEY)
+                .unwrap();
+            journey["steps"][0][member] = json!("Bearer SECRET-1 Maria Perez");
+            fs::write(
+                unassigned.join("tests/journeys.yaml"),
+                serde_json::to_vec(&free_text).unwrap(),
+            )
+            .unwrap();
+            let Err(refusal) = schema_people(&unassigned, &plan, true) else {
+                panic!("expected {member} to be refused");
+            };
+            let refusal = refusal.to_string();
+            assert!(!refusal.contains("SECRET"), "{member}: {refusal}");
+            assert!(refusal.contains("rstack breg check"), "{member}: {refusal}");
+        }
+        fs::write(unassigned.join("tests/journeys.yaml"), written).unwrap();
 
         plan.schema_test_people.insert(
             JOURNEY.to_owned(),
@@ -12883,7 +13279,7 @@ INVENTORY
         ] {
             let binding = &hooks[id];
             assert_eq!(binding["origin"], origin);
-            assert_eq!(binding["path"], "/events");
+            assert_eq!(binding["path"], format!("/captured/{id}"));
             assert_eq!(binding["networkProfile"], "loopback-http");
             assert_eq!(binding["classificationCeiling"], ceiling);
             assert_eq!(
@@ -13054,8 +13450,10 @@ INVENTORY
                 "dev-0123456789abcdef0123456789abcdef-breg"
             );
             let binding = &breg["destinations"]["hooks"][&destination];
-            assert_eq!(binding["origin"], "http://127.0.0.1:31006", "{destination}");
-            assert_eq!(binding["path"], format!("/v1/events/notices/{trigger}"));
+            // BReg sends to the run's hook receiver, never to a trigger's own
+            // URL, so a changed trigger leaves the binding as it was.
+            assert_ne!(binding["origin"], "http://127.0.0.1:31006", "{destination}");
+            assert_eq!(binding["path"], format!("/events/{destination}"));
             assert!(runner.breg_hook_report().is_none(), "nothing is captured");
             let coordinator =
                 coordinator_config(&runner, root.path(), &root.path().join("package")).unwrap();
@@ -13151,6 +13549,36 @@ if [ \"$stage\" = check ] && [ -f \"$2/runtime.yaml\" ]; then
 fi
 ";
 
+    /// The check refuses a directory inside `fixtures/` and a `fixtures` that
+    /// is none, and only warns about a directory beside it.
+    #[test]
+    fn the_checked_copy_keeps_what_the_check_refuses() {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("project");
+        for directory in ["fixtures/nested", "fixtures/named.yaml", "notes.yaml"] {
+            fs::create_dir_all(project.join(directory)).unwrap();
+        }
+        fs::write(project.join("workflow.yaml"), "{}\n").unwrap();
+        fs::write(project.join("fixtures/notice.yaml"), "{}\n").unwrap();
+        fs::write(project.join("fixtures/nested/notice.yaml"), "{}\n").unwrap();
+        let copy = root.path().join("copy");
+        copy_coordinator_check_files(&project, &json!({}), &copy).unwrap();
+        for directory in ["fixtures/nested", "fixtures/named.yaml"] {
+            assert!(copy.join(directory).is_dir(), "{directory}");
+        }
+        assert!(copy.join("fixtures/notice.yaml").is_file());
+        assert!(!copy.join("notes.yaml").exists());
+
+        let linked = root.path().join("linked");
+        private_directory(&linked).unwrap();
+        std::os::unix::fs::symlink(project.join("fixtures"), linked.join("fixtures")).unwrap();
+        let refusal =
+            copy_coordinator_check_files(&linked, &json!({}), &root.path().join("linked-copy"))
+                .unwrap_err()
+                .to_string();
+        assert!(refusal.contains("is not a directory"), "{refusal}");
+    }
+
     #[test]
     fn a_coordinator_fed_by_the_run_breg_is_checked_with_a_key_entry_for_every_trigger() {
         let partner = "eventSources:
@@ -13191,6 +13619,9 @@ fi
                 serde_json::from_slice(&fs::read(root.path().join("workflow.yaml")).unwrap())
                     .unwrap();
             workflow["transforms"] = json!({"route": {"source": "transforms/route.rhai"}});
+            workflow["contracts"] = json!({"licence": {"source": "contracts/licence.json"}});
+            workflow["workflow"]["steps"] =
+                json!({"finished": {"type": "finish", "outcome": "sent"}});
             fs::write(
                 root.path().join("workflow.yaml"),
                 serde_json::to_vec(&workflow).unwrap(),
@@ -13198,13 +13629,25 @@ fi
             .unwrap();
             for (path, bytes) in [
                 ("transforms/route.rhai", "fn route() { \"send\" }\n"),
+                ("contracts/licence.json", "{}\n"),
                 ("fixtures/notice.yaml", "kind: CoordinatorFixture\n"),
                 (".coordinator/state", "runtime custody\n"),
+                // Neither a trigger's source alias nor an outcome names a
+                // file, and no asset names the rest.
+                ("registry/export.csv", "a,b\n"),
+                ("sent/archive.csv", "a,b\n"),
+                ("transforms/node_modules/readme.md", "unread\n"),
+                ("export.csv", "a,b\n"),
             ] {
                 let path = root.path().join(path);
                 fs::create_dir_all(path.parent().unwrap()).unwrap();
                 fs::write(path, bytes).unwrap();
             }
+            std::os::unix::fs::symlink(
+                root.path().join("export.csv"),
+                root.path().join("registry/latest.csv"),
+            )
+            .unwrap();
             for product in [Product::Breg, Product::Coordinator] {
                 let tool = root.path().join(format!("{}-ctl", product.name()));
                 crate::write_executable_fixture(&tool, RECORDING_CTL).unwrap();
@@ -13240,6 +13683,7 @@ fi
                 "./runtime.yaml",
                 "./registry.yaml",
                 "./transforms/route.rhai",
+                "./contracts/licence.json",
                 "./fixtures/notice.yaml",
             ] {
                 assert!(
@@ -13247,7 +13691,15 @@ fi
                     "{case}: {file}\n{files}"
                 );
             }
-            for skipped in ["./.coordinator/", "./package/", "./run/"] {
+            for skipped in [
+                "./.coordinator/",
+                "./package/",
+                "./run/",
+                "./registry/",
+                "./sent/",
+                "./transforms/node_modules/",
+                "./export.csv",
+            ] {
                 assert!(
                     !files.lines().any(|line| line.starts_with(skipped)),
                     "{case}: {skipped}\n{files}"
@@ -13389,7 +13841,7 @@ fi
             .breg_hook_report()
             .expect("the unmatched hook is captured");
         assert_eq!(hooks["audit"]["origin"], sink["origin"]);
-        assert_eq!(hooks["audit"]["path"], "/events");
+        assert_eq!(hooks["audit"]["path"], "/captured/audit");
         let first = fs::read(root.path().join("breg-hook-licence-events")).unwrap();
         let second = fs::read(root.path().join("breg-hook-applications")).unwrap();
         assert!(first.len() >= 32 && second.len() >= 32);
@@ -13434,68 +13886,155 @@ fi
         );
     }
 
-    /// BReg binds each retained delivery to its receiver's address and
+    /// BReg binds each retained delivery to its destination's address and
     /// refuses to start while one waits on an address the run no longer
-    /// serves, so a kept project keeps the Coordinator port its hooks reach.
+    /// writes. A kept project therefore writes the same binding for a renamed
+    /// trigger, and another one when the destination loses its trigger, so an
+    /// event kept for that trigger is not captured instead.
     #[test]
-    fn a_kept_project_keeps_the_coordinator_port_its_breg_hooks_deliver_to() {
+    fn a_kept_project_keeps_its_hook_bindings_when_its_triggers_change() {
         let scratch = tempfile::tempdir().unwrap();
         let project_key = crate::project_key(scratch.path(), scratch.path());
-        let mut ports = Vec::new();
-        let mut state = None;
-        for run in ["first", "second"] {
+        let hook = json!([{"destinationId": "licence-events", "owner": {"type": "record-type"},
+            "eventId": "licence-created-v1", "dataSchema": "urn:breg:event-schema:licence-created-v1",
+            "classificationCeiling": "internal", "attemptTimeoutMs": 2000, "maximumAttempts": 4}]);
+        let matching = json!({"source": "registry", "eventType": "licence-created-v1",
+            "dataSchema": "urn:breg:event-schema:licence-created-v1"});
+        let other = json!({"source": "registry", "eventType": "licence-renewed-v1",
+            "dataSchema": "urn:breg:event-schema:licence-renewed-v1"});
+        let bindings = |run: &str, triggers: &Value, kept: bool| {
             let root = scratch.path().join(run);
             private_directory(&root).unwrap();
-            let mut input = event_trigger_input(
-                &root,
-                &json!([{"destinationId": "licence-events", "owner": {"type": "record-type"},
-                    "eventId": "licence-created-v1", "dataSchema": "urn:breg:event-schema:licence-created-v1"}]),
-                &json!({"licence-created": {"source": "registry", "eventType": "licence-created-v1",
-                    "dataSchema": "urn:breg:event-schema:licence-created-v1"}}),
-            );
-            input.project_key = Some(project_key.clone());
-            state = input.project_state(&root);
-            crate::ensure_private(state.as_ref().unwrap(), true).unwrap();
-            let coordinator = input
-                .plan
-                .products
-                .iter()
-                .position(|entry| entry.product == Product::Coordinator)
-                .unwrap();
+            let mut input = event_trigger_input(&root, &hook, triggers);
+            if kept {
+                input.project_key = Some(project_key.clone());
+                crate::ensure_private(input.project_state(&root).as_ref().unwrap(), true).unwrap();
+            }
             let terminate = AtomicBool::new(false);
-            let runner = runner_with_context(Arc::new(input), &root, &terminate);
-            let listeners = runner.reserve_product_listeners().unwrap();
-            ports.push(listeners[coordinator].local_addr().unwrap().port());
-        }
-        assert_eq!(ports[0], ports[1], "the kept project's Coordinator port");
+            let mut runner = runner_with_context(Arc::new(input), &root, &terminate);
+            runner
+                .plan_breg_event_triggers(&event_trigger_origins())
+                .unwrap();
+            runner.prepare_breg_hooks(&root).unwrap();
+            let bindings: Value =
+                serde_json::from_slice(&fs::read(root.join("breg-hook-bindings.json")).unwrap())
+                    .unwrap();
+            let report = runner.breg_hook_bindings_report();
+            (
+                bindings,
+                report,
+                fs::read(root.join("breg-hook-licence-events")).unwrap(),
+            )
+        };
+        let (first, report, key) = bindings("first", &json!({"licence-created": matching}), true);
         assert_eq!(
-            fs::read_to_string(state.unwrap().join("coordinator-event-port")).unwrap(),
-            ports[0].to_string()
+            report.unwrap()["destinations"]["licence-events"]["trigger"],
+            "licence-created"
         );
+        for (run, triggers, delivered) in [
+            ("renamed", json!({"issued": matching}), json!("issued")),
+            ("unmatched", json!({"renewed": other}), Value::Null),
+            ("removed", json!({}), Value::Null),
+        ] {
+            let (kept, report, kept_key) = bindings(run, &triggers, true);
+            if delivered.is_string() {
+                assert_eq!(kept, first, "{run}");
+            } else {
+                let mut captured = first.clone();
+                captured["licence-events"]["path"] = json!("/captured/licence-events");
+                assert_eq!(kept, captured, "{run}");
+            }
+            assert_eq!(kept_key, key, "{run}");
+            assert_eq!(
+                report.unwrap_or_default()["destinations"]["licence-events"]["trigger"],
+                delivered,
+                "{run}"
+            );
+        }
 
-        // A run that keeps nothing reserves a port and records none.
-        let root = scratch.path().join("unkept");
+        // A run that keeps nothing records no port.
+        let recorded = |root: &Path| {
+            walk_files(root)
+                .into_iter()
+                .filter(|path| path.ends_with("breg-hook-port"))
+                .count()
+        };
+        assert_eq!(recorded(scratch.path()), 1);
+        bindings("unkept", &json!({"licence-created": matching}), false);
+        assert_eq!(recorded(scratch.path()), 1);
+    }
+
+    #[test]
+    fn each_kept_breg_project_keeps_its_own_hook_address() {
+        let scratch = tempfile::tempdir().unwrap();
+        let project_key = crate::project_key(scratch.path(), scratch.path());
+        let hook = json!([{"destinationId": "licence-events", "owner": {"type": "record-type"},
+            "eventId": "licence-created-v1", "dataSchema": "urn:breg:event-schema:licence-created-v1",
+            "classificationCeiling": "internal", "attemptTimeoutMs": 2000, "maximumAttempts": 4}]);
+        let origins = |run: &str| {
+            let root = scratch.path().join(run);
+            private_directory(&root).unwrap();
+            let mut input = event_trigger_input(&root, &hook, &json!({}));
+            input.plan.products = serde_json::from_value(json!([
+                {"product": "breg", "id": "land", "project": ".", "audience": "land"},
+                {"product": "breg", "id": "water", "project": ".", "audience": "water"}
+            ]))
+            .unwrap();
+            input.project_key = Some(project_key.clone());
+            crate::ensure_private(input.project_state(&root).as_ref().unwrap(), true).unwrap();
+            let input = Arc::new(input);
+            let terminate = AtomicBool::new(false);
+            let mut runner = runner_with_context(input.clone(), &root, &terminate);
+            for entry in &input.plan.products {
+                runner.prepare_breg_project_hooks(entry, &root).unwrap();
+            }
+            runner
+                .project_breg_hooks
+                .values()
+                .map(|receiver| receiver.origin.clone())
+                .collect::<Vec<_>>()
+        };
+        let first = origins("first");
+        assert_eq!(first.len(), 2);
+        assert_ne!(first[0], first[1]);
+        assert_eq!(origins("second"), first);
+    }
+
+    /// A project may keep a delivery this run cannot bind, because a trigger
+    /// changed or an earlier rstack sent hooks to Coordinator directly.
+    #[test]
+    fn a_refused_start_names_the_recovery_for_kept_hook_deliveries() {
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path().join("run");
         private_directory(&root).unwrap();
-        let input = event_trigger_input(
-            &root,
-            &json!([{"destinationId": "licence-events", "owner": {"type": "record-type"},
-                "eventId": "licence-created-v1", "dataSchema": "urn:breg:event-schema:licence-created-v1"}]),
-            &json!({"licence-created": {"source": "registry", "eventType": "licence-created-v1",
-                "dataSchema": "urn:breg:event-schema:licence-created-v1"}}),
-        );
-        assert_eq!(input.project_key, None);
+        let mut input = breg_input(false);
+        input.project_key = Some(crate::project_key(scratch.path(), scratch.path()));
+        let state = input.project_state(&root).unwrap();
+        crate::ensure_private(&state, true).unwrap();
         let terminate = AtomicBool::new(false);
         let runner = runner_with_context(Arc::new(input), &root, &terminate);
-        assert_eq!(runner.reserve_product_listeners().unwrap().len(), 2);
-        let recorded: Vec<PathBuf> = walk_files(scratch.path())
-            .into_iter()
-            .filter(|path| path.ends_with("coordinator-event-port"))
-            .collect();
-        assert_eq!(
-            recorded.len(),
-            1,
-            "only the kept project records its port: {recorded:?}"
-        );
+        let refuse = || {
+            let refused: Result<()> = Err(anyhow::anyhow!("not ready"));
+            format!("{:#}", runner.explain_kept_hooks(refused).unwrap_err())
+        };
+        assert_eq!(refuse(), "not ready");
+        let kept: Result<()> = Err(anyhow::anyhow!("not ready: 1 {KEPT_HOOKS_REFUSAL}"));
+        let refusal = format!("{:#}", runner.explain_kept_hooks(kept).unwrap_err());
+        for part in [
+            "dataSchema",
+            "Restore the trigger",
+            "--posture development --runtime-config",
+            "runtimeConfigs.breg",
+            CLEAN_START_HINT,
+            "not ready",
+        ] {
+            assert!(refusal.contains(part), "{refusal}");
+        }
+        fs::write(state.join("coordinator-event-port"), "31006").unwrap();
+        let refusal = refuse();
+        for part in ["with that version", CLEAN_START_HINT, "not ready"] {
+            assert!(refusal.contains(part), "{refusal}");
+        }
     }
 
     fn walk_files(root: &Path) -> Vec<PathBuf> {

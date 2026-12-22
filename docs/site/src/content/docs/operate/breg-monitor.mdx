@@ -368,7 +368,7 @@ Find the code printed by a command, log, or HTTP problem (`*` matches any prefix
 | `idempotency.expired` | Write committed but receipt expired | Read the record directly |
 | `history.rebaseline.live-rows.unverified` | Live row disagrees with journal head | Compare suspect records' revisions |
 | `proposal-retention.mode.retain`, `detail.pinned` | Action retains detail or submission version is pinned | Preview without `--apply` or settle the Proposal first |
-| `import-authority.already-open`, `grant.not-importable`, `data.import.ingestion-run.*` | Import authority already open, missing `import` grant, closed, blocked by package change, or cancelled | Close/open authority, add `import` grant in successor, or start a new run/checkpoint |
+| `import-authority.already-open`, `grant.not-importable`, `data.import.ingestion-run.*` | Import authority already open, missing `import` grant, closed, blocked by package change, or cancelled, or the Record type sends the operation to a Proposal | Close/open authority, add `import` grant in successor, or start a new run/checkpoint |
 | `data.export.checkpoint.refused`, `data.*.input.refused`, `breg-url.refused`, `access-token.refused` | Export checkpoint mismatch, invalid input file, non-HTTPS/non-loopback URL, or bad token file | Match output/checkpoint/release pair or start fresh, and fix file/URL/token |
 
 {/* Evidence: crates/registry-bregctl/src/doctor.rs; crates/registry-breg/src/postgres/catalog.rs;

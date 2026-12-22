@@ -1803,8 +1803,8 @@ const documentUnusableSentence = 'This document cannot be used.'
 export const clientFallbackSentence = 'The request could not be completed from this page.'
 
 /**
- * The sentence a person reads for each `client.` code the client raises itself, with the `can.*` reasons and the two
- * sentences for an offered or an unavailable step. This is the one table a programme replaces with its own language,
+ * The sentence a person reads for each `client.` code the client raises itself, with the `can.*` reasons, the two
+ * sentences for an offered or an unavailable step and the one for a direct change that needs a Proposal. This is the one table a programme replaces with its own language,
  * through `DescribeOptions.clientSentences`, and passes to `proposalCommands` as well.
  */
 export const clientSentences: Readonly<Record<string, string>> = {
@@ -1814,6 +1814,7 @@ export const clientSentences: Readonly<Record<string, string>> = {
   'availability.available': availableSentence,
   unavailable: 'This is not available right now.',
   'availability.guard-not-satisfied': 'The action is not possible in the current state.',
+  'availability.proposal-required': 'This change cannot be made directly, so submit it as an application instead.',
   'availability.input-required': 'Complete the required fields to check whether this action is available.',
   'availability.not-disclosed': 'It is unclear whether this action is available.',
   'proposal.status.draft': 'Draft.',
@@ -1913,6 +1914,9 @@ export function describeError(error: unknown, options: DescribeOptions = {}): st
   if (error.outcomeUnknown) return 'The change may or may not have been made, so check before trying again.'
   if (error.kind === 'refused' && error.code === 'action.guard-failed') {
     return guardLabel(error.problem?.guardReason, options) ?? sentence('availability.guard-not-satisfied', options)
+  }
+  if (error.kind === 'refused' && error.code === 'mutation.proposal-required') {
+    return sentence('availability.proposal-required', options)
   }
   switch (error.reason) {
     case 'configuration':

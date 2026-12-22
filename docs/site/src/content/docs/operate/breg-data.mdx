@@ -75,6 +75,7 @@ Re-importing already committed lines under a new checkpoint path creates duplica
 ## Load records through an import window
 
 When a Record type sets `mutationPolicy.create: proposal-required`, grant `import` instead of `batch` for initial loads.
+A `batch` import is refused with `data.import.ingestion-run.proposal-required`: start again with a fresh checkpoint path and an `import` profile.
 An `import` grant creates records only through ingestion runs while an operator holds an import authority window open (otherwise refused with `data.import.ingestion-run.import-authority-required`).
 
 Open a window with the migration credential (default expiry `7d`, max `30d`, non-extendable, up to 16 `--input-sha256` labels, with operator reference and reason stored as keyed hashes):

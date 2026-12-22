@@ -30,18 +30,35 @@
   a case that has a file. Then run `caseworkctl apply --runtime-config FILE`,
   confirm schema version `206` with `caseworkctl status --runtime-config FILE`,
   and start the new version.
+- `caseworkctl check` warns with
+  `casework.review-policy.undeclared-initiator-exclusion` at each review stage
+  that leaves out `excludeInitiator`. Such a stage lets the person who asked
+  for a review decide it. Write `excludeInitiator: true` or, when that is
+  intended, `excludeInitiator: false`. Writing `false` keeps the policy digest.
+  With `true`, every producer of the policy needs a trusted initiator and must
+  name the initiator in each request. The runtime default is unchanged, and
+  the warning does not stop `caseworkctl package`.
+- `caseworkctl provider add` writes deployment paths into
+  `runtime.example.yaml` instead of directories of the machine it ran on. With
+  `--package-output`, `package.root` still names the directory you chose, and
+  the output says to replace it before you commit the file. The generated
+  `dev.yaml` now uses the issuer and subject of the producer that
+  `casework.yaml` trusts.
+- The human output of `caseworkctl provider add` says what each created file
+  is for, and which files a run with the Base Registry Engine (BReg) project
+  does not need.
 - BREAKING: `resubmission: resume-at-returning-stage` now resumes at the
   returning stage, and carries the earlier stages' approvals, only when every
   input the producer names as changed is in the policy's new `correctable`
   list. A change to any other input, a request without `changedInputs`, or a
   policy without `correctable` starts at the first stage. Add `correctable` to
   each policy that resumes, or accept a full restart. A resubmission resumes
-  only when its producer sends `changedInputs`. BReg sends it from this
-  release. Until the producer is upgraded, every resubmission starts at the
-  first stage. Upgrade Casework before or with its producers: an earlier
-  Casework refuses a request that names changed inputs. `caseworkctl check`
-  warns about a resuming policy without `correctable` and refuses
-  `correctable` without the resume setting.
+  only when its producer sends `changedInputs` and `comparedSubmissionDigest`.
+  BReg sends both from this release. Until the producer is upgraded, every
+  resubmission starts at the first stage. Upgrade Casework before or with its producers: an earlier
+  Casework refuses a request that names changed inputs or the compared
+  submission. `caseworkctl check` warns about a resuming policy without
+  `correctable` and refuses `correctable` without the resume setting.
 - Each carried approval is recorded with the request it was given on, the
   digest approved and the digest carried to. Migration
   `0205_review_carried_approvals.sql` adds the table that records them. Run
@@ -56,6 +73,18 @@
   change to each does, and the separation of duties it relaxes.
 - Review requests accept an optional `changedInputs` list of input names,
   never values. Leaving it out keeps existing submission digests unchanged.
+- Review requests accept an optional `comparedSubmissionDigest` beside
+  `changedInputs`: the `submissionDigest` Casework returned for the earlier
+  submission the producer compared with. A returned review resumes only when
+  it equals the submission digest of the round Casework holds as the latest.
+  After a database restore that lost a later round, or an earlier policy
+  revision restored after the producer's identity changed, the request is
+  accepted and starts at the first stage. So does a request without the
+  digest. A digest without `changedInputs` is refused as invalid.
+- A resubmission now holds the earlier round until it has copied that round's
+  approvals and reviewers, so result erasure at the same moment can no longer
+  leave a resumed review without them. If erasure comes first, the request
+  starts at the first stage.
 - The runtime request pool now opens at most
   `database.pool.maximumConnections` PostgreSQL connections (`2` to `128`,
   default `10`, was a fixed `32`) and its sessions carry a 30-second `statement_timeout` and
@@ -72,8 +101,9 @@
   transaction `lock_timeout`). The 5-second `lock_timeout` bounds the wait for
   each lock, not the upgrade. Writes to these tables wait while the indexes
   build, so apply in a quiet window. On upgrade, run
-  `caseworkctl apply --runtime-config FILE`. Confirm schema version `204` with
-  `caseworkctl status --runtime-config FILE` before restarting.
+  `caseworkctl apply --runtime-config FILE`. Confirm schema version `205`, this
+  release's latest, with `caseworkctl status --runtime-config FILE` before
+  restarting.
 - Casework write transactions no longer run a full-table scan of
   `casework_review_history` before commit, and `create_review` scopes its
   history lookup and subject match to existing indexes.

@@ -131,9 +131,9 @@ pub(crate) fn validate_test_receipt(
     let suite =
         validate_fixture_journeys(journeys, prepared.registry()).map_err(|error| match error {
             FixtureError::JourneyDocument(report) => PackageLifecycleError::Journeys(report),
-            error => PackageLifecycleError::TestReceiptRefused {
-                message: format!("the packaged journey suite was refused: {error}"),
-            },
+            error => PackageLifecycleError::Journeys(crate::file_check::refused_project_journeys(
+                journeys, error,
+            )),
         })?;
     if let Err(error) = validate_schema_test_receipt_for_package(&bytes, prepared, &suite) {
         return Err(explain_receipt_binding(fields, prepared, &suite, error));

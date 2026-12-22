@@ -427,6 +427,7 @@ impl ReviewContext {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(feature = "schema", schemars(extend("dependentRequired" = {"comparedSubmissionDigest": ["changedInputs"]})))]
 pub struct ReviewCreateRequest {
     pub policy: PolicySelection,
     pub subject: SubjectBinding,
@@ -458,6 +459,17 @@ pub struct ReviewCreateRequest {
         )
     )]
     pub changed_inputs: Option<Vec<String>>,
+    /// The submission digest the provider returned for the exact earlier
+    /// submission that `changedInputs` compares with. Without it, the provider
+    /// cannot tell which earlier review the names refer to. Valid only beside
+    /// `changedInputs`.
+    #[serde(
+        default,
+        deserialize_with = "deserialize_present_pin",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "schema", schemars(with = "ContentDigest"))]
+    pub compared_submission_digest: Option<SubmissionDigest>,
     pub context: ReviewContext,
     #[serde(
         default,
@@ -519,6 +531,8 @@ impl ReviewCreateRequest {
             {
                 return Err(ProtocolError::ChangedInputs);
             }
+        } else if self.compared_submission_digest.is_some() {
+            return Err(ProtocolError::ComparedSubmission);
         }
         self.subject.check()?;
         self.context.check()?;
@@ -1039,6 +1053,8 @@ pub enum ProtocolError {
     AskWants,
     #[error("changed inputs are at most 256 distinct, bounded input names")]
     ChangedInputs,
+    #[error("a compared submission digest requires the changed inputs")]
+    ComparedSubmission,
     #[error(
         "ask times must be ordered, match the ask state and have at most microsecond precision"
     )]
@@ -1075,6 +1091,7 @@ mod tests {
                 subject: "person-2".to_owned(),
             }),
             changed_inputs: None,
+            compared_submission_digest: None,
             context: ReviewContext::CurrentSource {
                 binding: SourceContextBinding {
                     reference: "proposal-7".to_owned(),
@@ -1149,6 +1166,42 @@ mod tests {
             let mut request = original.clone();
             request.changed_inputs = Some(invalid);
             assert_eq!(request.check(), Err(ProtocolError::ChangedInputs));
+        }
+    }
+
+    #[test]
+    fn a_compared_submission_digest_binds_the_submission_and_needs_changed_inputs() {
+        let mut named = request();
+        named.changed_inputs = Some(vec!["child-name".to_owned()]);
+        let body = serde_json::to_value(&named).unwrap();
+        assert!(body.get("comparedSubmissionDigest").is_none());
+        named
+            .check()
+            .expect("changed inputs without the digest stay valid");
+        let digest = |request: &ReviewCreateRequest| {
+            submission_digest("producer", "source", request).unwrap()
+        };
+
+        let mut compared = body.clone();
+        compared["comparedSubmissionDigest"] = json!(digest(&request()));
+        let parsed: ReviewCreateRequest = serde_json::from_value(compared.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&parsed).unwrap(), compared);
+        let mut other = parsed.clone();
+        other.compared_submission_digest = Some(ContentDigest::for_bytes(b"another submission"));
+        assert_ne!(digest(&parsed), digest(&named));
+        assert_ne!(digest(&parsed), digest(&other));
+
+        let mut alone = parsed;
+        alone.changed_inputs = None;
+        assert_eq!(alone.check(), Err(ProtocolError::ComparedSubmission));
+        assert_eq!(
+            submission_digest("producer", "source", &alone),
+            Err(ProtocolError::ComparedSubmission)
+        );
+        for invalid in [Value::Null, json!("3"), json!(["sha256:"])] {
+            let mut input = body.clone();
+            input["comparedSubmissionDigest"] = invalid;
+            assert!(serde_json::from_value::<ReviewCreateRequest>(input).is_err());
         }
     }
 

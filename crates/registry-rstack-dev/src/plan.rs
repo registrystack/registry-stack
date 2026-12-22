@@ -30,6 +30,8 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
+use super::refusal_steps::{self, UnrefusedRule};
+
 /// Refuses every `${...}` substitution expression in a development file: the
 /// plan and the journeys are read as written (CFG-SEC-2). Text that is not an
 /// expression, such as a lone `${`, is accepted.
@@ -711,7 +713,14 @@ fn serialize_scope_free_profiles<S: serde::Serializer>(
 
 impl Grant {
     pub fn holds(&self, profile: &str) -> bool {
-        self.profile == profile || self.additional_profiles.iter().any(|id| id == profile)
+        self.profiles().any(|id| id == profile)
+    }
+
+    pub fn profiles(&self) -> impl Iterator<Item = &str> {
+        [&self.profile]
+            .into_iter()
+            .chain(&self.additional_profiles)
+            .map(String::as_str)
     }
 }
 
@@ -942,7 +951,14 @@ impl ExpectedStatus {
         }
     }
 
-    fn values(&self) -> Vec<u16> {
+    /// Every accepted status is a refusal of the request.
+    pub(super) fn refuses(&self) -> bool {
+        self.values()
+            .iter()
+            .all(|status| (400..500).contains(status))
+    }
+
+    pub(super) fn values(&self) -> Vec<u16> {
         match self {
             Self::One(status) => vec![status.get() as u16],
             Self::Many(statuses) => statuses.iter().map(|status| status.get() as u16).collect(),
@@ -1728,7 +1744,7 @@ fn read_journeys(
     root: &Path,
     plan: &Plan,
     external_sign_ins: Option<&BTreeSet<String>>,
-) -> Result<(Vec<Journey>, String)> {
+) -> Result<AuthoredJourneys> {
     let file = root.join(&plan.journey_file);
     let bytes = read(
         &file,
@@ -1741,14 +1757,7 @@ fn read_journeys(
         })
         .decode::<JourneyFile>(&bytes, &Expect::one(&JOURNEYS_FORMAT))?;
     if let Err(refusal) = decoded.value.validate(plan, external_sign_ins) {
-        let diagnostic = decoded.document.diagnostic_at_value(
-            Severity::Error,
-            "rstack.dev.invalid-scenarios",
-            &refusal.field,
-            &refusal.reason,
-            &refusal.remedy,
-        );
-        return Err(decoded.document.report_with([diagnostic]).into());
+        return Err(journey_refusal_report(&decoded.document, &refusal).into());
     }
     let revision = format!(
         "sha256:{}",
@@ -1757,7 +1766,37 @@ fn read_journeys(
             .map(|byte| format!("{byte:02x}"))
             .collect::<String>()
     );
-    Ok((std::mem::take(&mut decoded.value.journeys), revision))
+    Ok(AuthoredJourneys {
+        journeys: std::mem::take(&mut decoded.value.journeys),
+        revision,
+        document: decoded.document,
+    })
+}
+
+struct AuthoredJourneys {
+    journeys: Vec<Journey>,
+    revision: String,
+    document: Document,
+}
+
+fn journey_refusal_report(document: &Document, refusal: &SemanticRefusal) -> Report {
+    let diagnostic = document.diagnostic_at_value(
+        Severity::Error,
+        "rstack.dev.invalid-scenarios",
+        &refusal.field,
+        &refusal.reason,
+        &refusal.remedy,
+    );
+    document.report_with([diagnostic])
+}
+
+/// Refuses a step that asks for an access profile its product does not declare.
+pub(super) fn check_step_profiles(
+    plan: &Plan,
+    journeys: &[Journey],
+    inspection: &super::products::ProductInspection,
+) -> SemanticResult<()> {
+    refusal_steps::undeclared_profile(plan, journeys, &inspection.rules).map_or(Ok(()), Err)
 }
 
 pub(super) struct LoadedPlan {
@@ -1773,13 +1812,16 @@ pub(super) struct LoadedPlan {
 pub(super) struct CheckedService {
     pub(super) review_source: Option<super::products::PreviewReviewSource>,
     pub(super) access_report: Option<AccessReport>,
+    /// The rules no journey step expects to be refused. Absent when the check
+    /// refused the plan before it read them.
+    pub(super) rules_without_refusal_step: Option<Vec<UnrefusedRule>>,
 }
 
 pub(crate) fn check(root: &Path, terminate: &AtomicBool) -> Result<(Report, CheckedService)> {
     let (decoded, authored_digests, review_access) = read_plan(root, true, terminate)?;
     let preview = preview_plan(root, &decoded, &authored_digests)?;
     let external_sign_ins = check_preview_session(&decoded, preview.as_ref(), Some(true))?;
-    read_journeys(root, &decoded.value, external_sign_ins.as_ref())?;
+    let journeys = read_journeys(root, &decoded.value, external_sign_ins.as_ref())?;
     application_ui(root, &decoded.value, &authored_digests)?;
     if let Err(refusal) = super::products::schema_people(root, &decoded.value, false) {
         return Err(refusal_report(&decoded, &refusal).into());
@@ -1811,6 +1853,10 @@ pub(crate) fn check(root: &Path, terminate: &AtomicBool) -> Result<(Report, Chec
     }
     validate_application_authority(&decoded.value, &inspection)
         .map_err(|refusal| refusal_report(&decoded, &refusal))?;
+    check_step_profiles(&decoded.value, &journeys.journeys, &inspection)
+        .map_err(|refusal| journey_refusal_report(&journeys.document, &refusal))?;
+    let rules_without_refusal_step =
+        refusal_steps::unrefused(&decoded.value, &journeys.journeys, &inspection.rules)?;
     let mut report = decoded.document.warnings();
     let access_report = if let Some(preview) = preview {
         let mut service_report = Report::new(preview.warnings);
@@ -1825,6 +1871,7 @@ pub(crate) fn check(root: &Path, terminate: &AtomicBool) -> Result<(Report, Chec
         CheckedService {
             review_source: inspection.preview_review_source,
             access_report,
+            rules_without_refusal_step: Some(rules_without_refusal_step),
         },
     ))
 }
@@ -1909,8 +1956,7 @@ fn load_with_mode(
     let (decoded, authored_digests, review_access) = read_plan(root, false, terminate)?;
     let preview = preview_plan(root, &decoded, &authored_digests)?;
     let external_sign_ins = check_preview_session(&decoded, preview.as_ref(), use_dev_ui)?;
-    let (scenarios, scenario_digest) =
-        read_journeys(root, &decoded.value, external_sign_ins.as_ref())?;
+    let journeys = read_journeys(root, &decoded.value, external_sign_ins.as_ref())?;
     if let Some(preview) = &preview {
         for warning in &preview.warnings {
             eprint!("{}", warning.render_human());
@@ -1920,8 +1966,8 @@ fn load_with_mode(
         preview,
         review_access,
         plan: decoded.value,
-        scenarios,
-        scenario_digest,
+        scenarios: journeys.journeys,
+        scenario_digest: journeys.revision,
         authored_digests,
     })
 }
@@ -2805,18 +2851,36 @@ impl Journey {
                 let person = step.person.as_ref().expect("validated authenticated step");
                 let grant = &plan.people[person].grants[&step.product];
                 let named = query_access_profile(&url);
+                let held = grant.profiles().collect::<Vec<_>>().join("`, `");
                 require(
                     grant.additional_profiles.is_empty() || named.is_some(),
                     &format!("{field}/path"),
-                    "A person with several access profiles needs an explicit accessProfile for the step.",
-                    "Name one of the person's role profiles in the request path.",
+                    format!("Person `{person}` holds several access profiles (`{held}`) and step `{}` does not say which one it uses.", step.id),
+                    format!(
+                        "Add the one this step uses to the path, for example {}accessProfile={}.",
+                        if step.path.contains('?') { '&' } else { '?' },
+                        grant.profile
+                    ),
                 )?;
                 if let Some(named) = named {
+                    // The path is free text until here, so only a local
+                    // identifier may be repeated (CFG-SEC-3).
+                    let (selected, next) = if identifier(&named) {
+                        (
+                            format!("`{named}`"),
+                            "Select one of the person's own profiles. To test that this person cannot use the other profile, keep it and expect 403, or 404 on an existing Proposal.",
+                        )
+                    } else {
+                        (
+                            "an accessProfile that is not a local identifier".to_owned(),
+                            "Set accessProfile in the path to one of the person's own profiles.",
+                        )
+                    };
                     require(
-                        grant.holds(&named) || named.contains("{{"),
+                        grant.holds(&named) || named.contains("{{") || step.expect.status.refuses(),
                         &format!("{field}/path"),
-                        format!("Step `{}` selects `{named}`, which is outside the roles of person `{person}`.", step.id),
-                        "Select an accessProfile belonging to the test person's product roles.",
+                        format!("Step `{}` selects {selected}, which is outside the roles of person `{person}` (`{held}`), and expects a status other than a refusal.", step.id),
+                        next,
                     )?;
                 }
             }
@@ -4013,7 +4077,7 @@ mod tests {
         )?;
         let decoded = read_snapshot_fixture_plan(root.path())?;
         validate_plan(root.path(), &decoded)?;
-        let mut journeys = read_journeys(root.path(), &decoded.value, None)?.0;
+        let mut journeys = read_journeys(root.path(), &decoded.value, None)?.journeys;
         Ok(journeys.remove(0).steps.remove(0).expect)
     }
 
@@ -4984,6 +5048,7 @@ journeys: []
                     named_clients: BTreeSet::new(),
                 }),
                 casework_principals: BTreeMap::new(),
+                rules: Default::default(),
             };
 
             let refusal = validate_application_authority(&plan, &inspection).unwrap_err();
@@ -5015,6 +5080,7 @@ journeys: []
                     "reviewer".to_owned(),
                     principal.to_owned(),
                 )]),
+                rules: Default::default(),
             };
 
             let refusal = validate_application_authority(&plan, &inspection).unwrap_err();
@@ -5569,7 +5635,14 @@ journeys: []
         let error = validate_all(&canonical(&root), &plan)
             .unwrap_err()
             .to_string();
-        assert!(error.contains("needs an explicit accessProfile"), "{error}");
+        for part in [
+            "Person `operator`",
+            "`operator`, `reader`",
+            "step `read`",
+            "?accessProfile=operator",
+        ] {
+            assert!(error.contains(part), "{part}: {error}");
+        }
     }
 
     #[test]
@@ -5582,8 +5655,53 @@ journeys: []
         let error = validate_all(&canonical(&root), &plan)
             .unwrap_err()
             .to_string();
-        for part in ["`read`", "`applicant`", "`operator`", "roles"] {
+        for part in ["`read`", "`applicant`", "`operator`", "roles", "expect 403"] {
             assert!(error.contains(part), "{part}: {error}");
+        }
+    }
+
+    #[test]
+    fn a_refused_access_profile_is_named_only_when_it_is_a_local_identifier() {
+        for written in [
+            "Bearer%20SECRET-1",
+            "SECRET-1",
+            "secret-1.SECRET",
+            "",
+            "%60secret-1%60",
+        ] {
+            let (root, plan) = plan(json!({
+                "id": "read", "product": "breg", "as": "operator",
+                "method": "GET", "path": format!("/v1/records?accessProfile={written}"),
+                "expect": {"status": 200}
+            }));
+            let error = validate_all(&canonical(&root), &plan)
+                .unwrap_err()
+                .to_string();
+            assert!(!error.to_lowercase().contains("secret"), "{error}");
+            for part in ["/path", "`read`", "not a local identifier", "`operator`"] {
+                assert!(error.contains(part), "{part}: {error}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_step_that_expects_only_refusals_may_name_a_profile_its_person_does_not_hold() {
+        for (status, accepted) in [
+            (json!(403), true),
+            (json!([403, 404]), true),
+            (json!([200, 403]), false),
+            (json!([403, 500]), false),
+        ] {
+            let (root, plan) = plan(json!({
+                "id": "read", "product": "breg", "as": "operator",
+                "method": "GET", "path": "/v1/records?accessProfile=applicant",
+                "expect": {"status": status}
+            }));
+            assert_eq!(
+                validate_all(&canonical(&root), &plan).is_ok(),
+                accepted,
+                "{status}"
+            );
         }
     }
 

@@ -6205,3 +6205,407 @@ async fn task_context_reads_write_subject_entries_and_are_refused_whole_without_
     assert_eq!(proposal_entries(&fixture, &target).await.len(), before + 1);
     fixture.finish().await;
 }
+
+/// `target` sends Patch and Tombstone to a Proposal. Three callers differ in
+/// what they may start: the clerk starts `correct-name` and
+/// `rename-organization`, the registrar starts `relocate`, and the writer
+/// holds the write grants and starts nothing.
+fn governed_write_source() -> Value {
+    let boundary = json!([{"field":"jurisdiction","claim":"jurisdiction","operator":"equals"}]);
+    let mut source = source(false);
+    let target = &mut source["recordTypes"]["target"];
+    target["mutationPolicy"] = json!({"patch":"proposal-required","tombstone":"proposal-required"});
+    target["tombstone"] = json!(true);
+    target["batch"] = json!({"maximumItems":3,"maximumBytes":8192});
+
+    let mut relocate = source["actions"]["correct-name"].clone();
+    relocate["execution"]["proposal"]["reviewContext"]["id"] = json!("review-relocation");
+    relocate["plan"]["effects"][0]["set"] = json!({"jurisdiction":{"fromInput":"value"}});
+    let mut rename = source["actions"]["correct-name"].clone();
+    rename["execution"]["proposal"]["reviewContext"]["id"] = json!("review-organization");
+    rename["inputs"][0]["target"] = json!("organization");
+    source["actions"]["relocate"] = relocate;
+    source["actions"]["rename-organization"] = rename;
+
+    let clerk = &mut source["accessProfiles"]["clerk"]["permissions"];
+    clerk["records"][2]["operations"] = json!(["create", "get", "patch", "tombstone", "batch"]);
+    clerk["actions"].as_array_mut().unwrap().push(json!({
+        "action":"rename-organization","operations":["start"],
+        "targets":[{"recordType":"organization","rowBoundaries":"unrestricted"}]}));
+    source["accessProfiles"]["registrar"] = json!({
+        "principalClaim":"registry_principal","requiredScopes":["proposal:relocate"],
+        "requiredPurposes":["registry-administration"],"permissions":{
+            "records":[{"recordType":"target","operations":["get"],"readableFields":["name"],
+                "rowBoundaries":boundary}],
+            "actions":[{"action":"relocate","operations":["start"],
+                "targets":[{"recordType":"target","rowBoundaries":boundary}]}]}});
+    source["accessProfiles"]["writer"] = json!({
+        "principalClaim":"registry_principal","requiredScopes":["target:write"],
+        "requiredPurposes":["registry-administration"],"permissions":{
+            "records":[{"recordType":"target","operations":["get","patch","tombstone","batch"],
+                "readableFields":["name"],"writableFields":["name"],"rowBoundaries":boundary}]}});
+    source
+}
+
+fn governed_write_caller(scope: &str, jurisdiction: &str) -> VerifiedRequestClaims {
+    VerifiedRequestClaims::authenticated(
+        "registry_principal",
+        format!("caller-{scope}"),
+        BTreeSet::from([scope.to_owned()]),
+        Some("registry-administration".into()),
+        BTreeMap::from([(
+            "jurisdiction".into(),
+            VerifiedClaimValue::direct_string(jurisdiction).unwrap(),
+        )]),
+    )
+    .unwrap()
+}
+
+/// One direct write of each governed kind against `record`.
+fn governed_writes(record: &str, etag: &str) -> [(&'static str, Method, String, Value); 3] {
+    let patch = json!([{"op":"replace","path":"/data/name","value":"direct-write-canary"}]);
+    [
+        (
+            "patch",
+            Method::PATCH,
+            format!("/v1/records/targets/{record}"),
+            patch.clone(),
+        ),
+        (
+            "tombstone",
+            Method::DELETE,
+            format!("/v1/records/targets/{record}"),
+            Value::Null,
+        ),
+        (
+            "batch patch",
+            Method::POST,
+            "/v1/records/targets:batch".to_owned(),
+            json!({"items":[{"operation":"patch","recordId":record,"ifMatch":etag,"patch":patch}]}),
+        ),
+    ]
+}
+
+/// The status, the response headers and the body of one direct write, without
+/// the members that identify the request itself.
+async fn direct_write(
+    http: &client_http::ClientHttp,
+    (kind, method, path, body): (&str, Method, String, Value),
+    etag: &str,
+) -> (StatusCode, BTreeMap<String, String>, Value) {
+    let mut request = registry_platform_httputil::reqwest_client()
+        .request(method, format!("{}{path}", http.base_url))
+        .header("idempotency-key", uuid::Uuid::new_v4().to_string());
+    if kind != "batch patch" {
+        request = request.header("if-match", etag);
+    }
+    request = match kind {
+        "patch" => request
+            .header("content-type", "application/json-patch+json")
+            .body(body.to_string()),
+        "batch patch" => request.json(&body),
+        _ => request,
+    };
+    let response = request.send().await.unwrap();
+    let status = response.status();
+    let headers = response
+        .headers()
+        .iter()
+        .filter(|(name, _)| !matches!(name.as_str(), "traceparent" | "date" | "x-request-id"))
+        .map(|(name, value)| (name.to_string(), value.to_str().unwrap().to_owned()))
+        .collect();
+    let mut body: Value = response.json().await.unwrap();
+    body.as_object_mut().unwrap().remove("traceId").unwrap();
+    (status, headers, body)
+}
+
+async fn started_actions(http: &client_http::ClientHttp, record_type: &str) -> Vec<String> {
+    let (status, metadata, _) =
+        send(http, Method::GET, "/v1/registry", Value::Null, None, None).await;
+    assert_eq!(status, StatusCode::OK, "{metadata}");
+    metadata["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|action| {
+            action["referenceInputs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|input| input["targetRecordType"] == record_type)
+        })
+        .map(|action| action["id"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+async fn governed_write_counts(fixture: &client_http::ClientFixture) -> Vec<i64> {
+    let table = &fixture.registry.entities()["target"].physical_table;
+    let row = fixture
+        .database
+        .admin
+        .query_one(
+            &format!(
+                "SELECT (SELECT count(*) FROM registry_data.\"{table}\"),
+                        (SELECT count(*) FROM registry_internal.registry_revisions),
+                        (SELECT count(*) FROM registry_internal.registry_outbox),
+                        (SELECT count(*) FROM registry_internal.registry_idempotency),
+                        (SELECT count(*) FROM registry_internal.registry_proposal_state)"
+            ),
+            &[],
+        )
+        .await
+        .unwrap();
+    (0..row.len()).map(|column| row.get(column)).collect()
+}
+
+async fn target_etag(http: &client_http::ClientHttp, target: &str) -> String {
+    let path = format!("/v1/records/targets/{target}");
+    let (status, body, etag) = send(http, Method::GET, &path, Value::Null, None, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    etag.unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_governed_direct_write_names_only_the_actions_its_caller_may_start() {
+    let fixture =
+        client_http::ClientFixture::start(compile(governed_write_source()), clerk()).await;
+    let (_, target) = seed(&fixture).await;
+    let etag = target_etag(&fixture.http, &target).await;
+    let writer = fixture
+        .client_for(governed_write_caller("target:write", "zone-a"))
+        .await;
+    let registrar = fixture
+        .client_for(governed_write_caller("proposal:relocate", "zone-a"))
+        .await;
+    let before = governed_write_counts(&fixture).await;
+
+    // The clerk could start this Action from its own metadata document.
+    assert_eq!(
+        started_actions(&fixture.http, "target").await,
+        ["correct-name"]
+    );
+    for write in governed_writes(&target, &etag) {
+        let kind = write.0;
+        let (status, _, problem) = direct_write(&fixture.http, write, &etag).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{kind}: {problem}");
+        assert_eq!(
+            problem,
+            json!({
+                "type": "https://id.registrystack.org/problems/registry-breg/mutation/proposal-required",
+                "title": "Conflict",
+                "status": 409,
+                "detail": "This change needs a Proposal. The Record type does not accept it as a direct write. The actions member lists the Actions you may start instead.",
+                "code": "mutation.proposal-required",
+                // No Action the clerk starts tombstones the Record type, and
+                // `rename-organization` changes another one.
+                "actions": if kind == "tombstone" { json!([]) } else { json!(["correct-name"]) },
+            }),
+            "{kind}"
+        );
+    }
+
+    // The same refusal reaches a caller who may write and start nothing. It
+    // names no Action, so another profile's Actions stay undisclosed.
+    for write in governed_writes(&target, &etag) {
+        let kind = write.0;
+        let (status, _, problem) = direct_write(&writer, write, &etag).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{kind}: {problem}");
+        assert_eq!(problem["code"], "mutation.proposal-required", "{kind}");
+        assert_eq!(problem["actions"], json!([]), "{kind}");
+    }
+
+    // A caller without the write grant learns nothing about the policy, even
+    // one who may start an Action on the Record type.
+    assert_eq!(started_actions(&registrar, "target").await, ["relocate"]);
+    for write in governed_writes(&target, &etag) {
+        let kind = write.0;
+        let (status, _, problem) = direct_write(&registrar, write, &etag).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{kind}: {problem}");
+        assert_eq!(problem["code"], "profile.not-authorized", "{kind}");
+        assert!(problem.get("actions").is_none(), "{kind}: {problem}");
+    }
+    assert_eq!(governed_write_counts(&fixture).await, before);
+    fixture.finish().await;
+}
+
+/// `enrol` creates an organization and a target. Its start grant covers both
+/// Record types and reports only the organization. The write grant on `target`
+/// sits in another profile.
+fn hidden_effect_source() -> Value {
+    let boundary = json!([{"field":"jurisdiction","claim":"jurisdiction","operator":"equals"}]);
+    let mut source = source(false);
+    source["recordTypes"]["target"]["mutationPolicy"] = json!({"create":"proposal-required"});
+    let mut enrol = source["actions"]["correct-name"].clone();
+    enrol.as_object_mut().unwrap().remove("commitGuards");
+    enrol["execution"]["proposal"]["reviewContext"] =
+        json!({"id":"review-enrolment","fields":{"proposedName":{"type":"input","input":"value"}}});
+    enrol["inputs"].as_array_mut().unwrap().remove(0);
+    enrol["plan"]["effects"] = json!([
+        {"id":"unit","target":{"recordType":"organization"},"operation":"create",
+            "set":{"name":{"fromInput":"value"}}},
+        {"id":"member","target":{"recordType":"target"},"operation":"create",
+            "set":{"name":{"fromInput":"value"},"jurisdiction":{"value":"zone-a"},
+                "organization":{"fromEffect":"unit"}}}]);
+    source["actions"] = json!({"enrol":enrol});
+    source["accessProfiles"] = json!({
+        "starter":{"default":true,"principalClaim":"registry_principal",
+            "requiredScopes":["proposal:enrol"],
+            "requiredPurposes":["registry-administration"],"permissions":{
+                "actions":[{"action":"enrol","operations":["start"],"results":["unit"],"targets":[
+                    {"recordType":"organization","rowBoundaries":"unrestricted"},
+                    {"recordType":"target","rowBoundaries":boundary}]}]}},
+        "writer":{"principalClaim":"registry_principal","requiredScopes":["target:write"],
+            "requiredPurposes":["registry-administration"],"permissions":{
+                "records":[{"recordType":"target","operations":["create"],
+                    "readableFields":["name"],"writableFields":["name","jurisdiction","organization"],
+                    "rowBoundaries":boundary},
+                    {"recordType":"organization","operations":["get"],"readableFields":[],
+                        "rowBoundaries":"unrestricted"}]}}});
+    source
+}
+
+/// The refusal goes by what an Action changes. A start grant's `results` limit
+/// what a start reports, so the metadata can omit an effect that the refusal
+/// implies. That is accepted: the caller holds the write grant, and the
+/// compiler refuses a start grant that does not cover the Record type.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_governed_direct_write_names_an_action_whose_result_projection_omits_the_effect() {
+    let caller = |scopes: &[&str]| {
+        VerifiedRequestClaims::authenticated(
+            "registry_principal",
+            "enroller",
+            scopes.iter().map(|scope| (*scope).to_owned()).collect(),
+            Some("registry-administration".into()),
+            BTreeMap::from([(
+                "jurisdiction".into(),
+                VerifiedClaimValue::direct_string("zone-a").unwrap(),
+            )]),
+        )
+        .unwrap()
+    };
+    let fixture = client_http::ClientFixture::start(
+        compile(hidden_effect_source()),
+        caller(&["proposal:enrol", "target:write"]),
+    )
+    .await;
+    let writer = fixture.client_for(caller(&["target:write"])).await;
+    let write = json!({"data":{"name":"direct-write-canary","jurisdiction":"zone-a",
+        "organization":uuid::Uuid::new_v4()}});
+    let before = governed_write_counts(&fixture).await;
+
+    let (status, metadata, _) = send(
+        &fixture.http,
+        Method::GET,
+        "/v1/registry",
+        Value::Null,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{metadata}");
+    let actions = metadata["actions"].as_array().unwrap();
+    assert_eq!(actions.len(), 1, "{metadata}");
+    assert_eq!(actions[0]["id"], "enrol");
+    assert_eq!(
+        actions[0]["resultEffects"],
+        json!([{"effect":"unit","recordType":"organization","operation":"create"}])
+    );
+
+    // The write runs under `writer`, and `enrol` starts under `starter`.
+    for (http, expected) in [(&fixture.http, json!(["enrol"])), (&writer, json!([]))] {
+        let (status, problem, _) = send(
+            http,
+            Method::POST,
+            "/v1/records/targets?accessProfile=writer",
+            write.clone(),
+            Some("hidden-effect-create"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{problem}");
+        assert_eq!(problem["code"], "mutation.proposal-required");
+        assert_eq!(problem["actions"], expected);
+    }
+    assert_eq!(governed_write_counts(&fixture).await, before);
+
+    let (status, refused, _) = send(
+        &fixture.http,
+        Method::POST,
+        "/v1/actions/enrol/proposals?accessProfile=writer",
+        json!({"input":{"value":"Proposed"}}),
+        Some("hidden-effect-start-as-writer"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
+    let (status, draft, _) = send(
+        &fixture.http,
+        Method::POST,
+        "/v1/actions/enrol/proposals?accessProfile=starter",
+        json!({"input":{"value":"Proposed"}}),
+        Some("hidden-effect-start"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{draft}");
+    fixture.finish().await;
+
+    let mut uncovered = hidden_effect_source();
+    uncovered["accessProfiles"]["starter"]["permissions"]["actions"][0]["targets"]
+        .as_array_mut()
+        .unwrap()
+        .pop();
+    let failure = compile_project(
+        &parse_project_json(&serde_json::to_vec(&uncovered).unwrap()).unwrap(),
+        &[],
+        CompileProfile::Authoring,
+    )
+    .expect_err("a start grant covers every Record type its Action changes");
+    assert!(failure
+        .diagnostics()
+        .iter()
+        .any(|diagnostic| diagnostic.code == "breg.action.permission-targets-incomplete"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_governed_direct_write_refusal_does_not_reveal_whether_the_record_exists() {
+    let fixture =
+        client_http::ClientFixture::start(compile(governed_write_source()), clerk()).await;
+    let (organization, target) = seed(&fixture).await;
+    let etag = target_etag(&fixture.http, &target).await;
+    let elsewhere = fixture
+        .client_for(governed_write_caller("proposal:manage", "zone-b"))
+        .await;
+    let outside = create(
+        &elsewhere,
+        "targets",
+        json!({"name":"outside-canary","jurisdiction":"zone-b","organization":organization}),
+        "outside-target",
+    )
+    .await;
+    let missing = uuid::Uuid::new_v4().to_string();
+    let stale = etag.replace(|digit: char| digit.is_ascii_digit(), "7");
+    assert_ne!(stale, etag);
+    let before = governed_write_counts(&fixture).await;
+
+    let present = governed_writes(&target, &etag);
+    for (index, write) in present.into_iter().enumerate() {
+        let kind = write.0;
+        let expected = direct_write(&fixture.http, write, &etag).await;
+        assert_eq!(expected.0, StatusCode::CONFLICT, "{kind}");
+        for (case, record, sent) in [
+            ("a stale ETag", &target, &stale),
+            ("a missing Record", &missing, &etag),
+            ("a Record outside the row boundary", &outside, &etag),
+        ] {
+            let write = governed_writes(record, sent)[index].clone();
+            assert_eq!(
+                direct_write(&fixture.http, write, sent).await,
+                expected,
+                "{kind} answers {case} as it answers a Record the caller may read"
+            );
+        }
+    }
+    assert_eq!(governed_write_counts(&fixture).await, before);
+    fixture.finish().await;
+}

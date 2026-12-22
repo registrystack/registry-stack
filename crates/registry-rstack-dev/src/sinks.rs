@@ -11,6 +11,7 @@
 //! `GET /sent` so a developer can look at what Messaging sent. It listens on
 //! loopback only and holds synthetic development data. It stops with the run.
 
+use super::hook_deliveries::{Handover, HookDeliveries};
 use anyhow::{ensure, Context, Result};
 use axum::{
     body::Bytes,
@@ -33,6 +34,7 @@ use std::{
     thread,
     time::{Duration, SystemTime},
 };
+use uuid::Uuid;
 use zeroize::Zeroizing;
 
 /// The header the gateway signs its delivery reports in, hex encoded.
@@ -40,6 +42,9 @@ pub(super) const SIGNATURE_HEADER: &str = "x-gateway-signature";
 /// How many of the latest sends the gateway keeps for `GET /sent`.
 const KEPT_SENDS: usize = 1000;
 const HOOK_BODY_LIMIT: usize = 64 * 1024;
+/// The largest event Coordinator's intake takes, so an oversized one is
+/// refused there with its own problem.
+const FORWARDED_BODY_LIMIT: usize = 1024 * 1024 + 1;
 /// How many distinct idempotency keys the gateway remembers.
 const REMEMBERED_KEYS: usize = 100_000;
 /// How long after a send the gateway posts its delivery report.
@@ -72,6 +77,8 @@ struct Gateway {
 pub(super) struct GatewayServer {
     /// The gateway's origin, such as `http://127.0.0.1:41233`.
     pub(super) origin: String,
+    /// Opens a hook receiver's way to the Coordinator.
+    open: Option<tokio::sync::watch::Sender<bool>>,
     shutdown: Option<tokio::sync::oneshot::Sender<()>>,
     thread: Option<thread::JoinHandle<()>>,
 }
@@ -112,13 +119,47 @@ impl GatewayServer {
         Self::start_router(router, "rstack-dev-mock-gateway")
     }
 
-    pub(super) fn start_hooks() -> Result<Self> {
+    /// The receiver of a BReg's hook deliveries on `listener`. It passes the
+    /// deliveries of each destination in `forwards` on to the Coordinator
+    /// trigger URL given there, and captures those sent to a captured address.
+    /// See [`hook_path`]. Those it passes on wait until [`Self::open`]. A
+    /// project that keeps its deliveries names in `kept` the record of the
+    /// triggers they went to.
+    pub(super) fn start_hooks(
+        listener: TcpListener,
+        forwards: BTreeMap<String, String>,
+        kept: Option<&std::path::Path>,
+    ) -> Result<Self> {
+        let handed = kept.map(HookDeliveries::open).transpose()?.map(Mutex::new);
+        let (open, opened) = tokio::sync::watch::channel(false);
+        let client = registry_platform_httputil::try_reqwest_client_builder()?
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(10))
+            .build()?;
         let router = Router::new()
-            .route("/events", post(receive_hook))
+            .route("/events/{destination}", post(receive_hook))
+            .route("/captured/{destination}", post(capture_hook))
             .route("/received", get(list_hooks))
-            .layer(DefaultBodyLimit::max(HOOK_BODY_LIMIT))
-            .with_state(Arc::new(Mutex::new(VecDeque::new())));
-        Self::start_router(router, "rstack-dev-hook-sink")
+            .layer(DefaultBodyLimit::max(FORWARDED_BODY_LIMIT))
+            .with_state(Arc::new(Hooks {
+                forwards,
+                handed,
+                opened,
+                client,
+                deliveries: Mutex::new(VecDeque::new()),
+            }));
+        let mut server = Self::start_router_on(listener, router, "rstack-dev-hook-receiver")?;
+        server.open = Some(open);
+        Ok(server)
+    }
+
+    /// Lets the deliveries bound to a Coordinator trigger through, once that
+    /// Coordinator answers.
+    pub(super) fn open(&self) {
+        if let Some(open) = &self.open {
+            open.send_replace(true);
+        }
     }
 
     pub(super) fn start_signed_hooks(keys: BTreeMap<String, DeliveryKeys>) -> Result<Self> {
@@ -136,6 +177,10 @@ impl GatewayServer {
     fn start_router(router: Router, name: &str) -> Result<Self> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
             .context("cannot reserve a loopback port for the HTTP sink")?;
+        Self::start_router_on(listener, router, name)
+    }
+
+    fn start_router_on(listener: TcpListener, router: Router, name: &str) -> Result<Self> {
         listener.set_nonblocking(true)?;
         let address = listener.local_addr()?;
         let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
@@ -203,13 +248,21 @@ impl GatewayServer {
         );
         Ok(Self {
             origin: format!("http://{address}"),
+            open: None,
             shutdown: Some(shutdown_tx),
             thread: Some(thread),
         })
     }
 }
 
-type HookDeliveries = Arc<Mutex<VecDeque<Value>>>;
+struct Hooks {
+    /// The Coordinator trigger URL each bound destination's deliveries go to.
+    forwards: BTreeMap<String, String>,
+    handed: Option<Mutex<HookDeliveries>>,
+    opened: tokio::sync::watch::Receiver<bool>,
+    client: reqwest::Client,
+    deliveries: Mutex<VecDeque<Value>>,
+}
 
 struct SignedHooks {
     keys: BTreeMap<String, DeliveryKeys>,
@@ -258,13 +311,129 @@ async fn list_signed_hooks(State(sink): State<Arc<SignedHooks>>) -> Json<Value> 
         .expect("signed hook sink lock")))
 }
 
+/// The receiver's path for a destination. BReg refuses to start while it keeps
+/// an event for a path the run no longer writes, so an event kept for a trigger
+/// is not captured when the destination has lost that trigger.
+pub(super) fn hook_path(destination: &str, feeds_trigger: bool) -> String {
+    let route = if feeds_trigger { "events" } else { "captured" };
+    format!("/{route}/{destination}")
+}
+
 async fn receive_hook(
-    State(deliveries): State<HookDeliveries>,
+    State(hooks): State<Arc<Hooks>>,
+    Path(destination): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    match hooks.forwards.get(&destination) {
+        Some(url) => forward_hook(&hooks, &destination, url, headers, body).await,
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+async fn capture_hook(
+    State(hooks): State<Arc<Hooks>>,
     headers: HeaderMap,
     body: Bytes,
 ) -> StatusCode {
-    record_hook(&deliveries, headers, body);
+    if body.len() > HOOK_BODY_LIMIT {
+        return StatusCode::PAYLOAD_TOO_LARGE;
+    }
+    record_hook(&hooks.deliveries, headers, body);
     StatusCode::NO_CONTENT
+}
+
+/// Passes a delivery on with its bytes and signature headers unchanged, so
+/// Coordinator verifies what BReg signed, and answers what Coordinator did.
+/// BReg retries whatever this does not deliver, under the same event ID. An
+/// event that an earlier trigger took, or may have taken, goes to no other.
+async fn forward_hook(
+    hooks: &Hooks,
+    destination: &str,
+    url: &str,
+    mut headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let mut opened = hooks.opened.clone();
+    if opened.wait_for(|opened| *opened).await.is_err() {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    let trigger =
+        reqwest::Url::parse(url).map_or_else(|_| url.to_owned(), |url| url.path().to_owned());
+    // Coordinator refuses an event without a UUID, so it starts nothing.
+    let event = headers
+        .get("webhook-id")
+        .and_then(|id| Uuid::parse_str(id.to_str().ok()?).ok());
+    let handed = hooks.handed.as_ref().zip(event);
+    let mut first = false;
+    if let Some((handed, event)) = handed {
+        let handover = handed.lock().expect("hook delivery record lock").hand_over(
+            destination,
+            event,
+            &trigger,
+        );
+        match handover {
+            Ok(Handover::Send { first: unseen }) => first = unseen,
+            Ok(Handover::AlreadyTaken) => return StatusCode::NO_CONTENT.into_response(),
+            Ok(Handover::MayBeTaken(earlier)) => {
+                eprintln!(
+                    "hook delivery {event} of {destination} may have started a run through {earlier}, so it does not go to {trigger}. Restore the earlier trigger name to deliver it."
+                );
+                return refusal(StatusCode::CONFLICT, "hook.delivery.earlier-trigger");
+            }
+            Err(error) => return unrecorded(&error),
+        }
+    }
+    for name in [
+        header::HOST,
+        header::CONTENT_LENGTH,
+        header::CONNECTION,
+        header::TRANSFER_ENCODING,
+    ] {
+        headers.remove(name);
+    }
+    let sent = hooks.client.post(url).headers(headers).body(body).send();
+    let answer = sent.await;
+    if let Some((handed, event)) = handed {
+        let mut handed = handed.lock().expect("hook delivery record lock");
+        let recorded = match &answer {
+            Ok(answer) if answer.status().is_success() => {
+                handed.accepted(destination, event, &trigger)
+            }
+            // A conflict means the trigger holds a run for this event, and an
+            // earlier attempt may have started one whatever this one says.
+            Ok(answer)
+                if first
+                    && answer.status().is_client_error()
+                    && answer.status() != StatusCode::CONFLICT =>
+            {
+                handed.released(destination, event, &trigger)
+            }
+            Err(error) if first && error.is_connect() => {
+                handed.released(destination, event, &trigger)
+            }
+            _ => Ok(()),
+        };
+        if let Err(error) = recorded {
+            return unrecorded(&error);
+        }
+    }
+    let Ok(answer) = answer else {
+        return StatusCode::BAD_GATEWAY.into_response();
+    };
+    let status = answer.status();
+    let content_type = answer.headers().get(header::CONTENT_TYPE).cloned();
+    let Ok(body) = answer.bytes().await else {
+        return StatusCode::BAD_GATEWAY.into_response();
+    };
+    let mut response = (status, body).into_response();
+    response.headers_mut().remove(header::CONTENT_TYPE);
+    if let Some(content_type) = content_type {
+        response
+            .headers_mut()
+            .insert(header::CONTENT_TYPE, content_type);
+    }
+    response
 }
 
 fn record_hook(deliveries: &Mutex<VecDeque<Value>>, headers: HeaderMap, body: Bytes) {
@@ -293,8 +462,15 @@ fn record_hook(deliveries: &Mutex<VecDeque<Value>>, headers: HeaderMap, body: By
     }));
 }
 
-async fn list_hooks(State(deliveries): State<HookDeliveries>) -> Json<Value> {
-    Json(json!(*deliveries.lock().expect("hook sink lock")))
+/// Without its record a delivery could start a second run later, so BReg keeps
+/// it.
+fn unrecorded(error: &anyhow::Error) -> Response {
+    eprintln!("cannot record a hook delivery: {error:#}");
+    StatusCode::SERVICE_UNAVAILABLE.into_response()
+}
+
+async fn list_hooks(State(hooks): State<Arc<Hooks>>) -> Json<Value> {
+    Json(json!(*hooks.deliveries.lock().expect("hook sink lock")))
 }
 
 /// `GET /sent`: the latest sends the gateway took, oldest first.
@@ -557,12 +733,212 @@ mod tests {
         assert_eq!(sent["sent"], json!([]));
     }
 
+    fn hook_receiver(forwards: BTreeMap<String, String>) -> GatewayServer {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        GatewayServer::start_hooks(listener, forwards, None).unwrap()
+    }
+
+    type Taken = Arc<Mutex<Vec<(HeaderMap, Bytes)>>>;
+
+    /// A stand-in for Coordinator's event route: the deliveries it took, and
+    /// a refusal for any body that is not `accepted`.
+    fn coordinator_stub() -> (GatewayServer, Taken) {
+        let taken = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&taken);
+        let router = Router::new().route(
+            "/v1/events/notices/submitted",
+            post(move |headers: HeaderMap, body: Bytes| {
+                let accepted = body == "{\"b\":1, \"a\":2}";
+                seen.lock().unwrap().push((headers, body));
+                async move {
+                    if accepted {
+                        StatusCode::NO_CONTENT.into_response()
+                    } else {
+                        refusal(StatusCode::CONFLICT, "event.conflict")
+                    }
+                }
+            }),
+        );
+        let server = GatewayServer::start_router(router, "coordinator-stub").unwrap();
+        (server, taken)
+    }
+
+    #[test]
+    fn a_bound_delivery_waits_for_the_coordinator_and_reaches_it_unchanged() {
+        const BODY: &str = "{\"b\":1, \"a\":2}";
+        let (coordinator, taken) = coordinator_stub();
+        let receiver = hook_receiver(BTreeMap::from([(
+            "applications".to_owned(),
+            format!("{}/v1/events/notices/submitted", coordinator.origin),
+        )]));
+        let url = format!("{}/events/applications", receiver.origin);
+        let deliver = |url: String, body: &'static str| {
+            call(move |client| {
+                client
+                    .post(url)
+                    .header("content-type", "application/json")
+                    .header("webhook-id", "event-1")
+                    .header("webhook-timestamp", "1766390400")
+                    .header("webhook-signature", "v1,c2lnbmVk")
+                    .body(body)
+            })
+        };
+        let held = thread::spawn({
+            let url = url.clone();
+            move || deliver(url, BODY)
+        });
+        // A captured delivery passes meanwhile, and nothing reaches the
+        // Coordinator before it is ready.
+        let (status, _) = deliver(format!("{}/captured/audit", receiver.origin), "other");
+        assert_eq!(status, 204);
+        thread::sleep(Duration::from_millis(200));
+        assert!(!held.is_finished());
+        assert!(taken.lock().unwrap().is_empty());
+
+        receiver.open();
+        assert_eq!(held.join().unwrap().0, 204);
+        {
+            let taken = taken.lock().unwrap();
+            let [(headers, body)] = taken.as_slice() else {
+                panic!("the held delivery is passed on once: {taken:?}");
+            };
+            assert_eq!(body, BODY);
+            for (name, value) in [
+                ("content-type", "application/json"),
+                ("webhook-id", "event-1"),
+                ("webhook-timestamp", "1766390400"),
+                ("webhook-signature", "v1,c2lnbmVk"),
+            ] {
+                assert_eq!(headers[name], value, "{name}");
+            }
+        }
+        // BReg reads the Coordinator's own refusal.
+        let (status, problem) = deliver(url.clone(), "conflicting");
+        assert_eq!(status, 409);
+        assert_eq!(problem["error"]["reason"], "event.conflict");
+        let (_, received) = call(|client| client.get(format!("{}/received", receiver.origin)));
+        assert_eq!(received.as_array().unwrap().len(), 1, "{received}");
+        assert_eq!(received[0]["body"], "other");
+
+        // A Coordinator that is gone leaves the retry to BReg.
+        drop(coordinator);
+        assert_eq!(deliver(url, BODY).0, 502);
+    }
+
+    /// Coordinator recognises a repeated event under the trigger that took it,
+    /// so an event must never reach a second trigger after a rename.
+    #[test]
+    fn an_event_never_reaches_a_second_trigger_after_a_rename() {
+        const EVENT: &str = "0d4f4d0e-2f0a-4a57-9a51-6f1c1f6f0a01";
+        // A Coordinator that answers under /took, refuses under /refused, and
+        // takes the event but loses its answer under /lost.
+        let taken = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&taken);
+        let router = Router::new().route(
+            "/{case}/{trigger}",
+            post(
+                move |Path((case, trigger)): Path<(String, String)>| async move {
+                    seen.lock().unwrap().push(trigger.clone());
+                    match (case.as_str(), trigger.as_str()) {
+                        ("refused", "before") => StatusCode::UNAUTHORIZED,
+                        ("lost", "before") => StatusCode::SERVICE_UNAVAILABLE,
+                        _ => StatusCode::NO_CONTENT,
+                    }
+                },
+            ),
+        );
+        let coordinator = GatewayServer::start_router(router, "coordinator-stub").unwrap();
+        let unreachable = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let refused_origin = format!("http://{}", unreachable.local_addr().unwrap());
+        drop(unreachable);
+
+        // One client for all of them: building it costs far more than a send.
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let client = registry_platform_httputil::reqwest_client_builder()
+            .no_proxy()
+            .pool_max_idle_per_host(0)
+            .build()
+            .unwrap();
+
+        for (case, first, renamed, reached) in [
+            // It took the event and BReg missed the answer: BReg is told so.
+            ("took", 204, 204, vec!["before"]),
+            // Nobody knows whether it took the event: BReg keeps it.
+            ("lost", 503, 409, vec!["before"]),
+            // It did not take the event, so the renamed trigger may.
+            ("refused", 401, 204, vec!["before", "after"]),
+            ("unsent", 502, 204, vec!["after"]),
+        ] {
+            let kept = tempfile::tempdir().unwrap();
+            let kept = kept.path().join("breg-hook-deliveries.jsonl");
+            taken.lock().unwrap().clear();
+            let deliver = |trigger: &str| {
+                let origin = if case == "unsent" && trigger == "before" {
+                    &refused_origin
+                } else {
+                    &coordinator.origin
+                };
+                let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+                let forwards = BTreeMap::from([(
+                    "applications".to_owned(),
+                    format!("{origin}/{case}/{trigger}"),
+                )]);
+                let receiver = GatewayServer::start_hooks(listener, forwards, Some(&kept)).unwrap();
+                receiver.open();
+                let request = client
+                    .post(format!("{}/events/applications", receiver.origin))
+                    .header("webhook-id", EVENT)
+                    .body("{}");
+                runtime.block_on(request.send()).unwrap().status().as_u16()
+            };
+            assert_eq!(deliver("before"), first, "{case}");
+            assert_eq!(deliver("after"), renamed, "{case} after the rename");
+            assert_eq!(*taken.lock().unwrap(), reached, "{case}");
+            if case == "lost" {
+                // Restoring the name lets Coordinator recognise the event.
+                assert_eq!(deliver("before"), 503);
+                assert_eq!(*taken.lock().unwrap(), ["before", "before"]);
+            }
+        }
+    }
+
+    /// BReg counts an answered event as delivered, so one that was kept for a
+    /// trigger is never captured once that trigger is gone.
+    #[test]
+    fn an_event_kept_for_a_trigger_is_never_captured() {
+        const EVENT: &str = "00000000-0000-4000-8000-000000000001";
+        for state in [None, Some("sent"), Some("accepted")] {
+            let kept = tempfile::tempdir().unwrap();
+            let kept = kept.path().join("breg-hook-deliveries.jsonl");
+            if let Some(state) = state {
+                let entry = json!({"destination": "applications", "event": EVENT, "state": state,
+                    "trigger": "/v1/events/notices/submitted", "at": 4_000_000_000_u64});
+                std::fs::write(&kept, format!("{entry}\n")).unwrap();
+            }
+            let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+            let sink = GatewayServer::start_hooks(listener, BTreeMap::new(), Some(&kept)).unwrap();
+            sink.open();
+            let (status, _) = call(|client| {
+                client
+                    .post(format!("{}/events/applications", sink.origin))
+                    .header("webhook-id", EVENT)
+                    .body("{}")
+            });
+            assert_eq!(status, 404, "{state:?}");
+            let (_, received) = call(|client| client.get(format!("{}/received", sink.origin)));
+            assert_eq!(received, json!([]), "{state:?}");
+        }
+    }
+
     #[test]
     fn hook_sink_refuses_oversized_deliveries() {
-        let sink = GatewayServer::start_hooks().unwrap();
+        let sink = hook_receiver(BTreeMap::new());
         let (status, _) = call(|client| {
             client
-                .post(format!("{}/events", sink.origin))
+                .post(format!("{}/captured/audit", sink.origin))
                 .body(vec![b'a'; 65_537])
         });
         assert_eq!(status, 413);
@@ -572,16 +948,28 @@ mod tests {
 
     #[test]
     fn hook_sink_keeps_the_last_thousand_deliveries() {
-        let sink = GatewayServer::start_hooks().unwrap();
-        for index in 0..=1000 {
-            let (status, _) = call(|client| {
-                client
-                    .post(format!("{}/events", sink.origin))
+        let sink = hook_receiver(BTreeMap::new());
+        // One client for all of them: building it costs far more than a send.
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let client = registry_platform_httputil::reqwest_client_builder()
+                .no_proxy()
+                .build()
+                .unwrap();
+            for index in 0..=1000 {
+                let response = client
+                    .post(format!("{}/captured/audit", sink.origin))
                     .header("x-delivery-number", index.to_string())
                     .body(format!("body {index}"))
-            });
-            assert_eq!(status, 204);
-        }
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(response.status(), 204);
+            }
+        });
         let (status, received) = call(|client| client.get(format!("{}/received", sink.origin)));
         assert_eq!(status, 200);
         let deliveries = received.as_array().unwrap();

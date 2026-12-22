@@ -57,11 +57,14 @@ reviewPolicies:
         label: Technical review
         queue: triage
         decidingProfiles: [staff]
+        # The producer names no initiator, so Casework has nobody to exclude.
+        excludeInitiator: false
         requiredApprovals: 1
       - id: signoff
         label: Final signoff
         queue: signoff
         decidingProfiles: [supervisor]
+        excludeInitiator: false
         requiredApprovals: 1
         excludePreviousStageReviewers: true
     clocks: [review-deadline, response-budget]

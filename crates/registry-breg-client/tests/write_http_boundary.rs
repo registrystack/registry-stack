@@ -2304,6 +2304,8 @@ fn problem_response(code: BRegProblemCode) -> MockResponse {
             | BRegProblemCode::AttachmentVerificationRejected
     ) {
         body["fieldPath"] = json!("/attachments/support");
+    } else if code == BRegProblemCode::MutationProposalRequired {
+        body["actions"] = json!(["correct-name"]);
     } else if code == BRegProblemCode::StatisticalDatasetReleaseRefused {
         body["refusalCode"] = json!("period-not-ended");
     } else if code == BRegProblemCode::StatisticalDatasetVersionWithdrawn {
@@ -2388,6 +2390,9 @@ fn problem_detail(code: BRegProblemCode) -> &'static str {
         Code::LookupUnresolved => "The lookup did not resolve exactly one record.",
         Code::MembershipValidityOverlap => "Another active membership row for this key and principal overlaps this validity window. Give the new row a from timestamp after the earlier row ends, or end or deactivate the earlier row first.",
         Code::MutationConflict => "The mutation conflicts with current state.",
+        Code::MutationProposalRequired => {
+            "This change needs a Proposal. The Record type does not accept it as a direct write. The actions member lists the Actions you may start instead."
+        }
         Code::DevelopmentTaskAssertion => {
             "A production registry refuses task assertions issued in development."
         }

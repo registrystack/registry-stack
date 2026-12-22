@@ -164,6 +164,39 @@ pub(super) fn metadata(
         .collect()
 }
 
+/// The Proposal Actions that perform `operation` on this Record type and that
+/// the caller may start, through any of their profiles and not only the one
+/// that selected the write. They come from the discovery behind [`metadata`],
+/// so the list names no Action the caller's own metadata omits, and no Record
+/// is read to build it.
+///
+/// The list can tell the caller that an Action changes this Record type when
+/// `resultEffects` in the metadata does not. A grant's `results` limit the
+/// effects a start reports, and its `targets` cover every Record type the
+/// Action changes. That disclosure is accepted, because the caller holds both
+/// the write grant and the start grant.
+pub(super) fn startable_for(
+    service: &HttpService,
+    claims: &VerifiedRequestClaims,
+    entity_id: &str,
+    operation: Operation,
+) -> Vec<String> {
+    let options = QueryOptions::default();
+    let mut actions = discover_actions(service, claims, &options, valid_action_grant)
+        .into_iter()
+        .filter(|surface| {
+            surface.route.kind == ActionRouteKind::Invoke
+                && surface.action.execution.is_proposal()
+                && surface.action.effects.iter().any(|effect| {
+                    effect.target.entity_id == entity_id && effect.operation == operation
+                })
+        })
+        .map(|surface| surface.action.id.clone())
+        .collect::<Vec<_>>();
+    actions.sort_unstable();
+    actions
+}
+
 fn ordinary_action_grant(grant: &CompiledActionPermission) -> bool {
     grant.acting_for.is_none()
 }

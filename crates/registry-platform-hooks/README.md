@@ -132,6 +132,35 @@ bytes behind it. Store the old bytes separately and set
 changes the binding digest and prevents delivery of work retained under
 the earlier binding.
 
+A deployment change does not strand open deliveries. A retained delivery is
+pinned to its recipient: the destination id, the URL, its transport and private
+ranges, and the signing key reference. The attempt timeout and attempt count are
+in the binding digest but do not name a recipient, so
+`HookDestination::accepts` compares a delivery against the digest the active
+destination has under the delivery's own captured budget. A changed budget
+applies to later captures, and a delivery already captured keeps the one it was
+captured with. When the recipient itself changed, the delivery is blocked. The
+claim refuses it before taking a lease, so it stays pending, spends no attempt
+and is sent nowhere, while deliveries for other recipients continue. It
+continues when a deployment has that recipient again. It still expires with its
+payload, and an operator can discard it.
+
+`DeliveryService::blocked_deliveries` reports the blocked deliveries, grouped by
+captured binding, with a reason. `destination-binding-refused` means that no
+active destination is the captured recipient. `handler-binding-refused` means
+that no active program is the captured local handler: those deliveries are not
+held back at the claim and would be dead-lettered, so a product that runs local
+handlers settles or refuses them before it starts a worker. A product that runs
+none calls `blocked_destinations` at startup and logs each entry with
+`BlockedDeliveries::warn`. A pending delivery
+in `list` carries the same reason as `blocked_reason`, and the worker logs
+`hooks.delivery.destination_binding_blocked` once per binding it refuses. A
+product that must decide inside its own transaction calls
+`blocked_deliveries_in_transaction` with its candidate destinations. A product
+that computes its own binding digest gives its destinations
+`UrlDestination::with_digest_for_budget`; until it does, its destinations accept
+only their exact binding, budget included.
+
 With the `receiver` feature, `verify_hook_delivery` checks that each required
 header occurs once, requires the JSON content type, verifies the signature,
 and decodes the canonical envelope. It requires the envelope id to

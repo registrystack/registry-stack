@@ -440,6 +440,23 @@ def bind_static_fixture(fixture):
             ]
 
 
+# The local target signs with a key held on disk, which Evidence accepts only from a
+# process that declares development, and a consumer reaches that peer only when it
+# declares the same. BReg and Casework keep the default production posture.
+EVIDENCE_POSTURE = ("--posture", "development")
+
+
+def bind_evidence_issuer(target, issuer_url):
+    """Point the generated target's caller issuer at the test issuer, keeping its other settings."""
+    target["authentication"]["oidc"]["issuers"]["primary"].update(
+        issuer=issuer_url,
+        audience="urn:example:audience:local-evidence",
+        algorithms=["ES256"],
+        maximumTokenLifetimeSeconds=3600,
+        jwksSource={"type": "uri", "uri": issuer_url + "/.well-known/jwks.json"},
+    )
+
+
 def activate_evidence(h, source_project, source, origin):
     exported = h.output / "source-export"
     h.ctl(
@@ -513,13 +530,7 @@ def activate_evidence(h, source_project, source, origin):
     )
     target["listener"]["bind"] = origin.removeprefix("http://")
     target["secretProviders"] = {"file": {"root": str(h.secret_root)}}
-    target["authentication"]["oidc"].update(
-        issuer=h.issuer_url,
-        audience="urn:example:audience:local-evidence",
-        algorithms=["ES256"],
-        maximumTokenLifetimeSeconds=3600,
-        jwksSource={"type": "uri", "uri": h.issuer_url + "/.well-known/jwks.json"},
-    )
+    bind_evidence_issuer(target, h.issuer_url)
     target["connections"]["registry"] = registry_connection(source)
     # This composition replaced the starter's extract-backed source with HTTP.
     target["extracts"] = {}
@@ -539,8 +550,10 @@ def activate_evidence(h, source_project, source, origin):
     profile["requesterTags"] = ["consumer"]
     authority["accessProfiles"] = {"consumer": profile}
     yaml_write(authority_path, authority)
-    h.ctl("evidencectl", "evidence-check", "check", project, "--target", target_dir)
-    fixture = h.ctl("evidencectl", "evidence-fixtures", "test", project, "--target", target_dir)
+    h.ctl("evidencectl", "evidence-check", "check", project, "--target", target_dir, *EVIDENCE_POSTURE)
+    fixture = h.ctl(
+        "evidencectl", "evidence-fixtures", "test", project, "--target", target_dir, *EVIDENCE_POSTURE
+    )
     h.fixture_cases = len(yaml.safe_load(fixture_path.read_text())["cases"])
     h.check(
         "evidence-fixture-cases",
@@ -548,7 +561,15 @@ def activate_evidence(h, source_project, source, origin):
     )
     candidate = h.output / "evidence-candidate"
     h.ctl(
-        "evidencectl", "evidence-package", "package", project, "--target", target_dir, "--output", candidate
+        "evidencectl",
+        "evidence-package",
+        "package",
+        project,
+        "--target",
+        target_dir,
+        "--output",
+        candidate,
+        *EVIDENCE_POSTURE,
     )
     shutil.copytree(candidate / "bundle", h.output / "evidence-installed")
     runtime = candidate / "runtime.yaml"
@@ -562,9 +583,12 @@ def activate_evidence(h, source_project, source, origin):
             runtime,
             "--document",
             candidate / "compiled-authority.yaml",
+            *EVIDENCE_POSTURE,
         ],
     )
-    h.start("evidence", [h.binaries["evidence"], "serve", "--runtime-config", runtime], origin)
+    h.start(
+        "evidence", [h.binaries["evidence"], "serve", "--runtime-config", runtime, *EVIDENCE_POSTURE], origin
+    )
     profile_path = h.output / "consumer.json"
     h.run(
         "consumer-profile",
@@ -610,6 +634,7 @@ def consume(h, project, profile, label, expected):
             "subject:code=SYNTHETIC-LIVE",
             "--name",
             label,
+            *EVIDENCE_POSTURE,
             project,
         ],
     )
@@ -854,7 +879,12 @@ def reviewed_correction(h, source, casework, policy, record_id):
             "Content-Type": "application/json-patch+json",
         },
     )
-    h.check("direct-patch-cannot-bypass-review", status == 400 and refused["code"] == "request.invalid")
+    h.check(
+        "direct-patch-cannot-bypass-review",
+        status == 409
+        and refused["code"] == "mutation.proposal-required"
+        and refused["actions"] == ["correct-status"],
+    )
     status, draft, headers = source_call(
         "/v1/actions/correct-status/proposals",
         body={"input": {"subjectId": record_id, "status": "active"}},

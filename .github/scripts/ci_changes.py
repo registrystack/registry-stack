@@ -308,7 +308,18 @@ JOURNEY_PACKAGES = frozenset(
     }
 ) | RSTACK_DEV_HARNESS_PACKAGES
 # The journey scripts, their tables, the realm and the per-product inputs.
-JOURNEY_INPUTS = ("products/platform/journeys/**",)
+JOURNEY_INPUTS = (
+    "products/platform/journeys/**",
+    # The rstack dev leg also runs this script's hook delivery check.
+    "products/platform/scripts/test-rstack-dev.py",
+)
+
+# What the session gateway job installs for the test that drives a browser.
+SESSION_GATEWAY_BROWSER_INPUTS = (
+    "clients/typescript/package.json",
+    "clients/typescript/package-lock.json",
+    ".github/scripts/install-chromium.sh",
+)
 
 # The managed Scheduling task-authority journey: the ThunderID own-provider
 # journey with an rstack dev Scheduling runtime bound to one live Casework task
@@ -2204,7 +2215,8 @@ def classify(
         "coordinator": "registry-coordinator" in affected,
         # The session crate's ignored tests run the generated Lua and Envoy
         # configuration. They are light, so every tier runs them.
-        "session_gateway": "registry-session" in affected,
+        "session_gateway": "registry-session" in affected
+        or any(matches(path, *SESSION_GATEWAY_BROWSER_INPUTS) for path in paths),
         "release_tool": release_tool,
         "release_source_proof": release_source_proof,
         "docs": docs,

@@ -784,7 +784,7 @@
       "oneOf": [
         {
           "const": "resume-carrying-approvals",
-          "description": "Resume at the returning stage, carrying the earlier stages' approvals,\nwhen the producer's latest round for the subject under this policy was\nsettled as changes requested, its result is retained, no later request\nof this producer and policy was erased, that round was under this same\npolicy revision, and no approval to be carried was approved by the\nresubmission's initiator on a stage that excludes the initiator.\nOtherwise start at the first stage.",
+          "description": "Resume at the returning stage, carrying the earlier stages' approvals,\nwhen the producer's latest round for the subject under this policy was\nsettled as changes requested, its result is retained, no later request\nof this producer and policy was erased, that round was under this same\npolicy revision, that round is the submission the producer compared\nwith, and no approval to be carried was approved by the\nresubmission's initiator on a stage that excludes the initiator.\nOtherwise start at the first stage.",
           "type": "string"
         },
         {

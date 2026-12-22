@@ -15,6 +15,7 @@ use std::process::ExitCode;
 use registry_breg::literal_text::{
     LiteralText, WRITE_THE_VALUE, WRITE_THE_VALUE_OR_A_SECRET_REFERENCE,
 };
+use registry_breg::package::FIXTURE_JOURNEYS_PATH;
 use registry_breg::{data, fixtures, migration_plan, CompiledRegistry};
 use registry_platform_yaml::{
     Diagnostic, Document, Expect, FormatSpec, NodeValue, Reader, Report, Severity, Source,
@@ -438,10 +439,20 @@ fn journeys(input: &Input<'_>) -> Result<Vec<Diagnostic>, Failure> {
     )
 }
 
-/// Place a journey refusal at the journey or step it concerns. The messages
-/// name counts and identifiers the reader accepted, never a value.
+/// The refusal of a project's own journeys document by a command that does
+/// not hold the read document: what `bregctl check` reports for it.
+pub(crate) fn refused_project_journeys(bytes: &[u8], error: fixtures::FixtureError) -> Report {
+    match Reader::new(FIXTURE_JOURNEYS_PATH).read(bytes, &Expect::one(&fixtures::JOURNEYS_FORMAT)) {
+        Ok(document) => document.report_with([journey_refusal(&document, error)]),
+        Err(report) => report,
+    }
+}
+
+/// Place a journey refusal at the journey, step or member it concerns. The
+/// messages name counts and identifiers the reader accepted, and what the
+/// project declares, never a value the author wrote.
 fn journey_refusal(document: &Document, error: fixtures::FixtureError) -> Diagnostic {
-    let suggested_action = journey_suggested_action(&error);
+    const ACTION: &str = "Correct the journeys as the message says, then check them again.";
     let (code, pointer, message) = match error {
         fixtures::FixtureError::JourneyRefused {
             journey_index,
@@ -456,11 +467,37 @@ fn journey_refusal(document: &Document, error: fixtures::FixtureError) -> Diagno
             journey_index,
             step_index,
             error,
-        } => (
-            "breg.journeys.step",
-            format!("/journeys/{journey_index}/steps/{step_index}"),
-            error.to_string(),
-        ),
+        } => {
+            let step = format!("/journeys/{journey_index}/steps/{step_index}");
+            match *error {
+                fixtures::FixtureError::StepRefused(refusal) => {
+                    let pointer = format!("{step}{}", refusal.pointer);
+                    let mut diagnostic = diagnostic_near(
+                        document,
+                        refusal.code,
+                        &pointer,
+                        &refusal.message,
+                        &refusal.suggested_action,
+                    );
+                    if refusal.at_key && document.key_span_of(&pointer).is_some() {
+                        diagnostic = document.diagnostic_at_key(
+                            Severity::Error,
+                            refusal.code,
+                            &pointer,
+                            &refusal.message,
+                            &refusal.suggested_action,
+                        );
+                    }
+                    return diagnostic;
+                }
+                fixtures::FixtureError::AuthoringRule { key, .. } => (
+                    "breg.journeys.step",
+                    format!("{step}/{}", key.replace('.', "/")),
+                    error.to_string(),
+                ),
+                error => ("breg.journeys.step", step, error.to_string()),
+            }
+        }
         fixtures::FixtureError::JourneyBoundsRefused => (
             "breg.journeys.bounds",
             "/journeys".to_owned(),
@@ -468,34 +505,7 @@ fn journey_refusal(document: &Document, error: fixtures::FixtureError) -> Diagno
         ),
         error => ("breg.journeys.refused", String::new(), error.to_string()),
     };
-    diagnostic_near(document, code, &pointer, &message, suggested_action)
-}
-
-fn journey_suggested_action(error: &fixtures::FixtureError) -> &'static str {
-    const ACTION: &str = "Correct the journeys as the message says, then check them again.";
-    const READABLE_FIELD_ACTION: &str =
-        "Add the field to the access profile's readableFields, or remove it from the step's expected fields.";
-    const REQUIRED_INPUT_ACTION: &str =
-        "Add the input to the step's request, or make the Action input optional.";
-    match error {
-        fixtures::FixtureError::StepFailed { error, .. }
-            if matches!(
-                error.as_ref(),
-                fixtures::FixtureError::ExpectedFieldNotReadable { .. }
-            ) =>
-        {
-            READABLE_FIELD_ACTION
-        }
-        fixtures::FixtureError::StepFailed { error, .. }
-            if matches!(
-                error.as_ref(),
-                fixtures::FixtureError::RequiredActionInputMissing { .. }
-            ) =>
-        {
-            REQUIRED_INPUT_ACTION
-        }
-        _ => ACTION,
-    }
+    diagnostic_near(document, code, &pointer, &message, ACTION)
 }
 
 /// An error about the member at `pointer`, placed at the nearest member the
@@ -600,32 +610,42 @@ mod tests {
         assert_eq!(kinds.len(), CHECKS.len());
     }
 
+    /// `bregctl test` and `bregctl package` read the journeys from the
+    /// candidate, and report what `bregctl check` reports for the file.
     #[test]
-    fn named_journey_failures_have_cause_specific_remedies() {
-        for (error, expected) in [
-            (
-                fixtures::FixtureError::ExpectedFieldNotReadable {
-                    step_id: "read-facility".to_owned(),
-                    field: "status".to_owned(),
-                    access_profile: "facility-reader".to_owned(),
+    fn a_refused_step_is_located_in_the_candidate_journeys() {
+        const JOURNEYS: &[u8] =
+            include_bytes!("../../registry-breg/tests/fixtures/fixture-tooling/journeys.yaml");
+        let refused = |pointer: &str, at_key| fixtures::FixtureError::StepFailed {
+            journey_index: 0,
+            step_index: 0,
+            error: Box::new(fixtures::FixtureError::StepRefused(Box::new(
+                fixtures::StepRefusal {
+                    code: "breg.journeys.field-unknown",
+                    pointer: pointer.to_owned(),
+                    at_key,
+                    message: "the cause".to_owned(),
+                    suggested_action: "The fix.".to_owned(),
                 },
-                "readableFields",
-            ),
-            (
-                fixtures::FixtureError::RequiredActionInputMissing {
-                    step_id: "register".to_owned(),
-                    input: "openingNote".to_owned(),
-                    action: "register-facility".to_owned(),
-                },
-                "step's request",
-            ),
+            ))),
+        };
+        for (pointer, at_key, line, column) in [
+            ("/accessProfile", false, 8, 24),
+            ("/request/data/label", true, 16, 40),
+            // A member the author left out is reported at the mapping that
+            // should hold it.
+            ("/request/data/colour", false, 16, 17),
         ] {
-            let wrapped = fixtures::FixtureError::StepFailed {
-                journey_index: 0,
-                step_index: 0,
-                error: Box::new(error),
+            let report = refused_project_journeys(JOURNEYS, refused(pointer, at_key));
+            let [diagnostic] = report.diagnostics() else {
+                panic!("one diagnostic: {report:?}");
             };
-            assert!(journey_suggested_action(&wrapped).contains(expected));
+            assert_eq!(diagnostic.code, "breg.journeys.field-unknown");
+            assert_eq!(diagnostic.message, "the cause");
+            assert_eq!(diagnostic.suggested_action, "The fix.");
+            let source = diagnostic.source.as_ref().unwrap();
+            assert_eq!(source.file, FIXTURE_JOURNEYS_PATH);
+            assert_eq!((source.line, source.column), (Some(line), Some(column)));
         }
     }
 }

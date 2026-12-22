@@ -2130,7 +2130,7 @@ jobs:
     runs-on: ubuntu-24.04
     # The session crate's ignored tests: the generated cookie strip and head
     # filter under a real Lua interpreter, and the generated configuration
-    # under the pinned Envoy validator and proxy.
+    # under the pinned Envoy validator and proxy, once with a real browser.
     timeout-minutes: 30
     services:
       postgres:
@@ -2173,6 +2173,21 @@ jobs:
           sudo apt-get update
           sudo env DEBIAN_FRONTEND=noninteractive apt-get install --yes --no-install-recommends lua5.4
           lua5.4 -v
+
+      # One test loads a signed-in page twice in Chromium through Envoy, with
+      # the Playwright version the TypeScript client pins.
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24.11.0
+          cache: npm
+          cache-dependency-path: clients/typescript/package-lock.json
+
+      - name: Install the pinned Playwright
+        run: npm --prefix clients/typescript ci
+
+      - name: Install Chromium
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/install-chromium.sh"
 
       # The digest crates/registry-session/tests/binary.rs names. The tests run
       # it with --pull=never, so the image must be here first.
@@ -4196,6 +4211,17 @@ jobs:
           --expected products/platform/journeys/expected-failures.yaml --strict
           --out "${RUNNER_TEMP}/journeys/rstack-dev"
 
+      # Reuses this leg's binaries: committed BReg writes start Coordinator
+      # runs through the run's own wiring, also across a restart.
+      - name: Verify that BReg hooks start Coordinator workflows
+        if: matrix.leg == 'rstack-dev'
+        run: >-
+          uv run --no-project --with PyYAML==6.0.2 python3
+          products/platform/scripts/test-rstack-dev.py
+          --bin-dir "${GITHUB_WORKSPACE}/target/debug"
+          --scratch-parent "${RUNNER_TEMP}"
+          --hook-delivery
+
       - name: Report disk usage
         if: always()
         run: |
@@ -4987,6 +5013,24 @@ jobs:
         env:
           SESSION_TEST_DATABASE_URL: postgresql://session:session_test@localhost:${{ job.services.postgres.ports['5432'] }}/session
         run: npm run test:live -- --require-deno
+
+      - name: Install uv for the reviewed Evidence journey
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.11.16"
+
+      # The only run of the full live script; pull requests run its unit suite.
+      # It starts its own PostgreSQL container. Its output holds synthetic keys
+      # and tokens, so it is never uploaded; a failure names the step to rerun.
+      - name: Run the reviewed Evidence journey
+        shell: bash
+        run: |
+          set -euo pipefail
+          uv run --locked --project products/breg/acceptance/reviewed-evidence-journey \
+            python products/breg/acceptance/reviewed-evidence-journey/tests/run_live.py \
+            --bin-dir "${GITHUB_WORKSPACE}/target/debug" \
+            --output "${RUNNER_TEMP}/reviewed-evidence-journey" \
+            --runtime-source-revision "${GITHUB_SHA}"
 
   ci-binaries:
     name: Shared CI-profile binaries

@@ -1367,7 +1367,8 @@ fn unbound_key_file(trigger: &str) -> String {
 /// alias, with a source URI no producer stamps and a key reference named like
 /// the run's, from a secret provider the file enables. Authored entries win.
 /// With no authored `eventSources` the entries follow the authored text, so
-/// every authored line keeps its number.
+/// every authored line keeps its number. A file whose YAML style allows no
+/// appended block is written out again whole.
 pub(super) fn check_runtime_text(
     text: &str,
     runtime: &Value,
@@ -1434,7 +1435,18 @@ pub(super) fn check_runtime_text(
                 staged.push('\n');
             }
             staged.push_str(&serde_norway::to_string(&json!({"eventSources": added}))?);
-            return Ok(Some(staged));
+            let mut merged = runtime.clone();
+            merged["eventSources"] = Value::Object(added);
+            let reads_back = registry_platform_yaml::Reader::new("runtime.yaml")
+                .scan(staged.as_bytes())
+                .ok()
+                .flatten()
+                .is_some_and(|read| read.to_json_value() == merged);
+            return Ok(Some(if reads_back {
+                staged
+            } else {
+                serde_norway::to_string(&merged)?
+            }));
         }
         Some(Value::Object(sources)) => sources.clone(),
         Some(Value::Null) => serde_json::Map::new(),
@@ -1621,15 +1633,33 @@ impl BregEventTriggers {
         })
     }
 
-    /// The origin and path the bound `destination` sends to, the event URL of
-    /// its trigger. None when the destination keeps the capture sink.
-    pub(super) fn receiver(&self, destination: &str) -> Option<(&str, String)> {
+    /// The event URL of the trigger each bound destination feeds.
+    pub(super) fn urls(&self) -> BTreeMap<String, String> {
+        self.bound
+            .keys()
+            .filter_map(|destination| Some((destination.clone(), self.url(destination)?)))
+            .collect()
+    }
+
+    /// The event URL of the trigger the bound `destination` feeds. None when
+    /// the run captures the destination.
+    fn url(&self, destination: &str) -> Option<String> {
         self.bound.get(destination).map(|trigger| {
-            (
-                self.coordinator_origin.as_str(),
-                format!("{EVENT_TRIGGER_PATH}/{}/{trigger}", self.workflow),
+            format!(
+                "{}{EVENT_TRIGGER_PATH}/{}/{trigger}",
+                self.coordinator_origin, self.workflow
             )
         })
+    }
+
+    /// Whether any destination feeds a trigger.
+    pub(super) fn feeds(&self) -> bool {
+        !self.bound.is_empty()
+    }
+
+    /// Whether any destination is captured.
+    pub(super) fn captures(&self) -> bool {
+        !self.captured.is_empty()
     }
 
     fn key_ref(&self, destination: &str) -> String {
@@ -1694,10 +1724,9 @@ impl BregEventTriggers {
     pub(super) fn report(&self, sink: Option<&str>) -> Value {
         let mut destinations = serde_json::Map::new();
         for (destination, trigger) in &self.bound {
-            let (origin, path) = self.receiver(destination).expect("bound destination");
             destinations.insert(
                 destination.clone(),
-                json!({"workflow": self.workflow, "trigger": trigger, "url": format!("{origin}{path}")}),
+                json!({"workflow": self.workflow, "trigger": trigger, "url": self.url(destination)}),
             );
         }
         for destination in &self.captured {
@@ -5978,18 +6007,12 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            triggers.receiver("licence-events"),
-            Some((
-                "http://127.0.0.1:31006",
-                "/v1/events/notices/licence-created".to_owned()
-            ))
+            triggers.url("licence-events"),
+            Some("http://127.0.0.1:31006/v1/events/notices/licence-created".to_owned())
         );
         assert_eq!(
-            triggers.receiver("applications"),
-            Some((
-                "http://127.0.0.1:31006",
-                "/v1/events/notices/application-submitted".to_owned()
-            ))
+            triggers.url("applications"),
+            Some("http://127.0.0.1:31006/v1/events/notices/application-submitted".to_owned())
         );
         let mut config = json!({});
         triggers.configure_coordinator(&mut config);
@@ -6022,7 +6045,7 @@ mod tests {
         )
         .unwrap();
         for destination in ["licence-events", "audit", "releases"] {
-            assert_eq!(triggers.receiver(destination), None, "{destination}");
+            assert_eq!(triggers.url(destination), None, "{destination}");
         }
         // Coordinator needs a key for every trigger: each unbound trigger gets
         // its own, which no sender holds, under a source no producer stamps.
@@ -6071,8 +6094,8 @@ mod tests {
             &workflow(json!({"applications": trigger("proposal.submitted", PROPOSAL_EVENT)})),
         )
         .unwrap();
-        assert!(triggers.receiver("applications").is_some());
-        assert_eq!(triggers.receiver("renewals"), None);
+        assert!(triggers.url("applications").is_some());
+        assert_eq!(triggers.url("renewals"), None);
 
         let error = plan_triggers(
             &deliveries,
@@ -6122,7 +6145,7 @@ mod tests {
             })),
         )
         .unwrap();
-        assert_eq!(triggers.receiver("notifications"), None);
+        assert_eq!(triggers.url("notifications"), None);
         let report = triggers.report(None);
         assert_eq!(
             report["unboundTriggers"],
@@ -6159,7 +6182,7 @@ mod tests {
                 &workflow(json!({"submitted": trigger("proposal.submitted", PROPOSAL_EVENT)})),
             )
             .unwrap();
-            assert_eq!(triggers.receiver("applications"), None);
+            assert_eq!(triggers.url("applications"), None);
             let mut sent: Vec<String> = transitions
                 .iter()
                 .map(|transition| format!("proposal.{transition}"))
@@ -6187,7 +6210,7 @@ mod tests {
             })),
         )
         .unwrap();
-        assert_eq!(triggers.receiver("licence-events"), None);
+        assert_eq!(triggers.url("licence-events"), None);
         assert_eq!(
             triggers.report(None)["nearMisses"],
             json!({"notices/licence-created": [{"destination": "licence-events", "reason":
@@ -6221,6 +6244,58 @@ mod tests {
             "triggers": {"notices": {"licence-created": {"hmacSha256KeyRef": "secret:env/KEY"}}},
         }}});
         assert_eq!(check_runtime_text("", &keyed, &workflow).unwrap(), None);
+    }
+
+    #[test]
+    fn the_staged_check_text_stays_readable_whatever_yaml_style_the_author_uses() {
+        let workflow = workflow(json!({
+            "licence-created": trigger("licence-created-v1", "urn:breg:event-schema:licence-created-v1"),
+        }));
+        let runtime = json!({"secretProviders": {"environment": {}}, "namespace": "notices"});
+        for (style, text, kept) in [
+            (
+                "block",
+                "secretProviders:\n  environment: {}\nnamespace: notices\n",
+                true,
+            ),
+            (
+                "no final newline",
+                "secretProviders:\n  environment: {}\nnamespace: notices",
+                true,
+            ),
+            (
+                "flow",
+                "{\"secretProviders\": {\"environment\": {}}, \"namespace\": \"notices\"}\n",
+                false,
+            ),
+            (
+                "document end",
+                "secretProviders:\n  environment: {}\nnamespace: notices\n...\n",
+                false,
+            ),
+            (
+                "indented",
+                "  secretProviders:\n    environment: {}\n  namespace: notices\n",
+                false,
+            ),
+        ] {
+            let staged = check_runtime_text(text, &runtime, &workflow)
+                .unwrap()
+                .expect("the trigger has no key entry");
+            let read = registry_platform_yaml::Reader::new("runtime.yaml")
+                .scan(staged.as_bytes())
+                .unwrap_or_else(|error| panic!("{style}: {error}\n{staged}"))
+                .expect("a document")
+                .to_json_value();
+            assert_eq!(read["namespace"], "notices", "{style}");
+            assert_eq!(
+                read["eventSources"]["registry"]["triggers"]["notices"]["licence-created"]
+                    ["hmacSha256KeyRef"],
+                "secret:env/COORDINATOR_TRIGGER_LICENCE_CREATED",
+                "{style}"
+            );
+            assert_eq!(staged.starts_with(text), kept, "{style}\n{staged}");
+        }
     }
 
     #[test]
@@ -6259,7 +6334,7 @@ mod tests {
             "breg",
         )
         .unwrap();
-        assert_eq!(triggers.receiver("licence-events"), None);
+        assert_eq!(triggers.url("licence-events"), None);
         assert_eq!(
             triggers.report(None),
             json!({"destinations": {}, "unboundTriggers": ["notices/licence-created"], "nearMisses": {}})

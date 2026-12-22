@@ -8,16 +8,30 @@
   alphabetical order. `readableFields`, `createWritableFields` and
   `patchWritableFields` are sets and stay sorted by id. The MCP gateway's
   `get_my_details` tool follows the same order.
+- `bregctl check`, `bregctl test` and `bregctl package` now state the cause of
+  each refused step in `tests/journeys.yaml`, point at the member to edit and
+  say how to correct it. They answered `the fixture logical reference was
+  refused` or `the fixture authority reference was refused` before. The
+  diagnostic code names the mistake, such as
+  `breg.journeys.operation-not-granted` or `breg.journeys.input-unknown`, and
+  the message lists the names the project declares. A member that belongs to
+  the `dev-journeys.yaml` format of `rstack dev` gets a sentence saying where
+  this format holds it. `bregctl test` and `bregctl package` report these
+  mistakes under the same codes as `bregctl check`, where they answered
+  `test.journeys.refused` and `package.test-receipt.refused`. The accepted
+  journeys do not change.
 
 - A Proposal resubmitted for review now names, in its review request, the
   inputs whose values changed since the latest version the same review
-  authority accepted for the same policy (`changedInputs`, names only).
-  Casework can then keep earlier stages' approvals when only inputs in the
-  policy's `correctable` list changed. List the Action's input IDs there.
+  authority accepted for the same policy (`changedInputs`, names only). It
+  also sends the submission digest that version was accepted under
+  (`comparedSubmissionDigest`), so the authority can check that it holds the
+  same version. Casework can then keep earlier stages' approvals when only
+  inputs in the policy's `correctable` list changed. List the Action's input IDs there.
   BReg names changed inputs only when the plan is declarative and nothing else
   in the reviewed effect moved: the targets and their base revisions, the
   values each change replaces, attachments, the Action's contract, bindings
-  and policies. Otherwise the request leaves `changedInputs` out and the
+  and policies. Otherwise the request leaves both members out and the
   review starts again at its first stage. A Rhai planner, which may read the
   date or other Records, never names changes. Nor does a resubmission when the
   authority accepted no earlier version, a version's detail was erased or can
@@ -29,12 +43,17 @@
   `execution.proposal.allocateIdentifiers: apply` on an Action whose
   corrections should keep earlier approvals. Upgrade Casework before or with
   BReg: an earlier Casework refuses a review request that names changed
-  inputs.
+  inputs or the compared submission.
 
 - Set `execution.proposal.allocateIdentifiers: apply` to issue generated
   identifiers when a Proposal creates its Records. The default remains
   `submit`. Changing the timing requires resubmission and any required
   review for all open submissions on the Action.
+
+- A hook delivery captured for a destination this deployment no longer has is
+  blocked instead of spending its attempts and becoming a dead letter. It stays
+  pending and is sent nowhere. Startup and activation still refuse while such a
+  delivery is retained.
 
 - BREAKING: BReg no longer accepts WebAssembly Action Plans, Record or
   Proposal hooks, `.wasm` assets or `wasmExecution`. The handler SDK and the
@@ -216,6 +235,26 @@
   `409 proposal.start-authority-refused`, which does not say which. Clients
   that match problem codes exhaustively add it. Correct the draft's inputs
   and references before submitting again, or cancel it.
+- BREAKING: A direct write that a Record type's `mutationPolicy` sends to a
+  Proposal now returns `409 mutation.proposal-required` instead of
+  `400 request.invalid`. This covers Create, Patch, Tombstone, Batch items and
+  ingestion chunks. The answer says that the change needs a Proposal, and its
+  `actions` member lists the Proposal Actions that perform that operation on
+  the Record type and that the caller may start. The list is empty when there
+  are none. A caller without the write grant gets the same answer as before,
+  and the refusal still does not reveal whether the Record exists. An
+  ingestion run records the refused attempt as `refused` instead of
+  `invalidItem`. In the TypeScript client, `describeError` has its own
+  sentence for this refusal, replaceable under
+  `availability.proposal-required`.
+
+  To upgrade, pause BReg callers, upgrade and activate BReg, then upgrade the
+  Adapter job host and other clients before you resume them. The shipped
+  v0.60.x Adapter job does not make such writes. Code that calls the connector
+  library directly stops its pass on this 409 instead of refusing the item. If
+  your Adapter serves GovStack writes, also replace its `breg-records` pack.
+  Change clients and tests that match `request.invalid` for this case.
+
 - Changed: an Action input's `pattern` is part of the Action's revision, so
   an Action that declares one gets another revision from this release. Open
   submitted Proposals carry across that, and drafts follow the new revision.

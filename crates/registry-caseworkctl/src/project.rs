@@ -13,7 +13,9 @@ use registry_platform_config::{
     package::file_destination_available, plan_package, write_package, DeclaredPosture,
     DevelopmentWitness, LoadedRuntimeConfig, Posture, PostureReport, SecretResolver,
 };
-use registry_platform_yaml::{Decoded, Diagnostic, Expect, Reader, Report, Severity, Source};
+use registry_platform_yaml::{
+    Decoded, Diagnostic, Document, Expect, Reader, Report, Severity, Source,
+};
 use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
@@ -128,6 +130,7 @@ reviewPolicies:
       - id: answer
         queue: decisions
         decidingProfiles: [staff]
+        excludeInitiator: false
         requiredApprovals: 1
     retention:
       terminalRetentionDays: 90
@@ -302,8 +305,19 @@ pub(super) fn init(project: &Path, template: &str) -> Result<Value> {
             &json!({"yaml.schemas":{"./.casework/schemas/project.schema.json":"casework.yaml","./.casework/schemas/runtime.schema.json":"runtime.example.yaml","./.casework/schemas/fixture.schema.json":"fixtures/*.yaml"}}),
         )?,
     )?;
-    let policy = load_and_check_policy(stage.path())?;
-    let (service, plan, journeys) = development_plan(&policy)?;
+    // The logical HTTPS issuer matches the standalone requester binding.
+    write_development_plan(stage.path(), "https://identity.casework.example.test")?;
+    fs::rename(stage.path(), project)?;
+    Ok(
+        json!({"ok":true,"command":"init","created":project,"template":template,"next":if canonical_review { "Run caseworkctl check, then pair the BReg provider and configure source transport. Run rstack dev start with the generated dev.yaml." } else { "Run caseworkctl check, test and types. Run rstack dev start with the generated dev.yaml." }}),
+    )
+}
+
+/// Write the files that run this project alone, for the people and the
+/// producer its policy names.
+pub(crate) fn write_development_plan(project: &Path, issuer: &str) -> Result<()> {
+    let policy = load_and_check_policy(project)?;
+    let (service, plan, journeys) = development_plan(&policy, issuer)?;
     for (relative, content) in [
         ("service.yaml", service),
         ("dev.yaml", plan),
@@ -311,25 +325,21 @@ pub(super) fn init(project: &Path, template: &str) -> Result<Value> {
     ] {
         fs::OpenOptions::new()
             .write(true)
-            .create_new(true)
+            .create(true)
+            .truncate(true)
             .mode(0o644)
-            .open(stage.path().join(relative))?
+            .open(project.join(relative))?
             .write_all(content.as_bytes())?;
     }
-    fs::rename(stage.path(), project)?;
-    Ok(
-        json!({"ok":true,"command":"init","created":project,"template":template,"next":if canonical_review { "Run caseworkctl check, then pair the BReg provider and configure source transport. Run rstack dev start with the generated dev.yaml." } else { "Run caseworkctl check, test and types. Run rstack dev start with the generated dev.yaml." }}),
-    )
+    Ok(())
 }
 
-fn development_plan(project: &CaseworkProject) -> Result<(String, String, String)> {
+fn development_plan(project: &CaseworkProject, issuer: &str) -> Result<(String, String, String)> {
     let staff = project
         .access_profiles
         .iter()
         .find(|profile| profile.acts_as == CaseworkActsAs::Staff)
         .context("the template needs a staff profile for the development journey")?;
-    // The logical HTTPS issuer matches the standalone requester binding.
-    let issuer = "https://identity.casework.example.test";
     let mut people = BTreeMap::new();
     let mut roles = BTreeMap::new();
     for profile in &project.access_profiles {
@@ -390,7 +400,14 @@ pub(crate) fn load_and_check_policy(project: &Path) -> Result<CaseworkProject> {
     Ok(CaseworkProject::load(project.join("casework.yaml"))?)
 }
 pub(super) fn check(project: &Path, production: bool, deny_warnings: bool) -> Result<Value> {
-    check_impl(project, production, deny_warnings)
+    check_impl(project, production, deny_warnings, false)
+}
+
+/// The check an author runs. It also asks for each decision that the file
+/// leaves to a default. Packaging and the other commands use the effective
+/// policy and do not refuse such a file.
+pub(super) fn check_authored(project: &Path, production: bool) -> Result<Value> {
+    check_impl(project, production, false, true)
 }
 
 pub(super) fn check_with_acceptances(
@@ -398,7 +415,7 @@ pub(super) fn check_with_acceptances(
     production: bool,
     deny_warnings: bool,
 ) -> Result<Value> {
-    finish_check_with_acceptances(project, deny_warnings, check(project, production, false))
+    finish_check_with_acceptances(project, deny_warnings, check_authored(project, production))
 }
 
 fn finish_check_with_acceptances(
@@ -438,10 +455,20 @@ fn finish_check_with_acceptances(
     Ok(checked)
 }
 
-fn check_impl(project: &Path, production: bool, deny_warnings: bool) -> Result<Value> {
+fn check_impl(
+    project: &Path,
+    production: bool,
+    deny_warnings: bool,
+    authored: bool,
+) -> Result<Value> {
     let decoded = read_project(project)?;
     let policy = decoded.value;
     let mut diagnostics = decoded.document.warnings();
+    if authored {
+        for warning in undeclared_initiator_exclusions(&decoded.document, &policy) {
+            diagnostics.push(warning);
+        }
+    }
     check_served_capabilities(project, &policy)?;
     let policy_bytes = read_package_input(&project.join("casework.yaml"))?;
     let mut files_checked =
@@ -509,6 +536,58 @@ fn check_impl(project: &Path, production: bool, deny_warnings: bool) -> Result<V
     Ok(
         json!({"ok":true,"command":"check","status":"complete","project":project,"policyBindings":bindings,"filesChecked":files_checked.len()+1,"diagnostics":diagnostics.diagnostics(),"networkAccess":false,"databaseAccess":false}),
     )
+}
+
+/// The stages that leave out `excludeInitiator`. Omission lets the person who
+/// asked for a review decide it, and the typed policy reads it as an explicit
+/// `false`, so only the document shows that nobody chose it. A producer that
+/// names no initiator is no exception: Casework then cannot tell whether the
+/// reviewer is the person who asked.
+fn undeclared_initiator_exclusions(
+    document: &Document,
+    policy: &CaseworkProject,
+) -> Vec<Diagnostic> {
+    let mut warnings = Vec::new();
+    for review in &policy.review_policies {
+        // Excluding the initiator needs a trusted initiator on every producer
+        // of the policy, so the remedy names it where one is missing.
+        let initiators_are_trusted = policy
+            .trusted_producers
+            .iter()
+            .filter(|producer| producer.review_policies.contains(&review.id))
+            .all(|producer| {
+                producer.trusted_initiator_issuer.is_some()
+                    && producer.trusted_initiator_principal_claim.is_some()
+            });
+        let action = if initiators_are_trusted {
+            "Write excludeInitiator: true to stop that person from deciding, or excludeInitiator: false when that is intended."
+        } else {
+            "Write excludeInitiator: false when that is intended. To stop that person from deciding, write excludeInitiator: true and set trustedInitiatorIssuer and trustedInitiatorPrincipalClaim on every trusted producer that submits this policy."
+        };
+        for (index, stage) in review.stages.iter().enumerate() {
+            let stage_at = format!(
+                "/reviewPolicies/{}/stages/{index}",
+                registry_platform_yaml::escape_pointer_segment(&review.id)
+            );
+            let key_at = format!("{stage_at}/excludeInitiator");
+            if document.span_of(&key_at).is_some() {
+                continue;
+            }
+            let mut warning = document.diagnostic_at_value(
+                Severity::Warning,
+                "casework.review-policy.undeclared-initiator-exclusion",
+                &stage_at,
+                &format!(
+                    "stage \"{}\" does not set excludeInitiator, so a person who asked for the review and holds a deciding profile can decide it at this stage",
+                    stage.id
+                ),
+                action,
+            );
+            warning.path = key_at;
+            warnings.push(warning);
+        }
+    }
+    warnings
 }
 
 /// Retain diagnostics already found by an offline check when a later authored

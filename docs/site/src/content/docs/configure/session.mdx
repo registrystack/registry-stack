@@ -130,7 +130,8 @@ Key configuration rules:
 - A signed-in page answers `no-cache`. A page whose build names files after a hash of their content
   can set `hashedAssetPrefix`, such as `/apply/assets/` on `/apply/`. The prefix lies strictly below
   the page and ends with `/`. Under it, only a `200` answer whose content type is not HTML gets
-  `private, max-age=31536000, immutable`. Every other answer keeps `no-cache`. Public pages refuse
+  `private, max-age=31536000, immutable`. A `304` answer names no cache header, so the browser keeps
+  the one it stored with the file. Every other answer keeps `no-cache`. Public pages refuse
   the key. The page host must answer a missing file under the prefix with `404`, never with a
   fallback page.
 

@@ -1288,6 +1288,94 @@ async fn root_page_and_function(direct_browser_access: bool) {
     assert!(unknown.header("registry-call-id").is_none());
 }
 
+/// Real Session behind the pinned gateway, with the `/apply/` page declaring
+/// `/apply/assets/` as its hashed asset prefix and `stub` as the page host.
+struct HashedAssetGateway {
+    harness: Harness,
+    origin: String,
+    _container: Container,
+}
+
+impl HashedAssetGateway {
+    /// `name` keeps the socket paths of tests that run at once apart.
+    async fn start(name: &str, stub: axum::Router) -> Self {
+        let public = std::net::TcpListener::bind("127.0.0.1:0").expect("public address");
+        let listen = public.local_addr().expect("ingress address").to_string();
+        let origin = format!("http://{listen}");
+        let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let upstream_address = upstream.local_addr().unwrap();
+        let functions = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let function_address = functions.local_addr().unwrap();
+        let function_stub = stub.clone();
+        tokio::spawn(async move { axum::serve(upstream, stub).await.unwrap() });
+        tokio::spawn(async move { axum::serve(functions, function_stub).await.unwrap() });
+
+        let functions_socket = format!("unix:/tmp/{name}-functions.sock");
+        let review_socket = format!("unix:/tmp/{name}-review.sock");
+        let harness = Harness::start_with(Options {
+            gateway_origin: Some(origin.clone()),
+            functions: true,
+            source_reads: true,
+            edit: Box::new(move |text| {
+                text.replacen(
+                    "  - prefix: /apply/\n",
+                    "  - prefix: /apply/\n    hashedAssetPrefix: /apply/assets/\n",
+                    1,
+                )
+                .replace("unix:/run/registry/doors/functions.sock", &functions_socket)
+                .replace("unix:/run/registry/doors/review.sock", &review_socket)
+                .replace(
+                    "unix:/run/registry/functions/host.sock",
+                    &function_address.to_string(),
+                )
+            }),
+            ..Options::default()
+        })
+        .await;
+        let config = harness.directory.path().join("envoy.json");
+        let runtime = runtime_file(&harness);
+        assert!(std::fs::read_to_string(&runtime)
+            .unwrap()
+            .contains("hashedAssetPrefix: /apply/assets/"));
+        let mut command = runtime_command(&runtime);
+        command
+            .args([
+                "gateway",
+                "envoy",
+                "--posture",
+                "development",
+                "--standalone-out",
+            ])
+            .arg(&config)
+            .args(["--listen", &listen]);
+        for cluster in ["registry", "documents", "casework", "pages"] {
+            command.args(["--upstream", &format!("{cluster}={upstream_address}")]);
+        }
+        let (exit, _, stderr) = run_command(&mut command);
+        assert_eq!(exit, 0, "{stderr}");
+        let (exit, _, stderr) = run_command(
+            runtime_command(&runtime)
+                .args([
+                    "gateway",
+                    "envoy",
+                    "--posture",
+                    "development",
+                    "--verify-assembled",
+                ])
+                .arg(&config),
+        );
+        assert_eq!(exit, 0, "{stderr}");
+
+        drop(public);
+        let container = Container::pinned_envoy(&config, &["--network", "host"]);
+        Self {
+            harness,
+            origin,
+            _container: container,
+        }
+    }
+}
+
 /// Through the pinned gateway and real Session, only the page host's 200
 /// answer with a content type other than HTML under a page's hashed asset
 /// prefix carries the long-lived header. A 404 (a file a deploy has not
@@ -1300,15 +1388,13 @@ async fn pinned_envoy_keeps_only_a_200_non_html_hashed_asset_answer() {
     use std::time::Duration;
 
     const KEPT: &str = "private, max-age=31536000, immutable";
-    let public = std::net::TcpListener::bind("127.0.0.1:0").expect("public address");
-    let listen = public.local_addr().expect("ingress address").to_string();
-    let origin = format!("http://{listen}");
-    let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let upstream_address = upstream.local_addr().unwrap();
-    let functions = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let function_address = functions.local_addr().unwrap();
     let stub = Router::new().fallback(|request: Request| async move {
         match request.uri().path() {
+            "/apply/assets/app-3f9a.js" | "/apply/"
+                if request.headers().contains_key("if-none-match") =>
+            {
+                StatusCode::NOT_MODIFIED.into_response()
+            }
             "/apply/" => (StatusCode::OK, "page").into_response(),
             "/apply/assets/app-3f9a.js" => (
                 StatusCode::OK,
@@ -1331,72 +1417,10 @@ async fn pinned_envoy_keeps_only_a_200_non_html_hashed_asset_answer() {
             _ => (StatusCode::NOT_FOUND, "missing").into_response(),
         }
     });
-    let function_stub = stub.clone();
-    tokio::spawn(async move { axum::serve(upstream, stub).await.unwrap() });
-    tokio::spawn(async move { axum::serve(functions, function_stub).await.unwrap() });
-
-    let harness = Harness::start_with(Options {
-        gateway_origin: Some(origin.clone()),
-        functions: true,
-        source_reads: true,
-        edit: Box::new(move |text| {
-            text.replacen(
-                "  - prefix: /apply/\n",
-                "  - prefix: /apply/\n    hashedAssetPrefix: /apply/assets/\n",
-                1,
-            )
-            .replace(
-                "unix:/run/registry/doors/functions.sock",
-                "unix:/tmp/hashed-assets-functions.sock",
-            )
-            .replace(
-                "unix:/run/registry/doors/review.sock",
-                "unix:/tmp/hashed-assets-review.sock",
-            )
-            .replace(
-                "unix:/run/registry/functions/host.sock",
-                &function_address.to_string(),
-            )
-        }),
-        ..Options::default()
-    })
-    .await;
-    let config = harness.directory.path().join("envoy.json");
-    let runtime = runtime_file(&harness);
-    assert!(std::fs::read_to_string(&runtime)
-        .unwrap()
-        .contains("hashedAssetPrefix: /apply/assets/"));
-    let mut command = runtime_command(&runtime);
-    command
-        .args([
-            "gateway",
-            "envoy",
-            "--posture",
-            "development",
-            "--standalone-out",
-        ])
-        .arg(&config)
-        .args(["--listen", &listen]);
-    for cluster in ["registry", "documents", "casework", "pages"] {
-        command.args(["--upstream", &format!("{cluster}={upstream_address}")]);
-    }
-    let (exit, _, stderr) = run_command(&mut command);
-    assert_eq!(exit, 0, "{stderr}");
-    let (exit, _, stderr) = run_command(
-        runtime_command(&runtime)
-            .args([
-                "gateway",
-                "envoy",
-                "--posture",
-                "development",
-                "--verify-assembled",
-            ])
-            .arg(&config),
-    );
-    assert_eq!(exit, 0, "{stderr}");
-
-    drop(public);
-    let _container = Container::pinned_envoy(&config, &["--network", "host"]);
+    let gateway = HashedAssetGateway::start("hashed-assets", stub).await;
+    let HashedAssetGateway {
+        harness, origin, ..
+    } = &gateway;
     let get = |path: &str| harness.http.get(format!("{origin}{path}"));
     let cache = |response: &reqwest::Response| {
         response
@@ -1450,6 +1474,157 @@ async fn pinned_envoy_keeps_only_a_200_non_html_hashed_asset_answer() {
         assert_eq!(response.status(), status, "{path}");
         assert_eq!(cache(&response).as_deref(), Some(header), "{path}");
     }
+
+    // A 304 updates the stored copy's headers, so naming no cache header
+    // leaves the long-lived one the browser stored with the asset.
+    for (path, header) in [
+        ("/apply/assets/app-3f9a.js", None),
+        ("/apply/", Some("no-cache")),
+    ] {
+        let response = get(path)
+            .header("cookie", &cookie)
+            .header("if-none-match", "\"3f9a\"")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_MODIFIED, "{path}");
+        assert_eq!(cache(&response).as_deref(), header, "{path}");
+    }
+}
+
+/// A browser's second load of a signed-in page, by ordinary navigation, asks
+/// the page host for the page and for what lies outside the hashed asset
+/// prefix, and for no hashed asset. An HTML fallback page answered with 200
+/// under the prefix is asked for again too. A 304 for a hashed asset between
+/// two loads changes none of this. The count is taken at the page host, behind
+/// real Session and the pinned gateway.
+#[tokio::test]
+#[ignore = "requires Docker, the pinned Envoy image, Node and Chromium"]
+async fn a_browsers_second_page_load_fetches_no_hashed_asset_through_pinned_envoy() {
+    use axum::{extract::Request, http::StatusCode, response::IntoResponse, Router};
+    use std::sync::{Arc, Mutex};
+
+    const PAGE: &str = r#"<!doctype html><title>apply</title><link rel="icon" href="data:,">
+<link rel="stylesheet" href="/apply/assets/app-7c1e.css">
+<script src="/apply/config.js"></script>
+<script src="/apply/assets/app-3f9a.js"></script>"#;
+    const SCRIPT: &str = r#"addEventListener('load', async () => {
+  const fallback = await fetch('/apply/assets/fallback-9c2e.js')
+  await fallback.text()
+  const styled = getComputedStyle(document.documentElement).getPropertyValue('--styled')
+  if (fallback.ok && styled.trim() === 'yes' && window.configured) {
+    document.documentElement.dataset.ready = 'yes'
+  }
+})"#;
+
+    let playwright = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../clients/typescript/node_modules/playwright-core/index.mjs");
+    assert!(
+        playwright.is_file(),
+        "install the pinned Playwright first: npm --prefix clients/typescript ci"
+    );
+    let asked = Arc::new(Mutex::new(Vec::<String>::new()));
+    let log = asked.clone();
+    let stub = Router::new().fallback(move |request: Request| {
+        let path = request.uri().path().to_owned();
+        let current = request.headers().contains_key("if-none-match");
+        log.lock().expect("lock").push(if current {
+            format!("304 {path}")
+        } else {
+            path.clone()
+        });
+        async move {
+            if current {
+                return StatusCode::NOT_MODIFIED.into_response();
+            }
+            let (content_type, body) = match path.as_str() {
+                "/apply/" => ("text/html; charset=utf-8", PAGE),
+                "/apply/config.js" => ("text/javascript", "window.configured = true"),
+                "/apply/assets/app-3f9a.js" => ("text/javascript", SCRIPT),
+                "/apply/assets/app-7c1e.css" => ("text/css", ":root { --styled: yes }"),
+                "/apply/assets/fallback-9c2e.js" => ("text/html; charset=utf-8", "<!doctype html>"),
+                _ => return (StatusCode::NOT_FOUND, "missing").into_response(),
+            };
+            let mut answer = ([("content-type", content_type)], body).into_response();
+            if path == "/apply/assets/app-3f9a.js" {
+                let tag = axum::http::HeaderValue::from_static("\"3f9a\"");
+                answer.headers_mut().insert("etag", tag);
+            }
+            answer
+        }
+    });
+    let gateway = HashedAssetGateway::start("second-load", stub).await;
+
+    let url = format!("{}/apply/", gateway.origin);
+    for _ in 0..100 {
+        if gateway.harness.http.get(&url).send().await.is_ok() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(
+        asked.lock().expect("lock").is_empty(),
+        "an unsigned request reached the page host"
+    );
+
+    // The browser needs this runtime to keep serving while it runs.
+    let output = tokio::task::spawn_blocking(move || {
+        Command::new("node")
+            .arg(
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("tests/browser/second-load.mjs"),
+            )
+            .arg(playwright)
+            .arg(url)
+            .output()
+            .expect("start Node")
+    })
+    .await
+    .expect("the browser task");
+    let asked = asked.lock().expect("lock").clone();
+    assert!(
+        output.status.success(),
+        "{}\nasked of the page host: {asked:?}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    // Each load starts where the page host is asked for the page.
+    let mut loads: Vec<Vec<&str>> = Vec::new();
+    for path in &asked {
+        if path == "/apply/" {
+            loads.push(Vec::new());
+        }
+        loads.last_mut().expect("the page first").push(path);
+    }
+    for load in &mut loads {
+        load.sort_unstable();
+    }
+    assert_eq!(
+        loads,
+        [
+            vec![
+                "/apply/",
+                "/apply/assets/app-3f9a.js",
+                "/apply/assets/app-7c1e.css",
+                "/apply/assets/fallback-9c2e.js",
+                "/apply/config.js",
+            ],
+            vec![
+                "/apply/",
+                "/apply/assets/fallback-9c2e.js",
+                "/apply/config.js",
+                // The browser asks whether its copy is current, and hears 304.
+                "304 /apply/assets/app-3f9a.js",
+            ],
+            // That answer leaves the copy as long-lived as it was.
+            vec![
+                "/apply/",
+                "/apply/assets/fallback-9c2e.js",
+                "/apply/config.js",
+            ],
+        ],
+        "asked of the page host: {asked:?}"
+    );
 }
 
 /// A function answer fed chunk by chunk from a channel. It ends when the

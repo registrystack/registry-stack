@@ -2303,7 +2303,12 @@ class CiChangesTest(unittest.TestCase):
         for path in (
             "crates/registry-session/src/gateway.rs",
             "crates/registry-session/tests/binary.rs",
+            "crates/registry-session/tests/browser/second-load.mjs",
             "crates/registry-platform-oidc/src/lib.rs",
+            # One of its tests drives the browser these three install.
+            "clients/typescript/package.json",
+            "clients/typescript/package-lock.json",
+            ".github/scripts/install-chromium.sh",
         ):
             for pull_request in (False, True):
                 with self.subTest(path=path, pull_request=pull_request):
@@ -2311,7 +2316,11 @@ class CiChangesTest(unittest.TestCase):
                         self.workspace, (path,), pull_request=pull_request
                     )
                     self.assertTrue(outputs["session_gateway"])
-        for path in ("crates/registry-messaging/src/lib.rs", "README.md"):
+        for path in (
+            "crates/registry-messaging/src/lib.rs",
+            "clients/typescript/README.md",
+            "README.md",
+        ):
             with self.subTest(path=path):
                 self.assertFalse(classify(self.workspace, (path,))["session_gateway"])
         self.assertTrue(classify(self.workspace, (), run_all=True)["session_gateway"])
@@ -2349,6 +2358,29 @@ class CiChangesTest(unittest.TestCase):
         self.assertNotIn("if", steps[run])
         self.assertLess(lua, run)
         self.assertLess(pull, run)
+
+    def test_session_gateway_job_installs_the_browser_its_tests_drive(self) -> None:
+        steps = self.workflow_jobs["session-gateway"]["steps"]
+
+        def index_of(predicate: Callable[[dict[str, Any]], bool]) -> int:
+            return next(index for index, step in enumerate(steps) if predicate(step))
+
+        binary = Path("crates/registry-session/tests/binary.rs").read_text()
+        self.assertIn(
+            "clients/typescript/node_modules/playwright-core/index.mjs", binary
+        )
+        node = index_of(lambda step: step.get("uses", "").startswith("actions/setup-node@"))
+        client = index_of(
+            lambda step: step.get("run") == "npm --prefix clients/typescript ci"
+        )
+        chromium = index_of(
+            lambda step: step.get("run")
+            == 'bash "$GITHUB_WORKSPACE/.github/scripts/install-chromium.sh"'
+        )
+        run = index_of(lambda step: "cargo test" in step.get("run", ""))
+        self.assertLess(node, client)
+        self.assertLess(client, chromium)
+        self.assertLess(chromium, run)
 
     def test_shared_review_protocol_selects_casework_and_breg_consumers(self) -> None:
         outputs = classify(
@@ -5979,6 +6011,7 @@ on:
             "products/platform/journeys/keycloak/realm.json",
             "crates/registry-thunderid-tooling/thunderid-version.json",
             "products/platform/journeys/projects/scheduling/runtime.yaml",
+            "products/platform/scripts/test-rstack-dev.py",
             "crates/registry-bregctl/src/starters.rs",
             "crates/registry-documentsctl/src/starter.rs",
             "crates/registry-messagingctl/src/starter.rs",
@@ -7012,6 +7045,28 @@ class ScheduledVerificationTest(unittest.TestCase):
         self.assertEqual(result["env"]["TYPESCRIPT_LIVE_REQUIRED"], "${{ " + selection + " }}")
         return aggregate["run"]
 
+    def assert_reviewed_evidence_workflow(self, workflow):
+        job_name = "typescript-live"
+        job, run = self.required_step(workflow, job_name, "Run the reviewed Evidence journey")
+        _, uv = self.required_step(workflow, job_name, "Install uv for the reviewed Evidence journey")
+        _, build = self.required_step(workflow, job_name, "Build the product binaries from source")
+        self.assertTrue(uv["uses"].startswith("astral-sh/setup-uv@"))
+        for prerequisite in (uv, build):
+            self.assertLess(job["steps"].index(prerequisite), job["steps"].index(run))
+        journey = "products/breg/acceptance/reviewed-evidence-journey"
+        strict, command = (shlex.split(line) for line in run["run"].replace("\\\n", " ").splitlines())
+        self.assertEqual(strict, ["set", "-euo", "pipefail"])
+        self.assertEqual(
+            command[:7],
+            ["uv", "run", "--locked", "--project", journey, "python", f"{journey}/tests/run_live.py"],
+        )
+        self.assertEqual(command[command.index("--bin-dir") + 1], "${GITHUB_WORKSPACE}/target/debug")
+        args = shlex.split(build["run"])
+        packages = {args[index + 1] for index, value in enumerate(args) if value == "-p"}
+        built = set().union(*(self.package_binaries[package] for package in packages))
+        required = {"breg", "bregctl", "casework", "caseworkctl", "evidence", "evidencectl"}
+        self.assertLessEqual(required, built, f"missing journey binary builds: {required - built}")
+
     def assert_journey_workflow(self, workflow):
         job, run = self.required_step(workflow, "repository-checks", "Test the acceptance journey harness")
         self.assertNotIn("if", job)
@@ -7060,6 +7115,9 @@ class ScheduledVerificationTest(unittest.TestCase):
                 )
                 self.assertEqual(completed.returncode, expected, completed.stderr)
 
+    def test_reviewed_evidence_journey_runs_with_the_scheduled_live_job(self) -> None:
+        self.assert_reviewed_evidence_workflow(self.workflow)
+
     def test_opt_in_evidence_and_journey_verification_are_wired(self) -> None:
         self.assert_journey_workflow(self.workflow)
         script = self.assert_evidence_workflow(self.workflow)
@@ -7095,6 +7153,7 @@ class ScheduledVerificationTest(unittest.TestCase):
     def test_disabled_advisory_or_incomplete_wiring_fails(self) -> None:
         for job_name, step_name, check in (
             ("typescript-live", "Run live Node, Deno and Chromium tests", self.assert_live_workflow),
+            ("typescript-live", "Run the reviewed Evidence journey", self.assert_reviewed_evidence_workflow),
             ("repository-checks", "Test the acceptance journey harness", self.assert_journey_workflow),
             ("evidence-tutorials", "Test opt-in Evidence authoring cases", self.assert_evidence_workflow),
         ):

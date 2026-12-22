@@ -312,7 +312,9 @@ fn execute_step(
         if let Some(person) = person {
             let grant = &person.grants[&step.product];
             let profile = match plan::query_access_profile(&url) {
-                Some(profile) if grant.holds(&profile) => profile,
+                // The person's own token goes with the request, so a profile
+                // outside their roles gains nothing and the product refuses it.
+                Some(profile) if grant.holds(&profile) || step.expect.status.refuses() => profile,
                 Some(_) => {
                     anyhow::bail!("The journey names an access profile outside the person's roles.")
                 }
@@ -1378,6 +1380,33 @@ mod tests {
             .as_deref()
             .is_some_and(|reason| reason.contains("Set accessProfile in the journey path")));
         assert_eq!(server.finish(), 1);
+    }
+
+    #[test]
+    fn a_step_sends_a_profile_its_person_lacks_only_to_see_it_refused() {
+        for (expected, sent, result) in [(403, 1, "passed"), (200, 0, "failed")] {
+            let root = tempfile::tempdir().unwrap();
+            let issuer = Issuer::create(root.path()).unwrap();
+            let journey = serde_json::from_value(json!({"id": "refused", "steps": [{
+                "id": "read", "product": "breg", "as": "reader", "method": "GET",
+                "path": "/v1/records/areas?accessProfile=operator",
+                "expect": {"status": expected}
+            }]}))
+            .unwrap();
+            // The server listens for a short time only, so it starts last.
+            let server = synthetic_server(vec![(Duration::ZERO, 403, "{}"); sent]);
+            let report = run(
+                &polling_input(1000, 50),
+                &issuer,
+                &BTreeMap::from([(Product::Breg, server.url.clone())]),
+                &journey,
+                PreviewContext::default(),
+                || Ok(()),
+            )
+            .unwrap();
+            assert_eq!(report.result, result, "{expected}");
+            assert_eq!(server.finish(), sent, "{expected}");
+        }
     }
 
     #[test]

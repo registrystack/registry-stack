@@ -121,8 +121,10 @@ pub const HOOK_BACKOFF_MULTIPLIER: u8 = 2;
 /// ingestion errors map onto, and the shared admission envelope every
 /// secured route answers with (the bearer refusal, the authorization
 /// concealment, and the audit-gated unavailability). The OpenAPI builder
-/// publishes these sets and adds the reason refusal for Batch grants that
-/// require it. The ingestion contract tests hold the document to both rules.
+/// publishes these sets and adds two refusals where they can apply: the reason
+/// refusal for Batch grants that require it, and the Proposal refusal for
+/// chunks whose items mutation policy governs. The ingestion contract tests
+/// hold the document to these rules.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum IngestionApiOperation {
     CreateRun,

@@ -463,6 +463,9 @@ invariants:
       reason fields; outbox capture in the appointment transaction; shared
       signed-destination and fixed-path checks on observer bindings before key
       lookup, with explicit private transport and ranges for each private HTTP observer;
+      a comparison of every retained delivery with the active destinations
+      before its lease, which sends it only to the recipient it was captured
+      for;
       an attempt audit entry accepted before egress; and a delivery seam that
       refuses every proposal. Terminal metadata cleanup preserves active and
       uncertain work, requires completed expiry before dead-letter pruning,
@@ -470,8 +473,10 @@ invariants:
       one bounded transaction. Audit entries remain under their own retention.
     refusal: >-
       Refuse unsupported declarations before startup, fail the appointment
-      transaction if its matching event cannot be captured, and record a
-      value-free proposal refusal without applying receiver output.
+      transaction if its matching event cannot be captured, record a
+      value-free proposal refusal without applying receiver output, and leave
+      a retained delivery whose recipient changed pending with its attempts
+      unspent, reported by schedulingctl plan, apply, and startup.
     negativeTest:
       path: crates/registry-scheduling/src/hooks.rs
       name: projections_disclose_only_the_requested_closed_fields

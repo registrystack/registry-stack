@@ -124,6 +124,24 @@ impl ProposalJourneyOperation {
             Self::Message | Self::ReadMessages => ProposalOperation::Message,
         })
     }
+    /// The value of `request.transition`, as the author writes it.
+    fn name(self) -> &'static str {
+        match self {
+            Self::Start => "start",
+            Self::Get => "get",
+            Self::Edit => "edit",
+            Self::Submit => "submit",
+            Self::Revise => "revise",
+            Self::Rebase => "rebase",
+            Self::Retry => "retry",
+            Self::Cancel => "cancel",
+            Self::Apply => "apply",
+            Self::GetReviewContext => "get-review-context",
+            Self::GetReviewStatus => "get-review-status",
+            Self::Message => "message",
+            Self::ReadMessages => "read-messages",
+        }
+    }
     fn path(self) -> &'static str {
         match self {
             Self::Start => "start",
@@ -192,78 +210,116 @@ pub(super) fn validate_step(
         submission_capture,
         input,
         idempotency_key,
-        text,
         wait_seconds,
+        ..
     } = &step.request
     else {
         return Err(FixtureError::JourneyShapeRefused);
     };
+    let transition = operation.name();
     if !step.entity.is_empty() {
-        return Err(FixtureError::JourneyShapeRefused);
+        return Err(refuse(
+            "breg.journeys.request-target",
+            "/recordType",
+            "a `proposal` request runs an Action, and the step names a Record type",
+            "Remove `recordType`, and name the Action in `action`.",
+        ));
     }
     let action = registry
         .actions()
         .actions
         .iter()
         .find(|action| Some(&action.id) == step.action.as_ref())
-        .ok_or(FixtureError::LogicalReferenceRefused)?;
+        .ok_or_else(|| unknown_action(registry))?;
     let CompiledActionExecution::Proposal { proposal } = &action.execution else {
-        return Err(FixtureError::LogicalReferenceRefused);
+        return Err(refuse(
+            "breg.journeys.action-execution",
+            "/request/type",
+            format!(
+                "Action `{}` runs immediately, so it takes no Proposal",
+                action.id
+            ),
+            "Use request type `invoke`, without `transition`.",
+        ));
     };
     let is_start = *operation == ProposalJourneyOperation::Start;
     let profile = if is_start {
-        action_profile_from_grant(
+        let granted = || {
             action
                 .permissions
                 .iter()
-                .find(|grant| {
-                    grant.profile_id == step.access_profile
-                        && grant.operations.contains(&Operation::Start)
-                })
-                .ok_or(FixtureError::LogicalReferenceRefused)?,
-        )?
+                .filter(|grant| grant.operations.contains(&Operation::Start))
+        };
+        let grant = granted()
+            .find(|grant| grant.profile_id == step.access_profile)
+            .ok_or_else(|| {
+                refused_transition(
+                    registry,
+                    action,
+                    proposal,
+                    &step.access_profile,
+                    transition,
+                    granted().map(|grant| &grant.profile_id),
+                )
+            })?;
+        action_profile_from_grant(grant)?
     } else {
-        profile(
-            proposal
-                .permissions
-                .iter()
-                .find(|grant| {
-                    grant.profile_id == step.access_profile
-                        && operation
-                            .grant()
-                            .is_some_and(|operation| grant.operations.contains(&operation))
-                })
-                .ok_or(FixtureError::LogicalReferenceRefused)?,
-        )?
+        let granted = || {
+            proposal.permissions.iter().filter(|grant| {
+                operation
+                    .grant()
+                    .is_some_and(|operation| grant.operations.contains(&operation))
+            })
+        };
+        let grant = granted()
+            .find(|grant| grant.profile_id == step.access_profile)
+            .ok_or_else(|| {
+                refused_transition(
+                    registry,
+                    action,
+                    proposal,
+                    &step.access_profile,
+                    transition,
+                    granted().map(|grant| &grant.profile_id),
+                )
+            })?;
+        profile(grant)?
     };
     validate_claims(&step.claims, &profile, step.expect.outcome)?;
-    if idempotency_key
-        .as_deref()
-        .is_some_and(|key| validate_idempotency_key_source(key).is_err())
-    {
-        return Err(FixtureError::LogicalReferenceRefused);
+    if let Some(key) = idempotency_key.as_deref() {
+        validate_idempotency_key_source(key)?;
     }
-    if is_start != proposal_capture.is_none()
-        || is_start && (etag_capture.is_some() || submission_capture.is_some())
-        || *operation != ProposalJourneyOperation::Apply && submission_capture.is_some()
-        || operation.reads() && (etag_capture.is_some() || idempotency_key.is_some())
-        // Only a message writes text; mark-read takes neither a condition nor a key.
-        || (*operation == ProposalJourneyOperation::Message) != text.is_some()
-        || *operation == ProposalJourneyOperation::ReadMessages
-            && (etag_capture.is_some() || idempotency_key.is_some())
-    {
-        return Err(FixtureError::JourneyShapeRefused);
-    }
-    for reference in [proposal_capture, etag_capture, submission_capture]
-        .into_iter()
-        .flatten()
-    {
+    validate_request_members(&step.request)?;
+    for (pointer, reference) in [
+        ("/request/proposalCapture", proposal_capture),
+        ("/request/etagCapture", etag_capture),
+        ("/request/submissionCapture", submission_capture),
+    ] {
+        let Some(reference) = reference else {
+            continue;
+        };
         if captures
             .get(reference)
             .and_then(|source| source.proposal_action.as_deref())
             != Some(action.id.as_str())
         {
-            return Err(FixtureError::LogicalReferenceRefused);
+            return Err(refuse(
+                "breg.journeys.capture-proposal",
+                pointer,
+                format!(
+                    "this is not an earlier capture of a Proposal of Action `{}`; those captures are: {}",
+                    action.id,
+                    names(
+                        captures
+                            .iter()
+                            .filter(|(_, source)| {
+                                source.proposal_action.as_deref() == Some(action.id.as_str())
+                            })
+                            .map(|(capture, _)| capture)
+                    )
+                ),
+                "Add `capture` to the step that starts or reads the Proposal, and name that capture here.",
+            ));
         }
     }
     if matches!(
@@ -273,9 +329,9 @@ pub(super) fn validate_step(
             | ProposalJourneyOperation::Rebase
     ) || *operation == ProposalJourneyOperation::Revise && !input.is_empty()
     {
-        validate_action_input_map(input, action, captures, None, Some(&step.id), false)?;
+        validate_action_input_map(input, action, captures, None, false)?;
     } else if !input.is_empty() {
-        return Err(FixtureError::JourneyShapeRefused);
+        return Err(unused_member("input", transition));
     }
     // A wait repeats only a read, until fields of a success match.
     if wait_seconds.is_some_and(|seconds| {
@@ -284,22 +340,29 @@ pub(super) fn validate_step(
             || step.expect.outcome != ExpectedOutcome::Success
             || step.expect.fields.is_empty()
     }) {
-        return Err(FixtureError::JourneyShapeRefused);
+        return Err(refuse(
+            "breg.journeys.wait-seconds",
+            "/request/waitSeconds",
+            format!("only a `get` transition that expects success and states `expect.fields` waits, from 1 to {MAXIMUM_WAIT_SECONDS} seconds"),
+            "Move `waitSeconds` to such a step, or remove it.",
+        ));
     }
     let result_captures = validate_result_captures(&step, *operation, action, captures, ids)?;
     let mut expect = step.expect.clone();
-    if expect.fields.keys().any(|key| {
-        !matches!(
-            key.as_str(),
-            "state"
-                | "submissionVersion"
-                | "effectDigest"
-                | "applicationStatus"
-                | "status"
-                | "turn"
-        )
-    }) {
-        return Err(FixtureError::JourneyShapeRefused);
+    if let Some(name) = expect
+        .fields
+        .keys()
+        .find(|name| !EXPECTED_FIELDS.contains(&name.as_str()))
+    {
+        return Err(refuse_key(
+            "breg.journeys.proposal-field",
+            member("/expect/fields", name),
+            format!(
+                "a `proposal` step compares members of the Proposal, not fields of a Record; the members are: {}",
+                names(EXPECTED_FIELDS)
+            ),
+            "Expect one of these members. To compare a Record the Proposal wrote, capture it with `captureResults` on a `get` or `apply` transition and read it in a later `get` step.",
+        ));
     }
     expect.fields.clear();
     // Start returns 201; other Proposal representations return 200.
@@ -309,27 +372,22 @@ pub(super) fn validate_step(
         }
         expect.status = 200;
     }
-    validate_expectation(
-        &expect,
-        Operation::Invoke,
-        &profile.readable_fields,
-        &step.id,
-        &step.access_profile,
-        step.capture.is_some(),
-        false,
-    )?;
+    validate_expectation(&expect, Operation::Invoke, step.capture.is_some(), false)?;
     if step.capture.is_some()
         && matches!(
             *operation,
             ProposalJourneyOperation::GetReviewContext | ProposalJourneyOperation::GetReviewStatus
         )
     {
-        return Err(FixtureError::JourneyShapeRefused);
+        return Err(refuse(
+            "breg.journeys.capture-unavailable",
+            "/capture",
+            format!("transition `{transition}` answers no Proposal to capture"),
+            "Remove `capture`, and capture the Proposal in a step that starts, changes or reads it.",
+        ));
     }
     if let Some(alias) = &step.capture {
-        if !ids.insert(alias.clone()) {
-            return Err(FixtureError::DuplicateIdentifier);
-        }
+        declare_capture(alias, "/capture".to_owned(), ids)?;
         captures.insert(
             alias.clone(),
             CaptureSource {
@@ -375,6 +433,130 @@ pub(super) fn validate_step(
     })
 }
 
+/// The members of a Proposal a step may compare.
+const EXPECTED_FIELDS: [&str; 6] = [
+    "state",
+    "submissionVersion",
+    "effectDigest",
+    "applicationStatus",
+    "status",
+    "turn",
+];
+
+/// Refuse a transition the step's access profile does not grant, and name
+/// what the profile grants on the Action, or the profiles that grant it.
+fn refused_transition<'a>(
+    registry: &CompiledRegistry,
+    action: &CompiledAction,
+    proposal: &crate::model::CompiledProposalPolicy,
+    access_profile: &str,
+    transition: &str,
+    granted: impl Iterator<Item = &'a String>,
+) -> FixtureError {
+    let mut held = BTreeSet::new();
+    if action.permissions.iter().any(|grant| {
+        grant.profile_id == access_profile && grant.operations.contains(&Operation::Start)
+    }) {
+        held.insert("start");
+    }
+    for grant in &proposal.permissions {
+        if grant.profile_id == access_profile {
+            held.extend(grant.operations.iter().map(|operation| operation.as_str()));
+        }
+    }
+    if held.is_empty() {
+        return refused_access_profile(
+            registry,
+            access_profile,
+            &format!("Action `{}`", action.id),
+            granted,
+        );
+    }
+    refuse(
+        "breg.journeys.transition-not-granted",
+        "/request/transition",
+        format!(
+            "access profile `{access_profile}` does not grant `{transition}` on Action `{}`; it grants: {}. These access profiles grant `{transition}`: {}",
+            action.id,
+            names(held),
+            names(granted)
+        ),
+        "Use an access profile that grants the transition, or add the operation to this profile's permission on the Action.",
+    )
+}
+
+/// Hold a `proposal` request to the members its transition takes.
+fn validate_request_members(request: &ActionSource) -> Result<(), FixtureError> {
+    let ActionSource::Proposal {
+        operation,
+        proposal_capture,
+        etag_capture,
+        submission_capture,
+        idempotency_key,
+        text,
+        ..
+    } = request
+    else {
+        return Err(FixtureError::JourneyShapeRefused);
+    };
+    let operation = *operation;
+    let is_start = operation == ProposalJourneyOperation::Start;
+    // Mark-read takes neither a condition nor a key, as a read does.
+    let unconditional = operation.reads() || operation == ProposalJourneyOperation::ReadMessages;
+    for (name, written, taken) in [
+        ("proposalCapture", proposal_capture.is_some(), !is_start),
+        (
+            "etagCapture",
+            etag_capture.is_some(),
+            !is_start && !unconditional,
+        ),
+        (
+            "submissionCapture",
+            submission_capture.is_some(),
+            operation == ProposalJourneyOperation::Apply,
+        ),
+        ("idempotencyKey", idempotency_key.is_some(), !unconditional),
+        (
+            "text",
+            text.is_some(),
+            operation == ProposalJourneyOperation::Message,
+        ),
+    ] {
+        if written && !taken {
+            return Err(unused_member(name, operation.name()));
+        }
+    }
+    if !is_start && proposal_capture.is_none() {
+        return Err(refuse(
+            "breg.journeys.request-member-missing",
+            "/request/proposalCapture",
+            format!(
+                "transition `{}` works on a Proposal an earlier step captured, and the request names none",
+                operation.name()
+            ),
+            "Add `capture` to the step that starts or reads the Proposal, and name that capture in `proposalCapture`.",
+        ));
+    }
+    if operation == ProposalJourneyOperation::Message && text.is_none() {
+        return Err(refuse(
+            "breg.journeys.request-member-missing",
+            "/request/text",
+            "transition `message` writes text to the Proposal's thread, and the request holds none",
+            "Add `text` with the message to write.",
+        ));
+    }
+    Ok(())
+}
+
+fn unused_member(name: &str, transition: &str) -> FixtureError {
+    refuse_key(
+        "breg.journeys.request-member-unused",
+        format!("/request/{name}"),
+        format!("transition `{transition}` takes no `{name}`"),
+        format!("Remove `{name}` from the request."),
+    )
+}
+
 /// The longest a Proposal Get step may wait.
 const MAXIMUM_WAIT_SECONDS: u8 = 60;
 
@@ -407,14 +589,26 @@ fn validate_result_captures(
         ProposalJourneyOperation::Get | ProposalJourneyOperation::Apply
     ) || step.expect.outcome != ExpectedOutcome::Success
     {
-        return Err(FixtureError::JourneyShapeRefused);
+        return Err(refused_capture_results());
     }
     for (effect, alias) in &step.capture_results {
+        let pointer = member("/captureResults", effect);
         let record_type = &action
             .effects
             .iter()
             .find(|compiled| compiled.id == *effect)
-            .ok_or(FixtureError::LogicalReferenceRefused)?
+            .ok_or_else(|| {
+                refuse_key(
+                    "breg.journeys.result-unknown",
+                    pointer.as_str(),
+                    format!(
+                        "Action `{}` declares no effect with this id; its effects are: {}",
+                        action.id,
+                        names(action.effects.iter().map(|effect| &effect.id))
+                    ),
+                    "Name one of these effects in `captureResults`.",
+                )
+            })?
             .target
             .entity_id;
         if action
@@ -424,14 +618,17 @@ fn validate_result_captures(
             .count()
             != 1
         {
-            return Err(FixtureError::LogicalReferenceRefused);
+            return Err(refuse_key(
+                "breg.journeys.result-ambiguous",
+                pointer,
+                format!(
+                    "Action `{}` has several effects on Record type `{record_type}`, and the Proposal's result links cannot tell them apart",
+                    action.id
+                ),
+                "Remove this capture, and check the Records with a `list` step.",
+            ));
         }
-        if !valid_stable_id(alias) {
-            return Err(FixtureError::LogicalReferenceRefused);
-        }
-        if !ids.insert(alias.clone()) {
-            return Err(FixtureError::DuplicateIdentifier);
-        }
+        declare_capture(alias, pointer, ids)?;
         captures.insert(
             alias.clone(),
             CaptureSource {
@@ -891,7 +1088,17 @@ mod tests {
             CompileProfile::Authoring,
         )
         .unwrap();
-        assert!(validate_fixture_journeys(AUTOMATIC_JOURNEYS, &registry).is_err());
+        let Err(FixtureError::StepFailed { error, .. }) =
+            validate_fixture_journeys(AUTOMATIC_JOURNEYS, &registry)
+        else {
+            panic!("an ambiguous result capture is refused");
+        };
+        assert!(
+            matches!(&*error, FixtureError::StepRefused(refusal)
+                if refusal.code == "breg.journeys.result-ambiguous"
+                    && refusal.pointer == "/captureResults/filed"),
+            "{error:?}"
+        );
     }
 
     #[test]

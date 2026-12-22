@@ -2665,10 +2665,14 @@ async fn hook_delivery_sends_the_canonical_event_audits_egress_and_refuses_propo
     let delivery = fx
         .hooks
         .delivery_service(fx.store.clone(), fx.audit.clone());
-    delivery
-        .verify_retained_bindings()
-        .await
-        .expect("the retained destination binding is exact");
+    assert_eq!(
+        delivery
+            .blocked_destinations()
+            .await
+            .expect("the retained deliveries are readable"),
+        [],
+        "the retained destination binding is exact"
+    );
     let running = tokio::spawn(async move { delivery.deliver_once().await });
 
     let mut request_seen = false;
@@ -2967,28 +2971,31 @@ async fn hook_delivery_stops_once_the_activation_record_names_another_package() 
     assert_eq!(state.get::<_, i16>(1), 0);
 }
 
-#[tokio::test]
-async fn changed_retained_hook_destination_binding_is_refused() {
-    let fx = hook_fixture().await;
-    let _ = booked(&fx, 300, 440, "hook-binding-change").await;
+/// The fixture's hooks activated again as a restart does, with the
+/// destination at `url` under another delivery budget.
+fn restarted_hooks(
+    fx: &Fixture,
+    url: &str,
+    attempt_timeout_milliseconds: u32,
+    maximum_attempts: u8,
+) -> ActivatedHooks {
     let policy = read_policy(&observer_policy()).expect("the scheduling hook policy");
     let secrets = SecretResolver::new([SecretProvider::Environment], "/private/tmp")
         .expect("the scheduling hook secret resolver");
     let destinations = BTreeMap::from([(
         "appointment-events".to_owned(),
         UrlHookDestinationConfig {
-            url: Url::new("http://127.0.0.1:9/changed-scheduling-hooks")
-                .expect("the changed hook URL"),
+            url: Url::new(url).expect("the hook URL"),
             transport: None,
             allowed_private_cidrs: registry_platform_config::PrivateRanges::default(),
             hmac_sha256_key_ref: SecretReference::parse(fx.hook_secret_ref.clone())
                 .expect("the test hook key reference"),
             previous_hmac_sha256_key_ref: None,
-            attempt_timeout_milliseconds: 5_000,
-            maximum_attempts: 1,
+            attempt_timeout_milliseconds,
+            maximum_attempts,
         },
     )]);
-    let changed = ActivatedHooks::activate(
+    ActivatedHooks::activate(
         &policy.hook_declarations(),
         &destinations,
         &secrets,
@@ -3003,15 +3010,86 @@ async fn changed_retained_hook_destination_binding_is_refused() {
         fx.schema.clone(),
         Duration::from_secs(7 * 24 * 60 * 60),
     )
-    .expect("activate the deliberately changed destination");
+    .expect("activate the restarted destination")
+}
 
+async fn accepting_hook_receiver() -> MockServer {
+    let receiver = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(204))
+        .mount(&receiver)
+        .await;
+    receiver
+}
+
+#[tokio::test]
+async fn a_changed_hook_destination_blocks_retained_deliveries_and_sends_them_nowhere() {
+    let fx = hook_fixture().await;
+    let _ = booked(&fx, 300, 440, "hook-binding-change").await;
+    let moved = accepting_hook_receiver().await;
+    let changed = restarted_hooks(&fx, &format!("{}/scheduling-hooks", moved.uri()), 5_000, 1);
+    let delivery = changed.delivery_service(fx.store.clone(), fx.audit.clone());
+
+    let blocked = delivery
+        .blocked_destinations()
+        .await
+        .expect("a changed recipient is reported, not refused");
+    assert_eq!(blocked.len(), 1, "{blocked:?}");
+    assert_eq!(blocked[0].reason.as_str(), "destination-binding-refused");
+    assert_eq!(
+        blocked[0].logical_destination_id.as_deref(),
+        Some("appointment-events")
+    );
+    assert_eq!((blocked[0].unfinished, blocked[0].dead_lettered), (1, 0));
+
+    assert_eq!(delivery.deliver_once().await, Ok(DeliveryOutcome::Idle));
+    let state = fx
+        .admin
+        .query_one(
+            "SELECT state, attempt FROM registry_webhook_delivery_state",
+            &[],
+        )
+        .await
+        .expect("read the blocked delivery");
+    assert_eq!(state.get::<_, String>(0), "pending");
+    assert_eq!(state.get::<_, i16>(1), 0);
     assert!(
-        changed
-            .delivery_service(fx.store.clone(), fx.audit.clone())
-            .verify_retained_bindings()
+        moved
+            .received_requests()
             .await
-            .is_err(),
+            .expect("read received hook requests")
+            .is_empty(),
         "retained work cannot be retargeted under the same logical id"
+    );
+}
+
+#[tokio::test]
+async fn a_changed_hook_delivery_budget_still_sends_what_was_captured_before_it() {
+    let receiver = accepting_hook_receiver().await;
+    let url = format!("{}/scheduling-hooks", receiver.uri());
+    let fx = hook_fixture_at(&url).await;
+    let _ = booked(&fx, 300, 440, "hook-budget-change").await;
+    let delivery =
+        restarted_hooks(&fx, &url, 2_500, 5).delivery_service(fx.store.clone(), fx.audit.clone());
+
+    assert_eq!(
+        delivery
+            .blocked_destinations()
+            .await
+            .expect("the retained deliveries are readable"),
+        []
+    );
+    assert_eq!(
+        delivery.deliver_once().await,
+        Ok(DeliveryOutcome::Delivered)
+    );
+    assert_eq!(
+        receiver
+            .received_requests()
+            .await
+            .expect("read received hook requests")
+            .len(),
+        1
     );
 }
 
@@ -6561,7 +6639,7 @@ async fn an_activation_whose_acknowledgment_was_lost_is_read_back() {
     // An activation that took effect is answered as committed once read back.
     fx.store.lose_next_commit_acknowledgment();
     fx.store
-        .activate(&request(first), |_| async { Ok(()) })
+        .activate(&request(first), |_| async { Ok(Vec::new()) })
         .await
         .expect("an activation read back as committed commits");
     let active = fx
@@ -6577,7 +6655,7 @@ async fn an_activation_whose_acknowledgment_was_lost_is_read_back() {
     fx.store.fail_next_read_back();
     let error = fx
         .store
-        .activate(&request(second), |_| async { Ok(()) })
+        .activate(&request(second), |_| async { Ok(Vec::new()) })
         .await
         .expect_err("an activation of unknown outcome fails");
     assert!(
@@ -6621,7 +6699,7 @@ async fn a_records_swap_checks_the_active_package_under_its_locks() {
                 role_mode: RoleMode::Single,
                 runtime_role: &runtime_role,
             },
-            |_| async { Ok(()) },
+            |_| async { Ok(Vec::new()) },
         )
         .await
         .expect("the first package activates");
@@ -6977,7 +7055,7 @@ async fn configured_reminder_worker_retries_a_development_response() {
                 role_mode: RoleMode::Single,
                 runtime_role: &runtime_role,
             },
-            |_| async { Ok(()) },
+            |_| async { Ok(Vec::new()) },
         )
         .await
         .unwrap();
@@ -7110,7 +7188,7 @@ async fn a_divergent_startup_leaves_the_published_policy_untouched() {
                         role_mode: RoleMode::Single,
                         runtime_role: &runtime_role,
                     },
-                    |_| async { Ok(()) },
+                    |_| async { Ok(Vec::new()) },
                 )
                 .await
                 .expect("the published policy activates")

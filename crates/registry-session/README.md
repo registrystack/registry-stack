@@ -260,7 +260,9 @@ that prefix only on a `200` answer from the page's host whose `Content-Type` is
 present and is not `text/html`, so the browser keeps those files and a shared
 cache never does. A `404`, a `200` HTML fallback page, a `200` answer without a
 content type, a redirect, a sign-in answer and the gateway's own answers under
-the prefix keep `no-cache`. The host must answer a missing file under the
+the prefix keep `no-cache`. A `304` carries no `Cache-Control`, so the browser
+keeps the one it stored with the file: the long-lived one for an asset, and
+`no-cache` for a fallback page. The host must answer a missing file under the
 prefix with `404`, never with a fallback page, so a file a deploy has not
 reached yet is never kept under its name. The prefix gets
 its own route, named `hashed-assets-` and the prefix with each inner slash a
@@ -994,7 +996,10 @@ Two groups of tests are ignored by default. The ones that run the generated
 Lua filters need a Lua 5.2 or later interpreter (`lua5.4`, `lua5.3`,
 `lua5.2` or `lua`) on `PATH`, and fail without one. The ones that run the
 generated configuration under Envoy need Docker and the pinned Envoy image.
-Run both with:
+One of them also drives a browser, so it needs Node, the pinned Playwright
+(`npm --prefix clients/typescript ci`) and its Chromium
+(`node clients/typescript/node_modules/playwright-core/cli.js install chromium`).
+Run both groups with:
 
 ```sh
 cargo test --locked -p registry-session --all-features -- --include-ignored

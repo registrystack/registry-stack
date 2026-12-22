@@ -24,6 +24,7 @@ mod explain;
 mod external_breg;
 mod function_host;
 pub(crate) mod guard;
+mod hook_deliveries;
 mod issuer;
 mod journey;
 mod journey_session;
@@ -34,7 +35,9 @@ mod preview;
 mod preview_export;
 mod products;
 mod recovery;
+mod refusal_steps;
 mod reload;
+mod retained_proof;
 mod roles;
 #[cfg(feature = "schema")]
 pub mod schema;
@@ -1038,6 +1041,9 @@ fn emit(output: &mut dyn Write, report: &Value, machine: bool) -> std::io::Resul
     let run = report["run_id"].as_str().expect("run report");
     let status = report["status"].as_str().expect("run status");
     writeln!(output, "Run {run} {status}")?;
+    if let Some(untested) = retained_proof::untested_journeys(report) {
+        writeln!(output, "  {untested}")?;
+    }
     if let Some(reload) = report.get("functionReload") {
         if reload["watching"] == false {
             writeln!(output, "  Build reload disabled")?;
@@ -1316,7 +1322,10 @@ fn emit(output: &mut dyn Write, report: &Value, machine: bool) -> std::io::Resul
             "  Journey {} {result}",
             journey["id"].as_str().expect("journey ID")
         )?;
-        if let Some(action) = journey["action"].as_str() {
+        if let Some(action) = journey["action"]
+            .as_str()
+            .filter(|_| !retained_proof::is_untested(journey))
+        {
             writeln!(output, "    {action}")?;
         }
         if let Some(steps) = journey["steps"].as_array() {
@@ -1465,6 +1474,9 @@ fn write_check_report(
         if let Some(access) = &service.access_report {
             payload["functionAccess"] = json!(access.functions());
         }
+        if let Some(rules) = &service.rules_without_refusal_step {
+            payload["rulesWithoutRefusalStep"] = json!(rules);
+        }
         write_check_json(stdout, payload)
             .map_err(io::Error::other)
             .and_then(|()| writeln!(stdout))
@@ -1490,7 +1502,11 @@ fn write_check_report(
                     writeln!(stdout, "  {}", function.summary())?;
                 }
             }
-            write!(stdout, "{}", report.render_human())
+            write!(stdout, "{}", report.render_human())?;
+            if let Some(rules) = &service.rules_without_refusal_step {
+                refusal_steps::write_human(rules, stdout)?;
+            }
+            Ok(())
         })()
     } else {
         write!(stderr, "{}", report.render_human())
@@ -1647,6 +1663,8 @@ fn start(
             .verify_preview_projects(&preview.plan)?;
     }
     let inspection = inspection?;
+    plan::check_step_profiles(&plan, &loaded.scenarios, &inspection)
+        .with_context(|| format!("{} is not valid", plan.journey_file.display()))?;
     if let Some(preview) = &preview {
         preview
             .plan
@@ -2366,6 +2384,12 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
                 watcher.capture_initial_inputs(artifact, &input.project)?;
             }
         }
+        // Before activation, so an edit made while the run starts counts as a
+        // change at the next start.
+        let authored_sources = project_state
+            .is_some()
+            .then(|| retained_proof::authored_sources(&input, root, preview_artifact.as_deref()))
+            .transpose()?;
         products.ensure_active()?;
         let issuer = Arc::new(Issuer::create(root)?);
         let connected = if input.needs_database() {
@@ -2521,11 +2545,29 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
                 .unwrap_or_default(),
             None => BTreeMap::new(),
         };
+        let mut passes = project_state
+            .as_deref()
+            .zip(authored_sources.as_deref())
+            .map(|(state, sources)| {
+                retained_proof::JourneyPasses::load(
+                    state,
+                    &input,
+                    products.breg_revisions(),
+                    sources,
+                )
+            })
+            .transpose()?;
         let mut journey_reports = Vec::new();
         for journey in &input.scenarios {
             let digest = registry_platform_config::sha256_uri(&serde_json::to_vec(journey)?);
             if applied.get(&journey.id) == Some(&digest) {
-                journey_reports.push(json!({"id": journey.id, "result": "skipped", "steps": []}));
+                journey_reports.push(retained_proof::skipped_journey(
+                    &journey.id,
+                    &input.run_id,
+                    passes
+                        .as_ref()
+                        .is_some_and(|passes| passes.covers(&journey.id, &digest)),
+                ));
                 continue;
             }
             let mut report = serde_json::to_value(
@@ -2542,6 +2584,9 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
             )?;
             if report["result"] == "passed" {
                 if let Some(path) = &scenario_state {
+                    if let Some(passes) = &mut passes {
+                        passes.record(&journey.id, &digest)?;
+                    }
                     applied.insert(journey.id.clone(), digest);
                     write_private(path, &serde_json::to_vec(&applied)?)?;
                 }
