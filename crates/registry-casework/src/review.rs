@@ -3492,7 +3492,7 @@ impl PostgresStore {
 
         let request_id = Uuid::new_v4();
         touched_requests.push(request_id);
-        let first_submitted_at = first_submission(request.first_submitted_at, now)?;
+        let first_submitted_at = first_submission(request.first_submitted_at, now);
         let policy_json = serde_json::to_value(&policy)?;
         let (context_strategy, context) = match &request.context {
             registry_casework_core::ReviewContext::Submitted { snapshot } => {
@@ -6387,21 +6387,23 @@ async fn load_request_client(
     Ok(record)
 }
 
-/// When the producer says the application was first submitted, checked against
-/// `received_at`. A time a producer's clock puts slightly ahead is stored as
-/// the receipt time, because nothing is submitted after it is received.
+/// When the producer says the application was first submitted, or
+/// `received_at` when the producer's clock runs ahead, because nothing is
+/// submitted after it is received. The time only orders lists, so a clock that
+/// is wrong is logged and never ends a review.
 fn first_submission(
     submitted_at: Option<DateTime<Utc>>,
     received_at: DateTime<Utc>,
-) -> Result<Option<DateTime<Utc>>, ReviewRuntimeError> {
-    submitted_at
-        .map(|submitted_at| {
-            if submitted_at > received_at + PRODUCER_CLOCK_SKEW {
-                return Err(ReviewRuntimeError::Invalid);
-            }
-            Ok(submitted_at.min(received_at))
-        })
-        .transpose()
+) -> Option<DateTime<Utc>> {
+    submitted_at.map(|submitted_at| {
+        if submitted_at > received_at + PRODUCER_CLOCK_SKEW {
+            tracing::warn!(
+                ahead_seconds = (submitted_at - received_at).num_seconds(),
+                "a review producer's clock runs ahead; its first submission time is stored as the receipt time"
+            );
+        }
+        submitted_at.min(received_at)
+    })
 }
 
 fn request_query(predicate: &str) -> String {
@@ -7734,24 +7736,16 @@ mod tests {
     fn a_first_submission_is_never_later_than_the_receipt() {
         let received: DateTime<Utc> = "2026-03-02T10:00:00Z".parse().unwrap();
         let earlier = received - TimeDelta::days(40);
-        assert_eq!(first_submission(None, received).unwrap(), None);
-        assert_eq!(
-            first_submission(Some(earlier), received).unwrap(),
-            Some(earlier)
-        );
-        // A producer's clock may run a little ahead. The queue still never
-        // holds a time later than the receipt.
-        assert_eq!(
-            first_submission(Some(received + PRODUCER_CLOCK_SKEW), received).unwrap(),
-            Some(received)
-        );
-        assert!(matches!(
-            first_submission(
-                Some(received + PRODUCER_CLOCK_SKEW + TimeDelta::seconds(1)),
-                received
-            ),
-            Err(ReviewRuntimeError::Invalid)
-        ));
+        assert_eq!(first_submission(None, received), None);
+        assert_eq!(first_submission(Some(earlier), received), Some(earlier));
+        // A producer's clock may run ahead, by a little or by a lot. The queue
+        // still never holds a time later than the receipt.
+        for ahead in [PRODUCER_CLOCK_SKEW, TimeDelta::days(2)] {
+            assert_eq!(
+                first_submission(Some(received + ahead), received),
+                Some(received)
+            );
+        }
     }
 
     #[test]
