@@ -40,6 +40,9 @@ pub(super) const SIGNATURE_HEADER: &str = "x-gateway-signature";
 /// How many of the latest sends the gateway keeps for `GET /sent`.
 const KEPT_SENDS: usize = 1000;
 const HOOK_BODY_LIMIT: usize = 64 * 1024;
+/// The largest event Coordinator's intake takes, so an oversized one is
+/// refused there with its own problem.
+const FORWARDED_BODY_LIMIT: usize = 1024 * 1024 + 1;
 /// How many distinct idempotency keys the gateway remembers.
 const REMEMBERED_KEYS: usize = 100_000;
 /// How long after a send the gateway posts its delivery report.
@@ -72,6 +75,8 @@ struct Gateway {
 pub(super) struct GatewayServer {
     /// The gateway's origin, such as `http://127.0.0.1:41233`.
     pub(super) origin: String,
+    /// Opens a hook receiver's way to the Coordinator.
+    open: Option<tokio::sync::watch::Sender<bool>>,
     shutdown: Option<tokio::sync::oneshot::Sender<()>>,
     thread: Option<thread::JoinHandle<()>>,
 }
@@ -112,13 +117,41 @@ impl GatewayServer {
         Self::start_router(router, "rstack-dev-mock-gateway")
     }
 
-    pub(super) fn start_hooks() -> Result<Self> {
+    /// The receiver of a BReg's hook deliveries on `listener`. It passes the
+    /// deliveries of each destination in `forwards` on to the Coordinator
+    /// trigger URL given there, and captures every other destination's. Those
+    /// it passes on wait until [`Self::open`].
+    pub(super) fn start_hooks(
+        listener: TcpListener,
+        forwards: BTreeMap<String, String>,
+    ) -> Result<Self> {
+        let (open, opened) = tokio::sync::watch::channel(false);
+        let client = registry_platform_httputil::try_reqwest_client_builder()?
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(10))
+            .build()?;
         let router = Router::new()
-            .route("/events", post(receive_hook))
+            .route("/events/{destination}", post(receive_hook))
             .route("/received", get(list_hooks))
-            .layer(DefaultBodyLimit::max(HOOK_BODY_LIMIT))
-            .with_state(Arc::new(Mutex::new(VecDeque::new())));
-        Self::start_router(router, "rstack-dev-hook-sink")
+            .layer(DefaultBodyLimit::max(FORWARDED_BODY_LIMIT))
+            .with_state(Arc::new(Hooks {
+                forwards,
+                opened,
+                client,
+                deliveries: Mutex::new(VecDeque::new()),
+            }));
+        let mut server = Self::start_router_on(listener, router, "rstack-dev-hook-receiver")?;
+        server.open = Some(open);
+        Ok(server)
+    }
+
+    /// Lets the deliveries bound to a Coordinator trigger through, once that
+    /// Coordinator answers.
+    pub(super) fn open(&self) {
+        if let Some(open) = &self.open {
+            open.send_replace(true);
+        }
     }
 
     pub(super) fn start_signed_hooks(keys: BTreeMap<String, DeliveryKeys>) -> Result<Self> {
@@ -136,6 +169,10 @@ impl GatewayServer {
     fn start_router(router: Router, name: &str) -> Result<Self> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
             .context("cannot reserve a loopback port for the HTTP sink")?;
+        Self::start_router_on(listener, router, name)
+    }
+
+    fn start_router_on(listener: TcpListener, router: Router, name: &str) -> Result<Self> {
         listener.set_nonblocking(true)?;
         let address = listener.local_addr()?;
         let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
@@ -203,13 +240,20 @@ impl GatewayServer {
         );
         Ok(Self {
             origin: format!("http://{address}"),
+            open: None,
             shutdown: Some(shutdown_tx),
             thread: Some(thread),
         })
     }
 }
 
-type HookDeliveries = Arc<Mutex<VecDeque<Value>>>;
+struct Hooks {
+    /// The Coordinator trigger URL each bound destination's deliveries go to.
+    forwards: BTreeMap<String, String>,
+    opened: tokio::sync::watch::Receiver<bool>,
+    client: reqwest::Client,
+    deliveries: Mutex<VecDeque<Value>>,
+}
 
 struct SignedHooks {
     keys: BTreeMap<String, DeliveryKeys>,
@@ -259,12 +303,54 @@ async fn list_signed_hooks(State(sink): State<Arc<SignedHooks>>) -> Json<Value> 
 }
 
 async fn receive_hook(
-    State(deliveries): State<HookDeliveries>,
+    State(hooks): State<Arc<Hooks>>,
+    Path(destination): Path<String>,
     headers: HeaderMap,
     body: Bytes,
-) -> StatusCode {
-    record_hook(&deliveries, headers, body);
-    StatusCode::NO_CONTENT
+) -> Response {
+    if let Some(url) = hooks.forwards.get(&destination) {
+        return forward_hook(&hooks, url, headers, body).await;
+    }
+    if body.len() > HOOK_BODY_LIMIT {
+        return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+    }
+    record_hook(&hooks.deliveries, headers, body);
+    StatusCode::NO_CONTENT.into_response()
+}
+
+/// Passes a delivery on with its bytes and signature headers unchanged, so
+/// Coordinator verifies what BReg signed, and answers what Coordinator did.
+/// BReg retries whatever this does not deliver, under the same event ID.
+async fn forward_hook(hooks: &Hooks, url: &str, mut headers: HeaderMap, body: Bytes) -> Response {
+    let mut opened = hooks.opened.clone();
+    if opened.wait_for(|opened| *opened).await.is_err() {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    for name in [
+        header::HOST,
+        header::CONTENT_LENGTH,
+        header::CONNECTION,
+        header::TRANSFER_ENCODING,
+    ] {
+        headers.remove(name);
+    }
+    let sent = hooks.client.post(url).headers(headers).body(body).send();
+    let Ok(answer) = sent.await else {
+        return StatusCode::BAD_GATEWAY.into_response();
+    };
+    let status = answer.status();
+    let content_type = answer.headers().get(header::CONTENT_TYPE).cloned();
+    let Ok(body) = answer.bytes().await else {
+        return StatusCode::BAD_GATEWAY.into_response();
+    };
+    let mut response = (status, body).into_response();
+    response.headers_mut().remove(header::CONTENT_TYPE);
+    if let Some(content_type) = content_type {
+        response
+            .headers_mut()
+            .insert(header::CONTENT_TYPE, content_type);
+    }
+    response
 }
 
 fn record_hook(deliveries: &Mutex<VecDeque<Value>>, headers: HeaderMap, body: Bytes) {
@@ -293,8 +379,8 @@ fn record_hook(deliveries: &Mutex<VecDeque<Value>>, headers: HeaderMap, body: By
     }));
 }
 
-async fn list_hooks(State(deliveries): State<HookDeliveries>) -> Json<Value> {
-    Json(json!(*deliveries.lock().expect("hook sink lock")))
+async fn list_hooks(State(hooks): State<Arc<Hooks>>) -> Json<Value> {
+    Json(json!(*hooks.deliveries.lock().expect("hook sink lock")))
 }
 
 /// `GET /sent`: the latest sends the gateway took, oldest first.
@@ -557,12 +643,104 @@ mod tests {
         assert_eq!(sent["sent"], json!([]));
     }
 
+    fn hook_receiver(forwards: BTreeMap<String, String>) -> GatewayServer {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        GatewayServer::start_hooks(listener, forwards).unwrap()
+    }
+
+    type Taken = Arc<Mutex<Vec<(HeaderMap, Bytes)>>>;
+
+    /// A stand-in for Coordinator's event route: the deliveries it took, and
+    /// a refusal for any body that is not `accepted`.
+    fn coordinator_stub() -> (GatewayServer, Taken) {
+        let taken = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&taken);
+        let router = Router::new().route(
+            "/v1/events/notices/submitted",
+            post(move |headers: HeaderMap, body: Bytes| {
+                let accepted = body == "{\"b\":1, \"a\":2}";
+                seen.lock().unwrap().push((headers, body));
+                async move {
+                    if accepted {
+                        StatusCode::NO_CONTENT.into_response()
+                    } else {
+                        refusal(StatusCode::CONFLICT, "event.conflict")
+                    }
+                }
+            }),
+        );
+        let server = GatewayServer::start_router(router, "coordinator-stub").unwrap();
+        (server, taken)
+    }
+
+    #[test]
+    fn a_bound_delivery_waits_for_the_coordinator_and_reaches_it_unchanged() {
+        const BODY: &str = "{\"b\":1, \"a\":2}";
+        let (coordinator, taken) = coordinator_stub();
+        let receiver = hook_receiver(BTreeMap::from([(
+            "applications".to_owned(),
+            format!("{}/v1/events/notices/submitted", coordinator.origin),
+        )]));
+        let url = format!("{}/events/applications", receiver.origin);
+        let deliver = |url: String, body: &'static str| {
+            call(move |client| {
+                client
+                    .post(url)
+                    .header("content-type", "application/json")
+                    .header("webhook-id", "event-1")
+                    .header("webhook-timestamp", "1766390400")
+                    .header("webhook-signature", "v1,c2lnbmVk")
+                    .body(body)
+            })
+        };
+        let held = thread::spawn({
+            let url = url.clone();
+            move || deliver(url, BODY)
+        });
+        // A captured delivery passes meanwhile, and nothing reaches the
+        // Coordinator before it is ready.
+        let (status, _) = deliver(format!("{}/events/audit", receiver.origin), "other");
+        assert_eq!(status, 204);
+        thread::sleep(Duration::from_millis(200));
+        assert!(!held.is_finished());
+        assert!(taken.lock().unwrap().is_empty());
+
+        receiver.open();
+        assert_eq!(held.join().unwrap().0, 204);
+        {
+            let taken = taken.lock().unwrap();
+            let [(headers, body)] = taken.as_slice() else {
+                panic!("the held delivery is passed on once: {taken:?}");
+            };
+            assert_eq!(body, BODY);
+            for (name, value) in [
+                ("content-type", "application/json"),
+                ("webhook-id", "event-1"),
+                ("webhook-timestamp", "1766390400"),
+                ("webhook-signature", "v1,c2lnbmVk"),
+            ] {
+                assert_eq!(headers[name], value, "{name}");
+            }
+        }
+        // BReg reads the Coordinator's own refusal.
+        let (status, problem) = deliver(url.clone(), "conflicting");
+        assert_eq!(status, 409);
+        assert_eq!(problem["error"]["reason"], "event.conflict");
+        let (_, received) = call(|client| client.get(format!("{}/received", receiver.origin)));
+        assert_eq!(received.as_array().unwrap().len(), 1, "{received}");
+        assert_eq!(received[0]["body"], "other");
+
+        // A Coordinator that is gone leaves the retry to BReg.
+        drop(coordinator);
+        assert_eq!(deliver(url, BODY).0, 502);
+    }
+
     #[test]
     fn hook_sink_refuses_oversized_deliveries() {
-        let sink = GatewayServer::start_hooks().unwrap();
+        let sink = hook_receiver(BTreeMap::new());
         let (status, _) = call(|client| {
             client
-                .post(format!("{}/events", sink.origin))
+                .post(format!("{}/events/audit", sink.origin))
                 .body(vec![b'a'; 65_537])
         });
         assert_eq!(status, 413);
@@ -572,16 +750,28 @@ mod tests {
 
     #[test]
     fn hook_sink_keeps_the_last_thousand_deliveries() {
-        let sink = GatewayServer::start_hooks().unwrap();
-        for index in 0..=1000 {
-            let (status, _) = call(|client| {
-                client
-                    .post(format!("{}/events", sink.origin))
+        let sink = hook_receiver(BTreeMap::new());
+        // One client for all of them: building it costs far more than a send.
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let client = registry_platform_httputil::reqwest_client_builder()
+                .no_proxy()
+                .build()
+                .unwrap();
+            for index in 0..=1000 {
+                let response = client
+                    .post(format!("{}/events/audit", sink.origin))
                     .header("x-delivery-number", index.to_string())
                     .body(format!("body {index}"))
-            });
-            assert_eq!(status, 204);
-        }
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(response.status(), 204);
+            }
+        });
         let (status, received) = call(|client| client.get(format!("{}/received", sink.origin)));
         assert_eq!(status, 200);
         let deliveries = received.as_array().unwrap();
