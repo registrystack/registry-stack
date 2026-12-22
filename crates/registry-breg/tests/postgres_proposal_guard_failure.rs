@@ -2846,7 +2846,7 @@ async fn the_open_proposal_report_blocks_a_frozen_evidence_rule_the_candidate_ca
         .await
         .unwrap();
         assert_eq!(impacts.len(), 1, "{name}");
-        assert_eq!(impacts[0].carried, 1 - blocked, "{name}: {impacts:?}");
+        assert_eq!(impacts[0].continues, 1 - blocked, "{name}: {impacts:?}");
         assert_eq!(impacts[0].blocked, blocked, "{name}: {impacts:?}");
         assert_eq!(
             impacts[0].blocked_by_detail,

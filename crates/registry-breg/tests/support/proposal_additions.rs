@@ -1202,6 +1202,86 @@ async fn adding_a_form_entry_preserves_the_submission_and_fences_replay_and_limi
     fixture.finish().await;
 }
 
+/// A plan counts the open Proposals whose additional form entry the package
+/// asks for in another form. They continue, so nobody has to accept a block.
+#[tokio::test]
+async fn a_changed_additional_form_is_counted_and_blocks_nothing() {
+    use registry_breg::open_work_report::{
+        blocked_open_work, open_proposal_impacts, OpenImportRunImpact,
+    };
+    let mut source = addition_source();
+    source["actions"]["correct-name"]["execution"]["proposal"]["additionalForms"] = json!({
+        "household-details":{
+            "maximumCount":2,
+            "inputs":[{"id":"household-size","type":"int64","required":true,"classification":"restricted"}]
+        }
+    });
+    let grant = &mut source["accessProfiles"]["clerk"]["permissions"]["proposals"][0];
+    grant["readableForms"] = json!(["household-details"]);
+    grant["writableForms"] = json!(["household-details"]);
+    let fixture = authority::with_source(source.clone()).await;
+    let with_entry = submitted_addition_proposal(&fixture, "form-changed").await;
+    fixture
+        .http
+        .client
+        .add_proposal_form_entry(
+            &with_entry,
+            "household-details",
+            json!({"householdSize":4}).as_object().unwrap(),
+            &key("form-changed-entry"),
+        )
+        .await
+        .unwrap();
+    submitted_addition_proposal(&fixture, "form-changed-no-entry").await;
+    let baseline = registry_breg::package::CompiledRegistryMigrationBaseline::from_compiled(
+        &fixture.identity.package_digest,
+        &fixture.registry,
+    );
+    let changed = |pointer: &str, value: Value| {
+        let mut source = source.clone();
+        *source
+            .pointer_mut(&format!(
+                "/actions/correct-name/execution/proposal/additionalForms/household-details/{pointer}"
+            ))
+            .unwrap() = value;
+        compile(source)
+    };
+    for (name, candidate, expected) in [
+        ("the same form", compile(source.clone()), 0),
+        (
+            "a form that admits more entries",
+            changed("maximumCount", json!(3)),
+            0,
+        ),
+        (
+            "a form that asks another question",
+            changed("inputs/0/type", json!("boolean")),
+            1,
+        ),
+    ] {
+        let impacts = open_proposal_impacts(
+            &fixture.database.admin,
+            &candidate,
+            Some(&baseline),
+            &fixture.identity,
+            &registry_breg::proposal_retention::OpenWorkStatements::new(),
+        )
+        .await
+        .unwrap();
+        let counted: u64 = impacts
+            .iter()
+            .map(|impact| impact.additional_forms_changed)
+            .sum();
+        assert_eq!(counted, expected, "{name}: {impacts:?}");
+        assert_eq!(
+            blocked_open_work(&impacts, &OpenImportRunImpact::default()),
+            0,
+            "{name}: {impacts:?}"
+        );
+    }
+    fixture.finish().await;
+}
+
 /// A source whose clerk writes one form it cannot read and reads another it
 /// cannot write, so each grant key is tested on its own.
 pub(super) fn split_form_source() -> Value {

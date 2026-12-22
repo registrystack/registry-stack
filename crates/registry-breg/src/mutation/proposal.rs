@@ -8,6 +8,7 @@ mod additions;
 mod asks;
 mod forms;
 pub(crate) use asks::ProposalReadDisclosure;
+pub(crate) use forms::digest as additional_form_digest;
 mod context_projection;
 mod messages;
 use crate::api::proposals::ProposalMutationInput;

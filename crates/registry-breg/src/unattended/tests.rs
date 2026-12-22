@@ -170,6 +170,7 @@ fn plan(activation: PlannedActivation) -> ActivationPlan {
         open_proposals: Vec::new(),
         prepared_indexes: Vec::new(),
         hierarchy_fills: Vec::new(),
+        open_import_runs: OpenImportRunImpact::default(),
         active_catalog_finding: None,
         checks: &[],
     }
@@ -228,20 +229,23 @@ fn a_successor_that_blocks_open_proposals_needs_a_person() {
         candidate.manifest().migration_plan.changes[0].code,
         CompiledRegistryChangeCode::FieldAddedOptional
     );
-    let reasons = |carried, blocked| {
+    let reasons = |continues, blocked| {
         let mut plan = plan(PlannedActivation::Successor);
         plan.open_proposals = vec![OpenProposalImpact {
             action_id: "register-contact".to_owned(),
-            carried,
+            continues,
             blocked,
+            oldest_blocked_at: None,
             blocked_by_detail: [("shape-changed".to_owned(), blocked)].into(),
             review_requests_unsettled: 0,
+            may_be_blocked: 0,
+            additional_forms_changed: 0,
             dropped_recovery_targets: Vec::new(),
         }];
         unattended_reasons(&plan, &candidate, Some(&active))
     };
     assert_eq!(reasons(0, 0), Vec::new(), "nothing is open");
-    assert_eq!(reasons(3, 0), Vec::new(), "every open submission carries");
+    assert_eq!(reasons(3, 0), Vec::new(), "every open submission continues");
     let blocked = reasons(3, 2);
     assert_eq!(codes(&blocked), [FROZEN_PROPOSALS_AFFECTED], "{blocked:?}");
     assert_eq!(blocked[0].path, "openProposals");
@@ -249,6 +253,34 @@ fn a_successor_that_blocks_open_proposals_needs_a_person() {
         blocked[0]
             .message
             .contains("2 open submitted Proposal(s) of the Action `register-contact`"),
+        "{blocked:?}"
+    );
+}
+
+#[test]
+fn a_successor_that_blocks_open_import_runs_needs_a_person() {
+    let parent = tempfile::tempdir().unwrap();
+    let (active, candidate) = active_and_candidate(
+        parent.path(),
+        &with_optional_field(MINIMAL),
+        OTHER_FINGERPRINT,
+        None,
+    );
+    let reasons = |continues, blocked| {
+        let mut plan = plan(PlannedActivation::Successor);
+        plan.open_import_runs = OpenImportRunImpact {
+            continues,
+            blocked,
+            oldest_blocked_at: None,
+        };
+        unattended_reasons(&plan, &candidate, Some(&active))
+    };
+    assert_eq!(reasons(3, 0), Vec::new(), "every open run continues");
+    let blocked = reasons(3, 2);
+    assert_eq!(codes(&blocked), [OPEN_IMPORT_RUNS_AFFECTED], "{blocked:?}");
+    assert_eq!(blocked[0].path, "openImportRuns");
+    assert!(
+        blocked[0].message.contains("2 open import run(s)"),
         "{blocked:?}"
     );
 }

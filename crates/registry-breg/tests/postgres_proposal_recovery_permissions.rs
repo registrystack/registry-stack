@@ -611,10 +611,13 @@ async fn a_dropped_grant_target_is_counted_and_not_refused() {
         .unwrap(),
         [registry_breg::open_work_report::OpenProposalImpact {
             action_id: "correct-name".into(),
-            carried: 0,
+            continues: 0,
             blocked: 0,
+            oldest_blocked_at: None,
             blocked_by_detail: Default::default(),
             review_requests_unsettled: 0,
+            may_be_blocked: 0,
+            additional_forms_changed: 0,
             dropped_recovery_targets: vec![registry_breg::open_work_report::DroppedTarget {
                 profile_id: "clerk".into(),
                 record_type: "target".into(),
@@ -1699,8 +1702,9 @@ async fn a_role_change_does_not_carry_a_submission_the_replaced_activation_left_
 
     // Stand in for any path that lifts a block on a submitted Proposal.
     set_block(None).await;
-    let identity =
-        proposal_activation::reactivate_for_role_change(&fixture, &package, &identity).await;
+    let identity = proposal_activation::change_roles(&fixture, &package, &identity, 1)
+        .await
+        .expect("the operator accepts the submission the role change blocks");
     assert_eq!(
         carry_rows(&fixture, submitted.id(), &identity.activation_id).await,
         0,

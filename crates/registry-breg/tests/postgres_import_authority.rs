@@ -32,9 +32,10 @@ use registry_breg::import_authority::{
 use registry_breg::instance_claim::{InstanceClaimError, InstanceClaimService};
 use registry_breg::migration::{
     apply_verified_package, plan_verified_package, ActivationDeployment, ApplyPrecondition,
-    ApplyRoles, ApplyTimeouts, ApplyVerifiedPackageRequest,
+    ApplyRoles, ApplyTimeouts, ApplyVerifiedPackageRequest, MigrationError,
 };
 use registry_breg::mutation::install_mutation_schema;
+use registry_breg::open_work_report::{OpenImportRunImpact, OpenWorkBlocked};
 use registry_breg::package::{
     load_package, prepare_package, PackageBuildRequest, PackageLoadContext,
     PackageMigrationPlanInput, PackageSourceFile, VerifiedPackage,
@@ -267,6 +268,7 @@ fn activation_request<'a>(
             timeouts,
             database.activation_audit(),
         )
+        .with_accepted_blocks(u64::MAX)
     }
 }
 
@@ -1964,6 +1966,24 @@ async fn an_import_spans_an_activation_that_changes_none_of_its_rules() {
         .created_run_for_active_package("widgets", "loader", &load)
         .await;
     harness.committed_chunk(&run, &load, 0).await;
+    let planned = plan_verified_package(activation_request(
+        &harness.database,
+        &successor,
+        ApplyPrecondition::Successor {
+            current: &harness.identity,
+        },
+        true,
+    ))
+    .await
+    .expect("the unchanged successor plans");
+    assert_eq!(
+        planned.open_import_runs,
+        OpenImportRunImpact {
+            continues: 1,
+            blocked: 0,
+            oldest_blocked_at: None,
+        }
+    );
 
     let harness = harness.apply(&successor).await;
     assert_eq!(harness.run_state(&run).await, ("open".to_owned(), None, 3));
@@ -1999,6 +2019,44 @@ async fn an_activation_that_changes_an_import_rule_blocks_the_run() {
         .created_run_for_active_package("widgets", "loader", &load)
         .await;
     harness.committed_chunk(&run, &load, 0).await;
+
+    // The plan counts the run, and an apply that does not accept the block
+    // changes nothing: the run takes its next chunk under the old package.
+    let request = |plan| {
+        activation_request(
+            &harness.database,
+            &successor,
+            ApplyPrecondition::Successor {
+                current: &harness.identity,
+            },
+            plan,
+        )
+    };
+    let planned = plan_verified_package(request(true))
+        .await
+        .expect("the successor plans");
+    assert_eq!(
+        (
+            planned.open_import_runs.continues,
+            planned.open_import_runs.blocked
+        ),
+        (0, 1)
+    );
+    assert!(planned.open_import_runs.oldest_blocked_at.is_some());
+    assert_eq!(
+        apply_verified_package(request(false).with_accepted_blocks(0)).await,
+        Err(MigrationError::OpenWorkBlocked(OpenWorkBlocked {
+            accepted: 0,
+            proposals: BTreeMap::new(),
+            import_runs: 1,
+        }))
+    );
+    assert_eq!(
+        activation_state(&harness.database).await,
+        ("ready".to_owned(), None, 1),
+        "the refusal starts no maintenance and records no activation"
+    );
+    assert_eq!(harness.run_state(&run).await, ("open".to_owned(), None, 3));
 
     let harness = harness.apply(&successor).await;
     assert_eq!(

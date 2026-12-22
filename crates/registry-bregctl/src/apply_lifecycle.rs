@@ -12,7 +12,7 @@ use registry_breg::migration::{
     ApplyRoles, ApplyTimeouts, ApplyVerifiedPackageRequest, DestructiveBackupEvidence,
     MigrationError, RecordedRegistryState,
 };
-use registry_breg::open_work_report::OpenProposalImpact;
+use registry_breg::open_work_report::{OpenImportRunImpact, OpenProposalImpact};
 use registry_breg::package::{
     MigrationInspectionSummary, PackageError, VerifiedPredecessorPackage,
 };
@@ -66,6 +66,8 @@ pub(crate) struct ApplyLifecycleRequest<'a> {
     pub operator_reference: Option<&'a str>,
     pub expected_digest: Option<&'a str>,
     pub expected_database_id: Option<&'a str>,
+    /// How many items of open work the activation may block.
+    pub accepted_blocks: u64,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -85,6 +87,8 @@ pub(crate) struct ApplyLifecycleOutcome {
     /// The open submitted Proposals of each changed Action, as the
     /// activation guard counted them.
     pub open_proposals: Vec<OpenProposalImpact>,
+    /// The open import runs, counted at the same point.
+    pub open_import_runs: OpenImportRunImpact,
 }
 
 /// What `bregctl plan` reports: the activation `bregctl apply` would make,
@@ -144,6 +148,7 @@ pub(crate) fn plan(
             operator_reference: None,
             expected_digest: request.expected_digest,
             expected_database_id: request.expected_database_id,
+            accepted_blocks: 0,
         },
         LifecycleMode::Plan,
     )? {
@@ -472,7 +477,8 @@ fn execute(
     }
     .with_destructive_backup_evidence(&backup_evidence)
     .with_event_destination_compatibility_inventory(&event_destination_compatibility)
-    .with_event_destinations(&activated_event_destinations);
+    .with_event_destinations(&activated_event_destinations)
+    .with_accepted_blocks(request.accepted_blocks);
     if let Some(reference) = request.operator_reference {
         apply = apply.with_operator_reference(reference);
     }
@@ -584,6 +590,7 @@ fn execute(
     let AppliedActivation {
         identity: activated,
         open_proposals,
+        open_import_runs,
     } = runtime
         .block_on(apply_verified_package_with_report(apply))
         .map_err(ApplyLifecycleError::Apply)?;
@@ -600,6 +607,7 @@ fn execute(
             ApplyLifecycleActivation::Successor
         },
         open_proposals,
+        open_import_runs,
     }))
 }
 

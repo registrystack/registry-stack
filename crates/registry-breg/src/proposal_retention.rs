@@ -1813,8 +1813,9 @@ pub(crate) async fn lift_target_row_security(
 /// and gets no event.
 ///
 /// Activating the package that is active already, as a role change does,
-/// blocks no open Proposal: it reads no target record, so a carried submission
-/// whose target was edited stays carried and Apply refuses it.
+/// reads no target record, so a carried submission whose target was edited
+/// stays carried and Apply refuses it. It still blocks a submission this
+/// release cannot evaluate.
 pub(crate) async fn mark_incompatible_proposals(
     transaction: &tokio_postgres::Transaction<'_>,
     candidate: &CompiledRegistry,

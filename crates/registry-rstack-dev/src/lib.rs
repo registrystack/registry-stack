@@ -1128,6 +1128,24 @@ fn emit(output: &mut dyn Write, report: &Value, machine: bool) -> std::io::Resul
             writeln!(output, "  Created kept key {path}")?;
         }
     }
+    for blocked in report["blockedOpenWork"].as_array().into_iter().flatten() {
+        let mut reasons = blocked["proposals"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .map(|(reason, count)| format!("{count} Proposal(s) {reason}"))
+            .collect::<Vec<_>>();
+        if let Some(runs) = blocked["importRuns"].as_u64().filter(|runs| *runs > 0) {
+            reasons.push(format!("{runs} import run(s)"));
+        }
+        writeln!(
+            output,
+            "  {} blocked {} open item(s) this change does not fit: {}",
+            blocked["project"].as_str().expect("blocked project"),
+            blocked["blocked"],
+            reasons.join(", ")
+        )?;
+    }
     if let Some(configs) = report["runtimeConfigs"].as_object() {
         for (product, path) in configs {
             writeln!(
@@ -2692,6 +2710,9 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
         let created_keys = products.created_kept_keys();
         if !created_keys.is_empty() {
             report["createdKeptKeys"] = json!(created_keys.as_slice());
+        }
+        if !products.blocked_open_work().is_empty() {
+            report["blockedOpenWork"] = json!(products.blocked_open_work());
         }
         report["runtimeConfigs"] = products.runtime_configs();
         if let Some(declarations) = products.breg_client_declaration_report() {
@@ -4779,6 +4800,10 @@ mod tests {
             &json!({
                 "run_id": RUN_ID, "status": "ready",
                 "runtimeConfigs": {"evidence": "/run/evidence-candidate/runtime.yaml"},
+                "blockedOpenWork": [{
+                    "project": "breg", "blocked": 4,
+                    "proposals": {"field-changed": 1, "shape-changed": 2}, "importRuns": 1
+                }],
                 "sinks": {
                     "mail-relay": {"type": "smtp", "smtp": "127.0.0.1:1025", "url": "http://127.0.0.1:8025"},
                     "sms-gateway": {"type": "http", "url": "http://127.0.0.1:9000/sent"}
@@ -4790,6 +4815,13 @@ mod tests {
         let text = String::from_utf8(output).unwrap();
         assert!(
             text.contains("Runtime config evidence /run/evidence-candidate/runtime.yaml"),
+            "{text}"
+        );
+        assert!(
+            text.contains(
+                "  breg blocked 4 open item(s) this change does not fit: \
+                 1 Proposal(s) field-changed, 2 Proposal(s) shape-changed, 1 import run(s)\n"
+            ),
             "{text}"
         );
         assert!(

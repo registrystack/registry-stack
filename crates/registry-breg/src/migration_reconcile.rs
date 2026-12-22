@@ -322,6 +322,7 @@ impl From<MigrationError> for ReconcileError {
             | MigrationError::HistoryCoverage
             | MigrationError::RetainedLocalHooks(_)
             | MigrationError::RetainedHookBindings(_)
+            | MigrationError::OpenWorkBlocked(_)
             | MigrationError::ReviewInitiatorUpgrade
             | MigrationError::ConflictingImportRuns
             | MigrationError::DatabaseUnavailable

@@ -108,6 +108,20 @@
   - An unfinished `local` hook delivery goes on when the new package keeps its
     program and principal, and gives that principal no new or changed
     permission or Action. Otherwise activation waits for it, as before.
+- BREAKING: `bregctl apply` blocks open work only when you accept it. `plan`
+  counts the Proposals and import runs the package blocks and prints the
+  command, which ends in `--accept-blocked <count>`. The default is 0. An apply
+  that finds more refuses with `apply.open-work.blocked` and changes nothing.
+  In the reports, `openProposals` gives `continues` instead of `carried`, and
+  adds `oldestBlockedAt`, `additionalFormsChanged` and `mayBeBlocked`, the
+  Proposals on Records a migration of the package can move. `openImportRuns` is
+  new.
+  A plan that blocks an import run no longer applies unattended
+  (`breg.unattended.open-import-runs-affected`). `target-changed` is never part
+  of the count. `rstack dev start` accepts the blocks of your development data
+  and prints how many and why.
+- The metric `breg_ingestion_runs` counts an open run from an earlier package
+  as open, because it goes on.
 - BReg starts while deliveries wait for a changed or removed hook destination.
   It holds them, logs `hook.deliveries.destination_blocked`, and serves
   everything else. `bregctl doctor` names the destination
