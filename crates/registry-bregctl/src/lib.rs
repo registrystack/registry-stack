@@ -2603,6 +2603,11 @@ struct DoctorSuccessReport<'a> {
     diagnostics: &'a [registry_platform_yaml::Diagnostic],
 }
 
+/// What building a unique index ahead of activation means for the package
+/// that serves meanwhile.
+const UNIQUE_INDEX_NOTE: &str = "unique: PostgreSQL refuses repeated values from the build \
+     onwards, before the new package is active";
+
 /// What one-role mode guards and what it does not, said wherever the role
 /// mode is reported.
 const SINGLE_ROLE_MODE_NOTE: &str = "the runtime serves with the migration role; the activation \
@@ -8641,15 +8646,13 @@ fn lifecycle_failure(command: &'static str, error: ApplyLifecycleError) -> Failu
             SuggestedAction::VerifyMigrationAuthority,
         ),
         ApplyLifecycleError::Apply(error) => match error {
-            registry_breg::migration::MigrationError::IndexInvalid { index } => {
+            registry_breg::migration::MigrationError::IndexInvalid { index, repair } => {
                 return source_failure(
                     command,
                     diagnostic(
                         "catalog.index-invalid",
                         "database.indexes",
-                        &format!(
-                            "managed index `{index}` is invalid, unready, or not live. Rerun `bregctl apply` to drop and rebuild a prepared index, or inspect and repair the invalid index before activating."
-                        ),
+                        &registry_breg::migration::index_repair_message(&index, &repair),
                     ),
                     DiagnosticArtifact::DatabaseMigration,
                     SuggestedAction::VerifyMigrationAuthority,
@@ -8662,7 +8665,8 @@ fn lifecycle_failure(command: &'static str, error: ApplyLifecycleError) -> Failu
                         "migration.prepared-index-mismatch",
                         "database.indexes",
                         &format!(
-                            "prepared index `{index}` exists with a different definition or statement checksum than this package requires. Drop the conflicting prepared index or verify the package before retrying `bregctl apply`."
+                            "prepared index `{index}` was built for another definition than this package declares; no active package uses it. As the migration role run `{}`, then rerun `bregctl apply`, which builds it again.",
+                            registry_breg::postgres::drop_index_statement(&index)
                         ),
                     ),
                     DiagnosticArtifact::DatabaseMigration,
@@ -8675,7 +8679,7 @@ fn lifecycle_failure(command: &'static str, error: ApplyLifecycleError) -> Failu
                     diagnostic(
                         "migration.preparation-in-progress",
                         "database.indexes",
-                        "another session is already preparing indexes for this registry; wait for it to finish and retry `bregctl apply`",
+                        "another session is already preparing indexes for this registry. It may be another `bregctl apply`, or a build PostgreSQL is finishing after its client was interrupted; pg_stat_progress_create_index shows it. Rerun `bregctl apply` when it ends",
                     ),
                     DiagnosticArtifact::DatabaseMigration,
                     SuggestedAction::VerifyMigrationAuthority,
@@ -8684,15 +8688,14 @@ fn lifecycle_failure(command: &'static str, error: ApplyLifecycleError) -> Failu
             registry_breg::migration::MigrationError::IndexPreparationFailed {
                 index,
                 failure,
+                refuses_duplicates,
             } => {
                 return source_failure(
                     command,
                     diagnostic(
                         "migration.index-preparation-failed",
                         "database.indexes",
-                        &format!(
-                            "building or dropping prepared index `{index}` failed before activation began ({failure}); nothing entered maintenance. Fix the cause and rerun `bregctl apply`, which drops any invalid index and rebuilds it."
-                        ),
+                        &index_preparation_failure_message(&index, &failure, refuses_duplicates),
                     ),
                     DiagnosticArtifact::DatabaseMigration,
                     SuggestedAction::VerifyMigrationAuthority,
@@ -9562,6 +9565,21 @@ fn reconcile_lifecycle_failure(error: ReconcileLifecycleError) -> FailureReport 
                 DiagnosticArtifact::DatabaseMigration,
                 SuggestedAction::VerifyMigrationAuthority,
             ),
+            ReconcileError::IndexInvalid { index, repair } => {
+                return FailureReport {
+                    ok: false,
+                    command: "migration reconcile",
+                    diagnostics: vec![tool_diagnostic(
+                        diagnostic(
+                            "migration.reconcile.index-invalid",
+                            "database.indexes",
+                            &registry_breg::migration::index_repair_message(&index, &repair),
+                        ),
+                        DiagnosticArtifact::DatabaseMigration,
+                        SuggestedAction::VerifyMigrationAuthority,
+                    )],
+                };
+            }
             ReconcileError::PackageBinding => (
                 "migration.reconcile.package.refused",
                 "package",
@@ -15269,6 +15287,7 @@ fn write_doctor_success(
         unavailable_external_projections,
         external_projections,
         external_refresh_plans,
+        unactivated_unique_indexes,
         ..
     } = &success.checked;
     let role_mode = *role_mode;
@@ -15288,6 +15307,21 @@ fn write_doctor_success(
     for message in &review_messages {
         doctor_advisories.push(DoctorAdvisory {
             code: "proposal.submit.review-authority-unbound".to_owned(),
+            severity: "warning",
+            message,
+            observed: ObservedNumbers(&[]),
+        });
+    }
+    let unique_index_messages = unactivated_unique_indexes
+        .iter()
+        .map(|index| format!(
+            "Unique index `{index}` stands for a package that is not active yet, and PostgreSQL may already refuse repeated values that the active package allows. Finish with bregctl apply. To withdraw the change, run `{}` as the migration role when no apply is running.",
+            registry_breg::postgres::drop_index_statement(index)
+        ))
+        .collect::<Vec<_>>();
+    for message in &unique_index_messages {
+        doctor_advisories.push(DoctorAdvisory {
+            code: "database.unique-index-not-active".to_owned(),
             severity: "warning",
             message,
             observed: ObservedNumbers(&[]),
@@ -16124,6 +16158,23 @@ fn write_plan_success(
     write_result(result, stderr)
 }
 
+fn index_preparation_failure_message(
+    index: &str,
+    failure: &registry_breg::postgres::PostgresFailure,
+    refuses_duplicates: bool,
+) -> String {
+    let mut message = format!(
+        "building or dropping prepared index `{index}` failed before activation began ({failure}); nothing entered maintenance. Fix the cause and rerun `bregctl apply`, which drops any invalid index and rebuilds it."
+    );
+    if refuses_duplicates {
+        message.push_str(&format!(
+            " The unique index is still in the database and may refuse repeated values that the active package allows. To remove it without a new apply, run `{}` as the migration role.",
+            registry_breg::postgres::drop_index_statement(index)
+        ));
+    }
+    message
+}
+
 fn push_prepared_indexes(
     indexes: &[registry_breg::migration::PlannedIndexPreparation],
     lines: &mut report::Lines,
@@ -16153,6 +16204,9 @@ fn push_prepared_indexes(
                 entry.index_name, entry.table_name, entry.estimated_rows
             ),
         );
+        if entry.refuses_duplicates_before_activation {
+            lines.prose(2, UNIQUE_INDEX_NOTE);
+        }
     }
     if builds_concurrently {
         lines.item_at(
@@ -17762,6 +17816,7 @@ mod tests {
                 unavailable_external_projections: unavailable_external_projections.clone(),
                 external_projections: external_projections.to_vec(),
                 external_refresh_plans: external_refresh_plans.to_vec(),
+                unactivated_unique_indexes: Vec::new(),
             },
             diagnostics: Vec::new(),
             external_refresh_timings: external_refresh_timings.to_vec(),
@@ -20758,6 +20813,7 @@ mod tests {
                     unavailable_external_projections: BTreeMap::new(),
                     external_projections: Vec::new(),
                     external_refresh_plans: Vec::new(),
+                    unactivated_unique_indexes: Vec::new(),
                 },
                 diagnostics: vec![activation_posture_finding(recorded)],
                 external_refresh_timings: Vec::new(),
@@ -23943,6 +23999,69 @@ fn retained_hook_refusal_reports_incomplete_terminal_audit_without_activation() 
 }
 
 #[cfg(test)]
+#[test]
+fn unique_indexes_built_ahead_are_named_by_plan_doctor_and_a_failed_apply() {
+    use registry_breg::migration::{IndexPreparationStatus, PlannedIndexPreparation};
+    let planned = |name: &str, unique: bool| PlannedIndexPreparation {
+        index_name: format!("registry_data.{name}"),
+        table_name: "registry_data.item".to_owned(),
+        estimated_rows: 3,
+        status: IndexPreparationStatus::ToBuild,
+        refuses_duplicates_before_activation: unique,
+        reason: None,
+    };
+    let mut lines = report::Lines::new();
+    push_prepared_indexes(&[planned("plain", false)], &mut lines);
+    assert!(!lines.finish().contains("repeated values"));
+    let mut lines = report::Lines::new();
+    push_prepared_indexes(&[planned("one", true)], &mut lines);
+    let text = lines
+        .finish()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(
+        text.contains("refuses repeated values from the build onwards"),
+        "{text}"
+    );
+
+    let failure = registry_breg::postgres::PostgresFailure {
+        sqlstate: Some("57014".to_owned()),
+        ..Default::default()
+    };
+    let repair = r#"DROP INDEX CONCURRENTLY "registry_data"."one""#;
+    assert!(
+        !index_preparation_failure_message("registry_data.one", &failure, false)
+            .contains("repeated values")
+    );
+    assert!(
+        index_preparation_failure_message("registry_data.one", &failure, true).contains(repair)
+    );
+
+    let success = doctor::DoctorSuccess {
+        checked: registry_breg::startup::CheckedStartup {
+            recorded_posture: registry_platform_config::Posture::Production,
+            postgres_advisories: Vec::new(),
+            role_mode: registry_breg::postgres::RoleMode::Split,
+            unbound_review_authorities: Vec::new(),
+            unavailable_external_projections: BTreeMap::new(),
+            external_projections: Vec::new(),
+            external_refresh_plans: Vec::new(),
+            unactivated_unique_indexes: vec!["registry_data.one".to_owned()],
+        },
+        diagnostics: Vec::new(),
+        external_refresh_timings: Vec::new(),
+    };
+    let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
+    let exit = write_doctor_success(&success, OutputFormat::Json, &mut stdout, &mut stderr);
+    assert_eq!(exit, ExitCode::SUCCESS);
+    let report: Value = serde_json::from_slice(&stdout).unwrap();
+    let advisory = &report["advisories"][0];
+    assert_eq!(advisory["code"], "database.unique-index-not-active");
+    assert!(advisory["message"].as_str().unwrap().contains(repair));
+}
+
 #[test]
 fn plan_timer_preview_is_value_free_in_text_and_json() {
     use registry_breg::timer_activation_preview::{

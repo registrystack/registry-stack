@@ -226,6 +226,13 @@ fn startup_diagnostic(error: StartupError) -> Diagnostic {
             ),
         );
     }
+    if let StartupError::DatabaseIndexInvalid { index, repair } = error {
+        return diagnostic(
+            "startup.database.index-invalid",
+            "database.indexes",
+            &registry_breg::migration::index_repair_message(&index, &repair),
+        );
+    }
     if let StartupError::DatabaseCatalogDrift { objects } = error {
         return diagnostic(
             "startup.database.catalog-drift",
@@ -312,7 +319,9 @@ fn startup_diagnostic(error: StartupError) -> Diagnostic {
             "timerTestControl",
             "the record-timer native test control was refused",
         ),
-        StartupError::DatabaseCatalogDrift { .. } => unreachable!("handled above"),
+        StartupError::DatabaseCatalogDrift { .. } | StartupError::DatabaseIndexInvalid { .. } => {
+            unreachable!("handled above")
+        }
         StartupError::DatabaseUninitialized => (
             "startup.database.uninitialized",
             "database",
@@ -513,6 +522,10 @@ mod tests {
             StartupError::DatabaseUnready,
             StartupError::DatabaseCatalogDrift {
                 objects: vec!["registry_data.example_idx".to_owned()],
+            },
+            StartupError::DatabaseIndexInvalid {
+                index: "registry_data.example_idx".to_owned(),
+                repair: "DROP INDEX CONCURRENTLY \"registry_data\".\"example_idx\"".to_owned(),
             },
             StartupError::DatabaseUninitialized,
             StartupError::UnrecognizedDatabase,
@@ -731,6 +744,14 @@ mod tests {
                 "database.catalog",
             ),
             (
+                StartupError::DatabaseIndexInvalid {
+                    index: "registry_data.example_idx".to_owned(),
+                    repair: "DROP INDEX CONCURRENTLY \"registry_data\".\"example_idx\"".to_owned(),
+                },
+                "startup.database.index-invalid",
+                "database.indexes",
+            ),
+            (
                 StartupError::DatabaseUninitialized,
                 "startup.database.uninitialized",
                 "database",
@@ -926,6 +947,19 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn an_unusable_index_is_repaired_in_place_and_never_from_a_backup() {
+        let repair = "DROP INDEX CONCURRENTLY \"registry_data\".\"example_idx_ccnew\"";
+        let diagnostic = startup_diagnostic(StartupError::DatabaseIndexInvalid {
+            index: "registry_data.example_idx_ccnew".to_owned(),
+            repair: repair.to_owned(),
+        });
+        assert_eq!(diagnostic.code, "startup.database.index-invalid");
+        assert!(diagnostic.message.contains(repair));
+        assert!(diagnostic.message.contains("migration role"));
+        assert!(!diagnostic.message.contains("backup"));
     }
 
     #[test]

@@ -1394,6 +1394,41 @@ async fn reviewed_fingerprint_mismatch_keeps_checkpoints_and_reconcile_finding()
     assert_eq!(assessed.durable_step_progress, Some(true));
     assert!(!assessed.executed);
     assert_eq!(plan_durable_state(&database).await, before);
+
+    // An index nobody can use stops every catalog comparison. Reconciliation
+    // names it and the statement that removes it.
+    let table = &required
+        .entities()
+        .values()
+        .next()
+        .expect("the package declares a Record type")
+        .physical_table;
+    database
+        .admin
+        .batch_execute(&format!(
+            "SET allow_system_table_mods = on;
+             CREATE INDEX leftover_ccnew ON registry_data.\"{table}\" (record_id);
+             UPDATE pg_catalog.pg_index SET indisvalid = false
+              WHERE indexrelid = 'registry_data.leftover_ccnew'::regclass;"
+        ))
+        .await
+        .unwrap_or_else(|error| panic!("leftover index installs: {error:?}"));
+    let Err(ReconcileError::IndexInvalid { index, repair }) =
+        reconcile(&database, &package, &active, &base, false).await
+    else {
+        panic!("reconciliation names the unusable index");
+    };
+    assert_eq!(index, "registry_data.leftover_ccnew");
+    let (migration, migration_task) = database.connect_migration().await;
+    migration
+        .batch_execute(&repair)
+        .await
+        .expect("the named repair runs as the migration role");
+    migration_task.abort();
+    let repaired = reconcile(&database, &package, &active, &base, false)
+        .await
+        .expect("reconciliation answers again after the repair");
+    assert_eq!(repaired.outcome, ReconcileOutcome::Unresolvable);
     database.cleanup().await;
 }
 

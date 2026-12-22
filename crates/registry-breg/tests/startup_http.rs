@@ -512,7 +512,7 @@ const AUDIT_DESTINATION_REASON: &str = "the audit file could not be opened: audi
 
 const EVENT_DESTINATION_REASON: &str = "the configured delivery key file is unavailable";
 
-fn startup_errors() -> [StartupError; 42] {
+fn startup_errors() -> [StartupError; 43] {
     [
         // The wrapped cause never changes the rendered operational message: it
         // only lets `bregctl doctor` name it. Any `RuntimeConfigError` variant
@@ -544,6 +544,10 @@ fn startup_errors() -> [StartupError; 42] {
         StartupError::DatabaseUnready,
         StartupError::DatabaseCatalogDrift {
             objects: vec!["registry_data.example_idx".to_owned()],
+        },
+        StartupError::DatabaseIndexInvalid {
+            index: "registry_data.example_idx".to_owned(),
+            repair: "REINDEX INDEX CONCURRENTLY \"registry_data\".\"example_idx\"".to_owned(),
         },
         StartupError::DatabaseUninitialized,
         StartupError::UnrecognizedDatabase,
@@ -809,6 +813,7 @@ fn expected_startup_error(error: StartupError) -> &'static str {
         StartupError::DatabaseUnready => "the Registry database is not ready for this package",
         StartupError::SchemaTestSetupRefused(_) => "the schema-test database setup was refused",
         StartupError::DatabaseCatalogDrift { .. } => "the Registry database catalog differs from the runtime package; run `bregctl doctor` to name the objects",
+        StartupError::DatabaseIndexInvalid { .. } => "a Registry database index cannot be used; run `bregctl doctor` to name the index and the statement that repairs it",
         StartupError::DatabaseUninitialized => {
             "the Registry database records no activated package; run `bregctl apply --package DIR --initial` to activate the first package"
         }

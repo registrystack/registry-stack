@@ -230,13 +230,25 @@ read the original reference from your external change or ticket record.
 
 `bregctl apply` prepares added indexes concurrently before taking the registry's exclusive
 activation lock, one at a time, with progress printed to standard error. Tables continue serving
-reads and writes during index preparation. If a build fails (for example, a partial unique index
-hits duplicate rows) or is cancelled, the database stays `ready` and the next `apply` drops the
-invalid index and rebuilds it. Any prepared index that the successor no longer needs is dropped by
-the next `apply`. Indexes on tables created or rewritten by the activation stay inside activation,
-and `bregctl plan` reports each index's state under `preparedIndexes` (when the database already
-holds the prepared-index ledger). Catalog checks reject any index in a managed schema that is not
-valid, ready, and live, and refuse a prepared index whose definition differs from the package.
+reads and writes during index preparation, `/ready` stays `200`, and `breg` can restart. A build
+waits for transactions that hold older snapshots, however long they run. Checks that need no index,
+such as the backup file, open Proposals, and new field rules, run before the first build. `apply`
+therefore holds the activation lock twice, and requests pause briefly each time: once for these
+checks, released before the first build, and once for the activation, which repeats them. If a build
+fails or is cancelled, the database stays `ready` and the next `apply` rebuilds the index. If
+`bregctl` is killed, PostgreSQL finishes the build on its own: `apply` answers
+`migration.preparation-in-progress` until it ends, then uses the finished index. Any prepared index
+that the successor no longer needs is dropped by the next `apply`.
+
+A unique index refuses repeated values from the start of its build, before the new package is
+active. `plan` says so for each one. If its build fails, for example on repeated values, `apply`
+drops it at once. If it cannot, it names the index that may still refuse writes. `bregctl doctor`
+reports a unique index that is built but not active yet as `database.unique-index-not-active`.
+
+Indexes on tables created or rewritten by the activation stay inside activation, and `bregctl plan`
+reports each index's state under `preparedIndexes` (when the database already holds the
+prepared-index ledger). BReg refuses any other index in a managed schema that is not valid, ready,
+and live, before the registry enters maintenance, and names the statement that repairs it.
 
 Operational checks before and after `apply`:
 

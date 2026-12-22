@@ -3,6 +3,7 @@
 #![cfg(all(feature = "postgres-test", feature = "tooling", unix))]
 
 #[path = "support/postgres_harness.rs"]
+#[allow(dead_code)]
 mod postgres_harness;
 
 use std::sync::{Arc, Mutex};
@@ -11,10 +12,11 @@ use std::time::{Duration, Instant};
 use postgres_harness::TestDatabase;
 use registry_breg::compiler::{compile_project, module_digest, CompileProfile};
 use registry_breg::contract::{parse_module_yaml, parse_project_yaml};
+use registry_breg::generated_ddl::{DdlStatement, DdlStatementKind};
 use registry_breg::migration::{
     apply_verified_package, plan_verified_package, ActivationDeployment, ApplyPrecondition,
     ApplyRoles, ApplyTimeouts, ApplyVerifiedPackageRequest, IndexPreparationEvent,
-    IndexPreparationStatus, MigrationError,
+    IndexPreparationStatus, MigrationError, ReviewedMigrationFaultPoint,
 };
 use registry_breg::migration_plan::{
     MigrationRehearsalReceipt, ReviewedChangeCover, ReviewedMigrationDescriptor,
@@ -28,7 +30,7 @@ use registry_breg::package::{
 use registry_breg::postgres::{
     index_preparation_lock_key_for_test, managed_schema_fingerprint,
     prepare_successor_indexes_for_test, verify_catalog_identity_for_catalog,
-    ExpectedManagedCatalog, ExpectedRegistryIdentity,
+    ExpectedManagedCatalog, ExpectedRegistryIdentity, PostgresKernelError,
 };
 use registry_breg::CompiledRegistry;
 use registry_platform_canonical_json::canonicalize_json;
@@ -66,6 +68,20 @@ enum Variant {
     LabelIndex,
     /// Adds an immediate Action so `registry_immediate_action_results_target_idx` is needed.
     WithImmediateAction,
+    /// Adds the immediate Action and the non-unique index on `code`.
+    WithImmediateActionAndCodeIndex,
+    /// Adds the non-unique index on `code` and a rule that needs a `label`
+    /// beside the code `NEEDS-LABEL`.
+    CodeIndexAndLabelRule,
+}
+
+impl Variant {
+    fn adds_action(self) -> bool {
+        matches!(
+            self,
+            Self::WithImmediateAction | Self::WithImmediateActionAndCodeIndex
+        )
+    }
 }
 
 fn project_bytes_for(variant: Variant, digest: &str) -> Vec<u8> {
@@ -109,7 +125,7 @@ fn project_bytes_for(variant: Variant, digest: &str) -> Vec<u8> {
         "datasets": {"idx-prep-dataset": {}},
         "modules": {"core": {"version": "1", "digest": digest}}
     });
-    if matches!(variant, Variant::WithImmediateAction) {
+    if variant.adds_action() {
         project["accessProfiles"] = json!({
             "reader": {
                 "requiredScopes": ["registry:read"],
@@ -172,7 +188,11 @@ fn module_bytes(variant: Variant) -> Vec<u8> {
     });
     match variant {
         Variant::Base | Variant::WithImmediateAction => {}
-        Variant::CodeIndex => {
+        Variant::CodeIndexAndLabelRule => {
+            entity["indexes"] = json!([{"id": "by-code", "fields": ["code"]}]);
+            entity["fields"][1]["requiredWhen"] = json!({"field": "code", "equals": "NEEDS-LABEL"});
+        }
+        Variant::CodeIndex | Variant::WithImmediateActionAndCodeIndex => {
             entity["indexes"] = json!([{"id": "by-code", "fields": ["code"]}]);
         }
         Variant::CodeUnique => {
@@ -180,7 +200,7 @@ fn module_bytes(variant: Variant) -> Vec<u8> {
                 "id": "unique-code",
                 "type": "unique",
                 "fields": ["code"],
-                "when": [{"type": "active-lifecycle"}]
+                "activeOnly": true
             }]);
         }
         Variant::LabelIndex => {
@@ -195,7 +215,7 @@ fn module_bytes(variant: Variant) -> Vec<u8> {
         "version": "1",
         "recordTypes": {"item": entity}
     });
-    if matches!(variant, Variant::WithImmediateAction) {
+    if variant.adds_action() {
         module["actions"] = json!({
             "touch-item": {
                 "execution": {"mode": "immediate"},
@@ -410,6 +430,72 @@ async fn index_validity(client: &tokio_postgres::Client, name: &str) -> Option<(
         .map(|row| (row.get(0), row.get(1), row.get(2)))
 }
 
+async fn recorded_indexes(client: &tokio_postgres::Client) -> Vec<String> {
+    client
+        .query(
+            "SELECT index_name FROM registry_internal.registry_prepared_indexes ORDER BY 1",
+            &[],
+        )
+        .await
+        .expect("ledger reads")
+        .into_iter()
+        .map(|row| row.get(0))
+        .collect()
+}
+
+async fn maintenance_status(database: &TestDatabase) -> String {
+    database
+        .admin
+        .query_one(
+            "SELECT maintenance_status FROM registry_internal.registry_state WHERE singleton",
+            &[],
+        )
+        .await
+        .expect("state reads")
+        .get(0)
+}
+
+/// Opens a snapshot on `table` that keeps a concurrent build waiting until the
+/// returned client ends its transaction.
+async fn hold_snapshot(
+    database: &TestDatabase,
+    table: &str,
+) -> (tokio_postgres::Client, tokio::task::JoinHandle<()>) {
+    let (holder, task) = database.connect_admin().await;
+    holder
+        .batch_execute(&format!(
+            "BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT count(*) FROM registry_data.\"{table}\";"
+        ))
+        .await
+        .expect("holder opens snapshot");
+    (holder, task)
+}
+
+/// Waits until the concurrent build on `table` waits for older snapshots, and
+/// returns the building backend.
+async fn wait_for_waiting_build(client: &tokio_postgres::Client, table: &str) -> i32 {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let Some(row) = client
+                .query_opt(
+                    "SELECT p.pid
+                     FROM pg_catalog.pg_stat_progress_create_index p
+                     JOIN pg_catalog.pg_class t ON t.oid = p.relid
+                     WHERE t.relname = $1 AND p.phase LIKE 'waiting for%'",
+                    &[&table],
+                )
+                .await
+                .expect("progress query succeeds")
+            {
+                break row.get(0);
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("concurrent build entered its waiting phase")
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn invalid_index_refused_by_active_and_successor_catalog_checks() {
     let database = TestDatabase::create(2).await;
@@ -475,14 +561,23 @@ async fn invalid_index_refused_by_active_and_successor_catalog_checks() {
         msg.contains(bad_index) && msg.contains("invalid"),
         "expected invalid index error naming {bad_index}, got: {msg}"
     );
-    task.abort();
-
     let next = compile_variant(Variant::CodeIndex);
     let next_fp = measure_fingerprint(&next).await;
     let next_pkg = build_package(
         Variant::CodeIndex,
         Some((&base, &active.package_digest)),
         &next_fp,
+    );
+    let plan_err = plan_pkg(
+        &database,
+        &next_pkg,
+        ApplyPrecondition::Successor { current: &active },
+    )
+    .await
+    .expect_err("plan reports the invalid index apply would refuse");
+    assert!(
+        matches!(&plan_err, MigrationError::IndexInvalid { index, .. } if index.ends_with(bad_index)),
+        "expected IndexInvalid naming {bad_index}, got: {plan_err:?}"
     );
     let succ_err = apply_pkg(
         &database,
@@ -496,12 +591,41 @@ async fn invalid_index_refused_by_active_and_successor_catalog_checks() {
         succ_msg.contains(bad_index),
         "expected successor error naming {bad_index}, got: {succ_msg}"
     );
+    assert_eq!(
+        maintenance_status(&database).await,
+        "ready",
+        "a healthy registry never enters maintenance over an unrelated index"
+    );
+    let built = next.physical_names().entities["item"].indexes["by-code"].clone();
+    assert_eq!(
+        index_validity(&mig, &built).await,
+        None,
+        "the refusal precedes every build"
+    );
+
+    // The refusal names a statement, and following it lets apply through.
+    let (_, repair) = succ_msg
+        .split_once("run `")
+        .expect("the refusal names a repair");
+    let repair = repair.trim_end_matches('`');
+    assert!(repair.starts_with("DROP INDEX CONCURRENTLY "), "{repair}");
+    mig.batch_execute(repair)
+        .await
+        .expect("the named repair runs as the migration role");
+    task.abort();
+    apply_pkg(
+        &database,
+        &next_pkg,
+        ApplyPrecondition::Successor { current: &active },
+    )
+    .await
+    .expect("apply succeeds after the named repair");
 
     database.cleanup().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn failed_concurrent_unique_index_build_recovers_on_next_apply() {
+async fn failed_concurrent_unique_index_build_is_dropped_and_recovers_on_next_apply() {
     let database = TestDatabase::create(2).await;
     let base = compile_variant(Variant::Base);
     let base_fp = measure_fingerprint(&base).await;
@@ -522,15 +646,34 @@ async fn failed_concurrent_unique_index_build_recovers_on_next_apply() {
     );
     let unique_idx = next.physical_names().entities["item"].constraints["unique-code"].clone();
 
-    let err = apply_pkg(
+    let failed_events = Arc::new(Mutex::new(Vec::new()));
+    let captured = Arc::clone(&failed_events);
+    let err = apply_pkg_with_observer(
         &database,
         &next_pkg,
         ApplyPrecondition::Successor { current: &active },
+        Arc::new(move |ev| captured.lock().unwrap().push(ev)),
     )
     .await
     .expect_err("duplicate unique index build must fail before activation");
+    let failed_events = failed_events.lock().unwrap().clone();
+    assert!(failed_events.iter().any(|ev| matches!(
+        ev,
+        IndexPreparationEvent::Building { index_name, unique: true, .. }
+            if index_name.contains(&unique_idx)
+    )));
+    assert!(failed_events.iter().any(|ev| matches!(
+        ev,
+        IndexPreparationEvent::DroppedFailedUnique { index_name }
+            if index_name.contains(&unique_idx)
+    )));
     match err {
-        MigrationError::IndexPreparationFailed { index, failure } => {
+        MigrationError::IndexPreparationFailed {
+            index,
+            failure,
+            refuses_duplicates,
+        } => {
+            assert!(!refuses_duplicates, "the unfinished index is gone");
             assert!(
                 index.contains(&unique_idx),
                 "expected {unique_idx} in {index}"
@@ -553,21 +696,18 @@ async fn failed_concurrent_unique_index_build_recovers_on_next_apply() {
         status, "ready",
         "database must not enter maintenance on build failure"
     );
-    let Some((valid, _, live)) = index_validity(&mig, &unique_idx).await else {
-        panic!("expected invalid index {unique_idx} to exist after build failure");
-    };
-    assert!(
-        !valid && live,
-        "expected invalid live index {unique_idx} after build failure"
-    );
+    assert_eq!(index_validity(&mig, &unique_idx).await, None);
+    assert_eq!(recorded_indexes(&mig).await, Vec::<String>::new());
+    // The active package allows repeated codes, so it takes another one.
+    let dup3 = insert_item(&database, &base, &active.activation_id, "DUP").await;
 
-    // Remove the duplicate and retry apply; it must drop the invalid index and rebuild.
+    // Remove the duplicates and retry apply; it builds the index again.
     let table = &base.entities()["item"].physical_table;
     database
         .admin
         .execute(
-            &format!("DELETE FROM registry_data.\"{table}\" WHERE record_id = $1"),
-            &[&dup2],
+            &format!("DELETE FROM registry_data.\"{table}\" WHERE record_id = ANY($1)"),
+            &[&vec![dup2, dup3]],
         )
         .await
         .expect("duplicate deletes");
@@ -584,10 +724,6 @@ async fn failed_concurrent_unique_index_build_recovers_on_next_apply() {
     .expect("retry after clearing duplicates succeeds");
 
     let recorded = events.lock().unwrap().clone();
-    assert!(recorded.iter().any(|ev| matches!(
-        ev,
-        IndexPreparationEvent::DroppingInvalid { index_name } if index_name.contains(&unique_idx)
-    )));
     assert!(recorded.iter().any(|ev| matches!(
         ev,
         IndexPreparationEvent::Built { index_name } if index_name.contains(&unique_idx)
@@ -747,6 +883,272 @@ async fn cancelled_concurrent_index_build_leaves_invalid_and_recovers_on_next_ap
         ev,
         IndexPreparationEvent::DroppingInvalid { index_name } if index_name.contains(&idx_name)
     )));
+    database.cleanup().await;
+}
+
+/// PostgreSQL does not notice that its client went away while it builds an
+/// index, so a killed `bregctl apply` leaves a build that runs to its end with
+/// nobody to record it. The registry keeps serving, a second apply is refused
+/// while the build runs, and the next one uses the finished index.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn build_whose_client_was_killed_is_adopted_by_next_apply() {
+    let database = TestDatabase::create(4).await;
+    let base = compile_variant(Variant::Base);
+    let base_fp = measure_fingerprint(&base).await;
+    let base_pkg = build_package(Variant::Base, None, &base_fp);
+    let active = apply_pkg(&database, &base_pkg, ApplyPrecondition::InitialActivation)
+        .await
+        .expect("initial activation succeeds");
+    insert_item(&database, &base, &active.activation_id, "ROW1").await;
+
+    let next = compile_variant(Variant::CodeIndex);
+    let next_fp = measure_fingerprint(&next).await;
+    let next_pkg = build_package(
+        Variant::CodeIndex,
+        Some((&base, &active.package_digest)),
+        &next_fp,
+    );
+    let idx_name = next.physical_names().entities["item"].indexes["by-code"].clone();
+    let table = base.entities()["item"].physical_table.clone();
+    let base_catalog = ExpectedManagedCatalog::compiled(&base);
+
+    let (holder, holder_task) = hold_snapshot(&database, &table).await;
+    let build_pid = {
+        let apply = apply_pkg(
+            &database,
+            &next_pkg,
+            ApplyPrecondition::Successor { current: &active },
+        );
+        tokio::pin!(apply);
+        // Leaving this block drops the apply and closes its connection
+        // without a cancel request, as a killed process does.
+        tokio::select! {
+            result = &mut apply => panic!("apply passed the open snapshot: {result:?}"),
+            pid = wait_for_waiting_build(&database.admin, &table) => pid,
+        }
+    };
+    let backend_runs = || async {
+        database
+            .admin
+            .query_opt(
+                "SELECT 1 FROM pg_catalog.pg_stat_activity WHERE pid = $1",
+                &[&build_pid],
+            )
+            .await
+            .expect("activity reads")
+            .is_some()
+    };
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(
+        backend_runs().await,
+        "PostgreSQL keeps building after its client closed the connection"
+    );
+
+    let (mig, task) = database.connect_migration().await;
+    verify_catalog_identity_for_catalog(
+        &mig,
+        &active,
+        &base_catalog,
+        &database.migration_role,
+        &database.runtime_role,
+    )
+    .await
+    .expect("the active package verifies during the orphaned build");
+    let concurrent = apply_pkg(
+        &database,
+        &next_pkg,
+        ApplyPrecondition::Successor { current: &active },
+    )
+    .await
+    .expect_err("a second apply does not touch a running build");
+    assert!(
+        matches!(concurrent, MigrationError::PreparationInProgress),
+        "{concurrent:?}"
+    );
+
+    holder.batch_execute("ROLLBACK").await.unwrap();
+    holder_task.abort();
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while backend_runs().await {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the orphaned build ends");
+    assert_eq!(
+        index_validity(&mig, &idx_name).await,
+        Some((true, true, true)),
+        "the orphaned build finished"
+    );
+    let state: String = mig
+        .query_one(
+            "SELECT state FROM registry_internal.registry_prepared_indexes",
+            &[],
+        )
+        .await
+        .expect("ledger reads")
+        .get(0);
+    assert_eq!(state, "building", "nobody recorded that it finished");
+    verify_catalog_identity_for_catalog(
+        &mig,
+        &active,
+        &base_catalog,
+        &database.migration_role,
+        &database.runtime_role,
+    )
+    .await
+    .expect("the active package verifies beside the unrecorded index");
+
+    let plan = plan_pkg(
+        &database,
+        &next_pkg,
+        ApplyPrecondition::Successor { current: &active },
+    )
+    .await
+    .expect("plan accepts the finished build");
+    assert!(plan.prepared_indexes.iter().any(|entry| {
+        entry.index_name.ends_with(&idx_name) && entry.status == IndexPreparationStatus::Prepared
+    }));
+    let next_active = apply_pkg(
+        &database,
+        &next_pkg,
+        ApplyPrecondition::Successor { current: &active },
+    )
+    .await
+    .expect("the next apply adopts the finished build");
+    verify_catalog_identity_for_catalog(
+        &mig,
+        &next_active,
+        &ExpectedManagedCatalog::compiled(&next),
+        &database.migration_role,
+        &database.runtime_role,
+    )
+    .await
+    .expect("the successor catalog verifies");
+    task.abort();
+    database.cleanup().await;
+}
+
+/// An unfinished build of another package's statement is BReg's own index
+/// under a name the successor needs, so apply drops it and builds its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unfinished_build_of_another_statement_is_rebuilt() {
+    let database = TestDatabase::create(2).await;
+    let base = compile_variant(Variant::Base);
+    let base_fp = measure_fingerprint(&base).await;
+    let base_pkg = build_package(Variant::Base, None, &base_fp);
+    let active = apply_pkg(&database, &base_pkg, ApplyPrecondition::InitialActivation)
+        .await
+        .expect("initial activation succeeds");
+    let next = compile_variant(Variant::CodeIndex);
+    let next_fp = measure_fingerprint(&next).await;
+    let next_pkg = build_package(
+        Variant::CodeIndex,
+        Some((&base, &active.package_digest)),
+        &next_fp,
+    );
+    let idx_name = next.physical_names().entities["item"].indexes["by-code"].clone();
+    let table = next.entities()["item"].physical_table.clone();
+    let label = next.entities()["item"].fields["label"]
+        .physical_name
+        .clone();
+    let (mig, task) = database.connect_migration().await;
+    mig.batch_execute(&format!(
+        "CREATE INDEX \"{idx_name}\" ON registry_data.\"{table}\" (\"{label}\");
+         INSERT INTO registry_internal.registry_prepared_indexes
+             (index_name, table_name, package_digest, statement_sha256, state)
+         VALUES ('registry_data.{idx_name}', 'registry_data.{table}', 'sha256:earlier', 'sha256:earlier', 'building')"
+    ))
+    .await
+    .expect("an earlier package's unrecorded build installs");
+
+    let next_active = apply_pkg(
+        &database,
+        &next_pkg,
+        ApplyPrecondition::Successor { current: &active },
+    )
+    .await
+    .expect("apply rebuilds the index with its own statement");
+    verify_catalog_identity_for_catalog(
+        &mig,
+        &next_active,
+        &ExpectedManagedCatalog::compiled(&next),
+        &database.migration_role,
+        &database.runtime_role,
+    )
+    .await
+    .expect("the successor catalog verifies");
+    task.abort();
+    database.cleanup().await;
+}
+
+/// The lock timeout bounds how long a build queues behind a schema change. It
+/// does not end a build that waits for an older snapshot after it has read the
+/// whole table.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn build_outlasts_a_snapshot_held_longer_than_the_lock_timeout() {
+    const LOCK_TIMEOUT: Duration = Duration::from_secs(1);
+    let database = TestDatabase::create(4).await;
+    let base = compile_variant(Variant::Base);
+    let base_fp = measure_fingerprint(&base).await;
+    let base_pkg = build_package(Variant::Base, None, &base_fp);
+    let active = apply_pkg(&database, &base_pkg, ApplyPrecondition::InitialActivation)
+        .await
+        .expect("initial activation succeeds");
+    insert_item(&database, &base, &active.activation_id, "ROW1").await;
+    let next = compile_variant(Variant::CodeIndex);
+    let next_fp = measure_fingerprint(&next).await;
+    let next_pkg = build_package(
+        Variant::CodeIndex,
+        Some((&base, &active.package_digest)),
+        &next_fp,
+    );
+    let idx_name = next.physical_names().entities["item"].indexes["by-code"].clone();
+    let table = base.entities()["item"].physical_table.clone();
+    let prepare = || {
+        prepare_successor_indexes_for_test(
+            &database.migration_config,
+            &next,
+            next_pkg.package_digest(),
+            &next_pkg.manifest().migration_plan.statements,
+            &database.migration_role,
+            LOCK_TIMEOUT,
+            None,
+        )
+    };
+
+    // A schema change holding the table lock still ends the wait in time.
+    let (blocker, blocker_task) = database.connect_admin().await;
+    blocker
+        .batch_execute(&format!(
+            "BEGIN; LOCK TABLE registry_data.\"{table}\" IN ACCESS EXCLUSIVE MODE"
+        ))
+        .await
+        .expect("blocker locks the table");
+    tokio::time::timeout(LOCK_TIMEOUT * 8, prepare())
+        .await
+        .expect("the wait for the table lock is bounded")
+        .expect_err("the locked table refuses the build");
+    blocker.batch_execute("ROLLBACK").await.unwrap();
+    blocker_task.abort();
+
+    let (holder, holder_task) = hold_snapshot(&database, &table).await;
+    let mut build = Box::pin(prepare());
+    let held = tokio::time::timeout(LOCK_TIMEOUT * 3, &mut build).await;
+    assert!(
+        held.is_err(),
+        "the build waits for the snapshot past the lock timeout, got {held:?}"
+    );
+    holder.batch_execute("ROLLBACK").await.unwrap();
+    holder_task.abort();
+    tokio::time::timeout(Duration::from_secs(20), build)
+        .await
+        .expect("the build ends once the snapshot does")
+        .expect("the build succeeds");
+    assert_eq!(
+        index_validity(&database.admin, &idx_name).await,
+        Some((true, true, true))
+    );
     database.cleanup().await;
 }
 
@@ -924,6 +1326,18 @@ async fn prepared_index_with_different_definition_refused() {
     .await
     .expect_err("active catalog check must refuse tampered definition");
     assert!(active_err.to_string().contains(&qualified));
+
+    // Dropping the index, as the refusal advises, is enough to go on.
+    mig.batch_execute(&format!("DROP INDEX CONCURRENTLY {qualified}"))
+        .await
+        .expect("the advised statement runs as the migration role");
+    apply_pkg(
+        &database,
+        &next_pkg,
+        ApplyPrecondition::Successor { current: &active },
+    )
+    .await
+    .expect("apply builds the declared index after the drop");
 
     task.abort();
     database.cleanup().await;
@@ -1190,6 +1604,7 @@ async fn plan_reports_prepared_index_states_and_keeps_unattended_rule() {
         .find(|e| e.index_name == qualified)
         .expect("plan lists added index");
     assert_eq!(entry.status, IndexPreparationStatus::ToBuild);
+    assert!(!entry.refuses_duplicates_before_activation);
     assert!(
         !registry_breg::unattended::unattended_reasons(&plan, &next_pkg, None).is_empty(),
         "adding an index must still require a person"
@@ -1305,6 +1720,7 @@ fn build_reviewed_package(
     previous: &CompiledRegistry,
     candidate: &CompiledRegistry,
     final_fingerprint: &str,
+    requires_backup: bool,
 ) -> VerifiedPackage {
     let change_set = compiled_registry_change_set(previous, candidate, &current.package_digest);
     let mut covers = change_set
@@ -1328,7 +1744,7 @@ fn build_reviewed_package(
         pre_assertions: Vec::new(),
         post_assertions: Vec::new(),
         rehearsal_receipt_path: format!("{base}/rehearsal.json"),
-        backup_binding_path: None,
+        backup_binding_path: requires_backup.then(|| format!("{base}/backup.json")),
     };
     let descriptor_bytes = canonical(&descriptor);
     let receipt = MigrationRehearsalReceipt {
@@ -1417,6 +1833,7 @@ async fn internal_store_index_prepared_and_adopted() {
         &base,
         &next,
         &next_fp,
+        false,
     );
     let internal_idx = "registry_internal.registry_immediate_action_results_target_idx";
 
@@ -1473,5 +1890,446 @@ async fn internal_store_index_prepared_and_adopted() {
     .await
     .expect("catalog verifies");
     task.abort();
+    database.cleanup().await;
+}
+
+/// A populated registry under the base package, and a reviewed successor that
+/// adds an index on the existing `item` table.
+async fn reviewed_index_successor(
+    requires_backup: bool,
+) -> (
+    TestDatabase,
+    ExpectedRegistryIdentity,
+    CompiledRegistry,
+    VerifiedPackage,
+) {
+    let database = TestDatabase::create(2).await;
+    let base = compile_variant(Variant::Base);
+    let base_fp = measure_fingerprint(&base).await;
+    let base_pkg = build_package(Variant::Base, None, &base_fp);
+    let active = apply_pkg(&database, &base_pkg, ApplyPrecondition::InitialActivation)
+        .await
+        .expect("initial activation succeeds");
+    for code in ["A", "B", "C"] {
+        insert_item(&database, &base, &active.activation_id, code).await;
+    }
+    let next = compile_variant(Variant::WithImmediateActionAndCodeIndex);
+    let next_fp = measure_fingerprint(&next).await;
+    let next_pkg = build_reviewed_package(
+        Variant::WithImmediateActionAndCodeIndex,
+        &active,
+        &base,
+        &next,
+        &next_fp,
+        requires_backup,
+    );
+    (database, active, next, next_pkg)
+}
+
+async fn assert_active_with_index(
+    database: &TestDatabase,
+    next: &CompiledRegistry,
+    next_active: &ExpectedRegistryIdentity,
+) {
+    let (mig, task) = database.connect_migration().await;
+    let index = &next.physical_names().entities["item"].indexes["by-code"];
+    assert_eq!(index_validity(&mig, index).await, Some((true, true, true)));
+    assert_eq!(recorded_indexes(&mig).await, Vec::<String>::new());
+    assert_eq!(maintenance_status(database).await, "ready");
+    let unfinished: i64 = database
+        .admin
+        .query_one(
+            "SELECT count(*)::bigint FROM registry_internal.registry_migration_steps
+             WHERE outcome <> 'completed'",
+            &[],
+        )
+        .await
+        .expect("steps count")
+        .get(0);
+    assert_eq!(unfinished, 0, "every step of the reviewed plan completed");
+    verify_catalog_identity_for_catalog(
+        &mig,
+        next_active,
+        &ExpectedManagedCatalog::compiled(next),
+        &database.migration_role,
+        &database.runtime_role,
+    )
+    .await
+    .expect("the successor catalog verifies");
+    task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reviewed_successor_adopts_an_index_on_a_populated_table() {
+    let (database, active, next, next_pkg) = reviewed_index_successor(false).await;
+    let next_active = apply_pkg(
+        &database,
+        &next_pkg,
+        ApplyPrecondition::Successor { current: &active },
+    )
+    .await
+    .expect("the reviewed successor activates");
+    assert_active_with_index(&database, &next, &next_active).await;
+    database.cleanup().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reviewed_successor_stopped_after_the_adoption_resumes() {
+    let (database, active, next, next_pkg) = reviewed_index_successor(false).await;
+    apply_verified_package(
+        ApplyVerifiedPackageRequest::new(
+            &database.migration_config,
+            &next_pkg,
+            ActivationDeployment::new(ENVIRONMENT, INSTANCE, DATABASE),
+            ApplyPrecondition::Successor { current: &active },
+            ApplyRoles::new(&database.migration_role, &database.runtime_role),
+            ApplyTimeouts::new(Duration::from_secs(10), APPLY_STATEMENT_TIMEOUT).expect("timeouts"),
+            database.activation_audit(),
+        )
+        .with_fault_for_test(ReviewedMigrationFaultPoint::BeforeActivation),
+    )
+    .await
+    .expect_err("the apply stops before it activates");
+    let (mig, task) = database.connect_migration().await;
+    assert_eq!(
+        recorded_indexes(&mig).await,
+        Vec::<String>::new(),
+        "the adoption committed with its step"
+    );
+    task.abort();
+
+    let next_active = apply_pkg(
+        &database,
+        &next_pkg,
+        ApplyPrecondition::Successor { current: &active },
+    )
+    .await
+    .expect("the same package resumes and activates");
+    assert_active_with_index(&database, &next, &next_active).await;
+    database.cleanup().await;
+}
+
+/// Applies a package activation must refuse, and asserts that the refusal
+/// came before any index was built.
+async fn refused_before_any_build(
+    database: &TestDatabase,
+    package: &VerifiedPackage,
+    active: &ExpectedRegistryIdentity,
+    index: &str,
+) -> MigrationError {
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let captured = Arc::clone(&events);
+    let refused = apply_pkg_with_observer(
+        database,
+        package,
+        ApplyPrecondition::Successor { current: active },
+        Arc::new(move |ev| captured.lock().unwrap().push(ev)),
+    )
+    .await
+    .expect_err("the package is refused");
+    assert_eq!(*events.lock().unwrap(), Vec::new());
+    let (mig, task) = database.connect_migration().await;
+    assert_eq!(index_validity(&mig, index).await, None);
+    assert_eq!(recorded_indexes(&mig).await, Vec::<String>::new());
+    task.abort();
+    assert_eq!(maintenance_status(database).await, "ready");
+    refused
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn missing_backup_is_refused_before_an_index_is_built() {
+    let (database, active, next, next_pkg) = reviewed_index_successor(true).await;
+    let index = next.physical_names().entities["item"].indexes["by-code"].clone();
+    let refused = refused_before_any_build(&database, &next_pkg, &active, &index).await;
+    assert_eq!(refused, MigrationError::BackupEvidence);
+    database.cleanup().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn records_that_break_a_new_rule_are_refused_before_an_index_is_built() {
+    let database = TestDatabase::create(2).await;
+    let base = compile_variant(Variant::Base);
+    let base_fp = measure_fingerprint(&base).await;
+    let base_pkg = build_package(Variant::Base, None, &base_fp);
+    let active = apply_pkg(&database, &base_pkg, ApplyPrecondition::InitialActivation)
+        .await
+        .expect("initial activation succeeds");
+    insert_item(&database, &base, &active.activation_id, "NEEDS-LABEL").await;
+    let next = compile_variant(Variant::CodeIndexAndLabelRule);
+    let next_fp = measure_fingerprint(&next).await;
+    let next_pkg = build_package(
+        Variant::CodeIndexAndLabelRule,
+        Some((&base, &active.package_digest)),
+        &next_fp,
+    );
+    let index = next.physical_names().entities["item"].indexes["by-code"].clone();
+    let refused = refused_before_any_build(&database, &next_pkg, &active, &index).await;
+    assert!(
+        matches!(refused, MigrationError::FieldRuleViolations(_)),
+        "{refused:?}"
+    );
+
+    let table = &base.entities()["item"].physical_table;
+    let label = &base.entities()["item"].fields["label"].physical_name;
+    database
+        .admin
+        .batch_execute(&format!(
+            "UPDATE registry_data.\"{table}\" SET \"{label}\" = 'given'"
+        ))
+        .await
+        .expect("the record gains its label");
+    apply_pkg(
+        &database,
+        &next_pkg,
+        ApplyPrecondition::Successor { current: &active },
+    )
+    .await
+    .expect("the package applies once the records follow the rule");
+    database.cleanup().await;
+}
+
+/// A cancelled unique build whose index cannot be dropped in time is named as
+/// an index that still refuses repeated values, and the named statement ends
+/// that.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unique_index_left_by_a_cancelled_build_is_named_until_it_is_dropped() {
+    const LOCK_TIMEOUT: Duration = Duration::from_secs(1);
+    let database = TestDatabase::create(4).await;
+    let base = compile_variant(Variant::Base);
+    let base_fp = measure_fingerprint(&base).await;
+    let base_pkg = build_package(Variant::Base, None, &base_fp);
+    let active = apply_pkg(&database, &base_pkg, ApplyPrecondition::InitialActivation)
+        .await
+        .expect("initial activation succeeds");
+    insert_item(&database, &base, &active.activation_id, "ONCE").await;
+    let next = compile_variant(Variant::CodeUnique);
+    let next_fp = measure_fingerprint(&next).await;
+    let next_pkg = build_package(
+        Variant::CodeUnique,
+        Some((&base, &active.package_digest)),
+        &next_fp,
+    );
+    let table = base.entities()["item"].physical_table.clone();
+    let name = next.physical_names().entities["item"].constraints["unique-code"].clone();
+    let qualified = format!("registry_data.{name}");
+    let plan = plan_pkg(
+        &database,
+        &next_pkg,
+        ApplyPrecondition::Successor { current: &active },
+    )
+    .await
+    .expect("plan succeeds");
+    assert!(
+        plan.prepared_indexes
+            .iter()
+            .find(|entry| entry.index_name == qualified)
+            .expect("plan lists the unique index")
+            .refuses_duplicates_before_activation
+    );
+
+    let (holder, holder_task) = hold_snapshot(&database, &table).await;
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let captured = Arc::clone(&events);
+    let build = prepare_successor_indexes_for_test(
+        &database.migration_config,
+        &next,
+        next_pkg.package_digest(),
+        &next_pkg.manifest().migration_plan.statements,
+        &database.migration_role,
+        LOCK_TIMEOUT,
+        Some(Arc::new(move |ev| captured.lock().unwrap().push(ev))),
+    );
+    let cancel = async {
+        // The last wait of the build, when PostgreSQL enforces the index.
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let cancelled = database
+                    .admin
+                    .query_opt(
+                        "SELECT pg_catalog.pg_cancel_backend(p.pid)
+                         FROM pg_catalog.pg_stat_progress_create_index p
+                         JOIN pg_catalog.pg_class t ON t.oid = p.relid
+                         WHERE t.relname = $1 AND p.phase = 'waiting for old snapshots'",
+                        &[&table],
+                    )
+                    .await
+                    .expect("progress query succeeds");
+                if cancelled.is_some() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .expect("the build reached its last wait");
+    };
+    let (built, ()) = tokio::join!(build, cancel);
+    let PostgresKernelError::IndexPreparationFailed {
+        index,
+        refuses_duplicates,
+        ..
+    } = built.expect_err("the cancelled build fails")
+    else {
+        panic!("the refusal names the index");
+    };
+    assert_eq!(index, qualified);
+    assert!(refuses_duplicates);
+    assert!(events.lock().unwrap().iter().any(|ev| matches!(
+        ev,
+        IndexPreparationEvent::LeftFailedUnique { index_name } if *index_name == qualified
+    )));
+    let insert = |code: &'static str| {
+        let sql = format!(
+            "INSERT INTO registry_data.\"{table}\" (record_id, record_revision, record_lifecycle, active_package_revision, \"{}\")
+             VALUES ($1, 1, 'active', $2, $3)",
+            base.entities()["item"].fields["code"].physical_name
+        );
+        let database = &database;
+        let activation = active.activation_id.clone();
+        async move {
+            database
+                .admin
+                .execute(&sql, &[&Uuid::new_v4(), &activation, &code])
+                .await
+        }
+    };
+    let refused = insert("ONCE").await.expect_err("the index still refuses");
+    assert_eq!(refused.code().map(|code| code.code()), Some("23505"));
+
+    holder.batch_execute("ROLLBACK").await.unwrap();
+    holder_task.abort();
+    let (mig, task) = database.connect_migration().await;
+    mig.batch_execute(&registry_breg::postgres::drop_index_statement(&index))
+        .await
+        .expect("the named statement runs as the migration role");
+    insert("ONCE")
+        .await
+        .expect("the active package takes repeated codes again");
+    verify_catalog_identity_for_catalog(
+        &mig,
+        &active,
+        &ExpectedManagedCatalog::compiled(&base),
+        &database.migration_role,
+        &database.runtime_role,
+    )
+    .await
+    .expect("the active catalog verifies after the drop");
+    task.abort();
+    database.cleanup().await;
+}
+
+/// An invalid index the active package owns is rebuilt for that package. Its
+/// ledger row goes with the rebuild, so the active catalog verifies even when
+/// the apply is refused later.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rebuilt_index_of_the_active_package_leaves_no_ledger_row() {
+    let database = TestDatabase::create(2).await;
+    let base = compile_variant(Variant::WithImmediateAction);
+    let base_fp = measure_fingerprint(&base).await;
+    let base_pkg = build_package(Variant::WithImmediateAction, None, &base_fp);
+    let active = apply_pkg(&database, &base_pkg, ApplyPrecondition::InitialActivation)
+        .await
+        .expect("initial activation succeeds");
+    let internal = "registry_immediate_action_results_target_idx";
+    database
+        .admin
+        .batch_execute(&format!(
+            "SET allow_system_table_mods = on;
+             UPDATE pg_catalog.pg_index SET indisvalid = false
+             WHERE indexrelid = 'registry_internal.{internal}'::regclass;"
+        ))
+        .await
+        .expect("the index becomes invalid, as a failed reindex leaves it");
+    let (mig, task) = database.connect_migration().await;
+    let catalog = ExpectedManagedCatalog::compiled(&base);
+    verify_catalog_identity_for_catalog(
+        &mig,
+        &active,
+        &catalog,
+        &database.migration_role,
+        &database.runtime_role,
+    )
+    .await
+    .expect_err("the active catalog refuses its invalid index");
+
+    let next = compile_variant(Variant::WithImmediateActionAndCodeIndex);
+    let by_code = next.physical_names().entities["item"].indexes["by-code"].clone();
+    prepare_successor_indexes_for_test(
+        &database.migration_config,
+        &next,
+        "sha256:successor",
+        &next.ddl().statements,
+        &database.migration_role,
+        Duration::from_secs(10),
+        None,
+    )
+    .await
+    .expect("preparation succeeds");
+    assert_eq!(
+        index_validity(&mig, internal).await,
+        Some((true, true, true))
+    );
+    assert_eq!(
+        recorded_indexes(&mig).await,
+        vec![format!("registry_data.{by_code}")],
+        "only the index the successor adds stays recorded"
+    );
+    verify_catalog_identity_for_catalog(
+        &mig,
+        &active,
+        &catalog,
+        &database.migration_role,
+        &database.runtime_role,
+    )
+    .await
+    .expect("the active catalog verifies after the rebuild");
+    task.abort();
+    database.cleanup().await;
+}
+
+/// An activation that drops an index name before it creates it would drop a
+/// prepared index too, so the index is built inside that activation.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn index_the_activation_drops_first_is_not_prepared() {
+    let database = TestDatabase::create(2).await;
+    let base = compile_variant(Variant::Base);
+    let base_fp = measure_fingerprint(&base).await;
+    let base_pkg = build_package(Variant::Base, None, &base_fp);
+    let active = apply_pkg(&database, &base_pkg, ApplyPrecondition::InitialActivation)
+        .await
+        .expect("initial activation succeeds");
+    let next = compile_variant(Variant::CodeIndex);
+    let next_fp = measure_fingerprint(&next).await;
+    let next_pkg = build_package(
+        Variant::CodeIndex,
+        Some((&base, &active.package_digest)),
+        &next_fp,
+    );
+    let index = next.physical_names().entities["item"].indexes["by-code"].clone();
+    let mut statements = next_pkg.manifest().migration_plan.statements.clone();
+    statements.insert(
+        0,
+        DdlStatement {
+            id: "entity.item.index.by-code.drop".to_owned(),
+            kind: DdlStatementKind::Index,
+            sql: format!("DROP INDEX IF EXISTS registry_data.\"{index}\""),
+        },
+    );
+    prepare_successor_indexes_for_test(
+        &database.migration_config,
+        &next,
+        next_pkg.package_digest(),
+        &statements,
+        &database.migration_role,
+        Duration::from_secs(10),
+        None,
+    )
+    .await
+    .expect("preparation succeeds");
+    assert_eq!(index_validity(&database.admin, &index).await, None);
+    assert_eq!(
+        recorded_indexes(&database.admin).await,
+        Vec::<String>::new()
+    );
     database.cleanup().await;
 }

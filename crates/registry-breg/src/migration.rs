@@ -354,8 +354,9 @@ pub enum MigrationError {
         runtime_role: String,
     },
     /// An index in a managed schema is invalid, unready, or not live.
-    #[error("managed index `{index}` is invalid")]
-    IndexInvalid { index: String },
+    /// `repair` is the SQL statement that makes the catalog usable again.
+    #[error("managed index `{index}` is invalid; run `{repair}`")]
+    IndexInvalid { index: String, repair: String },
     /// A prepared index exists with a different definition or statement checksum.
     #[error("prepared index `{index}` does not match the expected definition")]
     PreparedIndexMismatch { index: String },
@@ -363,10 +364,13 @@ pub enum MigrationError {
     #[error("another session is already preparing indexes for this registry")]
     PreparationInProgress,
     /// Preparing (building or dropping) a concurrent index failed before activation began.
+    /// `refuses_duplicates` marks a unique index that build left and that
+    /// could not be dropped: PostgreSQL may still enforce it.
     #[error("preparing index `{index}` failed: {failure}")]
     IndexPreparationFailed {
         index: String,
         failure: PostgresFailure,
+        refuses_duplicates: bool,
     },
 }
 
@@ -994,6 +998,15 @@ fn refusal_before_maintenance(error: crate::postgres::PostgresKernelError) -> Mi
     }
 }
 
+/// The one recovery text for an index PostgreSQL holds but cannot use, for
+/// every command that finds one.
+#[must_use]
+pub fn index_repair_message(index: &str, repair: &str) -> String {
+    format!(
+        "managed index `{index}` cannot be used: a build or reindex of it did not finish, or is still running. The records are intact. When pg_stat_progress_create_index shows no build of it, run `{repair}` as the migration role, then rerun this command"
+    )
+}
+
 /// The named refusal of a kernel invariant raised before maintenance began,
 /// or inside a begin transaction that rolled back: nothing was changed, so
 /// the refusal names its fixed reason instead of a failed migration.
@@ -1008,8 +1021,8 @@ fn named_refusal(error: crate::postgres::PostgresKernelError) -> Option<Migratio
         crate::postgres::PostgresKernelError::CatalogInvariant(reason) => {
             Some(MigrationError::CatalogRefused(reason))
         }
-        crate::postgres::PostgresKernelError::IndexInvalid { index } => {
-            Some(MigrationError::IndexInvalid { index })
+        crate::postgres::PostgresKernelError::IndexInvalid { index, repair } => {
+            Some(MigrationError::IndexInvalid { index, repair })
         }
         crate::postgres::PostgresKernelError::PreparedIndexMismatch { index } => {
             Some(MigrationError::PreparedIndexMismatch { index })
@@ -1017,9 +1030,15 @@ fn named_refusal(error: crate::postgres::PostgresKernelError) -> Option<Migratio
         crate::postgres::PostgresKernelError::PreparationInProgress => {
             Some(MigrationError::PreparationInProgress)
         }
-        crate::postgres::PostgresKernelError::IndexPreparationFailed { index, failure } => {
-            Some(MigrationError::IndexPreparationFailed { index, failure })
-        }
+        crate::postgres::PostgresKernelError::IndexPreparationFailed {
+            index,
+            failure,
+            refuses_duplicates,
+        } => Some(MigrationError::IndexPreparationFailed {
+            index,
+            failure,
+            refuses_duplicates,
+        }),
         crate::postgres::PostgresKernelError::MembershipDuplicateLiveRows { entity_id } => {
             Some(MigrationError::MembershipDuplicateLiveRows { entity_id })
         }
@@ -1326,7 +1345,7 @@ pub async fn apply_verified_package(
 ) -> Result<ExpectedRegistryIdentity> {
     match activate(request, ApplyMode::Activate).await? {
         Activated::Applied(applied) => Ok(applied.identity),
-        Activated::Planned(_) => Err(MigrationError::ApplyFailed),
+        Activated::Planned(_) | Activated::Checked => Err(MigrationError::ApplyFailed),
     }
 }
 
@@ -1337,7 +1356,7 @@ pub async fn apply_verified_package_with_report(
 ) -> Result<AppliedActivation> {
     match activate(request, ApplyMode::Activate).await? {
         Activated::Applied(applied) => Ok(applied),
-        Activated::Planned(_) => Err(MigrationError::ApplyFailed),
+        Activated::Planned(_) | Activated::Checked => Err(MigrationError::ApplyFailed),
     }
 }
 
@@ -1362,7 +1381,7 @@ pub async fn plan_verified_package(
     // nothing pending, which would skip that check.
     match activate(request, ApplyMode::Plan).await? {
         Activated::Planned(plan) => Ok(plan),
-        Activated::Applied(_) => Err(MigrationError::ApplyFailed),
+        Activated::Applied(_) | Activated::Checked => Err(MigrationError::ApplyFailed),
     }
 }
 
@@ -1396,11 +1415,16 @@ fn already_active_plan(
 enum ApplyMode {
     Activate,
     Plan,
+    /// Runs the checks activation makes before maintenance, and stops there.
+    /// Apply runs them before it builds an index, so a package it would refuse
+    /// anyway leaves none behind.
+    Check,
 }
 
 enum Activated {
     Applied(AppliedActivation),
     Planned(ActivationPlan),
+    Checked,
 }
 
 /// One applied activation, as [`apply_verified_package_with_report`] reports
@@ -1582,35 +1606,57 @@ async fn activate(request: ApplyVerifiedPackageRequest<'_>, mode: ApplyMode) -> 
         )
         .await
         .map_err(refusal_before_maintenance)?;
-        let rewritten = rewritten_physical_tables(&request);
-        let prepare_result = crate::postgres::prepared_indexes::prepare_successor_indexes(
-            request.config,
-            &prep,
-            request.package.registry(),
-            request.package.package_digest(),
-            &manifest.migration_plan.statements,
-            &rewritten,
-            request.timeouts.lock,
-            request.on_index_preparation_event.clone(),
-        )
-        .await;
-        if let Err(error) = prepare_result {
+        if let Err(refused) = prepare_indexes(&request, &prep).await {
             let _ = prep.release().await;
-            return Err(refusal_before_maintenance(error));
+            return Err(refused);
         }
         Some(prep)
     } else {
         None
     };
-    let result = activate_inner(request, mode).await;
+    let result = activate_inner(&request, mode).await;
     if let Some(prep) = prep_conn {
         let _ = prep.release().await;
     }
     result
 }
 
+/// Build the successor's added indexes while the registry serves, once every
+/// check that needs none of them has passed.
+async fn prepare_indexes(
+    request: &ApplyVerifiedPackageRequest<'_>,
+    prep: &crate::postgres::prepared_indexes::PreparationConnection,
+) -> Result<()> {
+    use crate::postgres::prepared_indexes::{
+        classify_successor_indexes, prepare_successor_indexes,
+    };
+    let registry = request.package.registry();
+    let plan = classify_successor_indexes(
+        prep.client(),
+        registry,
+        &request.package.manifest().migration_plan.statements,
+        &rewritten_physical_tables(request),
+    )
+    .await
+    .map_err(refusal_before_maintenance)?;
+    if plan.changes_indexes() {
+        activate_inner(request, ApplyMode::Check).await?;
+    }
+    prepare_successor_indexes(
+        request.config,
+        prep,
+        registry,
+        request.package.package_digest(),
+        &plan,
+        request.timeouts.lock,
+        request.on_index_preparation_event.clone(),
+    )
+    .await
+    .map_err(refusal_before_maintenance)
+}
+
 async fn activate_inner(
-    request: ApplyVerifiedPackageRequest<'_>,
+    request: &ApplyVerifiedPackageRequest<'_>,
     mode: ApplyMode,
 ) -> Result<Activated> {
     let manifest = request.package.manifest();
@@ -2115,7 +2161,7 @@ async fn activate_inner(
     if mode == ApplyMode::Plan {
         let rehearsed = rehearse_begin(
             &mut connection,
-            &request,
+            request,
             current,
             &target,
             &ledger,
@@ -2162,7 +2208,7 @@ async fn activate_inner(
             };
         let field_rule_impacts = if !role_change {
             if let Some(predecessor) = successor_history.and_then(|(baseline, _)| baseline) {
-                inspect_field_rule_impacts(&mut connection, &request, predecessor).await?
+                inspect_field_rule_impacts(&mut connection, request, predecessor).await?
             } else {
                 Vec::new()
             }
@@ -2170,7 +2216,7 @@ async fn activate_inner(
             Vec::new()
         };
         let prepared_indexes = if current.is_some() && !role_change {
-            let rewritten = rewritten_physical_tables(&request);
+            let rewritten = rewritten_physical_tables(request);
             crate::postgres::prepared_indexes::classify_successor_indexes(
                 connection.client_for_activation_inspection(),
                 request.package.registry(),
@@ -2208,6 +2254,52 @@ async fn activate_inner(
         let _ = connection.release().await;
         return Err(MigrationError::ActivationAuditUnavailable);
     };
+    if let (ApplyMode::Check, Some(current)) = (mode, current) {
+        let checked = async {
+            refuse_open_work_and_field_rules(
+                &mut connection,
+                request,
+                current,
+                successor_history.and_then(|(baseline, _)| baseline),
+            )
+            .await?;
+            connection
+                .rehearse_successor_package(
+                    current,
+                    &target,
+                    &ledger,
+                    request.event_destination_compatibility_inventory,
+                    successor_catalog_check(),
+                )
+                .await
+                .map_err(activation_begin_refusal)
+        }
+        .await;
+        // Only a refusal ends the apply here, so only a refusal is recorded.
+        // A passed check is followed by the activation, which records itself.
+        let Err(refused) = checked else {
+            connection
+                .release()
+                .await
+                .map_err(|_| MigrationError::ApplyFailed)?;
+            return Ok(Activated::Checked);
+        };
+        return match ActivationAttempt::begin(
+            audit,
+            request.deployment,
+            Some(current),
+            &target,
+            &ledger,
+        )
+        .await
+        {
+            Ok(attempt) => refuse_begin(connection, attempt, &target, refused).await,
+            Err(error) => {
+                let _ = connection.release().await;
+                Err(error)
+            }
+        };
+    }
     let attempt = match ActivationAttempt::begin(
         audit,
         request.deployment,
@@ -2229,35 +2321,17 @@ async fn activate_inner(
     // edited stays carried, and Apply refuses it: it writes at the target
     // revision Submit froze.
     if let Some(current) = current.filter(|_| !role_change) {
-        match guard_open_proposals_reading_targets(&mut connection, &request, current).await {
+        match refuse_open_work_and_field_rules(
+            &mut connection,
+            request,
+            current,
+            successor_history.and_then(|(baseline, _)| baseline),
+        )
+        .await
+        {
             Ok(impacts) => open_proposals = impacts,
-            Err(error) => {
-                let refused = guard_refusal(error);
+            Err(refused) => {
                 return refuse_and_release(connection, attempt, &target, refused).await;
-            }
-        }
-        if reviewed_plan.is_none() {
-            if let Some(predecessor) = successor_history.and_then(|(baseline, _)| baseline) {
-                match inspect_field_rule_impacts(&mut connection, &request, predecessor).await {
-                    Ok(impacts) => {
-                        let violations: Vec<FieldRuleImpact> = impacts
-                            .into_iter()
-                            .filter(|impact| impact.violating_rows.is_some_and(|count| count > 0))
-                            .collect();
-                        if !violations.is_empty() {
-                            return refuse_and_release(
-                                connection,
-                                attempt,
-                                &target,
-                                MigrationError::FieldRuleViolations(violations),
-                            )
-                            .await;
-                        }
-                    }
-                    Err(refused) => {
-                        return refuse_and_release(connection, attempt, &target, refused).await;
-                    }
-                }
             }
         }
     }
@@ -2269,6 +2343,7 @@ async fn activate_inner(
                 &ledger,
                 request.event_destination_compatibility_inventory,
                 successor_catalog_check(),
+                &expected_catalog,
             )
             .await
     } else {
@@ -2282,19 +2357,13 @@ async fn activate_inner(
         // A begin that refuses rolls its transaction back, so a refused role,
         // configuration, or catalog is named rather than reported as a
         // failed migration.
-        let refused = activation_begin_refusal(error);
-        if matches!(
-            &refused,
-            MigrationError::RetainedLocalHooks(_) | MigrationError::ConflictingImportRuns
-        ) {
-            // This guard is read-only and rolled its transaction back. No
-            // maintenance target or ledger entry was written.
-            let answered = attempt.respond("refused").await;
-            let _ = connection.release().await;
-            answered.map_err(|_| MigrationError::ActivationRefusalAuditIncomplete)?;
-            return Err(refused);
-        }
-        return refuse_and_release(connection, attempt, &target, refused).await;
+        return refuse_begin(
+            connection,
+            attempt,
+            &target,
+            activation_begin_refusal(error),
+        )
+        .await;
     }
 
     if declares_encrypted_fields && reviewed_plan.is_none() {
@@ -2530,6 +2599,56 @@ async fn activate_inner(
         })
 }
 
+/// Refuse the open Proposals and existing records activation cannot carry, and
+/// count what it does to the Proposals it lets through.
+async fn refuse_open_work_and_field_rules(
+    connection: &mut VerifiedPackageApplyConnection,
+    request: &ApplyVerifiedPackageRequest<'_>,
+    current: &ExpectedRegistryIdentity,
+    predecessor: Option<&CompiledRegistryMigrationBaseline>,
+) -> Result<Vec<OpenProposalImpact>> {
+    let open_proposals = guard_open_proposals_reading_targets(connection, request, current)
+        .await
+        .map_err(guard_refusal)?;
+    // A reviewed migration may bring the records in line itself.
+    if let Some(predecessor) =
+        predecessor.filter(|_| request.package.reviewed_migration_plan().is_none())
+    {
+        let violations: Vec<FieldRuleImpact> =
+            inspect_field_rule_impacts(connection, request, predecessor)
+                .await?
+                .into_iter()
+                .filter(|impact| impact.violating_rows.is_some_and(|count| count > 0))
+                .collect();
+        if !violations.is_empty() {
+            return Err(MigrationError::FieldRuleViolations(violations));
+        }
+    }
+    Ok(open_proposals)
+}
+
+/// Record and answer a refusal of the activation's begin transaction, or of
+/// its rehearsal. Both rolled back.
+async fn refuse_begin<T>(
+    connection: VerifiedPackageApplyConnection,
+    attempt: ActivationAttempt,
+    target: &ExpectedRegistryIdentity,
+    refused: MigrationError,
+) -> Result<T> {
+    if matches!(
+        &refused,
+        MigrationError::RetainedLocalHooks(_) | MigrationError::ConflictingImportRuns
+    ) {
+        // This guard is read-only and rolled its transaction back. No
+        // maintenance target or ledger entry was written.
+        let answered = attempt.respond("refused").await;
+        let _ = connection.release().await;
+        answered.map_err(|_| MigrationError::ActivationRefusalAuditIncomplete)?;
+        return Err(refused);
+    }
+    refuse_and_release(connection, attempt, target, refused).await
+}
+
 /// Run the checks apply's successor or initial begin makes, in the order
 /// apply makes them, in transactions that roll back, and answer what the
 /// activation would do to open submitted Proposals.
@@ -2596,8 +2715,7 @@ async fn guard_open_proposals_reading_targets(
     guarded
 }
 
-/// Run the Proposal activation guard, then count what the activation does to
-/// the open submitted Proposals it lets through.
+/// The record tables the reviewed migration rewrites, by qualified name.
 fn rewritten_physical_tables(request: &ApplyVerifiedPackageRequest<'_>) -> BTreeSet<String> {
     let registry = request.package.registry();
     let Some(plan) = request.package.reviewed_migration_plan() else {
@@ -2626,6 +2744,8 @@ fn rewritten_physical_tables(request: &ApplyVerifiedPackageRequest<'_>) -> BTree
         .collect()
 }
 
+/// Run the Proposal activation guard, then count what the activation does to
+/// the open submitted Proposals it lets through.
 async fn guard_open_proposals(
     client: &impl tokio_postgres::GenericClient,
     request: &ApplyVerifiedPackageRequest<'_>,
@@ -3171,8 +3291,8 @@ async fn fail_with_error_and_release<T>(
         crate::postgres::PostgresKernelError::Statement(failure) => {
             MigrationError::StatementFailed(failure)
         }
-        crate::postgres::PostgresKernelError::IndexInvalid { index } => {
-            MigrationError::IndexInvalid { index }
+        crate::postgres::PostgresKernelError::IndexInvalid { index, repair } => {
+            MigrationError::IndexInvalid { index, repair }
         }
         crate::postgres::PostgresKernelError::PreparedIndexMismatch { index } => {
             MigrationError::PreparedIndexMismatch { index }
@@ -3180,9 +3300,15 @@ async fn fail_with_error_and_release<T>(
         crate::postgres::PostgresKernelError::PreparationInProgress => {
             MigrationError::PreparationInProgress
         }
-        crate::postgres::PostgresKernelError::IndexPreparationFailed { index, failure } => {
-            MigrationError::IndexPreparationFailed { index, failure }
-        }
+        crate::postgres::PostgresKernelError::IndexPreparationFailed {
+            index,
+            failure,
+            refuses_duplicates,
+        } => MigrationError::IndexPreparationFailed {
+            index,
+            failure,
+            refuses_duplicates,
+        },
         _ => MigrationError::ApplyFailed,
     })
 }

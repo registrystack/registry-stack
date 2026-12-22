@@ -531,8 +531,15 @@ fn execute(
             Event::Building {
                 index_name,
                 table_name,
+                unique,
             } => {
                 eprintln!("building index {index_name} on {table_name} concurrently");
+                if unique {
+                    eprintln!(
+                        "index {index_name} is unique: PostgreSQL refuses repeated values from now on, before the package is active. If this apply is interrupted, rerun it, or remove the index with `{}` as the migration role",
+                        registry_breg::postgres::drop_index_statement(&index_name)
+                    );
+                }
             }
             Event::Progress {
                 index_name,
@@ -560,6 +567,17 @@ fn execute(
             }
             Event::Failed { index_name } => {
                 eprintln!("failed preparing index {index_name}");
+            }
+            Event::DroppedFailedUnique { index_name } => {
+                eprintln!(
+                    "dropped the unfinished unique index {index_name}; it refuses no values"
+                );
+            }
+            Event::LeftFailedUnique { index_name } => {
+                eprintln!(
+                    "the unfinished unique index {index_name} could not be dropped and may still refuse repeated values; run `{}` as the migration role, or rerun bregctl apply",
+                    registry_breg::postgres::drop_index_statement(&index_name)
+                );
             }
         }
     }));
