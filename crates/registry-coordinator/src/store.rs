@@ -3759,6 +3759,22 @@ impl DispatchStore for Store {
         tx: &Transaction<'_>,
         audit: &ReplayAudit<Job>,
     ) -> std::result::Result<(), DispatchError> {
+        // The replay may have waited for the job lock behind a cancel. Its run
+        // columns were read before that wait, so ask again: every cancel takes
+        // the job lock first, and this replay holds it until it commits.
+        let cancelled: bool = tx
+            .query_one(
+                &format!(
+                    "SELECT cancel_requested FROM {}.runs WHERE run_id=$1",
+                    self.namespace
+                ),
+                &[&audit.key.id()],
+            )
+            .await?
+            .get(0);
+        if cancelled {
+            return Err(DispatchError::Unavailable);
+        }
         let snapshot: RunSnapshot = self
             .open_value(audit.key.id(), "snapshot", "", &audit.record.snapshot)
             .map_err(|_| DispatchError::Unavailable)?;
