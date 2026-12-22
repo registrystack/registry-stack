@@ -448,6 +448,62 @@ fn draft_and_withdrawal_do_not_create_a_new_review() {
     }
 }
 
+/// The same rule in a rehearsal, for a retained definition without a
+/// correction window. A read there takes no time, so the year passes in the
+/// first decision, and the correction opens and is answered after it.
+#[test]
+fn a_correction_without_a_window_goes_on_after_a_year() {
+    let source = Definition::load(&project()).unwrap();
+    let mut snapshot: Value = serde_json::from_str(&source.snapshot().unwrap()).unwrap();
+    let workflow = snapshot["workflow"].as_object_mut().unwrap();
+    workflow.remove("correctionWindows");
+    workflow.remove("deadline");
+    for field in ["outcomes", "steps", "followUp"] {
+        workflow[field]
+            .as_object_mut()
+            .unwrap()
+            .remove("correction-overdue");
+    }
+    workflow.insert("timezone".into(), json!("Africa/Dakar"));
+    workflow.insert(
+        "limit".into(),
+        json!({"after":{"years":2},"anchor":{"type":"case-started"}}),
+    );
+    let wait = workflow["steps"]["await-review"].as_object_mut().unwrap();
+    wait.remove("timeoutSeconds");
+    wait.insert(
+        "limit".into(),
+        json!({"after":{"months":14},"anchor":{"type":"wait-opened"}}),
+    );
+    let definition = Definition::from_snapshot(&snapshot.to_string()).unwrap();
+
+    // Admitted on 1 December 2026. Changes are requested after 400 days and
+    // the corrected application is approved a month later.
+    let mut case = fixture("correct-twice");
+    pass_over_the_second_read(&mut case);
+    let reads = case["replies"]["read-application"].as_array_mut().unwrap();
+    reads.remove(1);
+    for read in reads {
+        read.as_object_mut().unwrap().remove("at");
+    }
+    let results = &mut case["waits"]["await-review"]["values"];
+    for (index, decided) in ["2028-01-05T09:00:00Z", "2028-02-05T09:00:00Z"]
+        .into_iter()
+        .enumerate()
+    {
+        results[index]["completedAt"] = json!(decided);
+        results[index]["availableUntil"] = json!("2028-12-31T09:00:00Z");
+    }
+    case["expect"]
+        .as_object_mut()
+        .unwrap()
+        .remove("workflowElapsedSeconds");
+    let cases = scenarios::decode(&case.to_string(), "fixture.yaml").unwrap();
+    let report = scenarios::run(&definition, &cases.cases[0]).unwrap();
+    assert_eq!(report.state, "completed");
+    assert_eq!(report.elapsed_seconds, 431 * 86_400);
+}
+
 #[test]
 fn day_twelve_restarts_review_but_does_not_restart_the_run() {
     let doc = fixture("correction-run-limit");
