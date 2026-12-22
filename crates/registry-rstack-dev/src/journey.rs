@@ -1385,8 +1385,6 @@ mod tests {
     #[test]
     fn a_step_sends_a_profile_its_person_lacks_only_to_see_it_refused() {
         for (expected, sent, result) in [(403, 1, "passed"), (200, 0, "failed")] {
-            let answers = vec![(Duration::ZERO, 403, "{}"); sent];
-            let server = synthetic_server(answers);
             let root = tempfile::tempdir().unwrap();
             let issuer = Issuer::create(root.path()).unwrap();
             let journey = serde_json::from_value(json!({"id": "refused", "steps": [{
@@ -1395,6 +1393,8 @@ mod tests {
                 "expect": {"status": expected}
             }]}))
             .unwrap();
+            // The server listens for a short time only, so it starts last.
+            let server = synthetic_server(vec![(Duration::ZERO, 403, "{}"); sent]);
             let report = run(
                 &polling_input(1000, 50),
                 &issuer,

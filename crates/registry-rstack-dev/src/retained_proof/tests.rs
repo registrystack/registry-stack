@@ -179,6 +179,15 @@ fn a_kept_journey_is_covered_until_the_configuration_changes() {
 }
 
 #[test]
+fn another_tool_version_is_another_configuration() {
+    let project = Project::new();
+    let input = project.input("sha256:dev");
+    let of = |version| configuration(version, &input, &BTreeMap::new(), "sources").unwrap();
+    assert_eq!(of("1.0.0"), of("1.0.0"));
+    assert_ne!(of("1.0.0"), of("1.0.1"));
+}
+
+#[test]
 fn state_from_an_older_version_or_a_damaged_record_counts_as_changed() {
     let project = Project::new();
     write_private(

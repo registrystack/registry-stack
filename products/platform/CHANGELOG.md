@@ -52,7 +52,7 @@
   (BReg) project's tests again when the tests, the compiled project, `dev.yaml`
   or `service.yaml` changed since they last passed. Before, an edit to
   `tests/journeys.yaml` alone was not tested. The tests use a rehearsal
-  database, so a failure leaves kept data as it was.
+  database, so a failure stops the start and leaves kept data as it was.
 - `rstack dev start` says when a skipped development journey has no pass for
   the current configuration. The journey keeps `result: skipped` and gains
   `skipReason: configuration-changed` and an `action` in the JSON report. The

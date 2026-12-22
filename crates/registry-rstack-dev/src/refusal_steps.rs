@@ -448,7 +448,9 @@ fn unrefused_breg(
         });
     };
     for (id, rule) in &rules.actions {
-        if (rule.guards.is_empty() && rule.bounded.is_empty() && rule.review.is_none())
+        // Only a timer runs an Action that no profile is granted.
+        if rule.profiles.is_empty()
+            || (rule.guards.is_empty() && rule.bounded.is_empty() && rule.review.is_none())
             || calls
                 .iter()
                 .any(|call| call.reaches(id, rule) && call.may_refuse(rule))
