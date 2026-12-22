@@ -1701,6 +1701,37 @@ async fn a_producer_keeps_its_policy_digest_until_the_policy_changes() {
     }
 }
 
+/// A returned review resumes under its own policy digest only, and v0.60.0
+/// computed that digest over another document. The correction names the
+/// submission it was compared with, and still starts at the first stage.
+#[tokio::test]
+async fn a_review_returned_under_the_previous_release_restarts_after_the_upgrade() {
+    let fixture = fixture().await;
+    let service = c2_resumption_service(&fixture);
+    let returned = c2_returning_stage_round(&fixture, &service, "returned-by-v0.60.0").await;
+    store_released_policy(&fixture, returned).await;
+
+    let corrected = c2_sod2_round(&fixture, &service, "returned-by-v0.60.0", 2).await;
+    c2_assert_restarted(&fixture, corrected, "a round v0.60.0 returned").await;
+}
+
+/// Configuration the policy does not use leaves its digest alone, so a
+/// correction keeps the stage and the approvals its review had reached.
+#[tokio::test]
+async fn an_unrelated_queue_does_not_stop_a_returned_review_resuming() {
+    let fixture = fixture().await;
+    let mut project = c2_resumption_project();
+    c2_returning_stage_round(&fixture, &service(&fixture, &project), "corrected").await;
+
+    project.queues.push(QueuePolicy {
+        id: "another-office".into(),
+        label: "Another office".into(),
+    });
+    let corrected = c2_sod2_round(&fixture, &service(&fixture, &project), "corrected", 2).await;
+    assert_eq!(c2_sod2_active_stage(&fixture, corrected).await, 1);
+    assert_eq!(c2_carried_approvals(&fixture, corrected).await.len(), 1);
+}
+
 /// Open work an earlier schema holds waits since Casework received it.
 #[tokio::test]
 async fn the_upgrade_orders_open_work_by_its_receipt() {
