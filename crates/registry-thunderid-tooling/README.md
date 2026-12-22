@@ -48,11 +48,17 @@ different mapping or replace that derived value. `FirstParty` names its exact
 exchange clients and a bounded map of signed `string` or `string-array`
 attributes to project into access tokens. Each such client belongs to one
 declared signer. First-party mapping cannot project grant-provenance fields.
-Whichever mapping a connection uses, it also copies that verified `iss` into
+Both mappings also copy that verified `iss` into
 `registry_assertion_issuer`, so a resource server reading an exchanged token
 can tell which assertion authority signed the subject token it came from. The
 issuer verified that `iss` when it selected the connection, so no exchanging
 client and no signer can choose the value.
+`IdentityToken`, the connection for an external sign-in provider, maps no
+attributes. Its product tokens carry no `registry_assertion_issuer`, so a
+product's `assertionIssuers` does not restrict that path. ThunderID refuses an
+ID token whose issuer no connection names, whose signature does not verify with
+the connection's keys, or whose audience is neither the connection's
+`trustedTokenAudience` nor ThunderID itself.
 The development container loads identity providers only from declarative
 resources.
 

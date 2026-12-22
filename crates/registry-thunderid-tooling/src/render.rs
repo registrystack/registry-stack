@@ -683,7 +683,8 @@ pub(crate) fn build(
         // Fixed user-type resolution selects mappings without consulting any
         // untrusted claim. Exchange never resolves this marker to a local user.
         //
-        // Every connection projects the verified `iss` into the assertion
+        // Every connection but an external sign-in provider's (`IdentityToken`,
+        // which maps no attributes) projects the verified `iss` into the assertion
         // issuer claim, so a first-party assertion carries the same provable
         // provenance an institutional grant does. The signer cannot choose the
         // value and cannot declare the claim itself: `protected_attribute`

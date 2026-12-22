@@ -156,7 +156,8 @@ Key operational rules beyond the
   static sets are loaded once at startup, so key rotation requires a config update and restart).
   `allowedClients: unrestricted` refuses to start if any profile names `requesterClients`.
   `assertionIssuers` restricts token-exchange authorities per client (when omitted, tokens carrying
-  `registry_assertion_issuer` are refused; when set, unlisted clients can exchange from none). When
+  `registry_assertion_issuer` are refused, and when set, such tokens from unlisted clients are
+  refused). A token without that claim is not restricted by this setting. When
   `taskGrantStatus` is configured with multiple issuers, every issuer
   must share one `audience` (`platform.oidc.audiences-differ`).
 - `logLevel` (`error`, `warn`, `info`, default `info`) and `BREG_LOG` accept only those three

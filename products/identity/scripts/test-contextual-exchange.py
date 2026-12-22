@@ -27,7 +27,7 @@ def main() -> int:
     driver = args.driver
     if driver is None:
         env = dict(os.environ, CARGO_INCREMENTAL="0", CARGO_PROFILE_DEV_DEBUG="0", CARGO_PROFILE_TEST_DEBUG="0")
-        built = subprocess.run(["cargo", "build", "--locked", "-p", "registry-thunderid-tooling", "--example", "contextual-exchange"], cwd=root, env=env, check=False)
+        built = subprocess.run(["cargo", "build", "--locked", "-p", "registry-thunderid-tooling", "--features", "session", "--example", "contextual-exchange"], cwd=root, env=env, check=False)
         if built.returncode:
             return built.returncode
         target = Path(env.get("CARGO_TARGET_DIR", root / "target"))

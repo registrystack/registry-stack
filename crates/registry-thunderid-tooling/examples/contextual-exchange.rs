@@ -39,6 +39,7 @@ const PURPOSE_SUBJECT: &str = "0197aaaa-0000-7000-8000-0000000000a3";
 const AUTHORITY_ID: &str = "0197aaaa-0000-7000-8000-0000000000b3";
 const BOOTSTRAP_SCOPE: &str = "grants:assert";
 const TARGET_SCOPE: &str = "records:get";
+const SIGN_IN_AUDIENCE: &str = "gate0-sign-in-client";
 
 fn check(condition: bool, reason: &'static str) -> Result<()> {
     if condition {
@@ -71,7 +72,10 @@ fn key(kid: &str) -> (PrivateJwk, String) {
     )
 }
 fn signed(key: &PrivateJwk, kid: &str, claims: &Value) -> Result<String> {
-    let header = URL_SAFE_NO_PAD.encode(json!({"alg":"ES256","typ":"JWT","kid":kid}).to_string());
+    signed_with_header(key, &json!({"alg":"ES256","typ":"JWT","kid":kid}), claims)
+}
+fn signed_with_header(key: &PrivateJwk, header: &Value, claims: &Value) -> Result<String> {
+    let header = URL_SAFE_NO_PAD.encode(header.to_string());
     let payload = URL_SAFE_NO_PAD.encode(claims.to_string());
     let input = format!("{header}.{payload}");
     let signature = registry_platform_crypto::sign(input.as_bytes(), key)
@@ -86,7 +90,13 @@ struct PublicKeys {
     thread: Option<std::thread::JoinHandle<()>>,
 }
 impl PublicKeys {
-    fn start(a: String, b: String, purpose: String) -> Result<Self> {
+    fn start(
+        a: String,
+        b: String,
+        purpose: String,
+        sign_in: String,
+        unregistered: String,
+    ) -> Result<Self> {
         // Only generated public JWKS are served. Docker Desktop resolves this
         // host through host.docker.internal; no protected endpoint lives here.
         let listener =
@@ -95,6 +105,14 @@ impl PublicKeys {
             .local_addr()
             .map_err(|_| "JWKS address unavailable")?
             .port();
+        let unregistered_issuer =
+            format!("http://host.docker.internal:{port}/unregistered-sign-in");
+        let unregistered_discovery = json!({
+            "issuer": unregistered_issuer,
+            "jwks_uri": format!("{unregistered_issuer}/jwks"),
+            "id_token_signing_alg_values_supported": ["ES256"],
+        })
+        .to_string();
         listener
             .set_nonblocking(true)
             .map_err(|_| "JWKS listener setup failed")?;
@@ -105,6 +123,10 @@ impl PublicKeys {
         let thread = std::thread::spawn(move || {
             while !running.load(Ordering::Relaxed) {
                 if let Ok((mut stream, _)) = listener.accept() {
+                    // macOS hands the listener's non-blocking mode to the
+                    // accepted stream, where a read before the request
+                    // arrives would answer 404.
+                    let _ = stream.set_nonblocking(false);
                     let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
                     let mut bytes = [0u8; 4096];
                     let n = stream.read(&mut bytes).unwrap_or(0);
@@ -115,6 +137,14 @@ impl PublicKeys {
                         Some(&b)
                     } else if request.starts_with("GET /purpose/jwks ") {
                         Some(&purpose)
+                    } else if request.starts_with("GET /sign-in/jwks ") {
+                        Some(&sign_in)
+                    } else if request.starts_with("GET /unregistered-sign-in/jwks ") {
+                        Some(&unregistered)
+                    } else if request
+                        .starts_with("GET /unregistered-sign-in/.well-known/openid-configuration ")
+                    {
+                        Some(&unregistered_discovery)
                     } else {
                         None
                     };
@@ -325,6 +355,17 @@ fn description(
                     ("scope".into(), ExchangeAttributeKind::String),
                 ]
                 .into(),
+            }))
+            .chain(std::iter::once(ExchangeIssuer {
+                id: "0197aaaa-0000-7000-8000-0000000000d5".into(),
+                name: "Gate0 Sign-in Provider".into(),
+                issuer: keys.issuer("sign-in"),
+                jwks_endpoint: format!("{}/jwks", keys.issuer("sign-in")),
+                mapping: ExchangeMapping::IdentityToken {
+                    trusted_audience: SIGN_IN_AUDIENCE.into(),
+                },
+                clients: vec![],
+                token_attributes: Default::default(),
             }))
             .collect(),
         units: vec![],
@@ -558,7 +599,15 @@ fn run(root: &Path) -> Result<()> {
     let (authority_key, authority_jwks) = key("authority-a");
     let (other_key, other_jwks) = key("authority-b");
     let (purpose_key, purpose_jwks) = key("purpose-authority");
-    let keys = PublicKeys::start(authority_jwks, other_jwks, purpose_jwks)?;
+    let (sign_in_key, sign_in_jwks) = key("sign-in-provider");
+    let (unregistered_key, unregistered_jwks) = key("unregistered-provider");
+    let keys = PublicKeys::start(
+        authority_jwks,
+        other_jwks,
+        purpose_jwks,
+        sign_in_jwks,
+        unregistered_jwks,
+    )?;
     let socket = TcpListener::bind(("127.0.0.1", 0)).map_err(|_| "issuer port unavailable")?;
     let port = socket
         .local_addr()
@@ -623,6 +672,10 @@ fn run(root: &Path) -> Result<()> {
         "unregistered assertion subject changed",
     )?;
     check(claims["iss"] == issuer, "access issuer mismatch")?;
+    check(
+        claims["registry_assertion_issuer"] == keys.issuer("a"),
+        "institutional exchange lost its assertion issuer",
+    )?;
     check(claims["scope"] == TARGET_SCOPE, "scope changed")?;
     check(
         claims["exp"]
@@ -725,6 +778,10 @@ fn run(root: &Path) -> Result<()> {
         check(
             purpose_claims["registry_purpose"] == purpose,
             "first-party exchange changed the selected purpose",
+        )?;
+        check(
+            purpose_claims["registry_assertion_issuer"] == keys.issuer("purpose"),
+            "first-party exchange lost its assertion issuer",
         )?;
         let exact_scope = purpose_claims["scope"]
             .as_str()
@@ -850,6 +907,181 @@ fn run(root: &Path) -> Result<()> {
         "missing grant ID was manufactured during exchange",
     )?;
     println!("PASS Gate0.unregistered-unavailable-and-missing-grant");
+
+    // An external sign-in provider's ID token. Its connection maps no
+    // attributes, so the product token carries no assertion issuer, and
+    // `assertionIssuers` in a product cannot restrict it. ThunderID alone
+    // decides which provider's ID tokens are exchanged.
+    let provider = keys.issuer("sign-in");
+    let id_token_claims = |issuer: &str, audience: &str| {
+        let time = now();
+        json!({"iss": issuer, "aud": audience, "sub": "synthetic-person",
+            "iat": time, "exp": time + 60, "jti": random()})
+    };
+    let exchange = |key: &PrivateJwk, client: &str, id_token: &str| {
+        post(&issuer, key, client, Some((id_token, JWT)), TARGET, "")
+    };
+    let configured = signed(
+        &sign_in_key,
+        "sign-in-provider",
+        &id_token_claims(&provider, SIGN_IN_AUDIENCE),
+    )?;
+    let (status, response) = exchange(&client_key, CLIENT, &configured)?;
+    check(
+        status == 200,
+        "configured sign-in provider's ID token refused",
+    )?;
+    let person = verified(token(&response)?, &jwks)?;
+    check(
+        person["iss"] == issuer
+            && person["aud"] == TARGET
+            && person["client_id"] == CLIENT
+            && person["sub"] == "synthetic-person"
+            && person.get("registry_assertion_issuer").is_none(),
+        "external sign-in token's binding, subject or absent assertion issuer changed",
+    )?;
+
+    // The unregistered provider publishes valid discovery and keys on the
+    // listener ThunderID already read the configured provider's keys from, so
+    // only the missing connection can refuse it.
+    let unregistered = keys.issuer("unregistered-sign-in");
+    let published = |path: &str| {
+        http(
+            &format!("http://127.0.0.1:{}/unregistered-sign-in{path}", keys.port),
+            None,
+        )
+    };
+    let (status, metadata) = published("/.well-known/openid-configuration")?;
+    check(
+        status == 200 && metadata["issuer"] == unregistered,
+        "unregistered provider's discovery unavailable",
+    )?;
+    let (status, published_keys) = published("/jwks")?;
+    check(
+        status == 200 && published_keys["keys"][0]["kid"] == "unregistered-provider",
+        "unregistered provider's JWKS unavailable",
+    )?;
+
+    const UNTRUSTED: &str = "not registered as a trusted token exchange issuer";
+    const INVALID: &str = "Invalid subject_token";
+    let mut refusals = vec![(
+        "unregistered provider accepted, or refused for another reason",
+        UNTRUSTED,
+        signed(
+            &unregistered_key,
+            "unregistered-provider",
+            &id_token_claims(&unregistered, SIGN_IN_AUDIENCE),
+        )?,
+    )];
+    // Issuers that differ from the configured one only in spelling or port,
+    // signed with the configured provider's own key.
+    for (similar, reason) in [
+        (
+            format!("{provider}/"),
+            "issuer with a trailing slash accepted, or refused for another reason",
+        ),
+        (
+            provider.replace("host.docker", "HOST.docker"),
+            "issuer with another letter case accepted, or refused for another reason",
+        ),
+        (
+            provider.replace(&format!(":{}/", keys.port), &format!(":{port}/")),
+            "issuer on another port accepted, or refused for another reason",
+        ),
+    ] {
+        check(similar != provider, "similar issuer fixture is identical")?;
+        refusals.push((
+            reason,
+            UNTRUSTED,
+            signed(
+                &sign_in_key,
+                "sign-in-provider",
+                &id_token_claims(&similar, SIGN_IN_AUDIENCE),
+            )?,
+        ));
+    }
+    // Another signer that uses the configured provider's name. Each header
+    // tries to make the issuer verify with that signer's key.
+    let provider_claims = id_token_claims(&provider, SIGN_IN_AUDIENCE);
+    for (extra, reason) in [
+        (
+            json!({}),
+            "wrong key under the provider's key ID accepted, or refused for another reason",
+        ),
+        (
+            json!({"kid": "unregistered-provider"}),
+            "unknown key ID accepted, or refused for another reason",
+        ),
+        (
+            json!({"jku": format!("{unregistered}/jwks"), "kid": "unregistered-provider"}),
+            "key named by a jku header accepted, or refused for another reason",
+        ),
+        (
+            json!({"jwk": published_keys["keys"][0].clone()}),
+            "key carried in a jwk header accepted, or refused for another reason",
+        ),
+    ] {
+        let mut header = json!({"alg": "ES256", "typ": "JWT", "kid": "sign-in-provider"});
+        for (name, value) in extra.as_object().ok_or("header fixture malformed")? {
+            header[name] = value.clone();
+        }
+        refusals.push((
+            reason,
+            INVALID,
+            signed_with_header(&unregistered_key, &header, &provider_claims)?,
+        ));
+    }
+    refusals.push((
+        "unsigned ID token accepted, or refused for another reason",
+        INVALID,
+        format!(
+            "{}.{}.",
+            URL_SAFE_NO_PAD
+                .encode(json!({"alg":"none","typ":"JWT","kid":"sign-in-provider"}).to_string()),
+            URL_SAFE_NO_PAD.encode(provider_claims.to_string()),
+        ),
+    ));
+    refusals.push((
+        "ID token for another sign-in client accepted, or refused for another reason",
+        "audience does not contain",
+        signed(
+            &sign_in_key,
+            "sign-in-provider",
+            &id_token_claims(&provider, "another-sign-in-client"),
+        )?,
+    ));
+    let mut past = id_token_claims(&provider, SIGN_IN_AUDIENCE);
+    past["iat"] = json!(now() - 600);
+    past["exp"] = json!(now() - 300);
+    refusals.push((
+        "expired ID token accepted, or refused for another reason",
+        "has expired",
+        signed(&sign_in_key, "sign-in-provider", &past)?,
+    ));
+    for (reason, description, id_token) in refusals {
+        let (status, response) = exchange(&client_key, CLIENT, &id_token)?;
+        check(
+            status == 400
+                && response["error"] == "invalid_request"
+                && response["error_description"]
+                    .as_str()
+                    .is_some_and(|text| text.contains(description)),
+            reason,
+        )?;
+    }
+    // The control again, so no refusal above came from the issuer's state.
+    check(
+        exchange(&client_key, CLIENT, &configured)?.0 == 200,
+        "configured sign-in provider's ID token refused after the refusals",
+    )?;
+    println!("PASS Gate0.external-sign-in-issuer-key-and-audience");
+    // The connection does not bind the provider to one exchange client.
+    let (status, response) = exchange(&second_key, SECOND_CLIENT, &configured)?;
+    check(
+        status == 200 && verified(token(&response)?, &jwks)?["client_id"] == SECOND_CLIENT,
+        "the pinned issuer's client binding changed; update the Session security page",
+    )?;
+    println!("PASS Gate0.external-sign-in-has-no-client-binding (documented limit)");
 
     let (_, cross_client) = exchanged(
         &issuer,
