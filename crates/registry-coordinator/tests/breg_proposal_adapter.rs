@@ -996,9 +996,9 @@ async fn each_follow_turns_the_current_proposal_into_the_contract_observation() 
         value["actionId"] = json!("another-action");
         value
     };
-    let unknown_blocked = {
+    let malformed_blocked = {
         let mut value = package_blocked(1);
-        value["blockedReason"] = json!("unknown-block");
+        value["blockedReason"] = json!("Unknown block");
         value
     };
     let cases: Vec<(&str, Current, [&str; 3])> = vec![
@@ -1145,7 +1145,7 @@ async fn each_follow_turns_the_current_proposal_into_the_contract_observation() 
         ),
         (
             "unknown blockedReason",
-            Current::Proposal(unknown_blocked),
+            Current::Proposal(malformed_blocked),
             ["hold invalid-response"; 3],
         ),
         (
@@ -1500,6 +1500,62 @@ fn retry_progress(version: u32, turn: &str, state: &str, reason: &str) -> Value 
     )
 }
 
+/// A Proposal whose only block signal is its reason, as BReg serves one whose
+/// review ended unasked: the application still awaits a review.
+fn reason_blocked(turn: &str, reason: &str) -> Value {
+    let stage = if turn == "party" {
+        "awaiting-party"
+    } else {
+        "in-review"
+    };
+    let mut document = submitted_status(
+        1,
+        turn,
+        stage,
+        json!({"mode": "manual", "state": "awaiting-review"}),
+    );
+    document["blockedReason"] = json!(reason);
+    document
+}
+
+/// A block is nobody's decision. Whoever acts next, and whether or not this
+/// release knows the reason, a run that submitted the Proposal and a run that
+/// only follows it both hold, and neither settles as `returned`.
+#[tokio::test]
+async fn every_blocked_reason_holds_a_submitting_and_a_following_run() {
+    let fixture = Fixture::start().await;
+    let initial = command(Operation::ReadProposal, json!({"proposalId": ID}), None);
+    for (reason, expected) in [
+        ("package-changed", "proposal-package-changed"),
+        ("review-ended", "proposal-application-blocked"),
+        ("a-later-reason", "proposal-application-blocked"),
+    ] {
+        for turn in ["party", "official"] {
+            fixture.answer(Current::Proposal(reason_blocked(turn, reason)));
+            assert!(
+                matches!(
+                    fixture.adapters.call(&initial).await,
+                    CallOutcome::Refused { code } if code == expected
+                ),
+                "{reason} on turn {turn}: initial read"
+            );
+            for operation in PROPOSAL_FOLLOWS {
+                let CompletionObservation::Followed { read, .. } =
+                    follow_first_version(&fixture, operation).await
+                else {
+                    panic!("{reason} on turn {turn}: {operation:?} observed nothing");
+                };
+                assert_eq!(
+                    describe(read.as_ref()),
+                    format!("hold {expected}"),
+                    "{reason} on turn {turn}: {operation:?}"
+                );
+            }
+        }
+    }
+    fixture.issuer.stop().await;
+}
+
 #[tokio::test]
 async fn blocked_proposal_reads_and_observations_preserve_contract_payloads() {
     use registry_breg_client::{
@@ -1654,10 +1710,10 @@ async fn blocked_proposal_reads_and_observations_preserve_contract_payloads() {
         );
     }
 
-    let mut unknown = package_blocked(1);
-    unknown["blockedReason"] = json!("unknown-block");
-    assert!(BRegProposal::from_slice(&serde_json::to_vec(&unknown).unwrap()).is_err());
-    fixture.answer(Current::Proposal(unknown));
+    let mut malformed = package_blocked(1);
+    malformed["blockedReason"] = json!("Unknown block");
+    assert!(BRegProposal::from_slice(&serde_json::to_vec(&malformed).unwrap()).is_err());
+    fixture.answer(Current::Proposal(malformed));
     for caller in [AttemptCaller::Service, party_lease(1)] {
         assert!(matches!(
             fixture
