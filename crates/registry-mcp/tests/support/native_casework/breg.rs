@@ -120,6 +120,7 @@ impl Breg {
             ("breg-test-runtime-url", &databases.breg_rehearsal_runtime),
             ("breg-live-migration-url", &databases.breg_live_migration),
             ("breg-live-runtime-url", &databases.breg_live_runtime),
+            ("breg-admin-url", &databases.admin_url),
         ] {
             private_file(&root.join(name), value.as_bytes());
         }
@@ -154,6 +155,21 @@ impl Breg {
         };
         let rehearsal = root.join("rehearsal.yaml");
         json_document(&rehearsal, &runtime(true, &root.join("empty-package")));
+        let admin_url = root.join("breg-admin-url");
+        operator(
+            &ctl,
+            &[
+                "provision".as_ref(),
+                project.as_os_str(),
+                "--runtime-config".as_ref(),
+                rehearsal.as_os_str(),
+                "--posture".as_ref(),
+                "development".as_ref(),
+                "--admin-url-file".as_ref(),
+                admin_url.as_os_str(),
+            ],
+            &root.join("provision-rehearsal.log"),
+        );
         let receipt = root.join("receipt.json");
         operator(
             &ctl,
@@ -187,6 +203,21 @@ impl Breg {
         let package = build.join("package");
         let live = root.join("runtime.yaml");
         json_document(&live, &runtime(false, &package));
+        operator(
+            &ctl,
+            &[
+                "provision".as_ref(),
+                "--package".as_ref(),
+                package.as_os_str(),
+                "--runtime-config".as_ref(),
+                live.as_os_str(),
+                "--posture".as_ref(),
+                "development".as_ref(),
+                "--admin-url-file".as_ref(),
+                admin_url.as_os_str(),
+            ],
+            &root.join("provision-live.log"),
+        );
         operator(
             &ctl,
             &[

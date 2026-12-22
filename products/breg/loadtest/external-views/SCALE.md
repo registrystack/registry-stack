@@ -48,6 +48,7 @@ python3 -B products/breg/loadtest/external-views/run_candidate.py \
   --breg-bin "$BREG_BIN" \
   --bregctl-bin "$BREGCTL_BIN" \
   --database-url-dir "$FIXTURE_DATABASE_URL_DIR" \
+  --admin-url-file "$FIXTURE_ADMIN_URL_FILE" \
   --postgres-ca-file "$BREG_TEST_TLS_CA_PEM_PATH" \
   --work-dir "$FIXTURE_NEW_WORK_DIR" \
   --scale \

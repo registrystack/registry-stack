@@ -24,6 +24,8 @@ FORMATS = "id.registrystack.org/formats/breg"
 ISSUER = "https://issuer.example.invalid"
 AUDIENCE = "urn:registry:predecessor-test"
 SCOPE = "fixture:write"
+# The disposable server trusts loopback logins, but provisioning reads a password.
+ROLE_PASSWORD = "synthetic-loopback-only"
 
 
 def run(*args, data=None):
@@ -201,7 +203,7 @@ bindings:
 def runtime(root, database, postgres_port, package, listener=0):
     for role in ("migration", "runtime"):
         (root / "secrets" / f"{database}-{role}").write_text(
-            f"postgresql://fixture_{role}@127.0.0.1:{postgres_port}/{database}?sslmode=disable",
+            f"postgresql://fixture_{role}:{ROLE_PASSWORD}@127.0.0.1:{postgres_port}/{database}?sslmode=disable",
             encoding="ascii",
         )
     return write(
@@ -290,6 +292,11 @@ def provision(container, database, restore=None):
             for schema in ("internal", "data", "source", "derived", "context")
         ),
     )
+
+
+def provision_policy_roles(binary, admin, config, *source):
+    """Create the policy roles of each access profile, as an operator does."""
+    ctl(binary, "provision", "--runtime-config", config, "--admin-url-file", admin, *source)
 
 
 def native_record(port, token, record_id=None, *, jurisdiction=None, idempotency_key=None):
@@ -444,6 +451,14 @@ def exercise(root, container, postgres_port, release, legacy, candidate):
         fixture(build, add_optional_field=True), build / "converted-project"
     )
     rehearsal = runtime(root, f"r{release}_rehearsal", postgres_port, baseline)
+    admin = root / "admin-url"
+    admin.write_text(
+        f"postgresql://postgres:{ROLE_PASSWORD}@127.0.0.1:{postgres_port}/postgres?sslmode=disable",
+        encoding="ascii",
+    )
+    provision_policy_roles(
+        candidate[0], admin, rehearsal, candidate_project, "--baseline-package", baseline
+    )
     successor, baseline_fingerprint_drift = package(
         candidate[0], candidate_project, rehearsal, build, binding, baseline
     )
@@ -513,6 +528,7 @@ def exercise(root, container, postgres_port, release, legacy, candidate):
         assert ctl(candidate[0], "status", "--runtime-config", restored)[
             "activePackageDigest"
         ] == digest(baseline)
+    provision_policy_roles(candidate[0], admin, restored, "--package", successor)
     ctl(candidate[0], "apply", *activation)
     active = runtime(root, f"r{release}_restored", postgres_port, successor, port)
     ctl(candidate[0], "verify", "--runtime-config", active)
@@ -594,7 +610,10 @@ def main():
             postgres(
                 container,
                 "postgres",
-                *(f"CREATE ROLE fixture_{role} LOGIN" for role in ("runtime", "migration")),
+                *(
+                    f"CREATE ROLE fixture_{role} LOGIN NOINHERIT PASSWORD '{ROLE_PASSWORD}'"
+                    for role in ("runtime", "migration")
+                ),
             )
             for release, tools in (
                 ("53", (args.v053_bregctl, args.v053_breg)),

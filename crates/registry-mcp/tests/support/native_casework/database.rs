@@ -6,7 +6,7 @@ use url::Url;
 use super::process::private_file;
 
 pub struct NativeDatabases {
-    admin_url: String,
+    pub admin_url: String,
     breg_databases: [String; 2],
     breg_roles: [String; 2],
     casework_schema: String,
@@ -15,6 +15,22 @@ pub struct NativeDatabases {
     pub breg_live_migration: String,
     pub breg_live_runtime: String,
     pub casework: String,
+}
+
+/// Drops the policy roles `bregctl provision` granted to the runtime role.
+fn drop_policy_roles(runtime_role: &str) -> String {
+    format!(
+        "DO $$ DECLARE policy_role text; BEGIN \
+           FOR policy_role IN \
+             SELECT granted.rolname \
+               FROM pg_catalog.pg_auth_members membership \
+               JOIN pg_catalog.pg_roles member ON member.oid = membership.member \
+               JOIN pg_catalog.pg_roles granted ON granted.oid = membership.roleid \
+              WHERE member.rolname = '{runtime_role}' \
+                AND granted.rolname ~ '^({runtime_role}__p|breg_p)_[0-9a-f]{{16}}$' \
+           LOOP EXECUTE pg_catalog.format('DROP ROLE %I', policy_role); END LOOP; \
+         END $$"
+    )
 }
 
 impl NativeDatabases {
@@ -150,6 +166,9 @@ impl NativeDatabases {
                 .batch_execute(&format!("DROP DATABASE IF EXISTS {database} WITH (FORCE)"))
                 .await?;
         }
+        admin
+            .batch_execute(&drop_policy_roles(&self.breg_roles[1]))
+            .await?;
         for role in &self.breg_roles {
             admin
                 .batch_execute(&format!("DROP ROLE IF EXISTS {role}"))
@@ -192,6 +211,7 @@ impl Drop for NativeDatabases {
                             ))
                             .await?;
                     }
+                    admin.batch_execute(&drop_policy_roles(&roles[1])).await?;
                     for role in roles {
                         admin
                             .batch_execute(&format!("DROP ROLE IF EXISTS {role}"))

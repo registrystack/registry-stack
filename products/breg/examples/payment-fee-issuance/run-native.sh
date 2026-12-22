@@ -366,6 +366,16 @@ run_json() {
 	jq -e '.ok == true' "$output" >/dev/null
 }
 
+# The administrator session of this script creates the policy role each access
+# profile runs under, from the plan bregctl prints.
+provision_policy_roles() {
+	local report=$1
+	shift
+	run_json "$report" provision "$@" --print-sql
+	jq -er '[.statements[] | select(.step == "role.policy") | .sql | rtrimstr("\n") | rtrimstr(";") + ";"] | join("\n")' \
+		"$report" | database_helper sql "$secrets/postgres-ca"
+}
+
 "$bregctl" --version >"$reports/bregctl-version.txt"
 "$breg" --version >"$reports/breg-version.txt"
 python3 - "$breg" "$bregctl" "$breg_feature_profile" "$bregctl_feature_profile" "$reports" <<'PY'
@@ -399,6 +409,8 @@ git --no-optional-locks -C "$repository_root" rev-parse HEAD >"$reports/source-h
 run_json "$reports/check.json" check "$fixture"
 run_json "$reports/successor.json" project action-test "$fixture" --action succeed-fee-bill \
 	--input "$fixture/tests/successor.input.json" --expect "$fixture/tests/successor.expect.json"
+provision_policy_roles "$reports/provision-test.json" "$fixture" \
+	--runtime-config "$run_root/runtime-test.yaml"
 run_json "$reports/test.json" test "$fixture" \
 	--runtime-config "$run_root/runtime-test.yaml" \
 	--credentials "$run_root/schema-test-credentials.yaml" \
@@ -416,6 +428,9 @@ readonly package_digest
 render_runtime_config "$run_root/runtime.yaml" "$run_root/package-build/package" \
 	secret:file/runtime-runtime-url secret:file/runtime-migration-url \
 	"$runtime_migration_role" "$runtime_runtime_role" "$listener" "payment-fee-runtime-$run_suffix"
+provision_policy_roles "$reports/provision-runtime.json" \
+	--runtime-config "$run_root/runtime.yaml" \
+	--package "$run_root/package-build/package"
 run_json "$reports/plan.json" plan \
 	--runtime-config "$run_root/runtime.yaml" \
 	--package "$run_root/package-build/package" \

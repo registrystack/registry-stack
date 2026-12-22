@@ -1701,8 +1701,12 @@ step_database() {
 		journey_pass database.connect
 		return 0
 	fi
-	database_step database.provision "$TOOL provision --runtime-config $RUNTIME_FILE --admin-url-file $ADMIN_URL_FILE" -- \
-		"$TOOL_BIN" provision --runtime-config "$RUNTIME_FILE" --admin-url-file "$ADMIN_URL_FILE"
+	# bregctl also creates the policy role of each access profile the project
+	# declares, so it reads the project.
+	local -a provision=(provision)
+	[[ "$product" != breg ]] || provision+=("$PROJECT")
+	provision+=(--runtime-config "$RUNTIME_FILE" --admin-url-file "$ADMIN_URL_FILE")
+	database_step database.provision "$TOOL ${provision[*]}" -- "$TOOL_BIN" "${provision[@]}"
 	[[ $CELL_OVER -eq 0 ]] || return 0
 	case "$product" in
 	casework | messaging | documents | coordinator)
@@ -1746,7 +1750,7 @@ step_database() {
 		harness_edit "$test_rt" "    migration: breg_migration" "    migration: breg_test_migration"
 		harness_edit "$test_rt" "    runtime: breg_runtime" "    runtime: breg_test_runtime"
 		harness_edit "$test_rt" "  root: $build/package" "  root: $test_pkg"
-		reader_command database.connect -- "$TOOL_BIN" provision --runtime-config "$test_rt" --admin-url-file "$ADMIN_URL_FILE"
+		reader_command database.connect -- "$TOOL_BIN" provision "$PROJECT" --runtime-config "$test_rt" --admin-url-file "$ADMIN_URL_FILE"
 		[[ $CELL_OVER -eq 0 ]] || return 0
 		reader_command database.connect \
 			--typed "$TOOL test $PROJECT --runtime-config $test_rt --credentials $credentials --output $receipt" -- \
@@ -2596,7 +2600,7 @@ composed_scheduling_hook() {
 	harness_edit "$breg_boot_rt" '"migration": "breg_comp_migration"' '"migration": "breg_comp_boot_migration"'
 	harness_edit "$breg_boot_rt" '"runtime": "breg_comp_runtime"' '"runtime": "breg_comp_boot_runtime"'
 	mkdir -p -- "$comp/breg-boot-test-pkg"
-	journey_step hook -- "$bregctl_bin" provision --runtime-config "$breg_boot_rt" --admin-url-file "$ADMIN_URL_FILE" ||
+	journey_step hook -- "$bregctl_bin" provision "$breg_boot" --runtime-config "$breg_boot_rt" --admin-url-file "$ADMIN_URL_FILE" ||
 		journey_harness_failure "composed BReg bootstrap provision failed; see $JOURNEY_STEP_STDERR"
 	journey_step hook -- "$bregctl_bin" generate schemas "$breg_boot" --output "$breg_schemas" ||
 		journey_harness_failure "composed BReg schema generation failed; see $JOURNEY_STEP_STDERR"
@@ -2648,9 +2652,9 @@ JSON
 	harness_edit "$breg_final_test_rt" '"runtime": "breg_comp_runtime"' '"runtime": "breg_comp_test_runtime"'
 	harness_edit "$breg_final_test_rt" "\"root\": \"$breg_final_build/package\"" "\"root\": \"$comp/breg-final-test-pkg\""
 	mkdir -p -- "$comp/breg-final-test-pkg"
-	journey_step hook -- "$bregctl_bin" provision --runtime-config "$breg_final_test_rt" --admin-url-file "$ADMIN_URL_FILE" --posture development ||
+	journey_step hook -- "$bregctl_bin" provision "$breg_final" --runtime-config "$breg_final_test_rt" --admin-url-file "$ADMIN_URL_FILE" --posture development ||
 		journey_harness_failure "composed final BReg test-db provision failed; see $JOURNEY_STEP_STDERR"
-	journey_step hook -- "$bregctl_bin" provision --runtime-config "$breg_final_rt" --admin-url-file "$ADMIN_URL_FILE" --posture development ||
+	journey_step hook -- "$bregctl_bin" provision "$breg_final" --runtime-config "$breg_final_rt" --admin-url-file "$ADMIN_URL_FILE" --posture development ||
 		journey_harness_failure "composed final BReg serving-db provision failed; see $JOURNEY_STEP_STDERR"
 	journey_step hook -- "$bregctl_bin" --format json test "$breg_final" \
 		--runtime-config "$breg_final_test_rt" --credentials "$comp_creds" --output "$comp_final_receipt" --posture development ||
