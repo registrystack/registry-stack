@@ -129,6 +129,14 @@ enum Command {
         /// Backup reference recorded with activation; repeat for additional references.
         #[arg(long)]
         backup_reference: Vec<String>,
+        /// How many items of open work this package may block. Take it from `plan`. Apply is refused, and changes nothing, when it finds more.
+        #[arg(long, value_name = "COUNT", default_value_t = 0)]
+        accept_blocked: u64,
+    },
+    /// End a review the active package blocks.
+    ReviewRecovery {
+        #[command(subcommand)]
+        command: ReviewRecoveryCommand,
     },
     /// Create the migration and runtime roles and the database named by the runtime file.
     Provision(registry_platform_provision::ProvisionArgs),
@@ -164,6 +172,38 @@ struct ServeArgs {
     /// Casework runtime executable for an unmanaged installation.
     #[arg(long, hide = true, env = "CASEWORK_BIN", value_name = "BINARY")]
     casework_bin: Option<PathBuf>,
+}
+#[derive(Debug, Subcommand)]
+enum ReviewRecoveryCommand {
+    /// Cancel one blocked review, so its producer can read `cancelled`.
+    ///
+    /// Use the migration role, the posture and package that are active, and a
+    /// writable audit journal. The review must be open and blocked. A review
+    /// that can continue is refused and nothing changes, also when it looks
+    /// blocked only because this runtime configuration has no
+    /// `contextProviders` entry for its provider. An operator cannot give a
+    /// review any other outcome.
+    ///
+    /// A producer the package no longer has under the same issuer and subject
+    /// cannot read the result. Put the old identity back until it has read it,
+    /// or the applicant files again there.
+    ///
+    /// The audit journal records the operator reference given here as a keyed
+    /// hash. It does not verify who ran the command.
+    CancelReview {
+        /// Runtime configuration file
+        #[arg(long, value_name = "FILE")]
+        runtime_config: PathBuf,
+        /// Declared posture: development or production. Unset means production.
+        #[arg(long = "posture", value_name = "POSTURE")]
+        posture: Option<String>,
+        /// Exact review request UUID, as `plan` lists it.
+        #[arg(long, value_name = "UUID")]
+        request_id: uuid::Uuid,
+        /// Change or ticket record identifier, such as OPS-1042 (1 to 64 ASCII letters, digits, and . _ : / # -, starting with a letter or a digit). Recorded only as a keyed hash.
+        #[arg(long, value_name = "REFERENCE", value_parser = parse_operator_reference)]
+        operator_reference: String,
+    },
 }
 #[derive(Debug, Subcommand)]
 enum GenerateCommand {
@@ -638,6 +678,7 @@ fn command_kind(command: &Command) -> CommandKind {
         Command::Doctor(_)
             | Command::Plan(_)
             | Command::Apply { .. }
+            | Command::ReviewRecovery { .. }
             | Command::Status(_)
             | Command::Api { .. }
             | Command::Connection { .. }
@@ -756,12 +797,19 @@ fn activation_failure(
 ) -> Option<(u8, Vec<registry_platform_yaml::Diagnostic>)> {
     use registry_casework::{ActivationError, StoreError};
     use registry_platform_yaml::Diagnostic;
+    if let Some(cancel) = error
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<registry_casework::CancelBlockedReviewError>())
+    {
+        return cancel_failure(cancel);
+    }
     if let Some(activation) = error
         .chain()
         .find_map(|cause| cause.downcast_ref::<ActivationError>())
     {
         let classified = match activation {
             ActivationError::Refused(refusals)=>Some((DOMAIN_REFUSAL_EXIT,refusals.iter().map(|refusal|report::operator_refusal_diagnostic(&refusal.code,&refusal.path,&refusal.message)).collect())),
+            ActivationError::OpenWorkBlocked{open_work,..}=>Some((DOMAIN_REFUSAL_EXIT,std::iter::once(Diagnostic::error("casework.activation.open-work-blocked","effects.openWork",activation.to_string(),format!("Run caseworkctl plan --runtime-config FILE to see what is blocked and how to resolve it. To block it and apply, run {}",error.downcast_ref::<project::ApplyCommand>().map_or("caseworkctl apply with --accept-blocked",|command|&command.0)))).chain(project::blocked_work_warnings(open_work)).collect())),
             ActivationError::Store(StoreError::AuditUnavailable)=>Some((OPERATIONAL_FAILURE_EXIT,vec![Diagnostic::error("casework.activation.audit-unavailable","runtime.yaml:/audit","The audit destination refused the activation request; the package was not applied.","Restore the audit destination, then apply again.")])),
             ActivationError::AppliedUnaudited{..}=>Some((OPERATIONAL_FAILURE_EXIT,vec![Diagnostic::error("casework.activation.applied-unaudited","runtime.yaml:/audit",activation.to_string(),"The package is active. Restore audit and confirm the activation with caseworkctl status --runtime-config FILE before taking another action.")])),
             ActivationError::Store(_)=>None,
@@ -783,6 +831,60 @@ fn activation_failure(
     }
     None
 }
+
+fn cancel_failure(
+    error: &registry_casework::CancelBlockedReviewError,
+) -> Option<(u8, Vec<registry_platform_yaml::Diagnostic>)> {
+    use registry_casework::{CancelBlockedReviewError as Cancel, ReviewRuntimeError, StoreError};
+    let (exit, code, path, action) = match error {
+        Cancel::OperatorReference => (
+            DOMAIN_REFUSAL_EXIT,
+            "operator-reference-invalid",
+            "--operator-reference",
+            "Pass the change or ticket record that approves the cancel.",
+        ),
+        Cancel::NotActive(_) => (
+            DOMAIN_REFUSAL_EXIT,
+            "package-not-active",
+            "runtime.yaml:/package",
+            "Use the runtime configuration and posture that are serving, then cancel again.",
+        ),
+        Cancel::NotFound => (
+            DOMAIN_REFUSAL_EXIT,
+            "review-not-found",
+            "--request-id",
+            "Take the request id from caseworkctl plan or caseworkctl doctor.",
+        ),
+        Cancel::Settled => (
+            DOMAIN_REFUSAL_EXIT,
+            "review-settled",
+            "--request-id",
+            "Nothing is left to do. The producer reads the recorded result.",
+        ),
+        Cancel::NotBlocked => (
+            DOMAIN_REFUSAL_EXIT,
+            "review-not-blocked",
+            "--request-id",
+            "Leave the review to its reviewers, or ask its producer to cancel it.",
+        ),
+        Cancel::Review(ReviewRuntimeError::Store(StoreError::AuditUnavailable)) => (
+            OPERATIONAL_FAILURE_EXIT,
+            "audit-unavailable",
+            "runtime.yaml:/audit",
+            "Restore the audit destination, then run the command again. It reports review-settled if the review was already cancelled.",
+        ),
+        Cancel::Review(_) => return None,
+    };
+    Some((
+        exit,
+        vec![registry_platform_yaml::Diagnostic::error(
+            format!("casework.review-recovery.{code}"),
+            path,
+            error.to_string(),
+            action,
+        )],
+    ))
+}
 #[cfg(test)]
 mod operator_tests;
 #[cfg(test)]
@@ -803,6 +905,9 @@ impl Command {
             | Self::Provider {
                 command:
                     ProviderCommand::Add { posture, .. } | ProviderCommand::Pair { posture, .. },
+            }
+            | Self::ReviewRecovery {
+                command: ReviewRecoveryCommand::CancelReview { posture, .. },
             }
             | Self::Generate {
                 command: GenerateCommand::IdentityFacts { posture, .. },
@@ -848,6 +953,9 @@ impl Command {
             Self::Plan(_) => "plan",
             Self::Status(_) => "status",
             Self::Apply { .. } => "apply",
+            Self::ReviewRecovery { command } => match command {
+                ReviewRecoveryCommand::CancelReview { .. } => "review-recovery-cancel-review",
+            },
             Self::Provision(_) => "provision",
             Self::Api { .. } => "api",
             Self::Connection { .. } => "connection",
@@ -994,13 +1102,26 @@ fn run(command: Command, posture: Option<DeclaredPosture>) -> Result<Value> {
             runtime_config,
             operator_reference,
             backup_reference,
+            accept_blocked,
             ..
         } => project::apply(
             &runtime_config,
-            operator_reference,
-            backup_reference,
+            registry_casework::ApplyRequest {
+                operator_reference,
+                backup_references: backup_reference,
+                accept_blocked,
+            },
             posture(),
         ),
+        Command::ReviewRecovery {
+            command:
+                ReviewRecoveryCommand::CancelReview {
+                    runtime_config,
+                    request_id,
+                    operator_reference,
+                    ..
+                },
+        } => project::cancel_review(&runtime_config, request_id, &operator_reference, posture()),
         Command::Provision(_) => unreachable!("provision writes its own report"),
         Command::Api { .. } | Command::Connection { .. } => {
             unreachable!("raw API commands bypass report dispatch")

@@ -308,6 +308,7 @@ fn candidate<'a>(
         package_digest: digest,
         project,
         providers,
+        completion_destinations: &[],
     }
 }
 
@@ -711,7 +712,7 @@ async fn the_same_operator_reference_in_two_activations_is_stored_under_differen
                 &candidate(&project, &digest(fill), &[]),
                 &ApplyRequest {
                     operator_reference: Some(reference.to_owned()),
-                    backup_references: Vec::new(),
+                    ..ApplyRequest::default()
                 },
             )
             .await

@@ -149,7 +149,8 @@ impl PostgresStore {
     /// The directory snapshot and grant invalidation are serialized with all
     /// directory mutations. Once invalidated, later re-eligibility cannot revive it.
     async fn review_task_grant_eligible(
-        transaction: &Transaction<'_>,
+        &self,
+        transaction: &deadpool_postgres::Transaction<'_>,
         actor: &ActorContext,
         task_id: Uuid,
         template: &TaskTemplate,
@@ -165,7 +166,7 @@ impl PostgresStore {
         let row = transaction
             .query_opt(
                 "SELECT t.request_id,t.revision,r.subject_source,r.subject_type,r.subject_id,
-                        r.subject_version,r.subject_digest,t.assignment_generation,r.policy_snapshot
+                        r.subject_version,r.subject_digest,t.assignment_generation
                  FROM casework_review_tasks t
                  JOIN casework_review_requests r ON r.request_id=t.request_id
                  JOIN casework_queue_service q ON q.queue_id=t.queue_id
@@ -196,13 +197,20 @@ impl PostgresStore {
             )
             .await?;
         let Some(row) = row else { return Ok(None) };
-        let pinned = crate::store::stored_policy(row.get(8))?;
-        pinned.verify().map_err(|_| StoreError::Corrupt)?;
+        // A grant acts for a held task, so it ends when the review is blocked.
+        let Some(pinned) = self
+            .continuing_review_policy(transaction, request_id)
+            .await?
+        else {
+            return Ok(None);
+        };
+        let policy_id = &pinned.identity.id;
+        let current = template_digest(&template.for_policy(policy_id)).ok();
         if !pinned
             .dependencies
             .task_templates
             .iter()
-            .any(|candidate| template_digest(candidate).ok() == template_digest(template).ok())
+            .any(|candidate| template_digest(&candidate.for_policy(policy_id)).ok() == current)
         {
             return Ok(None);
         }
@@ -236,7 +244,8 @@ impl PostgresStore {
             )
             .await?;
         let eligible = if template_active(&transaction, template).await? {
-            Self::review_task_grant_eligible(&transaction, actor, task_id, template, None).await?
+            self.review_task_grant_eligible(&transaction, actor, task_id, template, None)
+                .await?
         } else {
             None
         };
@@ -298,14 +307,8 @@ impl PostgresStore {
         }
         // The revision-agnostic eligibility call confirms the caller's current
         // authority without binding it to the retry's original revision.
-        let Some((eligible_request_id, revision, subject, assignment_generation)) =
-            Self::review_task_grant_eligible(
-                &transaction,
-                actor,
-                grant.task_id,
-                &grant.template,
-                None,
-            )
+        let Some((eligible_request_id, revision, subject, assignment_generation)) = self
+            .review_task_grant_eligible(&transaction, actor, grant.task_id, &grant.template, None)
             .await?
         else {
             return Err(StoreError::Forbidden(FailedCheck::AccessProfile));
@@ -546,23 +549,24 @@ impl PostgresStore {
             .await?;
         let eligible = Some(role) == configured_approver_role
             && template_active(&transaction, template).await?
-            && Self::review_task_grant_eligible(
-                &transaction,
-                &actor,
-                grant.task_id,
-                template,
-                if template.authorization_mode.is_immediate() {
-                    Some(grant.task_revision)
-                } else {
-                    None
-                },
-            )
-            .await?
-            .is_some_and(|(_, _, subject, generation)| {
-                subject == grant.subject
-                    && (template.authorization_mode.is_immediate()
-                        || grant.assignment_generation == Some(generation))
-            })
+            && self
+                .review_task_grant_eligible(
+                    &transaction,
+                    &actor,
+                    grant.task_id,
+                    template,
+                    if template.authorization_mode.is_immediate() {
+                        Some(grant.task_revision)
+                    } else {
+                        None
+                    },
+                )
+                .await?
+                .is_some_and(|(_, _, subject, generation)| {
+                    subject == grant.subject
+                        && (template.authorization_mode.is_immediate()
+                            || grant.assignment_generation == Some(generation))
+                })
             && template_digest(template)? == grant.template_digest;
         if !eligible {
             // The first eligibility invalidation is a loss of authority like

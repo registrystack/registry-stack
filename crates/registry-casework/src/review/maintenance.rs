@@ -36,7 +36,16 @@ impl CaseworkService {
         let mut verified = Vec::new();
         for task_id in stop.pending(candidates) {
             let record = self.store.review_request_for_task(task_id).await?;
-            let current = match &record.policy.context {
+            if !record
+                .block_reasons(&self.store.current_configuration()?)
+                .is_empty()
+            {
+                self.store
+                    .defer_review_clock_task(task_id, BLOCKED_CLOCK_RETRY)
+                    .await?;
+                continue;
+            }
+            let current = match record.context_policy()? {
                 ReviewContextPolicy::Submitted => true,
                 ReviewContextPolicy::CurrentSource { provider, contract } => {
                     let identity = ReviewContextIdentity {
@@ -45,9 +54,7 @@ impl CaseworkService {
                     };
                     match self.providers.get(provider) {
                         Some(provider) => tokio::time::timeout(
-                            Duration::from_millis(
-                                record.policy.dependencies.inbox.page_deadline_milliseconds,
-                            ),
+                            self.page_deadline(),
                             provider.service_status(&identity),
                         )
                         .await
@@ -61,7 +68,9 @@ impl CaseworkService {
             if current {
                 verified.push(task_id)
             } else {
-                self.store.defer_review_clock_task(task_id).await?;
+                self.store
+                    .defer_review_clock_task(task_id, SOURCE_CLOCK_RETRY)
+                    .await?;
             }
         }
         let applied = self
@@ -100,6 +109,7 @@ impl PostgresStore {
     pub(super) async fn defer_review_clock_task(
         &self,
         task_id: Uuid,
+        retry: Duration,
     ) -> Result<(), ReviewRuntimeError> {
         let mut audit = self.begin_background_audit().await?;
         let mut client = self.client().await?;
@@ -107,13 +117,13 @@ impl PostgresStore {
         let changed = transaction
             .execute(
                 "UPDATE casework_review_clock_occurrences
-                    SET next_action_at=transaction_timestamp()+interval '30 seconds',
+                    SET next_action_at=transaction_timestamp()+make_interval(secs=>$2),
                         updated_at=transaction_timestamp()
                   WHERE task_id=$1 AND scope='activity'
                     AND ((state='source-facts-missing'
                           AND (next_action_at IS NULL OR next_action_at<=now()))
                          OR (state='running' AND next_action_at<=now()))",
-                &[&task_id],
+                &[&task_id, &retry.as_secs_f64()],
             )
             .await?;
         if changed > 0 {

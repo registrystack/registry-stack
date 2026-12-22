@@ -910,6 +910,12 @@ impl RuntimeConfig {
             .map_or("", |identity| identity.database_id.as_str())
     }
 
+    /// The completion destinations this runtime can deliver to.
+    #[must_use]
+    pub fn completion_destination_ids(&self) -> Vec<String> {
+        self.destinations.hooks.keys().cloned().collect()
+    }
+
     /// Verify the package at `package.root` again and return its digest.
     pub fn package_digest(&self) -> Result<String, RuntimeConfigError> {
         Ok(self.load_package()?.digest)

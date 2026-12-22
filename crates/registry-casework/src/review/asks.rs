@@ -46,6 +46,7 @@ impl CaseworkService {
             .review_request_for_reviewer_task(actor, task_id)
             .await?;
         ensure_review_result_retained(&record)?;
+        record.ensure_continues(&self.store.current_configuration()?)?;
         let requested_forms = request
             .wants
             .iter()
@@ -256,8 +257,10 @@ impl PostgresStore {
         {
             return Err(ReviewRuntimeError::TaskNotHeld);
         }
+        record.ensure_continues(&self.current_configuration()?)?;
         let stage = record
             .policy
+            .closure()?
             .stages
             .get(usize::from(stage_index))
             .ok_or(ReviewRuntimeError::Corrupt)?;

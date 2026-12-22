@@ -368,6 +368,7 @@ KnownCaseworkProblemCode: TypeAlias = Literal[
     "review.ask-not-open",
     "review.ask-producer-unsupported",
     "review.ask-task-inactive",
+    "review.blocked",
     "review.distinct-approver-required", "review.initiator-excluded",
     "review.initiator-required",
     "review.query-too-broad",
@@ -755,13 +756,13 @@ class _ReviewTaskContextOptional(TypedDict, total=False):
     title: str
     resultConstraints: JsonObject
     asks: list[ReviewContextAsk]
+    policyClosure: ReviewPolicyClosure
 class ReviewTaskContext(_ReviewTaskContextOptional):
     taskId: Uuid
     requestId: Uuid
     subject: SubjectBinding
     requesterReference: str
     policy: PolicyBinding
-    policyClosure: ReviewPolicyClosure
     context: ReviewTaskContextData
     additionalForms: NotRequired[dict[str, str]]
     messages: NotRequired[JsonObject]
@@ -914,6 +915,7 @@ class ReviewPolicy(_ReviewPolicyOptional):
     retention: ReviewRetentionPolicy
     displaySchema: JsonValue
 class ReviewPolicyClosure(_ReviewPolicyOptional):
+    format: NotRequired[str]
     identity: PolicyBinding
     purpose: Literal["approval", "answer"]
     context: ReviewContextPolicy

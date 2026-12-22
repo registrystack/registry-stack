@@ -1169,6 +1169,7 @@ struct ActivationInputs {
     package: registry_casework::LoadedCaseworkPackage,
     resolver: SecretResolver,
     providers: Vec<std::sync::Arc<dyn registry_casework_core::ReviewContextProvider>>,
+    completion_destinations: Vec<String>,
 }
 
 impl ActivationInputs {
@@ -1191,6 +1192,7 @@ impl ActivationInputs {
         .context("building the Casework context providers")?;
         Ok(Self {
             posture: declared.posture,
+            completion_destinations: config.completion_destination_ids(),
             development: loaded.development,
             posture_report: loaded.posture,
             config,
@@ -1218,8 +1220,72 @@ impl ActivationInputs {
             package_digest: self.package.digest(),
             project: self.package.project(),
             providers,
+            completion_destinations: &self.completion_destinations,
         }
     }
+
+    /// The command that applies this package and blocks `blocked` items.
+    fn apply_command(&self, blocked: u64) -> ApplyCommand {
+        let posture = match self.posture {
+            Posture::Development => " --posture development",
+            Posture::Production => "",
+        };
+        ApplyCommand(format!(
+            "caseworkctl apply --runtime-config {}{posture} --accept-blocked {blocked}",
+            shell_quote(&self.runtime_config.display().to_string())
+        ))
+    }
+}
+
+/// A complete `caseworkctl apply` command. An apply that found more blocked
+/// work than it was given to accept carries it as error context.
+#[derive(Debug)]
+pub(super) struct ApplyCommand(pub(super) String);
+
+impl std::fmt::Display for ApplyCommand {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+/// Quote unless every character is known to be literal to a POSIX shell.
+fn shell_quote(value: &str) -> String {
+    let safe = !value.is_empty()
+        && value.chars().all(|character| {
+            character.is_ascii_alphanumeric() || ['_', '.', '/', ':', '@', '-'].contains(&character)
+        });
+    if safe {
+        return value.to_owned();
+    }
+    format!("'{}'", value.replace('\'', r"'\''"))
+}
+
+/// One warning per group of blocked work, each with its exit. A group that
+/// only this runtime configuration blocks has a code of its own, so its count
+/// is not mistaken for what the package does.
+pub(super) fn blocked_work_warnings(open_work: &registry_casework::OpenWork) -> Vec<Diagnostic> {
+    open_work
+        .blocked_groups()
+        .into_iter()
+        .map(|group| {
+            let (code, path) = if group.missing_binding {
+                (
+                    "casework.open-work.context-provider-unbound",
+                    "runtime.yaml:/contextProviders",
+                )
+            } else {
+                ("casework.open-work.blocked", "effects.openWork")
+            };
+            Diagnostic::warning(code, path, group.blocked, group.exit)
+        })
+        .collect()
+}
+
+fn planned_warnings(plan: &registry_casework::ActivationPlan) -> Vec<Diagnostic> {
+    plan.effects
+        .iter()
+        .flat_map(|effects| blocked_work_warnings(&effects.open_work))
+        .collect()
 }
 
 /// Merge a serialized activation value into a report that already names
@@ -1269,14 +1335,22 @@ pub(super) fn plan(runtime_config: &Path, declared: DeclaredPosture) -> Result<V
     });
     if refused {
         report["diagnostics"] = serde_json::to_value(&plan.refusals)?;
+    } else {
+        report["diagnostics"] = serde_json::to_value(planned_warnings(&plan))?;
+        let blocked = plan
+            .effects
+            .as_ref()
+            .map_or(0, |effects| effects.open_work.blocked());
+        if blocked > 0 && plan.changes_pending {
+            report["applyCommand"] = inputs.apply_command(blocked).0.into();
+        }
     }
     activation_report(report, plan)
 }
 
 pub(super) fn apply(
     runtime_config: &Path,
-    operator_reference: Option<String>,
-    backup_references: Vec<String>,
+    request: registry_casework::ApplyRequest,
     declared: DeclaredPosture,
 ) -> Result<Value> {
     let inputs = ActivationInputs::load(runtime_config, declared)?;
@@ -1310,14 +1384,20 @@ pub(super) fn apply(
         declared.posture,
     )?;
     let applied = runtime
-        .block_on(store.apply_activation(
-            &runtime_user,
-            &candidate,
-            &registry_casework::ApplyRequest {
-                operator_reference,
-                backup_references,
-            },
-        ))
+        .block_on(store.apply_activation(&runtime_user, &candidate, &request))
+        .map_err(|error| {
+            let command = match &error {
+                registry_casework::ActivationError::OpenWorkBlocked { open_work, .. } => {
+                    Some(inputs.apply_command(open_work.blocked()))
+                }
+                _ => None,
+            };
+            let error = anyhow::Error::new(error);
+            match command {
+                Some(command) => error.context(command),
+                None => error,
+            }
+        })
         .context("applying the Casework package")?;
     let role_mode = applied.activation.role_mode;
     let report = activation_report(
@@ -1325,6 +1405,7 @@ pub(super) fn apply(
             "ok": true,
             "command": "apply",
             "runtimeConfig": inputs.runtime_config,
+            "diagnostics": blocked_work_warnings(&applied.effects.open_work),
             "schemaVersionsApplied": applied.schema_versions_applied,
             "effects": applied.effects,
             "singleRoleStatement": single_role_statement(Some(role_mode)),
@@ -1332,6 +1413,46 @@ pub(super) fn apply(
         applied.activation,
     )?;
     Ok(report)
+}
+
+/// Cancel one blocked review for a named operator.
+pub(super) fn cancel_review(
+    runtime_config: &Path,
+    request_id: uuid::Uuid,
+    operator_reference: &str,
+    declared: DeclaredPosture,
+) -> Result<Value> {
+    let inputs = ActivationInputs::load(runtime_config, declared)?;
+    let providers = inputs.provider_refs();
+    let runtime = async_runtime()?;
+    let store = PostgresStore::connect_migration(
+        &inputs.config.database.as_database_config(),
+        &inputs.resolver,
+        inputs.development.as_ref(),
+    )
+    .context("the Casework migration database configuration is invalid")?;
+    let store = with_operator_audit(
+        store,
+        &inputs.config,
+        &inputs.resolver,
+        &runtime,
+        declared.posture,
+    )?;
+    let cancelled = runtime
+        .block_on(store.cancel_blocked_review(
+            &inputs.candidate(&providers),
+            request_id,
+            operator_reference,
+        ))
+        .context("cancelling the blocked review")?;
+    activation_report(
+        json!({
+            "ok": true,
+            "command": "review-recovery-cancel-review",
+            "runtimeConfig": inputs.runtime_config,
+        }),
+        cancelled,
+    )
 }
 
 pub(super) fn status(runtime_config: &Path, declared: DeclaredPosture) -> Result<Value> {
@@ -1492,10 +1613,53 @@ pub(super) fn doctor(path: &Path, declared: DeclaredPosture) -> Result<Value> {
             "Add eligible reviewers to the serving team or review the stage's requiredApprovals.",
         )
     }));
+    diagnostics.extend(planned_warnings(&plan));
 
     Ok(
         json!({"ok":plan.refusals.is_empty(),"diagnostics":diagnostics,"command":"doctor","runtimeConfig":path,"packageDigest":inputs.package.digest(),"activation":plan,"checks":{"configuration":"ready","package":"ready","database":"ready","audit":"ready"}}),
     )
+}
+
+#[cfg(test)]
+mod blocked_work_warning_tests {
+    use super::*;
+    use registry_casework::{BlockedReviews, OpenReviews, OpenWork};
+
+    #[test]
+    fn a_missing_provider_binding_is_a_warning_of_its_own_beside_the_count() {
+        let group = |reason: &str, missing_binding| BlockedReviews {
+            policy: "correction".into(),
+            version: "1".into(),
+            reviews: 3,
+            oldest_at: Default::default(),
+            reasons: vec![reason.into()],
+            exit: "do this".into(),
+            request_ids: Vec::new(),
+            missing_binding,
+        };
+        let warnings = blocked_work_warnings(&OpenWork {
+            reviews: OpenReviews {
+                blocked: 6,
+                blocked_by: vec![group("queue gone", false), group("no entry", true)],
+                ..OpenReviews::default()
+            },
+            ..OpenWork::default()
+        });
+        assert_eq!(
+            warnings
+                .iter()
+                .map(|warning| (warning.code.as_str(), warning.path.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                ("casework.open-work.blocked", "effects.openWork"),
+                (
+                    "casework.open-work.context-provider-unbound",
+                    "runtime.yaml:/contextProviders"
+                ),
+            ]
+        );
+        assert!(warnings[1].message.starts_with("3 open review(s)"));
+    }
 }
 
 #[cfg(test)]

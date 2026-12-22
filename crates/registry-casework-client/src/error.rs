@@ -83,6 +83,7 @@ pub enum CaseworkProblemCode {
     ReviewAskNotOpen,
     ReviewAskProducerUnsupported,
     ReviewAskTaskInactive,
+    ReviewBlocked,
     ReviewDistinctApproverRequired,
     ReviewInitiatorExcluded,
     ReviewInitiatorRequired,
@@ -108,7 +109,7 @@ impl CaseworkProblemCode {
     ///
     /// `Unknown` is absent: it carries whatever a newer Casework service
     /// answered, so it names no registered code.
-    pub const ALL: [Self; 51] = [
+    pub const ALL: [Self; 52] = [
         Self::AbsenceCoverCycle,
         Self::AbsenceInvalidPeriod,
         Self::AbsenceOverlap,
@@ -144,6 +145,7 @@ impl CaseworkProblemCode {
         Self::ReviewAskNotOpen,
         Self::ReviewAskProducerUnsupported,
         Self::ReviewAskTaskInactive,
+        Self::ReviewBlocked,
         Self::ReviewDistinctApproverRequired,
         Self::ReviewInitiatorExcluded,
         Self::ReviewInitiatorRequired,
@@ -203,6 +205,7 @@ impl CaseworkProblemCode {
             Self::ReviewAskNotOpen => "review.ask-not-open",
             Self::ReviewAskProducerUnsupported => "review.ask-producer-unsupported",
             Self::ReviewAskTaskInactive => "review.ask-task-inactive",
+            Self::ReviewBlocked => "review.blocked",
             Self::ReviewDistinctApproverRequired => "review.distinct-approver-required",
             Self::ReviewInitiatorExcluded => REVIEW_INITIATOR_EXCLUDED_PROBLEM,
             Self::ReviewInitiatorRequired => REVIEW_INITIATOR_REQUIRED_PROBLEM,
@@ -260,6 +263,7 @@ impl CaseworkProblemCode {
             "review.ask-not-open" => Self::ReviewAskNotOpen,
             "review.ask-producer-unsupported" => Self::ReviewAskProducerUnsupported,
             "review.ask-task-inactive" => Self::ReviewAskTaskInactive,
+            "review.blocked" => Self::ReviewBlocked,
             "review.distinct-approver-required" => Self::ReviewDistinctApproverRequired,
             REVIEW_INITIATOR_EXCLUDED_PROBLEM => Self::ReviewInitiatorExcluded,
             REVIEW_INITIATOR_REQUIRED_PROBLEM => Self::ReviewInitiatorRequired,
@@ -342,6 +346,7 @@ impl CaseworkProblemCode {
             | Self::ReviewAskNotOpen
             | Self::ReviewAskProducerUnsupported
             | Self::ReviewAskTaskInactive
+            | Self::ReviewBlocked
             | Self::ReviewPolicyMismatch
             | Self::ReviewSubmissionConflict
             | Self::ReviewTaskNotHeld => 409,
@@ -495,6 +500,10 @@ impl CaseworkProblemCode {
             Self::ReviewAskTaskInactive => (
                 "Review ask task inactive",
                 "Ask from a task at the active stage of a request that is still under review.",
+            ),
+            Self::ReviewBlocked => (
+                "Review blocked",
+                "This review cannot continue under the current configuration. An operator restores what it needs or cancels it.",
             ),
             Self::ReviewDistinctApproverRequired => ("Distinct approver required", "Each approval in this stage must be supplied by a different reviewer."),
             Self::ReviewInitiatorExcluded => (
@@ -1187,6 +1196,13 @@ mod tests {
                 409,
                 "Review ask task inactive",
                 "Ask from a task at the active stage of a request that is still under review.",
+            ),
+            (
+                "review.blocked",
+                CaseworkProblemCode::ReviewBlocked,
+                409,
+                "Review blocked",
+                "This review cannot continue under the current configuration. An operator restores what it needs or cancels it.",
             ),
             (
                 "review.task-not-held",

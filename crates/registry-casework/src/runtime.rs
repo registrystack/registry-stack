@@ -244,57 +244,6 @@ fn completion_failure_diagnostic(destination: &str, attempt: i32, disposition: D
     }
 }
 
-async fn validate_retained_completion_destinations(
-    store: &PostgresStore,
-    configured: &BTreeMap<String, UrlHookDestinationConfig>,
-) -> Result<(), RuntimeError> {
-    let client = store.client().await?;
-    let retained = client
-        .query(
-            "SELECT DISTINCT destination_id
-               FROM casework_review_completion_outbox
-              WHERE state IN ('pending','leased')
-                AND retained_until>transaction_timestamp()",
-            &[],
-        )
-        .await
-        .map_err(crate::StoreError::Postgres)?;
-    if retained
-        .iter()
-        .map(|row| row.get::<_, String>(0))
-        .any(|destination| !configured.contains_key(&destination))
-    {
-        return Err(RuntimeError::CompletionConfiguration);
-    }
-    Ok(())
-}
-
-#[cfg(feature = "postgres-test")]
-#[doc(hidden)]
-pub async fn validate_retained_completion_destinations_for_test(
-    store: &PostgresStore,
-    destination_ids: &[&str],
-) -> Result<(), RuntimeError> {
-    let configured = destination_ids
-        .iter()
-        .map(|id| {
-            (
-                (*id).to_owned(),
-                UrlHookDestinationConfig {
-                    url: registry_platform_yaml::Url::new("http://127.0.0.1/completion").unwrap(),
-                    transport: None,
-                    allowed_private_cidrs: Default::default(),
-                    hmac_sha256_key_ref: SecretReference::parse("secret:env/TEST").unwrap(),
-                    previous_hmac_sha256_key_ref: None,
-                    attempt_timeout_milliseconds: 1_000,
-                    maximum_attempts: 1,
-                },
-            )
-        })
-        .collect();
-    validate_retained_completion_destinations(store, &configured).await
-}
-
 #[cfg(feature = "postgres-test")]
 fn test_completion_targets(
     destination_id: &str,
@@ -644,24 +593,22 @@ pub async fn check_activation(
     Ok(role_mode)
 }
 
-/// Refuse to serve a package that strands in-flight work pinned under an
-/// earlier package.
-/// `apply` makes the same comparison, but a process still serving the
-/// earlier package may admit work between that apply and this start, so the
-/// runtime repeats it read-only before it serves.
-pub async fn check_pinned_work(
+/// Say in the log which open work the configured package blocks. The other
+/// work continues, so this never refuses to serve. A process still serving
+/// the earlier package may have accepted work after `apply` counted it.
+pub async fn report_open_work(
     store: &PostgresStore,
     project: &registry_casework_core::CaseworkProject,
     providers: &[&dyn ReviewContextProvider],
-    package_digest: &str,
-) -> Result<(), RuntimeError> {
-    let conflicts = crate::stranded_pinned_work(store, project, providers).await?;
-    match crate::pinned_work_verdict(&conflicts, package_digest) {
-        crate::PinnedWorkVerdict::Clear => Ok(()),
-        crate::PinnedWorkVerdict::Refused => Err(RuntimeError::StrandedPinnedWork(
-            crate::stranded_work_refusal(&conflicts, package_digest),
-        )),
+    completion_destinations: &[String],
+) -> Result<crate::OpenWork, RuntimeError> {
+    let open_work = store
+        .open_work(project, providers, completion_destinations)
+        .await?;
+    for group in open_work.blocked_groups() {
+        tracing::warn!("{}. To resolve: {}", group.blocked, group.exit);
     }
+    Ok(open_work)
 }
 
 pub async fn serve_from_path(
@@ -721,7 +668,6 @@ pub async fn serve_from_path_until(
     )?
     .with_audit(audit.clone());
     store.ready().await?;
-    validate_retained_completion_destinations(&store, &config.destinations.hooks).await?;
 
     let providers = build_context_providers(&config, &package, &secrets, declared.posture)?;
     let provider_refs = providers
@@ -735,7 +681,13 @@ pub async fn serve_from_path_until(
         declared.posture,
     )
     .await?;
-    check_pinned_work(&store, project, &provider_refs, &package_digest).await?;
+    report_open_work(
+        &store,
+        project,
+        &provider_refs,
+        &config.completion_destination_ids(),
+    )
+    .await?;
     if role_mode == crate::RoleMode::Single {
         tracing::warn!(
             role_mode = role_mode.as_str(),
@@ -2076,8 +2028,6 @@ pub enum RuntimeError {
         "the active Casework package in this database is {active}, not the configured package {configured}; run `caseworkctl plan --runtime-config FILE` then `caseworkctl apply --runtime-config FILE`"
     )]
     PackageNotActive { active: String, configured: String },
-    #[error("{0}")]
-    StrandedPinnedWork(String),
     /// `fix` names what to do: reassign the objects, revoke the privileges,
     /// or drop the triggers that give the runtime role that authority, or,
     /// when a privilege apply issues or revokes gives it, rerun apply.
@@ -2098,8 +2048,6 @@ pub enum RuntimeError {
     AuditSecret(String),
     #[error("the Casework audit destination could not be opened: {0}")]
     AuditDestination(String),
-    #[error("the Casework review completion destination configuration is invalid")]
-    CompletionConfiguration,
     #[error(transparent)]
     CompletionKey(#[from] CompletionKeyError),
     #[error("the CASEWORK_LOG level is invalid; it must be one of error, warn, or info")]

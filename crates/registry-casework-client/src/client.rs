@@ -2166,12 +2166,14 @@ fn require_review_task_context(
     complete: CaseworkComplete<ReviewTaskContext>,
     expected_task_id: Uuid,
 ) -> Result<CaseworkComplete<ReviewTaskContext>, CaseworkClientError> {
-    let snapshot = &complete.value.policy_closure;
-    if snapshot.verify().is_err()
-        || complete.value.task_id != expected_task_id
-        || snapshot.identity.id != complete.value.policy.id
-        || snapshot.identity.version != complete.value.policy.version
-        || snapshot.identity.digest != complete.value.policy.digest
+    if complete.value.task_id != expected_task_id
+        || complete
+            .value
+            .policy_closure
+            .as_ref()
+            .is_some_and(|closure| {
+                closure.verify().is_err() || closure.binding() != complete.value.policy
+            })
         || !review_task_context_matches_policy(&complete.value)
         || complete.value.asks.iter().any(|ask| {
             ask.answer.as_ref().is_some_and(|answer| {
@@ -2428,10 +2430,15 @@ impl ReviewTaskTransition {
 /// superseded projection. A binding reported current must carry that same
 /// pinned occurrence's projection: version and integrity match the caller's
 /// subject binding, and the display satisfies the policy's display schema.
+/// A settled review whose policy the service cannot read comes without its
+/// closure, and only its submitted snapshot can still be shown.
 fn review_task_context_matches_policy(value: &ReviewTaskContext) -> bool {
-    match (&value.context, &value.policy_closure.context) {
+    let Some(policy) = &value.policy_closure else {
+        return matches!(value.context, ReviewTaskContextData::Submitted { .. });
+    };
+    match (&value.context, &policy.context) {
         (ReviewTaskContextData::Submitted { snapshot }, ReviewContextPolicy::Submitted) => {
-            value.policy_closure.validate_display(snapshot).is_ok()
+            policy.validate_display(snapshot).is_ok()
         }
         (
             ReviewTaskContextData::CurrentSource {
@@ -2449,9 +2456,8 @@ fn review_task_context_matches_policy(value: &ReviewTaskContext) -> bool {
                 }),
             ) => {
                 binding == &value.subject
-                    && serde_json::to_value(display).is_ok_and(|display| {
-                        value.policy_closure.validate_display(&display).is_ok()
-                    })
+                    && serde_json::to_value(display)
+                        .is_ok_and(|display| policy.validate_display(&display).is_ok())
             }
             _ => false,
         },

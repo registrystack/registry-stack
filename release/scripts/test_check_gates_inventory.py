@@ -942,7 +942,12 @@ class GateInventoryTest(unittest.TestCase):
                 "Casework operator schema-newer refusal",
             ),
             (
-                "grep -q 'test result: ok\\. 1 passed' \"${RUNNER_TEMP}/caseworkctl-apply.log\"",
+                "operator_tests::blocked_reviews_are_planned_accepted_and_cancelled_by_an_operator",
+                "operator_tests::blocked_reviews_disabled",
+                "Casework operator accepting and cancelling blocked reviews",
+            ),
+            (
+                "grep -q 'test result: ok\\. 2 passed' \"${RUNNER_TEMP}/caseworkctl-apply.log\"",
                 "true # Casework operator assertion disabled",
                 "Casework operator refusal result assertion",
             ),

@@ -374,8 +374,12 @@ REQUIRED_GATES: tuple[tuple[str, str], ...] = (
         "operator_tests::apply_reports_a_schema_newer_than_this_binary_with_its_own_refusal",
     ),
     (
+        "Casework operator accepting and cancelling blocked reviews",
+        "operator_tests::blocked_reviews_are_planned_accepted_and_cancelled_by_an_operator",
+    ),
+    (
         "Casework operator refusal result assertion",
-        r"grep -q 'test result: ok\. 1 passed' "
+        r"grep -q 'test result: ok\. 2 passed' "
         '"${RUNNER_TEMP}/caseworkctl-apply.log"',
     ),
     (

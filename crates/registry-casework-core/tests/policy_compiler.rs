@@ -475,10 +475,7 @@ fn presentation_changes_preserve_behavior_binding_and_closure_keeps_them() {
     renamed["queues"]["reviews"]["label"] = json!("Decision queue");
     renamed["teams"]["review-team"]["label"] = json!("Decision team");
     renamed["reviewPolicies"]["notice-review"]["outcomes"]["approved"]["label"] = json!("Accept");
-    let profile = renamed["accessProfiles"]
-        .as_object()
-        .and_then(|profiles| profiles.keys().next().cloned())
-        .expect("an access profile");
+    let profile = "reviewer".to_owned();
     renamed["accessProfiles"][&profile]["label"] = json!("Reviewer access");
     renamed["accessProfiles"][&profile]["description"] = json!("Who may decide notices");
     renamed["contextProviders"]["notice-context"]["description"] =
@@ -1211,4 +1208,232 @@ fn programmatic_inbox_check_enforces_continuation_and_coupled_bounds() {
         item.code == "casework.inbox.inconsistent-bounds"
             && item.pointer == "/inbox/maximumSourceReads"
     }));
+}
+
+/// A closure as the v0.60.0 release stored it: its compiled closure, as
+/// PostgreSQL `jsonb` returns it. Stored once and never regenerated.
+const RELEASED_CLOSURE: &str = include_str!(
+    "../../registry-casework/tests/fixtures/v0.60.0-stored-closure/policy-snapshot.json"
+);
+
+fn released_closure() -> Value {
+    serde_json::from_str(RELEASED_CLOSURE).unwrap()
+}
+
+#[test]
+fn a_closure_the_previous_release_stored_reads_under_its_recorded_digest() {
+    let document = released_closure();
+    assert!(document.get("format").is_none());
+    // The document holds what jsonb respells: a decimal, a number written
+    // with an exponent and text outside ASCII.
+    assert!(RELEASED_CLOSURE.contains(r#""maximum": 1500"#));
+    assert!(RELEASED_CLOSURE.contains("Résumé"));
+    let closure = ReviewPolicyClosure::from_stored(&document).unwrap();
+    assert_eq!(closure.format, ReviewPolicyClosureFormat::V1);
+    assert_eq!(closure.stages.len(), 2);
+    assert!(closure.stages[0].exclude_initiator);
+    assert_eq!(
+        json!(closure.identity.digest),
+        document["identity"]["digest"]
+    );
+    closure.verify().unwrap();
+}
+
+#[test]
+fn an_unknown_member_anywhere_in_a_stored_closure_is_refused_by_name() {
+    fn visit(value: &Value, at: &mut Vec<String>, found: &mut Vec<Vec<String>>) {
+        // Schemas and maps keyed by an authored name are the only open objects.
+        const OPEN: [&str; 6] = [
+            "displaySchema",
+            "resultSchema",
+            "fields",
+            "subjects",
+            "serviceProfiles",
+            "disclosures",
+        ];
+        match value {
+            Value::Object(members) => {
+                found.push(at.clone());
+                for (name, member) in members {
+                    if !OPEN.contains(&name.as_str()) {
+                        at.push(name.clone());
+                        visit(member, at, found);
+                        at.pop();
+                    }
+                }
+            }
+            Value::Array(items) => {
+                for (index, item) in items.iter().enumerate() {
+                    at.push(index.to_string());
+                    visit(item, at, found);
+                    at.pop();
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut value = source_value();
+    value["reviewPolicies"]["notice-review"]["routing"] = json!([{"id":"north","because":"Review north notices locally","when":{"fields":{"region":{"equals":"north"}}},"queue":"north"}]);
+    value["contextProviders"]["notice-context"]["capabilities"] = json!([
+        "human-display",
+        "service-status",
+        "routing-context",
+        "task-grant-context"
+    ]);
+    value["contextProviders"]["notice-context"]["serviceProfiles"] = json!({"service-status":"status-reader","routing-context":"routing-reader","task-grant-context":"grant-reader"});
+    value["calendars"] = json!({"office":{"timezone":"UTC","workingWeekdays":["monday"],"holidaySet":"office-holidays"}});
+    value["clocks"]["overdue"] = json!({"type":"stage","anchor":{"type":"stage-entered"},"calendar":"office","after":{"workingDays":2},"dueTime":"17:00","atRisk":{"before":{"workingDays":1}},"reminders":{"soon":{"before":{"workingDays":1}}},"steps":[{"id":"overdue","because":"Escalate an overdue review","at":"due","action":{"reassign":{"queue":"north"}}}]});
+    value["reviewPolicies"]["notice-review"]["clocks"] = json!(["decision-due", "overdue"]);
+    value["reviewPolicies"]["notice-review"]["stages"][0]["asks"] =
+        json!({"answerWithin": {"hours": 72}, "pauseClocks": true});
+    value["taskTemplates"] = templates(&task_template());
+    value["trustedProducers"]["notice-service"]["readsAsks"] = json!(true);
+    value["trustedProducers"]["notice-service"]["completion"] =
+        json!({"destinationId":"notices","recipientBinding":"notice-service"});
+    let current = serde_json::to_value(decode(value).compile_policy("notice-review").unwrap());
+    for document in [released_closure(), current.unwrap()] {
+        ReviewPolicyClosure::from_stored(&document).unwrap();
+        let mut objects = Vec::new();
+        visit(&document, &mut Vec::new(), &mut objects);
+        assert!(objects.len() > 12, "{objects:?}");
+        for path in objects {
+            let mut changed = document.clone();
+            let mut target = &mut changed;
+            for step in &path {
+                target = match step.parse::<usize>() {
+                    Ok(index) => &mut target[index],
+                    Err(_) => &mut target[step.as_str()],
+                };
+            }
+            target["requireSecondOffice"] = json!(true);
+            match ReviewPolicyClosure::from_stored(&changed) {
+                Err(StoredClosureError::Unreadable(_)) => {}
+                other => panic!("an unknown member under {path:?} was not refused: {other:?}"),
+            }
+        }
+    }
+    let mut document = released_closure();
+    document["stages"][0]["requireSecondOffice"] = json!(true);
+    assert_eq!(
+        ReviewPolicyClosure::from_stored(&document)
+            .unwrap_err()
+            .to_string(),
+        "its stored policy holds something this release does not read: unknown field `requireSecondOffice`"
+    );
+}
+
+#[test]
+fn an_unknown_or_relabelled_stored_form_is_refused() {
+    let current = serde_json::to_value(
+        decode(project_value())
+            .compile_policy("notice-review")
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(current["format"], "registry-casework-review-policy/v2");
+    let mut later = current.clone();
+    later["format"] = json!("registry-casework-review-policy/v999");
+    assert_eq!(
+        ReviewPolicyClosure::from_stored(&later)
+            .unwrap_err()
+            .to_string(),
+        "its stored policy uses the format registry-casework-review-policy/v999, which this release does not read"
+    );
+    let mut unnamed = current;
+    unnamed.as_object_mut().unwrap().remove("format");
+    assert_eq!(
+        ReviewPolicyClosure::from_stored(&unnamed),
+        Err(StoredClosureError::DigestMismatch)
+    );
+}
+
+#[test]
+fn configuration_a_policy_does_not_use_leaves_its_digest_alone() {
+    let before = decode(project_value())
+        .compile_policy("notice-review")
+        .unwrap();
+    let digest = |value: Value| {
+        decode(value)
+            .compile_policy("notice-review")
+            .unwrap()
+            .identity
+            .digest
+    };
+    let mut queue = project_value();
+    queue["queues"]["archive"] = json!({"label":"Archive"});
+    queue["teams"]["review-team"]["serves"] = json!(["reviews", "north", "archive"]);
+    queue["teams"]["archive-team"] = json!({"label":"Archive team","serves":["archive"],"memberProfiles":["archivist"],"supervisorProfiles":["supervisor"]});
+    queue["accessProfiles"]["archivist"] = json!({"actsAs":"staff","principalClaim":"principal","requiredScopes":["casework:archive"]});
+    assert_eq!(digest(queue), before.identity.digest);
+    let mut inbox = project_value();
+    inbox["inbox"] = json!({"defaultPageSize": 7});
+    assert_eq!(digest(inbox), before.identity.digest);
+    let mut policy = project_value();
+    let mut other = policy["reviewPolicies"]["notice-review"].clone();
+    other["version"] = json!("9");
+    policy["reviewPolicies"]["other-review"] = other;
+    policy["trustedProducers"]["notice-service"]["reviewPolicies"] =
+        json!(["notice-review", "other-review"]);
+    assert_eq!(digest(policy), before.identity.digest);
+}
+
+#[test]
+fn everything_that_decides_who_may_approve_moves_the_digest() {
+    let mut original = project_value();
+    original["accessProfiles"]["second-reviewer"] =
+        json!({"actsAs":"staff","principalClaim":"principal","requiredScopes":["casework:second"]});
+    let digest = |value: Value| {
+        decode(value)
+            .compile_policy("notice-review")
+            .unwrap()
+            .identity
+            .digest
+    };
+    let before = digest(original.clone());
+    let stage = "/reviewPolicies/notice-review/stages/0";
+    for (pointer, member, changed) in [
+        (stage, "requiredApprovals", json!(1)),
+        (stage, "excludeInitiator", json!(false)),
+        (stage, "excludePreviousStageReviewers", json!(true)),
+        (stage, "decidingProfiles", json!(["second-reviewer"])),
+        (stage, "queue", json!("north")),
+        (stage, "negativeDecisions", json!("settle")),
+        (
+            "/accessProfiles/reviewer",
+            "requiredScopes",
+            json!(["casework:other"]),
+        ),
+        (
+            "/teams/review-team",
+            "memberProfiles",
+            json!(["reviewer", "second-reviewer"]),
+        ),
+        (
+            "/trustedProducers/notice-service",
+            "trustedInitiatorIssuer",
+            json!("https://other.example"),
+        ),
+        (
+            "/trustedProducers/notice-service",
+            "subject",
+            json!("another-service"),
+        ),
+    ] {
+        let mut value = original.clone();
+        value.pointer_mut(pointer).unwrap()[member] = changed.clone();
+        if member == "negativeDecisions" {
+            // `settle` is the default, so this one member must not move it.
+            assert_eq!(digest(value), before, "{member}");
+        } else {
+            assert_ne!(digest(value), before, "{pointer}/{member}");
+        }
+    }
+    // Every person profile shares one principal claim, so it changes for all.
+    let mut claim = original.clone();
+    for profile in ["reviewer", "supervisor", "administrator", "second-reviewer"] {
+        claim["accessProfiles"][profile]["principalClaim"] = json!("person_id");
+    }
+    claim["trustedProducers"]["notice-service"]["trustedInitiatorPrincipalClaim"] =
+        json!("person_id");
+    assert_ne!(digest(claim), before);
 }

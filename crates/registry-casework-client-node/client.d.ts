@@ -160,6 +160,7 @@ export type KnownCaseworkProblemCode =
   | 'review.ask-not-open'
   | 'review.ask-producer-unsupported'
   | 'review.ask-task-inactive'
+  | 'review.blocked'
   | 'review.initiator-excluded'
   | 'review.initiator-required'
   | 'review.query-too-broad'
@@ -438,7 +439,8 @@ export interface ReviewTaskContext {
   requesterReference: string
   title?: string
   policy: PolicyBinding
-  policyClosure: ReviewPolicyClosure
+  /** Absent on a settled review whose stored policy this service can no longer run. */
+  policyClosure?: ReviewPolicyClosure
   resultConstraints?: JsonObject
   context: ReviewTaskContextData
   asks?: ReadonlyArray<ReviewContextAsk>
@@ -486,6 +488,8 @@ export type ReviewContextCapability = 'human-display' | 'service-status' | 'task
 export interface ReviewContextProviderPolicy { id: string; capabilities: ReadonlyArray<ReviewContextCapability>; sourceNamespace: string; deploymentRef: string; serviceProfiles?: Partial<Record<ReviewContextCapability, string>> }
 export interface ReviewPolicy { id: string; label?: string; version: string; purpose: 'approval' | 'answer'; resubmission?: 'first-stage' | 'resume-at-returning-stage'; correctable?: ReadonlyArray<string>; context: ReviewContextPolicy; routing?: ReadonlyArray<RoutingRule>; stages: ReadonlyArray<ReviewStagePolicy>; clocks?: ReadonlyArray<string>; retention: ReviewRetentionPolicy; displaySchema: JsonValue; resultSchema?: JsonValue; outcomes?: ReadonlyArray<{ id: string; label: string; settlement: 'approved' | 'rejected' | 'changes-requested' | 'answered'; reasonRequired: boolean; publicReason: 'required' | 'optional' | 'none'; resultRequired?: boolean }> }
 export interface ReviewPolicyClosure {
+  /** The form the closure is stored in. Absent names the first form. */
+  format?: string
   resubmission?: 'first-stage' | 'resume-at-returning-stage'
   correctable?: ReadonlyArray<string>
   identity: PolicyBinding
