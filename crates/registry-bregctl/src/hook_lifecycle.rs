@@ -84,6 +84,9 @@ pub(crate) struct HookListItem {
     pub replay_eligible: bool,
     pub discard_eligible: bool,
     pub binding_active: bool,
+    /// Why the worker holds an unfinished delivery instead of sending it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub blocked_reason: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dead_letter_reason: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -483,6 +486,7 @@ fn list_item(status: HookDeliveryStatus) -> HookListItem {
         replay_eligible: status.replay_eligible,
         discard_eligible: status.discard_eligible,
         binding_active: status.binding_active,
+        blocked_reason: status.blocked_reason.map(|reason| reason.as_str()),
         dead_letter_reason: status.dead_letter_reason.map(|reason| reason.as_str()),
         proposal_code: status.proposal_code,
         proposal_summary: status.proposal_summary.filter(|_| package_unavailable),
@@ -984,6 +988,14 @@ mod tests {
         assert!(!item.replay_eligible);
         assert!(item.discard_eligible);
         assert_eq!(item.proposal_summary, status.proposal_summary);
+        assert_eq!(item.blocked_reason, None);
+        status.state = HookDeliveryStatusKind::Pending;
+        status.binding_active = false;
+        status.blocked_reason = Some(HookDeliveryFailureReason::DestinationBindingRefused);
+        assert_eq!(
+            serde_json::to_value(list_item(status.clone())).unwrap()["blockedReason"],
+            "destination-binding-refused"
+        );
         status.proposal_code = Some("hook.proposal.document-refused".to_owned());
         status.proposal_summary = Some("handler-authored-value-canary".to_owned());
         let encoded = serde_json::to_string(&list_item(status)).unwrap();

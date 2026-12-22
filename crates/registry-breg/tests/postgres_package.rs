@@ -82,7 +82,7 @@ use registry_breg::postgres::{
     begin_record_transaction, install_compiled_schema, managed_schema_fingerprint, ClaimContext,
     ExpectedManagedCatalog, ExpectedRegistryIdentity, PostgresFailure,
     PostgresRecordMutationService, PostgresRecordReadService, PostgresRevisionReadService,
-    RegistryLockKey,
+    RegistryLockKey, RetainedHookDestinations,
 };
 use registry_breg::runtime_config::parse_runtime_config;
 use registry_breg::startup::{prepare_startup, StartupError};
@@ -3942,7 +3942,15 @@ async fn successor_apply_refuses_to_strand_retained_webhook_work() {
     .await;
     assert_eq!(
         changed_refused.err(),
-        Some(MigrationError::RetainedHookBindings)
+        Some(MigrationError::RetainedHookBindings(
+            RetainedHookDestinations {
+                retained_deliveries: 2,
+                logical_destination_ids: vec![
+                    "neutral-events".to_owned(),
+                    "removed-dead-letter-destination".to_owned(),
+                ],
+            }
+        ))
     );
     assert_eq!(
         registry_state_snapshot(&database.admin).await,
@@ -3971,10 +3979,11 @@ async fn successor_apply_refuses_to_strand_retained_webhook_work() {
         &removed_inventory,
     )
     .await;
-    assert_eq!(
+    assert!(matches!(
         removed_refused.err(),
-        Some(MigrationError::RetainedHookBindings)
-    );
+        Some(MigrationError::RetainedHookBindings(retained))
+            if retained.retained_deliveries == 2
+    ));
     assert_eq!(
         registry_state_snapshot(&database.admin).await,
         before_refusals,
@@ -4005,8 +4014,10 @@ async fn successor_apply_refuses_to_strand_retained_webhook_work() {
         .await
         .expect("upgrade test restores pending old delivery for worker proof");
 
-    let target_inventory = destination_fixture.inventory(verified_second.registry(), "/events/v1");
-    assert_eq!(
+    // The same recipient under another attempt timeout.
+    let target_inventory =
+        destination_fixture.inventory_with_timeout(verified_second.registry(), "/events/v1", 3000);
+    assert_ne!(
         target_inventory.binding_digest("neutral-events"),
         Some(exact_digest.as_str())
     );
@@ -4019,7 +4030,12 @@ async fn successor_apply_refuses_to_strand_retained_webhook_work() {
     .await;
     assert_eq!(
         replayable_dead_letter_refused.err(),
-        Some(MigrationError::RetainedHookBindings)
+        Some(MigrationError::RetainedHookBindings(
+            RetainedHookDestinations {
+                retained_deliveries: 1,
+                logical_destination_ids: vec!["removed-dead-letter-destination".to_owned()],
+            }
+        ))
     );
     assert_eq!(
         registry_state_snapshot(&database.admin).await,
@@ -4043,7 +4059,7 @@ async fn successor_apply_refuses_to_strand_retained_webhook_work() {
         &target_inventory,
     )
     .await
-    .expect("an unrelated additive successor with the exact binding activates");
+    .expect("an unrelated additive successor with the same recipient activates");
     assert_eq!(
         ledger_apply_order(&database, &upgraded.activation_id).await,
         2
@@ -4782,6 +4798,15 @@ impl EventDestinationCompatibilityFixture {
         registry: &registry_breg::CompiledRegistry,
         path: &str,
     ) -> EventDestinationCompatibilityInventory {
+        self.inventory_with_timeout(registry, path, 4000)
+    }
+
+    fn inventory_with_timeout(
+        &self,
+        registry: &registry_breg::CompiledRegistry,
+        path: &str,
+        attempt_timeout: u32,
+    ) -> EventDestinationCompatibilityInventory {
         let audit_path = self
             .secret_root
             .with_file_name("audit")
@@ -4855,7 +4880,7 @@ destinations:
       hmacSha256KeyRef: secret:file/webhook-key
       classificationCeiling: internal
       deliveryCeilings:
-        attemptTimeoutMilliseconds: 4000
+        attemptTimeoutMilliseconds: {attempt_timeout}
         maximumAttempts: 4
 operationalTimeouts:
   httpRequestMilliseconds: 10000

@@ -25,7 +25,7 @@ use registry_breg::contract::{parse_project_json, ModuleAssetSource};
 use registry_breg::event_destination::ActivatedEventDestinationRegistry;
 use registry_breg::hooks::{
     HookDeliveryError, HookDeliveryFailureReason, HookDeliveryService, HookDeliveryStatusKind,
-    HookRetainedBindingError, HookWorkOutcome, HookWorker,
+    HookWorkOutcome, HookWorker,
 };
 use registry_breg::model::CompiledRegistry;
 use registry_breg::mutation::{MutationBody, MutationPlan, MutationRequest, MutationTransaction};
@@ -1105,11 +1105,9 @@ async fn real_postgres_webhook_delivery_retry_dead_letter_replay_is_package_boun
     );
     assert_eq!(receiver.count().await, egress_before_refusals);
     assert_eq!(
-        service.verify_retained_bindings().await,
-        Err(HookRetainedBindingError::Mismatch {
-            retained_deliveries: 2,
-        }),
-        "a retained delivery and a replayable dead letter with an incompatible binding block startup"
+        blocked_by_destination(&service).await,
+        [(DESTINATION_ID.to_owned(), 1, 1)],
+        "startup reports a retained delivery and a replayable dead letter without a recipient"
     );
     let dead_letter = service
         .list(100)
@@ -1213,10 +1211,10 @@ async fn real_postgres_webhook_delivery_retry_dead_letter_replay_is_package_boun
         Duration::from_secs(2),
         database.audit(audit_profile.clone()),
     );
-    restarted_service
-        .verify_retained_bindings()
-        .await
-        .expect("explicitly discarded retained work no longer blocks corrected startup");
+    assert!(
+        blocked_by_destination(&restarted_service).await.is_empty(),
+        "explicitly discarded retained work is no longer blocked"
+    );
     let statuses = restarted_service
         .list(100)
         .await
@@ -1951,10 +1949,10 @@ async fn real_postgres_webhook_delivery_finishes_prior_package_work_after_compat
         Duration::from_secs(2),
         database.audit(audit_profile.clone()),
     );
-    service
-        .verify_retained_bindings()
-        .await
-        .expect("unchanged destination remains compatible with retained work");
+    assert!(
+        blocked_by_destination(&service).await.is_empty(),
+        "unchanged destination remains compatible with retained work"
+    );
     receiver.enqueue(ResponsePlan::Status(204)).await;
     assert_eq!(
         service.deliver_once().await,
@@ -2065,7 +2063,7 @@ async fn real_postgres_adding_a_previous_key_keeps_retained_delivery_deliverable
         Duration::from_secs(2),
         database.audit(audit_profile),
     );
-    service.verify_retained_bindings().await.unwrap();
+    assert!(blocked_by_destination(&service).await.is_empty());
     receiver.enqueue(ResponsePlan::Status(204)).await;
     assert_eq!(service.deliver_once().await, Ok(HookWorkOutcome::Delivered));
     receiver.wait_for_count(1).await;
@@ -2096,6 +2094,157 @@ async fn real_postgres_adding_a_previous_key_keeps_retained_delivery_deliverable
     drop(service);
     drop(pool);
     receiver.stop().await;
+    database.cleanup().await;
+}
+
+/// The retained `url` work startup reports as blocked: destination,
+/// unfinished deliveries and replayable dead letters.
+async fn blocked_by_destination(service: &HookDeliveryService) -> Vec<(String, u64, u64)> {
+    service
+        .verify_retained_bindings()
+        .await
+        .expect("a delivery without its destination never refuses startup")
+        .into_iter()
+        .map(|blocked| {
+            assert_eq!(
+                blocked.reason,
+                HookDeliveryFailureReason::DestinationBindingRefused
+            );
+            (
+                blocked
+                    .logical_destination_id
+                    .expect("a url delivery names its destination"),
+                blocked.unfinished,
+                blocked.dead_lettered,
+            )
+        })
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn real_postgres_a_changed_recipient_never_receives_a_delivery_captured_for_the_old_one() {
+    let receiver = HttpsReceiver::start().await;
+    let other_receiver = HttpsReceiver::start().await;
+    let database = TestDatabase::create(6).await;
+    let (migration, migration_task) = database.connect_migration().await;
+    let compiled = compiled_registry();
+    install_compiled_schema(&migration, &compiled, &database.runtime_role)
+        .await
+        .unwrap();
+    let identity = initialize_compiled_registry_state_with_posture_for_test(
+        &migration,
+        &database.runtime_role,
+        &compiled,
+        registry_state_test_identity(),
+        registry_platform_config::Posture::Development,
+    )
+    .await
+    .unwrap();
+    migration_task.abort();
+
+    let fixture = DestinationFixture::new(&receiver);
+    let original = Arc::new(fixture.activate(&compiled));
+    // The same file with another origin: same name, path, key and budget.
+    let other_fixture = DestinationFixture::new(&other_receiver);
+    let changed_url = Arc::new(other_fixture.activate(&compiled));
+    let changed_budget = Arc::new(fixture.activate_yaml(
+        &compiled,
+        &fixture.runtime_config_with_hooks_yaml("").replace(
+            "attemptTimeoutMilliseconds: 2000\n        maximumAttempts: 2\n",
+            "attemptTimeoutMilliseconds: 1500\n        maximumAttempts: 1\n",
+        ),
+    ));
+    assert_ne!(original.binding_digest(), changed_url.binding_digest());
+    assert_ne!(original.binding_digest(), changed_budget.binding_digest());
+
+    let pool = database.runtime_config.build_pool().unwrap();
+    let audit_profile = AuditProfile::production_from_secret_bytes(vec![0x7c; 32].into()).unwrap();
+    let lock_key = RegistryLockKey::derive("webhook-delivery-registry")
+        .unwrap()
+        .for_posture(registry_platform_config::Posture::Development);
+    let coordinator = MutationTransaction::new_with_event_destinations(
+        lock_key,
+        Duration::from_secs(2),
+        identity.clone(),
+        "webhook-delivery-instance",
+        database.audit(audit_profile.clone()),
+        Some(original),
+    );
+    let plan = MutationPlan::from_compiled(&compiled, "records.case.create").unwrap();
+    let mut connection = pool.get_for_test().await.unwrap();
+    let captured = create_event(
+        &database,
+        &coordinator,
+        &mut connection,
+        &plan,
+        &mutation_claims(&compiled),
+        "delivery-before-recipient-change",
+        "captured-before-recipient-change",
+    )
+    .await;
+    drop(connection);
+    drop(coordinator);
+
+    let compiled = Arc::new(compiled);
+    let service_with = |destinations: Arc<ActivatedEventDestinationRegistry>| {
+        HookDeliveryService::new(
+            pool.clone(),
+            destinations,
+            hook_handlers(&compiled, &identity.activation_id),
+            Arc::clone(&compiled),
+            identity.clone(),
+            "webhook-delivery-instance",
+            lock_key,
+            Duration::from_secs(2),
+            database.audit(audit_profile.clone()),
+        )
+    };
+
+    let changed = service_with(changed_url);
+    assert_eq!(
+        blocked_by_destination(&changed).await,
+        [(DESTINATION_ID.to_owned(), 1, 0)],
+        "the changed deployment starts and names the destination"
+    );
+    for _ in 0..2 {
+        assert_eq!(changed.deliver_once().await, Ok(HookWorkOutcome::Idle));
+    }
+    assert_eq!(
+        other_receiver.accepted_count(),
+        0,
+        "the new address never receives a payload captured for the old one"
+    );
+    assert_eq!(receiver.accepted_count(), 0);
+    assert_eq!(
+        delivery_state(&database, &captured).await,
+        (1, "pending".to_owned(), 0),
+        "the held delivery spends no attempt"
+    );
+    let status = changed.list(1).await.unwrap().remove(0);
+    assert_eq!(status.event_id, captured.event_id);
+    assert_eq!(
+        status.blocked_reason,
+        Some(HookDeliveryFailureReason::DestinationBindingRefused)
+    );
+    drop(changed);
+
+    // The old address comes back with another timeout and attempt count: the
+    // recipient is the same, so the delivery resumes under its own budget.
+    let restored = service_with(changed_budget);
+    assert!(blocked_by_destination(&restored).await.is_empty());
+    receiver.enqueue(ResponsePlan::Status(204)).await;
+    assert_eq!(
+        restored.deliver_once().await,
+        Ok(HookWorkOutcome::Delivered)
+    );
+    receiver.wait_for_count(1).await;
+    assert_exact_request(&receiver.request(0).await, &captured).await;
+    assert_eq!(other_receiver.accepted_count(), 0);
+
+    drop(restored);
+    drop(pool);
+    receiver.stop().await;
+    other_receiver.stop().await;
     database.cleanup().await;
 }
 
@@ -3557,9 +3706,24 @@ impl DestinationFixture {
         compiled: &CompiledRegistry,
         previous: &str,
     ) -> ActivatedEventDestinationRegistry {
-        self.runtime_config_with_hooks(previous, registry_platform_config::Posture::Development)
-            .activate_event_destinations(compiled)
-            .expect("exact destination inventory and TLS material activate")
+        self.activate_yaml(compiled, &self.runtime_config_with_hooks_yaml(previous))
+    }
+
+    fn activate_yaml(
+        &self,
+        compiled: &CompiledRegistry,
+        yaml: &str,
+    ) -> ActivatedEventDestinationRegistry {
+        parse_runtime_config(
+            yaml,
+            registry_platform_config::DeclaredPosture {
+                posture: registry_platform_config::Posture::Development,
+                source: registry_platform_config::PostureSource::Flag,
+            },
+        )
+        .expect("strict pinned-loopback HTTPS config parses")
+        .activate_event_destinations(compiled)
+        .expect("exact destination inventory and TLS material activate")
     }
 
     fn runtime_config_with_hooks(

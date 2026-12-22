@@ -170,10 +170,10 @@ pub enum MigrationError {
     /// package. The bounded inventory contains compiled identifiers only.
     #[error("retained local hook deliveries prevent activation")]
     RetainedLocalHooks(crate::postgres::RetainedLocalHookDeliveries),
-    /// Refused before maintenance: a retained delivery needs a destination
-    /// binding that the successor or its runtime configuration drops.
-    #[error("retained hook deliveries require destination bindings the activation drops")]
-    RetainedHookBindings,
+    /// Refused before maintenance: retained deliveries were captured for a
+    /// destination this deployment no longer has.
+    #[error("retained hook deliveries wait for a destination this deployment does not have")]
+    RetainedHookBindings(crate::postgres::RetainedHookDestinations),
     /// Retained Review requests must settle on the release that created them.
     #[error("{}", crate::review_store::REVIEW_INITIATOR_UPGRADE_ADVICE)]
     ReviewInitiatorUpgrade,
@@ -2724,7 +2724,9 @@ async fn refuse_begin<T>(
 ) -> Result<T> {
     if matches!(
         &refused,
-        MigrationError::RetainedLocalHooks(_) | MigrationError::ConflictingImportRuns
+        MigrationError::RetainedLocalHooks(_)
+            | MigrationError::RetainedHookBindings(_)
+            | MigrationError::ConflictingImportRuns
     ) {
         // This guard is read-only and rolled its transaction back. No
         // maintenance target or ledger entry was written.
@@ -3112,7 +3114,9 @@ fn activation_begin_refusal(error: crate::postgres::PostgresKernelError) -> Migr
         PostgresKernelError::RetainedLocalHooks(retained) => {
             MigrationError::RetainedLocalHooks(retained)
         }
-        PostgresKernelError::RetainedHookBindings => MigrationError::RetainedHookBindings,
+        PostgresKernelError::RetainedHookBindings(retained) => {
+            MigrationError::RetainedHookBindings(retained)
+        }
         PostgresKernelError::ConflictingImportRuns => MigrationError::ConflictingImportRuns,
         PostgresKernelError::SchemaFingerprintMismatch { declared, measured } => {
             MigrationError::SchemaFingerprintMismatch { declared, measured }

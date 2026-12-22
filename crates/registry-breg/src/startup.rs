@@ -30,7 +30,9 @@ use crate::attachment_verification_worker::AttachmentVerificationWorker;
 use crate::audit::RegistryAudit;
 use crate::auth::{AuthenticationConfigError, AuthenticatorIssuer, RegistryAuthenticator};
 use crate::field_encryption::FieldEncryptionService;
-use crate::hooks::{HookDeliveryService, HookRetainedBindingError, HookWorker};
+use crate::hooks::{
+    HookBlockedDeliveries, HookDeliveryService, HookRetainedBindingError, HookWorker,
+};
 use crate::metrics::{self, LastSuccess, Metrics, ProgressWorker};
 #[cfg(all(feature = "runtime", feature = "tooling"))]
 use crate::model::CompiledRegistry;
@@ -177,10 +179,13 @@ pub enum StartupError {
     AuthenticationClientsUnlisted,
     #[error("the Registry event destination bindings were refused")]
     EventDestinations(String),
+    /// Retained local deliveries whose program this package does not hold.
+    /// The worker would dead-letter them, so startup refuses first. A `url`
+    /// delivery without its destination never refuses startup: it is held.
     #[error(
-        "{retained_deliveries} retained hook deliveries require superseded bindings; inspect \
-         them with `bregctl hook list` and either restore the exact bindings or explicitly \
-         discard each delivery"
+        "{retained_deliveries} retained local hook deliveries need a program this package does \
+         not hold; inspect them with `bregctl hook list` and either start the package they were \
+         captured under until they drain or explicitly discard each delivery"
     )]
     RetainedHookBindings { retained_deliveries: u64 },
     /// Pending or leased hook deliveries were captured under an event
@@ -509,6 +514,9 @@ pub enum OperationalEvent {
     Stopped,
     StoppedWithError(StartupError),
     HookWorkerIterationFailed,
+    /// Retained deliveries wait for a hook destination this deployment does
+    /// not have, logged once at startup. `bregctl doctor` names it.
+    HookDeliveriesBlocked,
     RecordTimerIterationFailed(RecordTimerIterationCause),
     AttachmentVerificationIterationFailed,
     AttachmentVerificationRetryPending,
@@ -604,6 +612,13 @@ impl OperationalEvent {
                 message: "hook worker iteration failed",
                 error: None,
                 code: Some("hook.worker.iteration_failed"),
+            },
+            Self::HookDeliveriesBlocked => OperationalLogRecord {
+                level: OperationalLogLevel::Warn,
+                target: "registry_breg::hooks",
+                message: "retained hook deliveries are blocked because their destination changed or is gone; run `bregctl doctor` to name it",
+                error: None,
+                code: Some("hook.deliveries.destination_blocked"),
             },
             Self::RecordTimerIterationFailed(cause) => OperationalLogRecord {
                 level: OperationalLogLevel::Warn,
@@ -829,7 +844,9 @@ impl OperationalEvent {
                 let code = record.code.expect("metrics warning records have a code");
                 tracing::warn!(target: "registry_breg::metrics", code, message = record.message);
             }
-            Self::HookWorkerIterationFailed | Self::HookStateTransitionFailed(_) => {
+            Self::HookWorkerIterationFailed
+            | Self::HookDeliveriesBlocked
+            | Self::HookStateTransitionFailed(_) => {
                 let code = record.code.expect("hook warning records have a code");
                 tracing::warn!(target: "registry_breg::hooks", code, message = record.message);
             }
@@ -947,7 +964,7 @@ impl StartupError {
             }
             Self::EventDestinations(_) => "the Registry event destination bindings were refused",
             Self::RetainedHookBindings { .. } => {
-                "retained hook deliveries require superseded bindings; run `bregctl doctor` to name the recovery"
+                "retained local hook deliveries need a program this package does not hold; run `bregctl doctor` to name the recovery"
             }
             Self::InstanceIdChangedWithPendingDeliveries { .. } => {
                 "pending hook deliveries were captured under a different identity.instanceId; restore the previous identity.instanceId until they drain, and run `bregctl doctor` to name it"
@@ -1022,6 +1039,7 @@ pub struct PreparedServer {
     external_refresh: Option<(Arc<HttpService>, Arc<LastSuccess>)>,
     metrics: Option<PreparedMetricsListener>,
     postgres_advisories: Vec<BaselineAdvisory>,
+    blocked_hook_deliveries: Vec<HookBlockedDeliveries>,
     unavailable_external_projections: BTreeMap<String, String>,
     external_projection_status: Vec<ExternalProjectionStatus>,
     external_refresh_status: Vec<ExternalRefreshPlanStatus>,
@@ -1058,6 +1076,13 @@ impl PreparedServer {
     #[must_use]
     pub fn postgres_advisories(&self) -> &[BaselineAdvisory] {
         &self.postgres_advisories
+    }
+
+    /// Retained deliveries this deployment holds because it does not have
+    /// the destination they were captured for. Everything else serves.
+    #[must_use]
+    pub fn blocked_hook_deliveries(&self) -> &[HookBlockedDeliveries] {
+        &self.blocked_hook_deliveries
     }
 
     /// External projections this server cannot serve, with the reason. Their
@@ -1124,6 +1149,7 @@ impl PreparedServer {
             external_refresh: None,
             metrics: None,
             postgres_advisories: Vec::new(),
+            blocked_hook_deliveries: Vec::new(),
             unavailable_external_projections: BTreeMap::new(),
             external_projection_status: Vec::new(),
             external_refresh_status: Vec::new(),
@@ -1169,6 +1195,7 @@ impl PreparedServer {
             external_refresh: None,
             metrics: None,
             postgres_advisories: Vec::new(),
+            blocked_hook_deliveries: Vec::new(),
             unavailable_external_projections: BTreeMap::new(),
             external_projection_status: Vec::new(),
             external_refresh_status: Vec::new(),
@@ -1331,6 +1358,7 @@ async fn check_inputs(
         .map(|prepared| CheckedStartup {
             recorded_posture: prepared.recorded_posture,
             postgres_advisories: prepared.postgres_advisories().to_vec(),
+            blocked_hook_deliveries: prepared.blocked_hook_deliveries().to_vec(),
             role_mode: prepared.role_mode(),
             unbound_review_authorities,
             unavailable_external_projections: prepared.unavailable_external_projections().clone(),
@@ -1341,13 +1369,14 @@ async fn check_inputs(
 }
 
 /// What a startup check that passed decided without refusing: the
-/// PostgreSQL baseline advisories, the role mode it verified, the external
-/// projections a server would start without, with the reason, and the status
+/// PostgreSQL baseline advisories, the hook deliveries a server would hold,
+/// the role mode it verified, the external projections a server would start without, with the reason, and the status
 /// of each projection it would serve.
 #[derive(Debug, Clone)]
 pub struct CheckedStartup {
     pub recorded_posture: registry_platform_config::Posture,
     pub postgres_advisories: Vec<BaselineAdvisory>,
+    pub blocked_hook_deliveries: Vec<HookBlockedDeliveries>,
     pub role_mode: RoleMode,
     pub unbound_review_authorities: Vec<String>,
     pub unavailable_external_projections: BTreeMap<String, String>,
@@ -2176,21 +2205,22 @@ async fn finish_prepared_server(
     );
     verify_pending_delivery_source(&pool, &expected.package_id, config.identity().instance_id())
         .await?;
-    hook_delivery
-        .verify_retained_bindings()
-        .await
-        .map_err(|error| match error {
-            HookRetainedBindingError::Mismatch {
-                retained_deliveries,
-            } => StartupError::RetainedHookBindings {
-                retained_deliveries,
-            },
-            HookRetainedBindingError::Unavailable => StartupError::EventDestinations(
-                "retained hook bindings could not be read".to_owned(),
-            ),
-        })?;
+    let blocked_hook_deliveries =
+        hook_delivery
+            .verify_retained_bindings()
+            .await
+            .map_err(|error| match error {
+                HookRetainedBindingError::Mismatch {
+                    retained_deliveries,
+                } => StartupError::RetainedHookBindings {
+                    retained_deliveries,
+                },
+                HookRetainedBindingError::Unavailable => StartupError::EventDestinations(
+                    "retained hook bindings could not be read".to_owned(),
+                ),
+            })?;
     // The worker also owns payload expiry, so it runs even when the active
-    // package declares no events. Compatible retained work is checked above.
+    // package declares no events. Retained local work is checked above.
     let hook_progress = hook_delivery.last_success();
     let hook_worker = Some(HookWorker::new(hook_delivery));
     let evidence = config
@@ -2385,6 +2415,7 @@ async fn finish_prepared_server(
         external_refresh,
         metrics,
         postgres_advisories,
+        blocked_hook_deliveries,
         unavailable_external_projections,
         external_projection_status,
         external_refresh_status,

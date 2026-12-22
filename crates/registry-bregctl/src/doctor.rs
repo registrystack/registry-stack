@@ -214,15 +214,15 @@ fn startup_diagnostic(error: StartupError) -> Diagnostic {
     } = error
     {
         let noun = if retained_deliveries == 1 {
-            "delivery requires"
+            "delivery needs"
         } else {
-            "deliveries require"
+            "deliveries need"
         };
         return diagnostic(
             "startup.hook.retained-bindings",
-            "destinations.hooks",
+            "hooks",
             &format!(
-                "{retained_deliveries} retained hook {noun} a superseded destination or local-handler binding; run `bregctl hook list` to identify rows where bindingActive is false, then either restore each exact binding until its work drains or explicitly discard each delivery with its current generation; stop the runtime before discarding pending work, and retry an active lease only after it expires"
+                "{retained_deliveries} retained local hook {noun} a program this package does not hold; run `bregctl hook list` to identify rows where bindingActive is false, then either start the package they were captured under until they drain or explicitly discard each delivery with its current generation; stop the runtime before discarding pending work, and retry an active lease only after it expires"
             ),
         );
     }
@@ -631,17 +631,17 @@ mod tests {
     }
 
     #[test]
-    fn retained_webhooks_name_the_bounded_recovery_path() {
+    fn retained_local_hooks_name_the_bounded_recovery_path() {
         let diagnostic = startup_diagnostic(StartupError::RetainedHookBindings {
             retained_deliveries: 2,
         });
         assert_eq!(diagnostic.code, "startup.hook.retained-bindings");
-        assert_eq!(diagnostic.path, "destinations.hooks");
+        assert_eq!(diagnostic.path, "hooks");
         for detail in [
-            "2 retained hook deliveries require",
+            "2 retained local hook deliveries need",
             "bregctl hook list",
             "bindingActive is false",
-            "restore each exact binding",
+            "start the package they were captured under",
             "explicitly discard",
             "stop the runtime",
             "active lease",
