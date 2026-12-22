@@ -140,6 +140,8 @@ By default that result can settle the wait, even if the decision came after the 
 Use `cutoff: completedAt` only on the `wait-for` binding for a Casework review result in a procedure with `workflow.processId`.
 With this setting the decision must have been recorded at or before the applicable cutoff.
 A later decision takes the timeout or service deadline route.
+[`resultOf`](../../configure/coordinator/#take-a-review-request-back) is the exception: with it, a later decision still counts if it came before the withdrawal or during the second wait.
+If the time limit must be strict, leave `resultOf` out.
 Invalid or mismatched evidence requires investigation.
 The hard run deadline still applies.
 
@@ -162,6 +164,7 @@ Run `coordinatorctl test <project>` to inspect the individual results.
     crates/registry-coordinator/src/store.rs begin_observation, service_deadline_at;
     crates/registry-coordinator/src/worker.rs apply_completion_cutoff, wait_result;
     crates/registry-coordinator/tests/correction_postgres.rs delayed_final_read_uses_only_the_pinned_decision_cutoff, late_result_cannot_resume_a_corrected_run;
+    crates/registry-coordinator/tests/review_wait_postgres.rs a_decision_after_the_cutoff_counts_if_it_came_before_the_withdrawal;
     crates/registry-coordinator/tests/bpmn.rs only_an_explicit_casework_subprocess_can_select_completion_time. */}
 
 ### Bounded poll fixtures
