@@ -24,6 +24,11 @@ const REVIEW_INITIATOR_EXCLUDED_PROBLEM: &str = "review.initiator-excluded";
 const REVIEW_INITIATOR_REQUIRED_PROBLEM: &str = "review.initiator-required";
 const REVIEW_QUERY_TOO_BROAD_PROBLEM: &str = "review.query-too-broad";
 const REVIEW_POLICY_MISMATCH_PROBLEM: &str = "review.policy-mismatch";
+const REVIEW_FILE_NOT_ACCEPTED_PROBLEM: &str = "review.file-not-accepted";
+const REVIEW_FILE_NOT_ATTACHED_PROBLEM: &str = "review.file-not-attached";
+const REVIEW_FILE_NOT_READY_PROBLEM: &str = "review.file-not-ready";
+const REVIEW_FILE_STORE_NOT_CONFIGURED_PROBLEM: &str = "review.file-store-not-configured";
+const REVIEW_FILE_STORE_UNAVAILABLE_PROBLEM: &str = "review.file-store-unavailable";
 const REVIEW_RESULT_EXPIRED_PROBLEM: &str = "review.result-expired";
 const REVIEW_SUBMISSION_CONFLICT_PROBLEM: &str = "review.submission-conflict";
 const REVIEW_TASK_NOT_HELD_PROBLEM: &str = "review.task-not-held";
@@ -87,6 +92,11 @@ pub enum CaseworkProblemCode {
     ReviewInitiatorRequired,
     ReviewPolicyMismatch,
     ReviewQueryTooBroad,
+    ReviewFileNotAccepted,
+    ReviewFileNotAttached,
+    ReviewFileNotReady,
+    ReviewFileStoreNotConfigured,
+    ReviewFileStoreUnavailable,
     ReviewResultExpired,
     ReviewSubmissionConflict,
     ReviewTaskNotHeld,
@@ -107,7 +117,7 @@ impl CaseworkProblemCode {
     ///
     /// `Unknown` is absent: it carries whatever a newer Casework service
     /// answered, so it names no registered code.
-    pub const ALL: [Self; 50] = [
+    pub const ALL: [Self; 55] = [
         Self::AbsenceCoverCycle,
         Self::AbsenceInvalidPeriod,
         Self::AbsenceOverlap,
@@ -147,6 +157,11 @@ impl CaseworkProblemCode {
         Self::ReviewInitiatorRequired,
         Self::ReviewPolicyMismatch,
         Self::ReviewQueryTooBroad,
+        Self::ReviewFileNotAccepted,
+        Self::ReviewFileNotAttached,
+        Self::ReviewFileNotReady,
+        Self::ReviewFileStoreNotConfigured,
+        Self::ReviewFileStoreUnavailable,
         Self::ReviewResultExpired,
         Self::ReviewSubmissionConflict,
         Self::ReviewTaskNotHeld,
@@ -203,6 +218,11 @@ impl CaseworkProblemCode {
             Self::ReviewDistinctApproverRequired => "review.distinct-approver-required",
             Self::ReviewInitiatorExcluded => REVIEW_INITIATOR_EXCLUDED_PROBLEM,
             Self::ReviewInitiatorRequired => REVIEW_INITIATOR_REQUIRED_PROBLEM,
+            Self::ReviewFileNotAccepted => REVIEW_FILE_NOT_ACCEPTED_PROBLEM,
+            Self::ReviewFileNotAttached => REVIEW_FILE_NOT_ATTACHED_PROBLEM,
+            Self::ReviewFileNotReady => REVIEW_FILE_NOT_READY_PROBLEM,
+            Self::ReviewFileStoreNotConfigured => REVIEW_FILE_STORE_NOT_CONFIGURED_PROBLEM,
+            Self::ReviewFileStoreUnavailable => REVIEW_FILE_STORE_UNAVAILABLE_PROBLEM,
             Self::ReviewSubmissionConflict => REVIEW_SUBMISSION_CONFLICT_PROBLEM,
             Self::ReviewTaskNotHeld => REVIEW_TASK_NOT_HELD_PROBLEM,
             Self::RuntimeFailure => RUNTIME_FAILURE_PROBLEM,
@@ -259,6 +279,11 @@ impl CaseworkProblemCode {
             "review.distinct-approver-required" => Self::ReviewDistinctApproverRequired,
             REVIEW_INITIATOR_EXCLUDED_PROBLEM => Self::ReviewInitiatorExcluded,
             REVIEW_INITIATOR_REQUIRED_PROBLEM => Self::ReviewInitiatorRequired,
+            REVIEW_FILE_NOT_ACCEPTED_PROBLEM => Self::ReviewFileNotAccepted,
+            REVIEW_FILE_NOT_ATTACHED_PROBLEM => Self::ReviewFileNotAttached,
+            REVIEW_FILE_NOT_READY_PROBLEM => Self::ReviewFileNotReady,
+            REVIEW_FILE_STORE_NOT_CONFIGURED_PROBLEM => Self::ReviewFileStoreNotConfigured,
+            REVIEW_FILE_STORE_UNAVAILABLE_PROBLEM => Self::ReviewFileStoreUnavailable,
             REVIEW_SUBMISSION_CONFLICT_PROBLEM => Self::ReviewSubmissionConflict,
             REVIEW_TASK_NOT_HELD_PROBLEM => Self::ReviewTaskNotHeld,
             RUNTIME_FAILURE_PROBLEM => Self::RuntimeFailure,
@@ -338,12 +363,15 @@ impl CaseworkProblemCode {
             | Self::ReviewAskProducerUnsupported
             | Self::ReviewAskTaskInactive
             | Self::ReviewPolicyMismatch
+            | Self::ReviewFileNotAttached
+            | Self::ReviewFileNotReady
             | Self::ReviewSubmissionConflict
             | Self::ReviewTaskNotHeld => 409,
             Self::PreconditionFailed => 412,
             Self::RequestBodyTooLarge => 413,
             Self::RequestUnsupportedMediaType => 415,
             Self::RequestUnprocessable
+            | Self::ReviewFileNotAccepted
             | Self::ReviewAskAnswerTimeInvalid
             | Self::ReviewAskFormUnknown
             | Self::ReviewInitiatorRequired => 422,
@@ -353,7 +381,9 @@ impl CaseworkProblemCode {
             Self::SourceVersionUnavailable => 502,
             Self::SourceBadGateway => 502,
             Self::RuntimeFailure => 500,
-            Self::ServiceUnavailable => 503,
+            Self::ReviewFileStoreNotConfigured
+            | Self::ReviewFileStoreUnavailable
+            | Self::ServiceUnavailable => 503,
             Self::Unknown(_) => return None,
         })
     }
@@ -428,7 +458,7 @@ impl CaseworkProblemCode {
             ),
             Self::RequestBodyTooLarge => (
                 "Request body too large",
-                "The request body exceeds the one MiB limit.",
+                "The request body exceeds the limit of this route: 64 MiB for a review file, one MiB everywhere else.",
             ),
             Self::RequestInvalid => ("Invalid request", "The Casework request is invalid."),
             Self::RequestLimitOutOfRange => (
@@ -505,6 +535,26 @@ impl CaseworkProblemCode {
             Self::ReviewSubmissionConflict => (
                 "Review submission conflict",
                 "The same producer, source subject, version, and policy were already submitted with different canonical content.",
+            ),
+            Self::ReviewFileNotAccepted => (
+                "Review file not accepted",
+                "The review policy takes no file of this type or size, or the bytes do not match the length and digest sent with them. Choose a file the policy accepts and send it again.",
+            ),
+            Self::ReviewFileNotAttached => (
+                "Review file not attached",
+                "The result names a file other than the one attached to this review task. Read the task's file and send its values unchanged, or attach the file again.",
+            ),
+            Self::ReviewFileNotReady => (
+                "Review file not ready",
+                "The document store does not release this file now. Before deciding, wait until the file reads as ready, or attach another file if it was rejected. When opening the file of a result, try again later: the result still names it, and the operator can have it checked again.",
+            ),
+            Self::ReviewFileStoreNotConfigured => (
+                "Document store not configured",
+                "This deployment connects no document store, so it cannot take, check or open files. Ask the operator to add documentStore to the Casework runtime configuration.",
+            ),
+            Self::ReviewFileStoreUnavailable => (
+                "Document store unavailable",
+                "The document store gave no usable answer. The case and its file are unchanged. Try again. If it continues, ask the operator to read the Casework log.",
             ),
             Self::ReviewTaskNotHeld => (
                 "Review task not held",

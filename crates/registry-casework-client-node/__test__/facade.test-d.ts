@@ -3,7 +3,7 @@ import { CaseworkClient, CaseworkClientError, submissionDigest, type ContentDige
   type HumanIdentity, type PolicyBinding, type ReviewCreateRequest, type ReviewRequestAccepted,
   type ReviewTask, type SupervisoryReviewTask, type StaffingDiagnostic, type ReviewTaskDecisionRequest, type ReviewStaffingQuery, type ReviewTaskMarker,
   type ReviewCaseloadMoveRequest, type ReviewClockRecomputeRequest, type ReviewPolicyClosure,
-  type ReviewStagePolicy, type RoutingRule } from '../client'
+  type ReviewStagePolicy, type RoutingRule, type ReviewResultFile, type ReviewTaskFile } from '../client'
 const client = new CaseworkClient({ baseUrl: 'https://casework.example.test/', attemptTimeoutMilliseconds: 1500, maximumResponseBytes: 1500, maximumMutationRetries: 0 })
 // @ts-expect-error the public response-bound name is maximumResponseBytes
 new CaseworkClient({ baseUrl: 'https://casework.example.test/', maxResponseBytes: 1500 })
@@ -61,6 +61,14 @@ void client.delegateReviewTask(token, profile, id, 2, 'delegate-1', { delegate: 
 void client.reviewTaskDraft(token, profile, id)
 void client.saveReviewTaskDraft(token, profile, id, 2, 'draft-1', { body: { note: 'Private' } })
 void client.deleteReviewTaskDraft(token, profile, id, 2, 'delete-1')
+const file: ReviewResultFile = { documentId: id, versionId: id, digest, mediaType: 'application/pdf', length: 3 }
+void client.attachReviewTaskFile(token, profile, id, 'application/pdf', Buffer.from('pdf')).then(({ value }) => { const attached: ReviewTaskFile = value; void attached })
+void client.reviewTaskFile(token, profile, id).then(({ value }) => { const ready: boolean = value.status === 'ready'; void ready })
+void client.removeReviewTaskFile(token, profile, id)
+void client.openReviewTaskFile(token, profile, id, file).then(({ value }) => { const bytes: Buffer = value; void bytes })
+void client.openReviewResultFile(token, 'requester', id, file).then(({ value }) => { const bytes: Buffer = value; void bytes })
+// @ts-expect-error a file reference names one exact version
+void client.openReviewResultFile(token, 'requester', id, { documentId: id })
 const decision: ReviewTaskDecisionRequest = { decision: { type: 'approve', outcome: 'approved', publicReason: 'Approved as submitted.' } }
 // @ts-expect-error an approval names one of the policy's approval outcomes
 const bareApproval: ReviewTaskDecisionRequest = { decision: { type: 'approve' } }

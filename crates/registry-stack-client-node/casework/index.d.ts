@@ -35,6 +35,11 @@ export declare class CaseworkClient {
   reviewTaskDraft(token: string, profile: string | undefined | null, taskId: string, sourceProfile?: string | undefined | null, sourceCredential?: HumanSourceCredential | undefined | null): Promise<CaseworkOutcome>
   saveReviewTaskDraft(token: string, profile: string | undefined | null, taskId: string, expectedRevision: number, idempotencyKey: string, draft: any, sourceProfile?: string | undefined | null, sourceCredential?: HumanSourceCredential | undefined | null): Promise<CaseworkOutcome>
   deleteReviewTaskDraft(token: string, profile: string | undefined | null, taskId: string, expectedRevision: number, idempotencyKey: string, sourceProfile?: string | undefined | null, sourceCredential?: HumanSourceCredential | undefined | null): Promise<CaseworkOutcome>
+  attachReviewTaskFile(token: string, profile: string | undefined | null, taskId: string, mediaType: string, content: Buffer, sourceProfile?: string | undefined | null, sourceCredential?: HumanSourceCredential | undefined | null): Promise<CaseworkOutcome>
+  reviewTaskFile(token: string, profile: string | undefined | null, taskId: string, sourceProfile?: string | undefined | null, sourceCredential?: HumanSourceCredential | undefined | null): Promise<CaseworkOutcome>
+  removeReviewTaskFile(token: string, profile: string | undefined | null, taskId: string, sourceProfile?: string | undefined | null, sourceCredential?: HumanSourceCredential | undefined | null): Promise<CaseworkOutcome>
+  openReviewTaskFile(token: string, profile: string | undefined | null, taskId: string, file: any, sourceProfile?: string | undefined | null, sourceCredential?: HumanSourceCredential | undefined | null): Promise<CaseworkFileOutcome>
+  openReviewResultFile(token: string, profile: string | undefined | null, requestId: string, file: any): Promise<CaseworkFileOutcome>
   askApplicant(token: string, profile: string | undefined | null, taskId: string, expectedRevision: number, idempotencyKey: string, ask: any, sourceProfile?: string | undefined | null, sourceCredential?: HumanSourceCredential | undefined | null): Promise<CaseworkOutcome>
   decideReviewTask(token: string, profile: string | undefined | null, taskId: string, expectedRevision: number, idempotencyKey: string, decision: any, sourceProfile?: string | undefined | null, sourceCredential?: HumanSourceCredential | undefined | null): Promise<CaseworkOutcome>
   reviewHistory(token: string, profile: string | undefined | null, requestId: string, query?: any | undefined | null, sourceProfile?: string | undefined | null, sourceCredential?: HumanSourceCredential | undefined | null): Promise<CaseworkOutcome>
@@ -74,6 +79,13 @@ export interface CaseworkClientConfig {
    * Completion redelivery always sends once.
    */
   maximumMutationRetries?: number
+}
+
+/** The bytes of a file, released only after they match its reference. */
+export interface CaseworkFileOutcome {
+  kind: string
+  value: Buffer
+  traceId: string
 }
 
 export interface CaseworkOutcome {

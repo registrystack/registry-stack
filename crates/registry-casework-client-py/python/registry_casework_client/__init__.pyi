@@ -368,6 +368,11 @@ KnownCaseworkProblemCode: TypeAlias = Literal[
     "review.ask-producer-unsupported",
     "review.ask-task-inactive",
     "review.distinct-approver-required", "review.initiator-excluded",
+    "review.file-not-accepted",
+    "review.file-not-attached",
+    "review.file-not-ready",
+    "review.file-store-not-configured",
+    "review.file-store-unavailable",
     "review.initiator-required",
     "review.query-too-broad",
     "review.policy-mismatch",
@@ -793,6 +798,15 @@ class ReviewTaskDraft(TypedDict):
     body: JsonValue
     revision: SafeInteger
     updatedAt: str
+class ReviewResultFile(TypedDict):
+    documentId: Uuid
+    versionId: Uuid
+    digest: ContentDigest
+    mediaType: str
+    length: SafeInteger
+class ReviewTaskFile(TypedDict):
+    file: ReviewResultFile
+    status: Literal["awaiting-content", "pending", "ready", "rejected", "unavailable"]
 class ReviewApproveDecision(TypedDict):
     type: Literal["approve"]
     outcome: str
@@ -988,6 +1002,11 @@ class CaseworkClient:
     def review_task_draft(self, token: str, profile: str | None, task_id: Uuid, source_profile: str | None = None, source_credential: HumanSourceCredential | None = None) -> Complete[ReviewTaskDraft | None]: ...
     def save_review_task_draft(self, token: str, profile: str | None, task_id: Uuid, expected_revision: SafeInteger, idempotency_key: str, draft: ReviewTaskDraftInput, source_profile: str | None = None, source_credential: HumanSourceCredential | None = None) -> Complete[ReviewTaskDraft]: ...
     def delete_review_task_draft(self, token: str, profile: str | None, task_id: Uuid, expected_revision: SafeInteger, idempotency_key: str, source_profile: str | None = None, source_credential: HumanSourceCredential | None = None) -> Complete[None]: ...
+    def attach_review_task_file(self, token: str, profile: str | None, task_id: Uuid, media_type: str, content: bytes, source_profile: str | None = None, source_credential: HumanSourceCredential | None = None) -> Complete[ReviewTaskFile]: ...
+    def review_task_file(self, token: str, profile: str | None, task_id: Uuid, source_profile: str | None = None, source_credential: HumanSourceCredential | None = None) -> Complete[ReviewTaskFile]: ...
+    def remove_review_task_file(self, token: str, profile: str | None, task_id: Uuid, source_profile: str | None = None, source_credential: HumanSourceCredential | None = None) -> Complete[None]: ...
+    def open_review_task_file(self, token: str, profile: str | None, task_id: Uuid, file: ReviewResultFile, source_profile: str | None = None, source_credential: HumanSourceCredential | None = None) -> Complete[bytes]: ...
+    def open_review_result_file(self, token: str, profile: str | None, request_id: Uuid, file: ReviewResultFile) -> Complete[bytes]: ...
     def ask_applicant(self, token: str, profile: str | None, task_id: Uuid, expected_revision: SafeInteger, idempotency_key: str, ask: ReviewTaskAskRequest, source_profile: str | None = None, source_credential: HumanSourceCredential | None = None) -> Complete[ReviewTaskAsked]: ...
     def decide_review_task(self, token: str, profile: str | None, task_id: Uuid, expected_revision: SafeInteger, idempotency_key: str, decision: ReviewTaskDecisionRequest, source_profile: str | None = None, source_credential: HumanSourceCredential | None = None) -> Complete[None]: ...
     def review_history(self, token: str, profile: str | None, request_id: Uuid, query: ReviewPageQuery | None = None, source_profile: str | None = None, source_credential: HumanSourceCredential | None = None) -> Complete[ReviewHistoryPage]: ...

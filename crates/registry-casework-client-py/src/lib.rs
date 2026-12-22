@@ -17,13 +17,14 @@ use casework_client_sdk::{
     OperatorReviewRequestQuery, OwnReviewDecisionQuery, ReviewCancelRequest,
     ReviewCaseloadApplyRequest, ReviewCaseloadMoveRequest, ReviewClockRecomputeApplyRequest,
     ReviewClockRecomputeRequest, ReviewCreateRequest, ReviewNoteRequest, ReviewPageQuery,
-    ReviewRequestAccepted, ReviewResultResponse, ReviewStaffingQuery, ReviewTaskAskRequest,
-    ReviewTaskDecisionRequest, ReviewTaskDraftInput, SubmissionDigest, SupervisoryReviewTaskQuery,
+    ReviewRequestAccepted, ReviewResultFile, ReviewResultResponse, ReviewStaffingQuery,
+    ReviewTaskAskRequest, ReviewTaskDecisionRequest, ReviewTaskDraftInput, SubmissionDigest,
+    SupervisoryReviewTaskQuery,
 };
 use pyo3::{
     exceptions::{PyException, PyRuntimeError},
     prelude::*,
-    types::{PyBool, PyDict, PyFloat, PyInt},
+    types::{PyBool, PyBytes, PyDict, PyFloat, PyInt},
 };
 use serde::{de::DeserializeOwned, Serialize};
 use url::Url;
@@ -362,6 +363,19 @@ fn complete<'py, T: Serialize>(
     let value = PyDict::new(py);
     value.set_item("kind", "complete")?;
     value.set_item("value", converted)?;
+    value.set_item("trace_id", complete.trace_id)?;
+    Ok(value.into_any())
+}
+
+/// A file as `bytes`, released only after it matches its reference.
+fn complete_bytes<'py>(
+    py: Python<'py>,
+    result: Result<CaseworkComplete<Vec<u8>>, RustClientError>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let complete = result.map_err(|error| client_error(py, error))?;
+    let value = PyDict::new(py);
+    value.set_item("kind", "complete")?;
+    value.set_item("value", PyBytes::new(py, &complete.value))?;
     value.set_item("trace_id", complete.trace_id)?;
     Ok(value.into_any())
 }
@@ -1308,6 +1322,136 @@ impl CaseworkClient {
                     task_id,
                     expected_revision,
                     idempotency_key,
+                ))
+            }),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    #[pyo3(signature = (token, profile, task_id, media_type, content, source_profile=None, source_credential=None))]
+    fn attach_review_task_file<'py>(
+        &self,
+        py: Python<'py>,
+        token: &str,
+        profile: Option<&str>,
+        task_id: &str,
+        media_type: &str,
+        content: &Bound<'_, PyBytes>,
+        source_profile: Option<&str>,
+        source_credential: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let token = bearer(py, token)?;
+        let source_credential = parse_human_source_credential(py, source_credential)?;
+        let task_id = uuid(py, task_id)?;
+        let content = content.as_bytes().to_vec();
+        complete(
+            py,
+            py.detach(|| {
+                self.runtime.block_on(self.inner.attach_review_task_file(
+                    auth(&token, profile, source_profile, source_credential.as_ref()),
+                    task_id,
+                    media_type,
+                    content,
+                ))
+            }),
+        )
+    }
+
+    #[pyo3(signature = (token, profile, task_id, source_profile=None, source_credential=None))]
+    fn review_task_file<'py>(
+        &self,
+        py: Python<'py>,
+        token: &str,
+        profile: Option<&str>,
+        task_id: &str,
+        source_profile: Option<&str>,
+        source_credential: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let token = bearer(py, token)?;
+        let source_credential = parse_human_source_credential(py, source_credential)?;
+        let task_id = uuid(py, task_id)?;
+        complete(
+            py,
+            py.detach(|| {
+                self.runtime.block_on(self.inner.review_task_file(
+                    auth(&token, profile, source_profile, source_credential.as_ref()),
+                    task_id,
+                ))
+            }),
+        )
+    }
+
+    #[pyo3(signature = (token, profile, task_id, source_profile=None, source_credential=None))]
+    fn remove_review_task_file<'py>(
+        &self,
+        py: Python<'py>,
+        token: &str,
+        profile: Option<&str>,
+        task_id: &str,
+        source_profile: Option<&str>,
+        source_credential: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let token = bearer(py, token)?;
+        let source_credential = parse_human_source_credential(py, source_credential)?;
+        let task_id = uuid(py, task_id)?;
+        complete(
+            py,
+            py.detach(|| {
+                self.runtime.block_on(self.inner.remove_review_task_file(
+                    auth(&token, profile, source_profile, source_credential.as_ref()),
+                    task_id,
+                ))
+            }),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    #[pyo3(signature = (token, profile, task_id, file, source_profile=None, source_credential=None))]
+    fn open_review_task_file<'py>(
+        &self,
+        py: Python<'py>,
+        token: &str,
+        profile: Option<&str>,
+        task_id: &str,
+        file: &Bound<'_, PyAny>,
+        source_profile: Option<&str>,
+        source_credential: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let token = bearer(py, token)?;
+        let source_credential = parse_human_source_credential(py, source_credential)?;
+        let task_id = uuid(py, task_id)?;
+        let file: ReviewResultFile = input(py, file)?;
+        complete_bytes(
+            py,
+            py.detach(|| {
+                self.runtime.block_on(self.inner.open_review_task_file(
+                    auth(&token, profile, source_profile, source_credential.as_ref()),
+                    task_id,
+                    &file,
+                ))
+            }),
+        )
+    }
+
+    #[pyo3(signature = (token, profile, request_id, file))]
+    fn open_review_result_file<'py>(
+        &self,
+        py: Python<'py>,
+        token: &str,
+        profile: Option<&str>,
+        request_id: &str,
+        file: &Bound<'_, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let token = bearer(py, token)?;
+        let request_id = uuid(py, request_id)?;
+        let file: ReviewResultFile = input(py, file)?;
+        complete_bytes(
+            py,
+            py.detach(|| {
+                self.runtime.block_on(self.inner.open_review_result_file(
+                    auth(&token, profile, None, None),
+                    request_id,
+                    &file,
                 ))
             }),
         )

@@ -1,11 +1,11 @@
 use crate::error::ProblemSource;
 use crate::PeerPolicy;
 use registry_casework_core::DirectoryTeamUpdateRequest;
-use std::fmt;
+use std::{fmt, time::Duration};
 
 use registry_casework_core::{
     AbsenceInput, AbsenceList, AbsenceRecord, AbsencesQuery, AssignmentRequest,
-    BootstrapDirectoryRequest, DelegateRequest, Description, DirectoryResponse,
+    BootstrapDirectoryRequest, ContentDigest, DelegateRequest, Description, DirectoryResponse,
     DirectoryTargetPage, DirectoryTargetsQuery, HolidaySetDocument, HolidaySetRevisionInput,
     OwnReviewDecisionPage, PageStatus, ReviewAccountabilityRecord, ReviewAskState,
     ReviewCancelRequest, ReviewCancelResponse, ReviewCaseloadApplyRequest,
@@ -13,13 +13,14 @@ use registry_casework_core::{
     ReviewClockRecomputeApplyRequest, ReviewClockRecomputePreview, ReviewClockRecomputeRequest,
     ReviewClockRecomputeResult, ReviewContextPolicy, ReviewCreateRequest, ReviewHistoryAudience,
     ReviewHistoryEntry, ReviewHistoryPage, ReviewNoteRequest, ReviewPolicyClosure,
-    ReviewRequestAccepted, ReviewRequestView, ReviewResultFeedPage, ReviewSourceBindingStatus,
-    ReviewStaffingQuery, ReviewTask, ReviewTaskContext, ReviewTaskContextData, ReviewTaskDraft,
-    ReviewTaskDraftInput, ReviewTaskMarker, ReviewTaskPage, ReviewTaskState, ReviewValidationError,
-    ReviewValidationReason, SupervisoryReviewTaskPage, ACCESS_PROFILE_QUERY_PARAM,
+    ReviewRequestAccepted, ReviewRequestView, ReviewResultFeedPage, ReviewResultFile,
+    ReviewSourceBindingStatus, ReviewStaffingQuery, ReviewTask, ReviewTaskContext,
+    ReviewTaskContextData, ReviewTaskDraft, ReviewTaskDraftInput, ReviewTaskFile, ReviewTaskMarker,
+    ReviewTaskPage, ReviewTaskState, ReviewValidationError, ReviewValidationReason,
+    SupervisoryReviewTaskPage, ACCESS_PROFILE_QUERY_PARAM, CONTENT_DIGEST_HEADER,
     DIRECTORY_TARGETS_PATH, IDEMPOTENCY_KEY_HEADER, MAXIMUM_CASEWORK_IDEMPOTENCY_KEY_BYTES,
-    MAXIMUM_CASEWORK_PROFILE_BYTES, SOURCE_PROFILE_HEADER, VALIDATION_ALLOWED_HEADER,
-    VALIDATION_PATH_HEADER, VALIDATION_REASON_HEADER,
+    MAXIMUM_CASEWORK_PROFILE_BYTES, MAXIMUM_RESULT_FILE_BYTES, SOURCE_PROFILE_HEADER,
+    VALIDATION_ALLOWED_HEADER, VALIDATION_PATH_HEADER, VALIDATION_REASON_HEADER,
 };
 use registry_platform_httpsec::{response_trace_id, ProblemDocument, TraceContext};
 use registry_platform_httputil::client::{
@@ -63,11 +64,13 @@ const MAXIMUM_REVIEW_IDENTITY_BYTES: usize = 64;
 const MAXIMUM_REVIEW_RECEIPT_OUTCOME_BYTES: usize = 128;
 const ORIGINAL_ATTEMPT_HEADER: &str = "registry-casework-attempt";
 const DELEGATED_READER_HEADER: &str = "registry-casework-delegated-reader";
+const FILE_MEBIBYTE_ALLOWANCE: Duration = Duration::from_secs(8);
 
 pub struct CaseworkClient {
     peer_policy: PeerPolicy,
     http: reqwest::Client,
     base_url: ServiceBaseUrl,
+    attempt_timeout: Duration,
     maximum_response_bytes: u64,
     maximum_mutation_retries: u8,
     review: ProducerReviewClient,
@@ -116,6 +119,7 @@ impl CaseworkClient {
             peer_policy: config.peer_policy,
             http,
             base_url,
+            attempt_timeout: config.attempt_timeout,
             maximum_response_bytes: config.maximum_response_bytes,
             maximum_mutation_retries: config.maximum_mutation_retries,
             review,
@@ -132,6 +136,7 @@ impl CaseworkClient {
             peer_policy: self.peer_policy,
             http: self.http.clone(),
             base_url: self.base_url.clone(),
+            attempt_timeout: self.attempt_timeout,
             maximum_response_bytes: self.maximum_response_bytes,
             maximum_mutation_retries: self.maximum_mutation_retries,
             review: self.review.with_trace_context(trace),
@@ -991,6 +996,177 @@ impl CaseworkClient {
             idempotency_key,
         )?;
         self.send_keyed_empty(request, StatusCode::NO_CONTENT).await
+    }
+
+    /// Put a file on a review task the caller holds, for its result to name.
+    /// The digest and length sent with it are computed here. Sending the same
+    /// file again is safe: it continues an upload whose reply was lost, and
+    /// the client never does so on its own. Sending another file replaces it.
+    pub async fn attach_review_task_file(
+        &self,
+        auth: CaseworkAuth<'_>,
+        task_id: Uuid,
+        media_type: &str,
+        content: Vec<u8>,
+    ) -> Result<CaseworkComplete<ReviewTaskFile>, CaseworkClientError> {
+        let length = content.len() as u64;
+        if !(1..=MAXIMUM_RESULT_FILE_BYTES).contains(&length) {
+            return Err(CaseworkClientError::invalid_request(
+                "the file must hold from 1 byte to 64 MiB",
+            ));
+        }
+        let content_type = HeaderValue::from_str(media_type)
+            .ok()
+            .filter(|_| !media_type.is_empty())
+            .ok_or_else(|| {
+                CaseworkClientError::invalid_request("the file's media type is invalid")
+            })?;
+        let digest = ContentDigest::for_bytes(&content);
+        let request = self
+            .authorized(
+                self.http
+                    .put(self.url(&["v1", "review-tasks", &task_id.to_string(), "file"])?),
+                &auth,
+            )?
+            .timeout(self.file_timeout(length))
+            .header(CONTENT_TYPE, content_type)
+            .header(CONTENT_DIGEST_HEADER, digest.as_str())
+            .body(content);
+        let complete: CaseworkComplete<ReviewTaskFile> =
+            self.send_json(request, StatusCode::OK).await?;
+        let file = &complete.value.file;
+        if file.digest != digest || file.length != length || file.media_type != media_type {
+            return Err(protocol(
+                StatusCode::OK,
+                CaseworkProtocolFailure::Body,
+                Some(complete.trace_id),
+            ));
+        }
+        Ok(complete)
+    }
+
+    /// The file on a review task the caller holds, and where it stands. A
+    /// decision names `file` unchanged once `status` is `Ready`.
+    pub async fn review_task_file(
+        &self,
+        auth: CaseworkAuth<'_>,
+        task_id: Uuid,
+    ) -> Result<CaseworkComplete<ReviewTaskFile>, CaseworkClientError> {
+        let request = self.authorized(
+            self.http
+                .get(self.url(&["v1", "review-tasks", &task_id.to_string(), "file"])?),
+            &auth,
+        )?;
+        self.send_json(request, StatusCode::OK).await
+    }
+
+    /// Take the file off a review task the caller holds. It is removed from
+    /// the document store.
+    pub async fn remove_review_task_file(
+        &self,
+        auth: CaseworkAuth<'_>,
+        task_id: Uuid,
+    ) -> Result<CaseworkComplete<()>, CaseworkClientError> {
+        let request = self.authorized(
+            self.http
+                .delete(self.url(&["v1", "review-tasks", &task_id.to_string(), "file"])?),
+            &auth,
+        )?;
+        let response = self.send(request).await?;
+        self.empty_answer(response, StatusCode::NO_CONTENT).await
+    }
+
+    /// Open the file on a review task the caller holds. `file` is the
+    /// reference `review_task_file` answered.
+    pub async fn open_review_task_file(
+        &self,
+        auth: CaseworkAuth<'_>,
+        task_id: Uuid,
+        file: &ReviewResultFile,
+    ) -> Result<CaseworkComplete<Vec<u8>>, CaseworkClientError> {
+        let url = self.url(&[
+            "v1",
+            "review-tasks",
+            &task_id.to_string(),
+            "file",
+            "content",
+        ])?;
+        self.open_file(auth, url, file).await
+    }
+
+    /// Open the file a result names, as the producer that asked for the
+    /// review. `file` is the reference the result holds.
+    pub async fn open_review_result_file(
+        &self,
+        auth: CaseworkAuth<'_>,
+        request_id: Uuid,
+        file: &ReviewResultFile,
+    ) -> Result<CaseworkComplete<Vec<u8>>, CaseworkClientError> {
+        reject_source_profile(&auth)?;
+        let url = self.url(&[
+            "v1",
+            "review-requests",
+            &request_id.to_string(),
+            "result",
+            "file",
+        ])?;
+        self.open_file(auth, url, file).await
+    }
+
+    /// Read a file whole and return it only when its type, length and digest
+    /// are the ones `file` names.
+    async fn open_file(
+        &self,
+        auth: CaseworkAuth<'_>,
+        url: Url,
+        file: &ReviewResultFile,
+    ) -> Result<CaseworkComplete<Vec<u8>>, CaseworkClientError> {
+        if file.length > MAXIMUM_RESULT_FILE_BYTES {
+            return Err(CaseworkClientError::invalid_request(
+                "the file is larger than 64 MiB",
+            ));
+        }
+        let request = self
+            .authorized(self.http.get(url), &auth)?
+            .timeout(self.file_timeout(file.length));
+        let response = self.send(request).await?;
+        let status = response.status();
+        if status != StatusCode::OK {
+            return Err(self.problem_or_status(response).await);
+        }
+        let trace_id = response_trace(status, response.headers())?;
+        if !exact_media_type(response.headers(), &file.media_type) {
+            return Err(protocol(
+                status,
+                CaseworkProtocolFailure::MediaType,
+                Some(trace_id),
+            ));
+        }
+        let content = read_bounded(response, file.length.max(1))
+            .await
+            .map_err(|error| CaseworkClientError::Transport {
+                kind: read_failure_kind(&error),
+            })?;
+        if content.len() as u64 != file.length || ContentDigest::for_bytes(&content) != file.digest
+        {
+            return Err(protocol(
+                status,
+                CaseworkProtocolFailure::Body,
+                Some(trace_id),
+            ));
+        }
+        Ok(CaseworkComplete {
+            value: content.to_vec(),
+            trace_id,
+        })
+    }
+
+    /// The configured attempt timeout, and eight more seconds per started
+    /// mebibyte: the allowance a Document Store gives a transfer by default.
+    fn file_timeout(&self, length: u64) -> Duration {
+        let mebibytes = u32::try_from(length.div_ceil(1024 * 1024)).unwrap_or(u32::MAX);
+        self.attempt_timeout
+            .saturating_add(FILE_MEBIBYTE_ALLOWANCE.saturating_mul(mebibytes))
     }
 
     pub async fn decide_review_task(

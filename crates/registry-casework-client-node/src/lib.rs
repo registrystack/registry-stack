@@ -4,9 +4,12 @@
 #![deny(unsafe_code)]
 
 use registry_casework_client::DirectoryTeamUpdateRequest;
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
-use napi::{Error as NapiError, Result};
+use napi::{
+    bindgen_prelude::{Buffer, Env, PromiseRaw},
+    Error as NapiError, Result,
+};
 use napi_derive::napi;
 use registry_casework_client::{
     AbsenceInput, AbsencesQuery, AssignmentRequest, BootstrapDirectoryRequest, CaseworkAuth,
@@ -16,8 +19,8 @@ use registry_casework_client::{
     OwnReviewDecisionQuery, ReviewCancelRequest, ReviewCaseloadApplyRequest,
     ReviewCaseloadMoveRequest, ReviewClockRecomputeApplyRequest, ReviewClockRecomputeRequest,
     ReviewCreateRequest, ReviewNoteRequest, ReviewPageQuery, ReviewRequestAccepted,
-    ReviewResultResponse, ReviewStaffingQuery, ReviewTaskAskRequest, ReviewTaskDecisionRequest,
-    ReviewTaskDraftInput, SubmissionDigest, SupervisoryReviewTaskQuery,
+    ReviewResultFile, ReviewResultResponse, ReviewStaffingQuery, ReviewTaskAskRequest,
+    ReviewTaskDecisionRequest, ReviewTaskDraftInput, SubmissionDigest, SupervisoryReviewTaskQuery,
 };
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -75,9 +78,17 @@ pub struct CaseworkOutcome {
     pub trace_id: String,
 }
 
+/// The bytes of a file, released only after they match its reference.
+#[napi(object)]
+pub struct CaseworkFileOutcome {
+    pub kind: String,
+    pub value: Buffer,
+    pub trace_id: String,
+}
+
 #[napi(js_name = "CaseworkClient")]
 pub struct CaseworkClient {
-    inner: CoreClient,
+    inner: Arc<CoreClient>,
 }
 
 #[napi]
@@ -119,7 +130,9 @@ impl CaseworkClient {
             core = core.with_maximum_mutation_retries(mutation_retries(value)?);
         }
         CoreClient::new(core)
-            .map(|inner| Self { inner })
+            .map(|inner| Self {
+                inner: Arc::new(inner),
+            })
             .map_err(client_error)
     }
 
@@ -938,6 +951,163 @@ impl CaseworkClient {
         )
     }
 
+    // Take an owned snapshot before yielding to JS. The caller can reuse its
+    // buffer immediately and no mutable JS memory crosses to the worker.
+    #[napi(ts_return_type = "Promise<CaseworkOutcome>")]
+    #[allow(clippy::too_many_arguments)] // The public binding keeps auth, content, and source context explicit.
+    pub fn attach_review_task_file<'env>(
+        &self,
+        env: &'env Env,
+        token: String,
+        profile: Option<String>,
+        task_id: String,
+        media_type: String,
+        content: Buffer,
+        source_profile: Option<String>,
+        source_credential: Option<HumanSourceCredential>,
+    ) -> Result<PromiseRaw<'env, CaseworkOutcome>> {
+        let token = bearer(token)?;
+        let source_token = source_credential
+            .as_ref()
+            .map(|source| bearer(source.token.clone()))
+            .transpose()?;
+        let task_id = uuid(&task_id)?;
+        let content = content.to_vec();
+        let client = Arc::clone(&self.inner);
+        env.spawn_future(async move {
+            outcome(
+                client
+                    .attach_review_task_file(
+                        optional_source_auth(
+                            &token,
+                            profile.as_deref(),
+                            source_profile.as_deref(),
+                            source_credential.as_ref(),
+                            source_token.as_ref(),
+                        ),
+                        task_id,
+                        &media_type,
+                        content,
+                    )
+                    .await,
+            )
+        })
+    }
+
+    #[napi]
+    pub async fn review_task_file(
+        &self,
+        token: String,
+        profile: Option<String>,
+        task_id: String,
+        source_profile: Option<String>,
+        source_credential: Option<HumanSourceCredential>,
+    ) -> Result<CaseworkOutcome> {
+        let token = bearer(token)?;
+        let source_token = source_credential
+            .as_ref()
+            .map(|source| bearer(source.token.clone()))
+            .transpose()?;
+        outcome(
+            self.inner
+                .review_task_file(
+                    optional_source_auth(
+                        &token,
+                        profile.as_deref(),
+                        source_profile.as_deref(),
+                        source_credential.as_ref(),
+                        source_token.as_ref(),
+                    ),
+                    uuid(&task_id)?,
+                )
+                .await,
+        )
+    }
+
+    #[napi]
+    pub async fn remove_review_task_file(
+        &self,
+        token: String,
+        profile: Option<String>,
+        task_id: String,
+        source_profile: Option<String>,
+        source_credential: Option<HumanSourceCredential>,
+    ) -> Result<CaseworkOutcome> {
+        let token = bearer(token)?;
+        let source_token = source_credential
+            .as_ref()
+            .map(|source| bearer(source.token.clone()))
+            .transpose()?;
+        outcome(
+            self.inner
+                .remove_review_task_file(
+                    optional_source_auth(
+                        &token,
+                        profile.as_deref(),
+                        source_profile.as_deref(),
+                        source_credential.as_ref(),
+                        source_token.as_ref(),
+                    ),
+                    uuid(&task_id)?,
+                )
+                .await,
+        )
+    }
+
+    #[napi]
+    pub async fn open_review_task_file(
+        &self,
+        token: String,
+        profile: Option<String>,
+        task_id: String,
+        file: Value,
+        source_profile: Option<String>,
+        source_credential: Option<HumanSourceCredential>,
+    ) -> Result<CaseworkFileOutcome> {
+        let token = bearer(token)?;
+        let source_token = source_credential
+            .as_ref()
+            .map(|source| bearer(source.token.clone()))
+            .transpose()?;
+        let file: ReviewResultFile = input(file)?;
+        file_outcome(
+            self.inner
+                .open_review_task_file(
+                    optional_source_auth(
+                        &token,
+                        profile.as_deref(),
+                        source_profile.as_deref(),
+                        source_credential.as_ref(),
+                        source_token.as_ref(),
+                    ),
+                    uuid(&task_id)?,
+                    &file,
+                )
+                .await,
+        )
+    }
+
+    #[napi]
+    pub async fn open_review_result_file(
+        &self,
+        token: String,
+        profile: Option<String>,
+        request_id: String,
+        file: Value,
+    ) -> Result<CaseworkFileOutcome> {
+        let token = bearer(token)?;
+        let file: ReviewResultFile = input(file)?;
+        file_outcome(
+            self.inner
+                .open_review_result_file(
+                    optional_source_auth(&token, profile.as_deref(), None, None, None),
+                    uuid(&request_id)?,
+                    &file,
+                )
+                .await,
+        )
+    }
+
     #[napi]
     #[allow(clippy::too_many_arguments)]
     pub async fn ask_applicant(
@@ -1572,6 +1742,20 @@ fn outcome<T: Serialize>(
     Ok(CaseworkOutcome {
         kind: "complete".into(),
         value: serialized,
+        trace_id: value.trace_id,
+    })
+}
+
+fn file_outcome(
+    value: std::result::Result<
+        registry_casework_client::CaseworkComplete<Vec<u8>>,
+        CaseworkClientError,
+    >,
+) -> Result<CaseworkFileOutcome> {
+    let value = value.map_err(client_error)?;
+    Ok(CaseworkFileOutcome {
+        kind: "complete".into(),
+        value: value.value.into(),
         trace_id: value.trace_id,
     })
 }

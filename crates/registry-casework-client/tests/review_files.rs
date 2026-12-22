@@ -1,0 +1,218 @@
+// SPDX-License-Identifier: Apache-2.0
+//! The file of a review result: what is sent, and what is refused on arrival.
+use std::sync::{
+    atomic::{AtomicUsize, Ordering},
+    Arc, Mutex,
+};
+
+use axum::{
+    body::Bytes,
+    http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
+    routing::get,
+    Router,
+};
+use registry_casework_client::*;
+use serde_json::json;
+use url::Url;
+
+const TRACE: &str = "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01";
+const REPORT: &[u8] = b"%PDF-1.7 seed test report";
+
+fn reference(content: &[u8]) -> ReviewResultFile {
+    serde_json::from_value(json!({
+        "documentId": Uuid::from_u128(11),
+        "versionId": Uuid::from_u128(12),
+        "digest": ContentDigest::for_bytes(content),
+        "mediaType": "application/pdf",
+        "length": content.len(),
+    }))
+    .unwrap()
+}
+
+fn answer(status: StatusCode, media_type: &'static str, body: impl Into<Bytes>) -> Response {
+    (
+        status,
+        [("content-type", media_type), ("traceparent", TRACE)],
+        body.into(),
+    )
+        .into_response()
+}
+
+async fn client(app: Router) -> CaseworkClient {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    CaseworkClient::new(CaseworkClientConfig::new_without_peer_policy(
+        Url::parse(&format!("http://{address}/tenant/")).unwrap(),
+    ))
+    .unwrap()
+}
+
+#[tokio::test]
+async fn an_attached_file_carries_its_own_type_length_and_digest() {
+    let seen: Arc<Mutex<Vec<(HeaderMap, Bytes)>>> = Arc::default();
+    let record = seen.clone();
+    let task_file = json!({"file": reference(REPORT), "status": "pending", "later": true});
+    let read = task_file.to_string();
+    let app = Router::new().route(
+        "/tenant/v1/review-tasks/{id}/file",
+        get(move || async move { answer(StatusCode::OK, "application/json", read) })
+            .put(move |headers: HeaderMap, body: Bytes| async move {
+                record.lock().unwrap().push((headers, body));
+                answer(StatusCode::OK, "application/json", task_file.to_string())
+            })
+            .delete(|| async { (StatusCode::NO_CONTENT, [("traceparent", TRACE)]) }),
+    );
+    let client = client(app).await;
+    let token = BearerToken::new("staff-token").unwrap();
+    let auth = || CaseworkAuth::new(&token, "staff");
+    let task = Uuid::from_u128(1);
+
+    let attached = client
+        .attach_review_task_file(auth(), task, "application/pdf", REPORT.to_vec())
+        .await
+        .unwrap();
+    assert_eq!(attached.value.file, reference(REPORT));
+    assert_eq!(attached.value.status, ReviewTaskFileStatus::Pending);
+    assert_eq!(
+        client.review_task_file(auth(), task).await.unwrap().value,
+        attached.value
+    );
+    client.remove_review_task_file(auth(), task).await.unwrap();
+
+    let seen = seen.lock().unwrap();
+    let (headers, body) = &seen[0];
+    assert_eq!(body.as_ref(), REPORT);
+    assert_eq!(headers["content-type"], "application/pdf");
+    assert_eq!(headers["content-length"], REPORT.len().to_string().as_str());
+    assert_eq!(
+        headers["registry-content-digest"],
+        ContentDigest::for_bytes(REPORT).as_str()
+    );
+}
+
+#[tokio::test]
+async fn an_answer_about_other_bytes_is_not_taken_for_the_file_sent() {
+    let other = json!({"file": reference(b"another report"), "status": "ready"}).to_string();
+    let client = client(Router::new().route(
+        "/tenant/v1/review-tasks/{id}/file",
+        axum::routing::put(
+            move || async move { answer(StatusCode::OK, "application/json", other) },
+        ),
+    ))
+    .await;
+    let token = BearerToken::new("staff-token").unwrap();
+    let error = client
+        .attach_review_task_file(
+            CaseworkAuth::new(&token, "staff"),
+            Uuid::from_u128(1),
+            "application/pdf",
+            REPORT.to_vec(),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        CaseworkClientError::Protocol {
+            failure: CaseworkProtocolFailure::Body,
+            ..
+        }
+    ));
+}
+
+#[tokio::test]
+async fn an_upload_is_sent_once_even_when_its_outcome_is_unknown() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    let client = client(Router::new().route(
+        "/tenant/v1/review-tasks/{id}/file",
+        axum::routing::put(move || async move {
+            count.fetch_add(1, Ordering::SeqCst);
+            answer(StatusCode::SERVICE_UNAVAILABLE, "text/plain", "down")
+        }),
+    ))
+    .await;
+    let token = BearerToken::new("staff-token").unwrap();
+    client
+        .attach_review_task_file(
+            CaseworkAuth::new(&token, "staff"),
+            Uuid::from_u128(1),
+            "application/pdf",
+            REPORT.to_vec(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn an_opened_file_is_released_only_when_it_is_the_one_named() {
+    let client = client(
+        Router::new()
+            .route(
+                "/tenant/v1/review-tasks/{id}/file/content",
+                get(|| async { answer(StatusCode::OK, "application/pdf", REPORT) }),
+            )
+            .route(
+                "/tenant/v1/review-requests/{id}/result/file",
+                get(|| async { answer(StatusCode::OK, "application/pdf", REPORT) }),
+            ),
+    )
+    .await;
+    let token = BearerToken::new("caller-token").unwrap();
+    let id = Uuid::from_u128(1);
+    let named = reference(REPORT);
+    let held = client
+        .open_review_task_file(CaseworkAuth::new(&token, "staff"), id, &named)
+        .await
+        .unwrap();
+    assert_eq!(held.value, REPORT);
+    let settled = client
+        .open_review_result_file(CaseworkAuth::new(&token, "requester"), id, &named)
+        .await
+        .unwrap();
+    assert_eq!(settled.value, REPORT);
+
+    let mut same_length = REPORT.to_vec();
+    same_length[0] ^= 1;
+    let mut other_type = named.clone();
+    other_type.media_type = "image/png".into();
+    for (file, expected) in [
+        (reference(&same_length), CaseworkProtocolFailure::Body),
+        (other_type, CaseworkProtocolFailure::MediaType),
+    ] {
+        let error = client
+            .open_review_result_file(CaseworkAuth::new(&token, "requester"), id, &file)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, CaseworkClientError::Protocol { failure, .. } if failure == expected)
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_empty_file_and_a_malformed_type_are_refused_before_io() {
+    let client = CaseworkClient::new(CaseworkClientConfig::new_without_peer_policy(
+        Url::parse("http://127.0.0.1:1/").unwrap(),
+    ))
+    .unwrap();
+    let token = BearerToken::new("staff-token").unwrap();
+    for (media_type, content) in [
+        ("application/pdf", Vec::new()),
+        ("", REPORT.to_vec()),
+        ("application/pdf\r\nx: y", REPORT.to_vec()),
+    ] {
+        let error = client
+            .attach_review_task_file(
+                CaseworkAuth::new(&token, "staff"),
+                Uuid::from_u128(1),
+                media_type,
+                content,
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(error, CaseworkClientError::InvalidRequest { .. }));
+    }
+}

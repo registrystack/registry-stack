@@ -159,6 +159,11 @@ export type KnownCaseworkProblemCode =
   | 'review.ask-not-open'
   | 'review.ask-producer-unsupported'
   | 'review.ask-task-inactive'
+  | 'review.file-not-accepted'
+  | 'review.file-not-attached'
+  | 'review.file-not-ready'
+  | 'review.file-store-not-configured'
+  | 'review.file-store-unavailable'
   | 'review.initiator-excluded'
   | 'review.initiator-required'
   | 'review.query-too-broad'
@@ -459,6 +464,10 @@ export interface ReviewClockOccurrence {
 }
 export interface ReviewTaskDraftInput { body: JsonValue }
 export interface ReviewTaskDraft { taskId: Uuid; author: IssuerPrincipal; body: JsonValue; revision: SafeInteger; updatedAt: string }
+/** One exact file version, as a result names it. */
+export interface ReviewResultFile { documentId: Uuid; versionId: Uuid; digest: ContentDigest; mediaType: string; length: SafeInteger }
+/** The file on a held review task. A result names `file` unchanged once `status` is `ready`. */
+export interface ReviewTaskFile { file: ReviewResultFile; status: 'awaiting-content' | 'pending' | 'ready' | 'rejected' | 'unavailable' }
 export type DecisionKind =
   | { type: 'approve'; outcome: string; publicReason?: string | null }
   | { type: 'reject' | 'changes-requested' | 'answer'; outcome: string; reason?: string | null; publicReason?: string | null; result?: JsonObject | null }
@@ -535,6 +544,11 @@ export class CaseworkClient {
   reviewTaskDraft(token: string, profile: string | null | undefined, taskId: Uuid, sourceProfile?: string, sourceCredential?: HumanSourceCredential | null): Promise<CaseworkOutcome<ReviewTaskDraft | null>>
   saveReviewTaskDraft(token: string, profile: string | null | undefined, taskId: Uuid, expectedRevision: SafeInteger, idempotencyKey: string, draft: ReviewTaskDraftInput, sourceProfile?: string, sourceCredential?: HumanSourceCredential | null): Promise<CaseworkOutcome<ReviewTaskDraft>>
   deleteReviewTaskDraft(token: string, profile: string | null | undefined, taskId: Uuid, expectedRevision: SafeInteger, idempotencyKey: string, sourceProfile?: string, sourceCredential?: HumanSourceCredential | null): Promise<CaseworkOutcome<null>>
+  attachReviewTaskFile(token: string, profile: string | null | undefined, taskId: Uuid, mediaType: string, content: Buffer, sourceProfile?: string | null, sourceCredential?: HumanSourceCredential | null): Promise<CaseworkOutcome<ReviewTaskFile>>
+  reviewTaskFile(token: string, profile: string | null | undefined, taskId: Uuid, sourceProfile?: string | null, sourceCredential?: HumanSourceCredential | null): Promise<CaseworkOutcome<ReviewTaskFile>>
+  removeReviewTaskFile(token: string, profile: string | null | undefined, taskId: Uuid, sourceProfile?: string | null, sourceCredential?: HumanSourceCredential | null): Promise<CaseworkOutcome<null>>
+  openReviewTaskFile(token: string, profile: string | null | undefined, taskId: Uuid, file: ReviewResultFile, sourceProfile?: string | null, sourceCredential?: HumanSourceCredential | null): Promise<CaseworkOutcome<Buffer>>
+  openReviewResultFile(token: string, profile: string | null | undefined, requestId: Uuid, file: ReviewResultFile): Promise<CaseworkOutcome<Buffer>>
   askApplicant(token: string, profile: string | null | undefined, taskId: Uuid, expectedRevision: SafeInteger, idempotencyKey: string, ask: ReviewTaskAskRequest, sourceProfile?: string | null, sourceCredential?: HumanSourceCredential | null): Promise<CaseworkOutcome<ReviewTaskAsked>>
   decideReviewTask(token: string, profile: string | null | undefined, taskId: Uuid, expectedRevision: SafeInteger, idempotencyKey: string, decision: ReviewTaskDecisionRequest, sourceProfile?: string | null, sourceCredential?: HumanSourceCredential | null): Promise<CaseworkOutcome<null>>
   reviewHistory(token: string, profile: string | null | undefined, requestId: Uuid, query?: ReviewPageQuery | null, sourceProfile?: string | null, sourceCredential?: HumanSourceCredential | null): Promise<CaseworkOutcome<ReviewHistoryPage>>
