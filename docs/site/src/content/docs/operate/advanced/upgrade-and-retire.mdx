@@ -279,13 +279,68 @@ Then use the v0.61.0 tools for each service you run.
    Have whoever started each open ingestion run finish or [cancel](../../breg-data/#resume-and-recover-ingestion-runs) it before you activate. A run opened under v0.60.x does not name the rules it was planned against, so BReg v0.61.0 blocks each one that is left. `bregctl plan` counts them.
 4. For existing and possible new blocks, grant Get on the Action and grant Cancel with Get or List.
    Cover stored input targets and bind destinations for `blocked` events.
-   Provision a disposable database with `bregctl provision PROJECT --baseline-package BASELINE`, then
+   [Create the policy roles](#create-the-policy-roles) on a disposable database, then
    [test on it](../../breg-changes/#test-and-package-the-successor).
    Package with that receipt and the same `--baseline-package`.
    Only pass `--reviewed-migrations` to `test` and `package` if you have a reviewed migration. Use the same directory for both.
    Time the `index-added` changes on the restored copy. This activation builds every added index while it stops reads and writes across the registry.
    BReg v0.61.0 can build indexes before activation, but only in a database that already ran a v0.61.0 activation. `bregctl plan` lists each index as `in activation` for this upgrade.
    Raise `operationalTimeouts.migrationStatementMilliseconds` above the longest statement if 60 seconds is too short.
+
+### Create the policy roles
+
+BReg v0.61.0 runs each access profile under its own PostgreSQL roles, which only an administrator can create.
+Create them for the test database and for the live database, on the same or separate servers.
+BReg v0.60.x keeps serving after this step, so do it before the maintenance window.
+Use the v0.61.0 `bregctl` and the runtime file of the database you provision.
+
+1. Before `bregctl test`, create the roles on the test server. Name the project and the active package:
+
+   ```sh
+   bregctl provision PROJECT --baseline-package BASELINE \
+     --runtime-config TEST_FILE --admin-url-file TEST_ADMIN_URL
+   ```
+
+2. Before `bregctl plan`, create the roles on the live server. Name the successor package:
+
+   ```sh
+   bregctl provision --package SUCCESSOR_PACKAGE \
+     --runtime-config FILE --admin-url-file ADMIN_URL
+   ```
+
+   In v0.60.x, `provision` needed neither argument. Without one, v0.61.0 creates no policy roles.
+
+The administrator needs `CREATEROLE`, not superuser. The main login of a managed PostgreSQL service usually has it.
+
+**If `bregctl` may not create roles**, print the statements and give them to the database administrator.
+This command doesn't connect to the database:
+
+```sh
+bregctl provision --package SUCCESSOR_PACKAGE --runtime-config FILE \
+  --print-sql --format json > provision.json
+jq -r '.statements[] | select(.step == "role.policy") | .sql + ";"' \
+  provision.json > policy-roles.sql
+```
+
+The administrator reviews `policy-roles.sql` and runs it with `psql -v ON_ERROR_STOP=1 -f policy-roles.sql`.
+It holds no password and leaves your login roles as they are.
+`CREATE ROLE` stops if a role exists, so remove the statements for roles you already have.
+For the test server, use `PROJECT --baseline-package BASELINE` instead of `--package SUCCESSOR_PACKAGE`.
+
+**On the [reference single server](https://github.com/registrystack/registry-stack/blob/main/deploy/OPERATIONS.md)**, `deploy/prepare_local.py` creates the live roles.
+Put [`policy-roles.json`](https://github.com/registrystack/registry-stack/blob/main/deploy/README.md#prepare-and-start-breg) beside the successor package before you run it.
+Without the file, the script stops before it changes anything and names the command that makes it.
+
+If you skip this step, `bregctl plan` and `bregctl apply` answer `apply.database.prerequisite-missing` with `required policy role is missing`.
+Nothing has changed. Create the roles and run the same command again.
+
+{/* Evidence: crates/registry-bregctl/src/provision.rs, load_source;
+    crates/registry-platform-provision/src/sql.rs, create_policy_role_sql;
+    crates/registry-breg/src/postgres/roles.rs, verify_policy_roles;
+    crates/registry-breg/src/migration.rs, prerequisite_refusal;
+    crates/registry-breg/tests/postgres_migration.rs, an_apply_without_the_policy_roles_names_the_command_and_changes_nothing;
+    crates/registry-bregctl/src/lib.rs, apply.database.prerequisite-missing;
+    release/scripts/rehearse-upgrade.py, rehearse_breg; deploy/prepare_local.py, policy_role_sql. */}
 
 ### Replace the Coordinator database
 
@@ -352,7 +407,7 @@ If a client or test expects 400 `request.invalid` when a direct write needs a Pr
     products/adapter/packs/breg-records/scripts/not-found.rhai, is_rejected_request,
     crates/registry-adapter/src/custody.rs, should_release_resume_after_failure. */}
 
-1. [Provision the policy roles](#upgrade-a-retained-breg-database) with `--package` naming the successor. `plan` and `apply` refuse without them.
+1. Check that the live server has the [policy roles](#create-the-policy-roles). Stop every v0.60.x `breg` and start none again.
    Keep the BReg runtime file on the original package through [plan and apply](../../breg-changes/#activate-the-successor).
    Pass the successor **package digest** from `bregctl package` as `--expected-digest` to both commands.
    Look for **Open submitted Proposals by Action** in `bregctl plan`. The command omits this section when nothing is affected.
@@ -365,6 +420,8 @@ If a client or test expects 400 `request.invalid` when a direct write needs a Pr
    Before reopening statistics, call `GET /v1/statistics/<dataset>/releases:definitions` for each dataset. Add `?accessProfile=<profile>` if several profiles qualify.
    Readers can now see earlier series. [Withdraw](../../../configure/breg-statistics/#publish-read-and-withdraw-releases) releases that must stay hidden and those published with `minimumCount: 2`.
    Republish the periods you still need under the new definition.
+   After these checks pass, review any `DROP ROLE` statements `bregctl provision` printed for profiles the successor removes, and run them yourself.
+   To go back, [restore the backup](#roll-back). Never start v0.60.x on the activated database.
 3. If BReg submits reviews to Casework, keep callers paused until Casework also runs v0.61.0.
    [Apply its database changes](#apply-the-database-changes-before-restarting) before you restart it.
    A v0.60.x Casework refuses every review request from BReg v0.61.0 with a `4xx`, and BReg ends that review as refused.
@@ -460,37 +517,8 @@ Handle `409 booking.duplicate-active` when confirming an arrival-window hold. Th
 
 ## Upgrade a retained BReg database
 
-When upgrading to role-scoped row-level security policies and source-view `record_revision`
-(`__registry$record_revision`), follow this exact order. The existing deployment keeps serving
-through step 1. Activation is not a rolling change: stop every `breg` replica of the previous
-release before step 2 and start none of them afterwards.
-
-1. Run `bregctl provision --runtime-config FILE --admin-url-file ADMIN_URL --package SUCCESSOR_PACKAGE`
-   with the new release's `bregctl` to create derived per-profile policy roles
-   (`<runtime>__p_<16 hex>` or `breg_p_<16 hex>`) granted to the runtime login with
-   `INHERIT FALSE, SET TRUE, ADMIN FALSE`. The existing deployment keeps serving unchanged.
-2. Pause callers, stop every running `breg` and [back up the database](../back-up-and-restore/).
-   Keep `FILE` on the original package, and apply the successor package atomically with
-   `bregctl plan` and `bregctl apply` from the new release. Activation replaces policies,
-   grants, and source views (exposing `__registry$record_revision` on `registry_source` views) and
-   records `role-scoped` as the database `policy_layout`. When `actionRevision` is unchanged, open
-   Proposals need no carry row and no resubmission.
-3. Switch `FILE` to the successor package path and digest, run `bregctl verify --runtime-config FILE`,
-   and start the new `breg` binary or container image.
-4. Verify `GET /ready`, confirm the active digest with `bregctl status --runtime-config FILE`,
-   check Record reads, and verify open Proposals.
-5. Review any `DROP ROLE` statements printed by `bregctl provision` for retired policy roles (shown
-   in step 1 when passing `--package SUCCESSOR_PACKAGE`, or when re-running `provision` after step
-   4) and run them manually only after the successor is verified. `provision` never drops roles
-   automatically.
-
-To roll back after activating a role-scoped successor, follow [Roll back](#roll-back) to restore
-the pre-upgrade backup with the previous release's binary and package. Never point an older `breg`
-runtime binary at a database whose `policy_layout` is `role-scoped`.
-
-{/* Evidence: crates/registry-breg/src/generated_ddl.rs, SOURCE_VIEW_REVISION_COLUMN, PolicyRoleKey,
-    policy_role_name_str; crates/registry-breg/src/postgres/catalog.rs, PolicyLayout;
-    release/scripts/rehearse-upgrade.py, rehearse_breg. */}
+For v0.61.0, [create the policy roles](#create-the-policy-roles) and then
+[activate the successor](#stop-services-and-activate-the-successor).
 
 Before upgrading to v0.60.0, finish or cancel any ingestion run that names a party,
 because its creator cannot read, resume or cancel it after the upgrade.

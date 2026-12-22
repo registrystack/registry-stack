@@ -2196,6 +2196,65 @@ async fn real_postgres_an_operator_reference_is_recorded_only_as_its_keyed_hash(
     assert!(!row.get::<_, String>(1).contains(REFERENCE));
 }
 
+/// An operator who skips `bregctl provision` learns which command creates the
+/// roles, and the database is as it was.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_apply_without_the_policy_roles_names_the_command_and_changes_nothing() {
+    let PublishedInitialPackage {
+        database,
+        root: _root,
+        initial,
+    } = PublishedInitialPackage::publish().await;
+    let roles =
+        registry_breg::postgres::list_derived_policy_roles(&database.admin, &database.runtime_role)
+            .await
+            .expect("the derived policy roles list");
+    assert!(!roles.is_empty());
+    for role in &roles {
+        database
+            .admin
+            .batch_execute(&format!("DROP ROLE {}", quote(role)))
+            .await
+            .expect("an unused policy role drops");
+    }
+
+    let expected = "required policy role is missing; run bregctl provision with --package";
+    let planned = plan_verified_package(ApplyVerifiedPackageRequest::plan(
+        &database.migration_config,
+        &initial,
+        deployment(),
+        ApplyPrecondition::InitialActivation,
+        ApplyRoles::new(&database.migration_role, &database.runtime_role),
+        timeouts(),
+    ))
+    .await
+    .expect_err("a plan needs the policy roles");
+    let applied = apply_verified_package(request(
+        &database,
+        &initial,
+        ApplyPrecondition::InitialActivation,
+    ))
+    .await
+    .expect_err("an apply needs the policy roles");
+    for refusal in [planned, applied] {
+        assert!(
+            matches!(refusal, MigrationError::PrerequisiteMissing(reason) if reason.starts_with(expected)),
+            "{refusal}"
+        );
+    }
+    assert_eq!(registry_state_table(&database).await, None);
+
+    database.provision_policy_roles(initial.registry()).await;
+    apply_verified_package(request(
+        &database,
+        &initial,
+        ApplyPrecondition::InitialActivation,
+    ))
+    .await
+    .expect("the same apply succeeds once the roles exist");
+    database.cleanup().await;
+}
+
 /// A retry resumes the activation its first attempt recorded. The retry
 /// must serve with the roles that activation records, or the ledger would
 /// name roles the registry does not serve with; its operator reference is
