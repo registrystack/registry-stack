@@ -165,7 +165,8 @@ Adding, changing or removing one of these rules needs no reviewed migration.
 `bregctl plan` counts the stored Records that break each new or changed rule, and counts a field the package adds as empty.
 If any Record breaks a rule, `bregctl apply` refuses with `breg.activation.field-rule-violations` before maintenance starts, and the active package keeps serving.
 To add a field that existing Records must hold, add the optional field first, fill it, then add `requiredWhen` in a later package.
-A package with a [reviewed migration](../../operate/breg-changes/#write-a-reviewed-migration-descriptor) can fill the field itself. Apply does not count Records for that package before it starts, so check your migration against a copy of the data.
+A package with a [reviewed migration](../../operate/breg-changes/#write-a-reviewed-migration-descriptor) that has steps can fill the field itself. Apply does not count Records for that package before it starts, so check your migration against a copy of the data.
+A reviewed migration without steps changes no Record, so apply counts and refuses as usual.
 
 Adding a stored pattern scans existing rows under an exclusive lock.
 Changing or removing one needs a [reviewed migration](../../operate/breg-changes/#write-a-reviewed-migration-descriptor).
