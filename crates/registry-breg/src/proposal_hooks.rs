@@ -27,7 +27,8 @@ pub const MAX_PROPOSAL_EVENT_PAYLOAD_BYTES: u32 = 8192;
 
 /// Every lifecycle transition an event can carry, in schema order. An
 /// authored hook without a `transitions` filter receives each of them,
-/// including `blocked`, which activation records when it blocks a Proposal,
+/// including `blocked`, which activation records when it blocks a Proposal
+/// and the review worker when the authority ends a review nobody decided,
 /// and `review-request-refused`, which the hand-off worker records when a
 /// review request ends refused.
 pub const PROPOSAL_EVENT_TRANSITIONS: [ProposalEventTransition; 16] = [
@@ -54,15 +55,15 @@ pub const PROPOSAL_EVENT_TRANSITIONS: [ProposalEventTransition; 16] = [
 /// recovery command.
 pub const PROPOSAL_EVENT_AUTHORITY_KINDS: [&str; 4] = ["caller", "system", "review", "operator"];
 
-/// The application blocks a `blocked` event can name as replaced, when an
-/// activation that changed the Action blocks such a Proposal
-/// `package-changed`.
-pub const PROPOSAL_EVENT_REPLACED_BLOCK_REASONS: [&str; 5] = [
+/// The blocks a `blocked` event can name as replaced, when an activation that
+/// changed the Action blocks such a Proposal `package-changed`.
+pub const PROPOSAL_EVENT_REPLACED_BLOCK_REASONS: [&str; 6] = [
     "application-refused",
     "application-rebase",
     "target-outside-party",
     "transfer-refused",
     "evidence-revision-changed",
+    "review-ended",
 ];
 
 pub fn proposal_event_schema() -> Value {

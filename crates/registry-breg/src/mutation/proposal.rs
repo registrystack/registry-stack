@@ -542,6 +542,9 @@ impl MutationTransaction {
     /// `review-request-refused` under the system: no review opened to decide.
     /// A mirrored ask state change or first-mirrored terminal ask bumps the
     /// revision without a lifecycle event.
+    /// A review the authority ended without a decision, which BReg did not ask
+    /// for, blocks the submission and records `blocked`: the caller names no
+    /// result of a round BReg withdrew.
     /// Any other result, or an observation for a submission that
     /// is no longer current, changes nothing. The caller holds the Proposal's
     /// state row lock.
@@ -562,6 +565,7 @@ impl MutationTransaction {
             "rejected" => "rejected",
             "changes-requested" => "review-returned",
             "review-request-refused" => "review-request-refused",
+            "cancelled" | "superseded" => "blocked",
             _ => return Ok(()),
         };
         let action = proposal_action(registry, action_id)?;
@@ -596,6 +600,12 @@ impl MutationTransaction {
             .map_err(workflow_error)?
             .into_workflow();
             proposal_store::save(tx, action_id, proposal_id, previous, &workflow).await?;
+        }
+        if transition == "blocked" {
+            let previous = i64::try_from(workflow.workflow_revision().get())
+                .map_err(|_| MutationError::Unavailable)?;
+            proposal_store::block_ended_review(tx, action_id, proposal_id, previous).await?;
+            workflow = proposal_store::load(tx, action_id, proposal_id, false).await?;
         }
         if transition == "ask-state-changed" {
             return Ok(());
@@ -2043,7 +2053,7 @@ impl MutationTransaction {
                     } else {
                         (document.blocked_reason.is_none()
                             || (operation == ProposalOperation::Revise
-                                && revisable_application_block(document)))
+                                && revisable_block(document)))
                             && document.current_action_revision() == action.definition_revision
                     };
                     if !admitted {
@@ -2531,9 +2541,7 @@ impl MutationTransaction {
                             crate::review_store::close_application_jobs(tx, &action.id, id).await?;
                         }
                         proposal_store::save(tx, &action.id, id, previous, &workflow).await?;
-                        if operation == ProposalOperation::Revise
-                            && revisable_application_block(document)
-                        {
+                        if operation == ProposalOperation::Revise && revisable_block(document) {
                             proposal_store::clear_rebase_block(tx, &action.id, id).await?;
                         }
                         if operation == ProposalOperation::Rebase {
@@ -5147,12 +5155,6 @@ impl MutationTransaction {
         if let Some(party) = current.party {
             value["partyRole"] = json!(party);
         }
-        // `blockedReason` is the public package-compatibility marker. A
-        // refused manual application is exposed through `applicationStatus`
-        // instead, whose reason vocabulary already includes that outcome.
-        if let Some(blocked @ "package-changed") = document.blocked_reason.as_deref() {
-            value["blockedReason"] = json!(blocked);
-        }
         let workflow = if document.header.current_proposal_erased {
             None
         } else {
@@ -5163,10 +5165,15 @@ impl MutationTransaction {
             .and_then(|workflow| workflow.current_proposal())
         {
             value["effectDigest"] = json!(proposal.effect_digest().as_str());
-            if claims.is_some() {
-                value["applicationStatus"] =
-                    proposal_application_status(tx, document, proposal).await?;
+            let application = proposal_application_status(tx, document, proposal).await?;
+            if let Some(blocked) = public_blocked_reason(document, &application) {
+                value["blockedReason"] = json!(blocked);
             }
+            if claims.is_some() {
+                value["applicationStatus"] = application;
+            }
+        } else if let Some(blocked) = public_blocked_reason(document, &Value::Null) {
+            value["blockedReason"] = json!(blocked);
         }
         let (status, turn) = current_status_and_turn(
             tx,
@@ -5445,8 +5452,7 @@ impl MutationTransaction {
                 ProposalOperation::Revise => {
                     document.header.state == "submitted"
                         && can_change_submission
-                        && (document.blocked_reason.is_none()
-                            || revisable_application_block(document))
+                        && (document.blocked_reason.is_none() || revisable_block(document))
                         && document.current_action_revision() == action.definition_revision
                 }
                 ProposalOperation::Rebase => {
@@ -5704,7 +5710,13 @@ async fn proposal_application_status(
         "submitted" => {}
         _ => return Err(MutationError::PreconditionFailed),
     }
-    if document.blocked_reason.is_some() && !automatic {
+    // An ended review blocks the submission before any application. Review
+    // outcomes stay out of this status, as for every other decision.
+    let application_blocked = document
+        .blocked_reason
+        .as_deref()
+        .is_some_and(|reason| reason != REVIEW_ENDED_BLOCK);
+    if application_blocked && !automatic {
         value["state"] = json!("blocked");
         let (reason, recovery) = blocked_application_status(document);
         value["reason"] = json!(reason);
@@ -5782,7 +5794,7 @@ async fn proposal_application_status(
         // or a withdrawal is reported by the Apply, Retry and Revise links.
         // A withdrawn round cannot create its application even when a late
         // approval is retained or a restoring package clears the block.
-        let blocked = document.blocked_reason.is_some() || withdrawn;
+        let blocked = application_blocked || withdrawn;
         value["state"] = json!(if blocked {
             "blocked"
         } else {
@@ -5827,7 +5839,7 @@ async fn proposal_application_status(
     });
     // Activation permanently closes this application even if a later rollback
     // clears the package block. Its requester can still inspect, Rebase or Cancel.
-    if document.blocked_reason.is_some() || state == "cancelled" {
+    if application_blocked || state == "cancelled" {
         value["state"] = json!("blocked");
         let (reason, recovery) = blocked_application_status(document);
         value["reason"] = json!(reason);
@@ -5841,6 +5853,24 @@ async fn proposal_application_status(
         value["recovery"] = json!(recovery);
     }
     Ok(value)
+}
+
+/// Why the Proposal is blocked, whoever acts next. The stored block comes
+/// first, because it is the more exact one. An automatic application can end
+/// blocked without one, and its reason then speaks for the Proposal. A queued
+/// or running attempt is not blocked, whatever its last attempt reported.
+fn public_blocked_reason<'a>(
+    document: &'a ProposalDocument,
+    application: &'a Value,
+) -> Option<&'a str> {
+    if !matches!(document.header.state.as_str(), "draft" | "submitted") {
+        return None;
+    }
+    document.blocked_reason.as_deref().or_else(|| {
+        (application["state"] == "blocked")
+            .then(|| application["reason"].as_str())
+            .flatten()
+    })
 }
 
 fn automatic_application_recovery(
@@ -5895,6 +5925,9 @@ fn replay_party_refusal(
 }
 
 fn blocked_link_refusal(reason: &str) -> LinkRefusal {
+    if reason == REVIEW_ENDED_BLOCK {
+        return LinkRefusal::ReviewEnded;
+    }
     match ApplicationRefusal::from_storage(reason) {
         Some(ApplicationRefusal::Rebase) => LinkRefusal::TargetChanged,
         Some(ApplicationRefusal::Revise | ApplicationRefusal::EvidenceRevisionChanged) => {
@@ -5906,10 +5939,17 @@ fn blocked_link_refusal(reason: &str) -> LinkRefusal {
     }
 }
 
-fn revisable_application_block(document: &ProposalDocument) -> bool {
+/// Whether the party can lift the block with Revise. The other blocks need
+/// Rebase or Cancel.
+fn revisable_block(document: &ProposalDocument) -> bool {
     matches!(
         document.blocked_reason.as_deref(),
-        Some("application-refused" | "application-rebase" | "evidence-revision-changed")
+        Some(
+            "application-refused"
+                | "application-rebase"
+                | "evidence-revision-changed"
+                | REVIEW_ENDED_BLOCK
+        )
     )
 }
 

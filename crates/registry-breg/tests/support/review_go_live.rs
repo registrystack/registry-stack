@@ -204,17 +204,28 @@ async fn reconcile_with_result_id(
     accepted: &ReviewRequestAccepted,
     result_id: Uuid,
 ) {
+    reconcile_as(fixture, accepted, result_id, ReviewResultStatus::Approved).await;
+}
+
+async fn reconcile_as(
+    fixture: &client_http::ClientFixture,
+    accepted: &ReviewRequestAccepted,
+    result_id: Uuid,
+    status: ReviewResultStatus,
+) {
+    reconcile_exact(fixture, accepted, &result(accepted, result_id, status)).await;
+}
+
+async fn reconcile_exact(
+    fixture: &client_http::ClientFixture,
+    accepted: &ReviewRequestAccepted,
+    result: &ReviewResult,
+) {
     let mut client = fixture.pool.get_for_test().await.unwrap();
     let tx = client.transaction().await.unwrap();
-    reconcile_result(
-        &tx,
-        AUTHORITY,
-        accepted,
-        &result(accepted, result_id, ReviewResultStatus::Approved),
-        &fixture.mutations,
-    )
-    .await
-    .unwrap();
+    reconcile_result(&tx, AUTHORITY, accepted, result, &fixture.mutations)
+        .await
+        .unwrap();
     tx.commit().await.unwrap();
 }
 
@@ -1160,6 +1171,136 @@ fn assert_operator_cancellation_event(data: &Value, from_state: &str, revision: 
     assert_eq!(data["turn"], "nobody");
     assert_eq!(data["revision"], revision);
     assert_eq!(data["systemApplyGrantRevision"], Value::Null);
+}
+
+async fn read_and_command(
+    fixture: &client_http::ClientFixture,
+    proposal: &registry_breg_client::BRegProposal,
+    operation: &str,
+    body: Value,
+    label: &str,
+) -> registry_breg_client::BRegProposal {
+    let client = &fixture.http.client;
+    let current = client.read_proposal(proposal).await.unwrap().value;
+    let prepared = client
+        .prepare_proposal(
+            &current,
+            operation,
+            body,
+            &BRegIdempotencyKey::parse(format!("{label}-{operation}")).unwrap(),
+        )
+        .unwrap();
+    client.execute_proposal(&prepared).await.unwrap().value
+}
+
+/// The review authority ended the review and BReg did not ask for it. Nobody
+/// decided, so the Proposal stops with a reason, its applicant is told, and
+/// Revise with a new Submit opens a new review.
+#[tokio::test]
+async fn a_review_its_authority_ended_unasked_blocks_the_proposal_until_a_new_submission() {
+    use registry_breg_client::{BRegProposalState, BRegProposalTurn};
+    for (automatic, status) in [
+        (false, ReviewResultStatus::Cancelled),
+        (true, ReviewResultStatus::Superseded),
+    ] {
+        let label = format!("review-ended-{automatic}");
+        let authority = Authority::start(false, true).await;
+        let (fixture, _) = reviewed_fixture_with_recovery(&authority, automatic, true).await;
+        let id = submitted(&fixture, &label).await;
+        send(&fixture, &authority).await;
+        let accepted = authority.state.accepted.lock().unwrap().clone().unwrap();
+        let before = proposal_trace(&fixture, id).await;
+        let ended = result(&accepted, Uuid::new_v4(), status);
+        reconcile_exact(&fixture, &accepted, &ended).await;
+
+        let after = proposal_trace(&fixture, id).await;
+        assert_eq!(after["state"], "submitted");
+        assert_eq!(after["blocked"], "review-ended");
+        let revision = before["revision"].as_i64().unwrap() + 1;
+        assert_eq!(after["revision"], revision);
+        assert_eq!(after["events"], before["events"].as_i64().unwrap() + 1);
+        let (event_type, data) = lifecycle_events(&fixture, id).await.pop().unwrap();
+        assert_eq!(event_type, "proposal.blocked");
+        assert_eq!(data["authorityKind"], "review");
+        assert_eq!(data["fromState"], "submitted");
+        assert_eq!(data["state"], "submitted");
+        assert_eq!(data["revision"], revision);
+        assert_eq!(data["turn"], "party");
+        assert!(data.get("fromBlockedReason").is_none(), "{data}");
+
+        // The authority reports a result until BReg stops asking. The same
+        // one again changes nothing and tells nobody twice.
+        reconcile_exact(&fixture, &accepted, &ended).await;
+        assert_eq!(proposal_trace(&fixture, id).await, after);
+
+        let metadata = fixture.http.client.registry_contract(Some("clerk")).await;
+        let get = metadata
+            .unwrap()
+            .value
+            .select_proposal_get("clerk")
+            .unwrap();
+        let blocked = fixture
+            .http
+            .client
+            .get_proposal(&get, &id.to_string())
+            .await
+            .unwrap()
+            .value;
+        assert_eq!(blocked.blocked_reason(), Some("review-ended"));
+        assert_eq!(blocked.turn(), Some(BRegProposalTurn::Party));
+        let application = serde_json::to_value(blocked.application_status().unwrap()).unwrap();
+        assert_eq!(application["state"], "awaiting-review", "{application}");
+        assert!(application.get("reason").is_none(), "{application}");
+
+        let input = json!({"input":blocked.input().unwrap()});
+        let draft = read_and_command(&fixture, &blocked, "revise", input, &label).await;
+        assert_eq!(draft.state(), BRegProposalState::Draft);
+        assert_eq!(draft.blocked_reason(), None);
+        let again = format!("{label}-again");
+        let again = read_and_command(&fixture, &draft, "submit", json!({}), &again).await;
+        assert_eq!(again.state(), BRegProposalState::Submitted);
+        assert_eq!(again.submission_version(), 2);
+        assert_eq!(again.blocked_reason(), None);
+        assert_eq!(again.turn(), Some(BRegProposalTurn::Official));
+        fixture.finish().await;
+    }
+}
+
+/// A review BReg withdrew ends as asked. Its late result is kept and blocks
+/// nothing, in the draft that replaced the submission or in the next one.
+#[tokio::test]
+async fn a_review_breg_withdrew_blocks_nothing_when_it_ends() {
+    let authority = Authority::start(false, true).await;
+    let (fixture, _) = reviewed_fixture_with_recovery(&authority, false, true).await;
+    let id = submitted(&fixture, "withdrawn-ends").await;
+    send(&fixture, &authority).await;
+    let accepted = authority.state.accepted.lock().unwrap().clone().unwrap();
+    let metadata = fixture.http.client.registry_contract(Some("clerk")).await;
+    let get = metadata
+        .unwrap()
+        .value
+        .select_proposal_get("clerk")
+        .unwrap();
+    let first = fixture
+        .http
+        .client
+        .get_proposal(&get, &id.to_string())
+        .await
+        .unwrap()
+        .value;
+    let input = json!({"input":first.input().unwrap()});
+    let draft = read_and_command(&fixture, &first, "revise", input, "withdrawn-ends").await;
+    read_and_command(&fixture, &draft, "submit", json!({}), "withdrawn-again").await;
+    let before = proposal_trace(&fixture, id).await;
+    reconcile_as(
+        &fixture,
+        &accepted,
+        Uuid::new_v4(),
+        ReviewResultStatus::Cancelled,
+    )
+    .await;
+    assert_eq!(proposal_trace(&fixture, id).await, before);
+    fixture.finish().await;
 }
 
 #[tokio::test]

@@ -2228,7 +2228,7 @@ fn proposal_schema_for(options: ProposalSchemaOptions) -> Value {
         "decision":proposal_decision_schema(),
         "asks":proposal_asks_schema(false),
         "handoffRefusal":proposal_handoff_refusal_schema(),
-        "blockedReason":{"enum":["package-changed"]},"effectDigest":{"type":"string"},
+        "blockedReason":proposal_blocked_reason_schema(),"effectDigest":{"type":"string"},
         "attachments":{"type":"object","maxProperties":8,"additionalProperties":proposal_attachment_schema()},
         "links":{"type":"object","additionalProperties":{
             "type":"object","additionalProperties":false,
@@ -2370,6 +2370,12 @@ pub fn proposal_decision_schema() -> Value {
             "pattern":r"^[^\u0000-\u001F\u007F-\u009F]*[^\u0000-\u0020\u007F-\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000][^\u0000-\u001F\u007F-\u009F]*$",
             "x-maximum-utf8-bytes":registry_review_protocol::MAXIMUM_PUBLIC_REASON_BYTES}
     }})
+}
+
+/// Why a Proposal is blocked. The set of codes is open: a caller treats one
+/// it does not know as blocked, so a new code needs no new schema.
+fn proposal_blocked_reason_schema() -> Value {
+    json!({"type":"string","pattern":"^[a-z][a-z0-9]*(-[a-z0-9]+)*$","maxLength":64})
 }
 
 fn proposal_application_status_schema(deferred_identifiers: bool) -> Value {
