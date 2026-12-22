@@ -302,11 +302,14 @@ def expand(text: str, values: dict[str, str]) -> str:
 # The unit words of registry-platform-yaml's messages, in its order.
 UNITS = (
     ("WorkingDays", "working days"),
+    ("CalendarDays", "calendar days"),
     ("Milliseconds", "milliseconds"),
     ("Seconds", "seconds"),
     ("Minutes", "minutes"),
     ("Hours", "hours"),
     ("Days", "days"),
+    ("Months", "months"),
+    ("Years", "years"),
     ("Bytes", "bytes"),
     ("Degrees", "degrees"),
 )
