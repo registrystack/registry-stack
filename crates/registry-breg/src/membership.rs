@@ -2012,9 +2012,9 @@ fn within_action_branches(entity: &CompiledEntity, action: &CompiledAction) -> V
 /// (when non-null) and after (never cleared to null).
 ///
 /// The row policies test a multi-field boundary as "at least one field is in
-/// reach", so they cannot see which field a write changes. They are also
-/// permissive: a wider direct grant of the same profile admits an Action's or a
-/// Proposal's write. A direct write under one listed field is checked here too:
+/// reach", so they cannot see which field a write changes. The trigger runs as
+/// the caller, so each check calls the reach function under the policy role of
+/// the write. A direct write under one listed field is checked here too:
 /// its row policies refuse the same rows, but without a constraint name, so a
 /// move that overtakes the write could not be told from an unavailable
 /// database. A write runs under exactly one authority, and the target context the
@@ -2377,19 +2377,19 @@ pub(super) fn probes<'a>(
         {
             roles.insert(crate::generated_ddl::PolicyRoleKey::record(profile));
         }
-            probes.push(MembershipProbe {
-                name: if is_within {
+        probes.push(MembershipProbe {
+            name: if is_within {
                 within_target_function_name(profile, source)
-                } else {
+            } else {
                 target_function_name(profile, source)
-                },
-                profile,
-                principal_setting: principal_setting(profile),
-                boundary,
-                locks: false,
+            },
+            profile,
+            principal_setting: principal_setting(profile),
+            boundary,
+            locks: false,
             roles,
-            });
-        }
+        });
+    }
     probes.extend(
         lockable_membership_tables(entities, actions, locks)
             .into_iter()

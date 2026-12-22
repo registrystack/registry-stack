@@ -220,6 +220,9 @@ pub enum DdlPolicyRole {
     Public,
     Runtime,
     SpatialBbox,
+    /// The role that owns the table. It serves only a compiler-owned
+    /// `SECURITY DEFINER` function, which runs as that owner.
+    Owner,
     PolicyRoles(BTreeSet<PolicyRoleKey>),
 }
 
@@ -1057,7 +1060,12 @@ pub(crate) fn generate_ddl_with_locks(
                 schema: "registry_context".to_owned(),
                 name: spatial_candidate_view_name(&entity.id),
                 owner: DdlObjectOwner::SpatialBbox,
-                runtime_privileges: BTreeSet::from([TablePrivilege::Select]),
+                // The view reads as its owner, so a grant on it is a grant on
+                // the rows it admits. Only policy roles hold one.
+                runtime_privileges: match locks {
+                    MembershipLocks::V058 => BTreeSet::from([TablePrivilege::Select]),
+                    MembershipLocks::Current => BTreeSet::new(),
+                },
             });
         }
     }
@@ -1230,7 +1238,9 @@ pub(crate) fn generate_ddl_with_locks(
             entity_id: entity.id.clone(),
             schema: "registry_derived".to_owned(),
             name: closure_name,
-            runtime_privileges: BTreeSet::from([TablePrivilege::Select]),
+            // No row policy guards the closure. Only the policy roles that
+            // walk the hierarchy read it.
+            runtime_privileges: BTreeSet::new(),
         });
         functions.push(DdlFunction {
             id: format!("registry_internal.{ins_fn}"),
@@ -2283,6 +2293,9 @@ fn policies(
     policies
 }
 
+/// One policy per hierarchy this Record type refers to, for the
+/// `SECURITY DEFINER` move-count function alone. It names the owner that the
+/// function runs as, so no request role ever evaluates it.
 fn hierarchy_move_count_policies(
     entity: &CompiledEntity,
     entities: &BTreeMap<String, CompiledEntity>,
@@ -2294,7 +2307,7 @@ fn hierarchy_move_count_policies(
             permissive: true,
             command: PolicyCommand::Select,
             access_profile: String::new(),
-            applies_to: DdlPolicyRole::Public,
+            applies_to: DdlPolicyRole::Owner,
             using_expression: Some(crate::hierarchy::move_count_policy_using_sql(&hierarchy_id)),
             check_expression: None,
         })

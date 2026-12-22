@@ -548,9 +548,49 @@ pub(super) fn policy_role_grants(registry: &CompiledRegistry) -> PolicyRoleGrant
 
     // 5. Membership probe EXECUTE grants matched to the exact invoking roles.
     for probe in crate::membership::probes(entities, registry.actions(), MembershipLocks::Current) {
-        let sig = format!("registry_context.{}(uuid)", probe.name);
+        let boundary = probe.boundary;
+        let arguments = if boundary.is_within() && !probe.locks {
+            ""
+        } else {
+            "uuid"
+        };
+        let sig = format!("registry_context.{}({arguments})", probe.name);
         for role in probe.roles {
+            // The reach and lock helpers of a `within` boundary run as their
+            // caller and walk the hierarchy's closure table.
+            if let Some(closure) = boundary.closure_table.as_deref() {
+                plan.grant_table("registry_derived", closure, role.clone(), "SELECT");
+            }
             plan.grant_function(&sig, "registry_context", role);
+        }
+    }
+
+    // A caller's `within` list filter reads the closure table of the hierarchy
+    // the filtered reference names, under the Record role of the read.
+    for operation in &registry.queries().operations {
+        let Some(entity) = entities.get(&operation.entity_id) else {
+            continue;
+        };
+        for filter in &operation.filter_fields {
+            if !filter
+                .operators
+                .contains(&crate::model::CompiledQueryFilterOperator::Within)
+            {
+                continue;
+            }
+            let Some(crate::contract::FieldTypeSource::Reference { target, .. }) = entity
+                .fields
+                .get(&filter.field)
+                .map(|field| &field.field_type)
+            else {
+                continue;
+            };
+            plan.grant_table(
+                "registry_derived",
+                &crate::hierarchy::closure_table_name(target),
+                PolicyRoleKey::record(&operation.profile_id),
+                "SELECT",
+            );
         }
     }
 
@@ -698,6 +738,7 @@ enum ManagedPolicyRole {
     Public,
     Runtime,
     SpatialBbox,
+    Owner,
     PolicyRoles(BTreeSet<crate::generated_ddl::PolicyRoleKey>),
 }
 
@@ -1411,6 +1452,11 @@ impl ExpectedManagedCatalog {
         self.objects.clear();
         for mut object in objects {
             object.policy_role_privileges.clear();
+            // The runtime login itself read the spatial candidates.
+            if object.kind == ManagedObjectKind::View && object.owner == DdlObjectOwner::SpatialBbox
+            {
+                object.runtime_privileges.insert("SELECT".to_owned());
+            }
             self.objects.insert(object);
         }
         self.column_privileges
@@ -1476,12 +1522,17 @@ impl ExpectedManagedCatalog {
             };
             (historical.v059_predecessor(), Some(compiled))
         } else if archive.predates_prepared_indexes() {
-            (compiled.clone().v060_predecessor(), Some(compiled))
-        } else {
+            // v0.60 is the last release with one runtime role for every row
+            // policy.
             (
-                compiled.clone().legacy_policy_layout(&registry),
+                compiled
+                    .clone()
+                    .legacy_policy_layout(&registry)
+                    .v060_predecessor(),
                 Some(compiled),
             )
+        } else {
+            (compiled, None)
         }
     }
 
@@ -1735,6 +1786,7 @@ fn managed_policy_role(role: DdlPolicyRole) -> ManagedPolicyRole {
         DdlPolicyRole::Public => ManagedPolicyRole::Public,
         DdlPolicyRole::Runtime => ManagedPolicyRole::Runtime,
         DdlPolicyRole::SpatialBbox => ManagedPolicyRole::SpatialBbox,
+        DdlPolicyRole::Owner => ManagedPolicyRole::Owner,
         DdlPolicyRole::PolicyRoles(keys) => ManagedPolicyRole::PolicyRoles(keys),
     }
 }
@@ -2979,6 +3031,10 @@ async fn verify_policies(
 ) -> Result<()> {
     let (role_names, role_labels) =
         policy_role_arrays(runtime_role, &expected_catalog.policy_roles);
+    // A single-role deployment owns the tables with the runtime login. Under
+    // role-scoped policies no Record table policy names that login, so the
+    // owner label keeps one fingerprint for both deployment shapes.
+    let owner_scoped = expected_catalog.policy_layout == PolicyLayout::RoleScoped;
     let rows = client
         .query(
             "WITH policy_roles(role_oid, role_label) AS (
@@ -2992,6 +3048,8 @@ async fn verify_policies(
                     p.polpermissive,
                     CASE
                         WHEN p.polroles = ARRAY[0::oid] THEN ARRAY['public']::text[]
+                        WHEN $6::boolean AND n.nspname = 'registry_data'
+                             AND p.polroles = ARRAY[c.relowner] THEN ARRAY['owner']::text[]
                         WHEN p.polroles = ARRAY[runtime.oid] THEN ARRAY['runtime']::text[]
                         WHEN p.polroles = ARRAY[bbox.oid] THEN ARRAY['spatial_bbox']::text[]
                         ELSE ARRAY(
@@ -3015,6 +3073,7 @@ async fn verify_policies(
                 &spatial_bbox_role(runtime_role).as_str(),
                 &role_names,
                 &role_labels,
+                &owner_scoped,
             ],
         )
         .await?;
@@ -3026,6 +3085,7 @@ async fn verify_policies(
                 [single] if single == "public" => ManagedPolicyRole::Public,
                 [single] if single == "runtime" => ManagedPolicyRole::Runtime,
                 [single] if single == "spatial_bbox" => ManagedPolicyRole::SpatialBbox,
+                [single] if single == "owner" => ManagedPolicyRole::Owner,
                 many if !many.is_empty() => {
                     let mut keys = BTreeSet::new();
                     for label in many {
@@ -3449,6 +3509,7 @@ pub(super) async fn fingerprint_catalog(
 ) -> Result<String> {
     let (role_names, role_labels) =
         policy_role_arrays(runtime_role, &expected_catalog.policy_roles);
+    let owner_scoped = expected_catalog.policy_layout == PolicyLayout::RoleScoped;
     let prior_search_path: String = client
         .query_one("SELECT pg_catalog.current_setting('search_path')", &[])
         .await?
@@ -3547,6 +3608,8 @@ pub(super) async fn fingerprint_catalog(
                     COALESCE(pg_catalog.pg_get_expr(p.polwithcheck, p.polrelid), ''),
                     CASE
                         WHEN p.polroles = ARRAY[0::oid] THEN ARRAY['public']::text[]
+                        WHEN $6::boolean AND n.nspname = 'registry_data'
+                             AND p.polroles = ARRAY[c.relowner] THEN ARRAY['owner']::text[]
                         WHEN p.polroles = ARRAY[runtime.oid] THEN ARRAY['runtime']::text[]
                         WHEN p.polroles = ARRAY[bbox.oid] THEN ARRAY['spatial_bbox']::text[]
                         ELSE ARRAY(
@@ -3570,6 +3633,7 @@ pub(super) async fn fingerprint_catalog(
                 &role_labels,
                 &runtime_role.as_str(),
                 &spatial_bbox_role(runtime_role).as_str(),
+                &owner_scoped,
             ],
         )
         .await?;
@@ -4039,6 +4103,73 @@ mod tests {
         assert_eq!(table_privileges(&current, "reserve"), select_only);
     }
 
+    /// The reach and lock helpers of a `within` boundary run as their caller,
+    /// so exactly the policy roles that evaluate one read the closure table.
+    #[test]
+    fn closure_reads_and_within_helpers_go_to_the_roles_that_evaluate_them() {
+        let project = crate::contract::parse_project_yaml(include_bytes!(
+            "../../tests/fixtures/area-access.yaml"
+        ))
+        .expect("area access fixture parses");
+        let registry = crate::compiler::compile_project(
+            &project,
+            &[],
+            crate::compiler::CompileProfile::Authoring,
+        )
+        .expect("area access fixture compiles");
+        let plan = policy_role_grants(&registry);
+        let governed = BTreeSet::from([
+            PolicyRoleKey::action("worker"),
+            PolicyRoleKey::proposal("worker"),
+        ]);
+        // The worker's Record role answers an Action availability dry run, which
+        // tests the Action's own boundary.
+        let mut evaluating = governed.clone();
+        evaluating.insert(PolicyRoleKey::record("reader"));
+        evaluating.insert(PolicyRoleKey::record("worker"));
+
+        let closure = format!(
+            "registry_derived.{}",
+            crate::hierarchy::closure_table_name("unit")
+        );
+        let readers = &plan.tables[&closure];
+        assert_eq!(
+            readers.keys().cloned().collect::<BTreeSet<_>>(),
+            evaluating,
+            "only these roles walk the hierarchy"
+        );
+        for privileges in readers.values() {
+            assert_eq!(privileges, &BTreeSet::from(["SELECT".to_owned()]));
+        }
+        let compiled = ExpectedManagedCatalog::compiled(&registry);
+        let inventoried = compiled
+            .objects
+            .iter()
+            .find(|object| object.name == closure)
+            .expect("closure table is inventoried");
+        assert!(
+            inventoried.runtime_privileges.is_empty(),
+            "the runtime login reads no closure row without a policy role"
+        );
+
+        let holders = |prefix: &str, arguments: &str| -> BTreeSet<PolicyRoleKey> {
+            plan.functions
+                .iter()
+                .filter(|(signature, _)| {
+                    signature.starts_with(&format!("registry_context.{prefix}"))
+                        && signature.ends_with(arguments)
+                })
+                .flat_map(|(_, roles)| roles.iter().cloned())
+                .collect()
+        };
+        assert_eq!(holders("within_", "()"), evaluating);
+        assert_eq!(holders("within_lock_", "(uuid)"), governed);
+        assert!(
+            holders("breg_h_", ")").is_empty(),
+            "no request role calls a hierarchy maintenance function"
+        );
+    }
+
     #[test]
     fn v060_predecessor_inventory_differs_only_by_the_prepared_indexes_ledger() {
         let compiled = ExpectedManagedCatalog::compiled(&minimal_compiled_registry());
@@ -4171,6 +4302,21 @@ mod tests {
             registry.entities()["site"].physical_table
         );
         let legacy = ExpectedManagedCatalog::compiled(&registry).legacy_policy_layout(&registry);
+        let candidate_view = format!(
+            "registry_context.{}",
+            crate::physical_names::spatial_candidate_view_name("site")
+        );
+        let login_reads = |catalog: &ExpectedManagedCatalog| {
+            catalog
+                .objects
+                .iter()
+                .find(|object| object.name == candidate_view)
+                .expect("candidate view is inventoried")
+                .runtime_privileges
+                .contains("SELECT")
+        };
+        assert!(login_reads(&legacy));
+        assert!(!login_reads(&ExpectedManagedCatalog::compiled(&registry)));
         let site_path_policies: Vec<_> = legacy
             .policies
             .iter()

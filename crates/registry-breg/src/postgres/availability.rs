@@ -62,6 +62,10 @@ pub(crate) struct TargetGuardObservation {
 
 /// Open a `READ ONLY`, `READ COMMITTED` transaction under the shared registry
 /// advisory fence and `lock_timeout` (`operationalTimeouts.recordLockMilliseconds`).
+///
+/// The transaction runs under the Record role of the selected profile: a dry
+/// run answers only about a Record that profile may read, never under the
+/// wider reach of an Action.
 pub(crate) async fn begin_availability_read_transaction<'a>(
     client: &'a mut deadpool_postgres::Client,
     lock_key: RegistryLockKey,
@@ -69,7 +73,7 @@ pub(crate) async fn begin_availability_read_transaction<'a>(
     expected: &ExpectedRegistryIdentity,
     claims: &ClaimContext,
 ) -> Result<GuardedTransaction<'a>, AvailabilityReadError> {
-    let guarded =
+    let mut guarded =
         begin_registry_read_transaction_with_reason(client, lock_key, lock_timeout, expected)
             .await
             .map_err(|error| match error {
@@ -78,7 +82,8 @@ pub(crate) async fn begin_availability_read_transaction<'a>(
                 }
                 _ => AvailabilityReadError::Unavailable,
             })?;
-    super::context::install_record_claims(guarded.transaction(), expected, claims)
+    guarded
+        .install_record_claims_as_role(expected, claims)
         .await
         .map_err(|_| AvailabilityReadError::Unavailable)?;
     Ok(guarded)

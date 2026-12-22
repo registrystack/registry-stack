@@ -153,6 +153,7 @@ pub(crate) async fn reconcile_compiled_runtime_acl(
         .map(|role| format!(", {}", role.quoted()))
         .collect::<String>();
     let policy_grants = super::catalog::policy_role_grants(registry);
+    let owner_role = current_role_identifier(client).await?;
     let revoke_grantees = RuntimeRevoke::detect(client, runtime_role)
         .await?
         .with_public();
@@ -263,6 +264,7 @@ pub(crate) async fn reconcile_compiled_runtime_acl(
             let role_names: Vec<&str> = match &policy.applies_to {
                 DdlPolicyRole::Public => Vec::new(),
                 DdlPolicyRole::Runtime => vec![runtime_role.as_str()],
+                DdlPolicyRole::Owner => vec![owner_role.as_str()],
                 DdlPolicyRole::SpatialBbox => match bbox_role.as_ref() {
                     Some(role) => vec![role.as_str()],
                     None => {
@@ -322,6 +324,31 @@ pub(crate) async fn reconcile_compiled_runtime_acl(
                     "DROP POLICY IF EXISTS {} ON registry_data.{table_name};
 {sql};",
                     crate::generated_ddl::quote_identifier(&policy.name),
+                ))
+                .await?;
+        }
+    }
+    // Closure tables carry no row policy, so the grants alone decide who
+    // reads them. Revoke before the policy-role grants below.
+    for derived in &registry.ddl().derived_tables {
+        let schema = quote_compiled_identifier(&derived.schema);
+        let table_name = quote_compiled_identifier(&derived.name);
+        client
+            .batch_execute(&format!(
+                "REVOKE ALL ON TABLE {schema}.{table_name} FROM {revoke_grantees}{bbox_revoke}{policy_role_revoke};",
+            ))
+            .await?;
+        if !derived.runtime_privileges.is_empty() {
+            let privileges = derived
+                .runtime_privileges
+                .iter()
+                .map(|privilege| privilege.as_sql())
+                .collect::<Vec<_>>()
+                .join(", ");
+            client
+                .batch_execute(&format!(
+                    "GRANT {privileges} ON TABLE {schema}.{table_name} TO {};",
+                    runtime_role.quoted(),
                 ))
                 .await?;
         }
@@ -460,29 +487,6 @@ pub(crate) async fn reconcile_compiled_runtime_acl(
                     ))
                     .await?;
             }
-        }
-    }
-    for derived in &registry.ddl().derived_tables {
-        let schema = quote_compiled_identifier(&derived.schema);
-        let table_name = quote_compiled_identifier(&derived.name);
-        client
-            .batch_execute(&format!(
-                "REVOKE ALL ON TABLE {schema}.{table_name} FROM {revoke_grantees}{bbox_revoke};",
-            ))
-            .await?;
-        if !derived.runtime_privileges.is_empty() {
-            let privileges = derived
-                .runtime_privileges
-                .iter()
-                .map(|privilege| privilege.as_sql())
-                .collect::<Vec<_>>()
-                .join(", ");
-            client
-                .batch_execute(&format!(
-                    "GRANT {privileges} ON TABLE {schema}.{table_name} TO {};",
-                    runtime_role.quoted(),
-                ))
-                .await?;
         }
     }
     for function in &registry.ddl().functions {

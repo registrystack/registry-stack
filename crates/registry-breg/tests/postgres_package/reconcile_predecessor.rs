@@ -816,6 +816,55 @@ async fn v059_predecessor_plans_and_applies_to_narrowed_hook_retention() {
     fixture.finish().await;
 }
 
+/// A database that v0.60 activated has row policies for one runtime role. The
+/// successor replaces them, whether it changes nothing, adds a Record type, or
+/// adds a hierarchy with a boundary that reads it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn v060_predecessor_moves_to_a_policy_role_for_each_profile() {
+    for target in [
+        PlanChoice::Schema,
+        PlanChoice::SecondTable,
+        PlanChoice::AreaTables,
+    ] {
+        let fixture = V059PredecessorFixture::install_sealed_by("0.60.0", target).await;
+        let layout = async || -> (String, i64) {
+            let row = fixture
+                .database
+                .admin
+                .query_one(
+                    "SELECT policy_layout,
+                            (SELECT count(*) FROM pg_catalog.pg_policies
+                              WHERE schemaname = 'registry_data' AND permissive = 'PERMISSIVE'
+                                AND roles && ARRAY['public', $1]::name[])
+                       FROM registry_internal.registry_state WHERE singleton",
+                    &[&fixture.database.runtime_role.as_str()],
+                )
+                .await
+                .unwrap();
+            (row.get(0), row.get(1))
+        };
+        let (before_layout, shared_policies) = layout().await;
+        assert_eq!(before_layout, "legacy");
+        assert!(shared_policies > 0);
+        let before = fixture.status().await;
+        fixture.plan().await.expect("the v0.60 database plans");
+        assert_eq!(fixture.status().await, before, "planning changes nothing");
+
+        let activated = fixture.apply().await.expect("the v0.60 database upgrades");
+        assert_eq!(activated.package_digest, fixture.target.package_digest());
+        assert_eq!(activated.schema_fingerprint, fixture.target_fingerprint);
+        assert_eq!(
+            layout().await,
+            ("role-scoped".to_owned(), 0),
+            "no permissive policy names PUBLIC or the runtime login"
+        );
+        fixture
+            .assert_target_catalog_and_privileges("the upgrade ends at the compiled catalog")
+            .await;
+        fixture.finish().await;
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn v059_predecessor_refuses_unrelated_extra_grant() {
     let fixture = V059PredecessorFixture::install().await;
@@ -1463,14 +1512,16 @@ impl V059PredecessorFixture {
     }
 
     async fn install() -> Self {
-        Self::install_with_target_plan(PlanChoice::Schema).await
+        Self::install_sealed_by("0.59.0", PlanChoice::Schema).await
     }
 
     async fn install_compiled_additive() -> Self {
-        Self::install_with_target_plan(PlanChoice::SecondTable).await
+        Self::install_sealed_by("0.59.0", PlanChoice::SecondTable).await
     }
 
-    async fn install_with_target_plan(target_plan: PlanChoice) -> Self {
+    /// `release` is 0.59.0 or 0.60.0, the last two whose row policies name one
+    /// runtime role.
+    async fn install_sealed_by(release: &str, target_plan: PlanChoice) -> Self {
         let database = TestDatabase::create(1).await;
         let target_prepared =
             prepare_proposal_store_package_for_plan(target_plan, fingerprint(1), None, |_| {});
@@ -1487,14 +1538,13 @@ impl V059PredecessorFixture {
         let predecessor_target_catalog = ExpectedManagedCatalog::compiled(&predecessor_registry);
 
         let provisional_fingerprint = fingerprint(9);
-        let predecessor_archive =
-            sealed_proposal_package(provisional_fingerprint.clone(), "0.59.0");
+        let predecessor_archive = sealed_proposal_package(provisional_fingerprint.clone(), release);
         let provisional_predecessor = load_predecessor_package(
             predecessor_archive.root.path(),
             &predecessor_archive.context(),
         )
         .unwrap();
-        assert_eq!(provisional_predecessor.compiler_release(), Some("0.59.0"));
+        assert_eq!(provisional_predecessor.compiler_release(), Some(release));
 
         let mut current = initialize_compiled_registry_state_for_test(
             &migration,
@@ -1509,7 +1559,13 @@ impl V059PredecessorFixture {
         .await
         .unwrap();
 
-        restore_v059_hook_privileges(&migration, database.runtime_role.as_str()).await;
+        migration
+            .batch_execute("DROP TABLE registry_internal.registry_prepared_indexes;")
+            .await
+            .unwrap();
+        if release == "0.59.0" {
+            restore_v059_hook_privileges(&migration, database.runtime_role.as_str()).await;
+        }
         downgrade_to_legacy_policy_layout(
             &migration,
             &predecessor_registry,
@@ -1557,13 +1613,13 @@ impl V059PredecessorFixture {
                 measured
             }
             other => panic!(
-                "v0.59 predecessor catalog must verify S0 and report its measured fingerprint, got {other:?}"
+                "{release} predecessor catalog must verify S0 and report its measured fingerprint, got {other:?}"
             ),
         };
         assert_ne!(s0_fingerprint, target_fingerprint);
 
         rewrite_unsigned(predecessor_archive.root.path(), |manifest| {
-            manifest.compiler.release = Some("0.59.0".to_owned());
+            manifest.compiler.release = Some(release.to_owned());
             manifest.schema_fingerprint.clone_from(&s0_fingerprint);
         });
         let predecessor = load_predecessor_package(
@@ -1571,7 +1627,7 @@ impl V059PredecessorFixture {
             &predecessor_archive.context(),
         )
         .unwrap();
-        assert_eq!(predecessor.compiler_release(), Some("0.59.0"));
+        assert_eq!(predecessor.compiler_release(), Some(release));
         assert_eq!(predecessor.schema_fingerprint(), s0_fingerprint.as_str());
 
         current.package_digest = predecessor.package_digest().to_owned();
@@ -2195,10 +2251,7 @@ fn sealed_proposal_package(schema_fingerprint: String, release: &str) -> Package
 
 async fn restore_v059_hook_privileges(migration: &impl GenericClient, runtime_role: &str) {
     migration
-        .batch_execute(&format!(
-            "DROP TABLE registry_internal.registry_prepared_indexes;
-             DROP FUNCTION {HOOK_RETENTION_FUNCTION};"
-        ))
+        .batch_execute(&format!("DROP FUNCTION {HOOK_RETENTION_FUNCTION};"))
         .await
         .unwrap();
     grant_runtime_hook_delete(migration, runtime_role).await;
