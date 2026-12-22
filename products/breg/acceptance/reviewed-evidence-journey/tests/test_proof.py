@@ -56,6 +56,27 @@ class AskLoopTests(unittest.TestCase):
             },
         )
 
+    def test_evidence_issuer_settings_match_the_committed_target_schema(self):
+        import json
+
+        from run_live import bind_evidence_issuer
+        from support import ROOT
+
+        definitions = json.loads(
+            (ROOT / "crates/registry-evidencectl/schemas/authoring/target.schema.json").read_text()
+        )["$defs"]
+        target = {"authentication": {"oidc": {"issuers": {"primary": {"accessTokenType": "at+jwt"}}}}}
+        bind_evidence_issuer(target, "http://127.0.0.1:1235")
+        oidc = target["authentication"]["oidc"]
+        self.assertLessEqual(set(oidc), set(definitions["TargetOidcAuthentication"]["properties"]))
+        self.assertEqual(list(oidc["issuers"]), ["primary"])
+        issuer = oidc["issuers"]["primary"]
+        schema = definitions["TargetCallerIssuer"]
+        self.assertLessEqual(set(schema["required"]), set(issuer))
+        self.assertLessEqual(set(issuer), set(schema["properties"]))
+        self.assertEqual(issuer["issuer"], "http://127.0.0.1:1235")
+        self.assertEqual(issuer["accessTokenType"], "at+jwt", "generated settings are retained")
+
     def test_literal_loopback_hook_uses_the_default_dns_policy(self):
         from pathlib import Path
         from types import SimpleNamespace
