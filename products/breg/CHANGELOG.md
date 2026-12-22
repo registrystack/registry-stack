@@ -230,9 +230,11 @@
   `availability.proposal-required`.
 
   To upgrade, pause BReg callers, upgrade and activate BReg, then upgrade the
-  Adapter job host and other clients before you resume them. A v0.60.x Adapter
-  job stops its pass on the new code instead of refusing the item. Change
-  clients and tests that match `request.invalid` for this case.
+  Adapter job host and other clients before you resume them. The shipped
+  v0.60.x Adapter job does not make such writes. Code that calls the connector
+  library directly stops its pass on this 409 instead of refusing the item. If
+  your Adapter serves GovStack writes, also replace its `breg-records` pack.
+  Change clients and tests that match `request.invalid` for this case.
 
 - Changed: an Action input's `pattern` is part of the Action's revision, so
   an Action that declares one gets another revision from this release. Open

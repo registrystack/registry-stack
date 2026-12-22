@@ -17,6 +17,13 @@
   against the configured simulator origin. Acceptance and status stay link-free.
   Hosted payments with a return URL expire after 30 minutes.
 
+- The `breg-records` pack treats BReg's `409 mutation.proposal-required` as a
+  final refusal, as it did the `400 request.invalid` that BReg returned before.
+  A GovStack Create or Update of a Record type whose changes need a Proposal
+  still answers `502`. Replace the pack and its digest in your project when
+  you upgrade BReg. With the older pack, the caller is asked to retry a write
+  that cannot succeed.
+
 - The facade and payment host runtime pool now opens at most
   `database.pool.maximumConnections` PostgreSQL connections (`2` to `128`,
   default `10`, was a fixed `32`) and its sessions carry a 30-second `statement_timeout` and
