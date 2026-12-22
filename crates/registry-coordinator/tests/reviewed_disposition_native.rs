@@ -1027,6 +1027,157 @@ async fn lost_response_and_coordinator_restart_recovers_exactly_once_with_same_c
     issuer.stop().await;
 }
 
+/// An approval that arrives through the withdrawal changes the register like one
+/// read at the wait: once, under the condition of the version that the office
+/// saw. A withdrawal that came first changes nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires built BReg, Casework, and Coordinator executables and disposable local PostgreSQL 18 databases"]
+async fn an_approval_that_arrives_through_the_withdrawal_changes_the_register_once() {
+    let (coordinator_db, _casework_db) = require_distinct_databases();
+    let issuer = start_district_issuer().await;
+    let breg = DispositionBreg::start(&issuer, &coordinator_db).await;
+    let casework = start_casework(&issuer).await;
+    let project = AuthoredDispositionProject::author_from_empty_project(
+        casework.policy_for_office(CENTRAL_OFFICE_QUEUE),
+        &breg.action_contracts_bytes(),
+        &breg.submitted_event(),
+    )
+    .withdrawing_after(35);
+    let mut breg_proxy = LostResponse::observe_action_for_profile(
+        &breg.base_url,
+        COPY_APPROVAL_ACTION_ID,
+        BREG_APPROVER_PROFILE,
+    );
+    let casework_proxy = CaseworkProxy::start(casework.origin.clone()).await;
+    let spec = project.coordinator_spec(&breg_proxy.base_url, &casework_proxy.origin, &issuer);
+    let coordinator = NativeCoordinator::start_packaged(
+        &issuer,
+        spec,
+        project.package_dir.clone(),
+        project.package_digest.clone(),
+    )
+    .await;
+    breg.deliver_events_to(&coordinator);
+
+    let digest = copy_bytes_digest(b"%PDF-1.4 certified extract v1");
+    for (name, approves, changes_after_the_approval) in [
+        ("withdrawn", false, false),
+        ("approved", true, false),
+        ("changed", true, true),
+    ] {
+        let tuple = ReviewTuple {
+            proposed_copy: "Certified extract v1",
+            document_id: DOC_ID_V1,
+            version_id: VERSION_ID_V1,
+            content_digest: &digest,
+            grantee_subject: "citizen-recipient-42",
+            grantee_kind: GRANTEE_KIND_HUMAN,
+        };
+        let seeded = breg
+            .seed_copy_request(&issuer, &tuple, PRIVATE_CANARY, &format!("seed-{name}"))
+            .await;
+        let run = breg.started_run(&seeded.record_id).await;
+        let task = casework
+            .wait_for_open_task_in_queue(
+                CENTRAL_OFFICE_QUEUE,
+                &seeded.record_id,
+                Duration::from_secs(20),
+            )
+            .await;
+        casework_proxy.hold_withdrawal(task.request_id);
+        casework_proxy
+            .wait_for_held_withdrawal(Duration::from_secs(60))
+            .await;
+        // The withdrawal has left Coordinator. Casework has not seen it.
+        let sent_before = breg_proxy.observations()["commands"]
+            .as_array()
+            .unwrap()
+            .len();
+        if approves {
+            let claimed = casework
+                .claim(
+                    CENTRAL_OFFICE_QUEUE,
+                    task.task_id,
+                    task.revision,
+                    &format!("claim-{name}"),
+                )
+                .await;
+            casework
+                .decide(
+                    CENTRAL_OFFICE_QUEUE,
+                    claimed.task_id,
+                    claimed.revision,
+                    &format!("decide-{name}"),
+                    DecisionKind::Approve {
+                        outcome: "approve".to_owned(),
+                        public_reason: None,
+                    },
+                )
+                .await
+                .expect("the office approves before the withdrawal arrives");
+        }
+        if changes_after_the_approval {
+            let edit = Map::from_iter([("proposedCopy".to_owned(), json!("Another copy"))]);
+            breg.patch_copy_request(&issuer, &seeded.record_id, edit, "edit-changed")
+                .await;
+        }
+        let before = breg.get_copy_request(&issuer, &seeded.record_id).await;
+        casework_proxy.release_withdrawal();
+
+        let expected = if changes_after_the_approval {
+            "attention"
+        } else {
+            "finished"
+        };
+        let status = coordinator
+            .wait_for_state(run, expected, Duration::from_secs(60))
+            .await;
+        let after = breg.get_copy_request(&issuer, &seeded.record_id).await;
+        let sent = breg_proxy.observations()["commands"]
+            .as_array()
+            .unwrap()
+            .len()
+            - sent_before;
+        let written = after.revision_number() - before.revision_number();
+        println!("REGISTER_AFTER_WITHDRAWAL {name}: state={expected} outcome={} commands={sent} written={written}", status["outcome"]);
+        let inspect = coordinator.inspect(run).await;
+        assert_no_canary(name, &inspect);
+        if !approves {
+            assert_eq!(status["outcome"], "end-6");
+            assert_eq!((sent, written), (0, 0));
+            assert_eq!(after.disposition, INITIAL_DISPOSITION);
+            let request = casework.review_request(task.request_id).await;
+            assert_eq!(request.lifecycle, ReviewRequestLifecycle::Cancelled);
+            continue;
+        }
+        assert_casework_decision_receipt(
+            &casework,
+            &task,
+            ReviewRequestLifecycle::Approved,
+            ReviewResultStatus::Approved,
+            "approve",
+        )
+        .await;
+        if changes_after_the_approval {
+            assert_eq!(status["step"], "work-3");
+            assert_eq!(status["failureCode"], "target-conditions-mismatch");
+            assert_eq!((sent, written), (0, 0), "the office saw another version");
+            assert_eq!(after.disposition, INITIAL_DISPOSITION);
+        } else {
+            assert_eq!(status["outcome"], "end-1");
+            assert_eq!((sent, written), (1, 1));
+            assert_eq!(after.disposition, APPROVED_DISPOSITION);
+        }
+    }
+
+    drop(coordinator);
+    drop(casework_proxy);
+    drop(breg_proxy);
+    drop(casework);
+    drop(breg);
+    issuer.stop().await;
+}
+
 async fn assert_http_profile_not_authorized(label: &str, response: reqwest::Response) {
     assert_eq!(
         response.status(),

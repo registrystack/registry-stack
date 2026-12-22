@@ -616,6 +616,7 @@ pub struct AuthoredDispositionProject {
     pub workflow_id: String,
     pub receipt_proves: String,
     pub explain_mentions_action: bool,
+    files: Value,
     _root: EphemeralRoot,
 }
 
@@ -907,8 +908,72 @@ impl AuthoredDispositionProject {
             workflow_id: "copy-approval-disposition".to_owned(),
             receipt_proves,
             explain_mentions_action,
+            files: promoted["files"].clone(),
             _root: root,
         }
+    }
+
+    /// The same procedure, which takes the request back after `seconds` and
+    /// still uses an answer that came first. The planner does not draw this,
+    /// so the step is added to the promoted files.
+    pub fn withdrawing_after(mut self, seconds: u32) -> Self {
+        let mut workflow = registry_platform_yaml::Reader::new("workflow.yaml")
+            .scan(self.files["workflow.yaml"].as_str().unwrap().as_bytes())
+            .expect("scan promoted workflow.yaml")
+            .expect("promoted workflow.yaml is non-empty")
+            .to_json_value();
+        workflow["operations"]["withdraw-copy-request"] =
+            json!({"uses": "casework.cancel-review-request/v1", "connection": "review"});
+        workflow["workflow"]["bindings"]["withdraw-work-2"] = json!({
+            "type": "call",
+            "operation": "withdraw-copy-request",
+            "input": {"type": "fields", "fields": {
+                "request": {"type": "step", "step": "work-2"},
+                "reason": {"type": "literal", "value": "No decision in time."}
+            }},
+            "resultOf": "wait-work-2"
+        });
+        let mut drawing = self.files["procedure.bpmn"].as_str().unwrap().to_owned();
+        for (from, to) in [
+            (
+                "<timeDuration>P14D</timeDuration>",
+                format!("<timeDuration>PT{seconds}S</timeDuration>"),
+            ),
+            (
+                r#"sourceRef="limit-work-2" targetRef="end-6"/>"#,
+                r#"sourceRef="limit-work-2" targetRef="withdraw-work-2"/>
+    <serviceTask id="withdraw-work-2" name="Take the request back"/>
+    <sequenceFlow id="withdrawn-work-2" sourceRef="withdraw-work-2" targetRef="end-6"/>"#
+                    .to_owned(),
+            ),
+        ] {
+            assert_eq!(drawing.matches(from).count(), 1, "{from}");
+            drawing = drawing.replace(from, &to);
+        }
+        let files = self.files.as_object_mut().unwrap();
+        files.retain(|name, _| !name.starts_with("fixtures/"));
+        files.insert("workflow.yaml".into(), json!(workflow.to_string()));
+        files.insert("procedure.bpmn".into(), json!(drawing));
+
+        self.project_dir = self._root.path().join("withdrawing");
+        self.package_dir = self._root.path().join("withdrawing-packaged");
+        write_file_map(&self.project_dir, &self.files, "add the withdrawal");
+        for arguments in [
+            vec![OsStr::new("check"), self.project_dir.as_os_str()],
+            vec![
+                OsStr::new("package"),
+                self.project_dir.as_os_str(),
+                OsStr::new("--output"),
+                self.package_dir.as_os_str(),
+            ],
+        ] {
+            let (ok, report) = run_coordinatorctl_json(&arguments);
+            assert!(ok, "{}: {}", arguments[0].display(), report["diagnostics"]);
+            if let Some(digest) = report["packageDigest"].as_str() {
+                self.package_digest = digest.to_owned();
+            }
+        }
+        self
     }
 
     pub fn coordinator_spec(
