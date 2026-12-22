@@ -90,7 +90,8 @@ pub(crate) use hook_retention::{
 };
 pub(crate) use interlock::retained_local_hook_deliveries;
 #[cfg(feature = "postgres-test")]
-pub use interlock::DedicatedApplyConnection;
+#[doc(hidden)]
+pub use interlock::{settle_import_work_for_test, DedicatedApplyConnection};
 #[cfg(feature = "postgres-test")]
 pub async fn set_force_row_security_for_test(
     client: &impl tokio_postgres::GenericClient,
