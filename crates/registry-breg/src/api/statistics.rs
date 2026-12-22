@@ -1910,20 +1910,19 @@ fn listing_binding(
     })
 }
 
-fn probe_entries(
+/// The `within` boundaries of a profile. Membership and consent probes are left
+/// out, so the digest of a project without a hierarchy is the one earlier
+/// releases wrote in the audit journal.
+fn within_entries(
     entity: &crate::model::CompiledEntity,
     profile: &str,
 ) -> impl Iterator<Item = Value> {
     crate::membership::row_probes(entity, profile)
         .into_iter()
+        .filter(|probe| probe.kind == crate::membership::RowProbeKind::Within)
         .map(|probe| {
-            let kind = match probe.kind {
-                crate::membership::RowProbeKind::Membership => "membership",
-                crate::membership::RowProbeKind::Consent => "consent",
-                crate::membership::RowProbeKind::Within => "within",
-            };
             json!({
-                "kind": kind,
+                "kind": "within",
                 "fields": probe.fields,
                 "source": probe.source,
             })
@@ -1949,16 +1948,15 @@ fn boundary_value(
             })
         })
         .collect::<Vec<_>>();
-    // Include row probes (membership, `within`, consent) by kind, fields, and
-    // source only; never include resolved node IDs because reach is re-read on
-    // every page.
+    // Include `within` boundaries by fields and source only; never include
+    // resolved node IDs because reach is re-read on every page.
     if let Some(unit_entity) = service
         .registry
         .statistical_datasets()
         .get(dataset_id)
         .and_then(|dataset| service.registry.entities().get(&dataset.unit_entity_id))
     {
-        entries.extend(probe_entries(unit_entity, context.selected_profile()));
+        entries.extend(within_entries(unit_entity, context.selected_profile()));
     }
     json!(entries)
 }
@@ -2360,7 +2358,7 @@ mod tests {
         )
         .unwrap();
         let unit = &registry.entities()["item"];
-        let encoded = Value::Array(probe_entries(unit, "reader").collect());
+        let encoded = Value::Array(within_entries(unit, "reader").collect());
         assert_eq!(
             encoded,
             json!([{
