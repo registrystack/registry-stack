@@ -2116,7 +2116,7 @@ jobs:
     runs-on: ubuntu-24.04
     # The session crate's ignored tests: the generated cookie strip and head
     # filter under a real Lua interpreter, and the generated configuration
-    # under the pinned Envoy validator and proxy.
+    # under the pinned Envoy validator and proxy, once with a real browser.
     timeout-minutes: 30
     services:
       postgres:
@@ -2159,6 +2159,21 @@ jobs:
           sudo apt-get update
           sudo env DEBIAN_FRONTEND=noninteractive apt-get install --yes --no-install-recommends lua5.4
           lua5.4 -v
+
+      # One test loads a signed-in page twice in Chromium through Envoy, with
+      # the Playwright version the TypeScript client pins.
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24.11.0
+          cache: npm
+          cache-dependency-path: clients/typescript/package-lock.json
+
+      - name: Install the pinned Playwright
+        run: npm --prefix clients/typescript ci
+
+      - name: Install Chromium
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/install-chromium.sh"
 
       # The digest crates/registry-session/tests/binary.rs names. The tests run
       # it with --pull=never, so the image must be here first.
