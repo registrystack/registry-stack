@@ -165,6 +165,9 @@ impl RuntimeKind {
 /// The refusal for a product that needs the run's database when the run has none.
 const NEEDS_DATABASE: &str = "the product needs a database but the run has none";
 
+/// What BReg says when it keeps a hook delivery for another address.
+const KEPT_HOOKS_REFUSAL: &str = "retained hook deliveries require superseded bindings";
+
 /// How long a started product has to answer `/ready`.
 const READINESS_WAIT: Duration = Duration::from_secs(30);
 
@@ -1362,7 +1365,7 @@ impl<'a> ProductRunner<'a> {
                         &project,
                         bind,
                     );
-                    let (config, package) = self.explain_earlier_hook_address(activated)?;
+                    let (config, package) = self.explain_kept_hooks(activated)?;
                     if entry.id.is_none() {
                         breg_package = Some(package);
                     }
@@ -1451,7 +1454,7 @@ impl<'a> ProductRunner<'a> {
         reservation: TcpListener,
     ) -> Result<()> {
         let started = self.start_runtime(kind, command, reservation, "/ready");
-        self.explain_earlier_hook_address(started)?;
+        self.explain_kept_hooks(started)?;
         // BReg starts only when no kept delivery waits on an earlier address.
         if let Some(file) = self.earlier_hook_address() {
             fs::remove_file(&file)
@@ -1472,11 +1475,16 @@ impl<'a> ProductRunner<'a> {
 
     /// BReg refuses to start while it keeps a delivery for an address the run
     /// no longer writes, so its refusal names the way out.
-    fn explain_earlier_hook_address<T>(&self, result: Result<T>) -> Result<T> {
-        if self.earlier_hook_address().is_none() {
-            return result;
+    fn explain_kept_hooks<T>(&self, result: Result<T>) -> Result<T> {
+        if self.earlier_hook_address().is_some() {
+            return result.with_context(|| format!("BReg did not start. An earlier rstack version last ran this project, and BReg may keep hook deliveries for the address that version used. Start the project unchanged with that version until they are delivered, then use this one. {CLEAN_START_HINT}"));
         }
-        result.with_context(|| format!("BReg did not start. An earlier rstack version last ran this project, and BReg may keep hook deliveries for the address that version used. Start the project unchanged with that version until they are delivered, then use this one. {CLEAN_START_HINT}"))
+        result.map_err(|error| {
+            if !format!("{error:#}").contains(KEPT_HOOKS_REFUSAL) {
+                return error;
+            }
+            error.context(format!("BReg did not start. It keeps events for a hook destination that has since lost its Coordinator trigger, gained one or been removed. Restore the trigger and the hook as they were, start the project, and let BReg deliver the events. Replay or discard those it gave up on with bregctl hook. Then make the change again. {CLEAN_START_HINT}"))
+        })
     }
 
     fn start_runtime(
@@ -3381,7 +3389,9 @@ impl<'a> ProductRunner<'a> {
         // BReg refuses to start while a retained delivery waits on a binding
         // the run no longer writes, and a binding holds the address. So BReg
         // sends every hook to one receiver at an address the project keeps,
-        // whether or not a Coordinator trigger takes it in this run.
+        // and only gaining or losing a Coordinator trigger changes its path.
+        let forwards = triggers.map(|triggers| triggers.urls()).unwrap_or_default();
+        let fed: BTreeSet<_> = forwards.keys().cloned().collect();
         let receiver = if external_hooks.is_none() {
             let state = self.product_state(&name);
             let listener = retained_loopback_listener(
@@ -3391,7 +3401,6 @@ impl<'a> ProductRunner<'a> {
                 "for the hook deliveries this project keeps",
             )
             .map_err(operational)?;
-            let forwards = triggers.map(|triggers| triggers.urls()).unwrap_or_default();
             let deliveries = state.map(|state| state.join(format!("{name}-hook-deliveries.jsonl")));
             Some(GatewayServer::start_hooks(
                 listener,
@@ -3418,7 +3427,7 @@ impl<'a> ProductRunner<'a> {
                 let receiver = receiver.as_ref().expect("internal hook receiver");
                 (
                     receiver.origin.clone(),
-                    format!("/events/{id}"),
+                    super::sinks::hook_path(&id, fed.contains(&id)),
                     self.retained_secret(&name, &file, random_secret()?.as_bytes())?,
                 )
             };
@@ -12952,7 +12961,7 @@ INVENTORY
         ] {
             let binding = &hooks[id];
             assert_eq!(binding["origin"], origin);
-            assert_eq!(binding["path"], format!("/events/{id}"));
+            assert_eq!(binding["path"], format!("/captured/{id}"));
             assert_eq!(binding["networkProfile"], "loopback-http");
             assert_eq!(binding["classificationCeiling"], ceiling);
             assert_eq!(
@@ -13514,7 +13523,7 @@ fi
             .breg_hook_report()
             .expect("the unmatched hook is captured");
         assert_eq!(hooks["audit"]["origin"], sink["origin"]);
-        assert_eq!(hooks["audit"]["path"], "/events/audit");
+        assert_eq!(hooks["audit"]["path"], "/captured/audit");
         let first = fs::read(root.path().join("breg-hook-licence-events")).unwrap();
         let second = fs::read(root.path().join("breg-hook-applications")).unwrap();
         assert!(first.len() >= 32 && second.len() >= 32);
@@ -13559,10 +13568,11 @@ fi
         );
     }
 
-    /// BReg binds each retained delivery to its destination's address and key
-    /// and refuses to start while one waits on a binding the run no longer
-    /// writes, so a kept project writes the same binding whatever its
-    /// Coordinator triggers become.
+    /// BReg binds each retained delivery to its destination's address and
+    /// refuses to start while one waits on an address the run no longer
+    /// writes. A kept project therefore writes the same binding for a renamed
+    /// trigger, and another one when the destination loses its trigger, so an
+    /// event kept for that trigger is not captured instead.
     #[test]
     fn a_kept_project_keeps_its_hook_bindings_when_its_triggers_change() {
         let scratch = tempfile::tempdir().unwrap();
@@ -13609,7 +13619,13 @@ fi
             ("removed", json!({}), Value::Null),
         ] {
             let (kept, report, kept_key) = bindings(run, &triggers, true);
-            assert_eq!(kept, first, "{run}");
+            let (address, first) = (&kept["licence-events"], &first["licence-events"]);
+            assert_eq!(address["origin"], first["origin"], "{run}");
+            assert_eq!(
+                address["path"] == first["path"],
+                delivered.is_string(),
+                "{run}: {address}"
+            );
             assert_eq!(kept_key, key, "{run}");
             assert_eq!(
                 report.unwrap_or_default()["destinations"]["licence-events"]["trigger"],
@@ -13666,10 +13682,10 @@ fi
         assert_eq!(origins("second"), first);
     }
 
-    /// A project last run by an rstack whose BReg reached Coordinator directly
-    /// may keep a delivery this run cannot bind.
+    /// A project may keep a delivery this run cannot bind, because a trigger
+    /// changed or an earlier rstack sent hooks to Coordinator directly.
     #[test]
-    fn a_refused_start_names_the_recovery_for_an_earlier_hook_address() {
+    fn a_refused_start_names_the_recovery_for_kept_hook_deliveries() {
         let scratch = tempfile::tempdir().unwrap();
         let root = scratch.path().join("run");
         private_directory(&root).unwrap();
@@ -13681,12 +13697,14 @@ fi
         let runner = runner_with_context(Arc::new(input), &root, &terminate);
         let refuse = || {
             let refused: Result<()> = Err(anyhow::anyhow!("not ready"));
-            format!(
-                "{:#}",
-                runner.explain_earlier_hook_address(refused).unwrap_err()
-            )
+            format!("{:#}", runner.explain_kept_hooks(refused).unwrap_err())
         };
         assert_eq!(refuse(), "not ready");
+        let kept: Result<()> = Err(anyhow::anyhow!("not ready: 1 {KEPT_HOOKS_REFUSAL}"));
+        let refusal = format!("{:#}", runner.explain_kept_hooks(kept).unwrap_err());
+        for part in ["Restore the trigger", CLEAN_START_HINT, "not ready"] {
+            assert!(refusal.contains(part), "{refusal}");
+        }
         fs::write(state.join("coordinator-event-port"), "31006").unwrap();
         let refusal = refuse();
         for part in ["with that version", CLEAN_START_HINT, "not ready"] {
