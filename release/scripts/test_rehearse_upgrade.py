@@ -940,12 +940,12 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
                 to_package_count["n"] += 1
                 if to_package_count["n"] == 1:
                     models["to"] = model
-                # A predecessor before v0.61.0 lacks the compiler's row-boundary index.
-                changes = ([breg_change("index-added", "index", "contact", "row-boundary:jurisdiction")]
-                           if MODULE.parse_version(from_version) < (0, 61, 0)
-                           <= MODULE.parse_version(candidate_version.removesuffix("-dev")) else [])
+                    # A predecessor before v0.61.0 lacks the compiler's row-boundary index.
+                    changes = ([breg_change("index-added", "index", "contact", "row-boundary:jurisdiction")]
+                               if MODULE.parse_version(from_version) < (0, 61, 0)
+                               <= MODULE.parse_version(candidate_version.removesuffix("-dev")) else [])
                     write_pkg(output, predecessor_digest, changes)
-                return {"packageDigest": successor_digest}
+                    return {"packageDigest": successor_digest}
                 if to_package_count["n"] == 2:
                     write_pkg(output, successor_digest,
                               [breg_change("action-changed", "action", "register-contact", "register-contact")])
@@ -960,9 +960,12 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
                     carried_digest: successor_digest,
                     blocked_digest: carried_digest,
                 }.get(target_digest, predecessor_digest)
-                return {"activePackageDigest": active, "packageDigest": target_digest,
-                        "activation": "successor", "pending": True,
-                        "applyCommand": "bregctl apply --package '/a b' --accept-blocked 2"}
+                plan = {"activePackageDigest": active, "packageDigest": target_digest,
+                        "activation": "successor", "pending": True}
+                # The carried package blocks nothing, so its plan names no command.
+                if target_digest != carried_digest:
+                    plan["applyCommand"] = "bregctl apply --package '/a b' --accept-blocked 2"
+                return plan
             self.assertEqual(command, "status")
             return {"activePackageDigest": successor_digest, "maintenanceStatus": "ready"}
 
@@ -970,8 +973,9 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
             self.assertEqual(binary, "bregctl")
             events.append(("cli", side.label, command))
             if side.label == "to" and command == "apply":
-                self.assertEqual(args[-2:], ("--accept-blocked", "2"))
                 digest = args[args.index("--expected-digest") + 1]
+                self.assertEqual(args[-2:], ("--expected-digest", digest) if digest == carried_digest
+                                 else ("--accept-blocked", "2"))
                 if digest == carried_digest:
                     for proposal in proposals.values():
                         if proposal.get("state") == "submitted":
@@ -1778,10 +1782,16 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
                     return 200, {"etag": "current"}, dict(current)
                 if op == "edit":
                     current["input"] = body["input"]
+                elif op == "rebase":
+                    del current["blockedReason"]
+                    current.update(state="draft", input=body["input"])
                 elif op == "submit":
-                    current.update(state="submitted", submissionVersion=1,
+                    current.update(state="submitted", submissionVersion=current["submissionVersion"] + 1,
                                    effectDigest="sha256:" + "c" * 64,
                                    submittedActionRevision=current["actionRevision"])
+                elif op == "apply" and pid == "submitted" and "blockedReason" in current:
+                    # Only the predecessor froze this one.
+                    return 410, {}, {"code": "proposal.evaluation-contract-retired"}
                 elif op == "apply":
                     if "blockedReason" in current:
                         return 412, {}, {"code": "precondition.failed"}
@@ -1816,7 +1826,10 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
 
         opened = self.open_proposal_documents()
         proposals.update({k: dict(v) for k, v in opened.items()})
-        proposals["submitted"]["submittedActionRevision"] = self.ORIGINAL_REVISION
+        # The activation blocks the submission the predecessor froze.
+        proposals["submitted"].update(submittedActionRevision=self.ORIGINAL_REVISION,
+                                      blockedReason="package-changed",
+                                      firstSubmittedAt=self.FIRST_SUBMITTED)
 
         # Intercept activation of carried/blocked successors to update proposal states as BReg would.
         orig_bregctl = bregctl
@@ -1884,6 +1897,10 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
             self.assertTrue(breg["automaticProposalApplied"])
             self.assertTrue(breg["carriedProposalApplied"])
             self.assertTrue(breg["blockedProposalApplyRefused"])
+            # 5. The submission v0.60.0 froze is blocked, and Rebase brings it to Apply.
+            self.assertEqual(breg["retiredProposalsRefused"], 1)
+            self.assertEqual(breg["retiredProposalsRebased"], 1)
+            self.assertEqual(breg["proposalsAppliedAfterUpgrade"], 1)
 
 
 
