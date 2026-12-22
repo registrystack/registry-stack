@@ -16025,7 +16025,7 @@ fn write_plan_success(
             for impact in &report.field_rule_impacts {
                 let count = match impact.violating_rows {
                     Some(n) => format!("{n} violating row(s)"),
-                    None => "table or column not yet present".to_owned(),
+                    None => "not counted, because the record type is new or a reviewed migration changes a column the rule reads".to_owned(),
                 };
                 let filter_note = match impact.violation_filter.as_deref() {
                     Some(filter) => format!("; find via $filter={filter}"),
