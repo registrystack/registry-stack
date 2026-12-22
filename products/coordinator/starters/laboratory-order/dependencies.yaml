@@ -1,0 +1,10 @@
+apiVersion: id.registrystack.org/formats/coordinator/dependencies/v1
+kind: CoordinatorDependencies
+workLists:
+  sampling: {label: Sampling office}
+releases:
+  laboratory:
+    publisher: example-laboratory
+    id: laboratory-orders
+    version: 1.0.0
+    digest: sha256:b60bdbf020db659d52bc2d00b31b00e2536c1646992727b6dff4370cc19fd46b

@@ -298,7 +298,17 @@ fn poll_completion_uses_base_schemas_then_resolves_typed_terminal_output() {
         "wait":{"type":"wait-for","completion":{"step":"read","name":"terminal"},"timeoutSeconds":600,"next":"done"},
         "done":{"type":"finish","outcome":"terminal","output":{"type":"step","step":"wait"}}},
         "outcomes":{"terminal":{"completionOutput":{"operation":"read-job","name":"terminal"}}}});
-    let definition = load(&edited, "fn observe(inputs) { #{state: \"pending\"} }").unwrap();
+    let source = "fn observe(inputs) { #{state: \"pending\"} }";
+    let mut accelerated = edited.clone();
+    accelerated["operations"]["read-job"]["completions"]["terminal"]["intervalSeconds"] = json!(29);
+    assert!(
+        refused(&accelerated, source)
+            .diagnostics
+            .iter()
+            .any(|finding| finding.path
+                == "/operations/read-job/completions/terminal/intervalSeconds")
+    );
+    let definition = load(&edited, source).unwrap();
     let reference = registry_coordinator::definition::CompletionReference {
         step: "read".into(),
         name: "terminal".into(),

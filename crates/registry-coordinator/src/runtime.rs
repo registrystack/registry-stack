@@ -261,6 +261,7 @@ pub enum ConnectionConfig {
     ExternalHttp(crate::external_http::ExternalHttpConfig),
     ServiceFunction(crate::external_http::ServiceFunctionConfig),
     Evaluation(crate::decision::DecisionConfig),
+    Evidence(Box<crate::evidence::EvidenceConfig>),
 }
 registry_platform_yaml::tagged_union!(ConnectionConfig);
 
@@ -465,7 +466,10 @@ impl ConnectionConfig {
                 None,
                 c.result_check_seconds,
             ),
-            Self::ExternalHttp(_) | Self::ServiceFunction(_) | Self::Evaluation(_) => return None,
+            Self::ExternalHttp(_)
+            | Self::ServiceFunction(_)
+            | Self::Evaluation(_)
+            | Self::Evidence(_) => return None,
         };
         Some(ProductBinding {
             product,
@@ -512,7 +516,10 @@ impl ConnectionConfig {
             Self::Payments(c) => Some(&mut c.authorization),
             Self::Scheduling(c) => Some(&mut c.authorization),
             Self::CaseworkReviewProducer(c) => Some(&mut c.authorization),
-            Self::ExternalHttp(_) | Self::ServiceFunction(_) | Self::Evaluation(_) => None,
+            Self::ExternalHttp(_)
+            | Self::ServiceFunction(_)
+            | Self::Evaluation(_)
+            | Self::Evidence(_) => None,
         }
     }
 
@@ -559,6 +566,7 @@ impl ConnectionConfig {
             Self::ExternalHttp(_) => "external-http",
             Self::ServiceFunction(_) => "service-function",
             Self::Evaluation(_) => "evaluation",
+            Self::Evidence(_) => "evidence",
         }
     }
 }
@@ -579,6 +587,7 @@ impl Serialize for ConnectionConfig {
             Self::ExternalHttp(c) => ("external-http", serde_json::to_value(c)),
             Self::ServiceFunction(c) => ("service-function", serde_json::to_value(c)),
             Self::Evaluation(c) => ("evaluation", serde_json::to_value(c)),
+            Self::Evidence(c) => ("evidence", serde_json::to_value(c)),
         };
         let mut value = value.map_err(serde::ser::Error::custom)?;
         value["type"] = json!(kind);
@@ -965,6 +974,25 @@ impl RuntimeConfig {
                             .into_iter()
                             .map(|(_, _, error)| error),
                     );
+                } else if let ConnectionConfig::Evidence(config) = binding {
+                    if check_endpoint(&config.base_url).is_err()
+                        || ServiceBaseUrl::new(config.base_url.clone()).is_err()
+                    {
+                        errors.push(config_error(&format!("{field}.baseUrl"), "provide an exact Evidence service endpoint without credentials, query or fragment"));
+                    }
+                    for (name, reference) in config.references() {
+                        let member = format!("{field}.{name}");
+                        if self
+                            .secret_providers
+                            .check_reference(&member, reference.as_str())
+                            .is_err()
+                        {
+                            errors.push(config_error(
+                                &member,
+                                "enable the provider of this protected Evidence reference",
+                            ));
+                        }
+                    }
                 } else if let Some(binding) = binding.decision() {
                     errors.extend(binding.findings(&field));
                     if let Some(reference) = binding.token_ref() {
@@ -1142,6 +1170,19 @@ impl RuntimeConfig {
         errors
     }
 
+    /// Offline authoring may check and package the question. A deployment
+    /// must also have a supported target before activation or worker startup.
+    pub(crate) fn validate_evidence_targets(&self) -> Result<()> {
+        for (name, binding) in &self.connections {
+            if let ConnectionConfig::Evidence(config) = binding {
+                config
+                    .check_target(crate::adapters::peer_policy(self.posture()))
+                    .map_err(|error| error.at("runtime.yaml", format!("/connections/{name}")))?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn validate_workflow(&self, workflow: &crate::definition::Workflow) -> Result<()> {
         for (id, trigger) in &workflow.event_triggers {
             let key = self.event_sources.get(&trigger.source).and_then(|source| {
@@ -1197,6 +1238,12 @@ impl RuntimeConfig {
                         &authorization.signing_key_ref,
                     ));
                 }
+            } else if let ConnectionConfig::Evidence(config) = binding {
+                keys.extend(
+                    config
+                        .references()
+                        .map(|(name, reference)| (at(name), reference)),
+                );
             } else if let Some(reference) = binding.decision().and_then(|d| d.token_ref()) {
                 keys.push((at("authorization.bearer.tokenRef"), reference));
             }
@@ -1356,21 +1403,29 @@ impl RuntimeConfig {
                     .get(&call.connection)
                     .and_then(ConnectionConfig::authorization);
                 let task_bound = authorization.is_some_and(|auth| auth.task_authority.is_some());
+                let task_path = || {
+                    format!(
+                        "/connections/{}/authorization/taskAuthority",
+                        call.connection
+                    )
+                };
                 if task_bound && call.call_as == crate::definition::CallAs::Party {
+                    let section = if workflow.references.contains_key("/workflow/procedure") {
+                        "bindings"
+                    } else {
+                        "steps"
+                    };
                     return Err(CoordinatorError::new(
                         "coordinator.acting-for.unsupported-operation",
                         "A party call cannot use a task grant.",
                     )
-                    .at("workflow.yaml", format!("/workflow/steps/{name}/as"))
+                    .at("workflow.yaml", format!("/workflow/{section}/{name}/as"))
                     .suggest(
                         "Bind the party call to a BReg service connection without taskAuthority.",
                     )
                     .related(
                         "runtime.yaml",
-                        &format!(
-                            "/connections/{}/authorization/taskAuthority",
-                            call.connection
-                        ),
+                        &task_path(),
                         "This connection uses a task grant.",
                     ));
                 }
@@ -1381,7 +1436,7 @@ impl RuntimeConfig {
                     && task_bound
                 {
                     return Err(CoordinatorError::new("workflow-binding", "this BReg operation requires an explicitly permitted service profile")
-                        .at("workflow.yaml", format!("/workflow/steps/{name}/operation"))
+                        .at("runtime.yaml", task_path())
                         .suggest("Use a separately authorized BReg connection without taskAuthority for this operation; task authority cannot fall back to service authority."));
                 }
                 if call.operation.product() == "scheduling"
@@ -1392,7 +1447,7 @@ impl RuntimeConfig {
                         "workflow-binding",
                         "Scheduling commitments require task-bound Scheduling authorization",
                     )
-                    .at("workflow.yaml", format!("steps.{name}.call"))
+                    .at("runtime.yaml", task_path())
                     .suggest(format!(
                         "Configure connections.{}.authorization.taskAuthority in runtime.yaml before checking or activating this workflow.",
                         call.connection,
@@ -1453,6 +1508,38 @@ impl RuntimeConfig {
         Ok(())
     }
 
+    /// The office profile is a separate grant from technical recovery. Pin
+    /// the admitted subjects, clients and required scopes, never the token.
+    pub fn late_decision_grant(
+        &self,
+        workflow: &str,
+        policy: &str,
+        profile: &str,
+        revision: &str,
+    ) -> Option<String> {
+        let config = crate::deployment::config(self).ok()?;
+        let id = |s: &str| registry_platform_yaml::LocalId::new(s).ok();
+        let entry = config.workflows.get(&id(workflow)?)?;
+        let authorization = entry.late_decision_policies.get(&id(policy)?)?;
+        let grant = &authorization.profile;
+        if grant.as_str() != profile
+            || authorization.workflow_revision.as_str() != revision
+            || !entry.operator_profiles.contains(grant)
+            || entry.recovery_profiles.contains(grant)
+        {
+            return None;
+        }
+        let role = config.authentication.access_profiles.get(grant)?;
+        let issuers = config
+            .authentication
+            .issuers
+            .iter()
+            .map(|(_, entry)| (&entry.core.provider.issuer, &entry.core.provider.audience))
+            .collect::<Vec<_>>();
+        let bytes = serde_json::to_vec(&(workflow, policy, authorization, role, issuers)).ok()?;
+        Some(registry_platform_config::sha256_uri(&bytes))
+    }
+
     /// Configured semantic identity only. No secret is resolved or endpoint contacted.
     pub fn binding_digest(&self) -> Result<String> {
         self.binding_digest_names(self.connections.keys().map(String::as_str))
@@ -1469,6 +1556,13 @@ impl RuntimeConfig {
         self.validate()?;
         let mut identities = BTreeMap::new();
         for name in names {
+            if let Some(ConnectionConfig::Evidence(config)) = self.connections.get(name) {
+                identities.insert(
+                    name,
+                    json!({"product":"evidence","abi":"coordinator-evidence/v1","binding":config}),
+                );
+                continue;
+            }
             if let Some(binding) = self
                 .connections
                 .get(name)
@@ -1817,7 +1911,7 @@ fn checkout_base_url<'de, D: Deserializer<'de>>(
     endpoint(d).map(Some)
 }
 
-fn endpoint<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<Url, D::Error> {
+pub(crate) fn endpoint<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<Url, D::Error> {
     let value = registry_platform_yaml::Url::deserialize(d)?;
     Url::parse(value.as_str()).map_err(serde::de::Error::custom)
 }

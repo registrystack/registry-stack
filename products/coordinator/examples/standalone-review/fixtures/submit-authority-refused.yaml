@@ -27,5 +27,6 @@ expect:
   path:
   - submit
   state: refused
+  followUp: review
   outcome:
     type: none

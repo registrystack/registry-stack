@@ -111,8 +111,14 @@ workflow:
   input:
     typeRef: workflow-input
   deadlineSeconds: 86400
-  start: read-application
-  steps:
+  procedure: procedure.bpmn
+  processId: deferred-appointment
+  workLists:
+    appointments: {label: Appointments office}
+  deadlineFollowUp:
+    office: appointments
+    work: Check any outstanding booking before contacting the applicant.
+  bindings:
     read-application:
       type: call
       operation: applications-read-record
@@ -125,7 +131,6 @@ workflow:
           recordId:
             type: input
             path: /applicationId
-      next: eligibility
     eligibility:
       type: choose
       choose:
@@ -135,22 +140,17 @@ workflow:
           record:
             type: step
             step: read-application
-      cases:
-        book: due
-        skip: skipped
     due:
       type: wait-until
       waitUntil:
         type: input
         path: /bookAfter
-      next: metadata
     metadata:
       type: call
       operation: catalogue-read-scheduling
       input:
         type: fields
         fields: {}
-      next: availability
     availability:
       type: call
       operation: catalogue-read-availability
@@ -169,7 +169,6 @@ workflow:
           limit:
             type: literal
             value: 20
-      next: capacity
     capacity:
       type: choose
       choose:
@@ -179,9 +178,6 @@ workflow:
           availability:
             type: step
             step: availability
-      cases:
-        available: book
-        unavailable: no-capacity
     book:
       type: call
       operation: bookings-create-appointment
@@ -197,7 +193,6 @@ workflow:
           availability:
             type: step
             step: availability
-      next: notify
     notify:
       type: call
       operation: notices-submit-message
@@ -213,7 +208,6 @@ workflow:
           appointment:
             type: step
             step: book
-      next: accepted
     accepted:
       type: finish
       outcome: appointment-and-message-accepted

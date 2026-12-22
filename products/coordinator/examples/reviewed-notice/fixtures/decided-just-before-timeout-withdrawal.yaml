@@ -60,12 +60,13 @@ replies:
         submissionDigest: sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
         status: approved
         outcome: approved
-        completedAt: '2026-10-26T08:59:45Z'
-        availableUntil: '2026-11-25T08:59:45Z'
+        completedAt: '2026-10-26T09:00:01Z'
+        availableUntil: '2026-11-25T09:00:00Z'
 waits:
   await-review:
     type: timeout
 expect:
+  followUpAbsent: true
   path:
   - read-for-review
   - verify-review-subject

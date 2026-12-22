@@ -1,0 +1,53 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/coordinator/fixture/fixture.v1.schema.json
+apiVersion: id.registrystack.org/formats/coordinator/fixture/v1
+kind: CoordinatorFixture
+id: conditional
+admittedAt: "2026-10-14T00:00:00Z"
+source:
+  trigger: submitted
+  event:
+    id: 00000000-0000-4000-8000-000000000021
+    type: application-submitted-v1
+    source: urn:example:district:synthetic
+    time: "2026-10-14T00:00:00Z"
+    dataschema: urn:example:district:application-submitted:v1
+    subject: {recordReference: application-21, recordRevision: 3}
+    data: {}
+    causation: {root: 00000000-0000-4000-8000-000000000021, hop: 0}
+replies:
+  read-selection:
+    - type: success
+      value:
+        status: 200
+        body:
+          application: application-21
+          revision: "4"
+          state: selected
+          journey: {route: R9, stop: S2, planRevision: "7"}
+waits:
+  await-assessment:
+    type: observations
+    responses:
+      - {status: 200, body: {route: R9, stop: S2, planRevision: "7", state: pending}}
+      - {status: 200, body: {route: R9, stop: S2, planRevision: "7", state: conditional}}
+expect:
+  input: {application: application-21}
+  reads:
+    - step: read-selection
+      connection: district
+      input: {path: applications/selection, query: {application: application-21}}
+    - step: read-assessment
+      connection: authority
+      input: {path: stops/assessment, query: {route: R9, stop: S2, planRevision: "7"}}
+  path:
+    - read-selection
+    - selection-state
+    - read-assessment
+    - await-assessment
+    - release-state
+    - finding
+    - access-review
+  state: completed
+  outcome: {type: named, value: access-review}
+  followUp: accessibility
+  workflowElapsedSeconds: 21600

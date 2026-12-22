@@ -1,0 +1,22 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/coordinator/runtime/runtime.v1.schema.json
+apiVersion: id.registrystack.org/formats/coordinator/runtime/v1
+kind: CoordinatorRuntimeConfig
+secretProviders:
+  file:
+    root: /run/registry-coordinator/secrets
+  environment: {}
+database:
+  runtimeUrlRef: secret:env/COORDINATOR_TEST_DATABASE_URL
+  migrationUrlRef: secret:env/COORDINATOR_TEST_DATABASE_URL
+namespace: coordinator_membership
+connections:
+  membership-authority:
+    type: evidence
+    baseUrl: http://127.0.0.1:9011/
+    issuedBy: urn:example:household-register
+    providedBy: urn:example:household-authority
+    audience: urn:example:membership-office
+    trustedKeyId: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+    tokenRef: secret:file/membership-token
+    trustedJwksRef: secret:file/membership-public-keys
+    enrollmentsRef: secret:file/confirmed-submissions

@@ -16,7 +16,7 @@ use registry_coordinator::{
         ReconciliationOutcome,
     },
     reason::{CoordinatorReason, CoordinatorReasonCode, OperatorReference},
-    store::{Actor, Store},
+    store::{Actor, RunListFilter, Store},
     worker::Worker,
 };
 use registry_platform_crypto::delivery_signature::{sign, DeliveryKey, DeliveryKeys};
@@ -33,6 +33,7 @@ use uuid::Uuid;
 
 #[path = "support/database_clock.rs"]
 mod database_clock;
+mod support;
 
 const REQUEST: &str = "6f1d4c1e-2b7a-4c55-9a3e-1d2c3b4a5f60";
 const RESULT: &str = "0b9e8d7c-6a5f-4e3d-8c2b-1a0f9e8d7c6b";
@@ -137,6 +138,10 @@ struct Fake {
     reads: Mutex<VecDeque<CompletionObservation>>,
     submit_results: Mutex<VecDeque<CallOutcome>>,
     cancel_results: Mutex<VecDeque<CallOutcome>>,
+    message_results: Mutex<VecDeque<CallOutcome>>,
+    unresolved_reminder: Option<&'static str>,
+    pause_receipt: Option<Semaphore>,
+    pause_before_message: bool,
     read_count: AtomicUsize,
     calls: Mutex<Vec<CallRequest>>,
     malformed_acceptance: bool,
@@ -181,6 +186,10 @@ impl Fake {
             reads: Mutex::new(reads.into()),
             submit_results: Mutex::new(VecDeque::new()),
             cancel_results: Mutex::new(cancel_results.into()),
+            message_results: Mutex::new(VecDeque::new()),
+            unresolved_reminder: None,
+            pause_receipt: None,
+            pause_before_message: false,
             read_count: AtomicUsize::new(0),
             calls: Mutex::new(vec![]),
             malformed_acceptance,
@@ -230,6 +239,10 @@ impl AdapterSet for Fake {
     }
 
     async fn call(&self, request: &CallRequest) -> CallOutcome {
+        if self.pause_before_message && request.operation == Operation::SubmitMessage {
+            self.call_entered.notify_one();
+            std::future::pending::<()>().await;
+        }
         self.calls.lock().unwrap().push(request.clone());
         match request.operation {
             Operation::SubmitReviewRequest => {
@@ -259,11 +272,32 @@ impl AdapterSet for Fake {
                         )
                     })
             }
-            Operation::SubmitMessage => CallOutcome::Success(
+            Operation::SubmitMessage => self.message_results.lock().unwrap().pop_front().unwrap_or_else(||CallOutcome::Success(
                 json!({"id": MESSAGE,"status":"queued","links":{"self":format!("/v1/messages/{MESSAGE}"),"cancel":format!("/v1/messages/{MESSAGE}/cancel")}}),
-            ),
+            )),
             operation => panic!("unexpected operation {}", operation.as_str()),
         }
+    }
+
+    async fn reconcile(&self, request: &CallRequest, _: Option<&Value>) -> ReconciliationOutcome {
+        if request.operation != Operation::SubmitMessage {
+            return ReconciliationOutcome::Unresolved {
+                code: "reconciliation-unavailable".into(),
+            };
+        }
+        if let Some(code) = self.unresolved_reminder {
+            return ReconciliationOutcome::Unresolved { code: code.into() };
+        }
+        let calls = self.requests();
+        assert_eq!(request.idempotency_key, calls[1].idempotency_key);
+        assert_eq!(request.input, calls[1].input);
+        if let Some(gate) = &self.pause_receipt {
+            self.entered.notify_one();
+            gate.acquire().await.unwrap().forget();
+        }
+        ReconciliationOutcome::Confirmed(
+            json!({"id": MESSAGE,"status":"queued","links":{"self":format!("/v1/messages/{MESSAGE}"),"cancel":format!("/v1/messages/{MESSAGE}/cancel")}}),
+        )
     }
 
     async fn observe_completion(
@@ -311,6 +345,656 @@ struct Harness {
 
 async fn harness(on_timeout: bool) -> Harness {
     harness_with_cancel(on_timeout, false).await
+}
+
+async fn conditional_wait() -> Harness {
+    let mut h = harness(false).await;
+    let mut frozen: Value = serde_json::from_str(&h.definition.snapshot().unwrap()).unwrap();
+    let flow = &mut frozen["workflow"];
+    flow["steps"]["await-review"]["onTimeout"] = json!("overdue");
+    flow["steps"]["overdue"] = json!({"type":"finish","outcome":"overdue"});
+    flow["outcomes"]["overdue"] = json!({"type":"null"});
+    flow["completionCutoffs"] = json!(["await-review"]);
+    flow["reminders"] = json!({"await-review":{"afterSeconds":604800,
+        "call":flow["steps"]["notify"]["call"],
+        "input":{"type":"literal","value":{
+            "senderProfile":"transactional","to":{"email":"permits@example.invalid"},
+            "template":{"id":"check-the-review","version":"1"},"locale":"en",
+            "data":{"office":"permits"}
+        }}
+    }});
+    flow["followUp"] = json!({"overdue":{"office":"permits","work":"Check the original request","resolution":"recorded-reference"}});
+    flow["deadlineFollowUp"] = json!({"office":"permits","work":"Confirm any earlier effects"});
+    h.definition = Definition::from_snapshot(&frozen.to_string()).unwrap();
+    h
+}
+
+fn unknown_reminders() -> RunListFilter {
+    RunListFilter {
+        unknown_reminders: true,
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn failed_reminders_leave_the_review_running_and_reconcile_without_repeating_it() {
+    for (failure, state) in [
+        (
+            CallOutcome::Uncertain {
+                code: "transport-uncertain".into(),
+            },
+            "unknown",
+        ),
+        (
+            CallOutcome::Refused {
+                code: "product-forbidden".into(),
+            },
+            "rejected",
+        ),
+    ] {
+        let h = conditional_wait().await;
+        let run = h.admit().await;
+        let fake = Fake::new(vec![
+            CompletionObservation::Pending { retry_after: None },
+            CompletionObservation::Settled(result("rejected")),
+        ]);
+        fake.message_results.lock().unwrap().push_back(failure);
+        let worker = Worker::new(h.store.clone(), fake.clone());
+        assert!(worker.tick().await.unwrap());
+        h.sql(
+            "UPDATE {schema}.completion_waits SET started_at=clock_timestamp()-interval '7 days'",
+        )
+        .await;
+        h.drain(&worker).await;
+        assert_eq!(h.store.status(run).await.unwrap().step, "await-review");
+        h.make_due(run).await;
+        let restarted = Arc::new(Store::connect(&h.url, &h.namespace).await.unwrap());
+        h.drain(&Worker::new(restarted.clone(), fake.clone())).await;
+        let status = restarted.inspect(run, "binding-a").await.unwrap();
+        assert_eq!(status.run.outcome.as_deref(), Some("rejected"));
+        assert_eq!(status.reminders[0].state, state);
+        let flows = std::slice::from_ref(&h.definition.workflow.id);
+        if state == "unknown" {
+            let page = restarted
+                .list_owned_page(10, None, unknown_reminders(), &operator(), flows)
+                .await
+                .unwrap();
+            assert_eq!(page.runs.len(), 1);
+            assert_eq!(page.runs[0].run_id, run);
+            assert_eq!(page.runs[0].state, "finished");
+            let doctor = restarted.doctor().await.unwrap();
+            assert_eq!(doctor.terminal_payloads, 0);
+            assert_eq!(doctor.revisions[0].uncertain, 1);
+            let why = reason(CoordinatorReasonCode::ResponseLost, "notice-1");
+            let wrong_visit = restarted
+                .reconcile_reminder_owned(run, "await-review", 2, &operator(), &why, fake.as_ref())
+                .await
+                .unwrap_err();
+            assert_eq!(wrong_visit.code, "reminder-refused");
+            let reconciled = restarted
+                .reconcile_reminder_owned(run, "await-review", 1, &operator(), &why, fake.as_ref())
+                .await
+                .unwrap();
+            assert_eq!(reconciled.reminders[0].state, "accepted");
+            assert_eq!(reconciled.run.outcome, status.run.outcome);
+        }
+        assert!(restarted
+            .list_owned_page(10, None, unknown_reminders(), &operator(), flows)
+            .await
+            .unwrap()
+            .runs
+            .is_empty());
+        assert_eq!(restarted.doctor().await.unwrap().terminal_payloads, 1);
+        assert_eq!(
+            fake.operations(),
+            [Operation::SubmitReviewRequest, Operation::SubmitMessage]
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_reminder_answer_says_whether_the_caller_may_retry() {
+    let h = conditional_wait().await;
+    let run = h.admit().await;
+    let fake = Fake::new(vec![]);
+    fake.message_results
+        .lock()
+        .unwrap()
+        .push_back(CallOutcome::Uncertain {
+            code: "transport-uncertain".into(),
+        });
+    let worker = Worker::new(h.store.clone(), fake.clone());
+    assert!(worker.tick().await.unwrap());
+    h.sql("UPDATE {schema}.completion_waits SET started_at=clock_timestamp()-interval '7 days'")
+        .await;
+    h.drain(&worker).await;
+    let office = support::operator_http::OperatorHttp::new(
+        h._project.path(),
+        &h.definition.workflow.id,
+        h.store.clone(),
+        fake.clone(),
+    )
+    .await;
+    let settled = office
+        .post(
+            run,
+            "reconcile-reminder",
+            json!({"step":"await-review","visit":1,"reasonCode":"response-lost"}),
+        )
+        .await;
+    assert_eq!(settled["reminders"][0]["state"], "accepted");
+    assert_eq!(settled["recovery"]["retryAuthorized"], true, "{settled}");
+}
+
+#[tokio::test]
+async fn reminder_receipt_cannot_claim_success_after_concurrent_settlement_and_retention() {
+    let h = conditional_wait().await;
+    let run = h.admit().await;
+    let fake = Fake::new(vec![
+        CompletionObservation::Pending { retry_after: None },
+        CompletionObservation::Settled(result("rejected")),
+    ]);
+    fake.message_results
+        .lock()
+        .unwrap()
+        .push_back(CallOutcome::Uncertain {
+            code: "transport-uncertain".into(),
+        });
+    let worker = Worker::new(h.store.clone(), fake.clone());
+    assert!(worker.tick().await.unwrap());
+    h.sql("UPDATE {schema}.completion_waits SET started_at=clock_timestamp()-interval '7 days'")
+        .await;
+    h.drain(&worker).await;
+    h.make_due(run).await;
+    h.drain(&worker).await;
+    assert_eq!(h.store.status(run).await.unwrap().state, "finished");
+
+    let slow = Fake {
+        calls: Mutex::new(fake.requests()),
+        pause_receipt: Some(Semaphore::new(0)),
+        ..Fake::with(vec![], vec![], false, None)
+    };
+    let who = operator();
+    let why = reason(CoordinatorReasonCode::ResponseLost, "notice-1");
+    let pending = h
+        .store
+        .reconcile_reminder_owned(run, "await-review", 1, &who, &why, &slow);
+    tokio::pin!(pending);
+    tokio::select! {
+        () = slow.entered.notified() => {}
+        _ = &mut pending => panic!("lookup finished before the receipt was available"),
+    }
+    let cutoff = database_clock::retention_cutoff(&h.client().await).await;
+    assert_eq!(h.store.retain_terminal(cutoff, 1, &who).await.unwrap(), 0);
+    let settled = h
+        .store
+        .reconcile_reminder_owned(run, "await-review", 1, &who, &why, fake.as_ref())
+        .await
+        .unwrap();
+    assert_eq!(settled.reminders[0].state, "accepted");
+    assert_eq!(h.store.retain_terminal(cutoff, 1, &who).await.unwrap(), 1);
+    slow.pause_receipt.as_ref().unwrap().add_permits(1);
+    assert_eq!(pending.await.unwrap_err().code, "reconcile-raced");
+    assert!(h
+        .store
+        .inspect(run, "binding-a")
+        .await
+        .unwrap()
+        .reminders
+        .is_empty());
+    assert_eq!(
+        fake.operations(),
+        [Operation::SubmitReviewRequest, Operation::SubmitMessage]
+    );
+}
+
+#[tokio::test]
+async fn unknown_reminders_are_scoped_to_the_operator_workflows_and_cursor() {
+    let h = conditional_wait().await;
+    let fake = Fake::new(vec![]);
+    let worker = Worker::new(h.store.clone(), fake.clone());
+    let older = h.admit().await;
+    let newer = h.admit().await;
+    h.drain(&worker).await;
+    h.sql("UPDATE {schema}.completion_waits SET started_at=clock_timestamp()-interval '7 days'")
+        .await;
+    for run in [older, newer] {
+        fake.message_results
+            .lock()
+            .unwrap()
+            .push_back(CallOutcome::Uncertain {
+                code: "transport-uncertain".into(),
+            });
+        h.make_due(run).await;
+        h.drain(&worker).await;
+    }
+    // A newer run without a reminder must not take a place on either page.
+    h.admit().await;
+    let flows = std::slice::from_ref(&h.definition.workflow.id);
+    let requester = Actor {
+        operator: false,
+        ..operator()
+    };
+    assert_eq!(
+        h.store
+            .list_owned_page(1, None, unknown_reminders(), &requester, flows)
+            .await
+            .unwrap_err()
+            .code,
+        "access.denied"
+    );
+    assert!(h
+        .store
+        .list_owned_page(1, None, unknown_reminders(), &operator(), &["other".into()])
+        .await
+        .unwrap()
+        .runs
+        .is_empty());
+    let first = h
+        .store
+        .list_owned_page(1, None, unknown_reminders(), &operator(), flows)
+        .await
+        .unwrap();
+    assert_eq!(first.runs[0].run_id, newer);
+    let cursor = first.next_cursor.as_deref().expect("older reminder");
+    let second = h
+        .store
+        .list_owned_page(1, Some(cursor), unknown_reminders(), &operator(), flows)
+        .await
+        .unwrap();
+    assert_eq!(second.runs[0].run_id, older);
+    assert!(second.next_cursor.is_none());
+    assert_eq!(
+        h.store
+            .list_owned_page(
+                1,
+                Some(cursor),
+                RunListFilter::default(),
+                &operator(),
+                flows
+            )
+            .await
+            .unwrap_err()
+            .code,
+        "request.invalid"
+    );
+}
+
+#[tokio::test]
+async fn unknown_reminder_reserved_before_a_worker_crash_is_listed_without_redispatch() {
+    let h = conditional_wait().await;
+    let run = h.admit().await;
+    let fake = Arc::new(Fake {
+        pause_before_message: true,
+        ..Fake::with(vec![], vec![], false, None)
+    });
+    let worker = Worker::new(h.store.clone(), fake.clone());
+    assert!(worker.tick().await.unwrap());
+    h.sql("UPDATE {schema}.completion_waits SET started_at=clock_timestamp()-interval '7 days'")
+        .await;
+    // Drop the tick after the reservation commits, before the adapter sends anything.
+    tokio::select! {
+        () = fake.call_entered.notified() => {}
+        _ = worker.tick() => panic!("worker finished before reaching the reminder"),
+    }
+    drop(worker);
+    assert_eq!(fake.operations(), [Operation::SubmitReviewRequest]);
+    h.sql("UPDATE {schema}.jobs SET attempt_started_at=clock_timestamp()-interval '31 seconds',
+           lease_expires_at=clock_timestamp()-interval '1 second' WHERE step='await-review' AND state='leased'")
+        .await;
+    let restarted = Arc::new(Store::connect(&h.url, &h.namespace).await.unwrap());
+    let recovered = Fake::new(vec![]);
+    let worker = Worker::new(restarted.clone(), recovered.clone());
+    h.drain(&worker).await;
+    assert_eq!(restarted.status(run).await.unwrap().state, "attention");
+    restarted.retry_same(run, "binding-a").await.unwrap();
+    // Read again once the recovered wait is running and the reminder is still due.
+    for _ in 0..2 {
+        h.make_due(run).await;
+        h.drain(&worker).await;
+    }
+    assert_eq!(recovered.reads(), 2);
+    assert!(recovered.operations().is_empty());
+    let why = reason(CoordinatorReasonCode::ResponseLost, "notice-1");
+    for (code, expected) in [
+        ("receipt-unresolved", "reminder-uncertain"),
+        ("observation-unavailable", "observation-unavailable"),
+        ("private-adapter-detail", "reminder-uncertain"),
+    ] {
+        let lookup = Fake {
+            unresolved_reminder: Some(code),
+            ..Fake::with(vec![], vec![], false, None)
+        };
+        let error = restarted
+            .reconcile_reminder_owned(run, "await-review", 1, &operator(), &why, &lookup)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, expected);
+        assert!(!error.to_string().contains("private-adapter-detail"));
+        assert!(lookup.operations().is_empty());
+        let inspection = restarted.inspect(run, "binding-a").await.unwrap();
+        assert_eq!(inspection.reminders[0].state, "unknown");
+        assert_eq!(inspection.run.state, "running");
+    }
+    let flows = std::slice::from_ref(&h.definition.workflow.id);
+    let page = restarted
+        .list_owned_page(1, None, unknown_reminders(), &operator(), flows)
+        .await
+        .unwrap();
+    assert_eq!(page.runs[0].run_id, run);
+    assert_eq!(page.runs[0].state, "running");
+}
+
+#[tokio::test]
+async fn no_reminder_if_completion_wakes_the_wait_during_the_pending_read() {
+    let h = conditional_wait().await;
+    let run = h.admit().await;
+    let fake = Arc::new(Fake::with(
+        vec![
+            CompletionObservation::Pending { retry_after: None },
+            CompletionObservation::Settled(result("rejected")),
+        ],
+        vec![],
+        false,
+        Some(Semaphore::new(0)),
+    ));
+    let worker = Arc::new(Worker::new(h.store.clone(), fake.clone()));
+    assert!(worker.tick().await.unwrap());
+    h.sql("UPDATE {schema}.completion_waits SET started_at=clock_timestamp()-interval '7 days'")
+        .await;
+    let reading = tokio::spawn({
+        let worker = worker.clone();
+        async move { worker.tick().await }
+    });
+    fake.entered.notified().await;
+    assert_eq!(
+        complete(&h, fake.as_ref(), REQUEST).await,
+        StatusCode::NO_CONTENT
+    );
+    fake.release.as_ref().unwrap().add_permits(2);
+    assert!(reading.await.unwrap().unwrap());
+    h.make_due(run).await;
+    h.drain(&worker).await;
+    assert_eq!(
+        h.store.status(run).await.unwrap().outcome.as_deref(),
+        Some("rejected")
+    );
+    assert_eq!(fake.operations(), [Operation::SubmitReviewRequest]);
+}
+
+#[tokio::test]
+async fn no_reminder_at_the_inclusive_completion_cutoff_or_on_a_late_decision() {
+    for (delay, outcome) in [(0, "rejected"), (1, "overdue")] {
+        let h = conditional_wait().await;
+        let run = h.admit().await;
+        let fake = Fake::new(vec![]);
+        let worker = Worker::new(h.store.clone(), fake.clone());
+        assert!(worker.tick().await.unwrap());
+        let cutoff:chrono::DateTime<Utc>=h.client().await.query_one(&format!(
+            "UPDATE {}.completion_waits SET timeout_at=clock_timestamp()-interval '1 second', started_at=clock_timestamp()-interval '1209601 seconds' RETURNING timeout_at",h.namespace),&[]).await.unwrap().get(0);
+        let mut refusal = result("rejected");
+        refusal["completedAt"] = json!(cutoff + chrono::Duration::microseconds(delay));
+        refusal["availableUntil"] = json!(cutoff + chrono::Duration::days(1));
+        fake.reads
+            .lock()
+            .unwrap()
+            .push_back(CompletionObservation::Settled(refusal));
+        h.drain(&worker).await;
+        assert_eq!(
+            h.store.status(run).await.unwrap().outcome.as_deref(),
+            Some(outcome)
+        );
+        assert_eq!(fake.operations(), [Operation::SubmitReviewRequest]);
+    }
+}
+
+#[tokio::test]
+async fn no_reminder_without_fresh_pending_evidence() {
+    for read in [
+        CompletionObservation::Settled(result("rejected")),
+        CompletionObservation::Retryable {
+            code: "transport-unavailable".into(),
+            retry_after: None,
+        },
+    ] {
+        let h = conditional_wait().await;
+        let run = h.admit().await;
+        let fake = Fake::new(vec![read]);
+        let worker = Worker::new(h.store.clone(), fake.clone());
+        assert!(worker.tick().await.unwrap());
+        h.sql(
+            "UPDATE {schema}.completion_waits SET started_at=clock_timestamp()-interval '7 days'",
+        )
+        .await;
+        h.drain(&worker).await;
+        assert!(h
+            .store
+            .inspect(run, "binding-a")
+            .await
+            .unwrap()
+            .reminders
+            .is_empty());
+        assert_eq!(fake.operations(), [Operation::SubmitReviewRequest]);
+    }
+}
+
+#[tokio::test]
+async fn one_reminder_and_one_handover_survive_restarts() {
+    let h = conditional_wait().await;
+    let run = h.admit().await;
+    let fake = Fake::new(vec![]);
+    let worker = Worker::new(h.store.clone(), fake.clone());
+    h.drain(&worker).await;
+    assert_eq!(fake.operations(), [Operation::SubmitReviewRequest]);
+    let deadline = h.store.status(run).await.unwrap().deadline_at;
+    h.sql("UPDATE {schema}.completion_waits SET started_at=clock_timestamp()-interval '7 days'")
+        .await;
+    let cutoff = h.store.inspect(run, "binding-a").await.unwrap().waits[0].timeout_at;
+    for _ in 0..2 {
+        h.make_due(run).await;
+        h.store
+            .wake("review", Uuid::parse_str(REQUEST).unwrap())
+            .await
+            .unwrap();
+        let restarted = Arc::new(Store::connect(&h.url, &h.namespace).await.unwrap());
+        h.drain(&Worker::new(restarted, fake.clone())).await;
+        assert_eq!(
+            h.store.inspect(run, "binding-a").await.unwrap().waits[0].timeout_at,
+            cutoff
+        );
+    }
+    assert_eq!(
+        fake.operations(),
+        [Operation::SubmitReviewRequest, Operation::SubmitMessage]
+    );
+    let calls = fake.requests();
+    assert_ne!(calls[0].idempotency_key, calls[1].idempotency_key);
+    h.sql("UPDATE {schema}.completion_waits SET timeout_at=clock_timestamp()-interval '1 second'")
+        .await;
+    h.make_due(run).await;
+    h.drain(&worker).await;
+    let inspection = h.store.inspect(run, "binding-a").await.unwrap();
+    assert_eq!(inspection.run.deadline_at, deadline);
+    assert_eq!(inspection.run.outcome.as_deref(), Some("overdue"));
+    assert_eq!(inspection.reminders.len(), 1);
+    assert_eq!(inspection.reminders[0].state, "accepted");
+    assert_eq!(inspection.follow_up.unwrap().office, "permits");
+    assert_eq!(h.store.doctor().await.unwrap().terminal_payloads, 0);
+    assert_eq!(fake.operations().len(), 2);
+    let reason = reason(CoordinatorReasonCode::SettledOutOfBand, "receipt-1");
+    let mut requester = operator();
+    requester.operator = false;
+    let office = registry_coordinator::store::RunListFilter {
+        office: Some("permits".into()),
+        ..Default::default()
+    };
+    let flows = vec![h.definition.workflow.id.clone()];
+    assert_eq!(
+        h.store
+            .list_owned_page(10, None, office.clone(), &operator(), &flows)
+            .await
+            .unwrap()
+            .runs[0]
+            .run_id,
+        run
+    );
+    assert!(h
+        .store
+        .list_owned_page(10, None, office.clone(), &requester, &flows)
+        .await
+        .is_err());
+    assert!(h
+        .store
+        .resolve_follow_up_owned(run, &requester, &reason)
+        .await
+        .is_err());
+    let original = h
+        .client()
+        .await
+        .query_one(
+            &format!("SELECT snapshot FROM {}.runs WHERE run_id=$1", h.namespace),
+            &[&run],
+        )
+        .await
+        .unwrap()
+        .get::<_, Value>(0);
+    h.incompatible_snapshot(run).await;
+    assert!(h
+        .store
+        .resolve_follow_up_owned(run, &operator(), &reason)
+        .await
+        .is_err());
+    assert_eq!(h.store.doctor().await.unwrap().held_run_count, 1);
+    assert_eq!(h.store.status(run).await.unwrap().state, "finished");
+    h.client()
+        .await
+        .execute(
+            &format!(
+                "UPDATE {}.runs SET snapshot=$2 WHERE run_id=$1",
+                h.namespace
+            ),
+            &[&run, &original],
+        )
+        .await
+        .unwrap();
+    h.store
+        .resolve_follow_up_owned(run, &operator(), &reason)
+        .await
+        .unwrap();
+    assert!(h
+        .store
+        .list_owned_page(10, None, office, &operator(), &flows)
+        .await
+        .unwrap()
+        .runs
+        .is_empty());
+    assert_eq!(h.store.doctor().await.unwrap().terminal_payloads, 1);
+    let cutoff = database_clock::retention_cutoff(&h.client().await).await;
+    assert_eq!(
+        h.store
+            .retain_terminal(cutoff, 1, &operator())
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        h.client()
+            .await
+            .query_one(
+                &format!("SELECT count(*) FROM {}.run_work", h.namespace),
+                &[]
+            )
+            .await
+            .unwrap()
+            .get::<_, i64>(0),
+        0
+    );
+}
+
+#[tokio::test]
+async fn cancelling_an_expired_run_preserves_its_resolvable_handover() {
+    let mut h = conditional_wait().await;
+    let mut snapshot: Value = serde_json::from_str(&h.definition.snapshot().unwrap()).unwrap();
+    snapshot["workflow"]["deadlineFollowUp"]["resolution"] = json!("recorded-reference");
+    h.definition = Definition::from_snapshot(&snapshot.to_string()).unwrap();
+    let run = h.admit().await;
+    let worker = Worker::new(h.store.clone(), Fake::new(vec![]));
+    assert!(worker.tick().await.unwrap());
+    h.sql("UPDATE {schema}.runs SET deadline_at=clock_timestamp()")
+        .await;
+    h.drain(&worker).await;
+    let before = h.store.inspect(run, "binding-a").await.unwrap();
+    assert_eq!(before.run.state, "expired");
+    h.store
+        .cancel_owned(
+            run,
+            &operator(),
+            &reason(CoordinatorReasonCode::RequestWithdrawn, "withdrawn"),
+        )
+        .await
+        .unwrap();
+    let after = h.store.inspect(run, "binding-a").await.unwrap();
+    assert_eq!(
+        serde_json::to_value(before).unwrap(),
+        serde_json::to_value(after).unwrap()
+    );
+    h.store
+        .resolve_follow_up_owned(
+            run,
+            &operator(),
+            &reason(CoordinatorReasonCode::SettledOutOfBand, "receipt-1"),
+        )
+        .await
+        .unwrap();
+    let cutoff = database_clock::retention_cutoff(&h.client().await).await;
+    assert_eq!(
+        h.store
+            .retain_terminal(cutoff, 1, &operator())
+            .await
+            .unwrap(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn outer_expiry_after_the_timeout_read_wins_before_the_finish() {
+    let h = conditional_wait().await;
+    let run = h.admit().await;
+    let worker = Worker::new(h.store.clone(), Fake::new(vec![]));
+    assert!(worker.tick().await.unwrap());
+    h.sql("UPDATE {schema}.completion_waits SET timeout_at=clock_timestamp()-interval '1 second',started_at=clock_timestamp()-interval '15 days'").await;
+    assert!(worker.tick().await.unwrap());
+    assert_eq!(h.store.status(run).await.unwrap().step, "overdue");
+    h.sql("UPDATE {schema}.runs SET deadline_at=clock_timestamp()")
+        .await;
+    h.drain(&worker).await;
+    let inspection = h.store.inspect(run, "binding-a").await.unwrap();
+    assert_eq!(inspection.run.state, "expired");
+    assert_eq!(
+        inspection.follow_up.unwrap().work,
+        "Confirm any earlier effects"
+    );
+}
+
+#[tokio::test]
+async fn outer_expiry_keeps_its_handover_and_suppresses_the_reminder() {
+    let h = conditional_wait().await;
+    let run = h.admit().await;
+    let fake = Fake::new(vec![]);
+    let worker = Worker::new(h.store.clone(), fake.clone());
+    assert!(worker.tick().await.unwrap());
+    h.sql("UPDATE {schema}.runs SET deadline_at=clock_timestamp()")
+        .await;
+    h.drain(&worker).await;
+    let inspection = h.store.inspect(run, "binding-a").await.unwrap();
+    assert_eq!(inspection.run.state, "expired");
+    assert_eq!(
+        inspection.follow_up.unwrap().work,
+        "Confirm any earlier effects"
+    );
+    assert_eq!(h.erase().await, 0);
+    assert!(inspection.reminders.is_empty());
+    assert_eq!(fake.operations(), [Operation::SubmitReviewRequest]);
 }
 
 async fn harness_with_cancel(on_timeout: bool, on_cancel: bool) -> Harness {
@@ -1623,6 +2307,1019 @@ async fn cancelling_a_held_wait_ends_its_row() {
     assert!(h.wait_row(run).await.is_none());
 }
 
+async fn cancel_open_review(h: &Harness, run: Uuid) -> registry_coordinator::Result<String> {
+    h.store
+        .cancel_owned(
+            run,
+            &operator(),
+            &reason(
+                CoordinatorReasonCode::RequestWithdrawn,
+                "synthetic-withdrawal",
+            ),
+        )
+        .await
+        .map(|status| status.state)
+}
+
+#[tokio::test]
+async fn cancelling_an_open_review_with_a_deadline_duty_keeps_the_wait() {
+    let h = conditional_wait().await;
+    let run = h.admit().await;
+    let worker = Worker::new(h.store.clone(), Fake::new(vec![]));
+    assert!(worker.tick().await.unwrap());
+
+    let refusal = cancel_open_review(&h, run).await.unwrap_err();
+    assert_eq!(refusal.code, "cancel-refused", "{refusal}");
+    assert!(h.wait_row(run).await.is_some());
+    assert_eq!(h.job_state(run).await, "pending");
+    let kept = h.store.inspect(run, "binding-a").await.unwrap();
+    assert_eq!(kept.run.state, "running");
+    assert!(kept.follow_up.is_none());
+
+    // Observation continues, so the run deadline still hands the work over.
+    h.sql("UPDATE {schema}.runs SET deadline_at=clock_timestamp()")
+        .await;
+    h.drain(&worker).await;
+    let expired = h.store.inspect(run, "binding-a").await.unwrap();
+    assert_eq!(expired.run.state, "expired");
+    assert_eq!(expired.follow_up.unwrap().office, "permits");
+}
+
+#[tokio::test]
+async fn a_held_open_review_is_handed_over_only_once_the_run_deadline_passes() {
+    let h = conditional_wait().await;
+    let fake = Fake::new(vec![observation_failure(CallOutcome::Refused {
+        code: "product-forbidden".into(),
+    })]);
+    let worker = Worker::new(h.store.clone(), fake);
+    let run = h.admit().await;
+    h.drain(&worker).await;
+    assert_eq!(status(&h, run).await.0, "attention");
+
+    // Before the deadline a held read can still be retried.
+    let refusal = cancel_open_review(&h, run).await.unwrap_err();
+    assert_eq!(refusal.code, "cancel-refused", "{refusal}");
+    assert!(h.wait_row(run).await.is_some());
+
+    // Afterwards nothing else reaches a held wait.
+    h.sql("UPDATE {schema}.runs SET deadline_at=clock_timestamp()")
+        .await;
+    assert_eq!(cancel_open_review(&h, run).await.unwrap(), "expired");
+    assert!(h.wait_row(run).await.is_none());
+    let expired = h.store.inspect(run, "binding-a").await.unwrap();
+    assert_eq!(expired.follow_up.unwrap().office, "permits");
+    assert_eq!(cancel_open_review(&h, run).await.unwrap(), "expired");
+}
+
+impl Harness {
+    /// Use this harness's workflow with `edit` applied to its snapshot.
+    fn edited(mut self, edit: impl FnOnce(&mut Value)) -> Self {
+        let mut snapshot: Value =
+            serde_json::from_str(&self.definition.snapshot().unwrap()).unwrap();
+        edit(&mut snapshot["workflow"]);
+        self.definition = Definition::from_snapshot(&snapshot.to_string()).unwrap();
+        self
+    }
+
+    /// The runs on the permits office's outstanding-work list.
+    async fn permits_list(&self) -> Vec<Uuid> {
+        let filter = RunListFilter {
+            office: Some("permits".into()),
+            ..Default::default()
+        };
+        let flows = vec![self.definition.workflow.id.clone()];
+        let page = self
+            .store
+            .list_owned_page(10, None, filter, &operator(), &flows)
+            .await
+            .unwrap();
+        for run in &page.runs {
+            assert_eq!(run.office.as_deref(), Some("permits"));
+        }
+        page.runs.iter().map(|run| run.run_id).collect()
+    }
+
+    async fn handovers(&self, run: Uuid) -> i64 {
+        self.client()
+            .await
+            .query_one(
+                &format!(
+                    "SELECT count(*) FROM {}.run_work WHERE run_id=$1 AND visit=0",
+                    self.namespace
+                ),
+                &[&run],
+            )
+            .await
+            .unwrap()
+            .get(0)
+    }
+
+    async fn office(&self, run: Uuid) -> Option<String> {
+        let status = self.store.status_owned(run, &operator()).await.unwrap();
+        let inspected = self.store.inspect(run, "binding-a").await.unwrap();
+        assert_eq!(status.office, inspected.run.office);
+        status.office
+    }
+}
+
+const LIMIT_OFFICE: &str = "permits";
+
+/// A review whose timeout has no route, with an office for the run limit.
+async fn unrouted_wait() -> Harness {
+    harness(false).await.edited(|flow| {
+        flow["deadlineFollowUp"] = json!({"office":LIMIT_OFFICE,"work":"Check the case and any earlier effects","resolution":"recorded-reference"});
+    })
+}
+
+#[tokio::test]
+async fn a_run_that_ends_in_failure_is_handed_to_the_deadline_office_once() {
+    // A wait that ends without a route, and an accepted call whose next wait
+    // cannot be correlated: neither run can continue.
+    for (code, uncorrelated) in [("wait-timed-out", false), ("protected-state-invalid", true)] {
+        let h = unrouted_wait().await;
+        let mut receipt = accepted();
+        if uncorrelated {
+            receipt["requestId"] = json!("00000000-0000-0000-0000-000000000000");
+        }
+        let fake = Fake::with_submit(vec![CallOutcome::Success(receipt)], vec![], None);
+        let worker = Worker::new(h.store.clone(), fake.clone());
+        let run = h.admit().await;
+        h.drain(&worker).await;
+        if !uncorrelated {
+            assert_eq!(h.office(run).await, None, "a waiting run is not stopped");
+            assert!(h.permits_list().await.is_empty());
+            h.sql("UPDATE {schema}.completion_waits SET timeout_at=clock_timestamp()-interval '1 second', started_at=clock_timestamp()-interval '1209601 seconds'").await;
+            h.make_due(run).await;
+            h.drain(&worker).await;
+        }
+        assert_eq!(
+            status(&h, run).await,
+            ("failed".into(), None, Some(code.into()))
+        );
+        let handed = h.store.inspect(run, "binding-a").await.unwrap();
+        let duty = handed.follow_up.expect("the failure is handed over");
+        assert_eq!(
+            (duty.office.as_str(), duty.work.as_str(), duty.resolved_at),
+            (LIMIT_OFFICE, "Check the case and any earlier effects", None)
+        );
+        assert_eq!(h.office(run).await.as_deref(), Some(LIMIT_OFFICE));
+        assert_eq!(h.permits_list().await, [run]);
+
+        // Neither the run limit nor a cancel replaces or repeats the duty.
+        h.sql("UPDATE {schema}.runs SET deadline_at=clock_timestamp()")
+            .await;
+        h.drain(&worker).await;
+        assert_eq!(cancel_open_review(&h, run).await.unwrap(), "failed");
+        assert_eq!(h.handovers(run).await, 1);
+        let cutoff = database_clock::retention_cutoff(&h.client().await).await;
+        assert_eq!(
+            h.store
+                .retain_terminal(cutoff, 1, &operator())
+                .await
+                .unwrap(),
+            0
+        );
+
+        let settled = reason(CoordinatorReasonCode::SettledOutOfBand, "receipt-1");
+        h.store
+            .resolve_follow_up_owned(run, &operator(), &settled)
+            .await
+            .unwrap();
+        assert_eq!(
+            status(&h, run).await.0,
+            "failed",
+            "settling is not an outcome"
+        );
+        assert_eq!(h.office(run).await, None);
+        assert!(h.permits_list().await.is_empty());
+        let cutoff = database_clock::retention_cutoff(&h.client().await).await;
+        assert_eq!(
+            h.store
+                .retain_terminal(cutoff, 1, &operator())
+                .await
+                .unwrap(),
+            1
+        );
+        assert_eq!(h.store.status(run).await.unwrap().office, None);
+    }
+}
+
+#[tokio::test]
+async fn a_held_run_names_the_deadline_office_until_it_resumes() {
+    let h = conditional_wait().await;
+    let refused = || {
+        observation_failure(CallOutcome::Refused {
+            code: "product-forbidden".into(),
+        })
+    };
+    let pending = CompletionObservation::Pending { retry_after: None };
+    let worker = Worker::new(
+        h.store.clone(),
+        Fake::new(vec![refused(), pending, refused()]),
+    );
+    let mut requester = operator();
+    requester.operator = false;
+    let input = json!({
+        "applicationId": APPLICATION,
+        "applicationVersion": "1",
+        "applicationDigest": format!("sha256:{}", "a".repeat(64)),
+        "email": "applicant@example.invalid",
+    });
+    let run = h
+        .store
+        .admit_owned(&h.definition, input, &requester, "held-run", "binding-a")
+        .await
+        .unwrap();
+    h.drain(&worker).await;
+    assert_eq!(status(&h, run).await.0, "attention");
+    assert_eq!(h.office(run).await.as_deref(), Some(LIMIT_OFFICE));
+    assert_eq!(h.permits_list().await, [run]);
+    let held = h.store.inspect(run, "binding-a").await.unwrap();
+    assert!(
+        held.follow_up.is_none(),
+        "a held run has not been handed over"
+    );
+    assert!(held.recovery.retry_allowed);
+
+    // The office name is for operators, like the list it comes from.
+    let seen = h.store.status_owned(run, &requester).await.unwrap();
+    assert_eq!((seen.state.as_str(), seen.office), ("attention", None));
+    let flows = vec![h.definition.workflow.id.clone()];
+    let own = h
+        .store
+        .list_owned_page(10, None, RunListFilter::default(), &requester, &flows)
+        .await
+        .unwrap();
+    assert_eq!((own.runs.len(), own.runs[0].office.as_ref()), (1, None));
+
+    h.store.retry_same(run, "binding-a").await.unwrap();
+    h.drain(&worker).await;
+    assert_eq!(status(&h, run).await.0, "running");
+    assert_eq!(h.office(run).await, None);
+    assert!(h.permits_list().await.is_empty());
+    assert_eq!(h.handovers(run).await, 0);
+
+    // Held again past the run limit, it still has one owner and one duty.
+    h.make_due(run).await;
+    h.drain(&worker).await;
+    h.sql("UPDATE {schema}.runs SET deadline_at=clock_timestamp()")
+        .await;
+    h.drain(&worker).await;
+    assert_eq!(h.permits_list().await, [run]);
+    assert_eq!(cancel_open_review(&h, run).await.unwrap(), "expired");
+    assert_eq!(h.permits_list().await, [run]);
+    assert_eq!(h.handovers(run).await, 1);
+}
+
+impl Harness {
+    /// A cancelled run leaves its one duty with the deadline office until an
+    /// operator records how the office settled the work.
+    async fn assert_cancelled_with_one_duty(&self, run: Uuid, state: &str, case: &str) {
+        for _ in 0..2 {
+            assert_eq!(status(self, run).await.0, state, "{case}");
+            assert_eq!(self.handovers(run).await, 1, "{case}");
+            assert_eq!(self.permits_list().await, [run], "{case}");
+            // A repeated cancel changes nothing.
+            assert_eq!(cancel_open_review(self, run).await.unwrap(), state);
+        }
+        let cutoff = database_clock::retention_cutoff(&self.client().await).await;
+        let erased = self.store.retain_terminal(cutoff, 1, &operator()).await;
+        assert_eq!(erased.unwrap(), 0, "{case}: open work keeps the run");
+        let confirm = self
+            .store
+            .confirm_follow_up_owned(
+                run,
+                &operator(),
+                &CoordinatorReason {
+                    reason_code: CoordinatorReasonCode::SettledOutOfBand,
+                    operator_reference: None,
+                },
+                Fake::new(vec![]).as_ref(),
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            confirm
+                .to_string()
+                .contains("declares no source confirmation"),
+            "{case}: {confirm}"
+        );
+        let settled = reason(CoordinatorReasonCode::SettledOutOfBand, "receipt-1");
+        self.store
+            .resolve_follow_up_owned(run, &operator(), &settled)
+            .await
+            .unwrap();
+        assert_eq!(status(self, run).await.0, state, "{case}");
+        assert_eq!(self.office(run).await, None, "{case}");
+        assert!(self.permits_list().await.is_empty(), "{case}");
+    }
+}
+
+#[tokio::test]
+async fn a_cancelled_run_keeps_its_office_whatever_it_was_doing() {
+    // Refused: the call had no effect, and the run could still be retried.
+    let h = unrouted_wait().await;
+    let refused = CallOutcome::Refused {
+        code: "product-forbidden".into(),
+    };
+    let worker = Worker::new(
+        h.store.clone(),
+        Fake::with_submit(vec![refused], vec![], None),
+    );
+    let run = h.admit().await;
+    h.drain(&worker).await;
+    assert_eq!(status(&h, run).await.0, "failed");
+    assert_eq!(cancel_open_review(&h, run).await.unwrap(), "cancelled");
+    h.assert_cancelled_with_one_duty(run, "cancelled", "refused")
+        .await;
+
+    // Held, before and after the run limit.
+    for overdue in [false, true] {
+        let h = unrouted_wait().await;
+        let read = observation_failure(CallOutcome::Refused {
+            code: "product-forbidden".into(),
+        });
+        let worker = Worker::new(h.store.clone(), Fake::new(vec![read]));
+        let run = h.admit().await;
+        h.drain(&worker).await;
+        assert_eq!(status(&h, run).await.0, "attention");
+        if overdue {
+            h.sql("UPDATE {schema}.runs SET deadline_at=clock_timestamp()")
+                .await;
+            h.drain(&worker).await;
+        }
+        cancel_open_review(&h, run).await.unwrap();
+        h.assert_cancelled_with_one_duty(run, "cancelled", "held")
+            .await;
+    }
+
+    // Pending: Dispatch cancels the step after the request commits.
+    let h = unrouted_wait().await;
+    let run = h.admit().await;
+    assert_eq!(cancel_open_review(&h, run).await.unwrap(), "cancelled");
+    h.assert_cancelled_with_one_duty(run, "cancelled", "pending")
+        .await;
+
+    // In flight: the accepted call ends the run when it returns.
+    let h = unrouted_wait().await;
+    let gated = GatedSubmit::start(&h, vec![], vec![]).await;
+    assert_eq!(
+        cancel_open_review(&h, gated.run).await.unwrap(),
+        "attention"
+    );
+    assert_eq!(h.handovers(gated.run).await, 0);
+    let (_, run) = gated.finish(&h).await;
+    h.assert_cancelled_with_one_duty(run, "cancelled-after-effect", "in flight")
+        .await;
+}
+
+#[tokio::test]
+async fn a_stopped_case_links_the_review_that_its_office_must_close() {
+    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../products/coordinator/examples/permit-decision/runtime.yaml");
+    let config = std::fs::read_to_string(source).unwrap().replace(
+        "    producer: coordinator\n",
+        "    producer: coordinator\n    requestLink: https://staff.example.test/tasks#requestId={requestId}\n",
+    );
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("runtime.yaml");
+    std::fs::write(&path, config).unwrap();
+    let runtime = registry_coordinator::runtime::RuntimeConfig::load(&path).unwrap();
+    let link = format!("https://staff.example.test/tasks#requestId={REQUEST}");
+    for (case, state, linked) in [
+        ("before the request", "cancelled", false),
+        ("in flight", "cancelled-after-effect", true),
+        ("waiting", "cancelled", true),
+        ("held", "cancelled", true),
+        ("timed out", "failed", true),
+        ("run limit", "expired", true),
+    ] {
+        let h = unrouted_wait().await;
+        let run = if case == "in flight" {
+            let gated = GatedSubmit::start(&h, vec![], vec![]).await;
+            cancel_open_review(&h, gated.run).await.unwrap();
+            gated.finish(&h).await.1
+        } else {
+            let run = h.admit().await;
+            let read = match case {
+                "held" => observation_failure(CallOutcome::Refused {
+                    code: "product-forbidden".into(),
+                }),
+                _ => CompletionObservation::Pending { retry_after: None },
+            };
+            let worker = Worker::new(h.store.clone(), Fake::new(vec![read]));
+            if case != "before the request" {
+                h.drain(&worker).await;
+            }
+            match case {
+                "timed out" => {
+                    h.sql("UPDATE {schema}.completion_waits SET timeout_at=clock_timestamp()-interval '1 second', started_at=clock_timestamp()-interval '1209601 seconds'").await;
+                    h.make_due(run).await;
+                    h.drain(&worker).await;
+                }
+                "run limit" => {
+                    h.sql("UPDATE {schema}.runs SET deadline_at=clock_timestamp()")
+                        .await;
+                    h.drain(&worker).await;
+                }
+                _ => {
+                    cancel_open_review(&h, run).await.unwrap();
+                }
+            }
+            run
+        };
+        assert_eq!(status(&h, run).await.0, state, "{case}");
+        let binding = runtime.binding_digest_for(&h.definition.workflow).unwrap();
+        h.sql(&format!(
+            "UPDATE {{schema}}.runs SET binding_digest='{binding}'"
+        ))
+        .await;
+        let shown = || async {
+            h.store
+                .inspect_runtime_owned(run, &runtime, &operator())
+                .await
+                .unwrap()
+                .follow_up
+                .unwrap()
+                .request_link
+        };
+        assert_eq!(shown().await, linked.then(|| link.clone()), "{case}");
+        let settled = reason(CoordinatorReasonCode::SettledOutOfBand, "receipt-1");
+        h.store
+            .resolve_follow_up_owned(run, &operator(), &settled)
+            .await
+            .unwrap();
+        assert_eq!(shown().await, None, "{case}: closed work needs no link");
+    }
+}
+
+#[tokio::test]
+async fn a_cancel_that_meets_the_run_limit_records_one_duty() {
+    for order in ["cancel", "limit", "both", "both", "both", "both"] {
+        let h = unrouted_wait().await;
+        let worker = Worker::new(h.store.clone(), Fake::new(vec![]));
+        let run = h.admit().await;
+        h.sql("UPDATE {schema}.runs SET deadline_at=clock_timestamp()")
+            .await;
+        match order {
+            "cancel" => assert_eq!(cancel_open_review(&h, run).await.unwrap(), "cancelled"),
+            "limit" => h.drain(&worker).await,
+            _ => {
+                let (cancelled, ticked) = tokio::join!(cancel_open_review(&h, run), worker.tick());
+                ticked.unwrap();
+                // The loser of the race reads the ending the winner recorded.
+                cancelled.unwrap();
+            }
+        }
+        h.drain(&worker).await;
+        let state = status(&h, run).await.0;
+        assert!(
+            ["cancelled", "expired"].contains(&state.as_str()),
+            "{state}"
+        );
+        h.assert_cancelled_with_one_duty(run, &state, order).await;
+    }
+}
+
+impl Harness {
+    /// A run of the permit example, which can change the register.
+    async fn permit_decision() -> Self {
+        let mut h = harness(false).await;
+        h.definition = Definition::load(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../products/coordinator/examples/permit-decision"),
+        )
+        .unwrap();
+        h
+    }
+
+    async fn admit_permit(&self) -> Uuid {
+        self.store
+            .admit(
+                &self.definition,
+                json!({"applicationId": APPLICATION}),
+                "synthetic-producer",
+                &Uuid::new_v4().to_string(),
+                "binding-a",
+            )
+            .await
+            .unwrap()
+    }
+
+    async fn inspected(&self, run: Uuid) -> Value {
+        serde_json::to_value(self.store.inspect(run, "binding-a").await.unwrap()).unwrap()
+    }
+
+    /// Close the handover on an operator's word, or give the refusal.
+    async fn close(&self, run: Uuid, ticket: &str) -> Result<Value, String> {
+        let settled = reason(CoordinatorReasonCode::SettledOutOfBand, ticket);
+        self.store
+            .resolve_follow_up_owned(run, &operator(), &settled)
+            .await
+            .map(|closed| serde_json::to_value(closed).unwrap())
+            .map_err(|refusal| {
+                assert!(refusal.code.starts_with("handover-"), "{refusal}");
+                refusal.message
+            })
+    }
+
+    async fn erase(&self) -> u64 {
+        let cutoff = database_clock::retention_cutoff(&self.client().await).await;
+        self.store
+            .retain_terminal(cutoff, 1, &operator())
+            .await
+            .unwrap()
+    }
+
+    async fn step_state(&self, run: Uuid, step: &str) -> String {
+        self.client()
+            .await
+            .query_one(
+                &format!(
+                    "SELECT state FROM {}.jobs WHERE run_id=$1 AND step=$2",
+                    self.namespace
+                ),
+                &[&run, &step],
+            )
+            .await
+            .unwrap()
+            .get(0)
+    }
+
+    /// Leave a step unknown, as a lapsed lease does.
+    async fn strand(&self, step: &str, uncertain: bool) {
+        self.sql(&format!("UPDATE {{schema}}.jobs SET state='unknown',uncertain={uncertain},attempt=GREATEST(attempt,1),attempt_started_at=NULL,next_attempt_at=NULL,delivered_at=NULL WHERE step='{step}'")).await;
+    }
+
+    /// Let the lease of whichever worker holds a step run out.
+    async fn lapse(&self) {
+        self.sql("UPDATE {schema}.jobs SET attempt_started_at=clock_timestamp()-interval '60 seconds',lease_expires_at=clock_timestamp()-interval '1 second' WHERE state='leased'").await;
+    }
+}
+
+#[tokio::test]
+async fn a_person_closes_the_duty_of_a_stopped_case_that_can_change_records() {
+    for ending in ["expired", "cancelled"] {
+        let h = Harness::permit_decision().await;
+        let worker = Worker::new(h.store.clone(), Fake::new(vec![]));
+        let run = h.admit_permit().await;
+        if ending == "expired" {
+            h.sql("UPDATE {schema}.runs SET deadline_at=clock_timestamp()")
+                .await;
+            h.drain(&worker).await;
+        } else {
+            assert_eq!(cancel_open_review(&h, run).await.unwrap(), ending);
+        }
+        let open = h.inspected(run).await;
+        assert_eq!(open["run"]["state"], ending);
+        assert_eq!(open["run"]["followUpResolvedBy"], Value::Null);
+        assert_eq!(open["followUp"]["resolution"], "recorded-reference");
+        assert!(open["followUp"]["resolvedAt"].is_null());
+        assert!(open["followUp"].get("resolvedBy").is_none());
+        assert_eq!(h.permits_list().await, [run]);
+        assert_eq!(h.erase().await, 0);
+        assert_eq!(h.store.doctor().await.unwrap().revisions.len(), 1);
+
+        let closed = h.close(run, "OFFICE-1").await.unwrap();
+        assert_eq!(closed["followUp"]["resolvedBy"], "person");
+        assert!(closed["followUp"]["resolvedAt"].is_string());
+        assert_eq!(closed["run"]["followUpResolvedBy"], "person");
+        for kept in ["state", "outcome", "failureCode"] {
+            assert_eq!(closed["run"][kept], open["run"][kept], "{kept}");
+        }
+        assert!(!closed.to_string().contains("OFFICE-1"));
+        assert!(h.permits_list().await.is_empty());
+        let flows = [h.definition.workflow.id.clone()];
+        let listed = h
+            .store
+            .list_owned_page(10, None, RunListFilter::default(), &operator(), &flows)
+            .await
+            .unwrap();
+        let listed = serde_json::to_value(&listed.runs[0]).unwrap();
+        assert_eq!(listed["followUpResolvedBy"], "person");
+
+        // The same statement again is a lost reply. Another one is not recorded.
+        let repeated = h.close(run, "OFFICE-1").await.unwrap();
+        assert_eq!(repeated["followUp"], closed["followUp"]);
+        let refusal = h.close(run, "OFFICE-2").await.unwrap_err();
+        assert!(refusal.contains("already closed"), "{refusal}");
+        assert_eq!(h.inspected(run).await["followUp"], closed["followUp"]);
+
+        assert!(h.store.doctor().await.unwrap().revisions.is_empty());
+        assert_eq!(h.erase().await, 1);
+    }
+}
+
+#[tokio::test]
+async fn closing_by_a_person_names_the_effect_that_is_still_uncertain() {
+    // A review request whose reply was lost has no receipt lookup.
+    let h = conditional_wait().await;
+    let lost = || CallOutcome::Uncertain {
+        code: "transport-uncertain".into(),
+    };
+    let worker = Worker::new(
+        h.store.clone(),
+        Fake::with_submit(vec![lost()], vec![], None),
+    );
+    let run = h.admit().await;
+    h.drain(&worker).await;
+    h.sql("UPDATE {schema}.runs SET deadline_at=clock_timestamp()")
+        .await;
+    assert_eq!(cancel_open_review(&h, run).await.unwrap(), "expired");
+    assert_eq!(h.handovers(run).await, 1);
+    let refusal = h.close(run, "OFFICE-1").await.unwrap_err();
+    assert!(refusal.contains("submit-review"), "{refusal}");
+    assert!(refusal.contains("no receipt lookup"), "{refusal}");
+    assert_eq!(h.erase().await, 0);
+
+    // A reminder and a message can be looked up. Neither is sent again.
+    let h = conditional_wait().await;
+    let fake = Fake::new(vec![]);
+    fake.message_results.lock().unwrap().push_back(lost());
+    let worker = Worker::new(h.store.clone(), fake.clone());
+    let run = h.admit().await;
+    assert!(worker.tick().await.unwrap());
+    h.sql("UPDATE {schema}.completion_waits SET started_at=clock_timestamp()-interval '7 days'")
+        .await;
+    h.drain(&worker).await;
+    h.sql("UPDATE {schema}.runs SET deadline_at=clock_timestamp()")
+        .await;
+    h.drain(&worker).await;
+    assert_eq!(status(&h, run).await.0, "expired");
+    let refusal = h.close(run, "OFFICE-1").await.unwrap_err();
+    assert!(refusal.contains("reconcile-reminder"), "{refusal}");
+    assert!(
+        refusal.contains("await-review") && refusal.contains("visit 1"),
+        "{refusal}"
+    );
+
+    // The receipt and the person arrive together: the duty closes once, and
+    // only after the receipt settled the reminder.
+    let why = reason(CoordinatorReasonCode::ResponseLost, "notice-1");
+    let actor = operator();
+    let (reconciled, raced) = tokio::join!(
+        h.store
+            .reconcile_reminder_owned(run, "await-review", 1, &actor, &why, fake.as_ref()),
+        h.close(run, "OFFICE-1"),
+    );
+    assert!(reconciled.unwrap().reminders[0].state == "accepted");
+    if let Err(refusal) = raced {
+        assert!(refusal.contains("reconcile-reminder"), "{refusal}");
+    }
+    let closed = h.close(run, "OFFICE-1").await.unwrap();
+    assert_eq!(closed["followUp"]["resolvedBy"], "person");
+    assert_eq!(h.handovers(run).await, 1);
+    assert_eq!(h.erase().await, 1);
+    assert_eq!(
+        fake.operations(),
+        [Operation::SubmitReviewRequest, Operation::SubmitMessage]
+    );
+}
+
+#[tokio::test]
+async fn a_person_and_a_receipt_that_settles_a_cancelled_call_close_the_case_once() {
+    for _ in 0..4 {
+        let h = unrouted_wait().await;
+        let fake = Fake::new(vec![CompletionObservation::Settled(result("approved"))]);
+        fake.message_results
+            .lock()
+            .unwrap()
+            .push_back(CallOutcome::Uncertain {
+                code: "transport-uncertain".into(),
+            });
+        let worker = Worker::new(h.store.clone(), fake.clone());
+        let run = h.admit().await;
+        h.drain(&worker).await;
+        assert_eq!(cancel_open_review(&h, run).await.unwrap(), "attention");
+        let refusal = h.close(run, "OFFICE-1").await.unwrap_err();
+        assert!(
+            refusal.contains("notify") && refusal.contains("reconcile"),
+            "{refusal}"
+        );
+
+        let why = reason(CoordinatorReasonCode::ResponseLost, "notice-1");
+        let actor = operator();
+        let (reconciled, raced) = tokio::join!(
+            h.store
+                .reconcile_owned(run, "binding-a", &actor, &why, fake.as_ref()),
+            h.close(run, "OFFICE-1"),
+        );
+        reconciled.unwrap();
+        if let Err(refusal) = raced {
+            assert!(refusal.contains("notify"), "{refusal}");
+        }
+        assert_eq!(status(&h, run).await.0, "cancelled-after-effect");
+        let closed = h.close(run, "OFFICE-1").await.unwrap();
+        assert_eq!(closed["followUp"]["resolvedBy"], "person");
+        assert_eq!(h.handovers(run).await, 1);
+        assert_eq!(h.erase().await, 1);
+    }
+}
+
+#[tokio::test]
+async fn a_step_that_sent_nothing_settles_with_the_cancelled_case() {
+    // The worker stops while it holds a wait. Its lease can run out before or
+    // after the cancel.
+    for lapse_first in [true, false] {
+        let h = unrouted_wait().await;
+        let fake = Arc::new(Fake::with(vec![], vec![], false, Some(Semaphore::new(0))));
+        let late = Arc::new(Worker::new(h.store.clone(), fake.clone()));
+        let run = h.admit().await;
+        assert!(late.tick().await.unwrap());
+        let reading = tokio::spawn({
+            let late = late.clone();
+            async move { late.tick().await }
+        });
+        fake.entered.notified().await;
+        let other = Worker::new(h.store.clone(), Fake::new(vec![]));
+        if lapse_first {
+            h.lapse().await;
+            h.drain(&other).await;
+            assert_eq!(status(&h, run).await.0, "attention");
+            cancel_open_review(&h, run).await.unwrap();
+        } else {
+            cancel_open_review(&h, run).await.unwrap();
+            h.lapse().await;
+            h.drain(&other).await;
+        }
+        assert_eq!(status(&h, run).await.0, "cancelled", "{lapse_first}");
+        let settled = h.step_state(run, "await-review").await;
+        assert!(
+            ["cancelled", "dead-lettered"].contains(&settled.as_str()),
+            "{lapse_first}: {settled}"
+        );
+
+        // The first worker returns after all.
+        fake.release.as_ref().unwrap().add_permits(1);
+        let _stale = reading.await.unwrap();
+        assert_eq!(status(&h, run).await.0, "cancelled");
+        assert_eq!(h.step_state(run, "await-review").await, settled);
+        assert_eq!(h.handovers(run).await, 1);
+        h.close(run, "OFFICE-1").await.unwrap();
+        assert_eq!(h.erase().await, 1);
+        assert_eq!(fake.operations(), [Operation::SubmitReviewRequest]);
+    }
+
+    // The same for the first read of a record.
+    let h = Harness::permit_decision().await;
+    let run = h.admit_permit().await;
+    h.sql("UPDATE {schema}.jobs SET state='leased',attempt=1,next_attempt_at=NULL,attempt_started_at=clock_timestamp(),lease_expires_at=clock_timestamp()+interval '30 seconds',lease_token=gen_random_uuid()").await;
+    assert_eq!(cancel_open_review(&h, run).await.unwrap(), "attention");
+    h.lapse().await;
+    h.drain(&Worker::new(h.store.clone(), Fake::new(vec![])))
+        .await;
+    assert_eq!(status(&h, run).await.0, "cancelled");
+    h.close(run, "OFFICE-1").await.unwrap();
+    assert_eq!(h.erase().await, 1);
+}
+
+#[tokio::test]
+async fn a_wait_that_a_cancel_route_leaves_settles_when_its_worker_stopped() {
+    for lapse_first in [true, false] {
+        let h = harness_with_cancel(true, true).await;
+        let fake = Arc::new(Fake::with(vec![], vec![], false, Some(Semaphore::new(0))));
+        let late = Arc::new(Worker::new(h.store.clone(), fake.clone()));
+        let run = h.admit().await;
+        assert!(late.tick().await.unwrap());
+        let reading = tokio::spawn({
+            let late = late.clone();
+            async move { late.tick().await }
+        });
+        fake.entered.notified().await;
+        let next = Fake::new(vec![]);
+        let other = Worker::new(h.store.clone(), next.clone());
+        if lapse_first {
+            h.lapse().await;
+            h.drain(&other).await;
+            assert_eq!(status(&h, run).await.0, "attention");
+            cancel_open_review(&h, run).await.unwrap();
+        } else {
+            cancel_open_review(&h, run).await.unwrap();
+            h.lapse().await;
+        }
+        h.drain(&other).await;
+        let settled = h.step_state(run, "await-review").await;
+        assert!(
+            ["cancelled", "dead-lettered"].contains(&settled.as_str()),
+            "{lapse_first}: {settled}"
+        );
+
+        // The first worker returns after all.
+        fake.release.as_ref().unwrap().add_permits(1);
+        let _stale = reading.await.unwrap();
+        assert_eq!(h.step_state(run, "await-review").await, settled);
+        let ended = h.store.status(run).await.unwrap();
+        assert_eq!(ended.outcome.as_deref(), Some("withdrawn"));
+        assert_eq!(next.operations(), [Operation::CancelReviewRequest]);
+        assert_eq!(h.erase().await, 1, "{lapse_first}");
+    }
+}
+
+#[tokio::test]
+async fn a_repeated_cancel_settles_a_step_that_met_the_first_one() {
+    // A lapse that read the case just before the cancel committed leaves its
+    // step unknown on a case that has ended.
+    for on_cancel in [false, true] {
+        let h = if on_cancel {
+            harness_with_cancel(true, true).await
+        } else {
+            unrouted_wait().await
+        };
+        let worker = Worker::new(h.store.clone(), Fake::new(vec![]));
+        let run = h.admit().await;
+        h.drain(&worker).await;
+        cancel_open_review(&h, run).await.unwrap();
+        h.drain(&worker).await;
+        let ended = status(&h, run).await;
+        h.strand("await-review", false).await;
+        if !on_cancel {
+            h.close(run, "OFFICE-1").await.unwrap_err();
+        }
+        assert_eq!(h.erase().await, 0);
+        assert_eq!(cancel_open_review(&h, run).await.unwrap(), ended.0);
+        assert_eq!(status(&h, run).await, ended);
+        assert_eq!(h.step_state(run, "await-review").await, "cancelled");
+        if !on_cancel {
+            h.close(run, "OFFICE-1").await.unwrap();
+        }
+        assert_eq!(h.erase().await, 1);
+    }
+
+    // A call that may have reached its service stays uncertain.
+    let h = unrouted_wait().await;
+    let worker = Worker::new(h.store.clone(), Fake::new(vec![]));
+    let run = h.admit().await;
+    h.drain(&worker).await;
+    cancel_open_review(&h, run).await.unwrap();
+    h.strand("submit-review", true).await;
+    cancel_open_review(&h, run).await.unwrap();
+    assert_eq!(h.step_state(run, "submit-review").await, "unknown");
+    h.close(run, "OFFICE-1").await.unwrap_err();
+}
+
+#[tokio::test]
+async fn a_step_that_may_have_sent_something_stays_uncertain_after_a_cancel() {
+    let h = unrouted_wait().await;
+    let gated = GatedSubmit::start(&h, vec![], vec![]).await;
+    let run = gated.run;
+    assert_eq!(cancel_open_review(&h, run).await.unwrap(), "attention");
+    h.lapse().await;
+    h.drain(&Worker::new(h.store.clone(), Fake::new(vec![])))
+        .await;
+    let held = h.store.status(run).await.unwrap();
+    assert_eq!((held.state.as_str(), held.uncertain), ("attention", true));
+    assert_eq!(h.step_state(run, "submit-review").await, "unknown");
+    gated.fake.call_release.as_ref().unwrap().add_permits(1);
+    let _stale = gated.tick.await.unwrap();
+    let held = h.store.status(run).await.unwrap();
+    assert_eq!((held.state.as_str(), held.uncertain), ("attention", true));
+    assert_eq!(h.handovers(run).await, 0);
+    let refusal = h.close(run, "OFFICE-1").await.unwrap_err();
+    assert!(refusal.contains("submit-review"), "{refusal}");
+    assert_eq!(h.erase().await, 0);
+}
+
+#[tokio::test]
+async fn an_authored_cancellation_keeps_its_own_ending() {
+    let h = harness_with_cancel(true, true).await.edited(|flow| {
+        flow["deadlineFollowUp"] = json!({"office":LIMIT_OFFICE,"work":"Check the case and any earlier effects","resolution":"recorded-reference"});
+    });
+    let pending = CompletionObservation::Pending { retry_after: None };
+    let worker = Worker::new(h.store.clone(), Fake::new(vec![pending]));
+    let run = h.admit().await;
+    h.drain(&worker).await;
+    cancel_open_review(&h, run).await.unwrap();
+    h.drain(&worker).await;
+    let ended = status(&h, run).await;
+    assert_eq!(
+        (ended.0.as_str(), ended.1.as_deref()),
+        ("finished", Some("withdrawn"))
+    );
+    assert_eq!(h.handovers(run).await, 0);
+    assert_eq!(h.office(run).await, None);
+}
+
+#[tokio::test]
+async fn an_owner_never_settles_an_unknown_or_refused_call() {
+    for (outcome, state, uncertain) in [
+        (
+            CallOutcome::Uncertain {
+                code: "response-lost".into(),
+            },
+            "attention",
+            true,
+        ),
+        (
+            CallOutcome::Refused {
+                code: "product-forbidden".into(),
+            },
+            "failed",
+            false,
+        ),
+    ] {
+        let h = unrouted_wait().await;
+        let fake = Fake::with_submit(vec![outcome], vec![], None);
+        let worker = Worker::new(h.store.clone(), fake.clone());
+        let run = h.admit().await;
+        h.drain(&worker).await;
+        let held = h.store.inspect(run, "binding-a").await.unwrap();
+        assert_eq!(
+            (held.run.state.as_str(), held.run.uncertain),
+            (state, uncertain)
+        );
+        assert_eq!(held.run.office.as_deref(), Some(LIMIT_OFFICE));
+        assert!(held.follow_up.is_none());
+        assert_eq!(h.permits_list().await, [run]);
+        let settled = reason(CoordinatorReasonCode::SettledOutOfBand, "receipt-1");
+        let refusal = h
+            .store
+            .resolve_follow_up_owned(run, &operator(), &settled)
+            .await;
+        let expected = if uncertain {
+            "handover-call-uncertain"
+        } else {
+            "handover-refused"
+        };
+        assert_eq!(refusal.unwrap_err().code, expected);
+        let cutoff = database_clock::retention_cutoff(&h.client().await).await;
+        assert_eq!(
+            h.store
+                .retain_terminal(cutoff, 1, &operator())
+                .await
+                .unwrap(),
+            0
+        );
+
+        h.store.retry_same(run, "binding-a").await.unwrap();
+        h.drain(&worker).await;
+        assert_eq!(status(&h, run).await.0, "running");
+        assert_eq!(h.office(run).await, None);
+        assert_eq!(h.handovers(run).await, 0);
+        let calls = fake.requests();
+        assert_eq!(calls[0].idempotency_key, calls[1].idempotency_key);
+    }
+}
+
+#[tokio::test]
+async fn a_run_held_for_its_definition_still_names_its_office() {
+    let h = conditional_wait().await;
+    let worker = Worker::new(h.store.clone(), Fake::new(vec![]));
+    let run = h.admit().await;
+    h.drain(&worker).await;
+    h.incompatible_snapshot(run).await;
+    h.make_due(run).await;
+    let _refused = worker.tick().await;
+    let held = h.store.status_owned(run, &operator()).await.unwrap();
+    assert_eq!(held.failure_code.as_deref(), Some("definition-refused"));
+    assert_eq!(
+        (held.state.as_str(), held.office.as_deref()),
+        ("attention", Some(LIMIT_OFFICE))
+    );
+    assert_eq!(h.permits_list().await, [run]);
+}
+
+#[tokio::test]
+async fn a_stopped_run_without_a_deadline_office_names_none() {
+    let h = harness(false).await;
+    let fake = Fake::with_submit(
+        vec![CallOutcome::Refused {
+            code: "product-forbidden".into(),
+        }],
+        vec![],
+        None,
+    );
+    let run = h.admit().await;
+    h.drain(&Worker::new(h.store.clone(), fake)).await;
+    assert_eq!(status(&h, run).await.0, "failed");
+    assert_eq!(h.office(run).await, None);
+}
+
+#[tokio::test]
+async fn cancelling_is_refused_while_a_review_submission_is_in_flight() {
+    let h = conditional_wait().await;
+    let fake = Fake::with_submit(vec![], vec![], Some(Semaphore::new(0)));
+    let worker = Arc::new(Worker::new(h.store.clone(), fake.clone()));
+    let run = h.admit().await;
+    let submitting = tokio::spawn({
+        let worker = worker.clone();
+        async move { worker.tick().await }
+    });
+    fake.call_entered.notified().await;
+
+    let refusal = cancel_open_review(&h, run).await.unwrap_err();
+    assert_eq!(refusal.code, "cancel-refused", "{refusal}");
+
+    fake.call_release.as_ref().unwrap().add_permits(1);
+    assert!(submitting.await.unwrap().unwrap());
+    assert_eq!(status(&h, run).await.0, "running");
+    let refusal = cancel_open_review(&h, run).await.unwrap_err();
+    assert_eq!(refusal.code, "cancel-refused", "{refusal}");
+
+    // Nothing has been sent for a run that has not started, so it can stop.
+    let unsent = h.admit().await;
+    assert!(cancel_open_review(&h, unsent).await.is_ok());
+}
+
 #[tokio::test]
 async fn cancelling_during_a_read_ends_the_row_and_schedules_nothing() {
     let h = harness(true).await;
@@ -2659,22 +4356,43 @@ impl AdapterSet for PaymentReconcileFake {
 #[tokio::test]
 async fn reconcile_on_a_cancelled_uncertain_call_routes_directly_to_authored_cleanup() {
     let mut h = harness_with_cancel(true, true).await;
-    let mut project = registry_platform_yaml::Reader::new("workflow.yaml")
-        .scan(
-            include_str!(
-                "../../../products/coordinator/examples/payment-collections/workflow.yaml"
-            )
-            .as_bytes(),
-        )
-        .unwrap()
-        .unwrap()
-        .to_json_value();
-    project["workflow"]["steps"]["await-collection"]["onCancel"] = json!("collection-unresolved");
     std::fs::write(
         h._project.path().join("workflow.yaml"),
-        serde_norway::to_string(&project).unwrap(),
+        include_str!("../../../products/coordinator/examples/payment-collections/workflow.yaml"),
     )
     .unwrap();
+    let procedure =
+        include_str!("../../../products/coordinator/examples/payment-collections/procedure.bpmn");
+    let (process, _) = procedure.split_once("  <bpmndi:BPMNDiagram").unwrap();
+    let mut procedure = format!("{process}</bpmn:definitions>\n");
+    for (before, cancellation) in [
+        (
+            "  <bpmn:process ",
+            r#"  <bpmn:message id="Cancel" name="Run cancelled"/>
+"#,
+        ),
+        (
+            r#"    <bpmn:exclusiveGateway id="route-collection""#,
+            r#"    <bpmn:boundaryEvent id="Cancelled" attachedToRef="await-collection" cancelActivity="true">
+      <bpmn:outgoing>Flow_cancel</bpmn:outgoing>
+      <bpmn:messageEventDefinition messageRef="Cancel"/>
+    </bpmn:boundaryEvent>
+"#,
+        ),
+        (
+            "      <bpmn:incoming>Flow_4</bpmn:incoming>",
+            "      <bpmn:incoming>Flow_cancel</bpmn:incoming>\n",
+        ),
+        (
+            "  </bpmn:process>",
+            r#"    <bpmn:sequenceFlow id="Flow_cancel" sourceRef="Cancelled" targetRef="collection-unresolved"/>
+"#,
+        ),
+    ] {
+        assert_eq!(procedure.matches(before).count(), 1, "{before}");
+        procedure = procedure.replacen(before, &format!("{cancellation}{before}"), 1);
+    }
+    std::fs::write(h._project.path().join("procedure.bpmn"), procedure).unwrap();
     h.definition = Definition::load(h._project.path()).unwrap();
 
     let receipt = json!({

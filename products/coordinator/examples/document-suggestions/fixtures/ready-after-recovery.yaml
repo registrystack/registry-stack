@@ -1,0 +1,23 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/coordinator/fixture/fixture.v1.schema.json
+apiVersion: id.registrystack.org/formats/coordinator/fixture/v1
+kind: CoordinatorFixture
+id: ready-after-recovery
+admittedAt: "2026-10-14T00:00:00Z"
+input: {jobId: job-17}
+replies:
+  request:
+    - {type: uncertain, code: transport-uncertain}
+    - type: response
+      value: {status: 200, body: {jobId: job-17}}
+recovery: {request: retry-same}
+waits:
+  await-job:
+    type: observations
+    responses:
+      - {status: 200, body: {jobId: job-17, state: pending}}
+      - {status: 200, body: {jobId: job-17, state: ready}}
+expect:
+  path: [request, read, await-job, release, finding, compare]
+  state: completed
+  outcome: {type: named, value: ready-to-compare}
+  workflowElapsedSeconds: 300

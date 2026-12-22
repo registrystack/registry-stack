@@ -1,0 +1,10 @@
+apiVersion: id.registrystack.org/formats/coordinator/dependencies/v1
+kind: CoordinatorDependencies
+workLists:
+  station: {label: Sampling station}
+releases:
+  river:
+    publisher: watershed-office
+    id: sampling-desk
+    version: 1.0.0
+    digest: sha256:ce0457bd903a139ca43dc62dbe91c708b99ddfffb2651385cc75f71cb27a86df

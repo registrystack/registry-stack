@@ -1,0 +1,18 @@
+apiVersion: id.registrystack.org/formats/evidence/target-authority/v1alpha1
+kind: EvidenceTargetAuthority
+target: local
+project: household-provider
+accessProfiles:
+  standalone-service:
+    authority: organizational
+    actorKind: service
+    requesterTags: [standalone-service]
+    grants:
+      - definition: household-membership
+        purpose: confirm-membership
+        audienceFrom: authenticated-requester
+        representations: [signed-jws]
+        subjectBinding: audience-scoped
+        subjects:
+          - {role: household, lookup: scoped-household, valueOrigin: request}
+          - {role: candidate, lookup: scoped-person, valueOrigin: request}

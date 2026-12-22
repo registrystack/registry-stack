@@ -110,10 +110,15 @@ workflow:
   input:
     typeRef: job-input
   deadlineSeconds: 900
-  start: read
-  steps:
+  procedure: procedure.bpmn
+  processId: external-job
+  workLists:
+    jobs: {label: Jobs office}
+  deadlineFollowUp:
+    office: jobs
+    work: Check the job with the service that runs it.
+  bindings:
     read:
-      label: Read this job's status
       type: call
       operation: read-job
       input:
@@ -122,15 +127,11 @@ workflow:
         inputs:
           request:
             type: input
-      next: await-terminal
     await-terminal:
       type: wait-for
       completion:
         step: read
         name: terminal
-      timeoutSeconds: 600
-      next: report-terminal
-      onTimeout: stopped-waiting
     report-terminal:
       type: finish
       outcome: job-result

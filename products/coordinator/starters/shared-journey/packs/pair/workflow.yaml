@@ -1,0 +1,52 @@
+apiVersion: id.registrystack.org/formats/coordinator/draft/v1
+draft:
+  base: activity
+  dependencies: sha256:82b88ec0e58d63206d4e4e44eb5caba5e394dc01c463c3a720b52d367c5a0a68
+kind: CoordinatorDraft
+workflow:
+  bindings:
+    exit-1:
+      outcome: exit-1
+      type: finish
+    exit-2:
+      outcome: exit-2
+      type: finish
+    exit-3:
+      outcome: exit-3
+      type: finish
+    exit-4:
+      outcome: exit-4
+      type: finish
+    exit-5:
+      outcome: exit-5
+      type: finish
+    exit-6:
+      outcome: exit-6
+      type: finish
+    work-1:
+      offer: service.selection
+      sources:
+      - from: start
+        role: application-reference
+      type: call
+    work-2:
+      offer: service.assessment
+      sources:
+      - from: work-1
+        role: journey-selection
+      type: call
+  outcomes:
+    exit-1:
+      type: 'null'
+    exit-2:
+      type: 'null'
+    exit-3:
+      type: 'null'
+    exit-4:
+      type: 'null'
+    exit-5:
+      type: 'null'
+    exit-6:
+      type: 'null'
+  procedure: procedure.bpmn
+  processId: procedure

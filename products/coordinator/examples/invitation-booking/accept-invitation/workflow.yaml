@@ -151,8 +151,14 @@ workflow:
   input:
     typeRef: workflow-input
   deadlineSeconds: 86400
-  start: read-invitation
-  steps:
+  procedure: procedure.bpmn
+  processId: accept-invitation
+  workLists:
+    invitations: {label: Invitations office}
+  deadlineFollowUp:
+    office: invitations
+    work: Check the invitation and any outstanding booking before contacting the invitee.
+  bindings:
     read-invitation:
       type: call
       operation: invitations-read-record
@@ -165,7 +171,6 @@ workflow:
           recordId:
             type: input
             path: /invitationId
-      next: current-state
     current-state:
       type: choose
       choose:
@@ -175,14 +180,6 @@ workflow:
           invitation:
             type: step
             step: read-invitation
-      cases:
-        claim: claim
-        expired: expired
-        revoked: revoked
-        ineligible: ineligible
-        booked: already-booked
-        accepting: acceptance-in-progress
-        no-capacity: no-capacity
     claim:
       type: call
       operation: invitations-claim
@@ -192,7 +189,6 @@ workflow:
         inputs:
           input:
             type: input
-      next: read-claimed-invitation
     read-claimed-invitation:
       type: call
       operation: invitations-read-record
@@ -205,14 +201,12 @@ workflow:
           recordId:
             type: input
             path: /invitationId
-      next: metadata
     metadata:
       type: call
       operation: catalogue-read-scheduling
       input:
         type: fields
         fields: {}
-      next: availability
     availability:
       type: call
       operation: catalogue-read-availability
@@ -223,7 +217,6 @@ workflow:
           invitation:
             type: step
             step: read-claimed-invitation
-      next: capacity
     capacity:
       type: choose
       choose:
@@ -233,9 +226,6 @@ workflow:
           availability:
             type: step
             step: availability
-      cases:
-        available: book
-        unavailable: record-no-capacity
     record-no-capacity:
       type: call
       operation: invitations-record-no-capacity
@@ -246,7 +236,6 @@ workflow:
           invitation:
             type: step
             step: read-claimed-invitation
-      next: no-capacity
     book:
       type: call
       operation: book-appointment
@@ -265,7 +254,6 @@ workflow:
           availability:
             type: step
             step: availability
-      next: record-result
     record-result:
       type: call
       operation: invitations-record-booking-result
@@ -279,7 +267,6 @@ workflow:
           appointment:
             type: step
             step: book
-      next: notify
     notify:
       type: call
       operation: notices-submit-message
@@ -293,7 +280,6 @@ workflow:
           appointment:
             type: step
             step: book
-      next: accepted
     accepted:
       type: finish
       outcome: appointment-and-message-accepted

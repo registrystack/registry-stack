@@ -8,7 +8,7 @@ use registry_coordinator::{
     protected_state::StateKeys,
     protocol::{AdapterSet, CallOutcome, CallRequest},
     reason::{CoordinatorReason, CoordinatorReasonCode, OperatorReference},
-    store::{parse_audit_entry, Actor, Store, StoreSecurity, AUDIT_SCHEMA, AUDIT_SCHEMA_V1},
+    store::{parse_audit_entry, Actor, Store, StoreSecurity, AUDIT_SCHEMA},
 };
 use registry_platform_audit::{AuditProfile, AuditWriter};
 use serde_json::{json, Value};
@@ -513,7 +513,7 @@ async fn check_now_audits_the_caller_and_the_run_without_a_reason() {
 }
 
 #[tokio::test]
-async fn historical_v1_audit_entries_stay_readable_beside_v2_entries() {
+async fn recovery_audit_requires_the_current_reason_record() {
     let h = harness().await;
     let owner = actor("owner", false);
     h.store
@@ -527,12 +527,8 @@ async fn historical_v1_audit_entries_stay_readable_beside_v2_entries() {
     let v2_lines = h.capture.raw_lines();
     assert!(!v2_lines.is_empty());
 
-    let legacy_reason_ref = profile()
-        .key_hasher()
-        .audit_reference_hash("reason-v1", &h.namespace, "legacy-ticket-1")
-        .unwrap();
     let v1_line = json!({
-        "schema": AUDIT_SCHEMA_V1,
+        "schema": "registry-coordinator/audit/v1",
         "eventId": "00000000-0000-4000-8000-000000000001",
         "time": "2026-01-01T00:00:00Z",
         "phase": "request",
@@ -542,14 +538,14 @@ async fn historical_v1_audit_entries_stay_readable_beside_v2_entries() {
             "action": "cancel",
             "actorRef": "actor-hash",
             "runRef": "run-hash",
-            "reasonRef": legacy_reason_ref,
+            "reasonRef": "old-reason-hash",
         },
     })
     .to_string();
 
-    let parsed_v1 = parse_audit_entry(v1_line.as_bytes()).expect("v1 entry stays readable");
-    assert_eq!(parsed_v1.schema, AUDIT_SCHEMA_V1);
-    assert_eq!(parsed_v1.record["reasonRef"], legacy_reason_ref);
+    assert!(
+        parse_audit_entry(v1_line.as_bytes()).is_err_and(|error| error.code == "audit-unavailable")
+    );
 
     let parsed_v2 = parse_audit_entry(v2_lines[0].as_bytes()).expect("v2 entry stays readable");
     assert_eq!(parsed_v2.schema, AUDIT_SCHEMA);

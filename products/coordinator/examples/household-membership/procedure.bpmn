@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:di="http://www.omg.org/spec/DD/20100524/DI" xmlns:dc="http://www.omg.org/spec/DD/20100524/DC" xmlns:rs="https://id.registrystack.org/formats/coordinator/procedure/v1" targetNamespace="https://id.registrystack.org/formats/coordinator/procedure/v1">
+  <bpmn:process id="Membership" isExecutable="true">
+    <bpmn:startEvent id="Start"><bpmn:outgoing>Begin</bpmn:outgoing></bpmn:startEvent>
+    <bpmn:serviceTask id="check" name="Check household membership" rs:responsible="Household authority" rs:subject="Household and candidate on this confirmed submission" rs:disclosure="Only the two scoped selectors go to the household authority." rs:requires="The enrollment office must establish both identities for this submission and visit." rs:confirms="A verified answer no more than 60 seconds old. Withheld or invalid evidence leaves the question unresolved.">
+      <bpmn:incoming>Begin</bpmn:incoming><bpmn:outgoing>Route</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:exclusiveGateway id="membership" name="Is the candidate a member?">
+      <bpmn:incoming>Route</bpmn:incoming><bpmn:outgoing>Yes</bpmn:outgoing><bpmn:outgoing>No</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:endEvent id="member" name="Member"><bpmn:incoming>Yes</bpmn:incoming></bpmn:endEvent>
+    <bpmn:endEvent id="nonmember" name="Not a member"><bpmn:incoming>No</bpmn:incoming></bpmn:endEvent>
+    <bpmn:sequenceFlow id="Begin" sourceRef="Start" targetRef="check"/>
+    <bpmn:sequenceFlow id="Route" sourceRef="check" targetRef="membership"/>
+    <bpmn:sequenceFlow id="Yes" name="matched" sourceRef="membership" targetRef="member"><bpmn:conditionExpression>matched</bpmn:conditionExpression></bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="No" name="unmatched" sourceRef="membership" targetRef="nonmember"><bpmn:conditionExpression>unmatched</bpmn:conditionExpression></bpmn:sequenceFlow>
+  </bpmn:process>
+  <bpmndi:BPMNDiagram id="Diagram">
+    <bpmndi:BPMNPlane id="Plane" bpmnElement="Membership">
+      <bpmndi:BPMNShape id="Start_di" bpmnElement="Start"><dc:Bounds x="50" y="112" width="36" height="36"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Check_di" bpmnElement="check"><dc:Bounds x="145" y="90" width="160" height="80"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Choice_di" bpmnElement="membership" isMarkerVisible="true"><dc:Bounds x="380" y="105" width="50" height="50"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Member_di" bpmnElement="member"><dc:Bounds x="552" y="32" width="36" height="36"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Nonmember_di" bpmnElement="nonmember"><dc:Bounds x="552" y="192" width="36" height="36"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="Begin_di" bpmnElement="Begin"><di:waypoint x="86" y="130"/><di:waypoint x="145" y="130"/></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Route_di" bpmnElement="Route"><di:waypoint x="305" y="130"/><di:waypoint x="380" y="130"/></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Yes_di" bpmnElement="Yes"><di:waypoint x="405" y="105"/><di:waypoint x="405" y="50"/><di:waypoint x="552" y="50"/></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="No_di" bpmnElement="No"><di:waypoint x="405" y="155"/><di:waypoint x="405" y="210"/><di:waypoint x="552" y="210"/></bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+</bpmn:definitions>

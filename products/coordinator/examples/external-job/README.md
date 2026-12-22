@@ -12,8 +12,9 @@ coordinatorctl test products/coordinator/examples/external-job
 
 The `read-job` Operation alias uses `external.get/v1`, specializes its response schema, and exposes
 a named `terminal` completion. Its `bounded-poll` declaration names pure Transform `job-observation`
-and a 30-second interval. The workflow reads once, then waits on
-`completion: {step: read, name: terminal}` for up to 600 seconds within a 900-second run deadline.
+and a 30-second interval. The first read can settle
+`completion: {step: read, name: terminal}` immediately. If the job is pending, the workflow
+checks again every 30 seconds for up to 600 seconds within a 900-second run deadline.
 
 The request Transform takes one named-input object and selects only the configured `jobs/status`
 path and `id` query parameter. The interpreter receives the saved original `command` and latest
@@ -35,6 +36,13 @@ allowed query name, and response schema. The loopback runtime is a local fixture
 institutional deployment. Use HTTPS and separately configured service authorization where needed;
 omitting authorization means a public read. Copy runtime configuration outside the package and
 follow the [deployment runbook](https://docs.registrystack.org/operate/coordinator/).
+
+In the offline fixtures, the first entry in `waits.await-terminal.responses` is the first read.
+In `complete-after-pending`, the job is running at admission and succeeds 30 seconds later.
+In `cancel-while-pending`, the second read still shows a running job. The operator cancels
+the wait after 30 seconds. The fixture uses `type: cancel` and keeps both responses.
+In `timeout-stops-only-this-wait`, the job is still running at the last poll after 570 seconds.
+The wait ends at 600 seconds. A refusal before the first observation goes in `replies.read`.
 
 Offline fixtures prove interpretation and routing with synthetic replies. They do not prove a
 live job service or downstream authority. HTTP adapter and PostgreSQL wait tests cover their own

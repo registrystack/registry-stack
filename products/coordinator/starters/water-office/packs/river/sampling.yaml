@@ -1,0 +1,71 @@
+apiVersion: id.registrystack.org/formats/coordinator/service/v1
+kind: CoordinatorService
+types:
+  sample-ref:
+    type: object
+    additionalProperties: false
+    required: [sample]
+    properties:
+      sample: {type: string, minLength: 1, maxLength: 64}
+starts:
+  collected:
+    label: Sample collected
+    source: stations
+    eventType: sample-collected-v1
+    dataSchema: urn:example:river:sample:v1
+    event:
+      type: object
+      required: [subject]
+      properties:
+        subject:
+          type: object
+          additionalProperties: false
+          required: [recordReference, recordRevision]
+          properties:
+            recordReference: {type: string, minLength: 1, maxLength: 64}
+            recordRevision: {type: integer, minimum: 1}
+    input:
+      type: fields
+      fields:
+        sample: {type: input, path: /subject/recordReference}
+    produces: sample-ref
+operations:
+  reading:
+    uses: external.get/v1
+    connection: testing
+    path: samples/reading
+    responseSchema:
+      type: object
+      required: [status, body]
+      additionalProperties: false
+      properties:
+        status: {type: integer, const: 200}
+        body:
+          type: object
+          additionalProperties: false
+          required: [sample, state, measurement]
+          properties:
+            sample: {type: string, minLength: 1, maxLength: 64}
+            state: {type: string, enum: [recorded]}
+            measurement: {type: string, enum: [A, B, C]}
+offers:
+  assess:
+    label: Assess the sample
+    kind: action
+    operation: reading
+    inputs: {request: sample-ref}
+    query:
+      sample: {slot: request, field: sample}
+    decision: /body/state
+    classification:
+      onResult: recorded
+      observations:
+        reading:
+          label: Reading
+          path: /body/measurement
+          codes: {A: in-range, B: borderline, C: out-of-range}
+      findings: [routine, repeat, investigate]
+      rows:
+        - {when: {reading: in-range}, finding: routine}
+        - {when: {reading: borderline}, finding: repeat}
+        - {when: {reading: out-of-range}, finding: investigate}

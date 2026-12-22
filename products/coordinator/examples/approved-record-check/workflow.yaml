@@ -48,14 +48,14 @@ workflow:
   input:
     typeRef: workflow-input
   deadlineSeconds: 86400
-  start: due
-  steps:
+  procedure: procedure.bpmn
+  processId: approved-record-check
+  bindings:
     due:
       type: wait-until
       waitUntil:
         type: input
         path: /notBefore
-      next: read
     read:
       type: call
       operation: source-read-record
@@ -71,7 +71,6 @@ workflow:
           grant:
             type: input
             path: /grant
-      next: checked
     checked:
       type: finish
       outcome: record-checked

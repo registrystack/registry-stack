@@ -1,0 +1,11 @@
+apiVersion: id.registrystack.org/formats/coordinator/pack/v1
+entry: workflow.yaml
+id: journey
+kind: CoordinatorPack
+members:
+  examples.yaml: sha256:5b6fde6bc90a33daf6fedc26f5bd1502c460c994a99e0e65c793a274add97290
+  procedure.bpmn: sha256:909d68c44ac175f8b1200b94bb0bcd5fc62cc94642d8bed6cd63284483517f96
+  workflow.yaml: sha256:ad2e93775541aac5dbbf2c962c45278c5670b03416f7a2617e7901c7dc195d70
+publisher: valley
+releaseKind: activity
+version: 1.0.0

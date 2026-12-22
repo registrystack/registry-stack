@@ -186,12 +186,33 @@ pub(crate) async fn prepare_as(
     request: &CallRequest,
     stated: Option<&BaseRegistryClient>,
 ) -> Result<Vec<u8>, CallOutcome> {
+    prepare_action(service, profile, request, stated, None).await
+}
+
+pub(crate) async fn prepare_action(
+    service: &BaseRegistryClient,
+    profile: &str,
+    request: &CallRequest,
+    stated: Option<&BaseRegistryClient>,
+    reviewed: Option<(&str, &str)>,
+) -> Result<Vec<u8>, CallOutcome> {
     let (input, key) = input(request)?;
     let expected = request
         .operation_contract
         .as_ref()
         .ok_or_else(|| refused("action-contract-missing"))?;
     let action = binding(service, profile, request.operation, expected).await?;
+    if let Some((target, record_type)) = reviewed {
+        if request.operation != Operation::InvokeBregAction
+            || action.required_condition_keys().len() != 1
+            || !action.required_condition_keys().contains(target)
+            || !action.reference_inputs().iter().any(|input| {
+                input.api_name() == target && input.target_record_type() == record_type
+            })
+        {
+            return Err(refused("target-conditions-mismatch"));
+        }
+    }
     let (client, call_as) = data_client(service, stated);
     BRegActionInvocationRequest::validate_inputs(&action, &input.input)
         .map_err(|_| refused("invalid-command"))?;
@@ -236,6 +257,34 @@ pub(crate) async fn prepare_as(
         .prepare_action(&action, &invocation, &key)
         .map(|prepared| prepared.as_bytes().to_vec())
         .map_err(|error| failure(error, false, call_as))
+}
+
+/// Lookup only. The prepared bytes bind the exact target conditions and
+/// key. Never prepare again and never fall back to invoking on a miss.
+pub(crate) async fn receipt(
+    client: &BaseRegistryClient,
+    profile: &str,
+    request: &CallRequest,
+    prepared: &[u8],
+) -> Option<Value> {
+    if request.operation != Operation::InvokeBregAction {
+        return None;
+    }
+    let (input, key) = input(request).ok()?;
+    let original = BRegPreparedAction::from_slice(prepared).ok()?;
+    let action = binding(
+        client,
+        profile,
+        request.operation,
+        request.operation_contract.as_ref()?,
+    )
+    .await
+    .ok()?;
+    let answer = client
+        .lookup_action_receipt(&action, &original, &input.input, &key)
+        .await
+        .ok()?;
+    serde_json::to_value(answer.value).ok()
 }
 
 /// Rebind saved evidence to fresh caller-filtered metadata and perform exactly
@@ -388,6 +437,23 @@ pub(crate) mod tests {
                     CallAs::Service
                 ),
                 CallOutcome::Uncertain { code } if code == "transport-uncertain"
+            ));
+        }
+    }
+
+    // BReg wrote nothing, and a repeat would get the same answer.
+    #[test]
+    fn a_write_that_needs_a_proposal_is_refused_once() {
+        let required = problem(409, BRegProblemCode::MutationProposalRequired);
+        assert!(!required.is_outcome_unknown());
+        for call_as in [CallAs::Service, CallAs::Party] {
+            assert!(matches!(
+                failure(
+                    problem(409, BRegProblemCode::MutationProposalRequired),
+                    true,
+                    call_as
+                ),
+                CallOutcome::Refused { code } if code == "product-refused"
             ));
         }
     }

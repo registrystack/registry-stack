@@ -12,8 +12,10 @@ own project beside it.
 | `messaging/` | Messaging | The `application-approved` template and the `case-notices` access profile |
 
 The roles are `reviewer` and `review-administrator` for people, and
-`intake`, `application-reader`, `review-producer` and `notice-sender` for
-machine clients. `rstack identity generate thunderid` reads this file beside a
+`intake`, `operations`, `application-reader`, `review-producer` and
+`notice-sender` for machine clients. `operations` sees the work a stopped run
+leaves for the review office. Coordinator refuses the workflow when no
+operator can see that work. `rstack identity generate thunderid` reads this file beside a
 deployment's identity file and creates exactly those people's applications and
 machine clients.
 

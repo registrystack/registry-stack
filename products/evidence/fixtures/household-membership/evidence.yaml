@@ -1,0 +1,63 @@
+apiVersion: id.registrystack.org/formats/evidence/project/v1alpha1
+kind: EvidenceProject
+project:
+  id: household-provider
+  version: "1"
+lookups:
+  scoped-household:
+    maximumAggregateBytes: 64
+    fields:
+      household-id: {type: string, minimumBytes: 1, maximumBytes: 64}
+  scoped-person:
+    maximumAggregateBytes: 64
+    fields:
+      person-id: {type: string, minimumBytes: 1, maximumBytes: 64}
+derivations:
+  membership:
+    interface: assertion-derive/v1
+    source: functions/membership.rhai
+sources:
+  roster:
+    pack: {id: household-register, version: "1"}
+    route: current-roster
+    connection: synthetic-register
+    acquisitionPosture: record-transformed
+    inputs:
+      recordId:
+        selector: {role: household, profile: scoped-household, field: household-id}
+assertionDefinitions:
+  household-membership:
+    question: Does this complete roster include the candidate at the resolved snapshot?
+    semantics:
+      requirement: urn:example:household-membership:v1
+      kind: criterion
+      evidenceType: urn:example:membership-assertion
+      referenceFrameworks: [urn:example:membership-snapshot:v1]
+    purpose: confirm-membership
+    grantCeiling:
+      authorities: [organizational]
+      actorKinds: [service]
+      valueOrigins: [request]
+      audiences: [urn:example:membership-office]
+    subjects:
+      - role: household
+        selectors: [scoped-household]
+      - role: candidate
+        selectors: [scoped-person]
+    acquisition: {source: roster}
+    derive:
+      derivation: membership
+      selectorInputs:
+        - role: candidate
+          alternatives:
+            - profile: scoped-person
+              fields: [person-id]
+    outputs:
+      finding:
+        concept: urn:example:is-member
+        type: boolean
+    validitySeconds: 300
+    subjectBinding: audience-scoped
+    representations: [signed-jws]
+    observationTimezone: UTC
+    fixtures: fixtures/membership.yaml

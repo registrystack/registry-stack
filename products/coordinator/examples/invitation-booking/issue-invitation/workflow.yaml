@@ -106,8 +106,14 @@ workflow:
   input:
     typeRef: workflow-input
   deadlineSeconds: 300
-  start: issue
-  steps:
+  procedure: procedure.bpmn
+  processId: issue-invitation
+  workLists:
+    invitations: {label: Invitations office}
+  deadlineFollowUp:
+    office: invitations
+    work: Check whether the invitation was issued and its message accepted.
+  bindings:
     issue:
       type: call
       operation: invitations-issue
@@ -117,7 +123,6 @@ workflow:
         inputs:
           input:
             type: input
-      next: read-invitation
     read-invitation:
       type: call
       operation: invitations-read-record
@@ -131,7 +136,6 @@ workflow:
             type: step
             step: issue
             path: /results/invitation/recordId
-      next: notify
     notify:
       type: call
       operation: notices-submit-message
@@ -142,7 +146,6 @@ workflow:
           invitation:
             type: step
             step: read-invitation
-      next: accepted
     accepted:
       type: finish
       outcome: invitation-and-message-accepted

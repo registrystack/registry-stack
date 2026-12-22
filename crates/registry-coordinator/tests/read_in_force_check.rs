@@ -582,6 +582,6 @@ fn an_in_force_read_on_a_connection_with_task_authority_is_refused_at_check() {
     );
     assert_eq!(
         report["diagnostics"][0]["path"],
-        "/workflow/steps/call/operation"
+        "/connections/register/authorization/taskAuthority"
     );
 }

@@ -376,6 +376,7 @@ macro_rules! operation_catalog {
             ReadDisbursement => "payments.read-disbursement/v1", read("payments"), read_disbursement;
             RecordProviderConfirmation => "payments.record-provider-confirmation/v1", mutation("payments", false, false), record_provider_confirmation;
             InvokeServiceFunction => "service.invoke-function/v1", declared_mutation("service-function", false, false), invoke_service_function;
+            RequestEvidence => "evidence.request-and-verify/v1", evaluation("evidence"), request_evidence;
         }
     };
 }
@@ -430,6 +431,8 @@ pub fn failure_code(code: &str) -> Option<&'static str> {
         "external-interpretation-failed" => Some("external-interpretation-failed"),
         "decision-invalid-command" => Some("decision-invalid-command"),
         "decision-invalid-response" => Some("decision-invalid-response"),
+        "evidence-unavailable" => Some("evidence-unavailable"),
+        "evidence-not-established" => Some("evidence-not-established"),
         "decision-unavailable" => Some("decision-unavailable"),
         "decision-uncertain" => Some("decision-uncertain"),
         "decision-refused" => Some("decision-refused"),
@@ -520,6 +523,7 @@ mod tests {
                 Operation::InvokeServiceFunction,
                 "service.invoke-function/v1",
             ),
+            (Operation::RequestEvidence, "evidence.request-and-verify/v1"),
         ];
         assert_eq!(
             descriptors()
@@ -554,6 +558,7 @@ mod tests {
             assert_eq!(
                 operation.permits_failure_route(),
                 matches!(registered.effect, EffectKind::Read | EffectKind::Evaluation)
+                    && operation != Operation::RequestEvidence
             );
             assert_eq!(operation.supports_read_receipt(), registered.read_receipt);
             assert_eq!(
@@ -635,6 +640,13 @@ mod tests {
         assert!(!Operation::ReadRecordV2.descriptor().declared_refusal);
         assert_eq!(Operation::ReadRecordV2.descriptor().version, 2);
         assert_eq!(Operation::ReadRecord.descriptor().version, 1);
+        let evidence =
+            Operation::parse("evidence.request-and-verify/v1").expect("native operation");
+        assert!(evidence.requires_preparation());
+        assert!(evidence.has_dispatch_risk());
+        assert!(!evidence.can_retry_after_unknown());
+        assert!(!evidence.permits_failure_route());
+        assert!(!evidence.descriptor().declared_refusal);
         assert!(Operation::ExternalGet.is_read());
         assert!(!Operation::ExternalGet.requires_key());
         assert!(!Operation::ExternalGet.requires_preparation());

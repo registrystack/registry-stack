@@ -1,0 +1,315 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:di="http://www.omg.org/spec/DD/20100524/DI" xmlns:dc="http://www.omg.org/spec/DD/20100524/DC" xmlns:rs="https://id.registrystack.org/formats/coordinator/procedure/v1" targetNamespace="https://id.registrystack.org/formats/coordinator/procedure/v1">
+  <bpmn:process id="accept-invitation" name="Accept an invitation and book an appointment" isExecutable="true">
+    <bpmn:startEvent id="Start">
+      <bpmn:outgoing>Flow_1</bpmn:outgoing>
+    </bpmn:startEvent>
+    <bpmn:serviceTask id="read-invitation" name="Read invitation">
+      <bpmn:incoming>Flow_1</bpmn:incoming>
+      <bpmn:outgoing>Flow_2</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:exclusiveGateway id="current-state" name="Invitation state?">
+      <bpmn:incoming>Flow_2</bpmn:incoming>
+      <bpmn:outgoing>Flow_claim</bpmn:outgoing>
+      <bpmn:outgoing>Flow_expired</bpmn:outgoing>
+      <bpmn:outgoing>Flow_revoked</bpmn:outgoing>
+      <bpmn:outgoing>Flow_ineligible</bpmn:outgoing>
+      <bpmn:outgoing>Flow_booked</bpmn:outgoing>
+      <bpmn:outgoing>Flow_accepting</bpmn:outgoing>
+      <bpmn:outgoing>Flow_state_no_cap</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:serviceTask id="claim" name="Claim invitation">
+      <bpmn:incoming>Flow_claim</bpmn:incoming>
+      <bpmn:outgoing>Flow_3</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:serviceTask id="read-claimed-invitation" name="Read claimed invitation">
+      <bpmn:incoming>Flow_3</bpmn:incoming>
+      <bpmn:outgoing>Flow_4</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:serviceTask id="metadata" name="Read scheduling metadata">
+      <bpmn:incoming>Flow_4</bpmn:incoming>
+      <bpmn:outgoing>Flow_5</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:serviceTask id="availability" name="Read availability">
+      <bpmn:incoming>Flow_5</bpmn:incoming>
+      <bpmn:outgoing>Flow_6</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:exclusiveGateway id="capacity" name="Slot available?">
+      <bpmn:incoming>Flow_6</bpmn:incoming>
+      <bpmn:outgoing>Flow_available</bpmn:outgoing>
+      <bpmn:outgoing>Flow_unavailable</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:serviceTask id="book" name="Book appointment">
+      <bpmn:incoming>Flow_available</bpmn:incoming>
+      <bpmn:outgoing>Flow_7</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:serviceTask id="record-result" name="Record booking result">
+      <bpmn:incoming>Flow_7</bpmn:incoming>
+      <bpmn:outgoing>Flow_8</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:serviceTask id="notify" name="Send confirmation notice">
+      <bpmn:incoming>Flow_8</bpmn:incoming>
+      <bpmn:outgoing>Flow_9</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:endEvent id="accepted" name="Booking confirmed">
+      <bpmn:incoming>Flow_9</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:endEvent id="expired" name="Invitation expired">
+      <bpmn:incoming>Flow_expired</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:endEvent id="revoked" name="Invitation revoked">
+      <bpmn:incoming>Flow_revoked</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:endEvent id="ineligible" name="Invitation ineligible">
+      <bpmn:incoming>Flow_ineligible</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:endEvent id="already-booked" name="Already booked">
+      <bpmn:incoming>Flow_booked</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:endEvent id="acceptance-in-progress" name="Acceptance in progress">
+      <bpmn:incoming>Flow_accepting</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:serviceTask id="record-no-capacity" name="Record no capacity">
+      <bpmn:incoming>Flow_unavailable</bpmn:incoming>
+      <bpmn:outgoing>Flow_recorded_no_cap</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:endEvent id="no-capacity" name="No current capacity">
+      <bpmn:incoming>Flow_state_no_cap</bpmn:incoming>
+      <bpmn:incoming>Flow_recorded_no_cap</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:sequenceFlow id="Flow_1" sourceRef="Start" targetRef="read-invitation"/>
+    <bpmn:sequenceFlow id="Flow_2" sourceRef="read-invitation" targetRef="current-state"/>
+    <bpmn:sequenceFlow id="Flow_claim" sourceRef="current-state" targetRef="claim" name="claim">
+      <bpmn:conditionExpression>claim</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_expired" sourceRef="current-state" targetRef="expired" name="expired">
+      <bpmn:conditionExpression>expired</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_revoked" sourceRef="current-state" targetRef="revoked" name="revoked">
+      <bpmn:conditionExpression>revoked</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_ineligible" sourceRef="current-state" targetRef="ineligible" name="ineligible">
+      <bpmn:conditionExpression>ineligible</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_booked" sourceRef="current-state" targetRef="already-booked" name="booked">
+      <bpmn:conditionExpression>booked</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_accepting" sourceRef="current-state" targetRef="acceptance-in-progress" name="accepting">
+      <bpmn:conditionExpression>accepting</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_state_no_cap" sourceRef="current-state" targetRef="no-capacity" name="no-capacity">
+      <bpmn:conditionExpression>no-capacity</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_3" sourceRef="claim" targetRef="read-claimed-invitation"/>
+    <bpmn:sequenceFlow id="Flow_4" sourceRef="read-claimed-invitation" targetRef="metadata"/>
+    <bpmn:sequenceFlow id="Flow_5" sourceRef="metadata" targetRef="availability"/>
+    <bpmn:sequenceFlow id="Flow_6" sourceRef="availability" targetRef="capacity"/>
+    <bpmn:sequenceFlow id="Flow_available" sourceRef="capacity" targetRef="book" name="available">
+      <bpmn:conditionExpression>available</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_unavailable" sourceRef="capacity" targetRef="record-no-capacity" name="unavailable">
+      <bpmn:conditionExpression>unavailable</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_recorded_no_cap" sourceRef="record-no-capacity" targetRef="no-capacity"/>
+    <bpmn:sequenceFlow id="Flow_7" sourceRef="book" targetRef="record-result"/>
+    <bpmn:sequenceFlow id="Flow_8" sourceRef="record-result" targetRef="notify"/>
+    <bpmn:sequenceFlow id="Flow_9" sourceRef="notify" targetRef="accepted"/>
+  </bpmn:process>
+  <bpmndi:BPMNDiagram id="Diagram">
+    <bpmndi:BPMNPlane id="Plane" bpmnElement="accept-invitation">
+      <bpmndi:BPMNShape id="Start_di" bpmnElement="Start">
+        <dc:Bounds x="40" y="342" width="36" height="36"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="read-invitation_di" bpmnElement="read-invitation">
+        <dc:Bounds x="130" y="320" width="150" height="80"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="current-state_di" bpmnElement="current-state" isMarkerVisible="true">
+        <dc:Bounds x="350" y="335" width="50" height="50"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="250" y="298" width="118" height="22"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="claim_di" bpmnElement="claim">
+        <dc:Bounds x="520" y="320" width="150" height="80"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="read-claimed-invitation_di" bpmnElement="read-claimed-invitation">
+        <dc:Bounds x="730" y="320" width="150" height="80"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="metadata_di" bpmnElement="metadata">
+        <dc:Bounds x="940" y="320" width="150" height="80"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="availability_di" bpmnElement="availability">
+        <dc:Bounds x="1150" y="320" width="150" height="80"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="capacity_di" bpmnElement="capacity" isMarkerVisible="true">
+        <dc:Bounds x="1380" y="335" width="50" height="50"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1345" y="298" width="120" height="22"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="book_di" bpmnElement="book">
+        <dc:Bounds x="1550" y="320" width="150" height="80"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="record-result_di" bpmnElement="record-result">
+        <dc:Bounds x="1760" y="320" width="150" height="80"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="notify_di" bpmnElement="notify">
+        <dc:Bounds x="1970" y="320" width="150" height="80"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="accepted_di" bpmnElement="accepted">
+        <dc:Bounds x="2190" y="342" width="36" height="36"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="2140" y="388" width="136" height="22"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="expired_di" bpmnElement="expired">
+        <dc:Bounds x="560" y="42" width="36" height="36"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="608" y="49" width="136" height="22"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="revoked_di" bpmnElement="revoked">
+        <dc:Bounds x="560" y="132" width="36" height="36"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="608" y="139" width="136" height="22"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="ineligible_di" bpmnElement="ineligible">
+        <dc:Bounds x="560" y="222" width="36" height="36"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="608" y="229" width="144" height="22"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="already-booked_di" bpmnElement="already-booked">
+        <dc:Bounds x="560" y="462" width="36" height="36"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="608" y="469" width="124" height="22"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="acceptance-in-progress_di" bpmnElement="acceptance-in-progress">
+        <dc:Bounds x="560" y="552" width="36" height="36"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="608" y="559" width="160" height="22"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="record-no-capacity_di" bpmnElement="record-no-capacity">
+        <dc:Bounds x="1330" y="470" width="150" height="80"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="no-capacity_di" bpmnElement="no-capacity">
+        <dc:Bounds x="1387" y="642" width="36" height="36"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1435" y="649" width="144" height="22"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="Flow_1_di" bpmnElement="Flow_1">
+        <di:waypoint x="76" y="360"/>
+        <di:waypoint x="130" y="360"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_2_di" bpmnElement="Flow_2">
+        <di:waypoint x="280" y="360"/>
+        <di:waypoint x="350" y="360"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_claim_di" bpmnElement="Flow_claim">
+        <di:waypoint x="400" y="360"/>
+        <di:waypoint x="520" y="360"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="440" y="336" width="48" height="20"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_expired_di" bpmnElement="Flow_expired">
+        <di:waypoint x="375" y="335"/>
+        <di:waypoint x="375" y="60"/>
+        <di:waypoint x="560" y="60"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="430" y="36" width="62" height="20"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_revoked_di" bpmnElement="Flow_revoked">
+        <di:waypoint x="383" y="343"/>
+        <di:waypoint x="383" y="150"/>
+        <di:waypoint x="560" y="150"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="430" y="126" width="62" height="20"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_ineligible_di" bpmnElement="Flow_ineligible">
+        <di:waypoint x="391" y="351"/>
+        <di:waypoint x="391" y="240"/>
+        <di:waypoint x="560" y="240"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="430" y="216" width="68" height="20"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_booked_di" bpmnElement="Flow_booked">
+        <di:waypoint x="391" y="369"/>
+        <di:waypoint x="391" y="480"/>
+        <di:waypoint x="560" y="480"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="430" y="456" width="62" height="20"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_accepting_di" bpmnElement="Flow_accepting">
+        <di:waypoint x="383" y="377"/>
+        <di:waypoint x="383" y="570"/>
+        <di:waypoint x="560" y="570"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="430" y="546" width="76" height="20"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_state_no_cap_di" bpmnElement="Flow_state_no_cap">
+        <di:waypoint x="375" y="385"/>
+        <di:waypoint x="375" y="660"/>
+        <di:waypoint x="1387" y="660"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="430" y="636" width="86" height="20"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_3_di" bpmnElement="Flow_3">
+        <di:waypoint x="670" y="360"/>
+        <di:waypoint x="730" y="360"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_4_di" bpmnElement="Flow_4">
+        <di:waypoint x="880" y="360"/>
+        <di:waypoint x="940" y="360"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_5_di" bpmnElement="Flow_5">
+        <di:waypoint x="1090" y="360"/>
+        <di:waypoint x="1150" y="360"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_6_di" bpmnElement="Flow_6">
+        <di:waypoint x="1300" y="360"/>
+        <di:waypoint x="1380" y="360"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_available_di" bpmnElement="Flow_available">
+        <di:waypoint x="1430" y="360"/>
+        <di:waypoint x="1550" y="360"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1454" y="336" width="68" height="20"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_unavailable_di" bpmnElement="Flow_unavailable">
+        <di:waypoint x="1405" y="385"/>
+        <di:waypoint x="1405" y="470"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1415" y="416" width="84" height="20"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_recorded_no_cap_di" bpmnElement="Flow_recorded_no_cap">
+        <di:waypoint x="1405" y="550"/>
+        <di:waypoint x="1405" y="642"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_7_di" bpmnElement="Flow_7">
+        <di:waypoint x="1700" y="360"/>
+        <di:waypoint x="1760" y="360"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_8_di" bpmnElement="Flow_8">
+        <di:waypoint x="1910" y="360"/>
+        <di:waypoint x="1970" y="360"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_9_di" bpmnElement="Flow_9">
+        <di:waypoint x="2120" y="360"/>
+        <di:waypoint x="2190" y="360"/>
+      </bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+</bpmn:definitions>

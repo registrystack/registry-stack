@@ -472,7 +472,7 @@ fn a_provider_response_reply_belongs_only_to_the_command() {
     let definition = Definition::load(&root).unwrap();
     let source = fs::read_to_string(root.join("fixtures/complete-after-pending.yaml"))
         .unwrap()
-        .replacen("  - type: success\n", "  - type: response\n", 1);
+        .replacen("replies: {}", "replies:\n  read:\n  - type: response\n    value: {status: 200, body: {jobId: job-001, state: running}}", 1);
     let document = scenarios::decode(&source, "complete-after-pending.yaml").unwrap();
     let error = scenarios::check(&definition, &document)
         .err()

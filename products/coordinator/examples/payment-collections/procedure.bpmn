@@ -1,0 +1,190 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:di="http://www.omg.org/spec/DD/20100524/DI" xmlns:dc="http://www.omg.org/spec/DD/20100524/DC" xmlns:rs="https://id.registrystack.org/formats/coordinator/procedure/v1" targetNamespace="https://id.registrystack.org/formats/coordinator/procedure/v1">
+  <bpmn:message id="request-collection.collection" name="Collection settled"/>
+  <bpmn:process id="payment-collections" name="Collect a payment and record its receipt" isExecutable="true">
+    <bpmn:startEvent id="Start">
+      <bpmn:outgoing>Flow_1</bpmn:outgoing>
+    </bpmn:startEvent>
+    <bpmn:serviceTask id="request-collection" name="Request collection">
+      <bpmn:incoming>Flow_1</bpmn:incoming>
+      <bpmn:outgoing>Flow_2</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:subProcess id="await-collection" name="Wait for the collection result">
+      <bpmn:incoming>Flow_2</bpmn:incoming>
+      <bpmn:outgoing>Flow_3</bpmn:outgoing>
+      <bpmn:startEvent id="Waiting">
+        <bpmn:outgoing>Listen</bpmn:outgoing>
+      </bpmn:startEvent>
+      <bpmn:intermediateCatchEvent id="Settled" name="Collection settled">
+        <bpmn:incoming>Listen</bpmn:incoming>
+        <bpmn:outgoing>Return</bpmn:outgoing>
+        <bpmn:messageEventDefinition messageRef="request-collection.collection"/>
+      </bpmn:intermediateCatchEvent>
+      <bpmn:endEvent id="Received">
+        <bpmn:incoming>Return</bpmn:incoming>
+      </bpmn:endEvent>
+      <bpmn:sequenceFlow id="Listen" sourceRef="Waiting" targetRef="Settled"/>
+      <bpmn:sequenceFlow id="Return" sourceRef="Settled" targetRef="Received"/>
+    </bpmn:subProcess>
+    <bpmn:boundaryEvent id="Limit" name="Wait limit (1 hour)" attachedToRef="await-collection" cancelActivity="true">
+      <bpmn:outgoing>Flow_4</bpmn:outgoing>
+      <bpmn:timerEventDefinition>
+        <bpmn:timeDuration>PT1H</bpmn:timeDuration>
+      </bpmn:timerEventDefinition>
+    </bpmn:boundaryEvent>
+    <bpmn:exclusiveGateway id="route-collection" name="Collection status?">
+      <bpmn:incoming>Flow_3</bpmn:incoming>
+      <bpmn:outgoing>Flow_5</bpmn:outgoing>
+      <bpmn:outgoing>Flow_6</bpmn:outgoing>
+      <bpmn:outgoing>Flow_7</bpmn:outgoing>
+      <bpmn:outgoing>Flow_8</bpmn:outgoing>
+      <bpmn:outgoing>Flow_9</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:serviceTask id="record-receipt" name="Record the receipt">
+      <bpmn:incoming>Flow_7</bpmn:incoming>
+      <bpmn:outgoing>Flow_10</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:endEvent id="receipt-recorded" name="Receipt recorded">
+      <bpmn:incoming>Flow_10</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:endEvent id="collection-failed" name="Collection failed">
+      <bpmn:incoming>Flow_8</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:endEvent id="collection-unresolved" name="Collection unresolved">
+      <bpmn:incoming>Flow_4</bpmn:incoming>
+      <bpmn:incoming>Flow_5</bpmn:incoming>
+      <bpmn:incoming>Flow_6</bpmn:incoming>
+      <bpmn:incoming>Flow_9</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:sequenceFlow id="Flow_1" sourceRef="Start" targetRef="request-collection"/>
+    <bpmn:sequenceFlow id="Flow_2" sourceRef="request-collection" targetRef="await-collection"/>
+    <bpmn:sequenceFlow id="Flow_3" sourceRef="await-collection" targetRef="route-collection"/>
+    <bpmn:sequenceFlow id="Flow_4" sourceRef="Limit" targetRef="collection-unresolved"/>
+    <bpmn:sequenceFlow id="Flow_5" sourceRef="route-collection" targetRef="collection-unresolved" name="accepted">
+      <bpmn:conditionExpression>accepted</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_6" sourceRef="route-collection" targetRef="collection-unresolved" name="pending">
+      <bpmn:conditionExpression>pending</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_7" sourceRef="route-collection" targetRef="record-receipt" name="confirmed">
+      <bpmn:conditionExpression>confirmed</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_8" sourceRef="route-collection" targetRef="collection-failed" name="failed">
+      <bpmn:conditionExpression>failed</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_9" sourceRef="route-collection" targetRef="collection-unresolved" name="unknown">
+      <bpmn:conditionExpression>unknown</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_10" sourceRef="record-receipt" targetRef="receipt-recorded"/>
+  </bpmn:process>
+  <bpmndi:BPMNDiagram id="Diagram">
+    <bpmndi:BPMNPlane id="Plane" bpmnElement="payment-collections">
+      <bpmndi:BPMNShape id="Start_di" bpmnElement="Start">
+        <dc:Bounds x="40" y="142" width="36" height="36"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="request-collection_di" bpmnElement="request-collection">
+        <dc:Bounds x="130" y="120" width="160" height="80"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="await-collection_di" bpmnElement="await-collection">
+        <dc:Bounds x="350" y="120" width="160" height="80"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Limit_di" bpmnElement="Limit">
+        <dc:Bounds x="412" y="182" width="36" height="36"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="456" y="206" width="124" height="28"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="route-collection_di" bpmnElement="route-collection" isMarkerVisible="true">
+        <dc:Bounds x="590" y="135" width="50" height="50"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="516" y="92" width="92" height="28"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="record-receipt_di" bpmnElement="record-receipt">
+        <dc:Bounds x="750" y="120" width="160" height="80"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="receipt-recorded_di" bpmnElement="receipt-recorded">
+        <dc:Bounds x="990" y="142" width="36" height="36"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="948" y="188" width="120" height="24"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="collection-failed_di" bpmnElement="collection-failed">
+        <dc:Bounds x="812" y="32" width="36" height="36"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="770" y="78" width="120" height="24"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="collection-unresolved_di" bpmnElement="collection-unresolved">
+        <dc:Bounds x="812" y="302" width="36" height="36"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="672" y="344" width="146" height="24"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="Flow_1_di" bpmnElement="Flow_1">
+        <di:waypoint x="76" y="160"/>
+        <di:waypoint x="130" y="160"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_2_di" bpmnElement="Flow_2">
+        <di:waypoint x="290" y="160"/>
+        <di:waypoint x="350" y="160"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_3_di" bpmnElement="Flow_3">
+        <di:waypoint x="510" y="160"/>
+        <di:waypoint x="590" y="160"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_4_di" bpmnElement="Flow_4">
+        <di:waypoint x="430" y="218"/>
+        <di:waypoint x="430" y="430"/>
+        <di:waypoint x="890" y="430"/>
+        <di:waypoint x="890" y="320"/>
+        <di:waypoint x="848" y="320"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_5_di" bpmnElement="Flow_5">
+        <di:waypoint x="615" y="185"/>
+        <di:waypoint x="615" y="320"/>
+        <di:waypoint x="812" y="320"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="672" y="296" width="70" height="20"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_6_di" bpmnElement="Flow_6">
+        <di:waypoint x="627" y="173"/>
+        <di:waypoint x="627" y="250"/>
+        <di:waypoint x="830" y="250"/>
+        <di:waypoint x="830" y="302"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="672" y="226" width="70" height="20"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_7_di" bpmnElement="Flow_7">
+        <di:waypoint x="640" y="160"/>
+        <di:waypoint x="750" y="160"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="656" y="136" width="80" height="20"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_8_di" bpmnElement="Flow_8">
+        <di:waypoint x="615" y="135"/>
+        <di:waypoint x="615" y="50"/>
+        <di:waypoint x="812" y="50"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="672" y="26" width="70" height="20"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_9_di" bpmnElement="Flow_9">
+        <di:waypoint x="603" y="173"/>
+        <di:waypoint x="603" y="390"/>
+        <di:waypoint x="830" y="390"/>
+        <di:waypoint x="830" y="338"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="672" y="394" width="70" height="20"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_10_di" bpmnElement="Flow_10">
+        <di:waypoint x="910" y="160"/>
+        <di:waypoint x="990" y="160"/>
+      </bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+</bpmn:definitions>

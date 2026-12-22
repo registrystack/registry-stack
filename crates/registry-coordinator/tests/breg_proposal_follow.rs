@@ -267,14 +267,31 @@ fn check_with(project: &Value, args: &[&str]) -> (i32, Value) {
     (output.status.code().unwrap(), report)
 }
 
+/// The warnings about the wait itself. Inline steps cannot name an office, so
+/// each of these projects also has the one warning about that.
+fn wait_warnings(report: &Value) -> Vec<&Value> {
+    let (unowned, waits): (Vec<_>, Vec<_>) = report["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .partition(|item| item["code"] == "coordinator.follow-up.stopped-unowned");
+    assert_eq!(unowned.len(), 1, "{report}");
+    assert!(unowned[0]["suggestedAction"]
+        .as_str()
+        .unwrap()
+        .contains("procedure.bpmn"));
+    waits
+}
+
 #[test]
 fn check_warns_when_a_proposal_wait_is_long_or_its_timeout_has_no_route() {
     let cases = ["applied", "rejected", "cancelled"];
-    let (exit, report) = check_with(
-        &project("breg.read-proposal/v1", &cases),
-        &["--deny-warnings"],
+    let (exit, report) = check_with(&project("breg.read-proposal/v1", &cases), &[]);
+    assert_eq!(exit, 0, "{report}");
+    assert!(
+        wait_warnings(&report).is_empty(),
+        "a 1-day routed wait is quiet: {report}"
     );
-    assert_eq!(exit, 0, "a 1-day routed wait is quiet: {report}");
 
     let mut long = project("breg.read-proposal/v1", &cases);
     long["workflow"]["deadlineSeconds"] = json!(31_536_000);
@@ -293,13 +310,12 @@ fn check_warns_when_a_proposal_wait_is_long_or_its_timeout_has_no_route() {
         .remove("late");
     let (exit, report) = check_with(&long, &[]);
     assert_eq!(exit, 0, "warnings alone pass check: {report}");
-    let warnings = report["diagnostics"].as_array().unwrap();
+    let warnings = wait_warnings(&report);
     let found = |code: &str| {
         warnings
             .iter()
             .find(|item| item["code"] == code)
             .unwrap_or_else(|| panic!("{code}: {report}"))
-            .clone()
     };
     let long_warning = found("coordinator.follow.long");
     assert_eq!(long_warning["severity"], "warning", "{report}");
@@ -323,8 +339,9 @@ fn check_warns_when_a_proposal_wait_is_long_or_its_timeout_has_no_route() {
     let mut ninety = project("breg.read-proposal/v1", &cases);
     ninety["workflow"]["deadlineSeconds"] = json!(31_536_000);
     ninety["workflow"]["steps"]["await"]["timeoutSeconds"] = json!(7_776_000);
-    let (exit, report) = check_with(&ninety, &["--deny-warnings"]);
+    let (exit, report) = check_with(&ninety, &[]);
     assert_eq!(exit, 0, "{report}");
+    assert!(wait_warnings(&report).is_empty(), "{report}");
 }
 
 fn receipt(state: &str) -> Value {

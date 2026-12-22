@@ -647,18 +647,50 @@ def exported_context_schema(artifacts, action):
     return {"bytes": raw, "contract": {"id": entry["id"], "revision": entry["revision"], "schemaDigest": entry["digest"]}}
 
 
-def bind_review_policy(project, binding):
-    """Pin one task-owned authored request to the owning compiled PolicyBinding."""
+def bind_review_policy(project, binding, policy="application-review"):
+    """Pin one task-owned authored request to the owning compiled PolicyBinding.
+
+    The fixture receipts name the same policy, so they take its digest too.
+    """
     assert set(binding) == {"id", "version", "digest"}, "require an exact owning PolicyBinding"
-    assert binding["id"] == "application-review" and binding["version"] == "1"
+    assert binding["id"] == policy and binding["version"] == "1"
     assert re.fullmatch(r"sha256:[0-9a-f]{64}", binding["digest"])
     path = Path(project) / "functions.rhai"
-    source = path.read_text()
-    pattern = r'policy:\s*#\{id:\s*"application-review",\s*version:\s*"1",\s*digest:\s*"sha256:[0-9a-f]{64}"\}'
-    replacement = 'policy: #{id: "application-review", version: "1", digest: ' + json.dumps(binding["digest"]) + '}'
-    source, changed = re.subn(pattern, lambda _: replacement, source)
-    assert changed == 1, "the native copy must contain one exact review-policy request binding"
-    private(path, source)
+    pattern = (r'policy:\s*#\{id:\s*"' + re.escape(policy)
+               + r'",\s*version:\s*"1",\s*digest:\s*"(sha256:[0-9a-f]{64})"\}')
+    found = re.findall(pattern, path.read_text())
+    assert len(found) == 1, "the native copy must contain one exact review-policy request binding"
+    for file in (path, *sorted((Path(project) / "fixtures").glob("*.yaml"))):
+        private(file, file.read_text().replace(found[0], binding["digest"]))
+
+
+def short_review_project(source, project, seconds):
+    """Copy reviewed-notice with a short review limit for one actual timeout.
+
+    Only the limit moves. Each fixture decision keeps its side of the new
+    limit, because the wait compares completedAt with it.
+    """
+    limit = 14 * 86400
+    shutil.copytree(source, project)
+    workflow, procedure = project / "workflow.yaml", project / "procedure.bpmn"
+    for path, old, new in (
+            (workflow, "\n  id: reviewed-notice\n", "\n  id: reviewed-notice-short-timeout\n"),
+            (procedure, "<bpmn:timeDuration>P14D</bpmn:timeDuration>",
+             f"<bpmn:timeDuration>PT{seconds}S</bpmn:timeDuration>")):
+        text = path.read_text()
+        assert text.count(old) == 1, f"the native copy must contain one {old.strip()} in {path.name}"
+        private(path, text.replace(old, new))
+    for path in sorted((project / "fixtures").glob("*.yaml")):
+        text = path.read_text()
+        admitted = dt.datetime.fromisoformat(re.search(r"(?m)^admittedAt: '([^']+)Z'$", text)[1])
+        def moved(match):
+            # A decision made days before the limit becomes one a second after admission.
+            instant = dt.datetime.fromisoformat(match[2]) - dt.timedelta(seconds=limit - seconds)
+            return f"{match[1]}{max(instant, admitted + dt.timedelta(seconds=1)).isoformat()}Z'"
+        changed = re.sub(r"(completedAt: ')([^']+)Z'", moved, text)
+        changed = re.sub(rf"(?m)^(  workflowElapsedSeconds: ){limit}$", rf"\g<1>{seconds}", changed)
+        if changed != text:
+            private(path, changed)
 
 
 def fixture_claims(token):
@@ -1231,7 +1263,8 @@ class Journey:
         write_messaging(issuer_dir / "messaging")
         coord_dir = issuer_dir / "coordinator"
         coord_dir.mkdir(mode=0o700)
-        shutil.copy2(Path(coordinator_project) / "workflow.yaml", coord_dir / "workflow.yaml")
+        for name in ("workflow.yaml", "procedure.bpmn"):
+            shutil.copy2(Path(coordinator_project) / name, coord_dir / name)
         # Compile the original project so the compiler can resolve its referenced assets.
         workflow_id = self.ctl("coordinatorctl", "explain", coordinator_project).get("workflow")
         if not isinstance(workflow_id, str) or not workflow_id:
@@ -2609,22 +2642,7 @@ class Journey:
         sender = self.export(owner, "case-system", keys)
         production_project = REPO / "products/coordinator/examples/reviewed-notice"
         short_timeout_project = self.root / "reviewed-notice-short-timeout"
-        shutil.copytree(production_project, short_timeout_project)
-        short_workflow = short_timeout_project / "workflow.yaml"
-        source = short_workflow.read_text()
-        assert source.count("  id: reviewed-notice\n") == 1
-        assert source.count("    timeoutSeconds: 1209600\n") == 1
-        private(short_workflow, source.replace("  id: reviewed-notice\n",
-            "  id: reviewed-notice-short-timeout\n").replace(
-            "    timeoutSeconds: 1209600\n", "    timeoutSeconds: 2\n"))
-        updated_fixtures = 0
-        for short_fixture in sorted((short_timeout_project / "fixtures").glob("*.yaml")):
-            text = short_fixture.read_text()
-            if "workflowElapsedSeconds: 1209600" in text:
-                updated_fixtures += text.count("workflowElapsedSeconds: 1209600")
-                private(short_fixture, text.replace(
-                    "workflowElapsedSeconds: 1209600", "workflowElapsedSeconds: 2"))
-        assert updated_fixtures == 2
+        short_review_project(production_project, short_timeout_project, 2)
         runtime, url, worker = self.coordinator_service(owner, "reviewed-notice", keys, {
             "applications": {"type": "breg", "baseUrl": self.urls["breg"],
                 "profile": "follow-up-reader",

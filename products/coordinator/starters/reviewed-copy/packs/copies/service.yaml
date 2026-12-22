@@ -1,0 +1,170 @@
+# Synthetic rehearsal-only service pack.
+# Before live deployment, replace actions.contract.json with `bregctl generate
+# actions` output, submitted.schema.json with `bregctl generate schemas` output
+# and the central policy pin with `caseworkctl explain` output.
+apiVersion: id.registrystack.org/formats/coordinator/service/v1
+kind: CoordinatorService
+contracts:
+  copies:
+    type: breg
+    member: actions.contract.json
+  # What the register sends as `data` with the event of the `submitted` start.
+  submission:
+    type: breg
+    member: submitted.schema.json
+types:
+  copy-request-reference:
+    title: Document request reference
+    type: object
+    additionalProperties: false
+    required: [requestId]
+    properties:
+      requestId: {title: Document request reference, type: string, format: uuid}
+  copy-request:
+    title: Document request
+    type: object
+    additionalProperties: false
+    required:
+      - requestId
+      - version
+      - reviewFingerprint
+      - proposedCopy
+      - documentId
+      - versionId
+      - contentDigest
+      - granteeSubject
+      - granteeKind
+      - internalNote
+    properties:
+      requestId: {title: Document request reference, type: string, format: uuid}
+      version: {title: Revision, type: string, pattern: '^[1-9][0-9]*$'}
+      # Hash of the canonical JSON of the six reviewed facts (Casework subject.digest).
+      reviewFingerprint: {title: Request fingerprint, type: string, pattern: '^sha256:[0-9a-f]{64}$'}
+      proposedCopy: {title: Document to release, type: string, minLength: 1, maxLength: 256}
+      documentId: {title: Document identifier, type: string, minLength: 1, maxLength: 64}
+      versionId: {title: Document version identifier, type: string, minLength: 1, maxLength: 64}
+      # Hash of the document bytes themselves, distinct from reviewFingerprint.
+      contentDigest: {title: Document fingerprint, type: string, pattern: '^sha256:[0-9a-f]{64}$'}
+      granteeSubject: {title: Recipient, type: string, minLength: 1, maxLength: 256}
+      granteeKind: {title: Kind of recipient, type: string, minLength: 1, maxLength: 32}
+      # Read with the record, never shown to reviewers or passed downstream.
+      internalNote: {title: Internal note, type: string, minLength: 1, maxLength: 256}
+starts:
+  submitted:
+    label: Document request received
+    source: copies
+    # The type is the hook id. The data schema ends in the digest of the exported contract.
+    eventType: copy-request-submitted
+    dataSchema: urn:breg:event-schema:copies-register:copy-request:copy-request-submitted:sha256:779c0b08bb09abc9a874109d05710b186ea22ee3012b03dd05333fd556ddaa84
+    event:
+      type: object
+      required: [data]
+      properties:
+        data:
+          type: object
+          required: [recordId]
+          properties:
+            recordId: {title: Document request reference, type: string, format: uuid}
+    input:
+      type: fields
+      fields:
+        requestId: {type: input, path: /data/recordId}
+    produces: copy-request-reference
+operations:
+  read-copy-request:
+    uses: breg.read-record/v1
+    connection: copies
+  decide-copy-request:
+    uses: casework.submit-review-request/v1
+    connection: review
+  record-copy-approval:
+    uses: breg.invoke-action/v1
+    connection: copies
+    action:
+      contract: copies
+      id: record-copy-approval
+  issue-copy-grant:
+    uses: service.invoke-function/v1
+    connection: custody
+    serviceFunction: issue-disclosure-grant
+offers:
+  read-request:
+    label: Read the document request
+    kind: action
+    operation: read-copy-request
+    inputs: {reference: copy-request-reference}
+    record:
+      collection: copy-requests
+      recordType: copy-request
+      idFrom: {slot: reference, field: requestId}
+      facts:
+        requestId: /data/recordId
+        version: /data/revisionId
+        reviewFingerprint: /data/domainData/fingerprint
+        proposedCopy: /data/domainData/proposedCopy
+        documentId: /data/domainData/documentId
+        versionId: /data/domainData/versionId
+        contentDigest: /data/domainData/contentDigest
+        granteeSubject: /data/domainData/granteeSubject
+        granteeKind: /data/domainData/granteeKind
+        internalNote: /data/domainData/internalNote
+      # Revision evidence for optional correction waits. Replace with your
+      # register's submitted marker and authoritative RFC3339 timestamp field.
+      revision:
+        statusField: disposition
+        submittedAtField: submittedAt
+      produces: copy-request
+  decision:
+    label: Decide whether to release the document
+    kind: ask-for-decision
+    operation: decide-copy-request
+    inputs: {request: copy-request}
+    review:
+      text: Should this version of the document be released to the named recipient?
+      show:
+        proposedCopy: {slot: request, field: proposedCopy}
+        documentId: {slot: request, field: documentId}
+        versionId: {slot: request, field: versionId}
+        contentDigest: {slot: request, field: contentDigest}
+        granteeSubject: {slot: request, field: granteeSubject}
+        granteeKind: {slot: request, field: granteeKind}
+      reference: {slot: request, field: requestId}
+      subject:
+        source: copies
+        type: copy-request
+        idFrom: {slot: request, field: requestId}
+        versionFrom: {slot: request, field: version}
+        digestFrom: {slot: request, field: reviewFingerprint}
+      decisions:
+        approved: {label: Release approved}
+        rejected: {label: Release refused}
+        changes-requested: {label: Corrections requested}
+      offices:
+        central:
+          policy:
+            id: central-copy-decision
+            version: "1"
+            digest: sha256:1111111111111111111111111111111111111111111111111111111111111111
+  record-approval:
+    label: Record the approval
+    kind: action
+    operation: record-copy-approval
+    inputs: {request: copy-request}
+    disposition:
+      record: request
+      idField: requestId
+      decision: decision
+      onDecision: approved
+  request-grant:
+    label: Request access for the recipient
+    kind: action
+    operation: issue-copy-grant
+    inputs: {request: copy-request}
+    function:
+      type: after-disposition
+      after: record-approval
+      refusals:
+        - custody.document-not-ready
+        - custody.revision-mismatch
+        - custody.disposition-not-approved
+        - custody.grant-revoked

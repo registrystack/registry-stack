@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 #![cfg(feature = "postgres-test")]
 mod support;
+#[path = "support/worker_cli.rs"]
+mod worker_cli;
 
 use std::{
-    path::Path,
-    process::{Child, Command, Stdio},
+    process::Command,
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex,
@@ -21,6 +22,7 @@ use axum::{
 };
 use serde_json::{json, Value};
 use support::{config, issuer, messaging::Messaging, record, RECORD, TRACE};
+use worker_cli::{cli, serve, status_until, Process};
 
 #[derive(Clone)]
 struct Source {
@@ -86,72 +88,6 @@ async fn submit(State(proxy): State<Proxy>, request: Request<Body>) -> Response<
         .unwrap();
     *response.headers_mut() = headers;
     response
-}
-
-async fn serve(app: Router) -> (String, tokio::task::JoinHandle<()>) {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    let task = tokio::spawn(async move {
-        axum::serve(listener, app).await.unwrap();
-    });
-    (url, task)
-}
-
-struct Process(Child);
-impl Process {
-    fn worker(config: &Path) -> Self {
-        Self(
-            Command::new(env!("CARGO_BIN_EXE_coordinator-test-worker"))
-                .arg("--runtime-config")
-                .arg(config)
-                .arg("worker")
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .unwrap(),
-        )
-    }
-    fn terminate(&mut self) {
-        self.0.kill().unwrap();
-        let status = self.0.wait().unwrap();
-        assert!(
-            !status.success(),
-            "the worker really exited under interruption"
-        );
-    }
-}
-impl Drop for Process {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
-
-fn cli(config: &Path, args: &[&str]) -> Value {
-    let output = Command::new(env!("CARGO_BIN_EXE_coordinator-test-worker"))
-        .args(["--format", "json", "--runtime-config"])
-        .arg(config)
-        .args(args)
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "local CLI failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    serde_json::from_slice(&output.stdout).unwrap()
-}
-
-async fn status_until(config: &Path, run: &str, state: &str) -> Value {
-    let stop = Instant::now() + Duration::from_secs(50);
-    loop {
-        let status = cli(config, &["status", "--run", run]);
-        if status["state"] == state {
-            return status;
-        }
-        assert!(Instant::now() < stop, "run did not reach {state}: {status}");
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

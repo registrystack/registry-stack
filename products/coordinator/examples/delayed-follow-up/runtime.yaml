@@ -36,16 +36,16 @@ connections:
 deployment:
   databaseId: coordinator-demo
   runtimeRole: coordinator_runtime
-  operatorProfiles: []
-  recoveryProfiles: []
+  operatorProfiles: [operations]
+  recoveryProfiles: [operations]
   workflows:
     delayed-follow-up:
       package:
         root: /opt/registry-coordinator/package
         expectedDigest: sha256:0000000000000000000000000000000000000000000000000000000000000000
       startingProfiles: [starter-reader]
-      operatorProfiles: []
-      recoveryProfiles: []
+      operatorProfiles: [operations]
+      recoveryProfiles: [operations]
   listener:
     bind: 127.0.0.1:8108
     tlsTermination: operator-controlled-upstream
@@ -61,6 +61,11 @@ deployment:
         requesterClients: [starter-reader]
         subjects: [starter-reader]
         requiredScopes: [coordinator:start]
+      operations:
+        actsAs: operator
+        requesterClients: [operations-console]
+        subjects: [operator]
+        requiredScopes: [coordinator:operate]
   auditFile: /var/lib/registry-coordinator/audit.jsonl
   auditKeyRef: secret:file/audit-key
   activeStateKey: 1

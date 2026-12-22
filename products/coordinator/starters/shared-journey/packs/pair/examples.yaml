@@ -1,0 +1,83 @@
+apiVersion: id.registrystack.org/formats/coordinator/activity-reads/v1
+examples:
+- - id: work-1
+    query:
+      application: application-21
+    result: incomplete
+- - id: work-1
+    output:
+      planRevision: '2'
+      route: R11
+      stop: S7
+    query:
+      application: application-21
+    result: selected
+  - id: work-2
+    query:
+      planRevision: '2'
+      route: R11
+      stop: S7
+    result: served
+- - id: work-1
+    output:
+      planRevision: '2'
+      route: R11
+      stop: S7
+    query:
+      application: application-21
+    result: selected
+  - id: work-2
+    pending: 1
+    query:
+      planRevision: '2'
+      route: R11
+      stop: S7
+    result: conditional
+- - id: work-1
+    output:
+      planRevision: '2'
+      route: R11
+      stop: S7
+    query:
+      application: application-21
+    result: selected
+  - id: work-2
+    query:
+      planRevision: '2'
+      route: R11
+      stop: S7
+    result: unserved
+- - id: work-1
+    output:
+      planRevision: '2'
+      route: R11
+      stop: S7
+    query:
+      application: application-21
+    result: selected
+  - id: work-2
+    query:
+      planRevision: '2'
+      route: R11
+      stop: S7
+    result: withheld
+- - id: work-1
+    output:
+      planRevision: '2'
+      route: R11
+      stop: S7
+    query:
+      application: application-21
+    result: selected
+  - id: work-2
+    query:
+      planRevision: '2'
+      route: R11
+      stop: S7
+    result: pending-at-limit
+kind: CoordinatorActivityReads
+service:
+  digest: sha256:82b88ec0e58d63206d4e4e44eb5caba5e394dc01c463c3a720b52d367c5a0a68
+  id: journey-services
+  publisher: district-office
+  version: 1.0.1

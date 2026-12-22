@@ -1,0 +1,33 @@
+{
+  "apiVersion": "id.registrystack.org/formats/coordinator/ctl-report/v1alpha1",
+  "command": "author",
+  "diagnostics": [
+    {
+      "code": "coordinator.procedure.draft",
+      "message": "\"Activity 2\" uses an activity that is not installed.",
+      "path": "/placements/1/offer",
+      "related": [
+        {
+          "file": "choices.json",
+          "message": "work-2",
+          "path": ""
+        }
+      ],
+      "severity": "error",
+      "source": {
+        "column": 1326,
+        "file": "choices.json",
+        "line": 1
+      },
+      "suggestedAction": "Choose one of permits.decision, permits.fee."
+    }
+  ],
+  "kind": "CoordinatorCtlReport",
+  "ok": false,
+  "posture": {
+    "source": "default",
+    "value": "production"
+  },
+  "status": "domain-refusal",
+  "version": "0.0.0"
+}

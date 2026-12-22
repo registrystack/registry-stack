@@ -34,6 +34,7 @@ expect:
   - permission
   - notify
   state: uncertain
+  followUp: applications
   workflowElapsedSeconds: 960
   outcome:
     type: none

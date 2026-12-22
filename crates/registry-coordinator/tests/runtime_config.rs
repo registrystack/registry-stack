@@ -896,7 +896,7 @@ fn binding_identity_never_resolves_secrets_and_pins_audience_and_task_authority(
 }
 
 #[test]
-fn init_writes_eight_entries_for_an_offline_checkable_project_and_never_overwrites() {
+fn init_writes_an_offline_checkable_project_and_never_overwrites() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("flow");
     project::init(&path, None).unwrap();
@@ -913,6 +913,7 @@ fn init_writes_eight_entries_for_an_offline_checkable_project_and_never_overwrit
             "dev.yaml",
             "fixtures",
             "functions.rhai",
+            "procedure.bpmn",
             "runtime.yaml",
             "service.yaml",
             "workflow.yaml"
@@ -1007,6 +1008,11 @@ fn appointment_workflow_refuses_ordinary_authority_before_admission_or_activatio
     )
     .unwrap();
     fs::write(
+        root.path().join("procedure.bpmn"),
+        include_str!("../../../products/coordinator/examples/deferred-appointment/procedure.bpmn"),
+    )
+    .unwrap();
+    fs::write(
         root.path().join("functions.rhai"),
         include_str!("../../../products/coordinator/examples/deferred-appointment/functions.rhai"),
     )
@@ -1030,7 +1036,11 @@ fn appointment_workflow_refuses_ordinary_authority_before_admission_or_activatio
     config.validate().unwrap();
     let error = config.validate_workflow(&definition.workflow).unwrap_err();
     assert_eq!(error.code, "workflow-binding");
-    assert_eq!(error.field.as_deref(), Some("steps.book.call"));
+    assert_eq!(error.file.as_deref().unwrap().as_os_str(), "runtime.yaml");
+    assert_eq!(
+        error.field.as_deref(),
+        Some("/connections/bookings/authorization/taskAuthority")
+    );
     assert!(error
         .suggested_action
         .as_deref()
@@ -1043,17 +1053,15 @@ fn appointment_workflow_refuses_ordinary_authority_before_admission_or_activatio
         registry_coordinator::authoring::KIND,
     )
     .unwrap();
-    read_only["workflow"]["start"] = json!("metadata");
     read_only.as_object_mut().unwrap().remove("transforms");
     read_only["operations"]
         .as_object_mut()
         .unwrap()
         .retain(|name, _| name == "catalogue-read-scheduling");
-    read_only["workflow"]["steps"]
+    read_only["workflow"]["bindings"]
         .as_object_mut()
         .unwrap()
         .retain(|name, _| matches!(name.as_str(), "metadata" | "skipped"));
-    read_only["workflow"]["steps"]["metadata"]["next"] = json!("skipped");
     read_only["workflow"]["outcomes"]
         .as_object_mut()
         .unwrap()
@@ -1063,6 +1071,21 @@ fn appointment_workflow_refuses_ordinary_authority_before_admission_or_activatio
         serde_norway::to_string(&read_only).unwrap(),
     )
     .unwrap();
+    fs::write(
+        root.path().join("procedure.bpmn"),
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" targetNamespace="https://id.registrystack.org/formats/coordinator/procedure/v1">
+  <bpmn:process id="deferred-appointment" isExecutable="true">
+    <bpmn:startEvent id="Start"><bpmn:outgoing>Flow_1</bpmn:outgoing></bpmn:startEvent>
+    <bpmn:serviceTask id="metadata"><bpmn:incoming>Flow_1</bpmn:incoming><bpmn:outgoing>Flow_2</bpmn:outgoing></bpmn:serviceTask>
+    <bpmn:endEvent id="skipped"><bpmn:incoming>Flow_2</bpmn:incoming></bpmn:endEvent>
+    <bpmn:sequenceFlow id="Flow_1" sourceRef="Start" targetRef="metadata"/>
+    <bpmn:sequenceFlow id="Flow_2" sourceRef="metadata" targetRef="skipped"/>
+  </bpmn:process>
+</bpmn:definitions>
+"#,
+    )
+    .unwrap();
     let read_only = Definition::load(root.path()).unwrap();
     config.validate_workflow(&read_only.workflow).unwrap();
 }
@@ -1070,6 +1093,11 @@ fn appointment_workflow_refuses_ordinary_authority_before_admission_or_activatio
 #[test]
 fn party_read_refuses_task_authority() {
     let root = tempfile::tempdir().unwrap();
+    fs::write(
+        root.path().join("procedure.bpmn"),
+        include_str!("../../../products/coordinator/examples/approved-record-check/procedure.bpmn"),
+    )
+    .unwrap();
     let config = load(APPROVED_CHECK_RUNTIME).unwrap();
     let mut project = document_value(
         include_str!("../../../products/coordinator/examples/approved-record-check/workflow.yaml"),
@@ -1078,7 +1106,7 @@ fn party_read_refuses_task_authority() {
     )
     .unwrap();
     let read = |project: &mut Value, call_as: &str| {
-        project["workflow"]["steps"]["read"]["as"] = json!(call_as);
+        project["workflow"]["bindings"]["read"]["as"] = json!(call_as);
         fs::write(root.path().join("workflow.yaml"), project.to_string()).unwrap();
         Definition::load(root.path()).unwrap()
     };
@@ -1091,7 +1119,7 @@ fn party_read_refuses_task_authority() {
     let error = config.validate_workflow(&party.workflow).unwrap_err();
     assert_eq!(error.code, "coordinator.acting-for.unsupported-operation");
     assert_eq!(error.file.as_deref().unwrap().as_os_str(), "workflow.yaml");
-    assert_eq!(error.field.as_deref(), Some("/workflow/steps/read/as"));
+    assert_eq!(error.field.as_deref(), Some("/workflow/bindings/read/as"));
     let related = &error.diagnostics[0].related[0];
     assert_eq!(related.file, "runtime.yaml");
     assert_eq!(
@@ -1112,6 +1140,11 @@ fn party_read_refuses_task_authority() {
 #[test]
 fn party_lookup_refuses_task_authority_before_the_service_profile_check() {
     let root = tempfile::tempdir().unwrap();
+    fs::write(
+        root.path().join("procedure.bpmn"),
+        include_str!("../../../products/coordinator/examples/record-lookup/procedure.bpmn"),
+    )
+    .unwrap();
     let mut project = document_value(
         include_str!("../../../products/coordinator/examples/record-lookup/workflow.yaml"),
         registry_coordinator::authoring::API_VERSION,
@@ -1119,7 +1152,7 @@ fn party_lookup_refuses_task_authority_before_the_service_profile_check() {
     )
     .unwrap();
     project["workflow"]["actingFor"] = json!({"type":"context"});
-    project["workflow"]["steps"]["lookup"]["as"] = json!("party");
+    project["workflow"]["bindings"]["lookup"]["as"] = json!("party");
     fs::write(root.path().join("workflow.yaml"), project.to_string()).unwrap();
     let definition = Definition::load(root.path()).unwrap();
     let mut runtime = yaml_value(include_str!(
@@ -1138,7 +1171,7 @@ fn party_lookup_refuses_task_authority_before_the_service_profile_check() {
     let config = load(&runtime.to_string()).unwrap();
     let error = config.validate_workflow(&definition.workflow).unwrap_err();
     assert_eq!(error.code, "coordinator.acting-for.unsupported-operation");
-    assert_eq!(error.field.as_deref(), Some("/workflow/steps/lookup/as"));
+    assert_eq!(error.field.as_deref(), Some("/workflow/bindings/lookup/as"));
 }
 
 #[test]
@@ -1168,7 +1201,7 @@ fn breg_actions_refuse_task_grant_only_bindings_before_admission() {
     assert_eq!(error.code, "workflow-binding");
     assert_eq!(
         error.field.as_deref(),
-        Some("/workflow/steps/request-information/operation")
+        Some("/connections/applications/authorization/taskAuthority")
     );
     assert!(config.binding_digest_for(&definition.workflow).is_err());
 }

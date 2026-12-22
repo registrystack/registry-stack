@@ -26,9 +26,13 @@ workflow:
   input:
     typeRef: workflow-input
   deadlineSeconds: 300
-  start: lookup
-  steps:
+  procedure: procedure.bpmn
+  processId: record-lookup
+  bindings:
     lookup:
+      # Zero matches, two matches, a row this profile cannot see and a missing
+      # claim all arrive as the same refusal (routed to not-registered in
+      # procedure.bpmn, never to a step that creates or changes data).
       type: call
       operation: find-registrant
       input:
@@ -46,11 +50,6 @@ workflow:
               nationalId:
                 type: input
                 path: /nationalId
-      next: read
-      # Zero matches, two matches, a row this profile cannot see and a missing
-      # claim all arrive as the same refusal. Route it to a finish, never to a
-      # step that creates or changes data.
-      onDeclaredRefusal: not-registered
     read:
       type: call
       operation: read-registrant
@@ -64,7 +63,6 @@ workflow:
             type: step
             step: lookup
             path: /recordId
-      next: registered
     registered:
       type: finish
       outcome: registered

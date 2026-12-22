@@ -1,6 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 //! One canonical portable Workflow model and staged schema resolution.
 
+mod activities;
+mod output;
+pub(crate) use output::save;
+pub(crate) mod planner;
+#[cfg(feature = "schema")]
+pub use planner::service_schema;
+mod procedure;
+#[cfg(feature = "schema")]
+pub use procedure::packs::{dependencies_schema, pack_schema};
+pub(crate) use procedure::packs::{lock, retained_release};
+
 use crate::{
     definition::{
         self, ActingFor, Call, CallAs, CompletionDefinition, CompletionKind, CompletionReference,
@@ -73,6 +84,10 @@ pub struct CoordinatorProject {
     /// The shared identity: project.id identifies this Workflow and project.version is a human release label.
     /// The optional project.label and project.description are for readers; they change neither stable identity nor behavior revision and have no execution or authorization effect.
     pub project: ProjectIdentity,
+    /// References for revising a procedure with its original local installation.
+    /// These do not grant access or select execution paths.
+    #[serde(rename = "authoring")]
+    _authoring: Option<planner::Authoring>,
     /// Generated local public product contracts imported at compile time; no runtime discovery occurs.
     #[serde(default)]
     contracts: BTreeMap<LocalId, ImportedContract>,
@@ -157,6 +172,9 @@ struct AuthoredOperation {
     uses: String,
     /// The logical deployment connection. It grants no authority.
     connection: LocalId,
+    /// The reviewed two-subject question. Selectors and pins stay with the institution.
+    #[serde(default)]
+    evidence: Option<crate::evidence::Question>,
     /// An exact BReg Action specialization from one generated contract import.
     #[serde(default)]
     action: Option<ActionReference>,
@@ -212,7 +230,8 @@ enum AuthoredCompletion {
         /// The typed pure Transform that turns the saved command and response into an observation.
         interpret: LocalId,
         /// Seconds between pending observations; the host may impose a stricter minimum.
-        interval_seconds: BoundedU32<1, 86_400>,
+        interval_seconds:
+            BoundedU32<{ crate::operations::MINIMUM_OBSERVATION_INTERVAL_SECONDS }, 86_400>,
     },
 }
 registry_platform_yaml::tagged_union!(AuthoredCompletion);
@@ -330,10 +349,30 @@ struct AuthoredWorkflow {
     /// Entry to a separate path for a Run still waiting at its service deadline.
     #[serde(default)]
     on_deadline: Option<LocalId>,
-    /// The stable Step ID every Run begins at.
-    start: LocalId,
-    /// Steps keyed by stable ID; map ordering has no execution meaning.
-    steps: BTreeMap<LocalId, AuthoredStep>,
+    /// First Step of an inline workflow. Omit when using a BPMN procedure.
+    #[serde(default)]
+    start: Option<LocalId>,
+    /// Inline Steps keyed by stable ID. Use either start and steps or procedure and bindings.
+    #[serde(default)]
+    steps: Option<BTreeMap<LocalId, AuthoredStep>>,
+    /// The project's executable BPMN 2.0 source file, procedure.bpmn.
+    #[serde(default)]
+    procedure: Option<String>,
+    /// Identify the exact process used by the activity bindings.
+    #[serde(default)]
+    process_id: Option<String>,
+    /// Named work over explicit BPMN steps, by placement identifier.
+    #[serde(default)]
+    activities: BTreeMap<LocalId, activities::Activity>,
+    /// Prepared operator lists for follow-up work.
+    #[serde(default)]
+    work_lists: BTreeMap<LocalId, procedure::WorkList>,
+    /// Work remaining at the outer run limit.
+    #[serde(default)]
+    deadline_follow_up: Option<procedure::Handover>,
+    /// Typed data for each bound BPMN node, keyed by its stable identifier.
+    #[serde(default)]
+    bindings: Option<BTreeMap<LocalId, procedure::Binding>>,
     /// Named terminal result schemas used by finish Steps.
     outcomes: BTreeMap<LocalId, Schema>,
 }
@@ -713,7 +752,7 @@ impl schemars::JsonSchema for Fields {
 }
 
 /// A member name a fields mapping writes.
-#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct FieldName(String);
 
 impl<'de> Deserialize<'de> for FieldName {
@@ -914,12 +953,110 @@ pub(crate) fn asset_path(root: &Path, asset: &str) -> Result<std::path::PathBuf>
 
 /// The shared reader preserves field paths and positions before compilation.
 pub fn parse_project(path: &Path, bytes: impl AsRef<[u8]>) -> Result<(Workflow, Document)> {
+    parse_source(path, bytes.as_ref(), None)
+}
+
+pub(crate) const CANDIDATE_SOURCE: &str = "functions.rhai";
+
+#[derive(Clone, Copy)]
+pub(crate) enum CandidateBpmn<'a> {
+    Draft(&'a str),
+    Executable(&'a str),
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct CandidateInputs<'a> {
+    pub bpmn: CandidateBpmn<'a>,
+    pub transforms: Option<&'a str>,
+    pub contracts: &'a BTreeMap<String, Vec<u8>>,
+}
+
+pub(crate) fn parse_candidate(
+    bytes: &[u8],
+    candidate: CandidateInputs<'_>,
+) -> Result<(Workflow, Document)> {
+    if candidate
+        .transforms
+        .is_some_and(|source| source.len() > MAXIMUM_FUNCTION_SOURCE_BYTES as usize)
+    {
+        return Err(CoordinatorError::new(
+            "transform.source-limit",
+            "The procedure exceeds the Transform source limit.",
+        )
+        .at(CANDIDATE_SOURCE, "")
+        .suggest(format!(
+            "Reduce the source to at most {MAXIMUM_FUNCTION_SOURCE_BYTES} bytes."
+        )));
+    }
+    let (flow, document) = parse_source(Path::new("workflow.yaml"), bytes, Some(candidate))?;
+    // A plain completion can accept a fixture's terminal value or timeout.
+    // A report must interpret observations against the saved command. An answer
+    // is bound to its request, subject and policy by the review contract.
+    for (id, step) in &flow.steps {
+        // The graph reader separates a reminder's conditional branch from
+        // the main steps. An ordinary send is outside this planning contract.
+        if matches!(step, Step::Call { call, .. }
+            if call.operation == Operation::SubmitMessage)
+        {
+            return Err(CoordinatorError::new(
+                "procedure.source",
+                "A decision reminder cannot be a step on the main route.",
+            )
+            .at("workflow.yaml", format!("/workflow/bindings/{id}"))
+            .suggest("Choose a reminder on the decision wait instead."));
+        }
+        if matches!(step, Step::Call { call, .. }
+            if call.operation == Operation::InvokeBregAction)
+            && !flow.unchanged_records.contains_key(id)
+        {
+            return Err(CoordinatorError::new(
+                "procedure.source",
+                "A disposition action needs ifUnchanged naming the reviewed record read.",
+            )
+            .at("workflow.yaml", format!("/workflow/bindings/{id}"))
+            .suggest("Bind ifUnchanged to the BReg record read whose revision was reviewed."));
+        }
+        if let Step::WaitFor { wait_for, .. } = step {
+            let answer = flow.completion_cutoffs.contains(id)
+                && matches!(
+                    flow.steps.get(&wait_for.step),
+                    Some(Step::Call { call, .. })
+                        if call.operation == crate::protocol::Operation::SubmitReviewRequest
+                );
+            if !answer && !flow.observation_checks.contains_key(&wait_for.step) {
+                return Err(CoordinatorError::new(
+                    "procedure.source",
+                    "The wait needs a report check.",
+                )
+                .at("workflow.yaml", format!("/workflow/bindings/{id}"))
+                .suggest("Group the read, wait and result in a check-report activity."));
+            }
+        }
+    }
+    Ok((flow, document))
+}
+
+fn parse_source(
+    path: &Path,
+    bytes: &[u8],
+    candidate: Option<CandidateInputs<'_>>,
+) -> Result<(Workflow, Document)> {
     let mut expressions = AuthoredExpressions;
     let mut document = Reader::new(path.to_string_lossy())
         .with_hook(&mut expressions)
-        .read(bytes.as_ref(), &Expect::one(&FORMAT))
+        .read(bytes, &Expect::new(&[FORMAT, planner::DRAFT_FORMAT]))
         .map_err(CoordinatorError::from_report)?;
-    let project: CoordinatorProject = document.decode().map_err(|mut report| {
+    if document.envelope().kind == planner::DRAFT_FORMAT.kind
+        || document.root().pointer("/draft").is_some()
+    {
+        return Err(CoordinatorError::new(
+            "procedure.draft",
+            "An unfinished procedure cannot be executed or packaged.",
+        )
+        .at(path, "/draft")
+        .suggest("Reopen the parent installation to continue editing. Only a checked workflow can be packaged."));
+    }
+    let mut project: CoordinatorProject = document.decode().map_err(|mut report| {
         for finding in report.diagnostics_mut() {
             match (finding.path.as_str(), finding.code.as_str()) {
                 ("/workflow/actingFor/type", "config.unknown-variant") => {
@@ -937,8 +1074,86 @@ pub fn parse_project(path: &Path, bytes: impl AsRef<[u8]>) -> Result<(Workflow, 
         }
         CoordinatorError::from_report(report)
     })?;
-    let mut diagnostics = project_integrity_diagnostics(&project, &mut document);
-    let mut workflow = match compile(project, path) {
+    // An in-memory candidate has no project directory. Accept only the verified
+    // BReg action contracts and Transform source supplied by the planner.
+    if let Some(source) = &candidate {
+        if project.contracts.len() > 16
+            || project.contracts.values().any(|contract| {
+                !matches!(contract.product, ContractProduct::Breg)
+                    || !source.contracts.contains_key(&contract.source)
+            })
+            || project.transforms.is_empty() != source.transforms.is_none()
+            || project
+                .transforms
+                .values()
+                .any(|t| t.source != CANDIDATE_SOURCE)
+            || project
+                .workflow
+                .activities
+                .values()
+                .any(activities::Activity::uses_pack)
+            || project.workflow.acting_for.is_some()
+            || !project.workflow.calendar_triggers.is_empty()
+            || project.workflow.event_triggers.len() != 1
+            || project.operations.is_empty()
+            || project
+                .operations
+                .values()
+                .any(|operation| match operation.uses.as_str() {
+                    "external.get/v1" => operation.response_schema.is_none(),
+                    // These built-in contracts need no files from a project.
+                    "breg.read-record/v1"
+                    | "casework.submit-review-request/v1"
+                    | "messaging.submit-message/v1" => false,
+                    "breg.invoke-action/v1" => {
+                        operation.action.is_none()
+                            || operation.record.is_some()
+                            || operation.template.is_some()
+                            || operation.response_schema.is_some()
+                            || operation.interpret.is_some()
+                            || !operation.completions.is_empty()
+                    }
+                    "service.invoke-function/v1" => {
+                        operation.service_function.is_none()
+                            || operation.response_schema.is_none()
+                            || operation.interpret.is_none()
+                            || operation.action.is_some()
+                            || operation.record.is_some()
+                            || operation.template.is_some()
+                            || !operation.completions.is_empty()
+                    }
+                    _ => true,
+                })
+        {
+            return Err(CoordinatorError::new(
+                "procedure.source",
+                "Choose one event and use supported reads, office requests, conditional reminders and pinned disposition actions.",
+            )
+            .at(path, "/workflow")
+            .suggest(
+                "Choose reads with response schemas and use only the supplied Transform source and pinned BReg action contracts.",
+            ));
+        }
+    }
+    if !project.workflow.activities.is_empty() && project.workflow.process_id.is_none() {
+        return Err(positioned(
+            &document,
+            CoordinatorError::new(
+                "procedure.activity",
+                "Activity bindings need a process identifier.",
+            )
+            .at("workflow.yaml", "/workflow/activities")
+            .suggest("Set processId to the id of the process in procedure.bpmn."),
+        ));
+    }
+    let graph = procedure::graph(
+        &mut project.workflow,
+        path,
+        candidate.map(|source| source.bpmn),
+    )
+    .map_err(|error| positioned(&document, error))?;
+    let mut diagnostics = project_integrity_diagnostics(&project, &graph, &mut document);
+    let mut workflow = match compile(project, graph, path, candidate, &document) {
         Ok(workflow) => {
             if !diagnostics.is_empty() {
                 return Err(CoordinatorError::from_report(
@@ -955,10 +1170,11 @@ pub fn parse_project(path: &Path, bytes: impl AsRef<[u8]>) -> Result<(Workflow, 
             return Err(CoordinatorError::from_report(report).with_exit(exit));
         }
     };
-    workflow.references = reference_sites(&document);
+    workflow.references.extend(reference_sites(&document));
     for name in crate::read_in_force::steps_that_may_be_ambiguous(&workflow) {
         let pointer = format!(
-            "/workflow/steps/{}/input",
+            "{}/{}/input",
+            step_path(&document),
             registry_platform_yaml::escape_pointer_segment(name)
         );
         let warning = document.diagnostic_at_value(
@@ -973,30 +1189,40 @@ pub fn parse_project(path: &Path, bytes: impl AsRef<[u8]>) -> Result<(Workflow, 
     Ok((workflow, document))
 }
 
+pub(crate) fn step_path(document: &Document) -> &'static str {
+    if document.root().pointer("/workflow/bindings").is_some() {
+        "/workflow/bindings"
+    } else {
+        "/workflow/steps"
+    }
+}
+
+fn map_ids<T>(base: &str, values: &BTreeMap<LocalId, T>) -> Vec<(String, String)> {
+    values
+        .keys()
+        .map(|id| {
+            let id = id.as_str().to_owned();
+            let pointer = format!(
+                "{base}/{}",
+                registry_platform_yaml::escape_pointer_segment(&id)
+            );
+            (id, pointer)
+        })
+        .collect()
+}
+fn collisions(document: &Document, code: &str, values: &[(String, String)]) -> Vec<Diagnostic> {
+    let entries = values
+        .iter()
+        .map(|(id, pointer)| AuthoredId::at_key(id, pointer))
+        .collect::<Vec<_>>();
+    local_id_collision_diagnostics(document, code, &entries)
+}
+
 fn project_integrity_diagnostics(
     project: &CoordinatorProject,
+    graph: &procedure::Graph,
     document: &mut Document,
 ) -> Vec<Diagnostic> {
-    fn map_ids<T>(base: &str, values: &BTreeMap<LocalId, T>) -> Vec<(String, String)> {
-        values
-            .keys()
-            .map(|id| {
-                let id = id.as_str().to_owned();
-                let pointer = format!(
-                    "{base}/{}",
-                    registry_platform_yaml::escape_pointer_segment(&id)
-                );
-                (id, pointer)
-            })
-            .collect()
-    }
-    fn collisions(document: &Document, code: &str, values: &[(String, String)]) -> Vec<Diagnostic> {
-        let entries = values
-            .iter()
-            .map(|(id, pointer)| AuthoredId::at_key(id, pointer))
-            .collect::<Vec<_>>();
-        local_id_collision_diagnostics(document, code, &entries)
-    }
     fn warnings(
         document: &Document,
         code: &str,
@@ -1029,6 +1255,14 @@ fn project_integrity_diagnostics(
             map_ids("/operations", &project.operations),
         ),
         (
+            "coordinator.project.activity-id-collision",
+            map_ids("/workflow/activities", &project.workflow.activities),
+        ),
+        (
+            "coordinator.project.work-list-id-collision",
+            map_ids("/workflow/workLists", &project.workflow.work_lists),
+        ),
+        (
             "coordinator.project.calendar-trigger-id-collision",
             map_ids(
                 "/workflow/calendarTriggers",
@@ -1041,7 +1275,7 @@ fn project_integrity_diagnostics(
         ),
         (
             "coordinator.project.step-id-collision",
-            map_ids("/workflow/steps", &project.workflow.steps),
+            map_ids(step_path(document), &graph.steps),
         ),
         (
             "coordinator.project.outcome-id-collision",
@@ -1076,7 +1310,7 @@ fn project_integrity_diagnostics(
             ),
         ));
     }
-    for (id, step) in &project.workflow.steps {
+    for (id, step) in &graph.steps {
         if let AuthoredStep::Choose {
             cases, expected, ..
         } = step
@@ -1088,7 +1322,7 @@ fn project_integrity_diagnostics(
                 errors.push(document.diagnostic_at_value(
                     Severity::Error,
                     "coordinator.definition.expected-case",
-                    &format!("/workflow/steps/{}/expected", id.as_str()),
+                    &format!("{}/{}/expected", step_path(document), id.as_str()),
                     &format!(
                         "expected case {} is not declared in this step's cases",
                         expected.as_str()
@@ -1104,7 +1338,8 @@ fn project_integrity_diagnostics(
                 "coordinator.project.choose-case-id-collision",
                 &map_ids(
                     &format!(
-                        "/workflow/steps/{}/cases",
+                        "{}/{}/cases",
+                        step_path(document),
                         registry_platform_yaml::escape_pointer_segment(id.as_str())
                     ),
                     cases,
@@ -1151,16 +1386,18 @@ fn project_integrity_diagnostics(
         (
             "coordinator.project.duplicate-step-label",
             "workflow steps",
-            project
-                .workflow
+            graph
                 .steps
                 .iter()
                 .filter_map(|(id, item)| {
                     item.label().map(|label| {
-                        let pointer = format!(
-                            "/workflow/steps/{}/label",
-                            registry_platform_yaml::escape_pointer_segment(id.as_str())
-                        );
+                        let id_segment =
+                            registry_platform_yaml::escape_pointer_segment(id.as_str());
+                        let pointer = if project.workflow.procedure.is_some() {
+                            format!("/workflow/bindings/{id_segment}")
+                        } else {
+                            format!("/workflow/steps/{id_segment}/label")
+                        };
                         (id.as_str().to_owned(), label.to_owned(), pointer)
                     })
                 })
@@ -1171,7 +1408,13 @@ fn project_integrity_diagnostics(
     for (code, kind, values) in &groups {
         found_warnings.extend(warnings(document, code, kind, values));
     }
-    for warning in found_warnings {
+    for mut warning in found_warnings {
+        if project.workflow.procedure.is_some()
+            && warning.code == "coordinator.project.duplicate-step-label"
+        {
+            warning.suggested_action =
+                "Give the two bound nodes distinct names in procedure.bpmn.".into();
+        }
         document.push_warning(warning);
     }
     errors
@@ -1190,14 +1433,35 @@ fn join_alternatives(operations: &[Operation]) -> String {
     }
 }
 
-fn compile(project: CoordinatorProject, path: &Path) -> Result<Workflow> {
+fn compile(
+    project: CoordinatorProject,
+    mut graph: procedure::Graph,
+    path: &Path,
+    candidate: Option<CandidateInputs<'_>>,
+    document: &Document,
+) -> Result<Workflow> {
     let root = path.parent().unwrap_or_else(|| Path::new("."));
     let mut imported = BTreeMap::new();
     for (id, contract) in project.contracts {
-        let asset = asset_path(root, &contract.source)
-            .map_err(|error| error.at("workflow.yaml", format!("/contracts/{id}/source")))?;
-        let bytes = definition::read_bytes(&asset, 1_048_576)
-            .map_err(|error| error.at("workflow.yaml", format!("/contracts/{id}/source")))?;
+        let bytes = if let Some(supplied) = candidate {
+            supplied
+                .contracts
+                .get(&contract.source)
+                .cloned()
+                .ok_or_else(|| {
+                    CoordinatorError::new(
+                        "procedure.source",
+                        "The candidate refers to an unverified contract import.",
+                    )
+                    .at("workflow.yaml", format!("/contracts/{id}/source"))
+                    .suggest("Use only pinned BReg action contracts from the installed service.")
+                })?
+        } else {
+            let asset = asset_path(root, &contract.source)
+                .map_err(|error| error.at("workflow.yaml", format!("/contracts/{id}/source")))?;
+            definition::read_bytes(&asset, 1_048_576)
+                .map_err(|error| error.at("workflow.yaml", format!("/contracts/{id}/source")))?
+        };
         if bytes.len() > 1_048_576 {
             return Err(schema_error(
                 format!("/contracts/{id}/source"),
@@ -1210,14 +1474,20 @@ fn compile(project: CoordinatorProject, path: &Path) -> Result<Workflow> {
                 "the generated contract must be strict JSON",
             )
         })?;
-        let matches_product = match contract.product {
-            ContractProduct::Breg => {
-                crate::contracts::is_breg_record_schema(&value)
-                    || (value.get("apiVersion").and_then(Value::as_str)
-                        == Some("id.registrystack.org/formats/breg/action-contracts/v1")
-                        && value.get("kind").and_then(Value::as_str) == Some("BRegActionContracts"))
+        let is_breg_actions = value.get("apiVersion").and_then(Value::as_str)
+            == Some("id.registrystack.org/formats/breg/action-contracts/v1")
+            && value.get("kind").and_then(Value::as_str) == Some("BRegActionContracts");
+        let matches_product = if candidate.is_some() {
+            matches!(contract.product, ContractProduct::Breg) && is_breg_actions
+        } else {
+            match contract.product {
+                ContractProduct::Breg => {
+                    crate::contracts::is_breg_record_schema(&value) || is_breg_actions
+                }
+                ContractProduct::Messaging => {
+                    crate::contracts::is_messaging_template_export(&value)
+                }
             }
-            ContractProduct::Messaging => crate::contracts::is_messaging_template_export(&value),
         };
         if !matches_product {
             return Err(CoordinatorError::new(
@@ -1243,6 +1513,15 @@ fn compile(project: CoordinatorProject, path: &Path) -> Result<Workflow> {
                 "uses must name an exact versioned host catalog Operation",
             )
         })?;
+        if (uses == Operation::RequestEvidence) != operation.evidence.is_some()
+            || operation
+                .evidence
+                .as_ref()
+                .is_some_and(|question| !question.valid())
+        {
+            return Err(schema_error(format!("/operations/{id}/evidence"),
+                "select one reviewed question with two distinct subject roles only on evidence.request-and-verify/v1"));
+        }
         if let Some(action) = &operation.action {
             if uses != Operation::InvokeBregAction && !uses.takes_proposal_action() {
                 return Err(schema_error(
@@ -1444,6 +1723,7 @@ fn compile(project: CoordinatorProject, path: &Path) -> Result<Workflow> {
                 revision: String::new(),
                 interpret: None,
                 response: None,
+                evidence: operation.evidence,
                 service_function: operation.service_function.map(LocalId::into_string),
                 action: contract.action,
                 label: operation.label,
@@ -1678,7 +1958,8 @@ fn compile(project: CoordinatorProject, path: &Path) -> Result<Workflow> {
         calendar_triggers: calendar_trigger_presentation,
         event_triggers: trigger_presentation,
     };
-    for (id, step) in project.workflow.steps {
+    let reminders = procedure::resolve_reminders(graph.reminders, &operations)?;
+    for (id, step) in graph.steps {
         let id = id.into_string();
         let expected = match &step {
             AuthoredStep::Choose { expected, .. } => {
@@ -1785,8 +2066,12 @@ fn compile(project: CoordinatorProject, path: &Path) -> Result<Workflow> {
                 description,
             ),
         };
-        if label.is_some() || description.is_some() || expected.is_some() {
+        let procedure = graph.metadata.remove(&id);
+        if label.is_some() || description.is_some() || expected.is_some() || procedure.is_some() {
             let mut metadata = json!({"label":label,"description":description});
+            if let Some(procedure) = procedure {
+                metadata["procedure"] = procedure;
+            }
             if let Some(expected) = expected {
                 metadata["expected"] = json!(expected);
             }
@@ -1802,7 +2087,29 @@ fn compile(project: CoordinatorProject, path: &Path) -> Result<Workflow> {
             }
             _ => None,
         })
+        .chain(reminders.values().map(|r| {
+            (
+                r.call.connection.clone(),
+                r.call.operation.product().to_owned(),
+            )
+        }))
         .collect();
+    if project.workflow.process_id.is_some() {
+        for (id, step) in &steps {
+            if let Step::WaitFor { wait_for, .. } = step {
+                if matches!(steps.get(&wait_for.step), Some(Step::Call { call, .. }) if call.operation == Operation::SubmitReviewRequest)
+                    && !graph.completion_cutoffs.contains(id)
+                {
+                    return Err(CoordinatorError::new(
+                        "procedure.cutoff",
+                        "The officer's decision needs a completion cutoff.",
+                    )
+                    .at("workflow.yaml", format!("/workflow/bindings/{id}/cutoff"))
+                    .suggest("Set cutoff to completedAt on the wait for this review."));
+                }
+            }
+        }
+    }
     let service_deadline = match (
         project.workflow.service_deadline_seconds,
         project.workflow.on_deadline,
@@ -1820,7 +2127,7 @@ fn compile(project: CoordinatorProject, path: &Path) -> Result<Workflow> {
             .at("workflow.yaml", "onDeadline"))
         }
     };
-    Ok(Workflow {
+    let mut flow = Workflow {
         api_version: definition::API_VERSION.into(),
         kind: "Workflow".into(),
         id: project.project.id.into_string(),
@@ -1843,12 +2150,37 @@ fn compile(project: CoordinatorProject, path: &Path) -> Result<Workflow> {
         references: BTreeMap::new(),
         deadline: format!("{}s", project.workflow.deadline_seconds.get()),
         service_deadline,
-        start: project.workflow.start.into_string(),
+        start: graph.start.into_string(),
+        correction_routes: graph.corrections,
+        correction_windows: graph.correction_windows,
+        unchanged_records: graph.unchanged_records,
+        completion_cutoffs: graph.completion_cutoffs,
+        reminders,
+        follow_up: graph.follow_up,
+        deadline_follow_up: graph.deadline_follow_up,
+        observation_checks: BTreeMap::new(),
         steps,
         outcomes,
         calendar_triggers,
         event_triggers,
-    })
+    };
+    // A candidate has no directory, so its one source comes from the planner.
+    let source = |name: &str| match candidate {
+        Some(source) => source.transforms.map(str::to_owned),
+        None => {
+            let file = asset_path(root, name).ok()?;
+            let bytes = definition::read_bytes(&file, MAXIMUM_FUNCTION_SOURCE_BYTES as usize);
+            String::from_utf8(bytes.ok()?).ok()
+        }
+    };
+    activities::bind(
+        root,
+        &project.workflow.activities,
+        &mut flow,
+        document,
+        &source,
+    )?;
+    Ok(flow)
 }
 
 fn resolve_function(
@@ -1902,27 +2234,27 @@ fn reference_sites(document: &Document) -> BTreeMap<String, definition::SourceRe
             Value::Object(object) => {
                 for (name, value) in object {
                     let pointer = format!("{path}/{}", name.replace('~', "~0").replace('/', "~1"));
+                    let in_step = !schema
+                        && (path.starts_with("/workflow/steps/")
+                            || path.starts_with("/workflow/bindings/"));
                     let target = match (name.as_str(), value.as_str()) {
+                        ("procedure", Some(file)) if path == "/workflow" => {
+                            Some(format!("asset:{file}"))
+                        }
                         ("typeRef", Some(id)) if schema => Some(format!("/types/{id}")),
                         ("operationInput" | "operationOutput" | "operationRefusal", Some(id))
                             if schema =>
                         {
                             Some(format!("/operations/{id}"))
                         }
-                        ("operation", Some(id))
-                            if !schema && path.starts_with("/workflow/steps/") =>
-                        {
-                            Some(format!("/operations/{id}"))
-                        }
+                        ("operation", Some(id)) if in_step => Some(format!("/operations/{id}")),
                         ("transform" | "interpret", Some(id)) if !schema => {
                             Some(format!("/transforms/{id}"))
                         }
                         (
                             "next" | "onTimeout" | "onCancel" | "onDeclaredRefusal" | "step",
                             Some(id),
-                        ) if !schema && path.starts_with("/workflow/steps/") => {
-                            Some(format!("/workflow/steps/{id}"))
-                        }
+                        ) if in_step => Some(format!("{}/{id}", step_path(document))),
                         (_, Some(id)) if !schema && path.ends_with("/cases") => {
                             Some(format!("/workflow/steps/{id}"))
                         }
@@ -1934,9 +2266,7 @@ fn reference_sites(document: &Document) -> BTreeMap<String, definition::SourceRe
                         ("start", Some(id)) if !schema && path == "/workflow" => {
                             Some(format!("/workflow/steps/{id}"))
                         }
-                        ("outcome", Some(id))
-                            if !schema && path.starts_with("/workflow/steps/") =>
-                        {
+                        ("outcome", Some(id)) if in_step => {
                             Some(format!("/workflow/outcomes/{id}"))
                         }
                         ("contract", Some(id))
@@ -2044,7 +2374,8 @@ fn reference_sites(document: &Document) -> BTreeMap<String, definition::SourceRe
     let mut sites = BTreeMap::new();
     let root = document.to_json_value();
     walk(document, &root, "", &mut sites, false);
-    if let Some(steps) = root.pointer("/workflow/steps").and_then(Value::as_object) {
+    let steps_path = step_path(document);
+    if let Some(steps) = root.pointer(steps_path).and_then(Value::as_object) {
         for (id, step) in steps {
             let Some(reference) = step.get("completion") else {
                 continue;
@@ -2062,7 +2393,7 @@ fn reference_sites(document: &Document) -> BTreeMap<String, definition::SourceRe
             else {
                 continue;
             };
-            let pointer = format!("/workflow/steps/{id}/completion/name");
+            let pointer = format!("{steps_path}/{id}/completion/name");
             let mut source = document
                 .diagnostic_at_value(Severity::Error, "coordinator.reference", &pointer, "", "")
                 .source
@@ -2532,6 +2863,27 @@ pub(crate) fn positioned(document: &Document, error: CoordinatorError) -> Coordi
             parts.join("/")
         }
     };
+    if step_path(document) == "/workflow/bindings" {
+        // The checked step can mention an edge that exists only in BPMN.
+        // Place that finding on its owning binding, never an invented YAML key.
+        if let Some(suffix) = pointer.strip_prefix("/workflow/steps/") {
+            pointer = format!("/workflow/bindings/{suffix}");
+            while document.span_of(&pointer).is_none() {
+                let Some((parent, _)) = pointer.rsplit_once('/') else {
+                    break;
+                };
+                pointer.truncate(parent.len());
+            }
+        } else if matches!(
+            pointer.as_str(),
+            "/workflow/start"
+                | "/workflow/steps"
+                | "/workflow/onDeadline"
+                | "/workflow/serviceDeadlineSeconds"
+        ) {
+            pointer = "/workflow/procedure".into();
+        }
+    }
     let code = if error.code.starts_with("coordinator.") {
         error.code.replace('_', "-")
     } else {
@@ -2548,6 +2900,28 @@ pub(crate) fn positioned(document: &Document, error: CoordinatorError) -> Coordi
             .unwrap_or("Correct the named project member and rerun check."),
     )])
     .with_exit(exit)
+}
+
+#[cfg(feature = "schema")]
+fn maps(value: &mut Value) {
+    match value {
+        Value::Object(object) => {
+            if let Some(Value::Object(patterns)) = object.remove("patternProperties") {
+                if patterns.len() == 1 {
+                    object.insert(
+                        "additionalProperties".into(),
+                        patterns.into_values().next().unwrap(),
+                    );
+                    object
+                        .entry("propertyNames")
+                        .or_insert_with(|| json!({"$ref":"#/$defs/LocalId"}));
+                }
+            }
+            object.values_mut().for_each(maps);
+        }
+        Value::Array(items) => items.iter_mut().for_each(maps),
+        _ => {}
+    }
 }
 
 #[cfg(feature = "schema")]
@@ -2573,27 +2947,27 @@ pub fn project_schema() -> std::result::Result<String, serde_json::Error> {
             variant["properties"]["type"]["description"] = variant["description"].clone();
         }
     }
-    fn maps(value: &mut Value) {
-        match value {
-            Value::Object(object) => {
-                if let Some(Value::Object(patterns)) = object.remove("patternProperties") {
-                    if patterns.len() == 1 {
-                        object.insert(
-                            "additionalProperties".into(),
-                            patterns.into_values().next().unwrap(),
-                        );
-                        object
-                            .entry("propertyNames")
-                            .or_insert_with(|| json!({"$ref":"#/$defs/LocalId"}));
-                    }
-                }
-                object.values_mut().for_each(maps);
-            }
-            Value::Array(items) => items.iter_mut().for_each(maps),
-            _ => {}
-        }
-    }
     maps(&mut schema);
+    let workflow = &mut schema["$defs"]["AuthoredWorkflow"];
+    workflow["properties"]["procedure"]["pattern"] = json!("^procedure[.]bpmn$");
+    workflow["dependentRequired"] = json!({"activities":["processId"]});
+    workflow["if"] = json!({"required": ["procedure"]});
+    workflow["then"] = json!({
+        "description": "Route this workflow through procedure.bpmn with one binding per executable node.",
+        "required": ["bindings"],
+        "not": {"anyOf": [
+            {"required":["start"]}, {"required":["steps"]},
+            {"required":["onDeadline"]}, {"required":["serviceDeadlineSeconds"]}
+        ]}
+    });
+    workflow["else"] = json!({
+        "description": "Route this workflow through the inline steps from start.",
+        "required": ["start", "steps"],
+        "not": {"anyOf": [
+            {"required":["bindings"]}, {"required":["processId"]}, {"required":["workLists"]},
+            {"required":["deadlineFollowUp"]}, {"required":["activities"]}
+        ]}
+    });
     for (pointer, minimum, maximum) in [
         ("/properties/operations", 0, 64),
         ("/properties/transforms", 0, 128),
@@ -2601,6 +2975,7 @@ pub fn project_schema() -> std::result::Result<String, serde_json::Error> {
         ("/$defs/AuthoredWorkflow/properties/eventTriggers", 0, 16),
         ("/$defs/AuthoredWorkflow/properties/calendarTriggers", 0, 1),
         ("/$defs/AuthoredWorkflow/properties/steps", 1, 64),
+        ("/$defs/AuthoredWorkflow/properties/bindings", 1, 64),
         ("/$defs/AuthoredWorkflow/properties/outcomes", 1, 64),
     ] {
         if let Some(value) = schema.pointer_mut(pointer) {

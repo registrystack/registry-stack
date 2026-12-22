@@ -1,0 +1,125 @@
+apiVersion: id.registrystack.org/formats/coordinator/service/v1
+kind: CoordinatorService
+types:
+  assigned-visit:
+    title: Assigned sampling visit
+    type: object
+    additionalProperties: false
+    required: [application, revision, assignment, lot, visit]
+    properties:
+      application: {type: string, minLength: 1, maxLength: 64}
+      revision: {type: string, minLength: 1, maxLength: 64}
+      assignment: {type: string, minLength: 1, maxLength: 64}
+      lot: {type: string, minLength: 1, maxLength: 64}
+      visit: {type: string, minLength: 1, maxLength: 64}
+  laboratory-order:
+    title: Accepted laboratory order
+    type: object
+    additionalProperties: false
+    required: [receiptId]
+    properties:
+      receiptId: {title: Laboratory receipt, type: string, format: uuid}
+starts:
+  sampled:
+    label: Sample ready for the laboratory
+    source: field-office
+    eventType: sample-ready-v1
+    dataSchema: urn:example:field-office:sample-ready:v1
+    event:
+      type: object
+      required: [data]
+      properties:
+        data:
+          type: object
+          required: [application, revision, assignment, lot, visit]
+          properties:
+            application: {type: string, minLength: 1, maxLength: 64}
+            revision: {type: string, minLength: 1, maxLength: 64}
+            assignment: {type: string, minLength: 1, maxLength: 64}
+            lot: {type: string, minLength: 1, maxLength: 64}
+            visit: {type: string, minLength: 1, maxLength: 64}
+    input:
+      type: fields
+      fields:
+        application: {type: input, path: /data/application}
+        revision: {type: input, path: /data/revision}
+        assignment: {type: input, path: /data/assignment}
+        lot: {type: input, path: /data/lot}
+        visit: {type: input, path: /data/visit}
+    produces: assigned-visit
+operations:
+  accept-order:
+    uses: service.invoke-function/v1
+    connection: laboratory-orders
+    serviceFunction: accept-order
+  read-report:
+    uses: external.get/v1
+    connection: laboratory-reports
+    path: reports
+    responseSchema:
+      type: object
+      required: [status, body]
+      additionalProperties: false
+      properties:
+        status: {type: integer, const: 200}
+        body:
+          type: object
+          additionalProperties: false
+          required: [receiptId, application, revision, assignment, lot, visit, state]
+          if: {properties: {state: {const: recorded}}}
+          then: {required: [cleaning, germination]}
+          properties:
+            receiptId: {type: string, format: uuid}
+            application: {type: string, minLength: 1, maxLength: 64}
+            revision: {type: string, minLength: 1, maxLength: 64}
+            assignment: {type: string, minLength: 1, maxLength: 64}
+            lot: {type: string, minLength: 1, maxLength: 64}
+            visit: {type: string, minLength: 1, maxLength: 64}
+            state: {type: string, enum: [pending, recorded]}
+            cleaning: {type: string, enum: [passed, failed]}
+            germination: {type: string, enum: [passed, failed]}
+    completions:
+      report:
+        type: bounded-poll
+        intervalSeconds: 21600
+        pendingResult: pending
+offers:
+  order:
+    label: Order the laboratory test
+    kind: action
+    operation: accept-order
+    inputs: {visit: assigned-visit}
+    function:
+      type: order
+      request:
+        application: {slot: visit, field: application}
+        revision: {slot: visit, field: revision}
+        assignment: {slot: visit, field: assignment}
+        lot: {slot: visit, field: lot}
+        visit: {slot: visit, field: visit}
+      receipt: laboratory-order
+      refusals: [order-refused]
+  report:
+    label: Check the laboratory report
+    kind: check-report
+    operation: read-report
+    inputs: {order: laboratory-order, visit: assigned-visit}
+    query:
+      receiptId: {slot: order, field: receiptId}
+      application: {slot: visit, field: application}
+      revision: {slot: visit, field: revision}
+      assignment: {slot: visit, field: assignment}
+      lot: {slot: visit, field: lot}
+      visit: {slot: visit, field: visit}
+    decision: /body/state
+    classification:
+      onResult: recorded
+      observations:
+        cleaning: {label: Cleaning, path: /body/cleaning, codes: {passed: passed, failed: failed}}
+        germination: {label: Germination, path: /body/germination, codes: {passed: passed, failed: failed}}
+      findings: [met, not-met]
+      rows:
+        - {when: {cleaning: passed, germination: passed}, finding: met}
+        - {when: {cleaning: passed, germination: failed}, finding: not-met}
+        - {when: {cleaning: failed, germination: passed}, finding: not-met}
+        - {when: {cleaning: failed, germination: failed}, finding: not-met}

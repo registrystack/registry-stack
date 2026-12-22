@@ -59,6 +59,36 @@ pub struct WorkflowDeploymentConfig {
         schemars(with = "registry_platform_yaml::UniqueList<LocalId>", length(max = 64))
     )]
     pub recovery_profiles: Vec<LocalId>,
+    /// Policy to office profile. Each profile must inspect this workflow and
+    /// must be independent of its technical recovery profiles.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(extend(
+            "maxProperties" = 64,
+            "propertyNames" = {"$ref": "#/$defs/LocalId"}
+        ))
+    )]
+    pub late_decision_policies: BTreeMap<LocalId, LateDecisionPolicy>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LateDecisionPolicy {
+    /// The office profile authorised to continue a review or record an exception.
+    pub profile: LocalId,
+    /// The reviewed execution revision, including the disclosure and both Action paths.
+    pub workflow_revision: registry_platform_yaml::Digest,
+    /// The office retains separate evidence of notice to the applicant.
+    pub notice: NoticeEvidence,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "kebab-case")]
+pub enum NoticeEvidence {
+    OfficeReceipt,
 }
 
 fn unique_profile_ids<'de, D: serde::Deserializer<'de>>(
@@ -517,6 +547,14 @@ impl DeploymentConfig {
                     "list each package directory once; one package serves one workflow",
                 ));
             }
+            if entry.late_decision_policies.len() > 64
+                || entry.late_decision_policies.values().any(|p| {
+                    !entry.operator_profiles.contains(&p.profile)
+                        || entry.recovery_profiles.contains(&p.profile)
+                })
+            {
+                errors.push(config_fail(&format!("{field}.lateDecisionPolicies"), "Bind up to sixty-four policies to workflow operators who do not have workflow recovery rights."));
+            }
             for (list_name, list) in [
                 ("startingProfiles", &entry.starting_profiles),
                 ("operatorProfiles", &entry.operator_profiles),
@@ -710,6 +748,7 @@ impl Workflows {
     }
     /// Every workflow's workflow must bind to configured connections.
     pub fn validate(&self, runtime: &RuntimeConfig) -> Result<()> {
+        runtime.validate_evidence_targets()?;
         for package in self.packages.values() {
             runtime.validate_workflow(&package.definition.workflow)?;
         }
@@ -760,6 +799,41 @@ pub fn workflows_digest(config: &DeploymentConfig) -> Result<String> {
         .ok_or_else(|| fail("pin every package digest under deployment.workflows"))?;
     Ok(set_digest(digests))
 }
+/// A replacement may drop reminders for new runs. The registered operator
+/// lists must still be usable for the earlier procedure's outstanding work.
+pub(crate) fn check_work_access(
+    definition: &crate::definition::Definition,
+    entry: &WorkflowDeploymentConfig,
+) -> Result<()> {
+    let flow = &definition.workflow;
+    for policy in flow
+        .follow_up
+        .values()
+        .filter_map(|work| work.late_decision.as_ref())
+    {
+        if !entry.late_decision_policies.iter().any(|(id, grant)| {
+            id.as_str() == policy.policy
+                && grant.workflow_revision.as_str() == definition.digest
+                && entry.operator_profiles.contains(&grant.profile)
+                && !entry.recovery_profiles.contains(&grant.profile)
+        }) {
+            return Err(config_fail(
+                &format!("/deployment/workflows/{}/lateDecisionPolicies", flow.id),
+                "Bind the late decision policy to a dedicated office operator, the reviewed workflow revision and an office notice receipt.",
+            ));
+        }
+    }
+    if (!flow.follow_up.is_empty()
+        || flow.deadline_follow_up.is_some()
+        || !flow.reminders.is_empty())
+        && (entry.operator_profiles.is_empty() || entry.recovery_profiles.is_empty())
+    {
+        return Err(config_fail(&format!("/deployment/workflows/{}/recoveryProfiles",flow.id),
+            "Configure workflow operatorProfiles to monitor outstanding work and recoveryProfiles to check receipts and record office resolutions."));
+    }
+    Ok(())
+}
+
 /// Verify every pinned package and confirm its workflow id matches its
 /// `deployment.workflows` map key. Snapshot restore already requires `LocalId`.
 pub fn load_workflows(config: &DeploymentConfig) -> Result<Workflows> {
@@ -787,6 +861,7 @@ pub fn load_workflows(config: &DeploymentConfig) -> Result<Workflows> {
                 "Key this entry under deployment.workflows.{workflow}, or point deployment.workflows.{key}.package at the package for `{key}`."
             )));
         }
+        check_work_access(&package.definition, entry)?;
         packages.insert(workflow, Arc::new(package));
     }
     let digest = set_digest(packages.values().map(|package| package.digest.as_str()));
@@ -795,6 +870,7 @@ pub fn load_workflows(config: &DeploymentConfig) -> Result<Workflows> {
 /// Write a checked project as a package into a new directory. A project
 /// with a fixtures directory is packaged only when every fixture passes.
 pub fn package(project: &Path, output: &Path) -> Result<String> {
+    let read = crate::project_read::ProjectRead::start(project, false)?;
     let (definition, workflow) = Definition::load_project(project)?;
     let root = project.canonicalize().map_err(|_| {
         CoordinatorError::from_diagnostics(&[crate::project_check::unreadable(project)])
@@ -823,6 +899,10 @@ pub fn package(project: &Path, output: &Path) -> Result<String> {
                 crate::project_check::unreadable(&fixtures),
             ]));
         }
+    }
+    if workflow.root().pointer("/authoring").is_some() {
+        crate::authoring::planner::installation_check::verify_companions(project)?;
+        read.finish()?;
     }
     let files = BTreeMap::from([(
         "definition.json".into(),
@@ -1090,14 +1170,22 @@ fn tls(
             .map_err(|_| fail("install database TLS roots"))
     }
 }
-/// The activation migration ledger records the one protected state schema version.
 const SCHEMA_VERSION: i64 = crate::store::SCHEMA_VERSION as i64;
+const KNOWN_VERSIONS: &[i64] = &[SCHEMA_VERSION];
 
-/// The DDL of the activation migration ledger and activation history, run
-/// with the namespace as the search path. Pinned with the protected state
-/// schema it records.
-pub(crate) fn activation_ledger_statements() -> String {
-    format!("CREATE TABLE IF NOT EXISTS coordinator_migrations(version bigint PRIMARY KEY); INSERT INTO coordinator_migrations VALUES({SCHEMA_VERSION}) ON CONFLICT DO NOTHING; CREATE TABLE IF NOT EXISTS coordinator_activations(activation_id uuid PRIMARY KEY,apply_order bigint UNIQUE NOT NULL,package_digest text NOT NULL,predecessor_package_digest text,database_id text NOT NULL,plan_kind text NOT NULL,applied_at timestamptz NOT NULL,operator_reference_hash text,backup_references text[] NOT NULL,role_mode text NOT NULL,runtime_role text NOT NULL,posture text NOT NULL CHECK(posture IN ('development','production'))); DO $$ BEGIN IF NOT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='coordinator_activations' AND column_name='posture') THEN ALTER TABLE coordinator_activations ADD COLUMN posture text NOT NULL DEFAULT 'production' CHECK(posture IN ('development','production')); END IF; END $$")
+/// Only a fresh namespace receives a ledger. Reapplying a package must never
+/// reconstruct missing activation history or fill gaps in a damaged ledger.
+pub(crate) fn activation_ledger_statements(namespace: &str) -> String {
+    format!(
+        "CREATE TABLE {namespace}.coordinator_migrations(version bigint PRIMARY KEY);
+         INSERT INTO {namespace}.coordinator_migrations VALUES({SCHEMA_VERSION});
+         CREATE TABLE {namespace}.coordinator_activations(
+            activation_id uuid PRIMARY KEY, apply_order bigint UNIQUE NOT NULL,
+            package_digest text NOT NULL, predecessor_package_digest text,
+            database_id text NOT NULL, plan_kind text NOT NULL, applied_at timestamptz NOT NULL,
+            operator_reference_hash text, backup_references text[] NOT NULL, role_mode text NOT NULL,
+            runtime_role text NOT NULL, posture text NOT NULL CHECK(posture IN ('development','production')))"
+    )
 }
 
 fn layout() -> Result<Layout> {
@@ -1117,6 +1205,7 @@ fn extras(namespace: &str) -> Vec<String> {
         "admission_lock",
         "calendar_cursors",
         "completion_waits",
+        "run_work",
     ]
     .into_iter()
     .map(|s| format!("{namespace}.{s}"))
@@ -1164,7 +1253,22 @@ fn activation_or_fail(error: activation::Error, action: &str) -> CoordinatorErro
 }
 
 async fn check_control_role(client: &impl tokio_postgres::GenericClient, role: &str) -> Result<()> {
-    let row=client.query_one("SELECT has_table_privilege($1,'control','SELECT'),has_table_privilege($1,'control','INSERT,DELETE,TRUNCATE') OR has_column_privilege($1,'control','id','UPDATE') OR has_column_privilege($1,'control','database_id','UPDATE') OR has_column_privilege($1,'control','schema_version','UPDATE') OR has_column_privilege($1,'control','active_flows_digest','UPDATE') OR has_column_privilege($1,'control','active_flows','UPDATE') OR has_column_privilege($1,'control','admission_key_commitment','UPDATE') OR has_column_privilege($1,'control','state_key_commitments','UPDATE'),has_column_privilege($1,'control','restore_hold','UPDATE') AND has_column_privilege($1,'control','admissions_hold','UPDATE')",&[&role]).await.map_err(|error|pg_or_fail(error,"restore the narrow runtime control grants"))?;
+    let row = client
+        .query_one(
+            "SELECT has_table_privilege($1,'control','SELECT'),
+                    has_table_privilege($1,'control','INSERT,DELETE,TRUNCATE')
+                    OR EXISTS (
+                        SELECT 1 FROM pg_attribute
+                        WHERE attrelid='control'::regclass AND attnum>0 AND NOT attisdropped
+                          AND attname NOT IN ('restore_hold','admissions_hold')
+                          AND has_column_privilege($1,'control',attname,'UPDATE')
+                    ),
+                    has_column_privilege($1,'control','restore_hold','UPDATE')
+                    AND has_column_privilege($1,'control','admissions_hold','UPDATE')",
+            &[&role],
+        )
+        .await
+        .map_err(|error| pg_or_fail(error, "restore the narrow runtime control grants"))?;
     if !row.get::<_, bool>(0) || row.get::<_, bool>(1) || !row.get::<_, bool>(2) {
         return Err(fail("runtime may update recovery hold columns only; remove immutable control write authority"));
     }
@@ -1190,29 +1294,66 @@ pub async fn check(
     runtime: &RuntimeConfig,
     digest: &str,
 ) -> Result<activation::Activation> {
-    check_deployment(store, runtime, digest, false).await
+    check_deployment(store, runtime, digest, Check::Runtime).await
+}
+
+#[derive(PartialEq)]
+enum Check {
+    Runtime,
+    Startup,
+    Status,
+}
+
+pub(crate) async fn check_startup(
+    store: &Store,
+    runtime: &RuntimeConfig,
+    digest: &str,
+) -> Result<()> {
+    check_deployment(store, runtime, digest, Check::Startup).await?;
+    Ok(())
+}
+
+// An unchanged reapply still advances the activation ID. Read the ledger
+// and its control record from one committed view without blocking apply.
+async fn activation_snapshot(
+    client: &mut tokio_postgres::Client,
+) -> Result<tokio_postgres::Transaction<'_>> {
+    client
+        .build_transaction()
+        .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead)
+        .read_only(true)
+        .start()
+        .await
+        .map_err(|error| pg_or_fail(error, "restore access to the deployment database"))
 }
 
 async fn check_deployment(
     store: &Store,
     runtime: &RuntimeConfig,
     digest: &str,
-    observe_posture: bool,
+    check: Check,
 ) -> Result<activation::Activation> {
     let d = config(runtime)?;
     // Unreachable is not refused: the service waits this out and checks again.
-    let client = store.client().await.map_err(|_| store_unavailable())?;
+    let mut connection = store.client().await.map_err(|_| store_unavailable())?;
+    let client = activation_snapshot(&mut connection).await?;
     let l = layout()?;
+    if !store.namespace_exists(&client).await? {
+        return Err(fail(
+            "apply the deployment to the configured namespace before serving",
+        ));
+    }
+    current_ledger(&client, &l).await?;
     let checked =
-        activation::check_active_package(&*client, &l, &d.database_id, digest, runtime.posture())
+        activation::check_active_package(&client, &l, &d.database_id, digest, runtime.posture())
             .await;
     let active = match checked {
         Ok(active) => active,
         Err(activation::ActivePackageError::PostureMismatch { recorded, declared }) => {
-            if !observe_posture {
+            if check != Check::Status {
                 return Err(posture_mismatch(recorded, declared).expect("the postures differ"));
             }
-            activation::check_active_package(&*client, &l, &d.database_id, digest, recorded)
+            activation::check_active_package(&client, &l, &d.database_id, digest, recorded)
                 .await
                 .map_err(|error| match error {
                     activation::ActivePackageError::Activation(err) => {
@@ -1222,24 +1363,27 @@ async fn check_deployment(
                 })?
         }
         Err(activation::ActivePackageError::Activation(err)) => {
-            return Err(activation_or_fail(
-                err,
-                "run coordinatorctl plan/apply with the correct database identity and packages, then restart every service",
-            ));
+            return Err(activation_or_fail(err, RESTORE_HISTORY));
         }
-        Err(_) => {
+        Err(activation::ActivePackageError::NotActivated) => return Err(fail(RESTORE_HISTORY)),
+        Err(
+            activation::ActivePackageError::PackageNotActive { .. }
+            | activation::ActivePackageError::DatabaseIdMismatch,
+        ) => {
+            // A lost replacement can look like an unapplied package. Do not
+            // recommend apply until the installation itself is consistent.
+            let recorded = verified_activation(&client, &l).await?;
+            active_workflows(&client, &runtime.namespace, &recorded).await?;
             return Err(fail(
                 "run coordinatorctl plan/apply with the correct database identity and packages, then restart every service",
             ));
         }
     };
-    let schema = activation::schema_state(&*client, &l, &[SCHEMA_VERSION])
-        .await
-        .map_err(|error| activation_or_fail(error, "restore the migration ledger"))?;
-    if schema.applied != [SCHEMA_VERSION] || !schema.pending.is_empty() {
-        return Err(fail("apply the supported schema version before serving"));
+    if check != Check::Runtime && verified_activation(&client, &l).await? != active {
+        return Err(fail(RESTORE_HISTORY));
     }
-    let role = activation::observe_role(&*client, &l, None, &extras(&runtime.namespace))
+    active_workflows(&client, &runtime.namespace, &active).await?;
+    let role = activation::observe_role(&client, &l, None, &extras(&runtime.namespace))
         .await
         .map_err(|error| activation_or_fail(error, "restore runtime grants"))?
         .ok_or_else(|| fail("restore runtime role"))?;
@@ -1258,7 +1402,7 @@ async fn check_deployment(
             "use database.runtimeUrlRef for the configured runtimeRole and apply that same role to the activation ledger",
         ));
     }
-    check_control_role(&*client, &current).await?;
+    check_control_role(&client, &current).await?;
     // Worker transactions verify the same custody but can only report that
     // durable state is unavailable, so the check names a custody mismatch.
     let custody = client
@@ -1277,6 +1421,7 @@ async fn check_deployment(
         &custody.get::<_, serde_json::Value>(2),
         false,
     )?;
+    client.commit().await.map_err(|_| store_unavailable())?;
     Ok(active)
 }
 /// Check retained runnable/recoverable bindings before normal serving, and
@@ -1299,7 +1444,7 @@ pub async fn check_status(
     runtime: &RuntimeConfig,
     digest: &str,
 ) -> Result<(activation::Activation, Vec<HeldRun>, Vec<Diagnostic>)> {
-    let active = check_deployment(store, runtime, digest, true).await?;
+    let active = check_deployment(store, runtime, digest, Check::Status).await?;
     let held = store.observe_runtime_bindings(runtime).await?;
     let findings = posture_mismatch(active.posture, runtime.posture())
         .map(|error| {
@@ -1408,34 +1553,139 @@ fn workflow_changes(
     changes.sort_by(|a, b| a.workflow.cmp(&b.workflow));
     Ok(changes)
 }
-/// The workflows the control row records as active, or none before the first apply.
+pub(crate) const UNSUPPORTED_LAYOUT: &str =
+    "Another version created this namespace, and there is no upgrade in place. Finish its open cases with that version first, then choose an unused namespace. If the installation is damaged instead, restore the complete backup.";
+
+async fn current_ledger(
+    client: &impl tokio_postgres::GenericClient,
+    layout: &Layout,
+) -> Result<activation::SchemaState> {
+    let schema = activation::schema_state(client, layout, KNOWN_VERSIONS)
+        .await
+        .map_err(|error| activation_or_fail(error, "restore the migration ledger"))?;
+    if schema.applied != KNOWN_VERSIONS {
+        return Err(fail(UNSUPPORTED_LAYOUT));
+    }
+    Ok(schema)
+}
+
+const RESTORE_HISTORY: &str =
+    "Check the database and namespace. Restore the complete installation if the activation history is missing or inconsistent.";
+
+/// Check the full chain at activation, startup and operator inspection.
+/// Routine worker and request checks need only the protected current record.
+async fn verified_activation(
+    client: &impl tokio_postgres::GenericClient,
+    layout: &Layout,
+) -> Result<activation::Activation> {
+    let mut history = activation::activation_history(client, layout)
+        .await
+        .map_err(|error| activation_or_fail(error, RESTORE_HISTORY))?;
+    let mut previous = None;
+    for (index, entry) in history.iter().enumerate() {
+        let kind = if index == 0 {
+            activation::PlanKind::Initial
+        } else {
+            activation::PlanKind::Successor
+        };
+        if entry.apply_order != index as i64 + 1
+            || entry.plan_kind != kind
+            || entry.predecessor_package_digest.as_ref() != previous
+            || entry.database_id != history[0].database_id
+        {
+            return Err(fail(RESTORE_HISTORY));
+        }
+        previous = Some(&entry.package_digest);
+    }
+    history.pop().ok_or_else(|| fail(RESTORE_HISTORY))
+}
+
+/// The public package-set digest intentionally omits workflow names and
+/// does not change on reapply. Bind both to the recorded activation here.
+fn activation_digest(active: &activation::Activation, flows: &BTreeMap<String, String>) -> String {
+    let bytes = serde_json::to_vec(&(active.activation_id, active.apply_order, flows))
+        .expect("an activation ID, order and workflow pins encode as JSON");
+    registry_platform_config::sha256_uri(&bytes)
+}
+
+/// Compare the ledger with the work already active. The proposed package
+/// may intentionally be a replacement or a rollback.
 async fn active_workflows(
     client: &impl tokio_postgres::GenericClient,
     namespace: &str,
+    active: &activation::Activation,
 ) -> Result<BTreeMap<String, String>> {
-    let exists: bool = client
+    // Read posture directly. The shared ledger reader can also read layouts
+    // without this column, but Coordinator requires the recorded posture.
+    let row = client
         .query_one(
-            "SELECT to_regclass($1) IS NOT NULL",
-            &[&format!("{namespace}.control")],
+            &format!(
+                "SELECT c.schema_version, c.database_id, c.active_flows_digest, c.active_flows,
+                        c.activation_digest
+                 FROM {namespace}.control c JOIN {namespace}.coordinator_activations a
+                   ON a.activation_id=$1 WHERE c.id AND a.posture IS NOT NULL"
+            ),
+            &[&active.activation_id],
         )
         .await
-        .map_err(|_| fail("restore database connectivity"))?
-        .get(0);
-    if !exists {
-        return Ok(BTreeMap::new());
+        .map_err(|error| pg_or_fail(error, "restore the control row and activation history"))?;
+    if row.try_get::<_, i32>(0).ok() != Some(crate::store::SCHEMA_VERSION) {
+        return Err(fail(UNSUPPORTED_LAYOUT));
     }
-    let Some(row) = client
-        .query_opt(
-            &format!("SELECT active_flows FROM {namespace}.control WHERE id"),
-            &[],
-        )
-        .await
-        .map_err(|_| fail("restore the active workflow record"))?
-    else {
-        return Ok(BTreeMap::new());
-    };
-    serde_json::from_value(row.get::<_, serde_json::Value>(0))
-        .map_err(|_| fail("restore the active workflow record"))
+    let flows: BTreeMap<String, String> = row
+        .try_get::<_, serde_json::Value>(3)
+        .ok()
+        .and_then(|value| serde_json::from_value(value).ok())
+        .ok_or_else(|| fail("restore the active workflow record"))?;
+    if row.try_get::<_, &str>(1).ok() != Some(active.database_id.as_str())
+        || row.try_get::<_, &str>(2).ok() != Some(active.package_digest.as_str())
+        || set_digest(flows.values().map(String::as_str)) != active.package_digest
+    {
+        return Err(fail(
+            "restore the activation ledger and the correct database identity and packages",
+        ));
+    }
+    if row.try_get::<_, &str>(4).ok() != Some(activation_digest(active, &flows).as_str()) {
+        return Err(fail(RESTORE_HISTORY));
+    }
+    Ok(flows)
+}
+
+struct Installation {
+    active: Option<activation::Activation>,
+    workflows: BTreeMap<String, String>,
+    schema: activation::SchemaState,
+}
+
+/// An empty or missing ledger in an existing namespace means lost history.
+/// Only an absent namespace can be the target of an initial activation.
+async fn installation(
+    store: &Store,
+    client: &impl tokio_postgres::GenericClient,
+    runtime: &RuntimeConfig,
+    layout: &Layout,
+) -> Result<Installation> {
+    if !store.namespace_exists(client).await? {
+        return Ok(Installation {
+            active: None,
+            workflows: BTreeMap::new(),
+            schema: activation::SchemaState {
+                applied: Vec::new(),
+                pending: KNOWN_VERSIONS.to_vec(),
+            },
+        });
+    }
+    let schema = current_ledger(client, layout).await?;
+    let active = verified_activation(client, layout).await?;
+    if let Some(error) = posture_mismatch(active.posture, runtime.posture()) {
+        return Err(error);
+    }
+    let workflows = active_workflows(client, &runtime.namespace, &active).await?;
+    Ok(Installation {
+        active: Some(active),
+        workflows,
+        schema,
+    })
 }
 /// Refuse to retire a workflow while any of its runs could still act or needs review.
 async fn check_removals(
@@ -1448,10 +1698,10 @@ async fn check_removals(
         if live > 0 {
             return Err(CoordinatorError::new(
                 "deployment.workflow-live-runs",
-                "a workflow with runs that are not terminal cannot be removed",
+                "a workflow with unsettled runs or outstanding work cannot be removed",
             )
             .suggest(format!(
-                "workflow {} has {live} runs that are not terminal; let them settle or cancel them, or keep its package listed",
+                "workflow {} has {live} dependent runs. Check outstanding handovers and receipts, or keep its package listed.",
                 change.workflow
             )));
         }
@@ -1466,29 +1716,20 @@ pub async fn plan(
 ) -> Result<serde_json::Value> {
     let d = config(runtime)?;
     workflows.validate(runtime)?;
-    let client = store
+    let mut client = store
         .client()
         .await
         .map_err(|_| fail("restore database connectivity"))?;
     let l = layout()?;
-    let active = activation::active_activation(&*client, &l)
-        .await
-        .map_err(|_| fail("restore the activation ledger"))?;
-    if let Some(error) = active
-        .as_ref()
-        .and_then(|active| posture_mismatch(active.posture, runtime.posture()))
-    {
-        return Err(error);
-    }
-    let schema = activation::schema_state(&*client, &l, &[SCHEMA_VERSION])
-        .await
-        .map_err(|_| fail("restore the migration ledger"))?;
-    let changes = workflow_changes(
-        workflows,
-        &active_workflows(&*client, &runtime.namespace).await?,
-        remove,
-    )?;
-    check_removals(store, &*client, &changes).await?;
+    let snapshot = activation_snapshot(&mut client).await?;
+    let Installation {
+        active,
+        workflows: installed,
+        schema,
+    } = installation(store, &snapshot, runtime, &l).await?;
+    let changes = workflow_changes(workflows, &installed, remove)?;
+    check_removals(store, &snapshot, &changes).await?;
+    snapshot.commit().await.map_err(|_| store_unavailable())?;
     // Runs this version would hold are observed as `deployment-status`
     // observes them, which needs the current schema and the listed workflows
     // to be the active ones. Any other plan already needs a person.
@@ -1799,7 +2040,20 @@ async fn apply_with_initial_guard(
     .await
     .map_err(|_| fail("restore activation locking"))?;
     let l = layout()?;
-    store.migrate_in(&tx).await?;
+    let installed = installation(store, &tx, runtime, &l).await?;
+    if initial_only && installed.active.is_some() {
+        return Err(fail(
+            "Inspect coordinatorctl deployment-status. Initial-only apply requires a database without an activation.",
+        ));
+    }
+    if installed
+        .active
+        .as_ref()
+        .is_some_and(|a| a.database_id != d.database_id)
+    {
+        return Err(fail("use the deployment's recorded database identity"));
+    }
+    store.initialize_in(&tx).await?;
     tx.batch_execute(&format!(
         "SET LOCAL search_path TO {},pg_catalog",
         runtime.namespace
@@ -1813,34 +2067,7 @@ async fn apply_with_initial_guard(
     {
         return Err(fail("remove default TRIGGER grants to the runtime role"));
     }
-    tx.batch_execute(&activation_ledger_statements())
-        .await
-        .map_err(|_| fail("restore activation schema"))?;
-    let prior = activation::active_activation(&tx, &l)
-        .await
-        .map_err(|_| fail("restore ledger"))?;
-    if initial_only && prior.is_some() {
-        return Err(fail(
-            "Inspect coordinatorctl deployment-status. Initial-only apply requires a database without an activation.",
-        ));
-    }
-    if let Some(error) = prior
-        .as_ref()
-        .and_then(|active| posture_mismatch(active.posture, runtime.posture()))
-    {
-        return Err(error);
-    }
-    if prior
-        .as_ref()
-        .is_some_and(|a| a.database_id != d.database_id)
-    {
-        return Err(fail("use the deployment's recorded database identity"));
-    }
-    let changes = workflow_changes(
-        workflows,
-        &active_workflows(&tx, &runtime.namespace).await?,
-        remove,
-    )?;
+    let changes = workflow_changes(workflows, &installed.workflows, remove)?;
     store.check_live_bindings(&tx, runtime).await?;
     check_removals(store, &tx, &changes).await?;
     activation::grant_runtime_role(&tx, &l, &d.runtime_role, &extras(&runtime.namespace))
@@ -1871,11 +2098,13 @@ async fn apply_with_initial_guard(
     let active = activation::append_activation(&tx, &l, &request)
         .await
         .map_err(|_| fail("restore activation ledger"))?;
-    let active_workflows = serde_json::to_value(workflows.package_digests())
-        .map_err(|_| fail("encode the active workflow record"))?;
+    let pins = workflows.package_digests();
+    let recorded = activation_digest(&active, &pins);
+    let active_workflows =
+        serde_json::to_value(pins).map_err(|_| fail("encode the active workflow record"))?;
     tx.execute(
-        "UPDATE control SET active_flows_digest=$1,active_flows=$2 WHERE id",
-        &[&workflows.digest(), &active_workflows],
+        "UPDATE control SET active_flows_digest=$1, active_flows=$2, activation_digest=$3 WHERE id",
+        &[&workflows.digest(), &active_workflows, &recorded],
     )
     .await
     .map_err(|_| fail("restore active workflow control identity"))?;

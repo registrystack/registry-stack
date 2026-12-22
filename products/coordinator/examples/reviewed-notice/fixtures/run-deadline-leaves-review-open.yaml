@@ -1,0 +1,76 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/coordinator/fixture/fixture.v1.schema.json
+apiVersion: id.registrystack.org/formats/coordinator/fixture/v1
+kind: CoordinatorFixture
+id: run-deadline-leaves-review-open
+admittedAt: '2026-10-12T09:00:00Z'
+input:
+  applicationId: 00000000-0000-4000-8000-000000000001
+  applicationRevision: '3'
+  applicationDigest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+replies:
+  read-for-review:
+  - type: success
+    value:
+      '@context': https://id.registrystack.org/contexts/registry-record/v1
+      data:
+        recordId: 00000000-0000-4000-8000-000000000001
+        revisionId: '3'
+        domainData:
+          applicantName: Amina Example
+          benefitProgram: housing-support
+          requestedAmount: 1200
+          email: person@example.invalid
+          noticeAllowed: true
+      meta:
+        registryId: coordinator-source
+        datasetId: synthetic-applications
+        recordTypeId: application
+  submit-review:
+  - type: success
+    value:
+      requestId: 00000000-0000-4000-8000-000000000010
+      subject:
+        source: applications
+        type: application
+        id: 00000000-0000-4000-8000-000000000001
+        version: '3'
+        digest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+      policy:
+        id: application-review
+        version: '1'
+        digest: sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+      submissionDigest: sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+waits:
+  await-review:
+    type: event
+    at: '2026-11-11T09:00:00Z'
+    finalReadAt: '2026-11-11T09:00:00Z'
+    value:
+      resultId: 00000000-0000-4000-8000-000000000011
+      requestId: 00000000-0000-4000-8000-000000000010
+      subject:
+        source: applications
+        type: application
+        id: 00000000-0000-4000-8000-000000000001
+        version: '3'
+        digest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+      policy:
+        id: application-review
+        version: '1'
+        digest: sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+      submissionDigest: sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+      status: approved
+      outcome: approved
+      completedAt: '2026-10-26T08:59:59Z'
+      availableUntil: '2026-11-25T09:00:00Z'
+expect:
+  workflowElapsedSeconds: 2592000
+  followUp: review
+  path:
+  - read-for-review
+  - verify-review-subject
+  - submit-review
+  - await-review
+  state: deadline-exceeded
+  outcome:
+    type: none

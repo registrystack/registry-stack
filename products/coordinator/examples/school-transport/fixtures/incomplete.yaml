@@ -1,0 +1,23 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/coordinator/fixture/fixture.v1.schema.json
+apiVersion: id.registrystack.org/formats/coordinator/fixture/v1
+kind: CoordinatorFixture
+id: incomplete
+admittedAt: "2026-10-14T00:00:00Z"
+input: {application: application-21}
+replies:
+  read-selection:
+    - type: success
+      value:
+        status: 200
+        body:
+          application: application-21
+          revision: "5"
+          state: incomplete
+expect:
+  path:
+    - read-selection
+    - selection-state
+    - selection-incomplete
+  state: completed
+  outcome: {type: named, value: selection-incomplete}
+  followUp: transport

@@ -123,14 +123,25 @@ const OUTPUT_ACTION: &str =
 
 #[test]
 fn scenarios_that_fit_both_contracts_pass() {
-    let reports = tested(vec![case("fits", json!("a-1"), record(json!("v-1")))]).unwrap();
+    let reports = tested(vec![case("fits", json!("r-1"), record(json!("v-1")))]).unwrap();
     assert_eq!(reports[0].output, Some(json!({"record": "r-1"})));
+}
+
+#[test]
+fn a_well_formed_record_for_another_application_is_refused() {
+    let finding = checked(vec![case(
+        "wrong-record",
+        json!("a-1"),
+        record(json!("v-1")),
+    )]);
+    assert_eq!(finding["code"], "coordinator.scenario.reply");
+    assert_eq!(finding["path"], "/replies/read/0");
 }
 
 #[test]
 fn a_computed_call_input_outside_the_operation_input_is_refused() {
     let error = tested(vec![
-        case("fits", json!("a-1"), record(json!("v-1"))),
+        case("fits", json!("r-1"), record(json!("v-1"))),
         case("number", json!(7), record(json!("v-1"))),
     ])
     .err()
@@ -154,7 +165,7 @@ fn a_computed_call_input_outside_the_operation_input_is_refused() {
 #[test]
 fn a_synthetic_success_outside_the_operation_output_is_refused() {
     let error = tested(vec![
-        case("fits", json!("a-1"), record(json!("v-1"))),
+        case("fits", json!("r-1"), record(json!("v-1"))),
         case("number", json!("a-1"), record(json!(7))),
     ])
     .err()

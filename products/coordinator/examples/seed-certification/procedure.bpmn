@@ -1,0 +1,406 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:di="http://www.omg.org/spec/DD/20100524/DI" xmlns:dc="http://www.omg.org/spec/DD/20100524/DC" xmlns:rs="https://id.registrystack.org/formats/coordinator/procedure/v1" targetNamespace="https://id.registrystack.org/formats/coordinator/procedure/v1">
+  <bpmn:message id="read-inspection.report" name="Inspection report"/>
+  <bpmn:message id="read-assignment.report" name="Lot assignment report"/>
+  <bpmn:message id="read-laboratory.report" name="Laboratory report"/>
+  <bpmn:message id="read-review.report" name="Review report"/>
+  <bpmn:message id="read-decision.report" name="Certification decision report"/>
+  <bpmn:process id="SeedCertification" isExecutable="true">
+    <bpmn:startEvent id="Start"><bpmn:outgoing>Flow_1</bpmn:outgoing></bpmn:startEvent>
+    <bpmn:serviceTask id="read-inspection" name="Read the inspection report" rs:responsible="Reports service" rs:subject="Application revision" rs:disclosure="Report status and the recorded inspection finding"><bpmn:incoming>Flow_1</bpmn:incoming><bpmn:outgoing>Flow_2</bpmn:outgoing></bpmn:serviceTask>
+    <bpmn:subProcess id="await-inspection" name="Record the field visit and finding" rs:responsible="Field inspector" rs:subject="Application revision" rs:confirms="The report records a visit and the inspector’s finding for this application revision." rs:requires="An authorized officer records the inspection report in the source system."><bpmn:incoming>Flow_2</bpmn:incoming><bpmn:outgoing>Flow_3</bpmn:outgoing>
+      <bpmn:startEvent id="Requested_0"><bpmn:outgoing>Receive_0</bpmn:outgoing></bpmn:startEvent>
+      <bpmn:intermediateCatchEvent id="Report_0"><bpmn:incoming>Receive_0</bpmn:incoming><bpmn:outgoing>Return_0</bpmn:outgoing><bpmn:messageEventDefinition messageRef="read-inspection.report"/></bpmn:intermediateCatchEvent>
+      <bpmn:endEvent id="Received_0"><bpmn:incoming>Return_0</bpmn:incoming></bpmn:endEvent>
+      <bpmn:sequenceFlow id="Receive_0" sourceRef="Requested_0" targetRef="Report_0"/>
+      <bpmn:sequenceFlow id="Return_0" sourceRef="Report_0" targetRef="Received_0"/>
+    </bpmn:subProcess>
+    <bpmn:boundaryEvent id="Limit_0" attachedToRef="await-inspection" cancelActivity="true"><bpmn:outgoing>Flow_4</bpmn:outgoing>
+      <bpmn:timerEventDefinition><bpmn:timeDuration>P3D</bpmn:timeDuration></bpmn:timerEventDefinition>
+    </bpmn:boundaryEvent>
+    <bpmn:exclusiveGateway id="inspection-state" name="Was the inspection report released?" rs:responsible="Reports service" rs:subject="Application revision"><bpmn:incoming>Flow_3</bpmn:incoming><bpmn:outgoing>Flow_5</bpmn:outgoing><bpmn:outgoing>Flow_6</bpmn:outgoing></bpmn:exclusiveGateway>
+    <bpmn:exclusiveGateway id="inspection-finding" name="Was the field inspection satisfactory?" rs:responsible="Field inspector" rs:subject="Application revision" rs:policy="Illustrative seed certification policy" rs:choices="satisfactory adverse"><bpmn:incoming>Flow_5</bpmn:incoming><bpmn:outgoing>Flow_7</bpmn:outgoing><bpmn:outgoing>Flow_8</bpmn:outgoing></bpmn:exclusiveGateway>
+
+    <bpmn:serviceTask id="read-assignment" name="Read the assignment report" rs:responsible="Reports service" rs:subject="Inspected application revision" rs:disclosure="Report status and the recorded assignment finding"><bpmn:incoming>Flow_7</bpmn:incoming><bpmn:outgoing>Flow_9</bpmn:outgoing></bpmn:serviceTask>
+    <bpmn:subProcess id="await-assignment" name="Assign the seed lot" rs:responsible="Lot officer" rs:subject="Inspected application revision" rs:confirms="The assignment names the lot for this application revision." rs:requires="An authorized officer records the assignment report in the source system."><bpmn:incoming>Flow_9</bpmn:incoming><bpmn:outgoing>Flow_10</bpmn:outgoing>
+      <bpmn:startEvent id="Requested_1"><bpmn:outgoing>Receive_1</bpmn:outgoing></bpmn:startEvent>
+      <bpmn:intermediateCatchEvent id="Report_1"><bpmn:incoming>Receive_1</bpmn:incoming><bpmn:outgoing>Return_1</bpmn:outgoing><bpmn:messageEventDefinition messageRef="read-assignment.report"/></bpmn:intermediateCatchEvent>
+      <bpmn:endEvent id="Received_1"><bpmn:incoming>Return_1</bpmn:incoming></bpmn:endEvent>
+      <bpmn:sequenceFlow id="Receive_1" sourceRef="Requested_1" targetRef="Report_1"/>
+      <bpmn:sequenceFlow id="Return_1" sourceRef="Report_1" targetRef="Received_1"/>
+    </bpmn:subProcess>
+    <bpmn:boundaryEvent id="Limit_1" attachedToRef="await-assignment" cancelActivity="true"><bpmn:outgoing>Flow_11</bpmn:outgoing>
+      <bpmn:timerEventDefinition><bpmn:timeDuration>P3D</bpmn:timeDuration></bpmn:timerEventDefinition>
+    </bpmn:boundaryEvent>
+    <bpmn:exclusiveGateway id="assignment-state" name="Was the assignment report released?" rs:responsible="Reports service" rs:subject="Inspected application revision"><bpmn:incoming>Flow_10</bpmn:incoming><bpmn:outgoing>Flow_12</bpmn:outgoing><bpmn:outgoing>Flow_13</bpmn:outgoing></bpmn:exclusiveGateway>
+    <bpmn:exclusiveGateway id="assignment-finding" name="Was a lot assigned?" rs:responsible="Lot officer" rs:subject="Inspected application revision" rs:policy="Illustrative seed certification policy" rs:choices="assigned unassigned"><bpmn:incoming>Flow_12</bpmn:incoming><bpmn:outgoing>Flow_14</bpmn:outgoing><bpmn:outgoing>Flow_15</bpmn:outgoing></bpmn:exclusiveGateway>
+
+    <bpmn:serviceTask id="read-laboratory" name="Read the laboratory report" rs:responsible="Reports service" rs:subject="Assigned seed lot" rs:disclosure="Report status and the recorded laboratory finding"><bpmn:incoming>Flow_14</bpmn:incoming><bpmn:outgoing>Flow_16</bpmn:outgoing></bpmn:serviceTask>
+    <bpmn:subProcess id="await-laboratory" name="Record cleaning and germination results" rs:responsible="Laboratory officer" rs:subject="Assigned seed lot" rs:confirms="The laboratory report gives both results for the assigned lot." rs:requires="An authorized officer records the laboratory report in the source system."><bpmn:incoming>Flow_16</bpmn:incoming><bpmn:outgoing>Flow_17</bpmn:outgoing>
+      <bpmn:startEvent id="Requested_2"><bpmn:outgoing>Receive_2</bpmn:outgoing></bpmn:startEvent>
+      <bpmn:intermediateCatchEvent id="Report_2"><bpmn:incoming>Receive_2</bpmn:incoming><bpmn:outgoing>Return_2</bpmn:outgoing><bpmn:messageEventDefinition messageRef="read-laboratory.report"/></bpmn:intermediateCatchEvent>
+      <bpmn:endEvent id="Received_2"><bpmn:incoming>Return_2</bpmn:incoming></bpmn:endEvent>
+      <bpmn:sequenceFlow id="Receive_2" sourceRef="Requested_2" targetRef="Report_2"/>
+      <bpmn:sequenceFlow id="Return_2" sourceRef="Report_2" targetRef="Received_2"/>
+    </bpmn:subProcess>
+    <bpmn:boundaryEvent id="Limit_2" attachedToRef="await-laboratory" cancelActivity="true"><bpmn:outgoing>Flow_18</bpmn:outgoing>
+      <bpmn:timerEventDefinition><bpmn:timeDuration>P3D</bpmn:timeDuration></bpmn:timerEventDefinition>
+    </bpmn:boundaryEvent>
+    <bpmn:exclusiveGateway id="laboratory-state" name="Was the laboratory report released?" rs:responsible="Reports service" rs:subject="Assigned seed lot"><bpmn:incoming>Flow_17</bpmn:incoming><bpmn:outgoing>Flow_19</bpmn:outgoing><bpmn:outgoing>Flow_20</bpmn:outgoing></bpmn:exclusiveGateway>
+    <bpmn:exclusiveGateway id="laboratory-finding" name="Did both laboratory checks pass?" rs:responsible="Laboratory officer" rs:subject="Assigned seed lot" rs:policy="Illustrative seed certification policy" rs:choices="satisfactory adverse"><bpmn:incoming>Flow_19</bpmn:incoming><bpmn:outgoing>Flow_21</bpmn:outgoing><bpmn:outgoing>Flow_22</bpmn:outgoing></bpmn:exclusiveGateway>
+
+    <bpmn:serviceTask id="read-review" name="Read the review report" rs:responsible="Reports service" rs:subject="Application revision and tested lot" rs:disclosure="Report status and the recorded review finding"><bpmn:incoming>Flow_21</bpmn:incoming><bpmn:outgoing>Flow_23</bpmn:outgoing></bpmn:serviceTask>
+    <bpmn:subProcess id="await-review" name="Record a recommendation" rs:responsible="Review officer" rs:subject="Application revision and tested lot" rs:confirms="The review records whether the laboratory evidence supports certification." rs:requires="An authorized officer records the review report in the source system."><bpmn:incoming>Flow_23</bpmn:incoming><bpmn:outgoing>Flow_24</bpmn:outgoing>
+      <bpmn:startEvent id="Requested_3"><bpmn:outgoing>Receive_3</bpmn:outgoing></bpmn:startEvent>
+      <bpmn:intermediateCatchEvent id="Report_3"><bpmn:incoming>Receive_3</bpmn:incoming><bpmn:outgoing>Return_3</bpmn:outgoing><bpmn:messageEventDefinition messageRef="read-review.report"/></bpmn:intermediateCatchEvent>
+      <bpmn:endEvent id="Received_3"><bpmn:incoming>Return_3</bpmn:incoming></bpmn:endEvent>
+      <bpmn:sequenceFlow id="Receive_3" sourceRef="Requested_3" targetRef="Report_3"/>
+      <bpmn:sequenceFlow id="Return_3" sourceRef="Report_3" targetRef="Received_3"/>
+    </bpmn:subProcess>
+    <bpmn:boundaryEvent id="Limit_3" attachedToRef="await-review" cancelActivity="true"><bpmn:outgoing>Flow_25</bpmn:outgoing>
+      <bpmn:timerEventDefinition><bpmn:timeDuration>P3D</bpmn:timeDuration></bpmn:timerEventDefinition>
+    </bpmn:boundaryEvent>
+    <bpmn:exclusiveGateway id="review-state" name="Was the review report released?" rs:responsible="Reports service" rs:subject="Application revision and tested lot"><bpmn:incoming>Flow_24</bpmn:incoming><bpmn:outgoing>Flow_26</bpmn:outgoing><bpmn:outgoing>Flow_27</bpmn:outgoing></bpmn:exclusiveGateway>
+    <bpmn:exclusiveGateway id="review-finding" name="Does the reviewer recommend certification?" rs:responsible="Review officer" rs:subject="Application revision and tested lot" rs:policy="Illustrative seed certification policy" rs:choices="recommended unsupported"><bpmn:incoming>Flow_26</bpmn:incoming><bpmn:outgoing>Flow_28</bpmn:outgoing><bpmn:outgoing>Flow_29</bpmn:outgoing></bpmn:exclusiveGateway>
+
+    <bpmn:serviceTask id="read-decision" name="Read the decision report" rs:responsible="Reports service" rs:subject="Reviewed application revision and lot" rs:disclosure="Report status and the recorded decision finding"><bpmn:incoming>Flow_28</bpmn:incoming><bpmn:outgoing>Flow_30</bpmn:outgoing></bpmn:serviceTask>
+    <bpmn:subProcess id="await-decision" name="Record the formal certification decision" rs:responsible="Decision officer" rs:subject="Reviewed application revision and lot" rs:confirms="The service records a formal decision and attests that a different officer made it." rs:requires="An authorized officer records the decision report in the source system."><bpmn:incoming>Flow_30</bpmn:incoming><bpmn:outgoing>Flow_31</bpmn:outgoing>
+      <bpmn:startEvent id="Requested_4"><bpmn:outgoing>Receive_4</bpmn:outgoing></bpmn:startEvent>
+      <bpmn:intermediateCatchEvent id="Report_4"><bpmn:incoming>Receive_4</bpmn:incoming><bpmn:outgoing>Return_4</bpmn:outgoing><bpmn:messageEventDefinition messageRef="read-decision.report"/></bpmn:intermediateCatchEvent>
+      <bpmn:endEvent id="Received_4"><bpmn:incoming>Return_4</bpmn:incoming></bpmn:endEvent>
+      <bpmn:sequenceFlow id="Receive_4" sourceRef="Requested_4" targetRef="Report_4"/>
+      <bpmn:sequenceFlow id="Return_4" sourceRef="Report_4" targetRef="Received_4"/>
+    </bpmn:subProcess>
+    <bpmn:boundaryEvent id="Limit_4" attachedToRef="await-decision" cancelActivity="true"><bpmn:outgoing>Flow_32</bpmn:outgoing>
+      <bpmn:timerEventDefinition><bpmn:timeDuration>P3D</bpmn:timeDuration></bpmn:timerEventDefinition>
+    </bpmn:boundaryEvent>
+    <bpmn:exclusiveGateway id="decision-state" name="Was the decision report released?" rs:responsible="Reports service" rs:subject="Reviewed application revision and lot"><bpmn:incoming>Flow_31</bpmn:incoming><bpmn:outgoing>Flow_33</bpmn:outgoing><bpmn:outgoing>Flow_34</bpmn:outgoing></bpmn:exclusiveGateway>
+    <bpmn:exclusiveGateway id="decision-finding" name="What did the decision officer record?" rs:responsible="Decision officer" rs:subject="Reviewed application revision and lot" rs:policy="Illustrative seed certification policy" rs:choices="certified declined"><bpmn:incoming>Flow_33</bpmn:incoming><bpmn:outgoing>Flow_35</bpmn:outgoing><bpmn:outgoing>Flow_36</bpmn:outgoing></bpmn:exclusiveGateway>
+
+    <bpmn:endEvent id="certified" name="Decision officer certified the lot"><bpmn:incoming>Flow_35</bpmn:incoming></bpmn:endEvent>
+    <bpmn:endEvent id="declined" name="Decision officer formally declined certification"><bpmn:incoming>Flow_36</bpmn:incoming></bpmn:endEvent>
+    <bpmn:endEvent id="stopped" name="Stopped before a formal decision"><bpmn:incoming>Flow_8</bpmn:incoming><bpmn:incoming>Flow_15</bpmn:incoming><bpmn:incoming>Flow_22</bpmn:incoming><bpmn:incoming>Flow_29</bpmn:incoming></bpmn:endEvent>
+    <bpmn:endEvent id="outstanding" name="Report still outstanding at the wait limit"><bpmn:incoming>Flow_4</bpmn:incoming><bpmn:incoming>Flow_11</bpmn:incoming><bpmn:incoming>Flow_18</bpmn:incoming><bpmn:incoming>Flow_25</bpmn:incoming><bpmn:incoming>Flow_32</bpmn:incoming></bpmn:endEvent>
+    <bpmn:endEvent id="refused" name="Report release refused"><bpmn:incoming>Flow_6</bpmn:incoming><bpmn:incoming>Flow_13</bpmn:incoming><bpmn:incoming>Flow_20</bpmn:incoming><bpmn:incoming>Flow_27</bpmn:incoming><bpmn:incoming>Flow_34</bpmn:incoming></bpmn:endEvent>
+
+    <bpmn:sequenceFlow id="Flow_1" sourceRef="Start" targetRef="read-inspection"/>
+    <bpmn:sequenceFlow id="Flow_2" sourceRef="read-inspection" targetRef="await-inspection"/>
+    <bpmn:sequenceFlow id="Flow_3" sourceRef="await-inspection" targetRef="inspection-state"/>
+    <bpmn:sequenceFlow id="Flow_4" sourceRef="Limit_0" targetRef="outstanding"/>
+    <bpmn:sequenceFlow id="Flow_5" name="complete" sourceRef="inspection-state" targetRef="inspection-finding"><bpmn:conditionExpression>complete</bpmn:conditionExpression></bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_6" name="refused" sourceRef="inspection-state" targetRef="refused"><bpmn:conditionExpression>refused</bpmn:conditionExpression></bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_7" name="satisfactory" sourceRef="inspection-finding" targetRef="read-assignment"><bpmn:conditionExpression>satisfactory</bpmn:conditionExpression></bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_8" name="adverse" sourceRef="inspection-finding" targetRef="stopped"><bpmn:conditionExpression>adverse</bpmn:conditionExpression></bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_9" sourceRef="read-assignment" targetRef="await-assignment"/>
+    <bpmn:sequenceFlow id="Flow_10" sourceRef="await-assignment" targetRef="assignment-state"/>
+    <bpmn:sequenceFlow id="Flow_11" sourceRef="Limit_1" targetRef="outstanding"/>
+    <bpmn:sequenceFlow id="Flow_12" name="complete" sourceRef="assignment-state" targetRef="assignment-finding"><bpmn:conditionExpression>complete</bpmn:conditionExpression></bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_13" name="refused" sourceRef="assignment-state" targetRef="refused"><bpmn:conditionExpression>refused</bpmn:conditionExpression></bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_14" name="assigned" sourceRef="assignment-finding" targetRef="read-laboratory"><bpmn:conditionExpression>assigned</bpmn:conditionExpression></bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_15" name="unassigned" sourceRef="assignment-finding" targetRef="stopped"><bpmn:conditionExpression>unassigned</bpmn:conditionExpression></bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_16" sourceRef="read-laboratory" targetRef="await-laboratory"/>
+    <bpmn:sequenceFlow id="Flow_17" sourceRef="await-laboratory" targetRef="laboratory-state"/>
+    <bpmn:sequenceFlow id="Flow_18" sourceRef="Limit_2" targetRef="outstanding"/>
+    <bpmn:sequenceFlow id="Flow_19" name="complete" sourceRef="laboratory-state" targetRef="laboratory-finding"><bpmn:conditionExpression>complete</bpmn:conditionExpression></bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_20" name="refused" sourceRef="laboratory-state" targetRef="refused"><bpmn:conditionExpression>refused</bpmn:conditionExpression></bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_21" name="satisfactory" sourceRef="laboratory-finding" targetRef="read-review"><bpmn:conditionExpression>satisfactory</bpmn:conditionExpression></bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_22" name="adverse" sourceRef="laboratory-finding" targetRef="stopped"><bpmn:conditionExpression>adverse</bpmn:conditionExpression></bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_23" sourceRef="read-review" targetRef="await-review"/>
+    <bpmn:sequenceFlow id="Flow_24" sourceRef="await-review" targetRef="review-state"/>
+    <bpmn:sequenceFlow id="Flow_25" sourceRef="Limit_3" targetRef="outstanding"/>
+    <bpmn:sequenceFlow id="Flow_26" name="complete" sourceRef="review-state" targetRef="review-finding"><bpmn:conditionExpression>complete</bpmn:conditionExpression></bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_27" name="refused" sourceRef="review-state" targetRef="refused"><bpmn:conditionExpression>refused</bpmn:conditionExpression></bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_28" name="recommended" sourceRef="review-finding" targetRef="read-decision"><bpmn:conditionExpression>recommended</bpmn:conditionExpression></bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_29" name="unsupported" sourceRef="review-finding" targetRef="stopped"><bpmn:conditionExpression>unsupported</bpmn:conditionExpression></bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_30" sourceRef="read-decision" targetRef="await-decision"/>
+    <bpmn:sequenceFlow id="Flow_31" sourceRef="await-decision" targetRef="decision-state"/>
+    <bpmn:sequenceFlow id="Flow_32" sourceRef="Limit_4" targetRef="outstanding"/>
+    <bpmn:sequenceFlow id="Flow_33" name="complete" sourceRef="decision-state" targetRef="decision-finding"><bpmn:conditionExpression>complete</bpmn:conditionExpression></bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_34" name="refused" sourceRef="decision-state" targetRef="refused"><bpmn:conditionExpression>refused</bpmn:conditionExpression></bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_35" name="certified" sourceRef="decision-finding" targetRef="certified"><bpmn:conditionExpression>certified</bpmn:conditionExpression></bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_36" name="declined" sourceRef="decision-finding" targetRef="declined"><bpmn:conditionExpression>declined</bpmn:conditionExpression></bpmn:sequenceFlow>
+  </bpmn:process>
+  <bpmndi:BPMNDiagram id="BPMNDiagram_SeedCertification">
+    <bpmndi:BPMNPlane id="BPMNPlane_SeedCertification" bpmnElement="SeedCertification">
+      <bpmndi:BPMNShape id="Start_di" bpmnElement="Start">
+        <dc:Bounds x="57" y="52" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="read-inspection_di" bpmnElement="read-inspection">
+        <dc:Bounds x="175" y="30" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="await-inspection_di" bpmnElement="await-inspection">
+        <dc:Bounds x="325" y="30" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Limit_0_di" bpmnElement="Limit_0">
+        <dc:Bounds x="357" y="92" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="inspection-state_di" bpmnElement="inspection-state" isMarkerVisible="true">
+        <dc:Bounds x="500" y="45" width="50" height="50" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="inspection-finding_di" bpmnElement="inspection-finding" isMarkerVisible="true">
+        <dc:Bounds x="650" y="45" width="50" height="50" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="read-assignment_di" bpmnElement="read-assignment">
+        <dc:Bounds x="775" y="30" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="await-assignment_di" bpmnElement="await-assignment">
+        <dc:Bounds x="925" y="30" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Limit_1_di" bpmnElement="Limit_1">
+        <dc:Bounds x="957" y="92" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="assignment-state_di" bpmnElement="assignment-state" isMarkerVisible="true">
+        <dc:Bounds x="1100" y="45" width="50" height="50" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="assignment-finding_di" bpmnElement="assignment-finding" isMarkerVisible="true">
+        <dc:Bounds x="1250" y="45" width="50" height="50" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="read-laboratory_di" bpmnElement="read-laboratory">
+        <dc:Bounds x="1375" y="30" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="await-laboratory_di" bpmnElement="await-laboratory">
+        <dc:Bounds x="1525" y="30" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Limit_2_di" bpmnElement="Limit_2">
+        <dc:Bounds x="1557" y="92" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="laboratory-state_di" bpmnElement="laboratory-state" isMarkerVisible="true">
+        <dc:Bounds x="1700" y="45" width="50" height="50" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="laboratory-finding_di" bpmnElement="laboratory-finding" isMarkerVisible="true">
+        <dc:Bounds x="1850" y="45" width="50" height="50" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="read-review_di" bpmnElement="read-review">
+        <dc:Bounds x="1975" y="30" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="await-review_di" bpmnElement="await-review">
+        <dc:Bounds x="2125" y="30" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Limit_3_di" bpmnElement="Limit_3">
+        <dc:Bounds x="2157" y="92" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="review-state_di" bpmnElement="review-state" isMarkerVisible="true">
+        <dc:Bounds x="2300" y="45" width="50" height="50" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="review-finding_di" bpmnElement="review-finding" isMarkerVisible="true">
+        <dc:Bounds x="2450" y="45" width="50" height="50" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="read-decision_di" bpmnElement="read-decision">
+        <dc:Bounds x="2575" y="30" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="await-decision_di" bpmnElement="await-decision">
+        <dc:Bounds x="2725" y="30" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Limit_4_di" bpmnElement="Limit_4">
+        <dc:Bounds x="2757" y="92" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="decision-state_di" bpmnElement="decision-state" isMarkerVisible="true">
+        <dc:Bounds x="2900" y="45" width="50" height="50" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="decision-finding_di" bpmnElement="decision-finding" isMarkerVisible="true">
+        <dc:Bounds x="3050" y="45" width="50" height="50" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="certified_di" bpmnElement="certified">
+        <dc:Bounds x="3207" y="52" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="outstanding_di" bpmnElement="outstanding">
+        <dc:Bounds x="507" y="192" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="stopped_di" bpmnElement="stopped">
+        <dc:Bounds x="2607" y="192" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="refused_di" bpmnElement="refused">
+        <dc:Bounds x="3057" y="192" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="declined_di" bpmnElement="declined">
+        <dc:Bounds x="3207" y="192" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="Flow_1_di" bpmnElement="Flow_1">
+        <di:waypoint x="93" y="70" />
+        <di:waypoint x="175" y="70" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_2_di" bpmnElement="Flow_2">
+        <di:waypoint x="275" y="70" />
+        <di:waypoint x="325" y="70" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_3_di" bpmnElement="Flow_3">
+        <di:waypoint x="425" y="70" />
+        <di:waypoint x="500" y="70" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_4_di" bpmnElement="Flow_4">
+        <di:waypoint x="375" y="128" />
+        <di:waypoint x="375" y="210" />
+        <di:waypoint x="507" y="210" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_5_di" bpmnElement="Flow_5">
+        <di:waypoint x="550" y="70" />
+        <di:waypoint x="650" y="70" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_6_di" bpmnElement="Flow_6">
+        <di:waypoint x="550" y="70" />
+        <di:waypoint x="600" y="70" />
+        <di:waypoint x="600" y="140" />
+        <di:waypoint x="3000" y="140" />
+        <di:waypoint x="3000" y="210" />
+        <di:waypoint x="3057" y="210" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_7_di" bpmnElement="Flow_7">
+        <di:waypoint x="700" y="70" />
+        <di:waypoint x="775" y="70" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_8_di" bpmnElement="Flow_8">
+        <di:waypoint x="675" y="95" />
+        <di:waypoint x="675" y="210" />
+        <di:waypoint x="2607" y="210" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_9_di" bpmnElement="Flow_9">
+        <di:waypoint x="875" y="70" />
+        <di:waypoint x="925" y="70" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_10_di" bpmnElement="Flow_10">
+        <di:waypoint x="1025" y="70" />
+        <di:waypoint x="1100" y="70" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_11_di" bpmnElement="Flow_11">
+        <di:waypoint x="975" y="128" />
+        <di:waypoint x="975" y="280" />
+        <di:waypoint x="975" y="280" />
+        <di:waypoint x="975" y="40" />
+        <di:waypoint x="525" y="40" />
+        <di:waypoint x="525" y="192" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_12_di" bpmnElement="Flow_12">
+        <di:waypoint x="1150" y="70" />
+        <di:waypoint x="1250" y="70" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_13_di" bpmnElement="Flow_13">
+        <di:waypoint x="1150" y="70" />
+        <di:waypoint x="1200" y="70" />
+        <di:waypoint x="1200" y="140" />
+        <di:waypoint x="3000" y="140" />
+        <di:waypoint x="3000" y="210" />
+        <di:waypoint x="3057" y="210" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_14_di" bpmnElement="Flow_14">
+        <di:waypoint x="1300" y="70" />
+        <di:waypoint x="1375" y="70" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_15_di" bpmnElement="Flow_15">
+        <di:waypoint x="1275" y="95" />
+        <di:waypoint x="1275" y="210" />
+        <di:waypoint x="2607" y="210" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_16_di" bpmnElement="Flow_16">
+        <di:waypoint x="1475" y="70" />
+        <di:waypoint x="1525" y="70" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_17_di" bpmnElement="Flow_17">
+        <di:waypoint x="1625" y="70" />
+        <di:waypoint x="1700" y="70" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_18_di" bpmnElement="Flow_18">
+        <di:waypoint x="1575" y="128" />
+        <di:waypoint x="1575" y="280" />
+        <di:waypoint x="1575" y="280" />
+        <di:waypoint x="1575" y="40" />
+        <di:waypoint x="525" y="40" />
+        <di:waypoint x="525" y="192" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_19_di" bpmnElement="Flow_19">
+        <di:waypoint x="1750" y="70" />
+        <di:waypoint x="1850" y="70" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_20_di" bpmnElement="Flow_20">
+        <di:waypoint x="1750" y="70" />
+        <di:waypoint x="1800" y="70" />
+        <di:waypoint x="1800" y="140" />
+        <di:waypoint x="3000" y="140" />
+        <di:waypoint x="3000" y="210" />
+        <di:waypoint x="3057" y="210" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_21_di" bpmnElement="Flow_21">
+        <di:waypoint x="1900" y="70" />
+        <di:waypoint x="1975" y="70" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_22_di" bpmnElement="Flow_22">
+        <di:waypoint x="1875" y="95" />
+        <di:waypoint x="1875" y="210" />
+        <di:waypoint x="2607" y="210" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_23_di" bpmnElement="Flow_23">
+        <di:waypoint x="2075" y="70" />
+        <di:waypoint x="2125" y="70" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_24_di" bpmnElement="Flow_24">
+        <di:waypoint x="2225" y="70" />
+        <di:waypoint x="2300" y="70" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_25_di" bpmnElement="Flow_25">
+        <di:waypoint x="2175" y="128" />
+        <di:waypoint x="2175" y="280" />
+        <di:waypoint x="2175" y="280" />
+        <di:waypoint x="2175" y="40" />
+        <di:waypoint x="525" y="40" />
+        <di:waypoint x="525" y="192" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_26_di" bpmnElement="Flow_26">
+        <di:waypoint x="2350" y="70" />
+        <di:waypoint x="2450" y="70" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_27_di" bpmnElement="Flow_27">
+        <di:waypoint x="2350" y="70" />
+        <di:waypoint x="2400" y="70" />
+        <di:waypoint x="2400" y="140" />
+        <di:waypoint x="3000" y="140" />
+        <di:waypoint x="3000" y="210" />
+        <di:waypoint x="3057" y="210" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_28_di" bpmnElement="Flow_28">
+        <di:waypoint x="2500" y="70" />
+        <di:waypoint x="2575" y="70" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_29_di" bpmnElement="Flow_29">
+        <di:waypoint x="2475" y="95" />
+        <di:waypoint x="2475" y="210" />
+        <di:waypoint x="2607" y="210" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_30_di" bpmnElement="Flow_30">
+        <di:waypoint x="2675" y="70" />
+        <di:waypoint x="2725" y="70" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_31_di" bpmnElement="Flow_31">
+        <di:waypoint x="2825" y="70" />
+        <di:waypoint x="2900" y="70" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_32_di" bpmnElement="Flow_32">
+        <di:waypoint x="2775" y="128" />
+        <di:waypoint x="2775" y="280" />
+        <di:waypoint x="2775" y="280" />
+        <di:waypoint x="2775" y="40" />
+        <di:waypoint x="525" y="40" />
+        <di:waypoint x="525" y="192" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_33_di" bpmnElement="Flow_33">
+        <di:waypoint x="2950" y="70" />
+        <di:waypoint x="3050" y="70" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_34_di" bpmnElement="Flow_34">
+        <di:waypoint x="2925" y="95" />
+        <di:waypoint x="2925" y="210" />
+        <di:waypoint x="3057" y="210" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_35_di" bpmnElement="Flow_35">
+        <di:waypoint x="3100" y="70" />
+        <di:waypoint x="3207" y="70" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_36_di" bpmnElement="Flow_36">
+        <di:waypoint x="3100" y="70" />
+        <di:waypoint x="3150" y="70" />
+        <di:waypoint x="3150" y="140" />
+        <di:waypoint x="3150" y="140" />
+        <di:waypoint x="3150" y="210" />
+        <di:waypoint x="3207" y="210" />
+      </bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+</bpmn:definitions>

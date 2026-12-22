@@ -40,5 +40,6 @@ expect:
   - request-information
   - notify
   state: refused
+  followUp: applications
   outcome:
     type: none

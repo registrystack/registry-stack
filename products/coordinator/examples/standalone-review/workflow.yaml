@@ -17,24 +17,26 @@ workflow:
   input:
     operationInput: request-review
   deadlineSeconds: 2592000
-  start: submit
-  steps:
+  procedure: procedure.bpmn
+  processId: standalone-review
+  workLists:
+    review:
+      label: Review office
+  deadlineFollowUp:
+    office: review
+    work: Check the review request in Casework and reconcile anything still outstanding.
+  bindings:
     submit:
-      label: Request review of the submitted context
       type: call
       operation: request-review
       input:
         type: input
-      next: await-result
     await-result:
       type: wait-for
+      cutoff: completedAt
       completion:
         step: submit
         name: result
-      timeoutSeconds: 1209600
-      next: report-result
-      onTimeout: withdraw-timeout
-      onCancel: withdraw-operator
     report-result:
       type: finish
       outcome: review-result
@@ -53,7 +55,6 @@ workflow:
           reason:
             type: literal
             value: "No decision within fourteen days."
-      next: report-timeout-withdrawal
     report-timeout-withdrawal:
       type: finish
       outcome: timeout-withdrawal-result
@@ -72,7 +73,6 @@ workflow:
           reason:
             type: literal
             value: "The workflow operator cancelled the run."
-      next: report-operator-withdrawal
     report-operator-withdrawal:
       type: finish
       outcome: operator-withdrawal-result

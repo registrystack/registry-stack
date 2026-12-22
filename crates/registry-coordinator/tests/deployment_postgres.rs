@@ -3,6 +3,8 @@
 #![cfg(feature = "postgres-test")]
 #[path = "support/failed_fixture.rs"]
 mod failed_fixture;
+#[path = "support/permit_continuity.rs"]
+mod permit_continuity;
 #[path = "support/refused_snapshot.rs"]
 mod refused_snapshot;
 #[path = "support/upgrade_rehearsal.rs"]
@@ -138,6 +140,8 @@ async fn assert_run_flow_refused(
         (reqwest::Method::POST, "/retry-same"),
         (reqwest::Method::POST, "/cancel"),
         (reqwest::Method::POST, "/reconcile"),
+        (reqwest::Method::POST, "/reconcile-reminder"),
+        (reqwest::Method::POST, "/resolve-follow-up"),
     ] {
         let before = fs::read_to_string(audit_path).unwrap().lines().count();
         let mut request = http
@@ -192,6 +196,8 @@ async fn assert_authenticated_run_validation(
         ("POST", "/retry-same"),
         ("POST", "/cancel"),
         ("POST", "/reconcile"),
+        ("POST", "/reconcile-reminder"),
+        ("POST", "/resolve-follow-up"),
     ];
     let absent = Uuid::new_v4().to_string();
     let long_id = "x".repeat(46);
@@ -609,8 +615,8 @@ async fn assert_reapply_preserves_schema_and_work(
         .get(0);
     assert!(!before["runs"].as_array().unwrap().is_empty());
     assert!(!before["jobs"].as_array().unwrap().is_empty());
-    assert_eq!(before["ledger"], json!([8]));
-    assert_eq!(before["schemaVersion"], 8);
+    assert_eq!(before["ledger"], json!([10]));
+    assert_eq!(before["schemaVersion"], 10);
     for _ in 0..2 {
         deployment::apply(migration, runtime, workflows, &[], None)
             .await
@@ -631,14 +637,13 @@ async fn assert_reapply_preserves_schema_and_work(
 // Listener polling is cheap, but readiness performs the complete database and
 // audit checks. Its deadline is the overall budget, not a 200ms health-probe
 // assumption. Retain only fixed transport categories and numeric statuses.
-async fn probe_service(
+async fn probe_service_readiness(
     http: &reqwest::Client,
     origin: &str,
     budget: std::time::Duration,
-    require_ready: bool,
 ) -> Result<(), String> {
     let deadline = tokio::time::Instant::now() + budget;
-    let mut stage = if require_ready { "listener" } else { "health" };
+    let mut stage = "listener";
     let mut last_status = None;
     let mut last_failure = "none";
     let result = tokio::time::timeout_at(deadline, async {
@@ -659,7 +664,7 @@ async fn probe_service(
                     last_status = Some(response.status().as_u16());
                     last_failure = "none";
                     if response.status() == 200 {
-                        if !require_ready || stage == "readiness" {
+                        if stage == "readiness" {
                             return;
                         }
                         stage = "readiness";
@@ -682,22 +687,6 @@ async fn probe_service(
     })
     .await;
     result.map_err(|_| format!("stage={stage}, last_status={last_status:?}, last_transport_failure={last_failure}, overall_budget_elapsed=true"))
-}
-
-async fn probe_service_readiness(
-    http: &reqwest::Client,
-    origin: &str,
-    budget: std::time::Duration,
-) -> Result<(), String> {
-    probe_service(http, origin, budget, true).await
-}
-
-async fn probe_service_health(
-    http: &reqwest::Client,
-    origin: &str,
-    budget: std::time::Duration,
-) -> Result<(), String> {
-    probe_service(http, origin, budget, false).await
 }
 
 #[tokio::test]
@@ -1068,7 +1057,7 @@ async fn split_activation_and_real_router_enforce_owned_progress_and_operator_re
     assert_eq!(checked["databaseId"], "router-test");
     assert_eq!(checked["workflowsDigest"], workflows_digest);
     assert_eq!(checked["workflows"], json!({"delayed-follow-up": digest}));
-    assert_eq!(checked["schemaVersion"], 8);
+    assert_eq!(checked["schemaVersion"], 10);
     assert_eq!(checked["runtimeRole"], role);
     assert_eq!(checked["active"]["roleMode"], "split");
     status_doc["deployment"]["runtimeRole"] = json!("wrong_runtime_role");
@@ -1140,22 +1129,6 @@ async fn split_activation_and_real_router_enforce_owned_progress_and_operator_re
             format!("REVOKE UPDATE(active_flows) ON {namespace}.control FROM {role}"),
             "coordinator.unattended.runtime-role-change",
             "immutable control write authority",
-        ),
-        (
-            "migration ledger records a schema version this version does not know",
-            "secret:file/runtime-url",
-            format!("INSERT INTO {namespace}.coordinator_migrations VALUES (9999)"),
-            format!("DELETE FROM {namespace}.coordinator_migrations WHERE version=9999"),
-            "coordinator.unattended.deployment-unverified",
-            "supported schema version",
-        ),
-        (
-            "activation ledger records another package than the control row",
-            "secret:file/runtime-url",
-            format!("UPDATE {namespace}.coordinator_activations SET package_digest='sha256:{}' WHERE {latest_activation}", "0".repeat(64)),
-            format!("UPDATE {namespace}.coordinator_activations SET package_digest='{workflows_digest}' WHERE {latest_activation}"),
-            "coordinator.unattended.deployment-unverified",
-            "correct database identity and packages",
         ),
     ] {
         status_doc["database"]["runtimeUrlRef"] = json!(runtime_url_ref);
@@ -1296,39 +1269,61 @@ async fn split_activation_and_real_router_enforce_owned_progress_and_operator_re
     );
     status_doc["deployment"]["workflows"] = doc["deployment"]["workflows"].clone();
     fs::write(&status_path, serde_norway::to_string(&status_doc).unwrap()).unwrap();
-    // The immediately prior protected-state schema is refused by the Store gate before
-    // deployment inspection can use that layout. Plan can still report its
-    // read-only observation through the migration role.
-    admin
-        .batch_execute(&format!(
-            "ALTER TABLE {namespace}.control DROP CONSTRAINT control_schema_version_check;
-             UPDATE {namespace}.control SET schema_version=7"
-        ))
-        .await
-        .unwrap();
-    local_cli(&status_path, "plan", true);
-    assert_eq!(
-        local_cli(&status_path, "deployment-status", false)["diagnostics"][0]["code"],
-        "coordinator.command.store-unavailable"
-    );
-    admin
-        .batch_execute(&format!(
-            "UPDATE {namespace}.control SET schema_version=8;
-             ALTER TABLE {namespace}.control ADD CONSTRAINT control_schema_version_check CHECK(schema_version=8)"
-        ))
-        .await
-        .unwrap();
-    local_cli(&status_path, "deployment-status", true);
-    // A newer ledger, stale effective table grants, and forbidden control
-    // write authority all refuse status while plan still reports observation.
-    for (damage, repair) in [
+    // Plan and apply cannot repair an incomplete installation. Recovery-only
+    // startup uses the shorter deployment check and must refuse it too.
+    for (damage, repair, advice) in [
         (
-            format!("INSERT INTO {namespace}.coordinator_migrations VALUES(9)"),
-            format!("DELETE FROM {namespace}.coordinator_migrations WHERE version=9"),
+            format!("ALTER TABLE {namespace}.control DROP CONSTRAINT control_schema_version_check;
+                     UPDATE {namespace}.control SET schema_version=9"),
+            format!("UPDATE {namespace}.control SET schema_version=10;
+                     ALTER TABLE {namespace}.control ADD CONSTRAINT control_schema_version_check CHECK(schema_version=10)"),
+            "restore the complete backup",
         ),
+        (
+            format!("INSERT INTO {namespace}.coordinator_migrations VALUES(11)"),
+            format!("DELETE FROM {namespace}.coordinator_migrations WHERE version=11"),
+            "restore the complete backup",
+        ),
+        (
+            format!("UPDATE {namespace}.coordinator_activations SET package_digest='sha256:{}' WHERE {latest_activation}", "0".repeat(64)),
+            format!("UPDATE {namespace}.coordinator_activations SET package_digest='{workflows_digest}' WHERE {latest_activation}"),
+            "correct database identity and packages",
+        ),
+        (
+            format!("ALTER TABLE {namespace}.coordinator_activations RENAME COLUMN posture TO hidden_posture"),
+            format!("ALTER TABLE {namespace}.coordinator_activations RENAME COLUMN hidden_posture TO posture"),
+            "activation",
+        ),
+    ] {
+        admin.batch_execute(&damage).await.unwrap();
+        for command in ["plan", "apply", "deployment-status"] {
+            // Only apply needs the migration role. The status fixture
+            // deliberately has no migration credentials.
+            let config = if command == "apply" { &path } else { &status_path };
+            let refused = local_cli(config, command, false);
+            assert_eq!(
+                refused["diagnostics"][0]["code"],
+                "coordinator.deployment.refused",
+                "{command}: {advice}"
+            );
+            assert!(refused["diagnostics"][0]["suggestedAction"]
+                .as_str()
+                .unwrap()
+                .contains(advice), "{command}: {advice}");
+        }
+        assert!(deployment::check(&store, &runtime, &workflows_digest).await.is_err());
+        admin.batch_execute(&repair).await.unwrap();
+        local_cli(&status_path, "deployment-status", true);
+    }
+    // With an intact layout, plan still reports grant drift.
+    for (damage, repair) in [
         (
             format!("REVOKE SELECT ON {namespace}.jobs FROM {role}"),
             format!("GRANT SELECT ON {namespace}.jobs TO {role}"),
+        ),
+        (
+            format!("GRANT UPDATE(activation_digest) ON {namespace}.control TO {role}"),
+            format!("REVOKE UPDATE(activation_digest) ON {namespace}.control FROM {role}"),
         ),
         (
             format!("GRANT UPDATE(database_id) ON {namespace}.control TO {role}"),
@@ -2456,13 +2451,15 @@ async fn split_activation_and_real_router_enforce_owned_progress_and_operator_re
     assert_eq!(body["runId"], replay["runId"]);
     let historical_project = root_path.join("historical-project");
     fs::create_dir(&historical_project).unwrap();
-    fs::write(
-        historical_project.join("workflow.yaml"),
-        fs::read_to_string(project_path.join("workflow.yaml"))
-            .unwrap()
-            .replace("id: delayed-follow-up", "id: historical-follow-up"),
-    )
-    .unwrap();
+    for file in ["workflow.yaml", "procedure.bpmn"] {
+        fs::write(
+            historical_project.join(file),
+            fs::read_to_string(project_path.join(file))
+                .unwrap()
+                .replace("delayed-follow-up", "historical-follow-up"),
+        )
+        .unwrap();
+    }
     fs::copy(
         project_path.join("functions.rhai"),
         historical_project.join("functions.rhai"),
@@ -2586,6 +2583,7 @@ async fn split_activation_and_real_router_enforce_owned_progress_and_operator_re
         .await
         .unwrap();
     assert_eq!(cancelled.status(), 200);
+    settle_handover(&http, &origin, &op, terminal_id).await;
     // The cancellation's completion time comes from the database clock, so
     // the cutoff does too.
     let cutoff = database_clock::retention_cutoff(&admin).await;
@@ -2631,6 +2629,26 @@ async fn split_activation_and_real_router_enforce_owned_progress_and_operator_re
         )
         .await
         .unwrap();
+    recovery_store
+        .resolve_follow_up_owned(
+            run_id,
+            &operator,
+            &attested_reason(CoordinatorReasonCode::SettledOutOfBand, "office-1"),
+        )
+        .await
+        .unwrap();
+    // The journal names the person, the reason and the reference.
+    let journal = recovery_store.audit_writer().path().unwrap().to_owned();
+    let entries = audit_entries_for_action(&journal, "resolve-follow-up", false).unwrap();
+    let request = entries
+        .iter()
+        .rfind(|entry| entry["phase"] == "request")
+        .expect("closing the work is audited");
+    assert_eq!(request["record"]["reasonCode"], "settled-out-of-band");
+    assert_eq!(request["record"]["operatorReference"], "office-1");
+    for person in ["actorRef", "runRef"] {
+        assert!(request["record"][person].is_string(), "{person}");
+    }
     // Settle the legitimately retained historical run before changing its
     // shared bindings; its policy must not be spoofed into the current flow.
     let historical_rows = recovery_store
@@ -2646,6 +2664,14 @@ async fn split_activation_and_real_router_enforce_owned_progress_and_operator_re
                     CoordinatorReasonCode::RequestWithdrawn,
                     "settle-historical-run",
                 ),
+            )
+            .await
+            .unwrap();
+        recovery_store
+            .resolve_follow_up_owned(
+                row.run_id,
+                &operator,
+                &attested_reason(CoordinatorReasonCode::SettledOutOfBand, "office-1"),
             )
             .await
             .unwrap();
@@ -2669,11 +2695,9 @@ async fn split_activation_and_real_router_enforce_owned_progress_and_operator_re
             .replace("applications", "retired-applications"),
     )
     .unwrap();
-    fs::copy(
-        project_path.join("functions.rhai"),
-        retired_project.join("functions.rhai"),
-    )
-    .unwrap();
+    for file in ["functions.rhai", "procedure.bpmn"] {
+        fs::copy(project_path.join(file), retired_project.join(file)).unwrap();
+    }
     let retired_definition =
         registry_coordinator::definition::Definition::load(&retired_project).unwrap();
     let mut original_retired_runtime = (*recovery_runtime).clone();
@@ -2704,6 +2728,19 @@ async fn split_activation_and_real_router_enforce_owned_progress_and_operator_re
                 CoordinatorReasonCode::RequestWithdrawn,
                 "retire-settled-work",
             ),
+        )
+        .await
+        .unwrap();
+    // The office's open work keeps the connection until it is settled.
+    let refused = deployment::apply(&migration, &recovery_runtime, &recovery_flows, &[], None)
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, "live-binding-conflict");
+    recovery_store
+        .resolve_follow_up_owned(
+            retired_run,
+            &operator,
+            &attested_reason(CoordinatorReasonCode::SettledOutOfBand, "office-2"),
         )
         .await
         .unwrap();
@@ -2748,6 +2785,14 @@ async fn split_activation_and_real_router_enforce_owned_progress_and_operator_re
             .await
             .unwrap();
     }
+    // A handover marks a run as ended, and a recoverable failure has none.
+    admin
+        .execute(
+            &format!("DELETE FROM {namespace}.run_work WHERE run_id=$1"),
+            &[&retired_run],
+        )
+        .await
+        .unwrap();
     for (run_state, job_state, uncertain, review) in [
         ("cancelled", "unknown", true, false),
         ("failed", "dead-lettered", false, false),
@@ -3183,6 +3228,7 @@ impl TwoFlowFixture {
                 "producer-b": producer("producer-b", json!(["owner-b"])),
                 "producer-wide": producer("producer-wide", json!(["owner-wide", "shared-subject"])),
                 "operator-a": operator("operator-a", json!(["operator-a"])),
+                "operator-b": operator("operator-b", json!(["operator-b"])),
                 "operator": operator("operator", json!(["operator", "sdk-owner"])),
                 "deployment-operator": operator("deployment-operator", json!(["deployment-operator"])),
             },
@@ -3307,6 +3353,13 @@ impl TwoFlowFixture {
                     "recoveryProfiles": recovery,
                 }),
             );
+        }
+        for (id, entry) in &mut workflows_map {
+            if let Some(policies) =
+                self.doc["deployment"]["workflows"][id].get("lateDecisionPolicies")
+            {
+                entry["lateDecisionPolicies"] = policies.clone();
+            }
         }
         doc["deployment"]["workflows"] = Value::Object(workflows_map);
         let path = self.root_path.join(name);
@@ -3511,21 +3564,6 @@ impl TwoFlowFixture {
             row.get(5),
             row.get(6),
         )
-    }
-
-    async fn run_cancellation_state(&self, run: Uuid) -> (bool, bool) {
-        let row = self
-            .admin
-            .query_one(
-                &format!(
-                    "SELECT completed_at IS NOT NULL,cancel_requested FROM {}.runs WHERE run_id=$1",
-                    self.namespace
-                ),
-                &[&run],
-            )
-            .await
-            .unwrap();
-        (row.get(0), row.get(1))
     }
 
     async fn reconnect_runtime_role(&self) {
@@ -3982,7 +4020,7 @@ async fn ordinary_start_refuses_raw_party_headers_before_workflow_authorization(
         ] {
             if let Some(source) = source {
                 project["workflow"]["actingFor"] = source;
-                project["workflow"]["steps"]["read-application"]["as"] = json!("party");
+                project["workflow"]["bindings"]["read-application"]["as"] = json!("party");
                 fs::write(&path, project.to_string()).unwrap();
                 let definition =
                     registry_coordinator::definition::Definition::load(&f.delayed_project).unwrap();
@@ -4336,7 +4374,7 @@ async fn retried_start_with_another_pair_is_an_idempotency_mismatch() {
     )
     .unwrap();
     project["workflow"]["actingFor"] = json!({"type":"context"});
-    project["workflow"]["steps"]["read-application"]["as"] = json!("party");
+    project["workflow"]["bindings"]["read-application"]["as"] = json!("party");
     fs::write(path, project.to_string()).unwrap();
     let delayed = f.pin(&f.delayed_project, "context-read");
 
@@ -5307,6 +5345,79 @@ async fn concurrent_initial_only_applies_record_one_activation() {
 }
 
 #[tokio::test]
+async fn prior_layouts_cannot_be_planned_or_activated_over_existing_work() {
+    let f = TwoFlowFixture::start().await;
+    let delayed = f.pin(&f.delayed_project, "delayed");
+    let governed = f.pin(&TwoFlowFixture::governed_project(), "governed");
+    let (_, runtime, flows) = f.runtime("both.yaml", json!([delayed, governed]));
+    let migration = deployment::open_ctl(&runtime, true).await.unwrap();
+    deployment::apply(&migration, &runtime, &flows, &[], None)
+        .await
+        .unwrap();
+    let store = deployment::open(&runtime, false).await.unwrap();
+    let flow = &flows.get(DELAYED).unwrap().definition;
+    let input = json!({"applicationId":"00000000-0000-4000-8000-000000000001","sendAfter":(Utc::now()+chrono::Duration::minutes(20)).to_rfc3339()});
+    let run = store
+        .admit(
+            flow,
+            input,
+            "producer",
+            "first",
+            &runtime.binding_digest_for(&flow.workflow).unwrap(),
+        )
+        .await
+        .unwrap();
+    let (_, only_delayed, kept) = f.runtime("delayed.yaml", json!([delayed]));
+    let snapshot = f.sealed_snapshot(run).await;
+    let ns = &f.namespace;
+    let state = format!(
+        "SELECT jsonb_build_object(
+            'control',(SELECT to_jsonb(c) FROM {ns}.control c),
+            'ledger',(SELECT jsonb_agg(version ORDER BY version) FROM {ns}.coordinator_migrations),
+            'jobs',(SELECT jsonb_agg(to_jsonb(j) ORDER BY step) FROM {ns}.jobs j))"
+    );
+    // An earlier layout with an empty work list is still not an empty installation.
+    for (version, ledger) in [(9, "(8),(9)"), (8, "(8)")] {
+        f.admin
+            .batch_execute(&format!(
+                "ALTER TABLE {ns}.control DROP CONSTRAINT control_schema_version_check;
+                 UPDATE {ns}.control SET schema_version={version};
+                 ALTER TABLE {ns}.control ADD CONSTRAINT control_schema_version_check CHECK(schema_version={version});
+                 DELETE FROM {ns}.coordinator_migrations;
+                 INSERT INTO {ns}.coordinator_migrations VALUES {ledger}"
+            ))
+            .await
+            .unwrap();
+        if version == 8 {
+            f.admin
+                .batch_execute(&format!("DROP TABLE {ns}.run_work"))
+                .await
+                .unwrap();
+        }
+        let before: Value = f.admin.query_one(&state, &[]).await.unwrap().get(0);
+        let plan = deployment::plan(&store, &only_delayed, &kept, &[GOVERNED.into()])
+            .await
+            .expect_err("do not propose an upgrade or removal");
+        let apply = deployment::apply(&migration, &runtime, &flows, &[], None)
+            .await
+            .expect_err("do not convert an existing database");
+        for error in [plan, apply] {
+            assert_eq!(error.code, "deployment.refused");
+            let repair = error.suggested_action.as_deref().unwrap();
+            for part in ["no upgrade in place", "open cases", "unused namespace"] {
+                assert!(repair.contains(part), "{part}: {repair}");
+            }
+        }
+        assert_eq!(f.activations().await, 1);
+        assert_eq!(f.sealed_snapshot(run).await, snapshot);
+        let after: Value = f.admin.query_one(&state, &[]).await.unwrap().get(0);
+        assert_eq!(after, before);
+    }
+    drop((store, migration));
+    f.stop().await;
+}
+
+#[tokio::test]
 async fn two_flows_upgrade_roll_back_and_remove_without_touching_each_other() {
     let f = TwoFlowFixture::start().await;
     let delayed_v1 = f.pin(&f.delayed_project, "delayed-v1");
@@ -5456,10 +5567,82 @@ async fn two_flows_upgrade_roll_back_and_remove_without_touching_each_other() {
     assert_eq!(list_flows(&http, &origin, &operator_a).await, [DELAYED]);
     assert_eq!(list_flows(&http, &origin, &producer_b).await, [GOVERNED]);
 
-    // Paging preserves the caller and flow policy, and both the exact state
-    // filter and the attention grouping are applied before the page limit.
+    // Model unconfirmed visits without dispatching reminders or opening a handover.
     let delayed_run_id = Uuid::parse_str(&delayed_run).unwrap();
     let governed_run_id = Uuid::parse_str(&governed_run).unwrap();
+    f.admin
+        .execute(
+            &format!(
+                "INSERT INTO {}.run_work(run_id,step,visit,state,body) VALUES
+                 ($1,'remind',1,'unknown','{{}}'), ($1,'remind',2,'unknown','{{}}'),
+                 ($2,'remind',1,'unknown','{{}}')",
+                f.namespace
+            ),
+            &[&delayed_run_id, &governed_run_id],
+        )
+        .await
+        .unwrap();
+
+    // Seeing one's own runs does not confer access to reminder receipts.
+    let unknown = format!("{origin}/v1/runs?reminder=unknown");
+    let response = http
+        .get(&unknown)
+        .bearer_auth(&producer_b)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 403);
+    assert_eq!(
+        response.json::<Value>().await.unwrap()["code"],
+        "operation.not-authorized"
+    );
+
+    // Multiple visits occupy just one place on a page, within the operator's scope.
+    for (credential, query, expected) in [
+        (&operator_a, "&limit=1", vec![&delayed_run]),
+        (&operator, "", vec![&delayed_run, &governed_run]),
+        (&operator, "&state=finished", vec![]),
+    ] {
+        let response = http
+            .get(format!("{unknown}{query}"))
+            .bearer_auth(credential)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        let page: Value = response.json().await.unwrap();
+        let runs = page["runs"].as_array().unwrap();
+        assert_eq!(runs.len(), expected.len());
+        for id in expected {
+            assert!(runs.iter().any(|run| run["runId"] == id.as_str()));
+        }
+        assert!(page.get("nextCursor").is_none());
+    }
+
+    let settled = f
+        .admin
+        .execute(
+            &format!(
+                "UPDATE {}.run_work SET state='rejected'
+                 WHERE run_id IN ($1,$2) AND step='remind' AND state='unknown'",
+                f.namespace
+            ),
+            &[&delayed_run_id, &governed_run_id],
+        )
+        .await
+        .unwrap();
+    assert_eq!(settled, 3);
+    let response = http
+        .get(&unknown)
+        .bearer_auth(&operator_a)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    assert_eq!(response.json::<Value>().await.unwrap()["runs"], json!([]));
+
+    // Paging preserves the caller and flow policy, and both the exact state
+    // filter and the attention grouping are applied before the page limit.
     f.admin
         .execute(
             &format!(
@@ -5507,6 +5690,10 @@ async fn two_flows_upgrade_roll_back_and_remove_without_touching_each_other() {
         .bearer_auth(&operator),
         http.get(format!(
             "{origin}/v1/runs?limit=1&cursor={cursor}&attention=true"
+        ))
+        .bearer_auth(&operator),
+        http.get(format!(
+            "{origin}/v1/runs?limit=1&cursor={cursor}&reminder=unknown"
         ))
         .bearer_auth(&operator),
     ] {
@@ -6961,7 +7148,7 @@ async fn generated_typed_client_journeys(projects: &[&str]) {
                 .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                     "jobId":"sdk-synthetic-job", "state":"succeeded"
                 })))
-                .expect(4)
+                .expect(2)
                 .mount(&server)
                 .await;
             Some(server)
@@ -7232,8 +7419,8 @@ def job_id(value: Outcome) -> str:
             } else {
                 None
             };
+            let mut completed_jobs = 0;
             for (binary, script) in [("node", "node.cjs"), ("python3", "python.py")] {
-                let phase = phase.to_owned();
                 let origin = origin.clone();
                 let credential = credential.clone();
                 let operator_credential = operator_credential.clone();
@@ -7264,6 +7451,16 @@ def job_id(value: Outcome) -> str:
                     "{workflow} {binary}: {}",
                     String::from_utf8_lossy(&output.stderr)
                 );
+                if let Some(jobs) = &jobs {
+                    // The opening read already reports success. A cancelled
+                    // admission must never reach the job provider.
+                    completed_jobs += usize::from(phase == "terminal");
+                    assert_eq!(
+                        jobs.received_requests().await.unwrap().len(),
+                        completed_jobs,
+                        "unexpected provider reads after the {binary} {phase} journey"
+                    );
+                }
             }
             if let Some((stop, task)) = worker {
                 stop.send(())
@@ -7335,11 +7532,11 @@ fn assert_held_run_with_finding(entry: &Value, run: Uuid, revision: &str, findin
     assert!(!advice.contains("Change project.id"), "{advice}");
     assert!(
         advice.contains("nothing will run for it")
-            && advice.contains("Only a release that accepts that definition can end the run"),
+            && advice.contains("original definition and bindings"),
         "{advice}"
     );
     // The advice states the run's state; it prescribes no upgrade procedure.
-    for procedure in ["upgrad", "deployment-status", "settle"] {
+    for procedure in ["upgrad", "release that", "deployment-status", "settle"] {
         assert!(!advice.contains(procedure), "{advice}");
     }
 }
@@ -7687,1069 +7884,6 @@ async fn a_run_whose_retained_definition_has_non_local_workflow_id_is_held_alone
         .await;
 }
 
-#[test]
-fn v059_binary_pair_requires_both_executables() {
-    use std::os::unix::fs::PermissionsExt;
-    use upgrade_rehearsal::{CoordinatorBinaries, V059_BIN_DIR_ENV};
-
-    let missing = CoordinatorBinaries::resolve_dir(None, V059_BIN_DIR_ENV)
-        .err()
-        .expect("absent COORDINATOR_V059_BIN_DIR must fail");
-    assert!(missing.contains(V059_BIN_DIR_ENV), "{missing}");
-
-    let empty = CoordinatorBinaries::resolve_dir(Some(std::ffi::OsStr::new("")), V059_BIN_DIR_ENV)
-        .err()
-        .expect("empty COORDINATOR_V059_BIN_DIR must fail");
-    assert!(empty.contains(V059_BIN_DIR_ENV), "{empty}");
-
-    let dir = tempfile::tempdir().unwrap();
-    let nonexistent = dir.path().join("absent");
-    assert!(
-        CoordinatorBinaries::resolve_dir(Some(nonexistent.as_os_str()), V059_BIN_DIR_ENV).is_err()
-    );
-
-    let coord = dir.path().join("coordinator");
-    fs::write(&coord, b"").unwrap();
-    fs::set_permissions(&coord, fs::Permissions::from_mode(0o700)).unwrap();
-    let missing_ctl =
-        CoordinatorBinaries::resolve_dir(Some(dir.path().as_os_str()), V059_BIN_DIR_ENV)
-            .err()
-            .expect("missing coordinatorctl must fail");
-    assert!(missing_ctl.contains("coordinatorctl"), "{missing_ctl}");
-
-    let ctl = dir.path().join("coordinatorctl");
-    fs::write(&ctl, b"").unwrap();
-    fs::set_permissions(&ctl, fs::Permissions::from_mode(0o600)).unwrap();
-    let non_exec = CoordinatorBinaries::resolve_dir(Some(dir.path().as_os_str()), V059_BIN_DIR_ENV)
-        .err()
-        .expect("non-executable coordinatorctl must fail");
-    assert!(non_exec.contains("executable"), "{non_exec}");
-
-    fs::set_permissions(&ctl, fs::Permissions::from_mode(0o700)).unwrap();
-    let resolved = CoordinatorBinaries::resolve_dir(Some(dir.path().as_os_str()), V059_BIN_DIR_ENV)
-        .expect("directory with both executables resolves");
-    assert_eq!(resolved.coordinator, coord);
-    assert_eq!(resolved.coordinatorctl, ctl);
-    assert_eq!(
-        resolved.package_args(
-            std::path::Path::new("project"),
-            std::path::Path::new("output"),
-        ),
-        vec![
-            std::ffi::OsStr::new("package"),
-            std::ffi::OsStr::new("--project"),
-            std::ffi::OsStr::new("project"),
-            std::ffi::OsStr::new("--output"),
-            std::ffi::OsStr::new("output"),
-        ]
-    );
-    assert_eq!(
-        CoordinatorBinaries::current().package_args(
-            std::path::Path::new("project"),
-            std::path::Path::new("output"),
-        ),
-        vec![
-            std::ffi::OsStr::new("package"),
-            std::ffi::OsStr::new("project"),
-            std::ffi::OsStr::new("--output"),
-            std::ffi::OsStr::new("output"),
-        ]
-    );
-}
-
-#[tokio::test]
-async fn rehearsal_helpers_omit_raw_cli_output_and_service_stderr_on_failure() {
-    use std::os::unix::fs::PermissionsExt;
-    use upgrade_rehearsal::{CoordinatorBinaries, PackageProjectGrammar, RunningService};
-
-    let dir = tempfile::tempdir().unwrap();
-    let sentinel = "SYNTHETIC_SENSITIVE_MARKER_DO_NOT_PRINT";
-    let failing_script = format!(
-        "#!/usr/bin/env sh\nprintf '%s\\n' '{sentinel}'\nprintf '%s\\n' '{sentinel}' >&2\nexit 1\n"
-    );
-    let invalid_json_script = format!(
-        "#!/usr/bin/env sh\nprintf '%s\\n' '{sentinel}'\nprintf '%s\\n' '{sentinel}' >&2\nexit 0\n"
-    );
-    let fake_ctl = dir.path().join("coordinatorctl");
-    let fake_bad_json_ctl = dir.path().join("coordinatorctl-bad-json");
-    let fake_coord = dir.path().join("coordinator");
-    for (path, body) in [
-        (&fake_ctl, &failing_script),
-        (&fake_bad_json_ctl, &invalid_json_script),
-        (&fake_coord, &failing_script),
-    ] {
-        fs::write(path, body).unwrap();
-        fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
-    }
-    let bins = CoordinatorBinaries {
-        coordinator: fake_coord.clone(),
-        coordinatorctl: fake_ctl,
-        package_project_grammar: PackageProjectGrammar::CurrentPositional,
-    };
-    let bad_json_bins = CoordinatorBinaries {
-        coordinator: fake_coord,
-        coordinatorctl: fake_bad_json_ctl,
-        package_project_grammar: PackageProjectGrammar::CurrentPositional,
-    };
-    let runtime = dir.path().join("runtime.yaml");
-    let project = dir.path().join("project");
-    let output = dir.path().join("package");
-
-    let panic_text = |payload: Box<dyn std::any::Any + Send>| {
-        if let Some(text) = payload.downcast_ref::<String>() {
-            text.clone()
-        } else if let Some(text) = payload.downcast_ref::<&'static str>() {
-            (*text).to_owned()
-        } else {
-            String::new()
-        }
-    };
-
-    let cli_panic = panic_text(
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _ = bins.cli(&runtime, "plan", true);
-        }))
-        .expect_err("failing CLI must panic"),
-    );
-    assert!(
-        !cli_panic.contains(sentinel),
-        "CLI failure diagnostic printed raw output"
-    );
-
-    let invalid_json_panic = panic_text(
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _ = bad_json_bins.cli(&runtime, "plan", true);
-        }))
-        .expect_err("non-JSON CLI stdout must panic"),
-    );
-    assert!(
-        !invalid_json_panic.contains(sentinel),
-        "JSON parse failure diagnostic printed raw output"
-    );
-
-    let pkg_panic = panic_text(
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _ = bins.package(&project, &output);
-        }))
-        .expect_err("failing package must panic"),
-    );
-    assert!(
-        !pkg_panic.contains(sentinel),
-        "package failure diagnostic printed raw output"
-    );
-
-    let bind = std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, next_service_port()));
-    let origin = format!("http://{bind}");
-    let join_err = tokio::spawn(async move {
-        let http = registry_platform_httputil::reqwest_client();
-        let _ = RunningService::start(&bins, &runtime, &http, &origin, true).await;
-    })
-    .await
-    .expect_err("failing service startup must panic");
-    let service_panic = panic_text(join_err.into_panic());
-    assert!(
-        !service_panic.contains(sentinel),
-        "service startup diagnostic printed raw stderr"
-    );
-}
-
-#[tokio::test]
-async fn rehearsal_health_probe_accepts_health_even_when_ready_is_unavailable() {
-    use wiremock::{
-        matchers::{method, path},
-        Mock, MockServer, ResponseTemplate,
-    };
-    let service = MockServer::start().await;
-    Mock::given(method("GET"))
-        .and(path("/health"))
-        .respond_with(ResponseTemplate::new(200))
-        .expect(1)
-        .mount(&service)
-        .await;
-    Mock::given(method("GET"))
-        .and(path("/ready"))
-        .respond_with(ResponseTemplate::new(503))
-        .expect(0)
-        .mount(&service)
-        .await;
-    probe_service_health(
-        &registry_platform_httputil::reqwest_client(),
-        &service.uri(),
-        std::time::Duration::from_secs(2),
-    )
-    .await
-    .expect("recovery-only health probe succeeds on /health 200");
-
-    let failing = MockServer::start().await;
-    Mock::given(method("GET"))
-        .and(path("/health"))
-        .respond_with(ResponseTemplate::new(503))
-        .mount(&failing)
-        .await;
-    let error = probe_service_health(
-        &registry_platform_httputil::reqwest_client(),
-        &failing.uri(),
-        std::time::Duration::from_millis(200),
-    )
-    .await
-    .unwrap_err();
-    assert!(error.contains("stage=health"));
-    assert!(error.contains("last_status=Some(503)"));
-    assert!(error.contains("overall_budget_elapsed=true"));
-}
-
-#[tokio::test]
-async fn rehearsal_await_run_state_accepts_target_and_fails_on_unexpected_state() {
-    use wiremock::{
-        matchers::{method, path},
-        Mock, MockServer, ResponseTemplate,
-    };
-
-    let server = MockServer::start().await;
-    let http = registry_platform_httputil::reqwest_client();
-    let attention_run = Uuid::new_v4();
-    Mock::given(method("GET"))
-        .and(path(format!("/v1/runs/{attention_run}")))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "runId": attention_run,
-            "state": "running",
-            "failureCode": null,
-        })))
-        .up_to_n_times(1)
-        .expect(1)
-        .mount(&server)
-        .await;
-    Mock::given(method("GET"))
-        .and(path(format!("/v1/runs/{attention_run}")))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "runId": attention_run,
-            "state": "attention",
-            "failureCode": "transport-uncertain",
-        })))
-        .expect(1)
-        .mount(&server)
-        .await;
-    let reached_attention = upgrade_rehearsal::await_run_state(
-        &http,
-        &server.uri(),
-        "synthetic-operator-token",
-        attention_run,
-        "attention",
-    )
-    .await;
-    assert_eq!(reached_attention["state"], "attention");
-    assert_eq!(reached_attention["failureCode"], "transport-uncertain");
-
-    let finished_run = Uuid::new_v4();
-    Mock::given(method("GET"))
-        .and(path(format!("/v1/runs/{finished_run}")))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "runId": finished_run,
-            "state": "finished",
-            "failureCode": null,
-        })))
-        .expect(1)
-        .mount(&server)
-        .await;
-    let reached_finished = upgrade_rehearsal::await_run_state(
-        &http,
-        &server.uri(),
-        "synthetic-operator-token",
-        finished_run,
-        "finished",
-    )
-    .await;
-    assert_eq!(reached_finished["state"], "finished");
-
-    let unexpected_run = Uuid::new_v4();
-    Mock::given(method("GET"))
-        .and(path(format!("/v1/runs/{unexpected_run}")))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "runId": unexpected_run,
-            "state": "failed",
-            "failureCode": "product-refused",
-        })))
-        .expect(1)
-        .mount(&server)
-        .await;
-    let origin = server.uri();
-    let join_err = tokio::spawn(async move {
-        let _ = upgrade_rehearsal::await_run_state(
-            &registry_platform_httputil::reqwest_client(),
-            &origin,
-            "synthetic-operator-token",
-            unexpected_run,
-            "attention",
-        )
-        .await;
-    })
-    .await
-    .expect_err("unexpected terminal state must panic");
-    let panic_payload = join_err.into_panic();
-    let panic_message = panic_payload
-        .downcast_ref::<String>()
-        .map(String::as_str)
-        .or_else(|| panic_payload.downcast_ref::<&'static str>().copied())
-        .unwrap_or("");
-    assert!(panic_message.contains("unexpected state=failed"));
-    assert!(panic_message.contains("target=attention"));
-    server.verify().await;
-}
-
-#[tokio::test]
-async fn rehearsal_messaging_mock_contract_and_multi_run_held_assertions() {
-    use registry_messaging_core::{MessageReceipt, MessageStatus, SubmitMessageRequest};
-
-    let app_id = Uuid::new_v4().to_string();
-    let submit_body = upgrade_rehearsal::expected_submit_message_body(&app_id);
-    let parsed_submit: SubmitMessageRequest = serde_json::from_value(submit_body.clone())
-        .expect("submit body must satisfy SubmitMessageRequest");
-    assert!(parsed_submit.content().is_ok());
-
-    let msg_id = Uuid::new_v4().to_string();
-    let receipt_body = upgrade_rehearsal::synthetic_message_receipt(&msg_id);
-    let parsed_receipt: MessageReceipt =
-        serde_json::from_value(receipt_body).expect("receipt body must satisfy MessageReceipt");
-    assert_eq!(parsed_receipt.id, msg_id);
-    assert_eq!(parsed_receipt.status, MessageStatus::Queued);
-    assert_eq!(
-        parsed_receipt.links.self_link,
-        format!("/v1/messages/{msg_id}")
-    );
-    assert_eq!(
-        parsed_receipt.links.cancel,
-        format!("/v1/messages/{msg_id}/cancel")
-    );
-
-    let mocks = upgrade_rehearsal::OutboundMocks::start().await;
-    mocks.mount_messaging_uncertain_submit(&app_id).await;
-    let http = registry_platform_httputil::reqwest_client();
-    let synthetic_key = "rehearsal-synthetic-submit-key";
-    let submit_response = http
-        .post(format!("{}/v1/messages", mocks.messaging.uri()))
-        .header("idempotency-key", synthetic_key)
-        .json(&submit_body)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(submit_response.status(), 500);
-    let captured_key = mocks.capture_single_uncertain_submit(&app_id).await;
-    assert_eq!(captured_key, synthetic_key);
-    mocks
-        .assert_messaging_request_counts(1, 0, "after single uncertain submit")
-        .await;
-
-    mocks
-        .mount_messaging_confirmed_receipt(&captured_key, &app_id, &msg_id)
-        .await;
-    let receipt_response = http
-        .post(format!("{}/v1/messages/receipt", mocks.messaging.uri()))
-        .header("idempotency-key", &captured_key)
-        .json(&submit_body)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(receipt_response.status(), 200);
-    let answered_receipt: MessageReceipt = receipt_response.json().await.unwrap();
-    assert_eq!(answered_receipt, parsed_receipt);
-    mocks.messaging.verify().await;
-    mocks
-        .assert_messaging_request_counts(1, 1, "after single confirmed receipt lookup")
-        .await;
-    mocks.stop().await;
-
-    // Multi-run heldRuns and definition-refused audit assertions.
-    let run_a = Uuid::new_v4();
-    let run_b = Uuid::new_v4();
-    let advice = "The run is held and nothing will run for it. Only a release that accepts that definition can end the run. See https://docs.registrystack.org/operate/coordinator/#apply-and-start";
-    let reported = vec![
-        json!({
-            "runId": run_b,
-            "workflow": DELAYED,
-            "workflowRevision": "rev-v3",
-            "reason": "definition-refused",
-            "findingCode": "definition.abi",
-            "advice": advice,
-        }),
-        json!({
-            "runId": run_a,
-            "workflow": DELAYED,
-            "workflowRevision": "rev-v3",
-            "reason": "definition-refused",
-            "findingCode": "definition.abi",
-            "advice": advice,
-        }),
-    ];
-    assert_held_runs_reported(
-        &reported,
-        &[
-            (run_a, "rev-v3", "definition.abi"),
-            (run_b, "rev-v3", "definition.abi"),
-        ],
-    );
-
-    let dir = tempfile::tempdir().unwrap();
-    let audit_path = dir.path().join("audit.jsonl");
-    let entries = [
-        json!({"phase":"request","correlation":"c1","record":{"action":"definition-refused","findingCode":"definition.abi"}}),
-        json!({"phase":"response","correlation":"c1","record":{"action":"definition-refused","outcome":"held"}}),
-        json!({"phase":"request","correlation":"c2","record":{"action":"definition-refused","findingCode":"definition.abi"}}),
-        json!({"phase":"response","correlation":"c2","record":{"action":"definition-refused","outcome":"held"}}),
-    ];
-    let body = entries
-        .iter()
-        .map(|entry| entry.to_string())
-        .collect::<Vec<_>>()
-        .join("\n");
-    fs::write(&audit_path, format!("{body}\n")).unwrap();
-    assert_definition_refused_audit_for(&audit_path, &[run_a, run_b], "definition.abi");
-
-    let leaked_path = dir.path().join("audit-leaked.jsonl");
-    fs::write(
-        &leaked_path,
-        format!(
-            "{}\n{}\n",
-            json!({"phase":"request","correlation":"c1","record":{"action":"definition-refused","findingCode":"definition.abi","leaked":run_a}}),
-            json!({"phase":"response","correlation":"c1","record":{"action":"definition-refused","outcome":"held"}}),
-        ),
-    )
-    .unwrap();
-    let leaked_panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        assert_definition_refused_audit_for(&leaked_path, &[run_a], "definition.abi");
-    }));
-    assert!(
-        leaked_panic.is_err(),
-        "leaked run id in definition-refused audit must fail"
-    );
-}
-
-#[tokio::test]
-async fn rehearsal_v059_retention_dry_run_refusal_contract_and_redaction() {
-    use std::io::Write;
-    use wiremock::{
-        matchers::{body_json, header, method, path},
-        Mock, MockServer, Request, Respond, ResponseTemplate,
-    };
-
-    struct AuditReply {
-        audit_path: std::path::PathBuf,
-        lines: Vec<Value>,
-        template: ResponseTemplate,
-    }
-    impl Respond for AuditReply {
-        fn respond(&self, _request: &Request) -> ResponseTemplate {
-            if !self.lines.is_empty() {
-                let mut f = fs::OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(&self.audit_path)
-                    .unwrap();
-                for line in &self.lines {
-                    writeln!(f, "{line}").unwrap();
-                }
-            }
-            self.template.clone()
-        }
-    }
-    async fn mount(
-        server: &MockServer,
-        audit_path: &std::path::Path,
-        auth: &str,
-        body: Value,
-        template: ResponseTemplate,
-        lines: Vec<Value>,
-    ) {
-        Mock::given(method("POST"))
-            .and(path("/v1/retention"))
-            .and(header("authorization", auth))
-            .and(body_json(body))
-            .respond_with(AuditReply {
-                audit_path: audit_path.to_path_buf(),
-                lines,
-                template,
-            })
-            .expect(1)
-            .mount(server)
-            .await;
-    }
-
-    let cutoff = chrono::DateTime::parse_from_rfc3339("2026-07-01T00:00:00Z")
-        .unwrap()
-        .with_timezone(&Utc);
-    let cutoff_str = cutoff.to_rfc3339();
-    let dry_body = json!({"before": cutoff_str, "limit": 100, "dryRun": true});
-    let ctrl_body = json!({"before": cutoff_str, "limit": 100});
-    let http = registry_platform_httputil::reqwest_client();
-    let tok = "SYNTHETIC_TOKEN_SECRET_DO_NOT_PRINT";
-    let body_sec = "SYNTHETIC_BODY_SECRET_DO_NOT_PRINT";
-    let auth = format!("Bearer {tok}");
-    let prob = |body: Value| {
-        ResponseTemplate::new(400).set_body_raw(
-            serde_json::to_vec(&body).unwrap(),
-            "application/problem+json",
-        )
-    };
-    let ok_refusal = || prob(json!({"status": 400, "code": "request.invalid"}));
-    let ok_zero = || ResponseTemplate::new(200).set_body_json(json!({"erased": 0}));
-
-    // Shared reader allows only an absent pre-start file and fails on directories or bad JSON.
-    let dir = tempfile::tempdir().unwrap();
-    assert!(
-        audit_entries_for_action(&dir.path().join("absent.jsonl"), "definition-refused", true)
-            .unwrap()
-            .is_empty()
-    );
-    let def_err = audit_entries_for_action(dir.path(), "definition-refused", true).unwrap_err();
-    assert!(def_err.contains("failed to read definition-refused audit file"));
-    let bad_path = dir.path().join("bad.jsonl");
-    fs::write(&bad_path, format!("not-json-{body_sec}\n")).unwrap();
-    let bad_err = audit_entries_for_action(&bad_path, "retention", true).unwrap_err();
-    assert!(bad_err.contains("retention audit file contained invalid JSON"));
-    assert!(!bad_err.contains(body_sec));
-
-    // Directory at audit_path fails before sending any HTTP request.
-    let untouched = MockServer::start().await;
-    let dir_err = upgrade_rehearsal::verify_v059_retention_dry_run_refusal(
-        &http,
-        &untouched.uri(),
-        tok,
-        cutoff,
-        100,
-        dir.path(),
-    )
-    .await
-    .unwrap_err();
-    assert!(dir_err.contains("failed to read retention audit file"));
-    assert!(!dir_err.contains(tok));
-    assert!(untouched.received_requests().await.unwrap().is_empty());
-
-    // Positive contract + negative refusal and redaction cases.
-    let audit_ok = vec![
-        json!({"phase": "request", "correlation": "c1", "record": {"action": "retention"}}),
-        json!({"phase": "response", "correlation": "c1", "record": {"action": "retention", "outcome": "accepted"}}),
-    ];
-    let audit_mismatch = vec![
-        json!({"phase": "request", "correlation": "c1", "record": {"action": "retention"}}),
-        json!({"phase": "response", "correlation": "c2", "record": {"action": "retention", "outcome": "accepted"}}),
-    ];
-    let cases = [
-        (None, (ok_refusal(), vec![]), Some((ok_zero(), audit_ok)), None),
-        (
-            None,
-            (ok_refusal(), vec![json!({"phase": "request", "correlation": "c", "record": {"action": "retention", "detail": body_sec}})]),
-            None,
-            Some("dryRun refusal wrote retention audit"),
-        ),
-        (
-            None,
-            (ResponseTemplate::new(200).set_body_json(json!({"erased": 0, "leaked": body_sec})), vec![]),
-            None,
-            Some("dryRun refusal expected HTTP 400, got 200"),
-        ),
-        (
-            None,
-            (ResponseTemplate::new(400).set_body_json(json!({"status": 400, "code": "request.invalid"})), vec![]),
-            None,
-            Some("dryRun refusal expected application/problem+json"),
-        ),
-        (
-            None,
-            (prob(json!({"status": 400, "code": body_sec, "detail": body_sec})), vec![]),
-            None,
-            Some("dryRun refusal expected code request.invalid"),
-        ),
-        (
-            None,
-            (ResponseTemplate::new(400).set_body_raw(body_sec.as_bytes().to_vec(), "application/problem+json"), vec![]),
-            None,
-            Some("dryRun refusal body was not valid JSON"),
-        ),
-        (
-            None,
-            (ok_refusal(), vec![]),
-            Some((ResponseTemplate::new(200).set_body_json(json!({"erased": 1, "leaked": body_sec})), vec![])),
-            Some("retention control on empty state expected exact"),
-        ),
-        (
-            None,
-            (ok_refusal(), vec![]),
-            Some((ok_zero(), vec![])),
-            Some("failed to read retention audit file (io kind=NotFound)"),
-        ),
-        (
-            Some("{\"phase\":\"request\",\"correlation\":\"x\",\"record\":{\"action\":\"status\"}}\n"),
-            (ok_refusal(), vec![]),
-            Some((ok_zero(), vec![])),
-            Some("retention control expected 2 retention audit entries, got 0"),
-        ),
-        (
-            None,
-            (ok_refusal(), vec![]),
-            Some((ok_zero(), audit_mismatch)),
-            Some("retention control audit pair did not record accepted request/response with shared correlation"),
-        ),
-    ];
-
-    for (seed, (dry_tpl, dry_lines), ctrl, expected_err) in cases {
-        let case_dir = tempfile::tempdir().unwrap();
-        let audit_path = case_dir.path().join("audit.jsonl");
-        if let Some(seed) = seed {
-            fs::write(&audit_path, seed).unwrap();
-        }
-        let server = MockServer::start().await;
-        mount(
-            &server,
-            &audit_path,
-            &auth,
-            dry_body.clone(),
-            dry_tpl,
-            dry_lines,
-        )
-        .await;
-        if let Some((ctrl_tpl, ctrl_lines)) = ctrl {
-            mount(
-                &server,
-                &audit_path,
-                &auth,
-                ctrl_body.clone(),
-                ctrl_tpl,
-                ctrl_lines,
-            )
-            .await;
-        }
-        let result = upgrade_rehearsal::verify_v059_retention_dry_run_refusal(
-            &http,
-            &server.uri(),
-            tok,
-            cutoff,
-            100,
-            &audit_path,
-        )
-        .await;
-        match expected_err {
-            None => result.expect("exact v0.59.0 refusal plus empty-state control must succeed"),
-            Some(needle) => {
-                let err = result.expect_err("malformed refusal or audit mismatch must fail");
-                assert!(err.contains(needle), "expected {needle:?}, got {err:?}");
-                assert!(!err.contains(tok) && !err.contains(body_sec));
-            }
-        }
-        server.verify().await;
-    }
-}
-
-#[tokio::test]
-async fn rehearsal_cli_retention_compatibility_contract_and_redaction() {
-    use std::io::Write;
-    use upgrade_rehearsal::{
-        CoordinatorBinaries, RetainCliOutput, RetainCliTarget, RetainExpectation,
-        RetentionAuditCounts,
-    };
-    use wiremock::{
-        matchers::{body_json, header, method, path},
-        Mock, MockServer, ResponseTemplate,
-    };
-
-    fn append_audit(path: &std::path::Path, lines: &[Value]) {
-        if lines.is_empty() {
-            return;
-        }
-        let mut file = fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(path)
-            .unwrap();
-        for line in lines {
-            writeln!(file, "{line}").unwrap();
-        }
-    }
-    fn pair(action: &str, corr: &str) -> Vec<Value> {
-        vec![
-            json!({"phase": "request", "correlation": corr, "record": {"action": action}}),
-            json!({"phase": "response", "correlation": corr, "record": {"action": action, "outcome": "accepted"}}),
-        ]
-    }
-    async fn mount_cli_case(
-        audit_path: &std::path::Path,
-        auth: &str,
-        dry_body: &Value,
-        apply_body: &Value,
-        first: (ResponseTemplate, Vec<Value>),
-        apply: Option<(ResponseTemplate, Vec<Value>)>,
-    ) -> MockServer {
-        let server = MockServer::start().await;
-        Mock::given(method("GET"))
-            .and(path("/v1/doctor"))
-            .respond_with(ResponseTemplate::new(401))
-            .expect(1 + u64::from(apply.is_some()))
-            .mount(&server)
-            .await;
-        for (body, (template, lines)) in [(dry_body, first)]
-            .into_iter()
-            .chain(apply.map(|step| (apply_body, step)))
-        {
-            let audit_path = audit_path.to_path_buf();
-            Mock::given(method("POST"))
-                .and(path("/v1/retention"))
-                .and(header("authorization", auth))
-                .and(body_json(body.clone()))
-                .respond_with(move |_: &wiremock::Request| {
-                    append_audit(&audit_path, &lines);
-                    template.clone()
-                })
-                .expect(1)
-                .mount(&server)
-                .await;
-        }
-        server
-    }
-    fn assert_redacted_err(err: &str, needle: &str, secrets: &[&str]) {
-        for secret in secrets {
-            assert!(!err.contains(secret), "error leaked sensitive value");
-        }
-        assert!(err.contains(needle), "expected error containing {needle:?}");
-    }
-
-    let cutoff = chrono::DateTime::parse_from_rfc3339("2026-07-01T00:00:00Z")
-        .unwrap()
-        .with_timezone(&Utc);
-    let dry_body = json!({"before": cutoff, "limit": 100, "dryRun": true});
-    let apply_body = json!({"before": cutoff, "limit": 100});
-    let current = CoordinatorBinaries::current();
-    // Valid compact JWT structure for --token-file validation in coordinatorctl.
-    let tok = "e30.e30.SYNTHETIC_TOKEN_SECRET_0";
-    let body_sec = "SYNTHETIC_BODY_SECRET_DO_NOT_PRINT";
-    let cli_sec = "SYNTHETIC_CLI_SECRET_DO_NOT_PRINT";
-    let secrets = [tok, body_sec, cli_sec];
-    let auth = format!("Bearer {tok}");
-    let tok_dir = tempfile::tempdir().unwrap();
-    let token_path = tok_dir.path().join("operator-token");
-    private(&token_path, tok.as_bytes());
-
-    let prob = |code: &str| {
-        ResponseTemplate::new(400).set_body_raw(
-            serde_json::to_vec(&json!({
-                "status": 400, "code": code, "detail": body_sec, "suggestedAction": body_sec
-            }))
-            .unwrap(),
-            "application/problem+json",
-        )
-    };
-    let inv = || prob("request.invalid");
-    let erased = |n: u64| ResponseTemplate::new(200).set_body_json(json!({"erased": n}));
-    let preview =
-        |n: u64| ResponseTemplate::new(200).set_body_json(json!({"dryRun": true, "eligible": n}));
-    let req_line = |action: &str| {
-        vec![
-            json!({"phase": "request", "correlation": "c1", "record": {"action": action, "detail": body_sec}}),
-        ]
-    };
-    let bad_pair = || {
-        vec![
-            json!({"phase": "request", "correlation": "c1", "record": {"action": "retention"}}),
-            json!({"phase": "response", "correlation": "c2", "record": {"action": "retention", "outcome": "accepted"}}),
-        ]
-    };
-
-    // Directory at audit_path fails before invoking any CLI or HTTP request.
-    let untouched = MockServer::start().await;
-    let untouched_uri = untouched.uri();
-    let bad_target = RetainCliTarget {
-        origin: &untouched_uri,
-        token_file: &token_path,
-        before: cutoff,
-        limit: 100,
-        audit_path: tok_dir.path(),
-    };
-    for err in [
-        upgrade_rehearsal::verify_v059_server_cli_retention_compatibility(&current, bad_target)
-            .await
-            .unwrap_err(),
-        upgrade_rehearsal::verify_current_server_cli_retention_compatibility(
-            &current, &current, bad_target,
-        )
-        .await
-        .unwrap_err(),
-    ] {
-        assert_redacted_err(&err, "failed to read retention audit file", &secrets);
-    }
-    assert!(untouched.received_requests().await.unwrap().is_empty());
-
-    // CLI argument assembly keeps --apply off preview and v0.59.0 CLI steps.
-    let apply_flag = std::ffi::OsString::from("--apply");
-    assert!(!bad_target.cli_args(false).contains(&apply_flag));
-    assert!(bad_target.cli_args(true).contains(&apply_flag));
-    for (exp, expect_apply) in [
-        (RetainExpectation::OlderServerRefusal, false),
-        (RetainExpectation::V059ErasedZero, false),
-        (RetainExpectation::PreviewZero, false),
-        (RetainExpectation::AppliedZero, true),
-    ] {
-        assert_eq!(exp.apply(), expect_apply);
-    }
-
-    // Pure fixture result checks for wrong older-server advice and simulated
-    // v0.59.0 CLI outputs (no generated shell scripts).
-    let v059_ok = json!({"ok": true, "command": "retain", "status": "completed", "kind": "CoordinatorCtlReport", "diagnostics": [], "erased": 0}).to_string();
-    let v059_applied = json!({"ok": true, "command": "retain", "status": "completed", "kind": "CoordinatorCtlReport", "diagnostics": [], "applied": true, "erased": 0}).to_string();
-    let wrong_advice = json!({
-        "ok": false, "command": "retain", "status": "domain-refusal", "kind": "CoordinatorCtlReport",
-        "diagnostics": [{"code": "coordinator.command.service-refused", "message": "the Coordinator service refused the retention preview request (request.invalid)", "suggestedAction": cli_sec}]
-    })
-    .to_string();
-    for (exp, exit, out, err_out, lines, needle) in [
-        (
-            RetainExpectation::OlderServerRefusal,
-            1,
-            wrong_advice.as_str(),
-            "",
-            vec![],
-            "expected verbatim older-server retention preview advice",
-        ),
-        (
-            RetainExpectation::V059ErasedZero,
-            1,
-            cli_sec,
-            cli_sec,
-            vec![],
-            "expected exit 0",
-        ),
-        (
-            RetainExpectation::V059ErasedZero,
-            0,
-            v059_ok.as_str(),
-            cli_sec,
-            pair("retention", "v059-c1"),
-            "expected empty stderr in json mode",
-        ),
-        (
-            RetainExpectation::V059ErasedZero,
-            0,
-            cli_sec,
-            "",
-            pair("retention", "v059-c1"),
-            "coordinatorctl did not emit valid JSON",
-        ),
-        (
-            RetainExpectation::V059ErasedZero,
-            0,
-            v059_applied.as_str(),
-            "",
-            pair("retention", "v059-c1"),
-            "expected old erase report",
-        ),
-        (
-            RetainExpectation::V059ErasedZero,
-            0,
-            v059_ok.as_str(),
-            "",
-            pair("retention-preview", "v059-c1"),
-            "expected 2 retention audit entries, got 0",
-        ),
-    ] {
-        let dir = tempfile::tempdir().unwrap();
-        let audit = dir.path().join("audit.jsonl");
-        let mut counts = RetentionAuditCounts::read(&audit).unwrap();
-        append_audit(&audit, &lines);
-        let output = RetainCliOutput {
-            exit_code: Some(exit),
-            stdout: out.as_bytes().to_vec(),
-            stderr: err_out.as_bytes().to_vec(),
-        };
-        let err = upgrade_rehearsal::verify_retain_step_result(
-            &output,
-            &audit,
-            &mut counts,
-            exp,
-            "simulated CLI step",
-        )
-        .expect_err("simulated contract mismatch must fail");
-        assert_redacted_err(&err, needle, &secrets);
-    }
-
-    // Real current coordinatorctl against mocked v0.59.0 server (false) and
-    // mocked current server after a verified simulated v0.59.0 CLI step (true).
-    let current_steps = [
-        (&current, RetainExpectation::PreviewZero),
-        (&current, RetainExpectation::AppliedZero),
-    ];
-    let http_cases = [
-        (
-            false,
-            (inv(), vec![]),
-            Some((erased(0), pair("retention", "c1"))),
-            None,
-        ),
-        (
-            false,
-            (inv(), req_line("retention")),
-            None,
-            Some("wrote retention audit"),
-        ),
-        (
-            false,
-            (inv(), req_line("retention-preview")),
-            None,
-            Some("wrote retention-preview audit"),
-        ),
-        (false, (preview(0), vec![]), None, Some("expected exit 1")),
-        (
-            false,
-            (prob("request.retention-invalid"), vec![]),
-            None,
-            Some("expected request.invalid diagnostic"),
-        ),
-        (
-            false,
-            (inv(), vec![]),
-            Some((erased(1), vec![])),
-            Some("expected applied=true and erased=0"),
-        ),
-        (
-            false,
-            (inv(), vec![]),
-            Some((erased(0), vec![])),
-            Some("failed to read retention audit file"),
-        ),
-        (
-            false,
-            (inv(), vec![]),
-            Some((erased(0), bad_pair())),
-            Some("audit pair did not record accepted request/response with shared correlation"),
-        ),
-        (
-            false,
-            (inv(), vec![]),
-            Some((
-                erased(0),
-                [pair("retention", "c1"), pair("retention-preview", "c2")].concat(),
-            )),
-            Some("wrote unexpected retention-preview audit"),
-        ),
-        (
-            true,
-            (preview(0), pair("retention-preview", "cur-p1")),
-            Some((erased(0), pair("retention", "cur-a1"))),
-            None,
-        ),
-        (
-            true,
-            (preview(0), pair("retention", "cur-wrong")),
-            None,
-            Some("expected 2 retention-preview audit entries, got 0"),
-        ),
-        (
-            true,
-            (preview(1), pair("retention-preview", "cur-p1")),
-            None,
-            Some("expected applied=false, dryRun=true, eligible=0"),
-        ),
-        (
-            true,
-            (preview(0), pair("retention-preview", "cur-p1")),
-            Some((erased(0), pair("retention-preview", "cur-wrong"))),
-            Some("expected 4 retention audit entries, got 2"),
-        ),
-        (
-            true,
-            (preview(0), pair("retention-preview", "cur-p1")),
-            Some((erased(1), pair("retention", "cur-a1"))),
-            Some("expected applied=true and erased=0"),
-        ),
-    ];
-    for (on_current_server, first, apply_step, expected_err) in http_cases {
-        let dir = tempfile::tempdir().unwrap();
-        let audit_path = dir.path().join("audit.jsonl");
-        let server = mount_cli_case(
-            &audit_path,
-            &auth,
-            &dry_body,
-            &apply_body,
-            first,
-            apply_step,
-        )
-        .await;
-        let origin = server.uri();
-        let target = RetainCliTarget {
-            origin: &origin,
-            token_file: &token_path,
-            before: cutoff,
-            limit: 100,
-            audit_path: &audit_path,
-        };
-        let result = if on_current_server {
-            let mut counts = RetentionAuditCounts::read(&audit_path).unwrap();
-            append_audit(&audit_path, &pair("retention", "v059-c1"));
-            let v059_output = RetainCliOutput {
-                exit_code: Some(0),
-                stdout: v059_ok.as_bytes().to_vec(),
-                stderr: Vec::new(),
-            };
-            upgrade_rehearsal::verify_retain_step_result(
-                &v059_output,
-                &audit_path,
-                &mut counts,
-                RetainExpectation::V059ErasedZero,
-                "v0.59.0 CLI retain against current server",
-            )
-            .expect("valid v0.59.0 CLI retention step must succeed");
-            upgrade_rehearsal::verify_retain_cli_steps(
-                &current_steps,
-                target,
-                "current server",
-                &mut counts,
-            )
-            .await
-        } else {
-            upgrade_rehearsal::verify_v059_server_cli_retention_compatibility(&current, target)
-                .await
-        };
-        match expected_err {
-            None => {
-                result.expect("exact CLI retention compatibility must succeed");
-                if on_current_server {
-                    upgrade_rehearsal::assert_retention_audit_totals(
-                        &audit_path,
-                        4,
-                        2,
-                        "current-server CLI positive case",
-                    );
-                }
-            }
-            Some(needle) => assert_redacted_err(
-                &result.expect_err("contract mismatch must fail"),
-                needle,
-                &secrets,
-            ),
-        }
-        server.verify().await;
-    }
-}
-
-/// Real two-binary upgrade rehearsal between v0.59.0 (interpreter ABI v3) and
-/// the current Coordinator binaries (interpreter ABI v4): before any run on
-/// v0.59.0, verifies `POST /v1/retention` with `dryRun: true` refuses
-/// `400 request.invalid` before `retain_terminal` alongside a safe empty-state
-/// control, current `coordinatorctl retain` default preview refuses (exit 1,
-/// exact older-server advice, zero erase audit), and explicit `--apply`
-/// succeeds (`erased: 0`, `applied: true`); holds both a waiting v3 run and an
-/// uncertain v3 SubmitMessage run under `definition.abi` and, before any
-/// terminal run is created on the current server, verifies v0.59.0 CLI old
-/// erase semantics, current CLI default preview (`retention-preview` audit),
-/// and current CLI `--apply` (`retention` audit) with zero eligible runs, zero
-/// payload erasures, and untouched retained runs; then completes and waits on
-/// fresh v4 runs, exercises real v0.59.0 package/runtime refusal, v3
-/// re-activation, and `--recovery-only` settlement (direct cancel for the
-/// waiting v3 run, and cancel then confirmed original-command receipt
-/// reconciliation into `cancelled-after-effect` for the uncertain SubmitMessage
-/// run with zero redelivery) while keeping the waiting v4 run untouched, then
-/// reapplies v4 and verifies clean serving and retained state.
-#[tokio::test]
-#[ignore = "requires COORDINATOR_V059_BIN_DIR with built v0.59.0 coordinator and coordinatorctl binaries and COORDINATOR_TEST_DATABASE_URL"]
-async fn v059_to_current_real_binaries_hold_retained_v3_run_while_fresh_v4_completes() {
-    upgrade_rehearsal::run_v059_to_current_real_binaries_rehearsal().await;
-}
-
 /// Only a definite definition refusal holds a run. A retained snapshot that
 /// does not open, or a store that is unavailable, fails the check as before
 /// and holds nothing, and a run whose snapshot opens again is not held.
@@ -8824,6 +7958,7 @@ async fn access_profile_roles_and_workflow_grants_enforce_every_route_boundary()
     // - `deployment-operator`: deployment operator + deployment recovery, NO workflow grants
     // - `operator`: deployment operator ONLY (not deployment recovery); read-only on DELAYED (not recovery)
     // - `operator-a`: workflow operator + workflow recovery on DELAYED ONLY (not GOVERNED, not deployment)
+    // - `operator-b`: the operator that GOVERNED needs for its deadline office
     f.doc["deployment"]["operatorProfiles"] = json!(["operator", "deployment-operator"]);
     f.doc["deployment"]["recoveryProfiles"] = json!(["deployment-operator"]);
     f.workflow_profiles.insert(
@@ -8836,7 +7971,11 @@ async fn access_profile_roles_and_workflow_grants_enforce_every_route_boundary()
     );
     f.workflow_profiles.insert(
         GOVERNED.to_owned(),
-        (vec!["producer-b".to_owned()], vec![], vec![]),
+        (
+            vec!["producer-b".to_owned()],
+            vec!["operator-b".to_owned()],
+            vec!["operator-b".to_owned()],
+        ),
     );
 
     let delayed = f.pin(&f.delayed_project, "access-matrix-delayed");
@@ -9721,6 +8860,22 @@ impl HttpJsonResponse {
     }
 }
 
+/// Record that the office finished its work, so the run can be erased.
+async fn settle_handover(http: &reqwest::Client, origin: &str, operator: &str, run: &str) {
+    let settled = http
+        .post(format!("{origin}/v1/runs/{run}/resolve-follow-up"))
+        .bearer_auth(operator)
+        .json(&json!({"reasonCode":"settled-out-of-band","operatorReference":"office-1"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(settled.status(), 200);
+    let settled: Value = settled.json().await.unwrap();
+    assert_eq!(settled["followUp"]["office"], "applications");
+    assert!(settled["followUp"]["resolvedAt"].is_string());
+    assert_eq!(settled["recovery"]["retryAuthorized"], true, "{settled}");
+}
+
 async fn post_retention(
     http: &reqwest::Client,
     origin: &str,
@@ -9778,6 +8933,7 @@ async fn prepare_cancelled_delayed_run(
         "cancel run {key}: expected HTTP 200 cancelled state (got {})",
         cancel.status
     );
+    settle_handover(http, origin, workflow_op, &run_id).await;
     let cutoff = database_clock::retention_cutoff(&f.admin)
         .await
         .to_rfc3339();
@@ -9859,11 +9015,31 @@ fn assert_retention_audit_counts(
     }
 }
 
+/// Run `coordinatorctl retain` against the live service.
+async fn retain_cli(f: &TwoFlowFixture, origin: &str, before: &str, apply: bool) -> Value {
+    let runtime = f.root_path.join("retention-http.yaml");
+    let token = f.root_path.join("retention-token");
+    let mut args = vec!["retain", "--before", before, "--url", origin];
+    args.extend(["--token-file", token.to_str().unwrap()]);
+    if apply {
+        args.push("--apply");
+    }
+    let args: Vec<String> = args.into_iter().map(ToOwned::to_owned).collect();
+    // The service runs on this runtime, so the process must not block it.
+    tokio::task::spawn_blocking(move || {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        local_cli_args(&runtime, &args, true)
+    })
+    .await
+    .unwrap()
+}
+
 /// Real HTTP `POST /v1/retention` enforces deployment recovery authorization
 /// before JSON parsing, rejects unknown/duplicate/non-boolean `dryRun` values
 /// (including `null`) with 400 `request.invalid` without erasing, answers
 /// exact `{"dryRun":true,"eligible":N}` on `dryRun: true` without erasing, and
 /// erases with exact `{"erased":N}` when `dryRun` is omitted or `false`.
+/// `coordinatorctl retain` previews by default and erases only with `--apply`.
 #[tokio::test]
 async fn retention_http_preview_erase_and_strict_dry_run_parsing() {
     let mut f = TwoFlowFixture::start().await;
@@ -10034,6 +9210,41 @@ async fn retention_http_preview_erase_and_strict_dry_run_parsing() {
         );
         assert_run_inspect_erased(&http, &origin, &workflow_op, &run_id, true, &erase_case).await;
         assert_retention_audit_counts(&audit_path, seq, seq, &erase_case);
+    }
+
+    // The command reaches one run. Another ended after the cutoff and a third
+    // still waits, so neither is eligible.
+    private(
+        &f.root_path.join("retention-token"),
+        deployment_op.as_bytes(),
+    );
+    let (_, eligible, cutoff) =
+        prepare_cancelled_delayed_run(&f, &http, &origin, &producer_a, &workflow_op, 3).await;
+    let (_, later, _) =
+        prepare_cancelled_delayed_run(&f, &http, &origin, &producer_a, &workflow_op, 4).await;
+    let input = json!({
+        "applicationId": "00000000-0000-4000-8000-000000000001",
+        "sendAfter": (Utc::now() + chrono::Duration::minutes(20)).to_rfc3339(),
+    });
+    let (status, body) =
+        start_run(&http, &origin, &producer_a, "retention-cli", DELAYED, input).await;
+    assert_eq!(status, 200);
+    let waiting: Uuid = body["runId"].as_str().unwrap().parse().unwrap();
+    for apply in [false, true] {
+        let case = format!("cli-apply-{apply}");
+        let report = retain_cli(&f, &origin, &cutoff, apply).await;
+        assert_eq!(report["applied"], apply, "{case}");
+        let (count, absent) = if apply {
+            ("erased", "eligible")
+        } else {
+            ("eligible", "erased")
+        };
+        assert_eq!(report[count], 1, "{case}");
+        assert!(report.get(absent).is_none(), "{case}");
+        for (run, erased) in [(eligible, apply), (later, false), (waiting, false)] {
+            assert_eq!(run_payload_erased(&f, run, &case).await, erased, "{case}");
+        }
+        assert_retention_audit_counts(&audit_path, 3, 2 + usize::from(apply), &case);
     }
 
     server.abort();

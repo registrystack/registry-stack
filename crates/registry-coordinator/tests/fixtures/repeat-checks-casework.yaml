@@ -1,0 +1,96 @@
+# The two offices that answer the repeat-checks procedure.
+apiVersion: id.registrystack.org/formats/casework/project/v1
+kind: CaseworkProject
+project:
+  id: repeat-checks
+  version: "1"
+accessProfiles:
+  staff:
+    principalClaim: sub
+    requiredScopes: [casework:staff]
+    actsAs: staff
+  supervisor:
+    principalClaim: sub
+    requiredScopes: [casework:supervisor]
+    actsAs: supervisor
+  administrator:
+    principalClaim: sub
+    requiredScopes: [casework:admin]
+    actsAs: administrator
+  requester:
+    principalClaim: sub
+    requiredScopes: [casework:request]
+    actsAs: requester
+queues:
+  sites:
+    label: Site office
+  permits:
+    label: Permits office
+reviewPolicies:
+  site-question:
+    version: "1"
+    purpose: answer
+    context:
+      mode: submitted
+    stages:
+      - id: answer
+        queue: sites
+        decidingProfiles: [staff]
+        excludeInitiator: false
+        requiredApprovals: 1
+    retention:
+      terminalRetentionDays: 90
+      accountabilityRetentionDays: 365
+    displaySchema:
+      type: object
+      additionalProperties: false
+      required: [revision]
+      properties:
+        revision: {type: string, maxLength: 19}
+    outcomes:
+      noted:
+        label: Noted
+        settlement: answered
+        reasonRequired: false
+        publicReason: none
+  permit-review:
+    version: "1"
+    purpose: approval
+    context:
+      mode: submitted
+    stages:
+      - id: decide
+        queue: permits
+        decidingProfiles: [staff]
+        excludeInitiator: false
+        requiredApprovals: 1
+    retention:
+      terminalRetentionDays: 90
+      accountabilityRetentionDays: 365
+    displaySchema:
+      type: object
+      additionalProperties: false
+      required: [finding, reportRevision]
+      properties:
+        finding: {type: string, enum: [clear, unclear]}
+        reportRevision: {type: string, maxLength: 19}
+    outcomes:
+      grant:
+        label: Grant the permit
+        settlement: approved
+        reasonRequired: false
+        publicReason: none
+      amend:
+        label: Ask for a corrected application
+        settlement: changes-requested
+        reasonRequired: true
+        publicReason: optional
+trustedProducers:
+  coordinator:
+    profile: requester
+    issuer: https://identity.district.example.test
+    subject: coordinator
+    sourceNamespaces: [permits]
+    reviewPolicies: [site-question, permit-review]
+    retention:
+      receiptRetentionDays: 30

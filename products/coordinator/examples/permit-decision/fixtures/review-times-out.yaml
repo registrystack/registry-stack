@@ -1,0 +1,60 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/coordinator/fixture/fixture.v1.schema.json
+apiVersion: id.registrystack.org/formats/coordinator/fixture/v1
+kind: CoordinatorFixture
+id: review-times-out
+admittedAt: '2026-12-01T09:00:00Z'
+input:
+  applicationId: 00000000-0000-4000-8000-000000000001
+replies:
+  read-application:
+  - type: success
+    value:
+      '@context': https://id.registrystack.org/contexts/registry-record/v1
+      data:
+        recordId: 00000000-0000-4000-8000-000000000001
+        revisionId: '1'
+        domainData:
+          activity: Night resurfacing
+          site: North road
+          office: central
+          status: submitted
+      meta:
+        registryId: permit-register
+        datasetId: applications
+        recordTypeId: permit-application
+  digest:
+  - type: response
+    value:
+      status: 200
+      body:
+        digest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  request-review:
+  - type: success
+    value:
+      requestId: 00000000-0000-4000-8000-000000000010
+      subject:
+        source: permits
+        type: permit-application
+        id: 00000000-0000-4000-8000-000000000001
+        version: '1'
+        digest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+      policy:
+        id: permit-review
+        version: '1'
+        digest: sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+      submissionDigest: sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+  await-review:
+    - type: uncertain
+      code: transport-uncertain
+waits:
+  await-review:
+    type: timeout
+expect:
+  reminders: [{step: await-review, visit: 1, elapsedSeconds: 604800, status: uncertain}]
+  workflowElapsedSeconds: 1209600
+  followUp: permits
+  path: [read-application, check-submitted, digest, request-review, await-review, review-timed-out]
+  state: completed
+  outcome:
+    type: named
+    value: review-timed-out

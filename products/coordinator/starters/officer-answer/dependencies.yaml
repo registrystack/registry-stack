@@ -1,0 +1,13 @@
+apiVersion: id.registrystack.org/formats/coordinator/dependencies/v1
+kind: CoordinatorDependencies
+workLists:
+  transport: {label: Transport}
+  accessibility: {label: Accessibility}
+  regional-access: {label: Regional access}
+  placements: {label: Placements}
+releases:
+  district:
+    publisher: district-office
+    id: district-journeys
+    version: 1.0.0
+    digest: sha256:a0886e074d27dda74aec49747edc7ec4f53f2e26de3ca20f01c00d83d386f2ee

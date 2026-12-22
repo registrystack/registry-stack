@@ -1,0 +1,96 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:rs="https://id.registrystack.org/formats/coordinator/procedure/v1" targetNamespace="https://id.registrystack.org/formats/coordinator/procedure/v1">
+  <message id="check-site.report" name="check-site.report"/>
+  <message id="ask-site.result" name="ask-site.result"/>
+  <message id="request-review.result" name="request-review.result"/>
+  <message id="read-application.revision" name="read-application.revision"/>
+  <message id="ask-office.result" name="ask-office.result"/>
+  <process id="RepeatChecks" isExecutable="true">
+    <startEvent id="Start"><outgoing>F1</outgoing></startEvent>
+    <serviceTask id="read-application" name="Read the application"><incoming>F1</incoming><incoming>F25</incoming><outgoing>F2</outgoing></serviceTask>
+    <serviceTask id="check-site" name="Read the site report"><incoming>F2</incoming><outgoing>F3</outgoing></serviceTask>
+    <serviceTask id="ask-site" name="Ask the site office"><incoming>F8</incoming><outgoing>F9</outgoing></serviceTask>
+    <serviceTask id="request-review" name="Request a decision"><incoming>F7</incoming><incoming>F11</incoming><outgoing>F17</outgoing></serviceTask>
+    <serviceTask id="ask-office" name="Ask what to do"><incoming>F26</incoming><outgoing>F27</outgoing></serviceTask>
+    <subProcess id="await-site"><incoming>F3</incoming><outgoing>F4</outgoing>
+      <startEvent id="await_site_s"><outgoing>await_site_1</outgoing></startEvent>
+      <intermediateCatchEvent id="await_site_m"><incoming>await_site_1</incoming><outgoing>await_site_2</outgoing><messageEventDefinition messageRef="check-site.report"/></intermediateCatchEvent>
+      <endEvent id="await_site_e"><incoming>await_site_2</incoming></endEvent>
+      <sequenceFlow id="await_site_1" sourceRef="await_site_s" targetRef="await_site_m"/>
+      <sequenceFlow id="await_site_2" sourceRef="await_site_m" targetRef="await_site_e"/>
+    </subProcess>
+    <boundaryEvent id="SiteLimit" attachedToRef="await-site" cancelActivity="true"><outgoing>F29</outgoing><timerEventDefinition><timeDuration>P7D</timeDuration></timerEventDefinition></boundaryEvent>
+    <subProcess id="await-answer"><incoming>F9</incoming><outgoing>F10</outgoing>
+      <startEvent id="await_answer_s"><outgoing>await_answer_1</outgoing></startEvent>
+      <intermediateCatchEvent id="await_answer_m"><incoming>await_answer_1</incoming><outgoing>await_answer_2</outgoing><messageEventDefinition messageRef="ask-site.result"/></intermediateCatchEvent>
+      <endEvent id="await_answer_e"><incoming>await_answer_2</incoming></endEvent>
+      <sequenceFlow id="await_answer_1" sourceRef="await_answer_s" targetRef="await_answer_m"/>
+      <sequenceFlow id="await_answer_2" sourceRef="await_answer_m" targetRef="await_answer_e"/>
+    </subProcess>
+    <boundaryEvent id="AnswerLimit" attachedToRef="await-answer" cancelActivity="true"><outgoing>F30</outgoing><timerEventDefinition><timeDuration>P7D</timeDuration></timerEventDefinition></boundaryEvent>
+    <subProcess id="await-review"><incoming>F17</incoming><outgoing>F18</outgoing>
+      <startEvent id="await_review_s"><outgoing>await_review_1</outgoing></startEvent>
+      <intermediateCatchEvent id="await_review_m"><incoming>await_review_1</incoming><outgoing>await_review_2</outgoing><messageEventDefinition messageRef="request-review.result"/></intermediateCatchEvent>
+      <endEvent id="await_review_e"><incoming>await_review_2</incoming></endEvent>
+      <sequenceFlow id="await_review_1" sourceRef="await_review_s" targetRef="await_review_m"/>
+      <sequenceFlow id="await_review_2" sourceRef="await_review_m" targetRef="await_review_e"/>
+    </subProcess>
+    <boundaryEvent id="ReviewLimit" attachedToRef="await-review" cancelActivity="true"><outgoing>F31</outgoing><timerEventDefinition><timeDuration>P14D</timeDuration></timerEventDefinition></boundaryEvent>
+    <subProcess id="await-revision"><incoming>F20</incoming><outgoing>F25</outgoing>
+      <startEvent id="await_revision_s"><outgoing>await_revision_1</outgoing></startEvent>
+      <intermediateCatchEvent id="await_revision_m"><incoming>await_revision_1</incoming><outgoing>await_revision_2</outgoing><messageEventDefinition messageRef="read-application.revision"/></intermediateCatchEvent>
+      <endEvent id="await_revision_e"><incoming>await_revision_2</incoming></endEvent>
+      <sequenceFlow id="await_revision_1" sourceRef="await_revision_s" targetRef="await_revision_m"/>
+      <sequenceFlow id="await_revision_2" sourceRef="await_revision_m" targetRef="await_revision_e"/>
+    </subProcess>
+    <boundaryEvent id="RevisionLimit" attachedToRef="await-revision" cancelActivity="true"><outgoing>F26</outgoing><timerEventDefinition><timeDuration>P14D</timeDuration></timerEventDefinition></boundaryEvent>
+    <subProcess id="await-office"><incoming>F27</incoming><outgoing>F28</outgoing>
+      <startEvent id="await_office_s"><outgoing>await_office_1</outgoing></startEvent>
+      <intermediateCatchEvent id="await_office_m"><incoming>await_office_1</incoming><outgoing>await_office_2</outgoing><messageEventDefinition messageRef="ask-office.result"/></intermediateCatchEvent>
+      <endEvent id="await_office_e"><incoming>await_office_2</incoming></endEvent>
+      <sequenceFlow id="await_office_1" sourceRef="await_office_s" targetRef="await_office_m"/>
+      <sequenceFlow id="await_office_2" sourceRef="await_office_m" targetRef="await_office_e"/>
+    </subProcess>
+    <boundaryEvent id="OfficeLimit" attachedToRef="await-office" cancelActivity="true"><outgoing>F32</outgoing><timerEventDefinition><timeDuration>P7D</timeDuration></timerEventDefinition></boundaryEvent>
+    <exclusiveGateway id="report-state"><incoming>F4</incoming><outgoing>F5</outgoing><outgoing>F6</outgoing></exclusiveGateway>
+    <exclusiveGateway id="site-finding"><incoming>F5</incoming><outgoing>F7</outgoing><outgoing>F8</outgoing></exclusiveGateway>
+    <exclusiveGateway id="site-answer"><incoming>F10</incoming><outgoing>F11</outgoing><outgoing>F12</outgoing><outgoing>F13</outgoing><outgoing>F14</outgoing><outgoing>F15</outgoing><outgoing>F16</outgoing></exclusiveGateway>
+    <exclusiveGateway id="decide"><incoming>F18</incoming><outgoing>F19</outgoing><outgoing>F20</outgoing><outgoing>F21</outgoing><outgoing>F22</outgoing><outgoing>F23</outgoing><outgoing>F24</outgoing></exclusiveGateway>
+    <endEvent id="approved"><incoming>F19</incoming></endEvent>
+    <endEvent id="not-approved"><incoming>F12</incoming><incoming>F13</incoming><incoming>F14</incoming><incoming>F15</incoming><incoming>F16</incoming><incoming>F21</incoming><incoming>F22</incoming><incoming>F23</incoming><incoming>F24</incoming></endEvent>
+    <endEvent id="office-answered"><incoming>F28</incoming></endEvent>
+    <endEvent id="unanswered"><incoming>F6</incoming><incoming>F29</incoming><incoming>F30</incoming><incoming>F31</incoming><incoming>F32</incoming></endEvent>
+    <sequenceFlow id="F1" sourceRef="Start" targetRef="read-application"/>
+    <sequenceFlow id="F2" sourceRef="read-application" targetRef="check-site"/>
+    <sequenceFlow id="F3" sourceRef="check-site" targetRef="await-site"/>
+    <sequenceFlow id="F4" sourceRef="await-site" targetRef="report-state"/>
+    <sequenceFlow id="F5" name="complete" sourceRef="report-state" targetRef="site-finding"><conditionExpression>complete</conditionExpression></sequenceFlow>
+    <sequenceFlow id="F6" name="refused" sourceRef="report-state" targetRef="unanswered"><conditionExpression>refused</conditionExpression></sequenceFlow>
+    <sequenceFlow id="F7" name="clear" sourceRef="site-finding" targetRef="request-review"><conditionExpression>clear</conditionExpression></sequenceFlow>
+    <sequenceFlow id="F8" name="unclear" sourceRef="site-finding" targetRef="ask-site"><conditionExpression>unclear</conditionExpression></sequenceFlow>
+    <sequenceFlow id="F9" sourceRef="ask-site" targetRef="await-answer"/>
+    <sequenceFlow id="F10" sourceRef="await-answer" targetRef="site-answer"/>
+    <sequenceFlow id="F11" name="answered" sourceRef="site-answer" targetRef="request-review"><conditionExpression>answered</conditionExpression></sequenceFlow>
+    <sequenceFlow id="F12" name="approved" sourceRef="site-answer" targetRef="not-approved"><conditionExpression>approved</conditionExpression></sequenceFlow>
+    <sequenceFlow id="F13" name="rejected" sourceRef="site-answer" targetRef="not-approved"><conditionExpression>rejected</conditionExpression></sequenceFlow>
+    <sequenceFlow id="F14" name="changes-requested" sourceRef="site-answer" targetRef="not-approved"><conditionExpression>changes-requested</conditionExpression></sequenceFlow>
+    <sequenceFlow id="F15" name="cancelled" sourceRef="site-answer" targetRef="not-approved"><conditionExpression>cancelled</conditionExpression></sequenceFlow>
+    <sequenceFlow id="F16" name="superseded" sourceRef="site-answer" targetRef="not-approved"><conditionExpression>superseded</conditionExpression></sequenceFlow>
+    <sequenceFlow id="F17" sourceRef="request-review" targetRef="await-review"/>
+    <sequenceFlow id="F18" sourceRef="await-review" targetRef="decide"/>
+    <sequenceFlow id="F19" name="approved" sourceRef="decide" targetRef="approved"><conditionExpression>approved</conditionExpression></sequenceFlow>
+    <sequenceFlow id="F20" name="changes-requested" sourceRef="decide" targetRef="await-revision" rs:correction="true"><conditionExpression>changes-requested</conditionExpression></sequenceFlow>
+    <sequenceFlow id="F21" name="rejected" sourceRef="decide" targetRef="not-approved"><conditionExpression>rejected</conditionExpression></sequenceFlow>
+    <sequenceFlow id="F22" name="answered" sourceRef="decide" targetRef="not-approved"><conditionExpression>answered</conditionExpression></sequenceFlow>
+    <sequenceFlow id="F23" name="cancelled" sourceRef="decide" targetRef="not-approved"><conditionExpression>cancelled</conditionExpression></sequenceFlow>
+    <sequenceFlow id="F24" name="superseded" sourceRef="decide" targetRef="not-approved"><conditionExpression>superseded</conditionExpression></sequenceFlow>
+    <sequenceFlow id="F25" sourceRef="await-revision" targetRef="read-application"/>
+    <sequenceFlow id="F26" sourceRef="RevisionLimit" targetRef="ask-office"/>
+    <sequenceFlow id="F27" sourceRef="ask-office" targetRef="await-office"/>
+    <sequenceFlow id="F28" sourceRef="await-office" targetRef="office-answered"/>
+    <sequenceFlow id="F29" sourceRef="SiteLimit" targetRef="unanswered"/>
+    <sequenceFlow id="F30" sourceRef="AnswerLimit" targetRef="unanswered"/>
+    <sequenceFlow id="F31" sourceRef="ReviewLimit" targetRef="unanswered"/>
+    <sequenceFlow id="F32" sourceRef="OfficeLimit" targetRef="unanswered"/>
+  </process>
+</definitions>

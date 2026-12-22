@@ -7,6 +7,8 @@ use tempfile::TempDir;
 
 const WORKFLOW: &str =
     include_str!("../../../products/coordinator/examples/delayed-follow-up/workflow.yaml");
+const PROCEDURE: &str =
+    include_str!("../../../products/coordinator/examples/delayed-follow-up/procedure.bpmn");
 const SOURCE: &str =
     include_str!("../../../products/coordinator/examples/delayed-follow-up/functions.rhai");
 const CANARY: &str = "secret-value-never-render-this";
@@ -14,6 +16,9 @@ const CANARY: &str = "secret-value-never-render-this";
 fn project(workflow: &str, source: &str) -> TempDir {
     let project = tempfile::tempdir().unwrap();
     fs::write(project.path().join("workflow.yaml"), workflow).unwrap();
+    if workflow.contains("procedure.bpmn") {
+        fs::write(project.path().join("procedure.bpmn"), PROCEDURE).unwrap();
+    }
     fs::write(project.path().join("functions.rhai"), source).unwrap();
     project
 }
@@ -38,9 +43,9 @@ fn computed_workflow() -> String {
         "inputs":{"input":{"typeRef":"workflow-input"}},"output":{"type":"string","format":"date-time"}});
     workflow["transforms"]["read-request"] = json!({"runtime":"rhai","source":"functions.rhai","entrypoint":"read_request",
         "inputs":{"input":{"typeRef":"workflow-input"}},"output":{"operationInput":"applications-read-record"}});
-    workflow["workflow"]["steps"]["due"]["waitUntil"] =
+    workflow["workflow"]["bindings"]["due"]["waitUntil"] =
         json!({"type":"transform","transform":"send-after","inputs":{"input":{"type":"input"}}});
-    workflow["workflow"]["steps"]["read-application"]["input"] =
+    workflow["workflow"]["bindings"]["read-application"]["input"] =
         json!({"type":"transform","transform":"read-request","inputs":{"input":{"type":"input"}}});
     workflow.to_string()
 }
@@ -312,26 +317,73 @@ fn digest_pins_plan_schema_and_exact_function_bytes() {
 #[test]
 fn bad_graphs_and_whole_value_references_refuse() {
     let base = authored_value(WORKFLOW);
-    for (pointer, value) in [
-        ("/workflow/steps/due/next", json!("due")),
-        ("/workflow/steps/due/next", json!("missing")),
-        ("/workflow/start", json!("missing")),
-        ("/workflow/steps/permission/cases", json!({})),
+    let bpmn_without_diagram = format!(
+        "{}</bpmn:definitions>\n",
+        PROCEDURE
+            .split("  <bpmndi:BPMNDiagram")
+            .next()
+            .expect("procedure.bpmn has a BPMNDiagram section")
+    );
+    for (from, to) in [
         (
-            "/workflow/steps/permission/choose/inputs/record/step",
+            "sourceRef=\"due\" targetRef=\"read-application\"",
+            "sourceRef=\"due\" targetRef=\"due\"",
+        ),
+        (
+            "sourceRef=\"due\" targetRef=\"read-application\"",
+            "sourceRef=\"due\" targetRef=\"missing\"",
+        ),
+        (
+            "sourceRef=\"Start\" targetRef=\"due\"",
+            "sourceRef=\"Start\" targetRef=\"missing\"",
+        ),
+        (
+            "sourceRef=\"due\" targetRef=\"read-application\"",
+            "sourceRef=\"due\" targetRef=\"permission\"",
+        ),
+    ] {
+        let root = project(WORKFLOW, SOURCE);
+        fs::write(
+            root.path().join("procedure.bpmn"),
+            bpmn_without_diagram.replacen(from, to, 1),
+        )
+        .unwrap();
+        refused(Definition::load(root.path()));
+    }
+    let root = project(WORKFLOW, SOURCE);
+    fs::write(
+        root.path().join("procedure.bpmn"),
+        bpmn_without_diagram
+            .replacen("      <bpmn:outgoing>Flow_send</bpmn:outgoing>\n", "", 1)
+            .replacen("      <bpmn:outgoing>Flow_skip</bpmn:outgoing>\n", "", 1)
+            .replacen(
+                "    <bpmn:sequenceFlow id=\"Flow_send\" sourceRef=\"permission\" targetRef=\"notify\" name=\"send\">\n      <bpmn:conditionExpression>send</bpmn:conditionExpression>\n    </bpmn:sequenceFlow>\n",
+                "",
+                1,
+            )
+            .replacen(
+                "    <bpmn:sequenceFlow id=\"Flow_skip\" sourceRef=\"permission\" targetRef=\"skipped\" name=\"skip\">\n      <bpmn:conditionExpression>skip</bpmn:conditionExpression>\n    </bpmn:sequenceFlow>\n",
+                "",
+                1,
+            ),
+    )
+    .unwrap();
+    refused(Definition::load(root.path()));
+    for (pointer, value) in [
+        (
+            "/workflow/bindings/permission/choose/inputs/record/step",
             json!("read-application.output.data"),
         ),
         (
-            "/workflow/steps/permission/choose/inputs/record/step",
+            "/workflow/bindings/permission/choose/inputs/record/step",
             json!("notify"),
         ),
-        ("/workflow/steps/due/next", json!("permission")),
         (
-            "/workflow/steps/read-application/operation",
+            "/workflow/bindings/read-application/operation",
             json!("notices-submit-message"),
         ),
         (
-            "/workflow/steps/read-application/operation",
+            "/workflow/bindings/read-application/operation",
             json!("arbitrary-http"),
         ),
         ("/workflow/deadlineSeconds", json!("é")),
@@ -353,8 +405,7 @@ fn bad_graphs_and_whole_value_references_refuse() {
         SOURCE,
     ));
     let mut joined = base;
-    joined["workflow"]["steps"]["permission"]["cases"]["skip"] = json!("accepted");
-    joined["workflow"]["steps"]
+    joined["workflow"]["bindings"]
         .as_object_mut()
         .unwrap()
         .remove("skipped");
@@ -362,8 +413,29 @@ fn bad_graphs_and_whole_value_references_refuse() {
         .as_object_mut()
         .unwrap()
         .remove("no-current-permission");
+    let joined_root = project(&joined.to_string(), SOURCE);
+    fs::write(
+        joined_root.path().join("procedure.bpmn"),
+        bpmn_without_diagram
+            .replacen(
+                "    <bpmn:endEvent id=\"skipped\" name=\"No current permission\">\n      <bpmn:incoming>Flow_skip</bpmn:incoming>\n    </bpmn:endEvent>\n",
+                "",
+                1,
+            )
+            .replacen(
+                "<bpmn:incoming>Flow_4</bpmn:incoming>",
+                "<bpmn:incoming>Flow_4</bpmn:incoming>\n      <bpmn:incoming>Flow_skip</bpmn:incoming>",
+                1,
+            )
+            .replacen(
+                "sourceRef=\"permission\" targetRef=\"skipped\"",
+                "sourceRef=\"permission\" targetRef=\"accepted\"",
+                1,
+            ),
+    )
+    .unwrap();
     assert_eq!(
-        refused(load(&joined.to_string(), SOURCE)).code,
+        refused(Definition::load(joined_root.path())).code,
         "coordinator.mapping.dominance"
     );
 }
@@ -803,12 +875,12 @@ fn authored_workflow_refuses_environment_substitution() {
 #[test]
 fn authoring_diagnostics_locate_graph_reference_and_functions_without_runtime_values() {
     let mut unavailable = authored_value(WORKFLOW);
-    unavailable["workflow"]["steps"]["permission"]["choose"]["inputs"]["record"]["step"] =
+    unavailable["workflow"]["bindings"]["permission"]["choose"]["inputs"]["record"]["step"] =
         json!("notify");
     let error = refused(load(&unavailable.to_string(), SOURCE));
     assert_eq!(
         error.field.as_deref(),
-        Some("/workflow/steps/permission/choose/inputs/record")
+        Some("/workflow/bindings/permission/choose/inputs/record")
     );
     assert!(error
         .suggested_action
@@ -885,7 +957,7 @@ fn check_acting_for(root: &TempDir, expected: &[(&str, &str)]) -> Value {
 fn party_read(acting_for: Value) -> Value {
     let mut authored = authored_value(WORKFLOW);
     authored["workflow"]["actingFor"] = acting_for;
-    authored["workflow"]["steps"]["read-application"]["as"] = json!("party");
+    authored["workflow"]["bindings"]["read-application"]["as"] = json!("party");
     authored
 }
 
@@ -962,7 +1034,7 @@ fn acting_for_actor_from_input_is_refused_at_check() {
 #[test]
 fn party_call_without_acting_for_is_refused_at_check() {
     let mut authored = authored_value(WORKFLOW);
-    authored["workflow"]["steps"]["read-application"]["as"] = json!("party");
+    authored["workflow"]["bindings"]["read-application"]["as"] = json!("party");
     check_acting_for(
         &project(&authored.to_string(), SOURCE),
         &[UNVERIFIED_SOURCE],
@@ -1060,7 +1132,7 @@ fn acting_for_calendar_only_workflow_is_refused_at_check() {
 fn acting_for_refuses_messaging_and_service_function_calls() {
     let mut notice = authored_value(WORKFLOW);
     notice["workflow"]["actingFor"] = json!({"type":"context"});
-    notice["workflow"]["steps"]["notify"]["as"] = json!("party");
+    notice["workflow"]["bindings"]["notify"]["as"] = json!("party");
     check_acting_for(
         &project(&notice.to_string(), SOURCE),
         &[UNSUPPORTED_OPERATION],
@@ -1082,14 +1154,18 @@ fn acting_for_allows_lookup_but_refuses_read_record_v2() {
         "../../../products/coordinator/examples/record-lookup/workflow.yaml"
     ));
     authored["workflow"]["actingFor"] = json!({"type":"context"});
-    authored["workflow"]["steps"]["lookup"]["as"] = json!("party");
+    authored["workflow"]["bindings"]["lookup"]["as"] = json!("party");
     authored["operations"]["read-registrant"]["connection"] = json!("service-register");
-    check_acting_for(&project(&authored.to_string(), ""), &[]);
-    authored["workflow"]["steps"]["read"]["as"] = json!("party");
-    check_acting_for(
-        &project(&authored.to_string(), ""),
-        &[UNSUPPORTED_OPERATION],
-    );
+    let root = project(&authored.to_string(), "");
+    fs::write(
+        root.path().join("procedure.bpmn"),
+        include_str!("../../../products/coordinator/examples/record-lookup/procedure.bpmn"),
+    )
+    .unwrap();
+    check_acting_for(&root, &[]);
+    authored["workflow"]["bindings"]["read"]["as"] = json!("party");
+    fs::write(root.path().join("workflow.yaml"), authored.to_string()).unwrap();
+    check_acting_for(&root, &[UNSUPPORTED_OPERATION]);
 }
 
 #[test]
@@ -1098,23 +1174,56 @@ fn acting_for_refuses_a_task_granted_breg_read() {
         "../../../products/coordinator/examples/approved-record-check/workflow.yaml"
     ));
     let root = project(&authored.to_string(), "");
+    fs::write(
+        root.path().join("procedure.bpmn"),
+        include_str!("../../../products/coordinator/examples/approved-record-check/procedure.bpmn"),
+    )
+    .unwrap();
     fs::write(root.path().join("runtime.yaml"), APPROVED_CHECK_RUNTIME).unwrap();
     check_acting_for(&root, &[]);
     authored["workflow"]["actingFor"] = json!({"type":"starter","party":{"input":"/recordId"}});
-    authored["workflow"]["steps"]["read"]["as"] = json!("party");
+    authored["workflow"]["bindings"]["read"]["as"] = json!("party");
     fs::write(root.path().join("workflow.yaml"), authored.to_string()).unwrap();
     check_acting_for(&root, &[UNSUPPORTED_OPERATION]);
 }
 
 #[test]
 fn acting_for_starter_and_context_allow_a_routed_party_read() {
+    let routed_bpmn = format!(
+        "{}</bpmn:definitions>\n",
+        PROCEDURE
+            .split("  <bpmndi:BPMNDiagram")
+            .next()
+            .expect("procedure.bpmn has a BPMNDiagram section")
+    )
+    .replacen(
+        "  <bpmn:process id=\"delayed-follow-up\"",
+        "  <bpmn:error id=\"Refusal\" errorCode=\"declared-refusal\"/>\n  <bpmn:process id=\"delayed-follow-up\"",
+        1,
+    )
+    .replacen(
+        "    <bpmn:exclusiveGateway id=\"permission\"",
+        "    <bpmn:boundaryEvent id=\"Refused\" attachedToRef=\"read-application\" cancelActivity=\"true\">\n      <bpmn:outgoing>Flow_refused</bpmn:outgoing>\n      <bpmn:errorEventDefinition errorRef=\"Refusal\"/>\n    </bpmn:boundaryEvent>\n    <bpmn:exclusiveGateway id=\"permission\"",
+        1,
+    )
+    .replacen(
+        "<bpmn:incoming>Flow_skip</bpmn:incoming>",
+        "<bpmn:incoming>Flow_skip</bpmn:incoming>\n      <bpmn:incoming>Flow_refused</bpmn:incoming>",
+        1,
+    )
+    .replacen(
+        "  </bpmn:process>",
+        "    <bpmn:sequenceFlow id=\"Flow_refused\" sourceRef=\"Refused\" targetRef=\"skipped\"/>\n  </bpmn:process>",
+        1,
+    );
     for source in [
         json!({"type":"starter","party":{"input":"/applicationId"}}),
         json!({"type":"context"}),
     ] {
-        let mut authored = party_read(source);
-        authored["workflow"]["steps"]["read-application"]["onDeclaredRefusal"] = json!("skipped");
-        check_acting_for(&project(&authored.to_string(), SOURCE), &[]);
+        let authored = party_read(source);
+        let root = project(&authored.to_string(), SOURCE);
+        fs::write(root.path().join("procedure.bpmn"), &routed_bpmn).unwrap();
+        check_acting_for(&root, &[]);
     }
 }
 
@@ -1129,6 +1238,43 @@ fn acting_for_not_held_without_a_route_warns() {
 
 #[test]
 fn effect_before_the_first_party_step_warns() {
+    let confirm_bpmn = format!(
+        "{}</bpmn:definitions>\n",
+        PROCEDURE
+            .split("  <bpmndi:BPMNDiagram")
+            .next()
+            .expect("procedure.bpmn has a BPMNDiagram section")
+    )
+    .replacen(
+        "  <bpmn:process id=\"delayed-follow-up\"",
+        "  <bpmn:error id=\"Refusal\" errorCode=\"declared-refusal\"/>\n  <bpmn:process id=\"delayed-follow-up\"",
+        1,
+    )
+    .replacen(
+        "    <bpmn:endEvent id=\"accepted\"",
+        "    <bpmn:serviceTask id=\"confirm\" name=\"Confirm\">\n      <bpmn:incoming>Flow_4</bpmn:incoming>\n      <bpmn:outgoing>Flow_confirm</bpmn:outgoing>\n    </bpmn:serviceTask>\n    <bpmn:boundaryEvent id=\"Refused\" attachedToRef=\"confirm\" cancelActivity=\"true\">\n      <bpmn:outgoing>Flow_refused</bpmn:outgoing>\n      <bpmn:errorEventDefinition errorRef=\"Refusal\"/>\n    </bpmn:boundaryEvent>\n    <bpmn:endEvent id=\"accepted\"",
+        1,
+    )
+    .replacen(
+        "<bpmn:incoming>Flow_4</bpmn:incoming>\n    </bpmn:endEvent>",
+        "<bpmn:incoming>Flow_confirm</bpmn:incoming>\n    </bpmn:endEvent>",
+        1,
+    )
+    .replacen(
+        "<bpmn:incoming>Flow_skip</bpmn:incoming>",
+        "<bpmn:incoming>Flow_skip</bpmn:incoming>\n      <bpmn:incoming>Flow_refused</bpmn:incoming>",
+        1,
+    )
+    .replacen(
+        "sourceRef=\"notify\" targetRef=\"accepted\"",
+        "sourceRef=\"notify\" targetRef=\"confirm\"",
+        1,
+    )
+    .replacen(
+        "  </bpmn:process>",
+        "    <bpmn:sequenceFlow id=\"Flow_confirm\" sourceRef=\"confirm\" targetRef=\"accepted\"/>\n    <bpmn:sequenceFlow id=\"Flow_refused\" sourceRef=\"Refused\" targetRef=\"skipped\"/>\n  </bpmn:process>",
+        1,
+    );
     for source in [
         json!({"type":"starter","party":{"input":"/applicationId"}}),
         json!({"type":"context"}),
@@ -1136,16 +1282,15 @@ fn effect_before_the_first_party_step_warns() {
         let mut authored = party_read(source);
         authored["operations"]["party-read"] =
             json!({"uses":"breg.read-record/v1", "connection":"party-register"});
-        let steps = &mut authored["workflow"]["steps"];
+        let bindings = &mut authored["workflow"]["bindings"];
         // The party read sorts before notify but runs after it on the send branch.
-        steps["confirm"] = steps["read-application"].clone();
-        steps["confirm"]["operation"] = json!("party-read");
-        steps["confirm"]["next"] = json!("accepted");
-        steps["confirm"]["onDeclaredRefusal"] = json!("skipped");
-        steps["notify"]["next"] = json!("confirm");
-        steps["read-application"]["as"] = json!("service");
+        bindings["confirm"] = bindings["read-application"].clone();
+        bindings["confirm"]["operation"] = json!("party-read");
+        bindings["read-application"]["as"] = json!("service");
+        let root = project(&authored.to_string(), SOURCE);
+        fs::write(root.path().join("procedure.bpmn"), &confirm_bpmn).unwrap();
         check_acting_for(
-            &project(&authored.to_string(), SOURCE),
+            &root,
             &[("warning", "coordinator.acting-for.effect-before-check")],
         );
     }
@@ -1295,24 +1440,44 @@ fn scenario_waits_expire_at_the_workflow_deadline_without_executing_next_steps()
 
 #[test]
 fn scenario_past_due_wait_does_not_rewind_an_advanced_clock() {
-    let mut workflow: Value = registry_coordinator::authoring::parse_project(
-        std::path::Path::new("workflow.yaml"),
-        WORKFLOW,
-    )
-    .unwrap()
-    .1
-    .to_json_value();
+    let mut workflow = authored_value(WORKFLOW);
     workflow["workflow"]["deadlineSeconds"] = json!(3600);
-    workflow["workflow"]["steps"]["due"]["next"] = json!("earlier");
-    workflow["workflow"]["steps"]["earlier"] = json!({
-        "type": "wait-until", "waitUntil": {"type": "literal", "value":"2026-10-09T09:10:00Z"},
-        "next": "read-application"
+    workflow["workflow"]["bindings"]["earlier"] = json!({
+        "type": "wait-until", "waitUntil": {"type": "literal", "value":"2026-10-09T09:10:00Z"}
     });
-    let definition = load(
+    let earlier_bpmn = format!(
+        "{}</bpmn:definitions>\n",
+        PROCEDURE
+            .split("  <bpmndi:BPMNDiagram")
+            .next()
+            .expect("procedure.bpmn has a BPMNDiagram section")
+    )
+    .replacen(
+        "    <bpmn:serviceTask id=\"read-application\"",
+        "    <bpmn:intermediateCatchEvent id=\"earlier\">\n      <bpmn:incoming>Flow_2</bpmn:incoming>\n      <bpmn:outgoing>Flow_earlier</bpmn:outgoing>\n      <bpmn:timerEventDefinition><bpmn:timeDate>waitUntil</bpmn:timeDate></bpmn:timerEventDefinition>\n    </bpmn:intermediateCatchEvent>\n    <bpmn:serviceTask id=\"read-application\"",
+        1,
+    )
+    .replacen(
+        "<bpmn:incoming>Flow_2</bpmn:incoming>\n      <bpmn:outgoing>Flow_3</bpmn:outgoing>",
+        "<bpmn:incoming>Flow_earlier</bpmn:incoming>\n      <bpmn:outgoing>Flow_3</bpmn:outgoing>",
+        1,
+    )
+    .replacen(
+        "sourceRef=\"due\" targetRef=\"read-application\"",
+        "sourceRef=\"due\" targetRef=\"earlier\"",
+        1,
+    )
+    .replacen(
+        "  </bpmn:process>",
+        "    <bpmn:sequenceFlow id=\"Flow_earlier\" sourceRef=\"earlier\" targetRef=\"read-application\"/>\n  </bpmn:process>",
+        1,
+    );
+    let root = project(
         &serde_norway::to_string(&workflow).unwrap(),
         &format!("{SOURCE}\nfn earlier_due(input) {{ \"2026-10-09T09:10:00Z\" }}"),
-    )
-    .unwrap();
+    );
+    fs::write(root.path().join("procedure.bpmn"), earlier_bpmn).unwrap();
+    let definition = Definition::load(root.path()).unwrap();
     let mut value = input();
     value["sendAfter"] = json!("2026-10-09T09:30:00Z");
     let scenario = serde_json::from_value(json!({

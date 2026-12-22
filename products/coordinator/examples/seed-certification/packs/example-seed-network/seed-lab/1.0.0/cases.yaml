@@ -1,0 +1,52 @@
+# Proposed shared examples. All application and lot references are synthetic.
+apiVersion: id.registrystack.org/formats/coordinator/activity-examples/v1alpha1
+kind: CoordinatorActivityExamples
+activity: check-laboratory
+# The synthetic harness supplies a confirmed assignment and binds its request to visit 2.
+# Observations inherit application, revision and report kind unless overridden.
+# fromVisit selects a saved request. Visit 1 held assignment-7 for the SAME subject.
+# The query omits the visit and assignment. For recorded results the synthetic
+# source supplies the assignment independently. Never infer it from the request.
+subject: {application: seed-21, revision: rev-3, lot: lot-8, report: laboratory, assignment: assignment-8, visit: 2}
+# available names the evidence a following step may use. Omission means none.
+cases:
+  - id: both-passed
+    observation: {state: recorded, assignment: assignment-8, lot: lot-8, cleaning: passed, germination: passed}
+    expect: {exit: satisfactory, available: [passed-tests]}
+  - id: germination-failed
+    observation: {state: recorded, assignment: assignment-8, lot: lot-8, cleaning: passed, germination: failed}
+    expect: {exit: adverse}
+  - id: cleaning-failed
+    observation: {state: recorded, assignment: assignment-8, lot: lot-8, cleaning: failed, germination: passed}
+    expect: {exit: adverse}
+  - id: access-withheld
+    observation: {state: refused, lot: lot-8}
+    expect: {exit: withheld}
+  - id: still-waiting
+    observation: {state: pending, lot: lot-8}
+    at: final-read
+    expect: {exit: expired}
+  - id: arrived-at-limit
+    observation: {state: recorded, assignment: assignment-8, lot: lot-8, cleaning: passed, germination: passed}
+    at: final-read
+    expect: {exit: satisfactory, available: [passed-tests]}
+  - id: earlier-visit
+    fromVisit: 1
+    observation: {state: recorded, assignment: assignment-7, lot: lot-8, cleaning: passed, germination: passed}
+    expect: {issue: different-visit}
+  - id: current-request-previous-assignment
+    observation: {state: recorded, assignment: assignment-7, lot: lot-8, cleaning: passed, germination: passed}
+    expect: {issue: different-assignment}
+  - id: prior-lot
+    observation: {state: recorded, assignment: assignment-8, lot: lot-7, cleaning: passed, germination: passed}
+    expect: {issue: different-subject}
+  - id: prior-revision
+    observation: {state: recorded, assignment: assignment-8, revision: rev-2, lot: lot-8, cleaning: passed, germination: passed}
+    expect: {issue: different-subject}
+  - id: no-second-test
+    observation: {state: recorded, assignment: assignment-8, lot: lot-8, cleaning: passed}
+    expect: {issue: missing-result}
+  - id: source-unavailable
+    observation: {state: unavailable}
+    at: final-read
+    expect: {issue: needs-recovery}

@@ -707,6 +707,42 @@ class RepositoryCatalogSourceTest(unittest.TestCase):
                 self.assertEqual(entries[identifier]["owner"], "platform")
                 self.assertEqual(entries[identifier]["compatibilityLine"], version)
 
+    def test_coordinator_authoring_schemas_have_an_active_catalog_owner(self) -> None:
+        repo_root = SCRIPT.parents[3]
+        source = generate.load_source_config(
+            repo_root / "products/identifiers/contracts/catalog-source.json"
+        )
+        entries = generate.schema_entries(
+            repo_root,
+            source["schemaSources"],
+            generate.repository_files(repo_root),
+            source["referenceExclusions"],
+        )
+        authoring = "crates/registry-coordinator/src/authoring"
+        for name, defined_in in (
+            ("dependencies", f"{authoring}/procedure/packs/installed.rs"),
+            ("pack", f"{authoring}/procedure/packs/installed.rs"),
+            ("service", f"{authoring}/planner.rs"),
+        ):
+            with self.subTest(schema=name):
+                identifier = (
+                    f"{generate.BASE_URL}/schemas/coordinator/{name}/{name}.v1.schema.json"
+                )
+                matching = [entry for entry in entries if entry["uri"] == identifier]
+                self.assertEqual(len(matching), 1)
+                self.assertEqual(matching[0]["owner"], "coordinator")
+                self.assertEqual(matching[0]["compatibilityLine"], "v1")
+                self.assertEqual(matching[0]["source"]["path"], defined_in)
+                artifact = repo_root / matching[0]["artifact"]["path"]
+                self.assertEqual(
+                    matching[0]["artifact"]["path"],
+                    f"products/coordinator/generated/authoring/{name}.schema.json",
+                )
+                self.assertEqual(
+                    matching[0]["artifact"]["sha256"],
+                    generate.sha256(artifact),
+                )
+
     def test_adapter_schemas_have_an_active_catalog_owner(self) -> None:
         repo_root = SCRIPT.parents[3]
         source = generate.load_source_config(
@@ -744,6 +780,19 @@ class RepositoryCatalogSourceTest(unittest.TestCase):
                     matching[0]["artifact"]["path"],
                     f"products/adapter/schemas/{name}.v1alpha1.schema.json",
                 )
+
+    def test_coordinator_procedure_namespace_uses_the_bpmn_reader(self) -> None:
+        config = generate.load_source_config(generate.SOURCE_CONFIG)
+        uri = f"{generate.BASE_URL}/formats/coordinator/procedure/v1"
+        entries = generate.explicit_entries(generate.REPO_ROOT, config["records"])
+        matches = [entry for entry in entries if entry["uri"] == uri]
+        self.assertEqual(len(matches), 1)
+        entry = matches[0]
+        self.assertEqual(entry["kind"], "namespace")
+        self.assertEqual(entry["owner"], "coordinator")
+        self.assertEqual(entry["compatibilityLine"], "v1")
+        reader = generate.REPO_ROOT / entry["source"]["path"]
+        self.assertIn(uri, generate.reference_uris(reader))
 
     def test_adapter_profile_fixture_needs_no_reference_exclusion(self) -> None:
         source = generate.load_source_config(

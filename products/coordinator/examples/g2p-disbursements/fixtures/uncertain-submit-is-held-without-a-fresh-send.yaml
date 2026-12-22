@@ -14,5 +14,6 @@ expect:
   path:
   - request-disbursement
   state: uncertain
+  followUp: payments
   outcome:
     type: none

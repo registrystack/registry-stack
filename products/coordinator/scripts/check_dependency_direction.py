@@ -52,6 +52,7 @@ CLIENT_SUPPORT = {
 # Keep this exact: a `*-protocol` suffix does not by itself make a package safe.
 CLIENT_ONLY_SUPPORT = {
     "registry-payment-protocol": "registry-payment-client",
+    "registry-evidence-verifier": "registry-evidence-client",
 }
 
 # The combined Coordinator crate also publishes coordinatorctl. These helpers

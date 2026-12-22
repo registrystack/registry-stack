@@ -1,0 +1,194 @@
+{
+  "$defs": {
+    "Digest": {
+      "description": "A SHA-256 digest: `sha256:` followed by 64 lowercase hex digits.",
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "type": "string"
+    },
+    "DisplayText": {
+      "description": "Human-readable display text. Bidirectional embedding, override, and isolate controls, byte-order marks, line and paragraph separators, and Unicode noncharacters are refused; multilingual joiners and direction marks remain valid.",
+      "not": {
+        "pattern": "[  ‪-‮⁦-⁩﻿﷐-﷯￾￿]|🿾|🿿|𯿾|𯿿|𿿾|𿿿|񏿾|񏿿|񟿾|񟿿|񯿾|񯿿|񿿾|񿿿|򏿾|򏿿|򟿾|򟿿|򯿾|򯿿|򿿾|򿿿|󏿾|󏿿|󟿾|󟿿|󯿾|󯿿|󿿾|󿿿|􏿾|􏿿"
+      },
+      "type": "string"
+    },
+    "LocalId": {
+      "description": "A local identifier: a lowercase letter, then up to 63 lowercase letters, digits, `_`, or `-`.",
+      "pattern": "^[a-z][a-z0-9_-]{0,63}$",
+      "type": "string"
+    },
+    "Office": {
+      "additionalProperties": false,
+      "description": "A prepared office name confers no permission or resolution policy.",
+      "properties": {
+        "label": {
+          "$ref": "#/$defs/DisplayText"
+        },
+        "reminder": {
+          "$ref": "#/$defs/OfficeReminder",
+          "description": "Optional local address and approved template for pending decisions."
+        }
+      },
+      "required": [
+        "label"
+      ],
+      "type": "object"
+    },
+    "OfficeReminder": {
+      "additionalProperties": false,
+      "description": "Static office notice. The author can choose its time but cannot add\napplicant data, change its recipient or turn it into a scheduled send.",
+      "properties": {
+        "connection": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "locale": {
+          "type": "string"
+        },
+        "senderProfile": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "template": {
+          "$ref": "#/$defs/ReminderTemplate"
+        },
+        "to": {
+          "$ref": "#/$defs/Recipient"
+        }
+      },
+      "required": [
+        "connection",
+        "senderProfile",
+        "to",
+        "template",
+        "locale"
+      ],
+      "type": "object"
+    },
+    "Recipient": {
+      "description": "Where one message goes: exactly one email address or one E.164 phone\nnumber, written `{\"email\": ...}` or `{\"phone\": ...}`.\n\nIts `Debug` never prints the contact, so a recipient that reaches a log\nthrough a derived `Debug` names only its kind.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "email": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "email"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "phone": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "phone"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ReleasePin": {
+      "additionalProperties": false,
+      "properties": {
+        "digest": {
+          "$ref": "#/$defs/Digest",
+          "description": "SHA-256 digest of the exact bytes of pack.yaml."
+        },
+        "id": {
+          "$ref": "#/$defs/LocalId",
+          "description": "Pack ID assigned by the publisher."
+        },
+        "publisher": {
+          "$ref": "#/$defs/LocalId",
+          "description": "Publisher ID to confirm separately before accepting the release."
+        },
+        "version": {
+          "description": "Exact version of the reviewed release.",
+          "maxLength": 64,
+          "not": {
+            "pattern": "[.][.]"
+          },
+          "pattern": "^[0-9]([a-z0-9.+-]*[a-z0-9])?$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "publisher",
+        "id",
+        "version",
+        "digest"
+      ],
+      "type": "object"
+    },
+    "ReminderTemplate": {
+      "additionalProperties": false,
+      "description": "The approved Messaging template of an office notice.",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/LocalId",
+          "description": "The exact template ID in the Messaging project."
+        },
+        "version": {
+          "description": "The exact template version label, quoted when numeric.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "version"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "https://id.registrystack.org/schemas/coordinator/dependencies/dependencies.v1.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Reviewed releases available to the local procedure author.",
+  "properties": {
+    "apiVersion": {
+      "const": "id.registrystack.org/formats/coordinator/dependencies/v1",
+      "description": "The format and version this document is written in.",
+      "type": "string"
+    },
+    "kind": {
+      "const": "CoordinatorDependencies",
+      "description": "The kind of document this is.",
+      "type": "string"
+    },
+    "releases": {
+      "additionalProperties": {
+        "$ref": "#/$defs/ReleasePin"
+      },
+      "description": "Each local alias selects the release installed under `packs/<alias>`.",
+      "maxProperties": 64,
+      "propertyNames": {
+        "$ref": "#/$defs/LocalId"
+      },
+      "type": "object"
+    },
+    "workLists": {
+      "additionalProperties": {
+        "$ref": "#/$defs/Office"
+      },
+      "default": {},
+      "description": "Local offices available to the author. Duties are chosen in the procedure.",
+      "maxProperties": 64,
+      "propertyNames": {
+        "$ref": "#/$defs/LocalId"
+      },
+      "type": "object"
+    }
+  },
+  "required": [
+    "releases",
+    "apiVersion",
+    "kind"
+  ],
+  "title": "CoordinatorDependencies",
+  "type": "object"
+}

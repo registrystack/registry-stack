@@ -1,0 +1,58 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/coordinator/fixture/fixture.v1.schema.json
+apiVersion: id.registrystack.org/formats/coordinator/fixture/v1
+kind: CoordinatorFixture
+id: formally-declined
+admittedAt: "2026-10-14T00:00:00Z"
+input: {application: seed-21, revision: rev-3}
+replies: {}
+waits:
+  await-inspection:
+    type: observations
+    responses:
+      - status: 200
+        body: {application: seed-21, revision: rev-3, report: inspection, state: recorded, finding: satisfactory, visitRecorded: true}
+  await-assignment:
+    type: observations
+    responses:
+      - status: 200
+        body: {application: seed-21, revision: rev-3, report: assignment, state: recorded, finding: assigned, lot: lot-8, assignment: assignment-8, visit: visit-2}
+  await-laboratory:
+    type: observations
+    responses:
+      - status: 200
+        body: {application: seed-21, revision: rev-3, report: laboratory, lot: lot-8, assignment: assignment-8, visit: visit-2, state: recorded, finding: satisfactory, cleaning: passed, germination: passed}
+  await-review:
+    type: observations
+    responses:
+      - status: 200
+        body: {application: seed-21, revision: rev-3, report: review, lot: lot-8, state: recorded, finding: recommended, review: review-8}
+  await-decision:
+    type: observations
+    responses:
+      - status: 200
+        body: {application: seed-21, revision: rev-3, report: decision, lot: lot-8, review: review-8, state: recorded, finding: declined, separateOfficer: true}
+expect:
+  path:
+    - read-inspection
+    - await-inspection
+    - inspection-state
+    - inspection-finding
+    - read-assignment
+    - await-assignment
+    - assignment-state
+    - assignment-finding
+    - read-laboratory
+    - await-laboratory
+    - laboratory-state
+    - laboratory-finding
+    - read-review
+    - await-review
+    - review-state
+    - review-finding
+    - read-decision
+    - await-decision
+    - decision-state
+    - decision-finding
+    - declined
+  state: completed
+  outcome: {type: named, value: declined}

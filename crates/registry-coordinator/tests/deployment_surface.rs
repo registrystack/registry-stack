@@ -730,6 +730,7 @@ fn flows_are_keyed_by_workflow_id_with_an_order_independent_set_digest() {
     let variant = pin(&variant_project, "variant-package");
 
     let entry = |package: PackageConfig| WorkflowDeploymentConfig {
+        late_decision_policies: Default::default(),
         package,
         starting_profiles: vec![LocalId::new("institution-producer").unwrap()],
         operator_profiles: vec![LocalId::new("institution-operator").unwrap()],
@@ -862,6 +863,7 @@ async fn runtime_authenticator_derives_exact_admission_from_requester_clients() 
         LocalId::new("follow-up").unwrap(),
         WorkflowDeploymentConfig {
             package,
+            late_decision_policies: Default::default(),
             starting_profiles: vec![profile_id],
             operator_profiles: Vec::new(),
             recovery_profiles: Vec::new(),

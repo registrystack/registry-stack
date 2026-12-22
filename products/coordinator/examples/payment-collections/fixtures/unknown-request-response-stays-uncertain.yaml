@@ -14,5 +14,6 @@ expect:
   path:
   - request-collection
   state: uncertain
+  followUp: payments
   outcome:
     type: none

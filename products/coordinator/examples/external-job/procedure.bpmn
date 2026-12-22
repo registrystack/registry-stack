@@ -1,0 +1,93 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:di="http://www.omg.org/spec/DD/20100524/DI" xmlns:dc="http://www.omg.org/spec/DD/20100524/DC" xmlns:rs="https://id.registrystack.org/formats/coordinator/procedure/v1" targetNamespace="https://id.registrystack.org/formats/coordinator/procedure/v1">
+  <bpmn:message id="read.terminal" name="External job terminal status"/>
+  <bpmn:process id="external-job" name="Observe an external job until terminal" isExecutable="true">
+    <bpmn:startEvent id="Start">
+      <bpmn:outgoing>Flow_1</bpmn:outgoing>
+    </bpmn:startEvent>
+    <bpmn:serviceTask id="read" name="Read this job's status">
+      <bpmn:incoming>Flow_1</bpmn:incoming>
+      <bpmn:outgoing>Flow_2</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:subProcess id="await-terminal" name="Wait for terminal status">
+      <bpmn:incoming>Flow_2</bpmn:incoming>
+      <bpmn:outgoing>Flow_3</bpmn:outgoing>
+      <bpmn:startEvent id="Waiting">
+        <bpmn:outgoing>Listen</bpmn:outgoing>
+      </bpmn:startEvent>
+      <bpmn:intermediateCatchEvent id="Terminal" name="Job reaches terminal status">
+        <bpmn:incoming>Listen</bpmn:incoming>
+        <bpmn:outgoing>Return</bpmn:outgoing>
+        <bpmn:messageEventDefinition messageRef="read.terminal"/>
+      </bpmn:intermediateCatchEvent>
+      <bpmn:endEvent id="Received">
+        <bpmn:incoming>Return</bpmn:incoming>
+      </bpmn:endEvent>
+      <bpmn:sequenceFlow id="Listen" sourceRef="Waiting" targetRef="Terminal"/>
+      <bpmn:sequenceFlow id="Return" sourceRef="Terminal" targetRef="Received"/>
+    </bpmn:subProcess>
+    <bpmn:boundaryEvent id="Limit" name="Wait limit (10 minutes)" attachedToRef="await-terminal" cancelActivity="true">
+      <bpmn:outgoing>Flow_4</bpmn:outgoing>
+      <bpmn:timerEventDefinition>
+        <bpmn:timeDuration>PT10M</bpmn:timeDuration>
+      </bpmn:timerEventDefinition>
+    </bpmn:boundaryEvent>
+    <bpmn:endEvent id="report-terminal" name="Report terminal status">
+      <bpmn:incoming>Flow_3</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:endEvent id="stopped-waiting" name="Stopped waiting">
+      <bpmn:incoming>Flow_4</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:sequenceFlow id="Flow_1" sourceRef="Start" targetRef="read"/>
+    <bpmn:sequenceFlow id="Flow_2" sourceRef="read" targetRef="await-terminal"/>
+    <bpmn:sequenceFlow id="Flow_3" sourceRef="await-terminal" targetRef="report-terminal"/>
+    <bpmn:sequenceFlow id="Flow_4" sourceRef="Limit" targetRef="stopped-waiting"/>
+  </bpmn:process>
+  <bpmndi:BPMNDiagram id="Diagram">
+    <bpmndi:BPMNPlane id="Plane" bpmnElement="external-job">
+      <bpmndi:BPMNShape id="Start_di" bpmnElement="Start">
+        <dc:Bounds x="40" y="142" width="36" height="36"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="read_di" bpmnElement="read">
+        <dc:Bounds x="130" y="120" width="160" height="80"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="await-terminal_di" bpmnElement="await-terminal">
+        <dc:Bounds x="350" y="120" width="160" height="80"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Limit_di" bpmnElement="Limit">
+        <dc:Bounds x="412" y="182" width="36" height="36"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="456" y="206" width="140" height="28"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="report-terminal_di" bpmnElement="report-terminal">
+        <dc:Bounds x="580" y="142" width="36" height="36"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="526" y="188" width="144" height="28"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="stopped-waiting_di" bpmnElement="stopped-waiting">
+        <dc:Bounds x="412" y="302" width="36" height="36"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="364" y="348" width="132" height="24"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="Flow_1_di" bpmnElement="Flow_1">
+        <di:waypoint x="76" y="160"/>
+        <di:waypoint x="130" y="160"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_2_di" bpmnElement="Flow_2">
+        <di:waypoint x="290" y="160"/>
+        <di:waypoint x="350" y="160"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_3_di" bpmnElement="Flow_3">
+        <di:waypoint x="510" y="160"/>
+        <di:waypoint x="580" y="160"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_4_di" bpmnElement="Flow_4">
+        <di:waypoint x="430" y="218"/>
+        <di:waypoint x="430" y="302"/>
+      </bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+</bpmn:definitions>

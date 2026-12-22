@@ -18,6 +18,63 @@
       ],
       "type": "object"
     },
+    "Activity": {
+      "additionalProperties": false,
+      "properties": {
+        "elements": {
+          "description": "Executable steps in order, starting with the single entry.",
+          "items": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "maxItems": 4,
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        },
+        "kind": {
+          "$ref": "#/$defs/Kind",
+          "description": "Type of work. The checker verifies the steps and exits against this choice."
+        },
+        "label": {
+          "$ref": "#/$defs/DisplayText",
+          "description": "Short name for the work as it appears in the procedure."
+        },
+        "outputs": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Output"
+          },
+          "description": "Evidence available only on the named exit.",
+          "propertyNames": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "object"
+        },
+        "pack": {
+          "$ref": "#/$defs/PackPin",
+          "description": "Immutable source used to check this placement offline."
+        },
+        "requires": {
+          "description": "Evidence that must reach this activity on every incoming route.",
+          "items": {
+            "$ref": "#/$defs/Requirement"
+          },
+          "type": "array"
+        },
+        "stage": {
+          "$ref": "#/$defs/DisplayText",
+          "description": "Name of the phase that groups related work in the procedure."
+        },
+        "subject": {
+          "$ref": "#/$defs/Subject",
+          "description": "The observation that supplies the selector for this read."
+        }
+      },
+      "required": [
+        "kind",
+        "elements"
+      ],
+      "type": "object"
+    },
     "AuthoredActingFor": {
       "oneOf": [
         {
@@ -97,7 +154,7 @@
               "description": "Seconds between pending observations; the host may impose a stricter minimum.",
               "format": "uint32",
               "maximum": 86400,
-              "minimum": 1,
+              "minimum": 30,
               "type": "integer"
             },
             "type": {
@@ -383,6 +440,10 @@
         "description": {
           "$ref": "#/$defs/DisplayText",
           "description": "An optional explanation for readers; it has no execution or authorization effect."
+        },
+        "evidence": {
+          "$ref": "#/$defs/Question",
+          "description": "The reviewed two-subject question. Selectors and pins stay with the institution."
         },
         "interpret": {
           "$ref": "#/$defs/LocalId",
@@ -680,10 +741,79 @@
     },
     "AuthoredWorkflow": {
       "additionalProperties": false,
+      "dependentRequired": {
+        "activities": [
+          "processId"
+        ]
+      },
+      "else": {
+        "description": "Route this workflow through the inline steps from start.",
+        "not": {
+          "anyOf": [
+            {
+              "required": [
+                "bindings"
+              ]
+            },
+            {
+              "required": [
+                "processId"
+              ]
+            },
+            {
+              "required": [
+                "workLists"
+              ]
+            },
+            {
+              "required": [
+                "deadlineFollowUp"
+              ]
+            },
+            {
+              "required": [
+                "activities"
+              ]
+            }
+          ]
+        },
+        "required": [
+          "start",
+          "steps"
+        ]
+      },
+      "if": {
+        "required": [
+          "procedure"
+        ]
+      },
       "properties": {
         "actingFor": {
           "$ref": "#/$defs/AuthoredActingFor",
           "description": "Where the verified actor and party come from. Omit for service calls only."
+        },
+        "activities": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Activity"
+          },
+          "default": {},
+          "description": "Named work over explicit BPMN steps, by placement identifier.",
+          "propertyNames": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "object"
+        },
+        "bindings": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Binding"
+          },
+          "description": "Typed data for each bound BPMN node, keyed by its stable identifier.",
+          "maxProperties": 64,
+          "minProperties": 1,
+          "propertyNames": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "object"
         },
         "calendarTriggers": {
           "additionalProperties": {
@@ -696,6 +826,10 @@
             "$ref": "#/$defs/LocalId"
           },
           "type": "object"
+        },
+        "deadlineFollowUp": {
+          "$ref": "#/$defs/Handover",
+          "description": "Work remaining at the outer run limit."
         },
         "deadlineSeconds": {
           "description": "Maximum seconds from Run admission to expiry, from 1 to 31536000.",
@@ -736,6 +870,15 @@
           },
           "type": "object"
         },
+        "procedure": {
+          "description": "The project's executable BPMN 2.0 source file, procedure.bpmn.",
+          "pattern": "^procedure[.]bpmn$",
+          "type": "string"
+        },
+        "processId": {
+          "description": "Identify the exact process used by the activity bindings.",
+          "type": "string"
+        },
         "serviceDeadlineSeconds": {
           "description": "Elapsed seconds from Run admission before a waiting Run takes onDeadline.",
           "format": "uint32",
@@ -745,15 +888,25 @@
         },
         "start": {
           "$ref": "#/$defs/LocalId",
-          "description": "The stable Step ID every Run begins at."
+          "description": "First Step of an inline workflow. Omit when using a BPMN procedure."
         },
         "steps": {
           "additionalProperties": {
             "$ref": "#/$defs/AuthoredStep"
           },
-          "description": "Steps keyed by stable ID; map ordering has no execution meaning.",
+          "description": "Inline Steps keyed by stable ID. Use either start and steps or procedure and bindings.",
           "maxProperties": 64,
           "minProperties": 1,
+          "propertyNames": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "object"
+        },
+        "workLists": {
+          "additionalProperties": {
+            "$ref": "#/$defs/WorkList"
+          },
+          "description": "Prepared operator lists for follow-up work.",
           "propertyNames": {
             "$ref": "#/$defs/LocalId"
           },
@@ -763,11 +916,252 @@
       "required": [
         "input",
         "deadlineSeconds",
-        "start",
-        "steps",
         "outcomes"
       ],
+      "then": {
+        "description": "Route this workflow through procedure.bpmn with one binding per executable node.",
+        "not": {
+          "anyOf": [
+            {
+              "required": [
+                "start"
+              ]
+            },
+            {
+              "required": [
+                "steps"
+              ]
+            },
+            {
+              "required": [
+                "onDeadline"
+              ]
+            },
+            {
+              "required": [
+                "serviceDeadlineSeconds"
+              ]
+            }
+          ]
+        },
+        "required": [
+          "bindings"
+        ]
+      },
       "type": "object"
+    },
+    "Authoring": {
+      "additionalProperties": false,
+      "properties": {
+        "dependencies": {
+          "$ref": "#/$defs/Digest",
+          "description": "Digest of the exact local dependency selection."
+        },
+        "examples": {
+          "description": "Fixture identifiers in the order reviewed by the owner.",
+          "items": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "maxItems": 64,
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        },
+        "placements": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Selection"
+          },
+          "description": "Installed work selected for each call. The diagram owns all routes.",
+          "propertyNames": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "object"
+        },
+        "start": {
+          "description": "Installed event selected for the start.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "dependencies",
+        "start",
+        "placements",
+        "examples"
+      ],
+      "type": "object"
+    },
+    "Binding": {
+      "description": "Typed bindings supply operation inputs, completion rules and handovers.\nThe diagram supplies routes, local durations and executable node names.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "Bind a service task to a reviewed operation.",
+          "properties": {
+            "as": {
+              "$ref": "#/$defs/CallAs",
+              "default": "service",
+              "description": "Use service authority unless party authority is explicitly requested."
+            },
+            "ifUnchanged": {
+              "$ref": "#/$defs/LocalId",
+              "description": "Require this earlier BReg read's record and revision for an immediate Action."
+            },
+            "input": {
+              "$ref": "#/$defs/AuthoredMapping",
+              "description": "Typed input for this call."
+            },
+            "operation": {
+              "$ref": "#/$defs/LocalId",
+              "description": "Local Operation alias."
+            },
+            "type": {
+              "const": "call",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "operation",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Observe a named completion inside a timer-bounded message subprocess.",
+          "properties": {
+            "completion": {
+              "$ref": "#/$defs/AuthoredCompletionReference",
+              "description": "Accepted call and completion. The caught message has the ID `step.name`."
+            },
+            "cutoff": {
+              "$ref": "#/$defs/Cutoff",
+              "description": "Inclusive completion time for a Casework decision."
+            },
+            "type": {
+              "const": "wait-for",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "completion"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Wait for a higher submitted revision of the reviewed BReg record.",
+          "properties": {
+            "read": {
+              "$ref": "#/$defs/LocalId",
+              "description": "The BReg read repeated after a changes request."
+            },
+            "request": {
+              "$ref": "#/$defs/LocalId",
+              "description": "The Casework request that identifies the previous subject and revision."
+            },
+            "statusField": {
+              "$ref": "#/$defs/FieldName",
+              "description": "Member of data.domainData that holds the revision's status code."
+            },
+            "statuses": {
+              "$ref": "#/$defs/RevisionStatuses",
+              "default": {
+                "draft": "draft",
+                "submitted": "submitted",
+                "withdrawn": "withdrawn"
+              },
+              "description": "The register's codes. Without them, submitted, draft and withdrawn apply."
+            },
+            "submittedAtField": {
+              "$ref": "#/$defs/FieldName",
+              "description": "Member of data.domainData recording the submitted revision's RFC 3339 time."
+            },
+            "type": {
+              "const": "wait-for-revision",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "read",
+            "request",
+            "statusField",
+            "submittedAtField"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Resolve the timer catch event's waitUntil date.",
+          "properties": {
+            "type": {
+              "const": "wait-until",
+              "type": "string"
+            },
+            "waitUntil": {
+              "$ref": "#/$defs/AuthoredMapping",
+              "description": "Mapping producing an RFC 3339 instant with an offset."
+            }
+          },
+          "required": [
+            "type",
+            "waitUntil"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Evaluate an exclusive gateway's case label.",
+          "properties": {
+            "choose": {
+              "$ref": "#/$defs/AuthoredMapping",
+              "description": "Mapping producing one of the outgoing flow conditions."
+            },
+            "expected": {
+              "$ref": "#/$defs/LocalId",
+              "description": "Highlight this case for readers without changing execution."
+            },
+            "type": {
+              "const": "choose",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "choose"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Bind an end event to a declared outcome.",
+          "properties": {
+            "followUp": {
+              "$ref": "#/$defs/Handover",
+              "description": "Work that survives this ending in the designated operator list."
+            },
+            "outcome": {
+              "$ref": "#/$defs/LocalId",
+              "description": "Declared terminal outcome name."
+            },
+            "output": {
+              "$ref": "#/$defs/AuthoredMapping",
+              "description": "Optional result mapping for the declared outcome schema."
+            },
+            "type": {
+              "const": "finish",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "outcome"
+          ],
+          "type": "object"
+        }
+      ]
     },
     "CallAs": {
       "enum": [
@@ -776,11 +1170,47 @@
       ],
       "type": "string"
     },
+    "Confirmation": {
+      "additionalProperties": false,
+      "description": "How an operator asks the service that issued a receipt whether the work is\ndone. The handover closes only when that service reports `state` for the\nexact receipt, with the time it happened in the `at` member.",
+      "properties": {
+        "at": {
+          "description": "The response member that carries the time the state was reached.",
+          "type": "string"
+        },
+        "receipt": {
+          "description": "The service function call whose accepted result is the receipt.",
+          "type": "string"
+        },
+        "state": {
+          "description": "The state that closes the work.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "receipt",
+        "state",
+        "at"
+      ],
+      "type": "object"
+    },
     "ContractProduct": {
       "enum": [
         "breg",
         "messaging"
       ],
+      "type": "string"
+    },
+    "Cutoff": {
+      "enum": [
+        "completedAt"
+      ],
+      "type": "string",
+      "x-registry-member-names": true
+    },
+    "Digest": {
+      "description": "A SHA-256 digest: `sha256:` followed by 64 lowercase hex digits.",
+      "pattern": "^sha256:[0-9a-f]{64}$",
       "type": "string"
     },
     "DisplayText": {
@@ -820,6 +1250,32 @@
       },
       "type": "object"
     },
+    "Handover": {
+      "additionalProperties": false,
+      "properties": {
+        "confirmation": {
+          "$ref": "#/$defs/Confirmation",
+          "description": "Optional check with the service that issued a receipt."
+        },
+        "lateDecision": {
+          "$ref": "#/$defs/LateDecisionBinding",
+          "description": "Optional disposition of the original request after this review expires."
+        },
+        "office": {
+          "$ref": "#/$defs/LocalId",
+          "description": "Local identifier of a prepared operator work list."
+        },
+        "work": {
+          "$ref": "#/$defs/DisplayText",
+          "description": "Outstanding work for that office."
+        }
+      },
+      "required": [
+        "office",
+        "work"
+      ],
+      "type": "object"
+    },
     "ImportedContract": {
       "additionalProperties": false,
       "properties": {
@@ -843,6 +1299,49 @@
       "maxLength": 256,
       "pattern": "^/([^~]|~[01])*$",
       "type": "string"
+    },
+    "Kind": {
+      "enum": [
+        "action",
+        "check-report",
+        "ask-for-decision",
+        "ask-for-answer",
+        "prepare-proposal",
+        "finish"
+      ],
+      "type": "string"
+    },
+    "LateDecisionBinding": {
+      "additionalProperties": false,
+      "properties": {
+        "from": {
+          "$ref": "#/$defs/LocalId",
+          "description": "The review wait whose direct timeout ends here."
+        },
+        "limit": {
+          "$ref": "#/$defs/DisplayText",
+          "description": "Time to finish after authorization, for example P2D."
+        },
+        "policy": {
+          "$ref": "#/$defs/LocalId",
+          "description": "A local policy mapped to an independent office profile at deployment."
+        },
+        "statusField": {
+          "$ref": "#/$defs/FieldName",
+          "description": "Member of data.domainData that holds the reviewed record's status. The default is status."
+        },
+        "submittedStatus": {
+          "$ref": "#/$defs/ExternalId",
+          "default": "submitted",
+          "description": "The register's code for a submitted revision. No other value is accepted."
+        }
+      },
+      "required": [
+        "from",
+        "policy",
+        "limit"
+      ],
+      "type": "object"
     },
     "LocalId": {
       "description": "A local identifier: a lowercase letter, then up to 63 lowercase letters, digits, `_`, or `-`.",
@@ -1021,9 +1520,75 @@
         "payments.request-disbursement/v1",
         "payments.read-disbursement/v1",
         "payments.record-provider-confirmation/v1",
-        "service.invoke-function/v1"
+        "service.invoke-function/v1",
+        "evidence.request-and-verify/v1"
       ],
       "type": "string"
+    },
+    "Origin": {
+      "additionalProperties": false,
+      "description": "The original release step. The local procedure owns its current routes and policy.",
+      "properties": {
+        "activity": {
+          "$ref": "#/$defs/LocalId",
+          "description": "Local alias of the reviewed activity release."
+        },
+        "step": {
+          "$ref": "#/$defs/LocalId",
+          "description": "Step identifier within that release, independent of this procedure's identifiers."
+        }
+      },
+      "required": [
+        "activity",
+        "step"
+      ],
+      "type": "object"
+    },
+    "Output": {
+      "additionalProperties": false,
+      "properties": {
+        "onExit": {
+          "$ref": "#/$defs/LocalId",
+          "description": "Exit that makes this output available to later activities."
+        }
+      },
+      "required": [
+        "onExit"
+      ],
+      "type": "object"
+    },
+    "PackPin": {
+      "additionalProperties": false,
+      "properties": {
+        "activity": {
+          "$ref": "#/$defs/LocalId",
+          "description": "ID of the activity to use from this release."
+        },
+        "digest": {
+          "$ref": "#/$defs/Digest",
+          "description": "SHA-256 digest of the reviewed pack.yaml, which pins the model and example files."
+        },
+        "id": {
+          "$ref": "#/$defs/LocalId",
+          "description": "Pack ID in the publisher's local directory."
+        },
+        "publisher": {
+          "$ref": "#/$defs/LocalId",
+          "description": "Publisher ID on the reviewed local release. Confirm the publisher separately."
+        },
+        "version": {
+          "description": "Exact release version, such as 1.0.0.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "publisher",
+        "id",
+        "version",
+        "digest",
+        "activity"
+      ],
+      "type": "object"
     },
     "PartyInput": {
       "additionalProperties": false,
@@ -1062,6 +1627,57 @@
       "required": [
         "id",
         "version"
+      ],
+      "type": "object"
+    },
+    "Question": {
+      "additionalProperties": false,
+      "properties": {
+        "concept": {
+          "$ref": "#/$defs/ExternalId",
+          "description": "Concept identifier for the single true or false finding."
+        },
+        "configurationRevision": {
+          "$ref": "#/$defs/Digest",
+          "description": "Digest of the expected provider configuration revision."
+        },
+        "evidenceType": {
+          "$ref": "#/$defs/ExternalId",
+          "description": "Evidence type the provider must issue for this requirement."
+        },
+        "maximumObservationAgeSeconds": {
+          "description": "Oldest acceptable source observation in seconds at verification.",
+          "format": "uint32",
+          "maximum": 31536000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "purpose": {
+          "$ref": "#/$defs/ExternalId",
+          "description": "Purpose for which the provider may release the answer."
+        },
+        "requirement": {
+          "$ref": "#/$defs/ExternalId",
+          "description": "Identifier of the requirement this signed answer must satisfy."
+        },
+        "subjects": {
+          "description": "Two distinct subject roles. The protected enrollment supplies their identities.",
+          "items": {
+            "$ref": "#/$defs/Role"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        }
+      },
+      "required": [
+        "requirement",
+        "evidenceType",
+        "purpose",
+        "configurationRevision",
+        "concept",
+        "maximumObservationAgeSeconds",
+        "subjects"
       ],
       "type": "object"
     },
@@ -1142,9 +1758,173 @@
         }
       ]
     },
+    "Requirement": {
+      "additionalProperties": false,
+      "properties": {
+        "activity": {
+          "$ref": "#/$defs/LocalId",
+          "description": "Earlier activity that must have supplied this evidence."
+        },
+        "output": {
+          "$ref": "#/$defs/LocalId",
+          "description": "Output that must be available on every route into this activity."
+        }
+      },
+      "required": [
+        "activity",
+        "output"
+      ],
+      "type": "object"
+    },
+    "RevisionStatuses": {
+      "additionalProperties": false,
+      "description": "The register's own codes for the state of a revision, compared exactly.\nAny other value proves no submission.",
+      "properties": {
+        "draft": {
+          "$ref": "#/$defs/ExternalId",
+          "description": "Code of a revision still being prepared, if the register has one."
+        },
+        "submitted": {
+          "$ref": "#/$defs/ExternalId",
+          "description": "Code of a submitted revision."
+        },
+        "withdrawn": {
+          "$ref": "#/$defs/ExternalId",
+          "description": "Code of a withdrawn revision, if the register has one."
+        }
+      },
+      "required": [
+        "submitted"
+      ],
+      "type": "object"
+    },
+    "Role": {
+      "additionalProperties": false,
+      "properties": {
+        "field": {
+          "$ref": "#/$defs/ExternalId",
+          "description": "Identifier field in that selector profile. Supply only the field name here."
+        },
+        "profile": {
+          "$ref": "#/$defs/ExternalId",
+          "description": "Selector profile the provider uses to identify this subject."
+        },
+        "role": {
+          "$ref": "#/$defs/ExternalId",
+          "description": "Role of this subject in the question, such as household or candidate."
+        }
+      },
+      "required": [
+        "role",
+        "profile",
+        "field"
+      ],
+      "type": "object"
+    },
+    "Row": {
+      "additionalProperties": false,
+      "properties": {
+        "finding": {
+          "$ref": "#/$defs/LocalId",
+          "description": "Finding returned for this exact combination."
+        },
+        "when": {
+          "additionalProperties": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "description": "One local meaning for each named observation.",
+          "maxProperties": 8,
+          "minProperties": 1,
+          "propertyNames": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "object"
+        }
+      },
+      "required": [
+        "when",
+        "finding"
+      ],
+      "type": "object"
+    },
     "Schema": {
       "description": "A whole JSON Schema or one compile-time schema reference. Schema keywords\nretain their independently owned JSON Schema spelling.",
       "x-registry-foreign": "json-schema-2020-12"
+    },
+    "Selection": {
+      "additionalProperties": false,
+      "properties": {
+        "copiedFrom": {
+          "$ref": "#/$defs/Origin",
+          "description": "The installed activity and step used for the initial local copy."
+        },
+        "offer": {
+          "description": "Local service alias and installed activity identifier, separated by a dot.",
+          "type": "string"
+        },
+        "office": {
+          "$ref": "#/$defs/LocalId",
+          "description": "The office chosen for this question or decision."
+        },
+        "provider": {
+          "description": "Another verified release of the same activity, selected for this use.",
+          "type": "string"
+        },
+        "rule": {
+          "description": "Office choices for each installed combination of observations, in order.",
+          "items": {
+            "$ref": "#/$defs/Row"
+          },
+          "type": "array"
+        },
+        "sources": {
+          "description": "Explicit producer choices for inputs with more than one possible source.",
+          "items": {
+            "$ref": "#/$defs/SourceChoice"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "offer"
+      ],
+      "type": "object"
+    },
+    "SourceChoice": {
+      "additionalProperties": false,
+      "properties": {
+        "from": {
+          "description": "Identifier of the selected earlier activity or the start.",
+          "type": "string"
+        },
+        "role": {
+          "$ref": "#/$defs/LocalId",
+          "description": "Required information supplied as one record to this activity."
+        }
+      },
+      "required": [
+        "role",
+        "from"
+      ],
+      "type": "object"
+    },
+    "Subject": {
+      "additionalProperties": false,
+      "properties": {
+        "output": {
+          "$ref": "#/$defs/LocalId",
+          "description": "Named output from that observation whose fields identify the subject."
+        },
+        "step": {
+          "$ref": "#/$defs/LocalId",
+          "description": "Read or wait step that observed the subject of this report."
+        }
+      },
+      "required": [
+        "step",
+        "output"
+      ],
+      "type": "object"
     },
     "TemplateReference": {
       "additionalProperties": false,
@@ -1174,6 +1954,39 @@
         "rhai"
       ],
       "type": "string"
+    },
+    "WorkList": {
+      "additionalProperties": false,
+      "description": "An operator work list within the current workflow.",
+      "properties": {
+        "label": {
+          "$ref": "#/$defs/DisplayText",
+          "description": "Office name shown to the workflow's operators."
+        },
+        "resolution": {
+          "$ref": "#/$defs/WorkResolution",
+          "default": "source-confirmation-required",
+          "description": "The default keeps work open for confirmation by the owning service."
+        }
+      },
+      "required": [
+        "label"
+      ],
+      "type": "object"
+    },
+    "WorkResolution": {
+      "oneOf": [
+        {
+          "const": "source-confirmation-required",
+          "description": "Keep the work open. An operator reference cannot confirm a product decision.",
+          "type": "string"
+        },
+        {
+          "const": "recorded-reference",
+          "description": "An authorized operator may attest that the office completed administrative work.",
+          "type": "string"
+        }
+      ]
     }
   },
   "$id": "https://id.registrystack.org/schemas/coordinator/project/project.v1.schema.json",
@@ -1185,6 +1998,10 @@
       "const": "id.registrystack.org/formats/coordinator/project/v1",
       "description": "The format and version this document is written in.",
       "type": "string"
+    },
+    "authoring": {
+      "$ref": "#/$defs/Authoring",
+      "description": "References for revising a procedure with its original local installation.\nThese do not grant access or select execution paths."
     },
     "contracts": {
       "additionalProperties": {

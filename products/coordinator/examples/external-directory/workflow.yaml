@@ -48,8 +48,9 @@ workflow:
   input:
     typeRef: workflow-input
   deadlineSeconds: 3600
-  start: lookup
-  steps:
+  procedure: procedure.bpmn
+  processId: external-directory
+  bindings:
     lookup:
       type: call
       operation: directory-external-get
@@ -59,7 +60,6 @@ workflow:
         inputs:
           input:
             type: input
-      next: result
     result:
       type: choose
       choose:
@@ -69,10 +69,6 @@ workflow:
           reply:
             type: step
             step: lookup
-      cases:
-        found: found
-        missing: missing
-        unavailable: unavailable
     found:
       type: finish
       outcome: office-found

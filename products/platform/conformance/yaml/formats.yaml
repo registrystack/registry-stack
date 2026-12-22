@@ -202,6 +202,27 @@ formats:
     init: {command: "coordinatorctl init {directory}", file: fixtures/notice-accepted-after-virtual-wait.yaml}
     retiredApiVersions:
       - id.registrystack.org/formats/coordinator/fixture/v1alpha1
+  # Each edited file must still be selected by its enclosing pins so the
+  # offline check reaches that file's reader, including for malformed YAML.
+  coordinator/pack:
+    project: products/coordinator/starters/journey-office
+    digestChain:
+      - {file: dependencies.yaml, pointer: /releases/district/digest}
+  coordinator/service:
+    project: products/coordinator/starters/journey-office
+    digestChain:
+      - {file: packs/district/pack.yaml, pointer: /members/service.yaml}
+      - {file: dependencies.yaml, pointer: /releases/district/digest}
+  coordinator/draft:
+    project: products/coordinator/starters/shared-journey
+    digestChain:
+      - {file: packs/pair/pack.yaml, pointer: /members/workflow.yaml}
+      - {file: dependencies.yaml, pointer: /releases/pair/digest}
+  coordinator/activity-reads:
+    project: products/coordinator/starters/shared-journey
+    digestChain:
+      - {file: packs/pair/pack.yaml, pointer: /members/examples.yaml}
+      - {file: dependencies.yaml, pointer: /releases/pair/digest}
   # The adapter's check reads a whole authored workspace: the example stages
   # the project directory, and copies land the pinned profile, pack, and
   # fixtures beside it where the check's flags name them. A profile or pack

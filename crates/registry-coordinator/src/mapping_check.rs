@@ -16,8 +16,8 @@ use crate::{
     compare::{Bound, Compare, Test},
     contracts::{first_violation, Violation},
     definition::{
-        authored, compile_schema, output_routes, parse_timestamp, AvailableOutputs, Mapping,
-        Member, OutputRoute, Reference, Step, Workflow,
+        authored, compile_schema, output_routes, parse_timestamp, AvailableOutputs, Confirmation,
+        Mapping, Member, OutputRoute, Reference, Step, Workflow,
     },
     CoordinatorError, Result,
 };
@@ -51,7 +51,80 @@ pub(crate) fn check(workflow: &Workflow) -> Vec<CoordinatorError> {
         .collect()
 }
 
-fn check_step(
+/// Check that each handover's source confirmation can close. The service
+/// answers for one accepted receipt, so every route into the ending must have
+/// passed the call that returned it, with the members the question carries.
+pub(crate) fn check_confirmations(workflow: &Workflow) -> Vec<CoordinatorError> {
+    let routes = output_routes(workflow);
+    let refusal = |field: String, message: &str, action: &str| {
+        authored("definition.follow-up-evidence", &field, message, action)
+    };
+    let mut findings = Vec::new();
+    if workflow
+        .deadline_follow_up
+        .as_ref()
+        .is_some_and(|work| work.confirmation.is_some())
+    {
+        findings.push(refusal(
+            "/workflow/deadlineFollowUp/confirmation".into(),
+            "The run can reach its deadline before a service issues a receipt.",
+            "Set confirmation on an ending that follows the accepted receipt, and remove it here.",
+        ));
+    }
+    for (end, work) in &workflow.follow_up {
+        let Some(confirmation) = &work.confirmation else {
+            continue;
+        };
+        let field = format!("steps.{end}.followUp.confirmation");
+        let issued = routes
+            .get(end)
+            .and_then(|available| available.get(&confirmation.receipt));
+        if issued != Some(&OutputRoute::CallSuccess) {
+            findings.push(refusal(
+                field,
+                "A route reaches this ending without the receipt, so its work could never be confirmed.",
+                "Set confirmation.receipt to a service function call accepted on every route to this ending.",
+            ));
+        } else if !carries_receipt(workflow, &confirmation.receipt) {
+            findings.push(refusal(
+                field,
+                "The service function call does not carry the receipt members that a confirmation needs.",
+                "Send recordId and revision. Require receiptId, recordId and revision as strings in its accepted result, and return the last two unchanged.",
+            ));
+        }
+    }
+    findings
+}
+
+/// Whether every accepted result of `step` names its receipt. A request that
+/// a Transform or a whole reference builds is left to scenarios and the
+/// runtime, like the values themselves.
+fn carries_receipt(workflow: &Workflow, step: &str) -> bool {
+    let Some(Step::Call { call, input, .. }) = workflow.steps.get(step) else {
+        return false;
+    };
+    let output = &workflow.operation(call).output;
+    let always = required(output, output, &mut budget());
+    let returned = Confirmation::RECEIPT.iter().all(|name| {
+        always.contains(*name)
+            && match member(output, output, name, &mut budget()) {
+                Reach::Schema(schema) => {
+                    facts(output, &schema, &mut budget()).allows(&Kind::String(None))
+                }
+                Reach::Silent => true,
+                Reach::Forbidden | Reach::Undeclared => false,
+            }
+    });
+    let sent = match input {
+        Mapping::Fields { fields } => Confirmation::RECEIPT[1..]
+            .iter()
+            .all(|name| fields.contains_key(*name)),
+        _ => true,
+    };
+    returned && sent
+}
+
+pub(crate) fn check_step(
     workflow: &Workflow,
     name: &str,
     step: &Step,

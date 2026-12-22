@@ -1,0 +1,39 @@
+# Install this release locally and review its publisher before pinning it.
+apiVersion: id.registrystack.org/formats/coordinator/activity-pack/v1alpha1
+kind: CoordinatorActivityPack
+id: seed-lab
+version: "1.0.0"
+publisher: example-seed-network
+activities:
+  - id: check-laboratory
+    title: Check both tests for the assigned lot
+    model:
+      path: laboratory.bpmn
+      digest: sha256:ace4fe88d5b744d99fe347b97b91d405afddb4c3387af5a28cd979ca0cefe74e
+    examples:
+      path: cases.yaml
+      digest: sha256:484656010d16c61521f2f88e336e4977d8a3b4ad825954238a33818ef85300df
+    subject: assigned-lot
+    needs:
+      - id: laboratory
+        task: read
+        uses: external.get/v1
+        completion: bounded-poll
+        observation: observed
+        report: laboratory
+        assignmentEvidence: required
+        finalRead: require-pending-for-expiry
+        sendsAtMost: [application, revision, lot, report]
+    decisions:
+      - {element: release, observation: observed, field: state}
+      - {element: finding, observation: observed, field: result.finding}
+    exits: [satisfactory, adverse, withheld, expired]
+    outputs:
+      - id: passed-tests
+        type: passed-laboratory-tests
+        onExit: satisfactory
+        boundTo: subject
+    parameters:
+      - id: wait-limit
+        element: expiry
+        property: timeDuration

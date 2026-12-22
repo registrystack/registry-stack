@@ -1,0 +1,156 @@
+apiVersion: id.registrystack.org/formats/coordinator/service/v1
+kind: CoordinatorService
+types:
+  application-reference:
+    type: object
+    additionalProperties: false
+    required: [application]
+    properties:
+      application: {type: string, minLength: 1, maxLength: 64}
+  pupil-reference:
+    type: object
+    additionalProperties: false
+    required: [pupil]
+    properties:
+      pupil: {type: string, minLength: 1, maxLength: 64}
+  journey-selection:
+    type: object
+    required: [route, stop, planRevision]
+    additionalProperties: false
+    properties:
+      route: {type: string}
+      stop: {type: string}
+      planRevision: {type: string}
+starts:
+  submitted:
+    label: Application submitted
+    source: district
+    eventType: application-submitted-v1
+    dataSchema: urn:example:district:application-submitted:v1
+    event:
+      type: object
+      required: [subject, data]
+      properties:
+        data: {type: object, additionalProperties: false}
+        subject:
+          type: object
+          required: [recordReference]
+          properties:
+            recordReference: {type: string, minLength: 1, maxLength: 64}
+    input:
+      type: fields
+      fields:
+        application: {type: input, path: /subject/recordReference}
+    produces: application-reference
+  received:
+    label: Application received
+    source: district
+    eventType: application-received-v1
+    dataSchema: urn:example:district:application-received:v1
+    event:
+      type: object
+      required: [data]
+      properties:
+        data:
+          type: object
+          additionalProperties: false
+          required: [newApplication]
+          properties:
+            newApplication: {type: string, minLength: 1, maxLength: 64}
+    input:
+      type: fields
+      fields:
+        application: {type: input, path: /data/newApplication}
+    produces: application-reference
+  registered:
+    label: Pupil registered
+    source: school
+    eventType: pupil-registered-v1
+    dataSchema: urn:example:school:pupil-registered:v1
+    event:
+      type: object
+      required: [subject]
+      properties:
+        subject:
+          type: object
+          required: [recordReference]
+          properties:
+            recordReference: {type: string, minLength: 1, maxLength: 64}
+    input:
+      type: fields
+      fields:
+        pupil: {type: input, path: /subject/recordReference}
+    produces: pupil-reference
+operations:
+  read-selection:
+    uses: external.get/v1
+    connection: district
+    path: applications/selection
+    responseSchema:
+      type: object
+      required: [status, body]
+      additionalProperties: false
+      properties:
+        status: {type: integer, const: 200}
+        body:
+          type: object
+          required: [state, application]
+          if: {properties: {state: {const: selected}}}
+          then: {required: [journey]}
+          properties:
+            application: {type: string, minLength: 1, maxLength: 64}
+            state: {type: string, enum: [selected, incomplete]}
+            journey:
+              type: object
+              required: [route, stop, planRevision]
+              additionalProperties: false
+              properties:
+                route: {type: string}
+                stop: {type: string}
+                planRevision: {type: string}
+  read-assessment:
+    uses: external.get/v1
+    connection: authority
+    path: stops/assessment
+    responseSchema:
+      type: object
+      required: [status, body]
+      additionalProperties: false
+      properties:
+        status: {type: integer, const: 200}
+        body:
+          type: object
+          required: [finding, route, stop, planRevision]
+          properties:
+            route: {type: string}
+            stop: {type: string}
+            planRevision: {type: string}
+            finding: {type: string, enum: [served, conditional, unserved, withheld, pending]}
+    completions:
+      report:
+        type: bounded-poll
+        intervalSeconds: 21600
+        pendingResult: pending
+offers:
+  selection:
+    label: Find the selected journey
+    kind: action
+    operation: read-selection
+    inputs: {request: application-reference}
+    query:
+      application: {slot: request, field: application}
+    decision: /body/state
+    expose:
+      onExit: selected
+      path: /body/journey
+      produces: journey-selection
+  assessment:
+    label: Check whether the stop is served
+    kind: check-report
+    operation: read-assessment
+    decision: /body/finding
+    inputs: {selection: journey-selection}
+    query:
+      route: {slot: selection, field: route}
+      stop: {slot: selection, field: stop}
+      planRevision: {slot: selection, field: planRevision}

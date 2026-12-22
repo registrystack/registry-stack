@@ -1,0 +1,97 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+  xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:di="http://www.omg.org/spec/DD/20100524/DI"
+  xmlns:dc="http://www.omg.org/spec/DD/20100524/DC" xmlns:rs="https://id.registrystack.org/formats/coordinator/procedure/v1"
+  targetNamespace="https://id.registrystack.org/formats/coordinator/procedure/v1">
+  <bpmn:message id="read.status" name="Document job status"/>
+  <bpmn:process id="DocumentSuggestions" isExecutable="true">
+    <bpmn:startEvent id="Start">
+      <bpmn:outgoing>Begin</bpmn:outgoing>
+    </bpmn:startEvent>
+    <bpmn:serviceTask id="request" name="Request suggestions" rs:responsible="Document connector" rs:subject="One selection authorised for one draft revision" rs:disclosure="Only the job reference goes to the connector." rs:confirms="The connector recognises the same job.">
+      <bpmn:incoming>Begin</bpmn:incoming><bpmn:outgoing>Accepted</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:serviceTask id="read" name="Check the job" rs:responsible="Document connector" rs:subject="The accepted job" rs:disclosure="Only the accepted job reference goes to the connector.">
+      <bpmn:incoming>Accepted</bpmn:incoming><bpmn:outgoing>Observe</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:subProcess id="await-job" name="Wait up to two hours" rs:responsible="Document connector" rs:confirms="The connector checks that the file and draft are current.">
+      <bpmn:incoming>Observe</bpmn:incoming><bpmn:outgoing>Received</bpmn:outgoing>
+      <bpmn:startEvent id="Watch"><bpmn:outgoing>Listen</bpmn:outgoing></bpmn:startEvent>
+      <bpmn:intermediateCatchEvent id="JobStatus">
+        <bpmn:incoming>Listen</bpmn:incoming><bpmn:outgoing>Return</bpmn:outgoing>
+        <bpmn:messageEventDefinition messageRef="read.status"/>
+      </bpmn:intermediateCatchEvent>
+      <bpmn:endEvent id="Observed"><bpmn:incoming>Return</bpmn:incoming></bpmn:endEvent>
+      <bpmn:sequenceFlow id="Listen" sourceRef="Watch" targetRef="JobStatus"/>
+      <bpmn:sequenceFlow id="Return" sourceRef="JobStatus" targetRef="Observed"/>
+    </bpmn:subProcess>
+    <bpmn:boundaryEvent id="limit" attachedToRef="await-job" cancelActivity="true">
+      <bpmn:outgoing>Expired</bpmn:outgoing>
+      <bpmn:timerEventDefinition><bpmn:timeDuration>PT2H</bpmn:timeDuration></bpmn:timerEventDefinition>
+    </bpmn:boundaryEvent>
+    <bpmn:exclusiveGateway id="release" name="Status available?">
+      <bpmn:incoming>Received</bpmn:incoming><bpmn:outgoing>Released</bpmn:outgoing><bpmn:outgoing>Denied</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:exclusiveGateway id="finding" name="What can staff do?">
+      <bpmn:incoming>Released</bpmn:incoming><bpmn:outgoing>Ready</bpmn:outgoing><bpmn:outgoing>Unreadable</bpmn:outgoing><bpmn:outgoing>Purged</bpmn:outgoing><bpmn:outgoing>Replaced</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:endEvent id="withheld" name="Access withheld">
+      <bpmn:incoming>Denied</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:endEvent id="outstanding" name="Intake must follow up">
+      <bpmn:incoming>Expired</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:endEvent id="compare" name="Compare with the draft">
+      <bpmn:incoming>Ready</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:endEvent id="unreadable" name="Enter details manually">
+      <bpmn:incoming>Unreadable</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:endEvent id="purged" name="Result no longer held">
+      <bpmn:incoming>Purged</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:endEvent id="replaced" name="Discard old suggestions">
+      <bpmn:incoming>Replaced</bpmn:incoming>
+    </bpmn:endEvent>
+
+    <bpmn:sequenceFlow id="Begin" sourceRef="Start" targetRef="request"/>
+    <bpmn:sequenceFlow id="Accepted" sourceRef="request" targetRef="read"/>
+    <bpmn:sequenceFlow id="Observe" sourceRef="read" targetRef="await-job"/>
+    <bpmn:sequenceFlow id="Received" sourceRef="await-job" targetRef="release"/>
+    <bpmn:sequenceFlow id="Expired" sourceRef="limit" targetRef="outstanding"/>
+    <bpmn:sequenceFlow id="Released" sourceRef="release" targetRef="finding" name="complete"><bpmn:conditionExpression>complete</bpmn:conditionExpression></bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Denied" sourceRef="release" targetRef="withheld" name="refused"><bpmn:conditionExpression>refused</bpmn:conditionExpression></bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Ready" sourceRef="finding" targetRef="compare" name="ready"><bpmn:conditionExpression>ready</bpmn:conditionExpression></bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Unreadable" sourceRef="finding" targetRef="unreadable" name="unreadable"><bpmn:conditionExpression>unreadable</bpmn:conditionExpression></bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Purged" sourceRef="finding" targetRef="purged" name="purged"><bpmn:conditionExpression>purged</bpmn:conditionExpression></bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Replaced" sourceRef="finding" targetRef="replaced" name="replaced"><bpmn:conditionExpression>replaced</bpmn:conditionExpression></bpmn:sequenceFlow>
+  </bpmn:process>
+  <bpmndi:BPMNDiagram id="diagram">
+    <bpmndi:BPMNPlane id="plane" bpmnElement="DocumentSuggestions">
+      <bpmndi:BPMNShape id="shape-Start" bpmnElement="Start"><dc:Bounds x="40" y="207" width="36" height="36"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="shape-request" bpmnElement="request"><dc:Bounds x="130" y="185" width="145" height="80"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="shape-read" bpmnElement="read"><dc:Bounds x="330" y="185" width="130" height="80"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="shape-await-job" bpmnElement="await-job"><dc:Bounds x="520" y="185" width="150" height="80"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="shape-limit" bpmnElement="limit"><dc:Bounds x="577" y="247" width="36" height="36"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="shape-release" bpmnElement="release" isMarkerVisible="true"><dc:Bounds x="735" y="200" width="50" height="50"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="shape-finding" bpmnElement="finding" isMarkerVisible="true"><dc:Bounds x="905" y="200" width="50" height="50"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="shape-withheld" bpmnElement="withheld"><dc:Bounds x="742" y="452" width="36" height="36"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="shape-outstanding" bpmnElement="outstanding"><dc:Bounds x="577" y="452" width="36" height="36"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="shape-compare" bpmnElement="compare"><dc:Bounds x="1142" y="47" width="36" height="36"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="shape-unreadable" bpmnElement="unreadable"><dc:Bounds x="1142" y="207" width="36" height="36"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="shape-purged" bpmnElement="purged"><dc:Bounds x="1142" y="337" width="36" height="36"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="shape-replaced" bpmnElement="replaced"><dc:Bounds x="1142" y="467" width="36" height="36"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="edge-Begin" bpmnElement="Begin"><di:waypoint x="76" y="225"/><di:waypoint x="130" y="225"/></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="edge-Accepted" bpmnElement="Accepted"><di:waypoint x="275" y="225"/><di:waypoint x="330" y="225"/></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="edge-Observe" bpmnElement="Observe"><di:waypoint x="460" y="225"/><di:waypoint x="520" y="225"/></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="edge-Received" bpmnElement="Received"><di:waypoint x="670" y="225"/><di:waypoint x="735" y="225"/></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="edge-Expired" bpmnElement="Expired"><di:waypoint x="595" y="283"/><di:waypoint x="595" y="452"/></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="edge-Released" bpmnElement="Released"><di:waypoint x="785" y="225"/><di:waypoint x="905" y="225"/></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="edge-Denied" bpmnElement="Denied"><di:waypoint x="760" y="250"/><di:waypoint x="760" y="452"/></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="edge-Ready" bpmnElement="Ready"><di:waypoint x="930" y="200"/><di:waypoint x="930" y="65"/><di:waypoint x="1142" y="65"/></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="edge-Unreadable" bpmnElement="Unreadable"><di:waypoint x="955" y="225"/><di:waypoint x="1142" y="225"/></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="edge-Purged" bpmnElement="Purged"><di:waypoint x="946" y="234"/><di:waypoint x="1010" y="282"/><di:waypoint x="1010" y="355"/><di:waypoint x="1142" y="355"/></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="edge-Replaced" bpmnElement="Replaced"><di:waypoint x="930" y="250"/><di:waypoint x="930" y="485"/><di:waypoint x="1142" y="485"/></bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+</bpmn:definitions>

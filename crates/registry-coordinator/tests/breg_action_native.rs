@@ -6,12 +6,14 @@ mod support;
 
 use breg_service::{Breg, LostResponse};
 use registry_breg_client::{
-    BRegCreateRequest, BRegDirectWrite, BRegIdempotencyKey, BRegRecordFormat, BRegRecordOptions,
+    BRegCreateBinding, BRegCreateRequest, BRegDirectWrite, BRegIdempotencyKey, BRegRecordFormat,
+    BRegRecordOptions, BaseRegistryClient,
 };
 use registry_coordinator::{
     adapters::HttpAdapters,
     breg_action,
     protocol::{AdapterSet, CallOutcome, CallRequest, Operation, ReconciliationOutcome},
+    runtime::RuntimeConfig,
 };
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -45,6 +47,7 @@ struct ObservedAdapters {
     native: HttpAdapters,
     dispatched: Arc<Mutex<DispatchedCommands>>,
     reconciled: Arc<Mutex<Vec<CallRequest>>>,
+    reviewed: Arc<Mutex<Vec<(String, String)>>>,
 }
 
 #[async_trait::async_trait]
@@ -57,6 +60,20 @@ impl AdapterSet for ObservedAdapters {
     }
     async fn prepare(&self, request: &CallRequest) -> Result<Option<Vec<u8>>, CallOutcome> {
         self.native.prepare(request).await
+    }
+    async fn prepare_reviewed_action(
+        &self,
+        request: &CallRequest,
+        target: &str,
+        record_type: &str,
+    ) -> Result<Option<Vec<u8>>, CallOutcome> {
+        self.reviewed
+            .lock()
+            .unwrap()
+            .push((target.into(), record_type.into()));
+        self.native
+            .prepare_reviewed_action(request, target, record_type)
+            .await
     }
     async fn call(&self, request: &CallRequest) -> CallOutcome {
         self.native.call(request).await
@@ -153,7 +170,7 @@ async fn real_breg_action_recovers_exactly_once_and_rechecks_current_authority()
         .unwrap();
     assert_eq!(unchanged.value.data.domain_data["label"], "Before");
     assert_eq!(unchanged.value.data.revision_id, "1");
-    let mut proxy = LostResponse::start(&service.base_url);
+    let mut proxy = LostResponse::start_action(&service.base_url, "update-item");
     let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
     let mut runtime = support::config(root.path(), &issuer, &proxy.base_url, "http://127.0.0.1:1");
     runtime.connections.remove("notices");
@@ -302,12 +319,129 @@ async fn real_breg_action_recovers_exactly_once_and_rechecks_current_authority()
         3,
         "current authority and exact-command refusals send no mutation"
     );
+    reviewed_update_stays_bound_to_its_target(&client, &service, &runtime, &create).await;
+    assert_eq!(
+        proxy.observations()["commands"].as_array().unwrap().len(),
+        3,
+        "the reviewed update leaves the original item alone"
+    );
     drop(client);
     drop(reader);
     drop(restarted);
     drop(proxy);
     service.finish();
     issuer.stop().await;
+}
+
+/// The register names its own input and record type. Another record keeps the
+/// authoritative writes to the original item unchanged.
+async fn reviewed_update_stays_bound_to_its_target(
+    client: &BaseRegistryClient,
+    service: &Breg,
+    runtime: &RuntimeConfig,
+    create: &BRegCreateBinding,
+) {
+    let record = client
+        .create_record(
+            create,
+            &BRegCreateRequest::new(
+                json!({"owner":"coordinator-reader", "label":"Before"})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            )
+            .unwrap(),
+            &BRegIdempotencyKey::parse("coordinator-reviewed-seed").unwrap(),
+            BRegRecordFormat::Json,
+        )
+        .await
+        .unwrap()
+        .value
+        .data
+        .record_id;
+    let metadata = client.registry_contract(Some("writer")).await.unwrap();
+    let update = |label: &str, key: &str| CallRequest {
+        connection: "applications".into(),
+        operation: Operation::InvokeBregAction,
+        input: json!({"input":{"targetId":record, "label":label}}),
+        idempotency_key: Some(key.into()),
+        operation_contract: Some(action_contract(&metadata.value)),
+    };
+    let mut proxy = LostResponse::observe_action(&service.base_url);
+    let mut runtime = runtime.clone();
+    breg_connection(&mut runtime).base_url = proxy.base_url.parse().unwrap();
+    let adapters = HttpAdapters::new(&runtime).unwrap();
+    let request = update("Reviewed", "coordinator-reviewed-action");
+    for (target, record_type) in [("applicationId", "item"), ("targetId", "items")] {
+        match adapters
+            .prepare_reviewed_action(&request, target, record_type)
+            .await
+        {
+            Err(outcome) => refused(outcome, "target-conditions-mismatch"),
+            Ok(_) => panic!("{target} on {record_type} must be refused"),
+        }
+    }
+    assert_eq!(proxy.observations()["commands"], json!([]));
+    let prepared = match adapters
+        .prepare_reviewed_action(&request, "targetId", "item")
+        .await
+    {
+        Ok(Some(prepared)) => prepared,
+        Ok(None) => panic!("a reviewed update must be prepared"),
+        Err(CallOutcome::Refused { code }) => panic!("reviewed update refused: {code}"),
+        Err(_) => panic!("reviewed update must prepare"),
+    };
+    let saved: Value = serde_json::from_slice(&prepared).unwrap();
+    let invocation: Value = serde_json::from_str(saved["body"].as_str().unwrap()).unwrap();
+    let conditions = invocation["preconditions"].as_object().unwrap();
+    assert_eq!(conditions.len(), 1, "one reviewed target");
+    assert!(conditions["targetId"]["ifMatch"].as_str().is_some());
+    assert_eq!(proxy.observations()["commands"], json!([]));
+
+    // Two later writes restore the label but not the reviewed revision.
+    for (label, key) in [
+        ("Changed", "coordinator-reviewed-change"),
+        ("Before", "coordinator-reviewed-restore"),
+    ] {
+        let request = update(label, key);
+        let prepared = breg_action::prepare(client, "writer", &request)
+            .await
+            .unwrap_or_else(|_| panic!("later change prepares"));
+        accepted(breg_action::execute(client, "writer", &request, &prepared).await);
+    }
+    let read_options = BRegRecordOptions::default()
+        .access_profile("writer")
+        .unwrap();
+    let current = || async {
+        let data = client
+            .get_record("items", &record, &read_options)
+            .await
+            .unwrap()
+            .value
+            .data;
+        (data.domain_data["label"].clone(), data.revision_id)
+    };
+    assert_eq!(current().await, (json!("Before"), "3".into()));
+    refused(
+        adapters.call_prepared(&request, Some(&prepared)).await,
+        "product-refused",
+    );
+    let commands = proxy.observations()["commands"].clone();
+    assert_eq!(commands.as_array().unwrap().len(), 1);
+    assert_eq!(commands[0]["responseStatus"], 412);
+    assert_eq!(current().await, (json!("Before"), "3".into()));
+
+    // The same update succeeds once it is prepared from the current record.
+    let request = update("Reviewed", "coordinator-reviewed-again");
+    let prepared = match adapters
+        .prepare_reviewed_action(&request, "targetId", "item")
+        .await
+    {
+        Ok(Some(prepared)) => prepared,
+        _ => panic!("the current record prepares"),
+    };
+    accepted(adapters.call_prepared(&request, Some(&prepared)).await);
+    assert_eq!(current().await, (json!("Reviewed"), "4".into()));
 }
 
 /// Real Worker checkpoints cross two separately served products. Recreating
@@ -333,25 +467,28 @@ async fn worker_reconstruction_recovers_notice_after_one_real_breg_action() {
     else {
         panic!("native Create binding")
     };
-    let record = client
-        .create_record(
-            &create,
-            &BRegCreateRequest::new(
-                json!({"owner":"coordinator-reader", "label":"Before"})
-                    .as_object()
-                    .unwrap()
-                    .clone(),
-            )
-            .unwrap(),
-            &BRegIdempotencyKey::parse("coordinator-worker-seed").unwrap(),
-            BRegRecordFormat::Json,
+    let seed = |key: &'static str| {
+        let request = BRegCreateRequest::new(
+            json!({"owner":"coordinator-reader", "label":"Before"})
+                .as_object()
+                .unwrap()
+                .clone(),
         )
-        .await
-        .unwrap()
-        .value
-        .data
-        .record_id;
-    let mut action_proxy = LostResponse::observe_action(&service.base_url);
+        .unwrap();
+        let (client, create) = (&client, &create);
+        async move {
+            let key = BRegIdempotencyKey::parse(key).unwrap();
+            client
+                .create_record(create, &request, &key, BRegRecordFormat::Json)
+                .await
+                .unwrap()
+                .value
+                .data
+                .record_id
+        }
+    };
+    let record = seed("coordinator-worker-seed").await;
+    let mut action_proxy = LostResponse::start_action(&service.base_url, "set-label");
     let mut notice_proxy = LostResponse::start_notice(&messaging.base_url);
     let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
     let mut runtime = support::config(
@@ -388,15 +525,10 @@ types:
       actionApplicationId: {type: string, format: uuid}
       messageId: {type: string, format: uuid}
 operations:
+  read: {uses: breg.read-record/v1, connection: applications}
   act: {uses: breg.invoke-action/v1, connection: applications, action: {contract: source, id: update-item}}
   notify: {uses: messaging.submit-message/v1, connection: notices}
 transforms:
-  action_request:
-    runtime: rhai
-    source: functions.rhai
-    entrypoint: action_request
-    inputs: {input: {typeRef: run-input}}
-    output: {operationInput: act}
   notice_request:
     runtime: rhai
     source: functions.rhai
@@ -412,18 +544,33 @@ transforms:
 workflow:
   input: {typeRef: run-input}
   deadlineSeconds: 300
-  start: act
-  steps:
+  procedure: procedure.bpmn
+  processId: update-item
+  bindings:
+    read-item:
+      type: call
+      operation: read
+      input:
+        type: fields
+        fields:
+          collection: {type: literal, value: items}
+          recordId: {type: input, path: /recordId}
     act:
       type: call
       operation: act
-      input: {type: transform, transform: action_request, inputs: {input: {type: input}}}
-      next: notify
+      ifUnchanged: read-item
+      input:
+        type: fields
+        fields:
+          input:
+            type: fields
+            fields:
+              targetId: {type: step, step: read-item, path: /data/recordId}
+              label: {type: literal, value: After}
     notify:
       type: call
       operation: notify
       input: {type: transform, transform: notice_request, inputs: {action: {type: step, step: act}}}
-      next: done
     done:
       type: finish
       outcome: accepted
@@ -434,9 +581,6 @@ workflow:
     std::fs::write(
         root.path().join("functions.rhai"),
         r#"
-fn action_request(args) {
-    #{input: #{targetId: args.input.recordId, label: "After"}}
-}
 fn notice_request(args) {
     #{senderProfile: "transactional", to: #{email: "person@example.invalid"},
       template: #{id: "application-follow-up", version: "1"}, locale: "en",
@@ -448,14 +592,53 @@ fn result(args) {
 "#,
     )
     .unwrap();
+    std::fs::write(
+        root.path().join("procedure.bpmn"),
+        r#"<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL" targetNamespace="https://example.org/update-item">
+  <process id="update-item" isExecutable="true">
+    <startEvent id="start"/>
+    <serviceTask id="read-item" name="Read the item"/>
+    <serviceTask id="act" name="Update the item"/>
+    <serviceTask id="notify" name="Send the notice"/>
+    <endEvent id="done" name="Updated"/>
+    <sequenceFlow id="to-read" sourceRef="start" targetRef="read-item"/>
+    <sequenceFlow id="to-act" sourceRef="read-item" targetRef="act"/>
+    <sequenceFlow id="to-notify" sourceRef="act" targetRef="notify"/>
+    <sequenceFlow id="to-done" sourceRef="notify" targetRef="done"/>
+  </process>
+</definitions>"#,
+    )
+    .unwrap();
+    // BReg exports the scripted update with an optional result. Reject it
+    // while checking the project, before the worker can attempt a write.
+    let error = Definition::load(root.path())
+        .err()
+        .expect("optional result");
+    assert_eq!(error.code, "coordinator.procedure.binding");
+    assert_eq!(
+        error.field.as_deref(),
+        Some("/workflow/bindings/act/ifUnchanged")
+    );
+    let workflow = root.path().join("workflow.yaml");
+    let source = std::fs::read_to_string(&workflow).unwrap();
+    std::fs::write(
+        workflow,
+        source.replace("id: update-item}", "id: set-label}"),
+    )
+    .unwrap();
     let definition = Definition::load(root.path()).unwrap();
     let dispatched = Arc::new(Mutex::new(Vec::new()));
     let reconciled = Arc::new(Mutex::new(Vec::new()));
-    let adapters = Arc::new(ObservedAdapters {
-        native: HttpAdapters::new(&runtime).unwrap(),
-        dispatched: dispatched.clone(),
-        reconciled: reconciled.clone(),
-    });
+    let reviewed = Arc::new(Mutex::new(Vec::new()));
+    let observe = || {
+        Arc::new(ObservedAdapters {
+            native: HttpAdapters::new(&runtime).unwrap(),
+            dispatched: dispatched.clone(),
+            reconciled: reconciled.clone(),
+            reviewed: reviewed.clone(),
+        })
+    };
+    let adapters = observe();
     let binding = adapters.binding_digest_for(&definition.workflow);
     let url = std::env::var("COORDINATOR_TEST_DATABASE_URL").unwrap();
     let store = Arc::new(Store::connect(&url, &runtime.namespace).await.unwrap());
@@ -478,7 +661,58 @@ fn result(args) {
         .await
         .unwrap();
     let worker = Worker::new(store.clone(), adapters.clone());
+    assert!(worker.tick().await.unwrap(), "read step executes");
     assert!(worker.tick().await.unwrap(), "action step executes");
+    let lost = store.inspect_owned(run, &binding, &owner).await.unwrap();
+    assert_eq!(lost.run.step, "act");
+    assert_eq!(lost.run.state, "attention");
+    assert!(lost.run.uncertain);
+    assert!(
+        !worker.tick().await.unwrap(),
+        "uncertain action is not retried automatically"
+    );
+    assert_eq!(messaging.count().await, 0, "no notice before the receipt");
+    assert_eq!(
+        *reviewed.lock().unwrap(),
+        [("targetId".into(), "item".into())]
+    );
+    let guarded = action_proxy.observations();
+    let read = format!("/v1/records/items/{record}?accessProfile=writer");
+    let sequence: Vec<_> = guarded["requests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|request| request["path"].as_str())
+        .filter(|path| *path != "/v1/registry?accessProfile=writer")
+        .collect();
+    assert_eq!(
+        sequence,
+        [
+            read.as_str(),
+            "/v1/actions/set-label/target-conditions?accessProfile=writer",
+            read.as_str(),
+            "/v1/actions/set-label?accessProfile=writer",
+        ],
+        "the condition is held before the fresh read and the write"
+    );
+    drop(worker);
+    drop(store);
+    drop(adapters);
+    let store = Arc::new(Store::connect(&url, &runtime.namespace).await.unwrap());
+    let adapters = observe();
+    let observe_reason = registry_coordinator::reason::CoordinatorReason {
+        reason_code: registry_coordinator::reason::CoordinatorReasonCode::ResponseLost,
+        operator_reference: Some(
+            registry_coordinator::reason::OperatorReference::parse("observe-original-notice")
+                .unwrap(),
+        ),
+    };
+    store
+        .retry_same_owned(run, &binding, &owner, &observe_reason)
+        .await
+        .unwrap();
+    let worker = Worker::new(store.clone(), adapters.clone());
+    assert!(worker.tick().await.unwrap(), "frozen action recovers");
     assert_eq!(
         store.status_owned(run, &owner).await.unwrap().step,
         "notify"
@@ -507,14 +741,28 @@ fn result(args) {
     );
     let (action_request, prepared, notice_request) = {
         let calls = dispatched.lock().unwrap();
-        assert_eq!(calls.len(), 2);
-        assert_eq!(calls[0].0.operation, Operation::InvokeBregAction);
-        assert_eq!(calls[1].0.operation, Operation::SubmitMessage);
-        assert!(calls[1].1.is_none());
+        assert_eq!(
+            calls
+                .iter()
+                .map(|call| call.0.operation)
+                .collect::<Vec<_>>(),
+            [
+                Operation::ReadRecord,
+                Operation::InvokeBregAction,
+                Operation::InvokeBregAction,
+                Operation::SubmitMessage,
+            ]
+        );
+        assert_eq!(
+            serde_json::to_value(&calls[1].0).unwrap(),
+            serde_json::to_value(&calls[2].0).unwrap()
+        );
+        assert_eq!(calls[1].1, calls[2].1, "recovery reuses the frozen bytes");
+        assert!(calls[3].1.is_none());
         (
-            calls[0].0.clone(),
-            calls[0].1.clone().unwrap(),
             calls[1].0.clone(),
+            calls[1].1.clone().unwrap(),
+            calls[3].0.clone(),
         )
     };
     assert!(action_request
@@ -532,24 +780,25 @@ fn result(args) {
         .as_str()
         .is_some());
     let actions_before_reconstruction = action_proxy.observations();
+    let commands = actions_before_reconstruction["commands"]
+        .as_array()
+        .unwrap();
+    assert_eq!(commands.len(), 2, "one lost reply and its exact repeat");
+    for command in commands {
+        assert_eq!(
+            command["key"],
+            action_request.idempotency_key.as_deref().unwrap()
+        );
+        assert_eq!(
+            command["bodyHash"],
+            hex::encode(Sha256::digest(action_body.as_bytes()))
+        );
+        assert_eq!(command["responseStatus"], 200);
+    }
     assert_eq!(
-        actions_before_reconstruction["commands"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
-    assert_eq!(
-        actions_before_reconstruction["commands"][0]["key"],
-        action_request.idempotency_key.as_deref().unwrap()
-    );
-    assert_eq!(
-        actions_before_reconstruction["commands"][0]["bodyHash"],
-        hex::encode(Sha256::digest(action_body.as_bytes()))
-    );
-    assert_eq!(
-        actions_before_reconstruction["commands"][0]["responseStatus"],
-        200
+        reviewed.lock().unwrap().len(),
+        1,
+        "recovery takes no new condition"
     );
     let notice_before_reconstruction = notice_proxy.observations();
     assert_eq!(
@@ -571,19 +820,8 @@ fn result(args) {
     drop(store);
     drop(adapters);
     let reopened = Arc::new(Store::connect(&url, &runtime.namespace).await.unwrap());
-    let adapters = Arc::new(ObservedAdapters {
-        native: HttpAdapters::new(&runtime).unwrap(),
-        dispatched: dispatched.clone(),
-        reconciled: reconciled.clone(),
-    });
+    let adapters = observe();
     assert_eq!(adapters.binding_digest_for(&definition.workflow), binding);
-    let observe_reason = registry_coordinator::reason::CoordinatorReason {
-        reason_code: registry_coordinator::reason::CoordinatorReasonCode::ResponseLost,
-        operator_reference: Some(
-            registry_coordinator::reason::OperatorReference::parse("observe-original-notice")
-                .unwrap(),
-        ),
-    };
     let observed = reopened
         .reconcile_owned(run, &binding, &owner, &observe_reason, adapters.as_ref())
         .await
@@ -628,7 +866,7 @@ fn result(args) {
     assert!(!worker.tick().await.unwrap());
     assert_eq!(
         dispatched.lock().unwrap().len(),
-        2,
+        4,
         "completed action and original notice never resubmit"
     );
     assert_eq!(
@@ -657,21 +895,68 @@ fn result(args) {
         "real receipt lookup uses exact original notice body"
     );
     assert_eq!(messaging.count().await, 1);
-    let record = client
-        .get_record(
-            "items",
-            &record,
-            &BRegRecordOptions::default()
-                .access_profile("writer")
-                .unwrap(),
-        )
+    let read_options = BRegRecordOptions::default()
+        .access_profile("writer")
+        .unwrap();
+    let current = client
+        .get_record("items", &record, &read_options)
         .await
         .unwrap();
     assert_eq!(
-        record.value.data.revision_id, "2",
-        "one BReg patch despite notice recovery/duplicate start"
+        current.value.data.revision_id, "2",
+        "one BReg patch despite action and notice recovery/duplicate start"
     );
-    assert_eq!(record.value.data.domain_data["label"], "After");
+    assert_eq!(current.value.data.domain_data["label"], "After");
+
+    // Restoring the label does not restore the revision this run has read.
+    let changed = seed("coordinator-worker-changed-seed").await;
+    let held = reopened
+        .admit_owned(
+            &definition,
+            json!({"recordId":changed}),
+            &owner,
+            "worker-native-changed",
+            &binding,
+        )
+        .await
+        .unwrap();
+    assert!(worker.tick().await.unwrap(), "read step executes");
+    for label in ["Changed", "Before"] {
+        let request = CallRequest {
+            connection: "applications".into(),
+            operation: Operation::InvokeBregAction,
+            input: json!({"input":{"targetId":changed, "label":label}}),
+            idempotency_key: Some(format!("coordinator-worker-{label}")),
+            operation_contract: Some(action_contract(&metadata.value)),
+        };
+        let prepared = breg_action::prepare(&client, "writer", &request)
+            .await
+            .unwrap_or_else(|_| panic!("later change prepares"));
+        accepted(breg_action::execute(&client, "writer", &request, &prepared).await);
+    }
+    assert!(worker.tick().await.unwrap(), "guarded step executes");
+    let refusal = reopened
+        .inspect_owned(held, &binding, &owner)
+        .await
+        .unwrap();
+    assert_eq!(refusal.run.step, "act");
+    assert_eq!(refusal.run.state, "attention");
+    assert_eq!(
+        refusal.run.failure_code.as_deref(),
+        Some("target-conditions-mismatch")
+    );
+    assert!(!refusal.run.uncertain);
+    assert_eq!(
+        action_proxy.observations()["commands"],
+        actions_before_reconstruction["commands"],
+        "a changed record receives no command"
+    );
+    let unchanged = client
+        .get_record("items", &changed, &read_options)
+        .await
+        .unwrap();
+    assert_eq!(unchanged.value.data.revision_id, "3");
+    assert_eq!(messaging.count().await, 1);
     drop(worker);
     drop(reopened);
     drop(adapters);

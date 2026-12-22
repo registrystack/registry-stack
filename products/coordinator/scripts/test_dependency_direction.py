@@ -46,6 +46,8 @@ NAMES = {
     "scheduling-core": "registry-scheduling-core",
     "schedulingctl": "registry-schedulingctl",
     "evidence": "registry-evidence",
+    "evidence-client": "registry-evidence-client",
+    "evidence-verifier": "registry-evidence-verifier",
     "record": "registry-record",
     "platform": "registry-platform-httputil",
     "platform-testing": "registry-platform-testing",
@@ -94,6 +96,8 @@ INTENDED = {
     "scheduling-core": ["serde"],
     "schedulingctl": ["scheduling"],
     "evidence": ["platform"],
+    "evidence-client": ["evidence-verifier", "platform"],
+    "evidence-verifier": ["platform"],
     "record": ["serde"],
     "platform": ["serde"],
     "platform-testing": ["platform"],
@@ -227,7 +231,10 @@ class RuntimeTests(unittest.TestCase):
     def test_payment_protocol_is_admitted_only_through_its_client(self):
         self.assertEqual(
             MODULE.CLIENT_ONLY_SUPPORT,
-            {"registry-payment-protocol": "registry-payment-client"},
+            {
+                "registry-payment-protocol": "registry-payment-client",
+                "registry-evidence-verifier": "registry-evidence-client",
+            },
         )
         self.assertEqual(MODULE.violations(metadata()), [])
         for kind in (None, "dev", "build"):
@@ -264,6 +271,20 @@ class RuntimeTests(unittest.TestCase):
                         ],
                     ),
                 )
+
+    def test_verifier_requires_the_evidence_client_on_every_path(self):
+        runtime = [*INTENDED["runtime"], "evidence-client"]
+        self.assertEqual(failures(runtime=runtime), "")
+        for kind in (None, "dev", "build"):
+            self.assertIn(
+                "depends on registry-evidence-verifier directly",
+                failures(runtime=[*runtime, ("evidence-verifier", kind)]),
+            )
+        for reached in (runtime, INTENDED["runtime"]):
+            self.assertIn(
+                "outside registry-evidence-client",
+                failures(runtime=reached, breg_client=["evidence-verifier"]),
+            )
 
     def test_an_unlisted_protocol_is_refused(self):
         self.assertIn(

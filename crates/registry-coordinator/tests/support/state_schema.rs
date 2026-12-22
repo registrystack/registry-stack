@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The protected state schema is created once, at one version, with the
-//! narrowly governed zero-attempt hold shape.
+//! Initialize protected state once and refuse incompatible layouts unchanged.
 use super::*;
 use registry_platform_dispatch::postgres::JobTable;
 
@@ -51,7 +50,33 @@ async fn a_second_migration_changes_no_schema_object_or_protected_row() {
     assert_eq!(catalog(&h).await, before, "the second migration ran DDL");
     assert_eq!(restored_current_job(&h, run).await, job);
     assert_eq!(restored_lease_identity(&h, run).await, identity);
-    assert_eq!(h.store.doctor().await.unwrap().schema_version, 8);
+    assert_eq!(h.store.doctor().await.unwrap().schema_version, 10);
+}
+
+#[tokio::test]
+async fn a_store_without_office_work_is_refused_without_changing_the_run() {
+    let h = harness().await;
+    let run = h.admit().await;
+    let job = restored_current_job(&h, run).await;
+    let identity = restored_lease_identity(&h, run).await;
+    // Reproduce the last layout without office handovers in this disposable namespace.
+    h.sql(
+        "DROP TABLE {schema}.run_work;
+         ALTER TABLE {schema}.control DROP CONSTRAINT control_schema_version_check;
+         UPDATE {schema}.control SET schema_version=8;
+         ALTER TABLE {schema}.control ADD CONSTRAINT control_schema_version_check CHECK(schema_version=8)",
+    )
+    .await;
+    let before = catalog(&h).await;
+    let refused = h.store.migrate().await.expect_err("incompatible store");
+    assert_eq!(refused.code, "schema-version");
+    let repair = refused.suggested_action.unwrap();
+    assert!(repair.contains("no upgrade in place"), "{repair}");
+    assert!(repair.contains("open cases"), "{repair}");
+    assert!(h.store.doctor().await.is_err());
+    assert_eq!(catalog(&h).await, before, "version refusal ran DDL");
+    assert_eq!(restored_current_job(&h, run).await, job);
+    assert_eq!(restored_lease_identity(&h, run).await, identity);
 }
 
 #[tokio::test]

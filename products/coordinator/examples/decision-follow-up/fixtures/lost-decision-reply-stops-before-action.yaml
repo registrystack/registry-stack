@@ -14,5 +14,6 @@ expect:
   path:
   - assess
   state: uncertain
+  followUp: applications
   outcome:
     type: none

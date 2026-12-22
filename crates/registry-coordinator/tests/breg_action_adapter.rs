@@ -727,6 +727,48 @@ async fn unrecognized_metadata_problem_403_on_a_party_action_is_product_forbidde
 }
 
 #[tokio::test]
+async fn lookup_uses_the_frozen_action_without_refreshing_target_conditions_or_invoking() {
+    let server = MockServer::start().await;
+    authority(&server).await;
+    let (adapters, issuer) = action_adapters(&server).await;
+    let command = request();
+    let prepared = adapters.prepare(&command).await.ok().flatten().unwrap();
+    let saved: Value = serde_json::from_slice(&prepared).unwrap();
+    let original: Value = serde_json::from_str(saved["body"].as_str().unwrap()).unwrap();
+    Mock::given(method("POST"))
+        .and(path("/tenant/base/v1/actions/update-item"))
+        .and(wiremock::matchers::header(
+            "idempotency-key",
+            "durable-action-key",
+        ))
+        .and(wiremock::matchers::body_json(
+            json!({"lookupReceipt":original}),
+        ))
+        .respond_with(response(receipt()))
+        .expect(1)
+        .mount(&server)
+        .await;
+    assert!(
+        matches!(adapters.reviewed_action_receipt(&command,&prepared).await,
+        ReconciliationOutcome::Confirmed(value) if value==receipt())
+    );
+    assert!(matches!(
+        adapters.reviewed_action_receipt(&command, b"damaged").await,
+        ReconciliationOutcome::Unresolved { .. }
+    ));
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|r| r.method.as_str() == "POST")
+            .count(),
+        2,
+        "one preparation and one lookup"
+    );
+    issuer.stop().await;
+}
+
+#[tokio::test]
 async fn configured_adapter_requires_preparation_and_never_reconciles_by_sending_a_mutation() {
     let server = MockServer::start().await;
     authority(&server).await;

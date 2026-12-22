@@ -206,6 +206,53 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "revisions": {
+                "description": "Dependencies grouped by admitted revision. Counts overlap and dependentRuns counts each run once.",
+                "items": {
+                  "properties": {
+                    "dependentRuns": {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "held": {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "latestDeadline": {
+                      "format": "date-time",
+                      "type": "string"
+                    },
+                    "observedAt": {
+                      "format": "date-time",
+                      "type": "string"
+                    },
+                    "oldestAdmission": {
+                      "format": "date-time",
+                      "type": "string"
+                    },
+                    "outstanding": {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "uncertain": {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "waiting": {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "workflow": {
+                      "type": "string"
+                    },
+                    "workflowRevision": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                },
+                "type": "array"
+              },
               "schemaVersion": {
                 "type": "integer"
               },
@@ -520,6 +567,54 @@
         "title": "HookEnvelope",
         "type": "object"
       },
+      "OfficeDisposition": {
+        "additionalProperties": false,
+        "properties": {
+          "operatorReference": {
+            "$ref": "#/components/schemas/OperatorReference"
+          },
+          "reasonCode": {
+            "const": "other"
+          }
+        },
+        "required": [
+          "reasonCode",
+          "operatorReference"
+        ],
+        "type": "object"
+      },
+      "OfficeException": {
+        "additionalProperties": false,
+        "properties": {
+          "noticeReference": {
+            "$ref": "#/components/schemas/OperatorReference"
+          },
+          "outcomeReference": {
+            "$ref": "#/components/schemas/OperatorReference"
+          }
+        },
+        "required": [
+          "outcomeReference",
+          "noticeReference"
+        ],
+        "type": "object"
+      },
+      "OfficeResolution": {
+        "additionalProperties": false,
+        "properties": {
+          "operatorReference": {
+            "$ref": "#/components/schemas/OperatorReference"
+          },
+          "reasonCode": {
+            "const": "settled-out-of-band"
+          }
+        },
+        "required": [
+          "reasonCode",
+          "operatorReference"
+        ],
+        "type": "object"
+      },
       "OperationIdentity": {
         "additionalProperties": false,
         "description": "Pinned public operation contract; does not establish current authority or receipt availability.",
@@ -565,7 +660,8 @@
               "payments.request-disbursement/v1",
               "payments.read-disbursement/v1",
               "payments.record-provider-confirmation/v1",
-              "service.invoke-function/v1"
+              "service.invoke-function/v1",
+              "evidence.request-and-verify/v1"
             ],
             "type": "string"
           },
@@ -665,6 +761,7 @@
               "restore.review-required",
               "restore.unresolved",
               "retry.refused",
+              "run.cancel-refused",
               "run.definition-incompatible",
               "run.not-visible",
               "run.payload-erased",
@@ -738,6 +835,7 @@
               "https://id.registrystack.org/problems/registry-coordinator/restore/review-required",
               "https://id.registrystack.org/problems/registry-coordinator/restore/unresolved",
               "https://id.registrystack.org/problems/registry-coordinator/retry/refused",
+              "https://id.registrystack.org/problems/registry-coordinator/run/cancel-refused",
               "https://id.registrystack.org/problems/registry-coordinator/run/definition-incompatible",
               "https://id.registrystack.org/problems/registry-coordinator/run/not-visible",
               "https://id.registrystack.org/problems/registry-coordinator/run/payload-erased",
@@ -849,6 +947,48 @@
         "required": [
           "reasonCode",
           "operatorReference"
+        ],
+        "type": "object"
+      },
+      "ReminderLookup": {
+        "additionalProperties": false,
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "reasonCode": {
+                  "const": "other"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "operatorReference"
+              ]
+            }
+          }
+        ],
+        "properties": {
+          "operatorReference": {
+            "$ref": "#/components/schemas/OperatorReference"
+          },
+          "reasonCode": {
+            "$ref": "#/components/schemas/ReasonCode"
+          },
+          "step": {
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "type": "string"
+          },
+          "visit": {
+            "maximum": 256,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "step",
+          "visit",
+          "reasonCode"
         ],
         "type": "object"
       },
@@ -1044,6 +1184,63 @@
             },
             "type": "array"
           },
+          "followUp": {
+            "properties": {
+              "continuation": {
+                "description": "One linked continuation of the original review. The original run remains closed.",
+                "format": "uuid",
+                "type": "string"
+              },
+              "noticeRequired": {
+                "description": "The receipt arrived after the deadline. The office must record the outcome and notice.",
+                "type": "boolean"
+              },
+              "office": {
+                "type": "string"
+              },
+              "recordedAt": {
+                "format": "date-time",
+                "type": "string"
+              },
+              "requestLink": {
+                "description": "The original Casework request for this unresolved handover, when the pinned connection provides a staff link.",
+                "format": "uri",
+                "type": "string"
+              },
+              "resolution": {
+                "enum": [
+                  "source-confirmation-required",
+                  "recorded-reference"
+                ]
+              },
+              "resolvedAt": {
+                "format": "date-time",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "resolvedBy": {
+                "description": "Who closed the work, once it is closed. With service, the owning service confirmed the outcome. With person, an authorized operator recorded a reference and no service confirmed it.",
+                "enum": [
+                  "service",
+                  "person"
+                ],
+                "type": "string"
+              },
+              "work": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "office",
+              "work",
+              "resolution",
+              "recordedAt",
+              "resolvedAt"
+            ],
+            "type": "object"
+          },
           "recovery": {
             "allOf": [
               {
@@ -1077,6 +1274,10 @@
               }
             ],
             "properties": {
+              "nextAction": {
+                "const": "reconcile",
+                "description": "Check the original Action receipt without resending the command."
+              },
               "operation": {
                 "$ref": "#/components/schemas/OperationIdentity"
               },
@@ -1114,6 +1315,39 @@
               "retryAllowed"
             ],
             "type": "object"
+          },
+          "reminders": {
+            "items": {
+              "properties": {
+                "recordedAt": {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                "state": {
+                  "enum": [
+                    "unknown",
+                    "accepted",
+                    "rejected"
+                  ]
+                },
+                "step": {
+                  "type": "string"
+                },
+                "visit": {
+                  "maximum": 256,
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "step",
+                "visit",
+                "state",
+                "recordedAt"
+              ],
+              "type": "object"
+            },
+            "type": "array"
           },
           "run": {
             "$ref": "#/components/schemas/RunStatus"
@@ -1280,8 +1514,27 @@
               "null"
             ]
           },
+          "followUpResolvedBy": {
+            "description": "For operators only: who closed this run's follow-up work. With service, the owning service confirmed the outcome. With person, an authorized operator recorded a reference and no service confirmed it. Null while the work is open, when there is none, and after erasure.",
+            "enum": [
+              "service",
+              "person",
+              null
+            ],
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "nextDueAt": {
             "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "office": {
+            "description": "For operators only: the office that must act on this run now. An open handover names it, or the run deadline's follow-up while the run is stopped in attention or failed. It does not settle an uncertain call or make one safe to repeat.",
             "type": [
               "string",
               "null"
@@ -1296,6 +1549,18 @@
           "output": {},
           "restoreReviewRequired": {
             "type": "boolean"
+          },
+          "revisionFinding": {
+            "description": "Why the newer revision that a correction last read does not answer the request for changes: its status or submission time cannot be read, or it was submitted before the request. The run keeps waiting, and the code remains after the correction is overdue.",
+            "enum": [
+              "revision-unrecognized",
+              "revision-before-request",
+              null
+            ],
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "runId": {
             "format": "uuid",
@@ -1347,6 +1612,21 @@
           "cancelRequested",
           "authoredCancelRequested",
           "restoreReviewRequired"
+        ],
+        "type": "object"
+      },
+      "SourceConfirmation": {
+        "additionalProperties": false,
+        "properties": {
+          "reasonCode": {
+            "$ref": "#/components/schemas/ReasonCode",
+            "not": {
+              "const": "other"
+            }
+          }
+        },
+        "required": [
+          "reasonCode"
         ],
         "type": "object"
       },
@@ -3729,6 +4009,26 @@
             }
           },
           {
+            "description": "Work this office must act on in this workflow operator list: open handovers, including those of closed runs, and stopped runs that name it for the run deadline. Requires inspection access.",
+            "in": "query",
+            "name": "office",
+            "schema": {
+              "pattern": "^[A-Za-z0-9_-]{1,64}$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Select runs with an unconfirmed reminder submission, including closed runs without a handover. Requires workflow inspection access. Inspect the run for the step and visit.",
+            "in": "query",
+            "name": "reminder",
+            "schema": {
+              "enum": [
+                "unknown"
+              ],
+              "type": "string"
+            }
+          },
+          {
             "description": "True selects effective states attention and failed; false excludes both. Composes with state.",
             "in": "query",
             "name": "attention",
@@ -4472,6 +4772,307 @@
         "summary": "Read one run's status"
       }
     },
+    "/v1/runs/{runId}/accept-late-decision": {
+      "post": {
+        "operationId": "acceptLateDecision",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "runId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OfficeDisposition"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunStatus"
+                }
+              }
+            },
+            "description": "Authorized result"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "call-context.invalid",
+                            "request.invalid",
+                            "request.reason-invalid"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: call-context.invalid, request.invalid, request.reason-invalid."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "authentication.refused"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: authentication.refused.",
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "Bearer authentication challenge for missing or refused credentials.",
+                "schema": {
+                  "const": "Bearer",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "acting-for.unsupported",
+                            "operation.not-authorized"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: acting-for.unsupported, operation.not-authorized."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "run.not-visible"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: run.not-visible."
+          },
+          "405": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "request.method-not-allowed"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: request.method-not-allowed."
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "admission.held",
+                            "admission.recovery-only",
+                            "deployment.activation-changed",
+                            "deployment.refused",
+                            "execution.held",
+                            "reconcile.refused"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: admission.held, admission.recovery-only, deployment.activation-changed, deployment.refused, execution.held, reconcile.refused."
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "request.body-too-large"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: request.body-too-large."
+          },
+          "415": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "request.unsupported-media-type"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: request.unsupported-media-type."
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "runtime.failure"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: runtime.failure."
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "audit.response-unavailable",
+                            "service.unavailable"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: audit.response-unavailable, service.unavailable.",
+            "headers": {
+              "Retry-After": {
+                "description": "Whole seconds to wait before trying again.",
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Authorize one continuation using the original Casework decision"
+      }
+    },
     "/v1/runs/{runId}/cancel": {
       "post": {
         "description": "An authorized cancellation of a parked completion wait with onCancel records durable intent and takes that authored path, after any leased read settles or expires. On a live call whose direct next step is an observing wait-for with onCancel, cancellation before dispatch sends nothing: pending ends cancelled, while leased before the dispatch fence first answers attention with cancelRequested true and ends cancelled after settlement or lease expiry. After dispatch intent is recorded, cancellation records deferred intent (authoredCancelRequested true, cancelRequested false), and repeating cancellation preserves it. Accepted correlated settlement, through worker settlement or supported reconcile, takes onCancel in the same transaction without leaving a wait or reading its result. A definite first refusal, a definite retryable failure without prior uncertainty, or a route completed without effect ends ordinary cancelled with no cleanup. Any other non-wait or uncorrelatable settlement with dispatch risk ends cancelled-after-effect. While an automatic uncertain-busy retry is runnable, the run stays running with authoredCancelRequested true. Any other unknown outcome, or a refusal after an earlier unknown outcome, keeps attention, cleanup intent, and replay available for authorized retry-same with the frozen command and original idempotency key or supported reconcile, so a later accepted replay takes onCancel (withdrawing exactly once in the review example). If the receiver's idempotency receipt has expired, the run stays held unresolved. Other cancellation stops future calls where possible and never implicitly reverses an accepted product effect. See the Coordinator operate guide for recovery details.",
@@ -4647,6 +5248,7 @@
                       "properties": {
                         "code": {
                           "enum": [
+                            "run.cancel-refused",
                             "run.definition-incompatible"
                           ]
                         }
@@ -4656,7 +5258,7 @@
                 }
               }
             },
-            "description": "A problem: run.definition-incompatible."
+            "description": "A problem: run.cancel-refused, run.definition-incompatible."
           },
           "413": {
             "content": {
@@ -5364,6 +5966,305 @@
         "summary": "Open checkout for the owner's waiting payment collection"
       }
     },
+    "/v1/runs/{runId}/confirm-follow-up": {
+      "post": {
+        "operationId": "confirmFollowUp",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "runId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SourceConfirmation"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunInspection"
+                }
+              }
+            },
+            "description": "Authorized result"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "call-context.invalid",
+                            "request.invalid",
+                            "request.reason-invalid"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: call-context.invalid, request.invalid, request.reason-invalid."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "authentication.refused"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: authentication.refused.",
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "Bearer authentication challenge for missing or refused credentials.",
+                "schema": {
+                  "const": "Bearer",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "acting-for.unsupported",
+                            "operation.not-authorized"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: acting-for.unsupported, operation.not-authorized."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "run.not-visible"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: run.not-visible."
+          },
+          "405": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "request.method-not-allowed"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: request.method-not-allowed."
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "binding.conflict",
+                            "deployment.activation-changed",
+                            "execution.held",
+                            "reconcile.refused"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: binding.conflict, deployment.activation-changed, execution.held, reconcile.refused."
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "request.body-too-large"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: request.body-too-large."
+          },
+          "415": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "request.unsupported-media-type"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: request.unsupported-media-type."
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "runtime.failure"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: runtime.failure."
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "audit.response-unavailable",
+                            "service.unavailable"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: audit.response-unavailable, service.unavailable.",
+            "headers": {
+              "Retry-After": {
+                "description": "Whole seconds to wait before trying again.",
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Close a handover on the issuing service's own confirmation"
+      }
+    },
     "/v1/runs/{runId}/inspect": {
       "get": {
         "operationId": "inspectRun",
@@ -5905,6 +6806,905 @@
           }
         ],
         "summary": "Reconcile an uncertain step against its receipt"
+      }
+    },
+    "/v1/runs/{runId}/reconcile-reminder": {
+      "post": {
+        "operationId": "reconcileReminder",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "runId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReminderLookup"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunInspection"
+                }
+              }
+            },
+            "description": "Authorized result"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "call-context.invalid",
+                            "request.invalid",
+                            "request.reason-invalid"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: call-context.invalid, request.invalid, request.reason-invalid."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "authentication.refused"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: authentication.refused.",
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "Bearer authentication challenge for missing or refused credentials.",
+                "schema": {
+                  "const": "Bearer",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "acting-for.unsupported",
+                            "operation.not-authorized"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: acting-for.unsupported, operation.not-authorized."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "run.not-visible"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: run.not-visible."
+          },
+          "405": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "request.method-not-allowed"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: request.method-not-allowed."
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "binding.conflict",
+                            "deployment.activation-changed",
+                            "execution.held",
+                            "mutation.uncertain",
+                            "reconcile.raced",
+                            "reconcile.refused"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: binding.conflict, deployment.activation-changed, execution.held, mutation.uncertain, reconcile.raced, reconcile.refused."
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "request.body-too-large"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: request.body-too-large."
+          },
+          "415": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "request.unsupported-media-type"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: request.unsupported-media-type."
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "runtime.failure"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: runtime.failure."
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "audit.response-unavailable",
+                            "service.unavailable"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: audit.response-unavailable, service.unavailable.",
+            "headers": {
+              "Retry-After": {
+                "description": "Whole seconds to wait before trying again.",
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Check a specific reminder against its original Messaging receipt"
+      }
+    },
+    "/v1/runs/{runId}/resolve-follow-up": {
+      "post": {
+        "operationId": "resolveFollowUp",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "runId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OfficeResolution"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunInspection"
+                }
+              }
+            },
+            "description": "Authorized result"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "call-context.invalid",
+                            "request.invalid",
+                            "request.reason-invalid"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: call-context.invalid, request.invalid, request.reason-invalid."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "authentication.refused"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: authentication.refused.",
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "Bearer authentication challenge for missing or refused credentials.",
+                "schema": {
+                  "const": "Bearer",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "acting-for.unsupported",
+                            "operation.not-authorized"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: acting-for.unsupported, operation.not-authorized."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "run.not-visible"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: run.not-visible."
+          },
+          "405": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "request.method-not-allowed"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: request.method-not-allowed."
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "deployment.activation-changed",
+                            "execution.held",
+                            "reconcile.refused"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: deployment.activation-changed, execution.held, reconcile.refused."
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "request.body-too-large"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: request.body-too-large."
+          },
+          "415": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "request.unsupported-media-type"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: request.unsupported-media-type."
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "runtime.failure"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: runtime.failure."
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "audit.response-unavailable",
+                            "service.unavailable"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: audit.response-unavailable, service.unavailable.",
+            "headers": {
+              "Retry-After": {
+                "description": "Whole seconds to wait before trying again.",
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Record the office's external resolution reference without advancing the run"
+      }
+    },
+    "/v1/runs/{runId}/resolve-late-decision": {
+      "post": {
+        "operationId": "resolveLateDecision",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "runId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OfficeException"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunInspection"
+                }
+              }
+            },
+            "description": "Authorized result"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "call-context.invalid",
+                            "request.invalid",
+                            "request.reason-invalid"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: call-context.invalid, request.invalid, request.reason-invalid."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "authentication.refused"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: authentication.refused.",
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "Bearer authentication challenge for missing or refused credentials.",
+                "schema": {
+                  "const": "Bearer",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "acting-for.unsupported",
+                            "operation.not-authorized"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: acting-for.unsupported, operation.not-authorized."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "run.not-visible"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: run.not-visible."
+          },
+          "405": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "request.method-not-allowed"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: request.method-not-allowed."
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "admission.recovery-only",
+                            "deployment.activation-changed",
+                            "deployment.refused",
+                            "execution.held",
+                            "reconcile.refused"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: admission.recovery-only, deployment.activation-changed, deployment.refused, execution.held, reconcile.refused."
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "request.body-too-large"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: request.body-too-large."
+          },
+          "415": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "request.unsupported-media-type"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: request.unsupported-media-type."
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "runtime.failure"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: runtime.failure."
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "audit.response-unavailable",
+                            "service.unavailable"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: audit.response-unavailable, service.unavailable.",
+            "headers": {
+              "Retry-After": {
+                "description": "Whole seconds to wait before trying again.",
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Record the office outcome and notice after an exceptional decision"
       }
     },
     "/v1/runs/{runId}/retry-same": {

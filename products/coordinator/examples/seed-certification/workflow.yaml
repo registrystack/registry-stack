@@ -1,0 +1,282 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/coordinator/project/project.v1.schema.json
+apiVersion: id.registrystack.org/formats/coordinator/project/v1
+kind: CoordinatorProject
+project:
+  id: seed-certification
+  version: "1"
+  label: Follow a seed certification application
+
+types:
+  report-response:
+    type: object
+    additionalProperties: false
+    required: [status, body]
+    properties:
+      status: {type: integer, const: 200}
+      body:
+        type: object
+        additionalProperties: false
+        required: [application, revision, report, state]
+        properties:
+          application: {type: string, minLength: 1, maxLength: 64}
+          revision: {type: string, minLength: 1, maxLength: 64}
+          report: {type: string, enum: [inspection, assignment, laboratory, review, decision]}
+          state: {type: string, enum: [pending, recorded, refused]}
+          lot: {type: string, minLength: 1, maxLength: 64}
+          assignment: {type: string, minLength: 1, maxLength: 64}
+          visit: {type: string, minLength: 1, maxLength: 64}
+          review: {type: string, minLength: 1, maxLength: 64}
+          visitRecorded: {type: boolean}
+          cleaning: {type: string, enum: [passed, failed]}
+          germination: {type: string, enum: [passed, failed]}
+          separateOfficer: {type: boolean}
+          finding:
+            type: string
+            enum: [satisfactory, adverse, assigned, unassigned, recommended, unsupported, certified, declined]
+  report-observation:
+    oneOf:
+      - type: object
+        additionalProperties: false
+        required: [state]
+        properties:
+          state: {type: string, const: pending}
+      - type: object
+        additionalProperties: false
+        required: [state, result]
+        properties:
+          state: {type: string, const: complete}
+          result:
+            type: object
+            additionalProperties: false
+            required: [finding]
+            properties:
+              finding: {type: string, minLength: 1, maxLength: 32}
+              lot: {type: string, minLength: 1, maxLength: 64}
+              assignment: {type: string, minLength: 1, maxLength: 64}
+              visit: {type: string, minLength: 1, maxLength: 64}
+              review: {type: string, minLength: 1, maxLength: 64}
+      - type: object
+        additionalProperties: false
+        required: [state, code]
+        properties:
+          state: {type: string, const: refused}
+          code: {type: string, enum: [report-refused]}
+
+transforms:
+  observe-report:
+    runtime: rhai
+    source: functions.rhai
+    entrypoint: observe_report
+    inputs:
+      command: {operationInput: read-report}
+      response: {operationOutput: read-report}
+    output: {typeRef: report-observation}
+
+operations:
+  read-report:
+    uses: external.get/v1
+    connection: reports
+    responseSchema: {typeRef: report-response}
+    completions:
+      report:
+        type: bounded-poll
+        interpret: observe-report
+        intervalSeconds: 3600
+
+workflow:
+  input:
+    type: object
+    additionalProperties: false
+    required: [application, revision]
+    properties:
+      application: {type: string, minLength: 1, maxLength: 64}
+      revision: {type: string, minLength: 1, maxLength: 64}
+  deadlineSeconds: 2592000
+  procedure: procedure.bpmn
+  processId: SeedCertification
+  workLists:
+    certification: {label: Certification office}
+  deadlineFollowUp: {office: certification, work: Check any outstanding report}
+  activities:
+    inspection:
+      kind: check-report
+      label: Check the field inspection
+      elements: [read-inspection, await-inspection, inspection-state, inspection-finding]
+    assign-lot:
+      kind: check-report
+      label: Find the assigned lot
+      elements: [read-assignment, await-assignment, assignment-state, assignment-finding]
+      outputs:
+        lot: {onExit: assigned}
+    cleaning-check:
+      kind: check-report
+      label: Check cleaning and germination for the assigned lot
+      elements: [read-laboratory, await-laboratory, laboratory-state, laboratory-finding]
+      subject: {step: await-assignment, output: lot}
+      pack:
+        publisher: example-seed-network
+        id: seed-lab
+        version: "1.0.0"
+        digest: sha256:bc171bc60d5ecb697f4cc58a750f5e8b26a473ed0c32cfdd25c20dcea1a1575c
+        activity: check-laboratory
+      outputs:
+        passed-tests: {onExit: satisfactory}
+    recommendation:
+      kind: check-report
+      label: Read the recommendation
+      elements: [read-review, await-review, review-state, review-finding]
+      subject: {step: await-assignment, output: lot}
+      requires: [{activity: cleaning-check, output: passed-tests}]
+      outputs:
+        review: {onExit: recommended}
+    formal-decision:
+      kind: check-report
+      label: Check the independent decision
+      elements: [read-decision, await-decision, decision-state, decision-finding]
+      subject: {step: await-assignment, output: lot}
+      requires: [{activity: recommendation, output: review}]
+  bindings:
+    read-inspection:
+      type: call
+      operation: read-report
+      input:
+        type: fields
+        fields:
+          path: {type: literal, value: seed/reports}
+          query:
+            type: fields
+            fields:
+              application: {type: input, path: /application}
+              revision: {type: input, path: /revision}
+              report: {type: literal, value: inspection}
+    await-inspection:
+      type: wait-for
+      completion: {step: read-inspection, name: report}
+    inspection-state:
+      type: choose
+      choose: {type: step, step: await-inspection, path: /state}
+      expected: complete
+    inspection-finding:
+      type: choose
+      choose: {type: step, step: await-inspection, path: /result/finding}
+
+    read-assignment:
+      type: call
+      operation: read-report
+      input:
+        type: fields
+        fields:
+          path: {type: literal, value: seed/reports}
+          query:
+            type: fields
+            fields:
+              application: {type: input, path: /application}
+              revision: {type: input, path: /revision}
+              report: {type: literal, value: assignment}
+    await-assignment:
+      type: wait-for
+      completion: {step: read-assignment, name: report}
+    assignment-state:
+      type: choose
+      choose: {type: step, step: await-assignment, path: /state}
+      expected: complete
+    assignment-finding:
+      type: choose
+      choose: {type: step, step: await-assignment, path: /result/finding}
+
+    read-laboratory:
+      type: call
+      operation: read-report
+      input:
+        type: fields
+        fields:
+          path: {type: literal, value: seed/reports}
+          query:
+            type: fields
+            fields:
+              application: {type: input, path: /application}
+              revision: {type: input, path: /revision}
+              report: {type: literal, value: laboratory}
+              lot: {type: step, step: await-assignment, path: /result/lot}
+    await-laboratory:
+      type: wait-for
+      completion: {step: read-laboratory, name: report}
+    laboratory-state:
+      type: choose
+      choose: {type: step, step: await-laboratory, path: /state}
+      expected: complete
+    laboratory-finding:
+      type: choose
+      choose: {type: step, step: await-laboratory, path: /result/finding}
+
+    read-review:
+      type: call
+      operation: read-report
+      input:
+        type: fields
+        fields:
+          path: {type: literal, value: seed/reports}
+          query:
+            type: fields
+            fields:
+              application: {type: input, path: /application}
+              revision: {type: input, path: /revision}
+              report: {type: literal, value: review}
+              lot: {type: step, step: await-assignment, path: /result/lot}
+    await-review:
+      type: wait-for
+      completion: {step: read-review, name: report}
+    review-state:
+      type: choose
+      choose: {type: step, step: await-review, path: /state}
+      expected: complete
+    review-finding:
+      type: choose
+      choose: {type: step, step: await-review, path: /result/finding}
+
+    read-decision:
+      type: call
+      operation: read-report
+      input:
+        type: fields
+        fields:
+          path: {type: literal, value: seed/reports}
+          query:
+            type: fields
+            fields:
+              application: {type: input, path: /application}
+              revision: {type: input, path: /revision}
+              report: {type: literal, value: decision}
+              lot: {type: step, step: await-assignment, path: /result/lot}
+              review: {type: step, step: await-review, path: /result/review}
+    await-decision:
+      type: wait-for
+      completion: {step: read-decision, name: report}
+    decision-state:
+      type: choose
+      choose: {type: step, step: await-decision, path: /state}
+      expected: complete
+    decision-finding:
+      type: choose
+      choose: {type: step, step: await-decision, path: /result/finding}
+
+    certified: {type: finish, outcome: certified}
+    declined: {type: finish, outcome: declined}
+    stopped:
+      type: finish
+      outcome: stopped-before-decision
+      followUp: {office: certification, work: Review the adverse finding or missing assignment}
+    outstanding:
+      type: finish
+      outcome: report-outstanding
+      followUp: {office: certification, work: Follow up on the pending report in the source system}
+    refused:
+      type: finish
+      outcome: report-refused
+      followUp: {office: certification, work: Check report access with the source owner}
+  outcomes:
+    certified: {type: "null"}
+    declined: {type: "null"}
+    stopped-before-decision: {type: "null"}
+    report-outstanding: {type: "null"}
+    report-refused: {type: "null"}

@@ -241,6 +241,27 @@ fn authored_scenario_case_ids_refuse_separator_collisions_at_both_values() {
 
 #[cfg(feature = "schema")]
 #[test]
+fn fixture_paths_allow_review_revisits_and_still_require_step_ids() {
+    let schema: serde_json::Value =
+        serde_json::from_str(&scenarios::fixture_schema().unwrap()).unwrap();
+    let validator = jsonschema::JSONSchema::options()
+        .with_draft(jsonschema::Draft::Draft202012)
+        .compile(&schema)
+        .unwrap();
+    let mut case = registry_platform_yaml::Reader::new("fixture.yaml")
+        .scan(include_bytes!(
+            "../../../products/coordinator/examples/revise-application/fixtures/correct-twice.yaml"
+        ))
+        .unwrap()
+        .unwrap()
+        .to_json_value();
+    assert!(validator.is_valid(&case));
+    case["expect"]["path"][0] = json!("Invalid Step");
+    assert!(!validator.is_valid(&case));
+}
+
+#[cfg(feature = "schema")]
+#[test]
 fn scenario_schema_keeps_foreign_payloads_and_closed_tagged_forms() {
     let schema: serde_json::Value =
         serde_json::from_str(&scenarios::fixture_schema().unwrap()).unwrap();

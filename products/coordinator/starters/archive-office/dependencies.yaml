@@ -1,0 +1,12 @@
+apiVersion: id.registrystack.org/formats/coordinator/dependencies/v1
+kind: CoordinatorDependencies
+workLists:
+  intake: {label: Transfer intake}
+  liaison: {label: Agency liaison}
+  indexing: {label: Catalogue indexing}
+releases:
+  archive:
+    publisher: city-archives
+    id: transfer-desk
+    version: 1.0.0
+    digest: sha256:dfea134b54eee88eb927cd496df1444436c0eb305698db22120a76e49bf8ecac

@@ -3,7 +3,34 @@
     "AuthoredExpectation": {
       "additionalProperties": false,
       "description": "Where the run must stop. Omitted members are not checked.",
+      "not": {
+        "required": [
+          "followUp",
+          "followUpAbsent"
+        ]
+      },
       "properties": {
+        "followUp": {
+          "$ref": "#/$defs/LocalId",
+          "description": "The office receiving outstanding work at the finish or run deadline."
+        },
+        "followUpAbsent": {
+          "const": true,
+          "description": "Set to true to require that no office receives follow-up work. Omit followUp.",
+          "type": "boolean"
+        },
+        "input": {
+          "description": "Exact workflow input expected before the first step. Omit to leave it unchecked.",
+          "x-registry-foreign": "json"
+        },
+        "messages": {
+          "description": "Each Messaging request on the main route in visit order, excluding\nretries and conditional reminders. An empty list expects no messages.",
+          "items": {
+            "$ref": "#/$defs/ExpectedRequest"
+          },
+          "maxItems": 64,
+          "type": "array"
+        },
         "outcome": {
           "$ref": "#/$defs/ExpectedOutcome",
           "description": "The outcome the run finishes with, or `{type: none}` for a run that\nfinishes without one. Omit it to leave the outcome unchecked."
@@ -14,14 +41,31 @@
           "x-registry-foreign": "json"
         },
         "path": {
-          "description": "The steps the run reaches, in order.",
+          "description": "Each step visit in order. A correction after a review may revisit a step.",
           "items": {
-            "$ref": "#/$defs/LocalId"
+            "description": "A local identifier: a lowercase letter, then up to 63 lowercase letters, digits, `_`, or `-`.",
+            "pattern": "^[a-z][a-z0-9_-]{0,63}$",
+            "type": "string"
           },
           "maxItems": 64,
           "minItems": 1,
-          "type": "array",
-          "uniqueItems": true
+          "type": "array"
+        },
+        "reads": {
+          "description": "Each mapped external GET in visit order, excluding retries and polls.\nAn empty list expects none. Omit to leave reads unchecked.",
+          "items": {
+            "$ref": "#/$defs/ExpectedRequest"
+          },
+          "maxItems": 64,
+          "type": "array"
+        },
+        "reminders": {
+          "description": "Conditional submissions in order. An empty list checks that none\noccurred. Omit to leave reminder submissions unchecked.",
+          "items": {
+            "$ref": "#/$defs/ExpectedReminder"
+          },
+          "maxItems": 64,
+          "type": "array"
         },
         "state": {
           "$ref": "#/$defs/ExpectedState",
@@ -47,6 +91,11 @@
           "additionalProperties": false,
           "description": "The call completed and returned `value`. An `external.command/v1`\nstep takes a `response` reply instead.",
           "properties": {
+            "at": {
+              "description": "For a repeated BReg revision read, simulate an observation delayed\nuntil this RFC 3339 instant. The original run deadline still wins.",
+              "format": "date-time",
+              "type": "string"
+            },
             "type": {
               "const": "success",
               "type": "string"
@@ -174,11 +223,27 @@
       ]
     },
     "AuthoredWait": {
+      "if": {
+        "required": [
+          "finalReadAt",
+          "responses"
+        ]
+      },
       "oneOf": [
         {
           "additionalProperties": false,
-          "description": "The event arrives when the wait starts; the run continues at the\nstep's `next` with `value` as the step's output.",
+          "description": "The event is available to an authoritative read.",
           "properties": {
+            "at": {
+              "description": "The result is available by this RFC 3339 instant. Defaults to the\nwait start or, for a completedAt cutoff, the decision instant.",
+              "format": "date-time",
+              "type": "string"
+            },
+            "finalReadAt": {
+              "description": "Simulate an outage until this RFC 3339 instant at or after timeout.\nThe final read can see a result available by then. Neither the\ndecision cutoff nor the absolute run deadline moves.",
+              "format": "date-time",
+              "type": "string"
+            },
             "type": {
               "const": "event",
               "type": "string"
@@ -196,10 +261,15 @@
         },
         {
           "additionalProperties": false,
-          "description": "The host repeats the accepted external read and interprets these\nsynthetic typed responses under the completion's named Transform.",
+          "description": "The host interprets each successful external read once under the\ncompletion's named Transform, starting with the opening read.",
           "properties": {
+            "finalReadAt": {
+              "description": "For a report requiring a final read, delay the last response to\nthis RFC 3339 instant at or after timeout and the next permitted\nread. Supply a separate opening response. The run deadline still wins.",
+              "format": "date-time",
+              "type": "string"
+            },
             "responses": {
-              "description": "One to 128 bounded response objects in observation order.",
+              "description": "One to 128 responses, beginning with the opening read and ending\nwhen the wait settles or runs out of time. A report that a\ncorrection reads again lists `visits` instead.",
               "items": {
                 "x-registry-foreign": "json"
               },
@@ -210,11 +280,22 @@
             "type": {
               "const": "observations",
               "type": "string"
+            },
+            "visits": {
+              "description": "The responses of each successive visit to a report that a\ncorrection reads again. Supply either `visits` or `responses`.",
+              "items": {
+                "items": {
+                  "x-registry-foreign": "json"
+                },
+                "type": "array"
+              },
+              "maxItems": 8,
+              "minItems": 1,
+              "type": "array"
             }
           },
           "required": [
-            "type",
-            "responses"
+            "type"
           ],
           "type": "object"
         },
@@ -236,6 +317,15 @@
           "additionalProperties": false,
           "description": "An authorized caller cancels the run while this wait is durably\nparked. The run continues at `onCancel`, or stops as `cancelled` when\nthe step has none.",
           "properties": {
+            "responses": {
+              "description": "For a bounded poll only, supply the opening response and any\nlater reads through the pending observation just before cancellation.",
+              "items": {
+                "x-registry-foreign": "json"
+              },
+              "maxItems": 128,
+              "minItems": 1,
+              "type": "array"
+            },
             "type": {
               "const": "cancel",
               "type": "string"
@@ -245,8 +335,152 @@
             "type"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The result of each successive review on a correction route.",
+          "properties": {
+            "type": {
+              "const": "events",
+              "type": "string"
+            },
+            "values": {
+              "description": "One to eight results in the order of the accepted review requests.",
+              "items": {
+                "x-registry-foreign": "json"
+              },
+              "maxItems": 8,
+              "minItems": 1,
+              "type": "array"
+            }
+          },
+          "required": [
+            "type",
+            "values"
+          ],
+          "type": "object"
         }
-      ]
+      ],
+      "then": {
+        "properties": {
+          "responses": {
+            "minItems": 2
+          }
+        }
+      }
+    },
+    "ComparisonRead": {
+      "additionalProperties": false,
+      "description": "One activity's synthetic request and result, kept only for comparison.",
+      "properties": {
+        "echo": {
+          "additionalProperties": {
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          },
+          "description": "The request fields as a provider returned them, when they differ.",
+          "maxProperties": 64,
+          "minProperties": 1,
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "object"
+        },
+        "id": {
+          "$ref": "#/$defs/LocalId",
+          "description": "An activity that is not in expect.path."
+        },
+        "observations": {
+          "additionalProperties": {
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          },
+          "description": "Provider codes behind a finding, by observation.",
+          "maxProperties": 64,
+          "minProperties": 1,
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "object"
+        },
+        "output": {
+          "additionalProperties": {
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          },
+          "description": "The information the activity would supply.",
+          "maxProperties": 64,
+          "minProperties": 1,
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "object"
+        },
+        "pending": {
+          "description": "Pending readings before the result.",
+          "format": "uint32",
+          "maximum": 127,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "query": {
+          "additionalProperties": {
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          },
+          "description": "The fields the activity would send.",
+          "maxProperties": 64,
+          "minProperties": 1,
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "object"
+        },
+        "reminder": {
+          "$ref": "#/$defs/ReminderStatus",
+          "description": "Predicted outcome of the office reminder, if this route were taken."
+        },
+        "response": {
+          "$ref": "#/$defs/ComparisonResponse",
+          "description": "The status an office records, and when."
+        },
+        "result": {
+          "$ref": "#/$defs/LocalId",
+          "description": "The result the sample shows."
+        }
+      },
+      "required": [
+        "id",
+        "query",
+        "result"
+      ],
+      "type": "object"
+    },
+    "ComparisonResponse": {
+      "additionalProperties": false,
+      "description": "A status that an office records some time after the request.",
+      "properties": {
+        "afterSeconds": {
+          "description": "Seconds between the request and the recorded status.",
+          "format": "uint32",
+          "maximum": 31536000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "status": {
+          "$ref": "#/$defs/LocalId",
+          "description": "The recorded status."
+        }
+      },
+      "required": [
+        "status",
+        "afterSeconds"
+      ],
+      "type": "object"
     },
     "DeclaredRefusalCode": {
       "maxLength": 128,
@@ -291,6 +525,63 @@
         }
       ]
     },
+    "ExpectedReminder": {
+      "additionalProperties": false,
+      "properties": {
+        "elapsedSeconds": {
+          "description": "Virtual seconds from run admission to the reminder submission.",
+          "format": "uint32",
+          "maximum": 31536000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "status": {
+          "$ref": "#/$defs/ReminderStatus",
+          "description": "Result of submitting the message, independent of the review outcome."
+        },
+        "step": {
+          "$ref": "#/$defs/LocalId",
+          "description": "The wait with the conditional reminder."
+        },
+        "visit": {
+          "description": "The visit to the wait, counting from one, including visits without a reminder.",
+          "format": "uint32",
+          "maximum": 64,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "step",
+        "visit",
+        "elapsedSeconds",
+        "status"
+      ],
+      "type": "object"
+    },
+    "ExpectedRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "connection": {
+          "$ref": "#/$defs/LocalId",
+          "description": "The logical connection selected for this visit."
+        },
+        "input": {
+          "description": "The complete input prepared for the receiving service.",
+          "x-registry-foreign": "json"
+        },
+        "step": {
+          "$ref": "#/$defs/LocalId",
+          "description": "The step that prepares the request."
+        }
+      },
+      "required": [
+        "step",
+        "connection",
+        "input"
+      ],
+      "type": "object"
+    },
     "ExpectedState": {
       "description": "A state a fixture run stops in: `completed` (a finish step ran),\n`refused`, `retryable`, `uncertain`, `cancelled` (a waiting run was\ncancelled), `timed-out` (a wait's timeout passed\nand the wait has no `onTimeout`), or `deadline-exceeded` (the workflow\ndeadline passed first).",
       "enum": [
@@ -304,6 +595,53 @@
       ],
       "type": "string"
     },
+    "ExternalId": {
+      "description": "An identifier another system issues, written exactly as its issuer gives it.",
+      "maxLength": 512,
+      "minLength": 1,
+      "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]+$",
+      "type": "string"
+    },
+    "FixtureSource": {
+      "additionalProperties": false,
+      "properties": {
+        "comparisonEvents": {
+          "additionalProperties": {
+            "additionalProperties": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxProperties": 64,
+            "minProperties": 1,
+            "propertyNames": {
+              "$ref": "#/$defs/ExternalId"
+            },
+            "type": "object"
+          },
+          "description": "Synthetic fields retained from other installed starts for comparison.\nOnly the selected event above is projected or counted as evidence.",
+          "maxProperties": 255,
+          "minProperties": 1,
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "object"
+        },
+        "event": {
+          "description": "A complete synthetic product event envelope. No signature or delivery keys are needed.",
+          "x-registry-foreign": "json"
+        },
+        "trigger": {
+          "$ref": "#/$defs/LocalId",
+          "description": "One of this workflow's eventTriggers."
+        }
+      },
+      "required": [
+        "trigger",
+        "event"
+      ],
+      "type": "object"
+    },
     "LocalId": {
       "description": "A local identifier: a lowercase letter, then up to 63 lowercase letters, digits, `_`, or `-`.",
       "pattern": "^[a-z][a-z0-9_-]{0,63}$",
@@ -316,12 +654,35 @@
         "reconcile"
       ],
       "type": "string"
+    },
+    "ReminderStatus": {
+      "enum": [
+        "accepted",
+        "refused",
+        "retryable",
+        "uncertain"
+      ],
+      "type": "string"
     }
   },
   "$id": "https://id.registrystack.org/schemas/coordinator/fixture/fixture.v1.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
-  "description": "One offline fixture for a workflow: runs the workflow from a start input\nagainst synthetic product replies on a virtual clock, and states where the\nrun must end. `coordinatorctl test` runs every fixture under `fixtures/`;\nno product is contacted.",
+  "description": "One offline fixture for a workflow: runs the workflow from a start input or event\nagainst synthetic product replies on a virtual clock, and states where the\nrun must end. `coordinatorctl test` runs every fixture under `fixtures/`;\nno product is contacted.",
+  "oneOf": [
+    {
+      "description": "Start with a workflow input.",
+      "required": [
+        "input"
+      ]
+    },
+    {
+      "description": "Start from a synthetic product event.",
+      "required": [
+        "source"
+      ]
+    }
+  ],
   "properties": {
     "admittedAt": {
       "description": "The RFC 3339 instant the run is admitted; the virtual clock starts\nhere and moves only to the instants waits select.",
@@ -333,6 +694,15 @@
       "description": "The format and version this document is written in.",
       "type": "string"
     },
+    "comparisonReads": {
+      "description": "Samples kept for activities that the expected path does not reach.\nThe run never uses them as replies, evidence or coverage.",
+      "items": {
+        "$ref": "#/$defs/ComparisonRead"
+      },
+      "maxItems": 64,
+      "minItems": 1,
+      "type": "array"
+    },
     "expect": {
       "$ref": "#/$defs/AuthoredExpectation",
       "description": "Where the run must stop."
@@ -342,7 +712,7 @@
       "description": "The fixture name test reports, unique across the project's fixtures."
     },
     "input": {
-      "description": "The start input, which must satisfy the workflow input schema.",
+      "description": "The start input, which must satisfy the workflow input schema. Omit when using source.",
       "x-registry-foreign": "json"
     },
     "kind": {
@@ -370,18 +740,22 @@
         "minItems": 1,
         "type": "array"
       },
-      "description": "The synthetic replies each call step receives, by step, in the order\nits attempts consume them: 1 to 8 per step. A reply after the first\nneeds a recovery for that step.",
+      "description": "The synthetic replies each call receives, by step, in the order its\nvisits and recovery attempts consume them, from 1 to 8 per step.\nFor a bounded poll, supply only an opening failure here. Put every\nsuccessful read in the wait's responses. Use {} if no replies remain.\nFor a conditional reminder use the wait step's name and supply one\nMessaging reply per submission. Its result never stops the review.",
       "maxProperties": 64,
       "propertyNames": {
         "$ref": "#/$defs/LocalId"
       },
       "type": "object"
     },
+    "source": {
+      "$ref": "#/$defs/FixtureSource",
+      "description": "Project the start input from a synthetic product event instead of supplying input."
+    },
     "waits": {
       "additionalProperties": {
         "$ref": "#/$defs/AuthoredWait"
       },
-      "description": "What each wait-for step the run reaches receives, by step: the event\nit waits for, or its timeout.",
+      "description": "The observations, event, timeout or cancellation for each wait the run reaches.",
       "maxProperties": 64,
       "propertyNames": {
         "$ref": "#/$defs/LocalId"
@@ -392,7 +766,6 @@
   "required": [
     "id",
     "admittedAt",
-    "input",
     "replies",
     "expect",
     "apiVersion",

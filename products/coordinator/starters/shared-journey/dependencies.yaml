@@ -1,0 +1,14 @@
+apiVersion: id.registrystack.org/formats/coordinator/dependencies/v1
+kind: CoordinatorDependencies
+workLists:
+  transport: {label: Transport}
+  accessibility: {label: Accessibility}
+  regional-access: {label: Regional access}
+  placements: {label: Placements}
+releases:
+  north:
+    publisher: district-office
+    id: journey-services
+    version: 1.0.1
+    digest: sha256:82b88ec0e58d63206d4e4e44eb5caba5e394dc01c463c3a720b52d367c5a0a68
+  pair: {"digest":"sha256:4fb82d9362c62e631ecca03391d9d3aa318388e70529d42b826bf0b55132afd0","id":"journey","publisher":"valley","version":"1.0.0"}

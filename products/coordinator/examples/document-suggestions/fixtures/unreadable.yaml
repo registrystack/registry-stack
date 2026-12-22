@@ -1,0 +1,19 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/coordinator/fixture/fixture.v1.schema.json
+apiVersion: id.registrystack.org/formats/coordinator/fixture/v1
+kind: CoordinatorFixture
+id: unreadable
+admittedAt: "2026-10-14T00:00:00Z"
+input: {jobId: job-17}
+replies:
+  request:
+    - type: response
+      value: {status: 200, body: {jobId: job-17}}
+waits:
+  await-job:
+    type: observations
+    responses:
+      - {status: 200, body: {jobId: job-17, state: unreadable}}
+expect:
+  path: [request, read, await-job, release, finding, unreadable]
+  state: completed
+  outcome: {type: named, value: unreadable}

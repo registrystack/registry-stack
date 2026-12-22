@@ -57,6 +57,7 @@ expect:
   - capacity
   - book
   state: uncertain
+  followUp: appointments
   workflowElapsedSeconds: 960
   outcome:
     type: none

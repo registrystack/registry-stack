@@ -16,6 +16,7 @@ Run with PyYAML available:
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import io
 import json
@@ -395,6 +396,34 @@ class MutationTest(unittest.TestCase):
             variant.finish(variant.text, staged)
             self.assertFalse((staged.target.parent / "scripts").exists())
             self.assertEqual(sums.read_text(encoding="utf-8"), "aaaa  sub/file.yaml\n")
+
+    def test_mutation_refreshes_only_enclosing_yaml_pins_in_order(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            staged = self.path_example(temporary)
+            # Malformed bytes must reach the checked reader unchanged.
+            staged.target.write_bytes(b"broken: [")
+            manifest = staged.target.parent / "manifest.yaml"
+            manifest.write_text("members: {file.yaml: old}\n", encoding="utf-8")
+            pins = staged.project / "pins.yaml"
+            pins.write_text("digest: old\n", encoding="utf-8")
+            fmt = demo_format(harness={"digestChain": [
+                {"file": "sub/manifest.yaml", "pointer": "/members/file.yaml"},
+                {"file": "pins.yaml", "pointer": "/digest"},
+            ]})
+            runner.refresh_pins(staged, fmt)
+            self.assertEqual(staged.target.read_bytes(), b"broken: [")
+            self.assertEqual(
+                runner.load_yaml(manifest)["members"]["file.yaml"],
+                "sha256:" + hashlib.sha256(staged.target.read_bytes()).hexdigest(),
+            )
+            self.assertEqual(
+                runner.load_yaml(pins)["digest"],
+                "sha256:" + hashlib.sha256(manifest.read_bytes()).hexdigest(),
+            )
+            manifest.rename(staged.work / "outside.yaml")
+            manifest.symlink_to(staged.work / "outside.yaml")
+            with self.assertRaises(runner.HarnessError):
+                runner.refresh_pins(staged, fmt)
 
     def test_cfg_val_8_path_outside_through_a_link(self) -> None:
         fmt = demo_format(roles={"relativePath": "/script"})

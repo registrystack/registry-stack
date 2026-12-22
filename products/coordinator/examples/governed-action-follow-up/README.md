@@ -2,8 +2,9 @@
 
 Use this synthetic example when a run must read a Base Registry Engine (BReg)
 record, invoke one governed BReg action when the record needs it, and then send
-a separate notice through Registry Messaging. The workflow, pure functions,
-deterministic fixtures and runtime template form one complete project.
+a separate notice through Registry Messaging. The BPMN procedure, workflow
+bindings, pure functions, deterministic fixtures and runtime template form one
+complete project. The routes are in `procedure.bpmn`.
 
 From the repository root, run the offline authoring commands:
 
@@ -22,8 +23,8 @@ The run starts at once and has a `deadlineSeconds` of 300:
 3. `request-information` calls `breg.invoke-action/v1` with action
    `request-information` and two inputs: `applicationId`, and a `reason` built
    from the record's `domainData.missingField`. A package-declared business
-   refusal takes `onDeclaredRefusal` to `action-refused`, which finishes with
-   `information-request-refused` and the validated `refusalCode`.
+   refusal follows the `Request refused` route to `action-refused`, which
+   finishes with `information-request-refused` and the validated `refusalCode`.
 4. `notify` submits one message with sender profile `transactional`, template
    `information-requested` version `1` and locale `en` to the record's
    `domainData.email`, carrying the application identifier the action returned.

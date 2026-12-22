@@ -1,0 +1,1411 @@
+{
+  "$defs": {
+    "ActionSelection": {
+      "additionalProperties": false,
+      "description": "Selection of one immediate Action from a contract declared in this service.",
+      "properties": {
+        "contract": {
+          "$ref": "#/$defs/LocalId",
+          "description": "Local contract identifier declared under contracts in this service."
+        },
+        "id": {
+          "$ref": "#/$defs/LocalId",
+          "description": "Exact immediate Action identifier in that contract."
+        }
+      },
+      "required": [
+        "contract",
+        "id"
+      ],
+      "type": "object"
+    },
+    "Answer": {
+      "additionalProperties": false,
+      "properties": {
+        "label": {
+          "$ref": "#/$defs/DisplayText",
+          "description": "The answer as the officer reads it. The label grants no authority."
+        }
+      },
+      "required": [
+        "label"
+      ],
+      "type": "object"
+    },
+    "AuthoredCondition": {
+      "additionalProperties": false,
+      "description": "One reference and exactly one test of it.",
+      "properties": {
+        "equals": {
+          "default": null,
+          "description": "Holds when the value equals this string, number or boolean of the same kind.",
+          "x-registry-foreign": "json"
+        },
+        "greater": {
+          "default": null,
+          "description": "Holds when the value is above this number, or after this calendar date such as `2026-01-31` when the reference declares `format: date`.",
+          "x-registry-foreign": "json"
+        },
+        "less": {
+          "default": null,
+          "description": "Holds when the value is below this number, or before this calendar date such as `2026-01-31` when the reference declares `format: date`.",
+          "x-registry-foreign": "json"
+        },
+        "oneOf": {
+          "description": "Holds when the value equals one of these strings, numbers or booleans, all of one kind.",
+          "items": {
+            "x-registry-foreign": "json"
+          },
+          "type": "array"
+        },
+        "present": {
+          "description": "`true` holds when the value exists and is not null; `false` holds when it is missing or null. Put `present: true` before a test on an optional value to guard it.",
+          "type": "boolean"
+        },
+        "value": {
+          "$ref": "#/$defs/Reference",
+          "description": "The value tested. Only `present` accepts a value that is missing or null; every other test fails the run on one."
+        }
+      },
+      "required": [
+        "value"
+      ],
+      "type": "object"
+    },
+    "AuthoredMapping": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "Computes a value with a declared typed pure Transform.",
+          "properties": {
+            "inputs": {
+              "additionalProperties": {
+                "$ref": "#/$defs/Reference"
+              },
+              "description": "Named input schemas or references; every declared input is required exactly once.",
+              "propertyNames": {
+                "$ref": "#/$defs/LocalId"
+              },
+              "type": "object"
+            },
+            "transform": {
+              "$ref": "#/$defs/LocalId",
+              "description": "A declared pure Transform called with an object of named inputs."
+            },
+            "type": {
+              "const": "transform",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "transform",
+            "inputs"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Builds an object from named references, literals and nested fields.",
+          "properties": {
+            "fields": {
+              "$ref": "#/$defs/Fields",
+              "description": "Object members built from typed references, literals or nested fields."
+            },
+            "type": {
+              "const": "fields",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "fields"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Decides a choose step by comparing values: `matched` when the conditions hold, `unmatched` when they do not.",
+          "properties": {
+            "all": {
+              "description": "One to sixteen conditions that must all hold; give exactly one of `all` or `any`. Conditions run in order and stop at the first that does not hold.",
+              "items": {
+                "$ref": "#/$defs/AuthoredCondition"
+              },
+              "maxItems": 16,
+              "minItems": 1,
+              "type": "array"
+            },
+            "any": {
+              "description": "One to sixteen conditions of which one must hold; give exactly one of `all` or `any`. Conditions run in order and stop at the first that holds.",
+              "items": {
+                "$ref": "#/$defs/AuthoredCondition"
+              },
+              "maxItems": 16,
+              "minItems": 1,
+              "type": "array"
+            },
+            "type": {
+              "const": "compare",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Reads the Workflow input.",
+          "properties": {
+            "path": {
+              "$ref": "#/$defs/JsonPointer",
+              "description": "An optional RFC 6901 pointer; omit it to read the entire value."
+            },
+            "type": {
+              "const": "input",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Reads an earlier accepted call or completed wait on every incoming route.",
+          "properties": {
+            "path": {
+              "$ref": "#/$defs/JsonPointer",
+              "description": "An optional RFC 6901 pointer; omit it to read the entire value."
+            },
+            "step": {
+              "$ref": "#/$defs/LocalId",
+              "description": "The preceding accepted call or completed wait Step whose value is read."
+            },
+            "type": {
+              "const": "step",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "step"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Supplies one bounded literal JSON value.",
+          "properties": {
+            "type": {
+              "const": "literal",
+              "type": "string"
+            },
+            "value": {
+              "description": "A literal JSON value; it remains subject to bounded value checks.",
+              "x-registry-foreign": "json"
+            }
+          },
+          "required": [
+            "type",
+            "value"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Classification": {
+      "additionalProperties": false,
+      "properties": {
+        "findings": {
+          "description": "Distinct findings available to the procedure in place of the selected result.",
+          "items": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "maxItems": 32,
+          "minItems": 2,
+          "type": "array",
+          "uniqueItems": true
+        },
+        "observations": {
+          "additionalProperties": {
+            "$ref": "#/$defs/ClassificationObservation"
+          },
+          "description": "One to eight named observations from distinct response fields.",
+          "propertyNames": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "object"
+        },
+        "onResult": {
+          "$ref": "#/$defs/LocalId",
+          "description": "Only this provider result supplies observations for the table."
+        },
+        "rows": {
+          "description": "One row per combination of observation meanings, with no default.",
+          "items": {
+            "$ref": "#/$defs/Row"
+          },
+          "maxItems": 32,
+          "minItems": 2,
+          "type": "array"
+        }
+      },
+      "required": [
+        "onResult",
+        "observations",
+        "findings",
+        "rows"
+      ],
+      "type": "object"
+    },
+    "ClassificationObservation": {
+      "additionalProperties": false,
+      "properties": {
+        "codes": {
+          "additionalProperties": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "description": "Every provider code for this field, each mapped to its own local meaning.",
+          "maxProperties": 32,
+          "minProperties": 1,
+          "propertyNames": {
+            "allOf": [
+              {
+                "$ref": "#/$defs/ExternalId"
+              },
+              {
+                "pattern": "^[A-Za-z0-9_.-]{1,64}$"
+              }
+            ]
+          },
+          "type": "object"
+        },
+        "label": {
+          "$ref": "#/$defs/DisplayText",
+          "description": "Human name shown when reviewing this observation."
+        },
+        "path": {
+          "$ref": "#/$defs/JsonPointer",
+          "description": "Response field in the form /body/field, separate from the decision and selectors."
+        }
+      },
+      "required": [
+        "label",
+        "path",
+        "codes"
+      ],
+      "type": "object"
+    },
+    "ContractImport": {
+      "additionalProperties": false,
+      "description": "Generated public product contract pinned in this release's pack.yaml members.",
+      "properties": {
+        "member": {
+          "$ref": "#/$defs/ExternalId",
+          "description": "Single verified member file name listed in pack.yaml."
+        },
+        "type": {
+          "$ref": "#/$defs/ContractKind",
+          "description": "Producer of the generated contract file."
+        }
+      },
+      "required": [
+        "type",
+        "member"
+      ],
+      "type": "object"
+    },
+    "ContractKind": {
+      "description": "Product that generated a contract shipped beside service.yaml.",
+      "enum": [
+        "breg"
+      ],
+      "type": "string"
+    },
+    "Decided": {
+      "additionalProperties": false,
+      "properties": {
+        "label": {
+          "$ref": "#/$defs/DisplayText",
+          "description": "The decision as the owner reads it. The label never selects a route."
+        }
+      },
+      "required": [
+        "label"
+      ],
+      "type": "object"
+    },
+    "Decision": {
+      "description": "Status that an outcome of an approval policy settles with.",
+      "enum": [
+        "approved",
+        "rejected",
+        "changes-requested"
+      ],
+      "type": "string"
+    },
+    "Digest": {
+      "description": "A SHA-256 digest: `sha256:` followed by 64 lowercase hex digits.",
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "type": "string"
+    },
+    "DisplayText": {
+      "description": "Human-readable display text. Bidirectional embedding, override, and isolate controls, byte-order marks, line and paragraph separators, and Unicode noncharacters are refused; multilingual joiners and direction marks remain valid.",
+      "not": {
+        "pattern": "[  ‪-‮⁦-⁩﻿﷐-﷯￾￿]|🿾|🿿|𯿾|𯿿|𿿾|𿿿|񏿾|񏿿|񟿾|񟿿|񯿾|񯿿|񿿾|񿿿|򏿾|򏿿|򟿾|򟿿|򯿾|򯿿|򿿾|򿿿|󏿾|󏿿|󟿾|󟿿|󯿾|󯿿|󿿾|󿿿|􏿾|􏿿"
+      },
+      "type": "string"
+    },
+    "Disposition": {
+      "additionalProperties": false,
+      "description": "One reviewed BReg disposition bound to a prior approval decision on the\nexact unchanged record read. Its receipt proves the disposition only.",
+      "properties": {
+        "decision": {
+          "$ref": "#/$defs/LocalId",
+          "description": "Review offer in this service whose decision authorizes the disposition."
+        },
+        "fields": {
+          "additionalProperties": {
+            "$ref": "#/$defs/DispositionValue"
+          },
+          "description": "Additional Action input fields beyond the sole conditional target.",
+          "maxProperties": 15,
+          "propertyNames": {
+            "allOf": [
+              {
+                "$ref": "#/$defs/ExternalId"
+              },
+              {
+                "$ref": "#/$defs/FieldName"
+              }
+            ]
+          },
+          "type": "object"
+        },
+        "idField": {
+          "$ref": "#/$defs/FieldName",
+          "description": "Field of that role mapped to /data/recordId on the record read."
+        },
+        "onDecision": {
+          "$ref": "#/$defs/LocalId",
+          "description": "Required decision status exit (such as approved) on that review."
+        },
+        "record": {
+          "$ref": "#/$defs/LocalId",
+          "description": "Input slot holding the reviewed record role."
+        }
+      },
+      "required": [
+        "record",
+        "idField",
+        "decision",
+        "onDecision"
+      ],
+      "type": "object"
+    },
+    "DispositionValue": {
+      "description": "One additional input value for a reviewed BReg disposition.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "Visible fact from the reviewed record role (shown in the decision).",
+          "properties": {
+            "fact": {
+              "$ref": "#/$defs/FieldName"
+            }
+          },
+          "required": [
+            "fact"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Fixed text literal validated against the Action's input schema.",
+          "properties": {
+            "literal": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "literal"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Exposure": {
+      "additionalProperties": false,
+      "properties": {
+        "onExit": {
+          "$ref": "#/$defs/LocalId",
+          "description": "Only this exit makes the information available."
+        },
+        "path": {
+          "$ref": "#/$defs/JsonPointer",
+          "description": "Part of the response supplied to the next activity."
+        },
+        "produces": {
+          "$ref": "#/$defs/LocalId",
+          "description": "The role of the exposed part of the response."
+        }
+      },
+      "required": [
+        "onExit",
+        "path",
+        "produces"
+      ],
+      "type": "object"
+    },
+    "ExternalId": {
+      "description": "An identifier another system issues, written exactly as its issuer gives it.",
+      "maxLength": 512,
+      "minLength": 1,
+      "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]+$",
+      "type": "string"
+    },
+    "FieldName": {
+      "description": "A member name a fields mapping writes.",
+      "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+      "type": "string"
+    },
+    "Fields": {
+      "additionalProperties": {
+        "$ref": "#/$defs/Member"
+      },
+      "description": "Object members built from one typed reference, literal or nested fields mapping each. A mapping nests at most 4 levels deep and holds at most 64 members across its levels.",
+      "maxProperties": 64,
+      "propertyNames": {
+        "allOf": [
+          {
+            "$ref": "#/$defs/ExternalId"
+          },
+          {
+            "$ref": "#/$defs/FieldName"
+          }
+        ]
+      },
+      "type": "object"
+    },
+    "JsonPointer": {
+      "description": "An RFC 6901 JSON Pointer into the referenced value, such as /member/0. Omit path to use the whole value.",
+      "maxLength": 256,
+      "pattern": "^/([^~]|~[01])*$",
+      "type": "string"
+    },
+    "LocalId": {
+      "description": "A local identifier: a lowercase letter, then up to 63 lowercase letters, digits, `_`, or `-`.",
+      "pattern": "^[a-z][a-z0-9_-]{0,63}$",
+      "type": "string"
+    },
+    "Member": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "Reads the Workflow input.",
+          "properties": {
+            "path": {
+              "$ref": "#/$defs/JsonPointer",
+              "description": "An optional RFC 6901 pointer; omit it to read the entire value."
+            },
+            "type": {
+              "const": "input",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Reads an earlier accepted call or completed wait on every incoming route.",
+          "properties": {
+            "path": {
+              "$ref": "#/$defs/JsonPointer",
+              "description": "An optional RFC 6901 pointer; omit it to read the entire value."
+            },
+            "step": {
+              "$ref": "#/$defs/LocalId",
+              "description": "The preceding accepted call or completed wait Step whose value is read."
+            },
+            "type": {
+              "const": "step",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "step"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Supplies one bounded literal JSON value.",
+          "properties": {
+            "type": {
+              "const": "literal",
+              "type": "string"
+            },
+            "value": {
+              "description": "A literal JSON value; it remains subject to bounded value checks.",
+              "x-registry-foreign": "json"
+            }
+          },
+          "required": [
+            "type",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Builds a nested object member by member, never with a Transform.",
+          "properties": {
+            "fields": {
+              "$ref": "#/$defs/Fields",
+              "description": "Object members built from typed references, literals or nested fields."
+            },
+            "type": {
+              "const": "fields",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "fields"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Observation": {
+      "additionalProperties": false,
+      "properties": {
+        "intervalSeconds": {
+          "description": "Minimum interval between checks in seconds.",
+          "format": "uint32",
+          "maximum": 86400,
+          "minimum": 30,
+          "type": "integer"
+        },
+        "pendingResult": {
+          "$ref": "#/$defs/LocalId",
+          "description": "Observation that requires another read until the owner's limit."
+        },
+        "type": {
+          "$ref": "#/$defs/ObservationKind"
+        }
+      },
+      "required": [
+        "type",
+        "intervalSeconds",
+        "pendingResult"
+      ],
+      "type": "object"
+    },
+    "ObservationKind": {
+      "enum": [
+        "bounded-poll"
+      ],
+      "type": "string"
+    },
+    "Offer": {
+      "additionalProperties": false,
+      "properties": {
+        "classification": {
+          "$ref": "#/$defs/Classification",
+          "description": "Translate a settled provider reply into findings before choosing a route."
+        },
+        "decision": {
+          "$ref": "#/$defs/JsonPointer",
+          "description": "Required field of a read whose finite values name the possible exits."
+        },
+        "disposition": {
+          "$ref": "#/$defs/Disposition",
+          "description": "A reviewed BReg disposition recorded after the declared approval decision."
+        },
+        "expose": {
+          "$ref": "#/$defs/Exposure",
+          "description": "Optional named result, available only along the specified exit."
+        },
+        "function": {
+          "$ref": "#/$defs/ServiceFunction",
+          "description": "An institutional service function that orders work from named inputs or\nfollows a reviewed disposition."
+        },
+        "inputs": {
+          "additionalProperties": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "description": "Each input slot names a role from types.",
+          "propertyNames": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "object"
+        },
+        "kind": {
+          "$ref": "#/$defs/Work",
+          "description": "The work this provider supports."
+        },
+        "label": {
+          "$ref": "#/$defs/DisplayText",
+          "description": "What the owner chooses."
+        },
+        "operation": {
+          "$ref": "#/$defs/LocalId",
+          "description": "An operation declared in this service."
+        },
+        "query": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Source"
+          },
+          "description": "Only these required string fields enter a read's query. Keys are parameter names.",
+          "maxProperties": 16,
+          "minProperties": 1,
+          "propertyNames": {
+            "allOf": [
+              {
+                "$ref": "#/$defs/ExternalId"
+              },
+              {
+                "$ref": "#/$defs/FieldName"
+              }
+            ]
+          },
+          "type": "object"
+        },
+        "question": {
+          "$ref": "#/$defs/Question",
+          "description": "What an officer is asked, for work of kind ask-for-answer."
+        },
+        "record": {
+          "$ref": "#/$defs/RecordRead",
+          "description": "The record that an action reads from a register and the facts it supplies."
+        },
+        "review": {
+          "$ref": "#/$defs/Review",
+          "description": "What an officer decides, for work of kind ask-for-decision."
+        }
+      },
+      "required": [
+        "label",
+        "kind",
+        "inputs",
+        "operation"
+      ],
+      "type": "object"
+    },
+    "Office": {
+      "additionalProperties": false,
+      "properties": {
+        "policy": {
+          "$ref": "#/$defs/Policy",
+          "description": "Exact reviewed policy this office works under. A question needs one with\npurpose answer, and a review one with purpose approval."
+        }
+      },
+      "required": [
+        "policy"
+      ],
+      "type": "object"
+    },
+    "Policy": {
+      "additionalProperties": false,
+      "properties": {
+        "digest": {
+          "$ref": "#/$defs/Digest",
+          "description": "Digest of the compiled policy at that version."
+        },
+        "id": {
+          "$ref": "#/$defs/LocalId",
+          "description": "Policy identifier in the review service."
+        },
+        "version": {
+          "$ref": "#/$defs/ExternalId",
+          "description": "Exact policy version."
+        }
+      },
+      "required": [
+        "id",
+        "version",
+        "digest"
+      ],
+      "type": "object"
+    },
+    "Question": {
+      "additionalProperties": false,
+      "description": "A question answered by an officer under a reviewed answer policy.",
+      "properties": {
+        "answers": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Answer"
+          },
+          "description": "Every outcome the policies declare. Keys are the outcome identifiers.",
+          "propertyNames": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "object"
+        },
+        "offices": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Office"
+          },
+          "description": "Offices that can answer. Keys are prepared offices in dependencies.yaml.",
+          "propertyNames": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "object"
+        },
+        "reference": {
+          "$ref": "#/$defs/Source",
+          "description": "Reference that lets the requester recognize this request. The officer receives it."
+        },
+        "show": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Source"
+          },
+          "description": "Fields shown with the question. Keys are names in the policy's display.",
+          "maxProperties": 16,
+          "minProperties": 1,
+          "propertyNames": {
+            "allOf": [
+              {
+                "$ref": "#/$defs/ExternalId"
+              },
+              {
+                "$ref": "#/$defs/FieldName"
+              }
+            ]
+          },
+          "type": "object"
+        },
+        "subject": {
+          "$ref": "#/$defs/Subject",
+          "description": "The exact version the question concerns. The officer receives it."
+        },
+        "text": {
+          "$ref": "#/$defs/DisplayText",
+          "description": "The question as the officer reads it."
+        }
+      },
+      "required": [
+        "text",
+        "show",
+        "reference",
+        "subject",
+        "answers",
+        "offices"
+      ],
+      "type": "object"
+    },
+    "Read": {
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/ActionSelection",
+          "description": "Pinned immediate BReg Action from a contract declared in this service."
+        },
+        "completions": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Observation"
+          },
+          "default": {},
+          "description": "Observation contract for a report check.",
+          "propertyNames": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "object"
+        },
+        "connection": {
+          "$ref": "#/$defs/LocalId",
+          "description": "Logical source or review service. Carries no credentials."
+        },
+        "path": {
+          "$ref": "#/$defs/ExternalId",
+          "description": "Fixed relative path of a read on the named connection."
+        },
+        "responseSchema": {
+          "$ref": "#/$defs/Schema",
+          "description": "Response selecting a result on a branch."
+        },
+        "serviceFunction": {
+          "$ref": "#/$defs/LocalId",
+          "description": "Named service function bound by the operator-managed function connection."
+        },
+        "uses": {
+          "$ref": "#/$defs/Uses"
+        }
+      },
+      "required": [
+        "uses",
+        "connection"
+      ],
+      "type": "object"
+    },
+    "RecordRead": {
+      "additionalProperties": false,
+      "description": "One record of a register, read by its stable identifier.",
+      "properties": {
+        "collection": {
+          "$ref": "#/$defs/LocalId",
+          "description": "Route of the record type in the register."
+        },
+        "facts": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonPointer"
+          },
+          "description": "Where the register keeps each field of the produced role. Use\n/data/recordId, /data/revisionId and /data/domainData/ with a field name.\nThe record identifier and its revision are always included. An activity\nthat uses the record checks every fact before it sends anything. When no\nactivity uses it, only the reply's form and identifier are checked.",
+          "maxProperties": 64,
+          "minProperties": 2,
+          "propertyNames": {
+            "allOf": [
+              {
+                "$ref": "#/$defs/ExternalId"
+              },
+              {
+                "$ref": "#/$defs/FieldName"
+              }
+            ]
+          },
+          "type": "object"
+        },
+        "idFrom": {
+          "$ref": "#/$defs/Source",
+          "description": "Where the identifier of the record to read comes from: a field with format uuid."
+        },
+        "produces": {
+          "$ref": "#/$defs/LocalId",
+          "description": "Role of the facts. A closed record of required text fields."
+        },
+        "recordType": {
+          "$ref": "#/$defs/LocalId",
+          "description": "Optional BReg record type identifier. Required when a disposition guards\nthis read with ifUnchanged so the receipt's recordType is verified."
+        },
+        "revision": {
+          "$ref": "#/$defs/RevisionEvidence",
+          "description": "Optional register fields for waiting on a corrected resubmission after a\nchanges-requested decision on this record read."
+        }
+      },
+      "required": [
+        "collection",
+        "idFrom",
+        "facts",
+        "produces"
+      ],
+      "type": "object"
+    },
+    "Reference": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "Reads the Workflow input.",
+          "properties": {
+            "path": {
+              "$ref": "#/$defs/JsonPointer",
+              "description": "An optional RFC 6901 pointer; omit it to read the entire value."
+            },
+            "type": {
+              "const": "input",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Reads an earlier accepted call or completed wait on every incoming route.",
+          "properties": {
+            "path": {
+              "$ref": "#/$defs/JsonPointer",
+              "description": "An optional RFC 6901 pointer; omit it to read the entire value."
+            },
+            "step": {
+              "$ref": "#/$defs/LocalId",
+              "description": "The preceding accepted call or completed wait Step whose value is read."
+            },
+            "type": {
+              "const": "step",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "step"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Supplies one bounded literal JSON value.",
+          "properties": {
+            "type": {
+              "const": "literal",
+              "type": "string"
+            },
+            "value": {
+              "description": "A literal JSON value; it remains subject to bounded value checks.",
+              "x-registry-foreign": "json"
+            }
+          },
+          "required": [
+            "type",
+            "value"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Review": {
+      "additionalProperties": false,
+      "description": "A decision an office makes under a reviewed approval policy.",
+      "properties": {
+        "decisions": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Decided"
+          },
+          "description": "Every status the policies' outcomes settle with. An approval policy always has approved.",
+          "minProperties": 1,
+          "propertyNames": {
+            "allOf": [
+              {
+                "$ref": "#/$defs/LocalId"
+              },
+              {
+                "$ref": "#/$defs/Decision"
+              }
+            ]
+          },
+          "type": "object"
+        },
+        "offices": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Office"
+          },
+          "description": "Offices that can decide. Keys are prepared offices in dependencies.yaml.",
+          "propertyNames": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "object"
+        },
+        "reference": {
+          "$ref": "#/$defs/Source",
+          "description": "Reference that lets the requester recognize this request. The officer receives it."
+        },
+        "show": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Source"
+          },
+          "description": "Fields shown with the request. Keys are names in the policy's display.",
+          "maxProperties": 16,
+          "minProperties": 1,
+          "propertyNames": {
+            "allOf": [
+              {
+                "$ref": "#/$defs/ExternalId"
+              },
+              {
+                "$ref": "#/$defs/FieldName"
+              }
+            ]
+          },
+          "type": "object"
+        },
+        "subject": {
+          "$ref": "#/$defs/Subject",
+          "description": "The exact version to decide on. The officer receives it."
+        },
+        "text": {
+          "$ref": "#/$defs/DisplayText",
+          "description": "The decision to make, as the officer reads it."
+        }
+      },
+      "required": [
+        "text",
+        "show",
+        "reference",
+        "subject",
+        "decisions",
+        "offices"
+      ],
+      "type": "object"
+    },
+    "RevisionEvidence": {
+      "additionalProperties": false,
+      "description": "Register fields in `data.domainData` that prove a later revision was\nsubmitted after a changes-requested decision on this record read.",
+      "properties": {
+        "statusField": {
+          "$ref": "#/$defs/FieldName",
+          "description": "Member of data.domainData that holds the revision's status code."
+        },
+        "statuses": {
+          "$ref": "#/$defs/RevisionStatuses",
+          "default": {
+            "draft": "draft",
+            "submitted": "submitted",
+            "withdrawn": "withdrawn"
+          },
+          "description": "The register's codes. Without them, submitted, draft and withdrawn apply."
+        },
+        "submittedAtField": {
+          "$ref": "#/$defs/FieldName",
+          "description": "Member of data.domainData recording the submitted revision's RFC 3339 time."
+        }
+      },
+      "required": [
+        "statusField",
+        "submittedAtField"
+      ],
+      "type": "object"
+    },
+    "RevisionStatuses": {
+      "additionalProperties": false,
+      "description": "The register's own codes for the state of a revision, compared exactly.\nAny other value proves no submission.",
+      "properties": {
+        "draft": {
+          "$ref": "#/$defs/ExternalId",
+          "description": "Code of a revision still being prepared, if the register has one."
+        },
+        "submitted": {
+          "$ref": "#/$defs/ExternalId",
+          "description": "Code of a submitted revision."
+        },
+        "withdrawn": {
+          "$ref": "#/$defs/ExternalId",
+          "description": "Code of a withdrawn revision, if the register has one."
+        }
+      },
+      "required": [
+        "submitted"
+      ],
+      "type": "object"
+    },
+    "Row": {
+      "additionalProperties": false,
+      "properties": {
+        "finding": {
+          "$ref": "#/$defs/LocalId",
+          "description": "Finding returned for this exact combination."
+        },
+        "when": {
+          "additionalProperties": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "description": "One local meaning for each named observation.",
+          "maxProperties": 8,
+          "minProperties": 1,
+          "propertyNames": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "object"
+        }
+      },
+      "required": [
+        "when",
+        "finding"
+      ],
+      "type": "object"
+    },
+    "Schema": {
+      "description": "A whole JSON Schema or one compile-time schema reference. Schema keywords\nretain their independently owned JSON Schema spelling.",
+      "x-registry-foreign": "json-schema-2020-12"
+    },
+    "ServiceFunction": {
+      "description": "One institutional service function. Its type names what allows the call.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "Call the function after a reviewed disposition is recorded.",
+          "properties": {
+            "after": {
+              "$ref": "#/$defs/LocalId",
+              "description": "Disposition offer in this service whose completed write authorizes the call."
+            },
+            "refusals": {
+              "description": "Non-empty, finite list of declared business refusal codes routed to `refused`.",
+              "items": {
+                "type": "string"
+              },
+              "maxItems": 32,
+              "minItems": 1,
+              "type": "array"
+            },
+            "type": {
+              "const": "after-disposition",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "after",
+            "refusals"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Order work from the inputs of this activity.",
+          "properties": {
+            "receipt": {
+              "$ref": "#/$defs/LocalId",
+              "description": "Role supplied on `next` once the order is accepted. A closed record with\nonly `receiptId`, a uuid. It says nothing about fulfilment."
+            },
+            "refusals": {
+              "description": "Non-empty, finite list of declared business refusal codes routed to `refused`.",
+              "items": {
+                "type": "string"
+              },
+              "maxItems": 32,
+              "minItems": 1,
+              "type": "array"
+            },
+            "request": {
+              "additionalProperties": {
+                "$ref": "#/$defs/Source"
+              },
+              "description": "Fields of the order, each a required string field of an input role. The\nservice must return every one unchanged with its receipt.",
+              "maxProperties": 16,
+              "minProperties": 1,
+              "propertyNames": {
+                "allOf": [
+                  {
+                    "$ref": "#/$defs/ExternalId"
+                  },
+                  {
+                    "$ref": "#/$defs/FieldName"
+                  }
+                ]
+              },
+              "type": "object"
+            },
+            "type": {
+              "const": "order",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "request",
+            "receipt",
+            "refusals"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Source": {
+      "additionalProperties": false,
+      "properties": {
+        "field": {
+          "$ref": "#/$defs/FieldName",
+          "description": "Required top-level string field of the slot's role."
+        },
+        "slot": {
+          "$ref": "#/$defs/LocalId",
+          "description": "Input slot of this activity."
+        }
+      },
+      "required": [
+        "slot",
+        "field"
+      ],
+      "type": "object"
+    },
+    "Start": {
+      "additionalProperties": false,
+      "properties": {
+        "dataSchema": {
+          "$ref": "#/$defs/ExternalId",
+          "description": "URI of the event's data contract."
+        },
+        "event": {
+          "$ref": "#/$defs/Schema",
+          "description": "Product envelope before projection."
+        },
+        "eventType": {
+          "$ref": "#/$defs/ExternalId",
+          "description": "Exact type in the product event."
+        },
+        "input": {
+          "$ref": "#/$defs/AuthoredMapping",
+          "description": "The fields passed to the workflow, selected from the event."
+        },
+        "label": {
+          "$ref": "#/$defs/DisplayText",
+          "description": "Name of the transition in the owner's language."
+        },
+        "produces": {
+          "$ref": "#/$defs/LocalId",
+          "description": "Required role of the mapped workflow input."
+        },
+        "source": {
+          "$ref": "#/$defs/LocalId",
+          "description": "Logical producer binding, verified separately for each deployment."
+        }
+      },
+      "required": [
+        "label",
+        "source",
+        "eventType",
+        "dataSchema",
+        "event",
+        "input",
+        "produces"
+      ],
+      "type": "object"
+    },
+    "Subject": {
+      "additionalProperties": false,
+      "description": "The exact version an office is asked about. When a record read supplies any\npart, the identifier, version and digest all come from that same read.",
+      "properties": {
+        "digestFrom": {
+          "$ref": "#/$defs/Source",
+          "description": "Where the SHA-256 digest of that version comes from."
+        },
+        "idFrom": {
+          "$ref": "#/$defs/Source",
+          "description": "Where the identifier of the subject comes from."
+        },
+        "source": {
+          "$ref": "#/$defs/LocalId",
+          "description": "Source of the subject, as registered with the review service."
+        },
+        "type": {
+          "$ref": "#/$defs/LocalId",
+          "description": "Type of the subject in that source."
+        },
+        "versionFrom": {
+          "$ref": "#/$defs/Source",
+          "description": "Where the version of the subject read before asking comes from."
+        }
+      },
+      "required": [
+        "source",
+        "type",
+        "idFrom",
+        "versionFrom",
+        "digestFrom"
+      ],
+      "type": "object"
+    },
+    "Uses": {
+      "oneOf": [
+        {
+          "enum": [
+            "external.get/v1"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "casework.submit-review-request/v1",
+          "description": "Ask an office under a reviewed policy for an answer or a decision.\nCoordinator grants no approval itself.",
+          "type": "string"
+        },
+        {
+          "const": "breg.read-record/v1",
+          "description": "Read one record of a register by its stable identifier.",
+          "type": "string"
+        },
+        {
+          "const": "breg.invoke-action/v1",
+          "description": "Invoke one pinned immediate BReg Action after an office approval decision.",
+          "type": "string"
+        },
+        {
+          "const": "service.invoke-function/v1",
+          "description": "Invoke one named service function, to order work or after a reviewed\nBReg disposition.",
+          "type": "string"
+        }
+      ]
+    },
+    "Work": {
+      "enum": [
+        "action",
+        "check-report",
+        "ask-for-answer",
+        "ask-for-decision"
+      ],
+      "type": "string"
+    }
+  },
+  "$id": "https://id.registrystack.org/schemas/coordinator/service/service.v1.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Prepared product starts and activities from one reviewed installation.",
+  "properties": {
+    "apiVersion": {
+      "const": "id.registrystack.org/formats/coordinator/service/v1",
+      "description": "The format and version this document is written in.",
+      "type": "string"
+    },
+    "contracts": {
+      "additionalProperties": {
+        "$ref": "#/$defs/ContractImport"
+      },
+      "description": "Generated BReg action and event contracts shipped as verified members of this release.",
+      "propertyNames": {
+        "$ref": "#/$defs/LocalId"
+      },
+      "type": "object"
+    },
+    "kind": {
+      "const": "CoordinatorService",
+      "description": "The kind of document this is.",
+      "type": "string"
+    },
+    "offers": {
+      "additionalProperties": {
+        "$ref": "#/$defs/Offer"
+      },
+      "description": "Independent choices without procedure routes or destinations.",
+      "propertyNames": {
+        "$ref": "#/$defs/LocalId"
+      },
+      "type": "object"
+    },
+    "operations": {
+      "additionalProperties": {
+        "$ref": "#/$defs/Read"
+      },
+      "description": "Operations named by this service's offers.",
+      "propertyNames": {
+        "$ref": "#/$defs/LocalId"
+      },
+      "type": "object"
+    },
+    "starts": {
+      "additionalProperties": {
+        "$ref": "#/$defs/Start"
+      },
+      "description": "Product events that can supply a complete start input.",
+      "propertyNames": {
+        "$ref": "#/$defs/LocalId"
+      },
+      "type": "object"
+    },
+    "types": {
+      "additionalProperties": {
+        "$ref": "#/$defs/Schema"
+      },
+      "description": "Named information roles. A role is local to its installed service.",
+      "propertyNames": {
+        "$ref": "#/$defs/LocalId"
+      },
+      "type": "object"
+    }
+  },
+  "required": [
+    "types",
+    "apiVersion",
+    "kind"
+  ],
+  "title": "CoordinatorService",
+  "type": "object"
+}

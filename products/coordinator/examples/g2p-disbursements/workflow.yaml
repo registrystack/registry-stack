@@ -15,34 +15,30 @@ workflow:
   input:
     operationInput: request-disbursement
   deadlineSeconds: 7200
-  start: request-disbursement
-  steps:
+  procedure: procedure.bpmn
+  processId: g2p-disbursements
+  workLists:
+    payments: {label: Payments office}
+  deadlineFollowUp:
+    office: payments
+    work: Check the disbursement with the payment provider. Do not submit it again.
+  bindings:
     request-disbursement:
       type: call
       operation: request-disbursement
       input:
         type: input
-      next: await-disbursement
     await-disbursement:
       type: wait-for
       completion:
         step: request-disbursement
         name: disbursement
-      timeoutSeconds: 3600
-      next: route-disbursement
-      onTimeout: disbursement-unresolved
     route-disbursement:
       type: choose
       choose:
         type: step
         step: await-disbursement
         path: /state
-      cases:
-        accepted: disbursement-unresolved
-        pending: disbursement-unresolved
-        provider-confirmed: record-provider-confirmation
-        failed: disbursement-failed
-        unknown: disbursement-unresolved
     record-provider-confirmation:
       type: call
       operation: record-provider-confirmation
@@ -53,7 +49,6 @@ workflow:
             type: step
             step: await-disbursement
             path: /disbursementId
-      next: confirmation-recorded
     confirmation-recorded:
       type: finish
       outcome: confirmation-recorded

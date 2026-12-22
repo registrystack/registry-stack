@@ -1,0 +1,107 @@
+apiVersion: id.registrystack.org/formats/coordinator/service/v1
+kind: CoordinatorService
+types:
+  submitted-application:
+    title: Submitted application
+    type: object
+    additionalProperties: false
+    required: [application, version, contentDigest, activity, location]
+    properties:
+      application: {title: Application reference, type: string, minLength: 1, maxLength: 64}
+      version: {title: Submitted version, type: string, minLength: 1, maxLength: 64}
+      contentDigest:
+        title: Content fingerprint
+        type: string
+        pattern: '^sha256:[0-9a-f]{64}$'
+      activity: {title: Activity, type: string, minLength: 1, maxLength: 64}
+      location: {title: Location, type: string, minLength: 1, maxLength: 64}
+starts:
+  submitted:
+    label: Application submitted
+    source: permits
+    eventType: application-submitted-v1
+    dataSchema: urn:example:permits:application-submitted:v1
+    event:
+      type: object
+      required: [subject, data]
+      properties:
+        subject:
+          type: object
+          required: [recordReference]
+          properties:
+            recordReference: {title: Application reference, type: string, minLength: 1, maxLength: 64}
+        data:
+          type: object
+          required: [version, contentDigest, activity, location]
+          properties:
+            version: {title: Submitted version, type: string, minLength: 1, maxLength: 64}
+            contentDigest:
+              title: Content fingerprint
+              type: string
+              pattern: '^sha256:[0-9a-f]{64}$'
+            activity: {title: Activity, type: string, minLength: 1, maxLength: 64}
+            location: {title: Location, type: string, minLength: 1, maxLength: 64}
+    input:
+      type: fields
+      fields:
+        application: {type: input, path: /subject/recordReference}
+        version: {type: input, path: /data/version}
+        contentDigest: {type: input, path: /data/contentDigest}
+        activity: {type: input, path: /data/activity}
+        location: {type: input, path: /data/location}
+    produces: submitted-application
+operations:
+  request-decision:
+    uses: casework.submit-review-request/v1
+    connection: casework
+  read-fee:
+    uses: external.get/v1
+    connection: payments
+    path: applications/fee
+    responseSchema:
+      type: object
+      required: [status, body]
+      additionalProperties: false
+      properties:
+        status: {type: integer, const: 200}
+        body:
+          type: object
+          required: [application, state]
+          properties:
+            application: {type: string}
+            state: {type: string, enum: [paid, unpaid]}
+offers:
+  decision:
+    label: Request a decision on the application
+    kind: ask-for-decision
+    operation: request-decision
+    inputs: {application: submitted-application}
+    review:
+      text: Should this permit be granted?
+      show:
+        activity: {slot: application, field: activity}
+        location: {slot: application, field: location}
+      reference: {slot: application, field: application}
+      subject:
+        source: permits
+        type: permit-application
+        idFrom: {slot: application, field: application}
+        versionFrom: {slot: application, field: version}
+        digestFrom: {slot: application, field: contentDigest}
+      decisions:
+        approved: {label: Permit approved}
+        rejected: {label: Permit refused}
+        changes-requested: {label: Corrections requested}
+      offices:
+        central:
+          policy: {id: central-permit-decision, version: "1", digest: sha256:6f69cd555304acb8c59a59c21e9f17d930dc8f5436b19e49b393afb6437e9178}
+        coastal:
+          policy: {id: coastal-permit-decision, version: "1", digest: sha256:27c207da15ddf71d546e6f75953ac840540691d20915483dda94265218b5475f}
+  fee:
+    label: Check whether the fee is paid
+    kind: action
+    operation: read-fee
+    inputs: {application: submitted-application}
+    query:
+      application: {slot: application, field: application}
+    decision: /body/state

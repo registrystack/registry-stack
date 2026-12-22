@@ -1,0 +1,40 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/coordinator/fixture/fixture.v1.schema.json
+apiVersion: id.registrystack.org/formats/coordinator/fixture/v1
+kind: CoordinatorFixture
+id: adverse-laboratory
+admittedAt: "2026-10-14T00:00:00Z"
+input: {application: seed-21, revision: rev-3}
+replies: {}
+waits:
+  await-inspection:
+    type: observations
+    responses:
+      - status: 200
+        body: {application: seed-21, revision: rev-3, report: inspection, state: recorded, finding: satisfactory, visitRecorded: true}
+  await-assignment:
+    type: observations
+    responses:
+      - status: 200
+        body: {application: seed-21, revision: rev-3, report: assignment, state: recorded, finding: assigned, lot: lot-8, assignment: assignment-8, visit: visit-2}
+  await-laboratory:
+    type: observations
+    responses:
+      - status: 200
+        body: {application: seed-21, revision: rev-3, report: laboratory, lot: lot-8, assignment: assignment-8, visit: visit-2, state: recorded, finding: adverse, cleaning: passed, germination: failed}
+expect:
+  path:
+    - read-inspection
+    - await-inspection
+    - inspection-state
+    - inspection-finding
+    - read-assignment
+    - await-assignment
+    - assignment-state
+    - assignment-finding
+    - read-laboratory
+    - await-laboratory
+    - laboratory-state
+    - laboratory-finding
+    - stopped
+  state: completed
+  outcome: {type: named, value: stopped-before-decision}

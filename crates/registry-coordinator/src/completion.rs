@@ -24,14 +24,15 @@ use registry_review_protocol::ReviewCompletion;
 use uuid::Uuid;
 
 /// Interpret one bounded external observation using the pinned pure Transform.
-/// The original saved command is the only correlation input; mappings are not
-/// evaluated again while waiting. Invalid evidence remains a recovery hold.
+/// Correlate the saved command and any separately established source proof.
+/// Never rebuild the request or send private evidence back to the provider.
 pub(crate) fn interpret_poll(
     definition: &crate::definition::Definition,
     request: &crate::protocol::CallRequest,
     reference: &crate::definition::CompletionReference,
     response: serde_json::Value,
     synthetic: bool,
+    outputs: &std::collections::BTreeMap<String, serde_json::Value>,
 ) -> crate::protocol::CompletionObservation {
     use crate::{definition::CompletionKind, protocol::CompletionObservation};
     let hold = || CompletionObservation::Hold {
@@ -43,7 +44,7 @@ pub(crate) fn interpret_poll(
     let CompletionKind::BoundedPoll { interpret, .. } = &completion.kind else {
         return hold();
     };
-    let Some(crate::definition::Step::Call { call, .. }) =
+    let Some(crate::definition::Step::Call { call, next, .. }) =
         definition.workflow.steps.get(&reference.step)
     else {
         return hold();
@@ -63,10 +64,71 @@ pub(crate) fn interpret_poll(
             code: "completion-interpretation-failed".into(),
         };
     };
-    match value.get("state").and_then(serde_json::Value::as_str) {
+    let state = value.get("state").and_then(serde_json::Value::as_str);
+    // A private reference consumed by a later report must be the one
+    // returned by this source. An interpreter cannot substitute an older
+    // visit or create assignment proof that the source did not supply.
+    if state == Some("complete") {
+        for proof in definition
+            .workflow
+            .observation_checks
+            .values()
+            .flatten()
+            .filter(|proof| proof.producer == *next)
+        {
+            // An unassigned result has no references to retain. A consuming
+            // check below still requires both before accepting any finding.
+            let Some(retained) = value.pointer(&proof.output_path) else {
+                continue;
+            };
+            if retained.as_str().is_none_or(|v| v.trim().is_empty())
+                || response.pointer(&proof.response_path) != Some(retained)
+            {
+                return hold();
+            }
+        }
+    }
+    if let Some(checks) = definition.workflow.observation_checks.get(&reference.step) {
+        // Only pinned reports have private checks. Their source must also
+        // echo the four public selectors, independently of the local Transform.
+        if !checks.is_empty() {
+            let Some(query) = request
+                .input
+                .get("query")
+                .and_then(serde_json::Value::as_object)
+            else {
+                return hold();
+            };
+            if query.len() != 4
+                || query.iter().any(|(key, expected)| {
+                    !expected.is_string() || response["body"].get(key) != Some(expected)
+                })
+            {
+                return hold();
+            }
+        }
+        for check in checks {
+            let observed = response.pointer(&check.response_path);
+            // Pending and refused reports may omit private references. No
+            // state may assert a conflicting one, including the final read.
+            if observed.is_none() && state != Some("complete") {
+                continue;
+            }
+            let Some(expected) = outputs
+                .get(&check.producer)
+                .and_then(|source| source.pointer(&check.output_path))
+                .and_then(serde_json::Value::as_str)
+                .filter(|v| !v.is_empty())
+            else {
+                return hold();
+            };
+            if observed.and_then(serde_json::Value::as_str) != Some(expected) {
+                return hold();
+            }
+        }
+    }
+    match state {
         Some("pending") => CompletionObservation::Pending { retry_after: None },
-        // The Transform's complete interpretation envelope has been checked.
-        // The worker or scenario checks the cached terminal contract once.
         Some("complete" | "refused") => CompletionObservation::Settled(value),
         _ => hold(),
     }
@@ -78,8 +140,9 @@ const MAXIMUM_BODY_BYTES: usize = 2048;
 /// The oldest completion still accepted: Casework retries a delivery for at
 /// most this long.
 const OLDEST_COMPLETION_DAYS: i64 = 365;
-/// The clock difference tolerated for a completion stamped in the future.
-const FUTURE_COMPLETION_MINUTES: i64 = 5;
+/// The clock difference tolerated for a time another product stamps in the
+/// future.
+pub(crate) const FUTURE_COMPLETION_MINUTES: i64 = 5;
 
 /// Accept one completion event. Every authentic, well-formed event answers 204
 /// whether or not a step waits on its request, so the answer never reveals

@@ -1,0 +1,236 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:rs="https://id.registrystack.org/formats/coordinator/procedure/v1" xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:di="http://www.omg.org/spec/DD/20100524/DI" xmlns:dc="http://www.omg.org/spec/DD/20100524/DC" targetNamespace="https://id.registrystack.org/formats/coordinator/procedure/v1">
+  <bpmn:message id="request-review.result" name="Permit review result"/>
+  <bpmn:process id="Procedure" isExecutable="true">
+    <bpmn:startEvent id="Start"><bpmn:outgoing>Flow_1</bpmn:outgoing></bpmn:startEvent>
+    <bpmn:serviceTask id="read-application" name="Find the permit application" rs:responsible="Permit register" rs:confirms="Current application and version"><bpmn:incoming>Flow_1</bpmn:incoming><bpmn:outgoing>Flow_2</bpmn:outgoing></bpmn:serviceTask>
+    <bpmn:exclusiveGateway id="check-submitted" name="Has the application been submitted?"><bpmn:incoming>Flow_2</bpmn:incoming><bpmn:outgoing>Flow_3</bpmn:outgoing><bpmn:outgoing>Flow_4</bpmn:outgoing></bpmn:exclusiveGateway>
+    <bpmn:serviceTask id="digest" name="Identify the version the officer will see" rs:responsible="Application service" rs:confirms="A digest of the submitted content"><bpmn:incoming>Flow_3</bpmn:incoming><bpmn:outgoing>Flow_5</bpmn:outgoing></bpmn:serviceTask>
+    <bpmn:serviceTask id="request-review" name="Decide on the permit" rs:responsible="Permits officer" rs:confirms="Casework records a decision for this application version" rs:subject="The submitted permit application and its revision" rs:disclosure="The officer sees the activity and site to assess this application." rs:requires="The permit policy requires a reason for refusal."><bpmn:incoming>Flow_5</bpmn:incoming><bpmn:outgoing>Flow_6</bpmn:outgoing></bpmn:serviceTask>
+    <bpmn:boundaryEvent id="Boundary_5" attachedToRef="await-review" cancelActivity="true"><bpmn:outgoing>Flow_7</bpmn:outgoing><bpmn:timerEventDefinition><bpmn:timeDuration>P14D</bpmn:timeDuration></bpmn:timerEventDefinition></bpmn:boundaryEvent>
+    <bpmn:subProcess id="await-review" name="Receive the decision" rs:responsible="Casework" rs:confirms="A matching review result"><bpmn:incoming>Flow_6</bpmn:incoming><bpmn:outgoing>Flow_8</bpmn:outgoing>
+      <bpmn:startEvent id="Begin_await-review"><bpmn:outgoing>Listen_await-review</bpmn:outgoing></bpmn:startEvent>
+      <bpmn:intermediateCatchEvent id="Receive_await-review"><bpmn:incoming>Listen_await-review</bpmn:incoming><bpmn:outgoing>Return_await-review</bpmn:outgoing><bpmn:messageEventDefinition messageRef="request-review.result"/></bpmn:intermediateCatchEvent>
+      <bpmn:endEvent id="End_await-review"><bpmn:incoming>Return_await-review</bpmn:incoming></bpmn:endEvent>
+      <bpmn:sequenceFlow id="Listen_await-review" sourceRef="Begin_await-review" targetRef="Receive_await-review"/>
+      <bpmn:sequenceFlow id="Return_await-review" sourceRef="Receive_await-review" targetRef="End_await-review"/>
+    </bpmn:subProcess>
+    <bpmn:boundaryEvent id="Reminder" attachedToRef="await-review" cancelActivity="false">
+      <bpmn:outgoing>Check</bpmn:outgoing>
+      <bpmn:timerEventDefinition><bpmn:timeDuration>P7D</bpmn:timeDuration></bpmn:timerEventDefinition>
+    </bpmn:boundaryEvent>
+    <bpmn:exclusiveGateway id="review-pending" name="Is the review still pending?">
+      <bpmn:incoming>Check</bpmn:incoming>
+      <bpmn:outgoing>Pending</bpmn:outgoing>
+      <bpmn:outgoing>Settled</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:serviceTask id="remind-office" name="Ask the permits office to check current reviews" rs:responsible="Messaging" rs:disclosure="The office receives no applicant details or case identifier.">
+      <bpmn:incoming>Pending</bpmn:incoming>
+      <bpmn:outgoing>After_notice</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:endEvent id="Reminder_end" name="Reminder check finished">
+      <bpmn:incoming>Settled</bpmn:incoming>
+      <bpmn:incoming>After_notice</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:sequenceFlow id="Check" sourceRef="Reminder" targetRef="review-pending"/>
+    <bpmn:sequenceFlow id="Pending" name="pending" sourceRef="review-pending" targetRef="remind-office"><bpmn:conditionExpression>pending</bpmn:conditionExpression></bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Settled" name="settled" sourceRef="review-pending" targetRef="Reminder_end"><bpmn:conditionExpression>settled</bpmn:conditionExpression></bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="After_notice" sourceRef="remind-office" targetRef="Reminder_end"/>
+    <bpmn:exclusiveGateway id="decide" name="Follow the recorded decision" rs:policy="Permit review" rs:choices="approved rejected"><bpmn:incoming>Flow_8</bpmn:incoming><bpmn:outgoing>Flow_9</bpmn:outgoing><bpmn:outgoing>Flow_10</bpmn:outgoing><bpmn:outgoing>Flow_11</bpmn:outgoing><bpmn:outgoing>Flow_12</bpmn:outgoing><bpmn:outgoing>Flow_13</bpmn:outgoing><bpmn:outgoing>Flow_14</bpmn:outgoing></bpmn:exclusiveGateway>
+    <bpmn:serviceTask id="assess" name="Recommend conditions for an approved permit" rs:responsible="Assessment service" rs:confirms="Advice on conditions" rs:guidance="This advice cannot change the officer’s decision."><bpmn:incoming>Flow_9</bpmn:incoming><bpmn:outgoing>Flow_15</bpmn:outgoing></bpmn:serviceTask>
+    <bpmn:serviceTask id="approve" name="Record the approval" rs:responsible="Permit register" rs:confirms="The register confirms the approval"><bpmn:incoming>Flow_15</bpmn:incoming><bpmn:outgoing>Flow_16</bpmn:outgoing></bpmn:serviceTask>
+    <bpmn:serviceTask id="refuse" name="Record the refusal" rs:responsible="Permit register" rs:confirms="The register confirms the refusal"><bpmn:incoming>Flow_10</bpmn:incoming><bpmn:outgoing>Flow_17</bpmn:outgoing></bpmn:serviceTask>
+    <bpmn:endEvent id="approved" name="Approval recorded"><bpmn:incoming>Flow_16</bpmn:incoming></bpmn:endEvent>
+    <bpmn:endEvent id="refused" name="Refusal recorded"><bpmn:incoming>Flow_17</bpmn:incoming></bpmn:endEvent>
+    <bpmn:endEvent id="not-submitted" name="Application was not submitted"><bpmn:incoming>Flow_4</bpmn:incoming></bpmn:endEvent>
+    <bpmn:endEvent id="not-decided" name="Closed without a decision"><bpmn:incoming>Flow_11</bpmn:incoming><bpmn:incoming>Flow_12</bpmn:incoming><bpmn:incoming>Flow_13</bpmn:incoming><bpmn:incoming>Flow_14</bpmn:incoming></bpmn:endEvent>
+    <bpmn:endEvent id="review-timed-out" name="Stopped waiting for a decision"><bpmn:incoming>Flow_7</bpmn:incoming></bpmn:endEvent>
+    <bpmn:sequenceFlow id="Flow_1" sourceRef="Start" targetRef="read-application"/>
+    <bpmn:sequenceFlow id="Flow_2" sourceRef="read-application" targetRef="check-submitted"/>
+    <bpmn:sequenceFlow id="Flow_3" name="submitted" sourceRef="check-submitted" targetRef="digest"><bpmn:conditionExpression>submitted</bpmn:conditionExpression></bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_4" name="not-submitted" sourceRef="check-submitted" targetRef="not-submitted"><bpmn:conditionExpression>not-submitted</bpmn:conditionExpression></bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_5" sourceRef="digest" targetRef="request-review"/>
+    <bpmn:sequenceFlow id="Flow_6" sourceRef="request-review" targetRef="await-review"/>
+    <bpmn:sequenceFlow id="Flow_7" sourceRef="Boundary_5" targetRef="review-timed-out"/>
+    <bpmn:sequenceFlow id="Flow_8" sourceRef="await-review" targetRef="decide"/>
+    <bpmn:sequenceFlow id="Flow_9" name="approved" sourceRef="decide" targetRef="assess"><bpmn:conditionExpression>approved</bpmn:conditionExpression></bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_10" name="rejected" sourceRef="decide" targetRef="refuse"><bpmn:conditionExpression>rejected</bpmn:conditionExpression></bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_11" name="changes-requested" sourceRef="decide" targetRef="not-decided"><bpmn:conditionExpression>changes-requested</bpmn:conditionExpression></bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_12" name="answered" sourceRef="decide" targetRef="not-decided"><bpmn:conditionExpression>answered</bpmn:conditionExpression></bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_13" name="cancelled" sourceRef="decide" targetRef="not-decided"><bpmn:conditionExpression>cancelled</bpmn:conditionExpression></bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_14" name="superseded" sourceRef="decide" targetRef="not-decided"><bpmn:conditionExpression>superseded</bpmn:conditionExpression></bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_15" sourceRef="assess" targetRef="approve"/>
+    <bpmn:sequenceFlow id="Flow_16" sourceRef="approve" targetRef="approved"/>
+    <bpmn:sequenceFlow id="Flow_17" sourceRef="refuse" targetRef="refused"/>
+  </bpmn:process>
+  <bpmndi:BPMNDiagram id="BPMNDiagram_Procedure">
+    <bpmndi:BPMNPlane id="BPMNPlane_Procedure" bpmnElement="Procedure">
+      <bpmndi:BPMNShape id="Start_di" bpmnElement="Start">
+        <dc:Bounds x="57" y="52" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="read-application_di" bpmnElement="read-application">
+        <dc:Bounds x="175" y="30" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="check-submitted_di" bpmnElement="check-submitted" isMarkerVisible="true">
+        <dc:Bounds x="350" y="45" width="50" height="50" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="digest_di" bpmnElement="digest">
+        <dc:Bounds x="475" y="30" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="request-review_di" bpmnElement="request-review">
+        <dc:Bounds x="625" y="30" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="await-review_di" bpmnElement="await-review">
+        <dc:Bounds x="775" y="30" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Boundary_5_di" bpmnElement="Boundary_5">
+        <dc:Bounds x="807" y="92" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Reminder_di" bpmnElement="Reminder">
+        <dc:Bounds x="765" y="92" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="review-pending_di" bpmnElement="review-pending" isMarkerVisible="true">
+        <dc:Bounds x="758" y="325" width="50" height="50" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="remind-office_di" bpmnElement="remind-office">
+        <dc:Bounds x="860" y="310" width="120" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Reminder_end_di" bpmnElement="Reminder_end">
+        <dc:Bounds x="902" y="452" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="decide_di" bpmnElement="decide" isMarkerVisible="true">
+        <dc:Bounds x="950" y="45" width="50" height="50" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="assess_di" bpmnElement="assess">
+        <dc:Bounds x="1075" y="30" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="approve_di" bpmnElement="approve">
+        <dc:Bounds x="1225" y="30" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="approved_di" bpmnElement="approved">
+        <dc:Bounds x="1407" y="52" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="not-submitted_di" bpmnElement="not-submitted">
+        <dc:Bounds x="507" y="192" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="review-timed-out_di" bpmnElement="review-timed-out">
+        <dc:Bounds x="957" y="192" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="refuse_di" bpmnElement="refuse">
+        <dc:Bounds x="1075" y="170" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="refused_di" bpmnElement="refused">
+        <dc:Bounds x="1257" y="192" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="not-decided_di" bpmnElement="not-decided">
+        <dc:Bounds x="1307" y="352" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="Check_di" bpmnElement="Check">
+        <di:waypoint x="783" y="128" />
+        <di:waypoint x="783" y="325" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Pending_di" bpmnElement="Pending">
+        <di:waypoint x="808" y="350" />
+        <di:waypoint x="860" y="350" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Settled_di" bpmnElement="Settled">
+        <di:waypoint x="783" y="375" />
+        <di:waypoint x="783" y="470" />
+        <di:waypoint x="902" y="470" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="After_notice_di" bpmnElement="After_notice">
+        <di:waypoint x="920" y="390" />
+        <di:waypoint x="920" y="452" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_1_di" bpmnElement="Flow_1">
+        <di:waypoint x="93" y="70" />
+        <di:waypoint x="175" y="70" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_2_di" bpmnElement="Flow_2">
+        <di:waypoint x="275" y="70" />
+        <di:waypoint x="350" y="70" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_3_di" bpmnElement="Flow_3">
+        <di:waypoint x="400" y="70" />
+        <di:waypoint x="475" y="70" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_4_di" bpmnElement="Flow_4">
+        <di:waypoint x="375" y="95" />
+        <di:waypoint x="375" y="210" />
+        <di:waypoint x="507" y="210" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_5_di" bpmnElement="Flow_5">
+        <di:waypoint x="575" y="70" />
+        <di:waypoint x="625" y="70" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_6_di" bpmnElement="Flow_6">
+        <di:waypoint x="725" y="70" />
+        <di:waypoint x="775" y="70" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_8_di" bpmnElement="Flow_8">
+        <di:waypoint x="875" y="70" />
+        <di:waypoint x="950" y="70" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_7_di" bpmnElement="Flow_7">
+        <di:waypoint x="825" y="128" />
+        <di:waypoint x="825" y="210" />
+        <di:waypoint x="957" y="210" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_9_di" bpmnElement="Flow_9">
+        <di:waypoint x="1000" y="70" />
+        <di:waypoint x="1075" y="70" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_10_di" bpmnElement="Flow_10">
+        <di:waypoint x="996" y="74" />
+        <di:waypoint x="1050" y="132" />
+        <di:waypoint x="1050" y="210" />
+        <di:waypoint x="1075" y="210" />
+        <bpmndi:BPMNLabel><dc:Bounds x="1060" y="138" width="60" height="16" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_11_di" bpmnElement="Flow_11">
+        <di:waypoint x="991" y="79" />
+        <di:waypoint x="1039" y="142" />
+        <di:waypoint x="1039" y="295" />
+        <di:waypoint x="1242" y="295" />
+        <di:waypoint x="1316" y="355" />
+        <bpmndi:BPMNLabel><dc:Bounds x="1067" y="276" width="120" height="16" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_12_di" bpmnElement="Flow_12">
+        <di:waypoint x="986" y="84" />
+        <di:waypoint x="1024" y="156" />
+        <di:waypoint x="1024" y="345" />
+        <di:waypoint x="1242" y="345" />
+        <di:waypoint x="1308" y="364" />
+        <bpmndi:BPMNLabel><dc:Bounds x="1067" y="326" width="120" height="16" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_13_di" bpmnElement="Flow_13">
+        <di:waypoint x="981" y="89" />
+        <di:waypoint x="1009" y="170" />
+        <di:waypoint x="1009" y="395" />
+        <di:waypoint x="1242" y="395" />
+        <di:waypoint x="1308" y="376" />
+        <bpmndi:BPMNLabel><dc:Bounds x="1067" y="376" width="120" height="16" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_14_di" bpmnElement="Flow_14">
+        <di:waypoint x="976" y="94" />
+        <di:waypoint x="994" y="184" />
+        <di:waypoint x="994" y="445" />
+        <di:waypoint x="1242" y="445" />
+        <di:waypoint x="1316" y="385" />
+        <bpmndi:BPMNLabel><dc:Bounds x="1067" y="426" width="120" height="16" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_15_di" bpmnElement="Flow_15">
+        <di:waypoint x="1175" y="70" />
+        <di:waypoint x="1225" y="70" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_16_di" bpmnElement="Flow_16">
+        <di:waypoint x="1325" y="70" />
+        <di:waypoint x="1407" y="70" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_17_di" bpmnElement="Flow_17">
+        <di:waypoint x="1175" y="210" />
+        <di:waypoint x="1257" y="210" />
+      </bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+</bpmn:definitions>

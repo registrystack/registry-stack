@@ -1,0 +1,18 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/coordinator/fixture/fixture.v1.schema.json
+apiVersion: id.registrystack.org/formats/coordinator/fixture/v1
+kind: CoordinatorFixture
+id: no-read-permission
+admittedAt: 2026-12-01T09:00:00Z
+input:
+  applicationId: 00000000-0000-4000-8000-000000000001
+replies:
+  read-application:
+    - type: refused
+      code: product-forbidden
+expect:
+  path:
+    - read-application
+  state: refused
+  followUp: permits
+  outcome:
+    type: none

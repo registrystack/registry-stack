@@ -1,0 +1,238 @@
+apiVersion: id.registrystack.org/formats/coordinator/service/v1
+kind: CoordinatorService
+types:
+  application-reference:
+    type: object
+    additionalProperties: false
+    required: [application]
+    properties:
+      application: {title: Application reference, type: string, minLength: 1, maxLength: 64}
+  pupil-reference:
+    type: object
+    additionalProperties: false
+    required: [pupil]
+    properties:
+      pupil: {type: string, minLength: 1, maxLength: 64}
+  journey-selection:
+    title: Selected journey
+    type: object
+    additionalProperties: false
+    required: [route, stop, planRevision, planDigest]
+    properties:
+      route: {title: Route, type: string, minLength: 1, maxLength: 64}
+      stop: {title: Stop, type: string, minLength: 1, maxLength: 64}
+      planRevision: {title: Plan revision, type: string, minLength: 1, maxLength: 64}
+      planDigest:
+        title: Plan fingerprint
+        type: string
+        pattern: '^sha256:[0-9a-f]{64}$'
+        examples: ['sha256:0000000000000000000000000000000000000000000000000000000000000001']
+  access-opinion:
+    title: Accessibility opinion
+    type: object
+    additionalProperties: false
+    required: [arrangement]
+    properties:
+      arrangement: {title: Recommended arrangement, type: string, enum: [boarding-ramp, escort]}
+starts:
+  submitted:
+    label: Application submitted
+    source: district
+    eventType: application-submitted-v1
+    dataSchema: urn:example:district:application-submitted:v1
+    event:
+      type: object
+      required: [subject, data]
+      properties:
+        data: {type: object, additionalProperties: false}
+        subject:
+          type: object
+          required: [recordReference]
+          properties:
+            recordReference: {title: Application reference, type: string, minLength: 1, maxLength: 64}
+    input:
+      type: fields
+      fields:
+        application: {type: input, path: /subject/recordReference}
+    produces: application-reference
+  received:
+    label: Application received
+    source: district
+    eventType: application-received-v1
+    dataSchema: urn:example:district:application-received:v1
+    event:
+      type: object
+      required: [data]
+      properties:
+        data:
+          type: object
+          additionalProperties: false
+          required: [newApplication]
+          properties:
+            newApplication: {title: Application reference, type: string, minLength: 1, maxLength: 64}
+    input:
+      type: fields
+      fields:
+        application: {type: input, path: /data/newApplication}
+    produces: application-reference
+  registered:
+    label: Pupil registered
+    source: school
+    eventType: pupil-registered-v1
+    dataSchema: urn:example:school:pupil-registered:v1
+    event:
+      type: object
+      required: [subject]
+      properties:
+        subject:
+          type: object
+          required: [recordReference]
+          properties:
+            recordReference: {type: string, minLength: 1, maxLength: 64}
+    input:
+      type: fields
+      fields:
+        pupil: {type: input, path: /subject/recordReference}
+    produces: pupil-reference
+operations:
+  read-selection:
+    uses: external.get/v1
+    connection: district
+    path: applications/selection
+    responseSchema:
+      type: object
+      required: [status, body]
+      additionalProperties: false
+      properties:
+        status: {type: integer, const: 200}
+        body:
+          type: object
+          required: [state, application]
+          if: {properties: {state: {const: selected}}}
+          then: {required: [journey]}
+          properties:
+            application: {type: string, minLength: 1, maxLength: 64}
+            state: {type: string, enum: [selected, incomplete]}
+            journey:
+              title: Selected journey
+              type: object
+              additionalProperties: false
+              required: [route, stop, planRevision, planDigest]
+              properties:
+                route: {title: Route, type: string, minLength: 1, maxLength: 64}
+                stop: {title: Stop, type: string, minLength: 1, maxLength: 64}
+                planRevision: {title: Plan revision, type: string, minLength: 1, maxLength: 64}
+                planDigest:
+                  title: Plan fingerprint
+                  type: string
+                  pattern: '^sha256:[0-9a-f]{64}$'
+                  examples: ['sha256:0000000000000000000000000000000000000000000000000000000000000001']
+  read-assessment:
+    uses: external.get/v1
+    connection: authority
+    path: stops/assessment
+    responseSchema:
+      type: object
+      required: [status, body]
+      additionalProperties: false
+      properties:
+        status: {type: integer, const: 200}
+        body:
+          type: object
+          required: [finding, route, stop, planRevision]
+          properties:
+            route: {type: string}
+            stop: {type: string}
+            planRevision: {type: string}
+            finding: {type: string, enum: [served, conditional, unserved, withheld, pending]}
+    completions:
+      report:
+        type: bounded-poll
+        intervalSeconds: 21600
+        pendingResult: pending
+  ask-office:
+    uses: casework.submit-review-request/v1
+    connection: casework
+  read-arrangements:
+    uses: external.get/v1
+    connection: transport
+    path: journeys/arrangements
+    responseSchema:
+      type: object
+      required: [status, body]
+      additionalProperties: false
+      properties:
+        status: {type: integer, const: 200}
+        body:
+          type: object
+          required: [state, route, stop, planRevision, arrangement]
+          properties:
+            route: {type: string}
+            stop: {type: string}
+            planRevision: {type: string}
+            arrangement: {type: string}
+            state: {type: string, enum: [arranged, refused]}
+offers:
+  selection:
+    label: Find the selected journey
+    kind: action
+    operation: read-selection
+    inputs: {request: application-reference}
+    query:
+      application: {slot: request, field: application}
+    decision: /body/state
+    expose:
+      onExit: selected
+      path: /body/journey
+      produces: journey-selection
+  assessment:
+    label: Check whether the stop is served
+    kind: check-report
+    operation: read-assessment
+    decision: /body/finding
+    inputs: {selection: journey-selection}
+    query:
+      route: {slot: selection, field: route}
+      stop: {slot: selection, field: stop}
+      planRevision: {slot: selection, field: planRevision}
+  opinion:
+    label: Ask an accessibility office
+    kind: ask-for-answer
+    operation: ask-office
+    inputs: {request: application-reference, selection: journey-selection}
+    question:
+      text: Which arrangement does the pupil need at this stop?
+      show:
+        route: {slot: selection, field: route}
+        stop: {slot: selection, field: stop}
+        planRevision: {slot: selection, field: planRevision}
+      reference: {slot: request, field: application}
+      subject:
+        source: district
+        type: journey-plan
+        idFrom: {slot: request, field: application}
+        versionFrom: {slot: selection, field: planRevision}
+        digestFrom: {slot: selection, field: planDigest}
+      answers:
+        approved: {label: Approved}
+        not-suitable: {label: Not suitable}
+      offices:
+        accessibility:
+          policy: {id: accessibility-opinion, version: "1", digest: sha256:a5fc0b3508884fc3c714045da0200db8360f3da63ff9c139e0a63ea58c19badf}
+        regional-access:
+          policy: {id: regional-access-opinion, version: "1", digest: sha256:72d6cef9b5e42d89e8470059a701fae085e8f553a9c612d2c8b12b2018ac7587}
+    expose:
+      onExit: approved
+      path: /result
+      produces: access-opinion
+  arrangements:
+    label: Check access arrangements
+    kind: action
+    operation: read-arrangements
+    inputs: {opinion: access-opinion, selection: journey-selection}
+    query:
+      arrangement: {slot: opinion, field: arrangement}
+      route: {slot: selection, field: route}
+      stop: {slot: selection, field: stop}
+      planRevision: {slot: selection, field: planRevision}
+    decision: /body/state

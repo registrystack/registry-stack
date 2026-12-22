@@ -1,0 +1,2187 @@
+// SPDX-License-Identifier: Apache-2.0
+//! A non-executable working copy. The temporary edit list is never stored.
+//! Edges live only in BPMN. Reopen joins them to the typed YAML bindings.
+mod candidate;
+mod cautions;
+mod checked;
+mod corrections;
+pub(in crate::authoring) use checked::Authoring;
+mod diagram;
+mod examples;
+pub(crate) use examples::owner_pointer;
+mod exchange;
+mod joins;
+mod located;
+mod rehearsal;
+pub(super) mod share;
+pub(super) mod titles;
+use super::super::procedure::{seconds, Timeout};
+use super::{
+    packs::{Installation, Release},
+    question::{Purpose, CHANGES_REQUESTED_EXIT},
+    record_read::NEXT_EXIT,
+    suppliers::Facts,
+    valid_line, Fact, InstalledOffer, Mode, Start, PENDING_EXIT,
+};
+use crate::{definition::Confirmation, CoordinatorError, Result};
+use corrections::Correction;
+use located::{listed, misplaced, named};
+use registry_platform_yaml::{
+    ApiVersion, DisplayText, Document, EnvelopeRule, Expect, FormatSpec, LocalId, Reader,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
+use titles::Titles;
+
+/// Exit opened when a changes-requested correction wait expires without a
+/// timely submitted revision.
+pub(super) const CORRECTION_OVERDUE_EXIT: &str = "correction-overdue";
+
+pub(super) type Starts<'a> = BTreeMap<String, (&'a String, &'a Start)>;
+pub(super) type Offers<'a> = BTreeMap<String, InstalledOffer<'a>>;
+type Files = BTreeMap<String, String>;
+
+const DRAFT_VERSION: &str = "id.registrystack.org/formats/coordinator/draft/v1";
+pub(in crate::authoring) const DRAFT_FORMAT: FormatSpec<'static> = FormatSpec {
+    kind: "CoordinatorDraft",
+    envelope: EnvelopeRule::ApiVersionKind {
+        api_versions: &[ApiVersion::current(DRAFT_VERSION)],
+        retired_api_versions: &[],
+    },
+    removed_keys: &[],
+};
+
+#[derive(Debug, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Choices {
+    start: Option<String>,
+    placements: Vec<Placement>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    examples: Vec<examples::Example>,
+    #[serde(rename = "limitSeconds", skip_serializing_if = "Option::is_none")]
+    limit_seconds: Option<Timeout>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    endings: Vec<Ending>,
+    #[serde(rename = "deadlineFollowUp", skip_serializing_if = "Option::is_none")]
+    deadline_follow_up: Option<Duty>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    joins: Vec<joins::Join>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Ending {
+    id: String,
+    from: String,
+    exit: String,
+    label: DisplayText,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    follow_up: Option<Duty>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Duty {
+    office: LocalId,
+    work: DisplayText,
+    /// Close the work only on the answer of the service that issued a receipt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    confirmation: Option<Confirmation>,
+}
+
+impl Duty {
+    // The service answers for one accepted receipt. Every route into the ending
+    // must have passed the call that returned it, or the work could never close.
+    fn check_receipt(
+        &self,
+        path: &str,
+        passed: &BTreeMap<&str, &str>,
+        choices: &Choices,
+        offers: &Offers,
+    ) -> Result<()> {
+        let Some(confirmation) = &self.confirmation else {
+            return Ok(());
+        };
+        let step = confirmation.receipt.as_str();
+        let issued = passed.get(step).copied() == Some(NEXT_EXIT)
+            && choices
+                .placements
+                .iter()
+                .any(|p| p.id == step && offers[p.selected()].after().is_some());
+        if !issued {
+            return Err(misplaced(
+                format!("{path}/confirmation/receipt"),
+                "No accepted receipt is certain to exist when this ending is reached.",
+                "Set confirmation.receipt to a service function that follows a disposition and was accepted on every route to this ending.",
+            ));
+        }
+        Ok(())
+    }
+
+    fn declare(
+        &self,
+        (path, owner): (&str, &str),
+        workflow: &mut Value,
+        installation: &Installation,
+    ) -> Result<()> {
+        let prepared = &installation.work_lists;
+        let list = prepared.get(&self.office).ok_or_else(|| {
+            misplaced(
+                format!("{path}/office"),
+                format!("The office of {owner} is not prepared for this project."),
+                format!(
+                    "Choose one of {}, or add the office to workLists in dependencies.yaml.",
+                    listed(prepared.keys().map(|id| located::office(id, prepared)))
+                ),
+            )
+        })?;
+        if !valid_line(&self.work) {
+            return Err(misplaced(
+                format!("{path}/work"),
+                format!("The outstanding work of {owner} is not one nonblank line of at most 512 bytes."),
+                "Describe the work in one short line.",
+            ));
+        }
+        workflow["workLists"][self.office.as_str()] = json!({"label":list.label});
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Placement {
+    id: String,
+    offer: String,
+    /// The owner's own name. Its only saved copy is the task in the diagram.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    label: Option<DisplayText>,
+    #[serde(rename = "copiedFrom", skip_serializing_if = "Option::is_none")]
+    copied_from: Option<Origin>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    provider: Option<String>,
+    from: String,
+    exit: String,
+    /// The office chosen for a question or a decision.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    office: Option<LocalId>,
+    #[serde(rename = "waitSeconds", skip_serializing_if = "Option::is_none")]
+    wait_seconds: Option<Timeout>,
+    /// Elapsed time from entering this decision wait. The notice comes from its office.
+    #[serde(
+        rename = "reminderAfterSeconds",
+        skip_serializing_if = "Option::is_none"
+    )]
+    reminder_after_seconds: Option<Timeout>,
+    /// Elapsed time after changes-requested to wait for a later submitted
+    /// revision of the reviewed BReg record before routing to correction-overdue.
+    #[serde(
+        rename = "correctionWaitSeconds",
+        skip_serializing_if = "Option::is_none"
+    )]
+    correction_wait_seconds: Option<Timeout>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sources: Option<Vec<SourceChoice>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rule: Option<Vec<super::classification::Row>>,
+}
+
+/// The original release step. The local procedure owns its current routes and policy.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+struct Origin {
+    /// Local alias of the reviewed activity release.
+    activity: LocalId,
+    /// Step identifier within that release, independent of this procedure's identifiers.
+    step: LocalId,
+}
+
+impl Placement {
+    // Input roles stay scoped to the original service. Only the interpretation
+    // of the provider's reply can change for an individual placement.
+    fn selected(&self) -> &str {
+        self.provider.as_deref().unwrap_or(&self.offer)
+    }
+}
+
+fn alternative(
+    id: &str,
+    installed: &InstalledOffer,
+    other: &str,
+    proposed: &InstalledOffer,
+) -> bool {
+    id != other
+        && id.split_once('.').map(|(_, name)| name) == other.split_once('.').map(|(_, name)| name)
+        && installed.compatible(proposed)
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+struct SourceChoice {
+    /// The pack that supplies the information, when it is not the activity's own.
+    // The published schema leaves this out while no installed activity can
+    // take information from another pack.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    pack: Option<String>,
+    /// Required information supplied as one record to this activity.
+    role: LocalId,
+    /// Identifier of the selected earlier activity or the start.
+    from: String,
+}
+
+impl SourceChoice {
+    fn fact<'s>(&'s self, own: &'s str) -> Fact<'s> {
+        (self.pack.as_deref().unwrap_or(own), &self.role)
+    }
+}
+
+fn refusal(message: &'static str) -> CoordinatorError {
+    CoordinatorError::new("procedure.draft", message).suggest(
+        "Check the selected installation and repair the unfinished procedure before continuing.",
+    )
+}
+
+fn stored(project: &Release, root: &Path, checked: bool) -> Result<Option<Files>> {
+    match root.join("draft").symlink_metadata() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Ok(metadata) if metadata.is_dir() => (),
+        _ => return Err(refusal("The draft must be a local directory.")),
+    }
+    let draft = project.child("draft")?;
+    if checked && draft.exact_files([]).is_ok() {
+        return Ok(None);
+    }
+    let names = ["workflow.yaml", "procedure.bpmn"];
+    draft
+        .exact_files(names)
+        .map_err(|_| refusal("A draft requires exactly its workflow and its diagram."))?;
+    names
+        .into_iter()
+        .map(|name| {
+            Ok((
+                name.to_owned(),
+                String::from_utf8(draft.read_bytes(name)?)
+                    .map_err(|_| refusal("The draft files must contain UTF-8 text."))?,
+            ))
+        })
+        .collect::<Result<_>>()
+        .map(Some)
+}
+
+fn reopen(files: &Files) -> Result<Choices> {
+    let doc = draft_document("draft/workflow.yaml", &files["workflow.yaml"])?;
+    decode_choices(&doc, &files["procedure.bpmn"])
+}
+
+// Check the two saved references before trying to resolve any offers.
+// Otherwise a changed installation can look like a mistake in the route.
+fn resume(
+    files: &Files,
+    base: Option<&checked::Base>,
+    installation: &Installation,
+    offers: &Offers,
+) -> Result<Choices> {
+    let path = "draft/workflow.yaml";
+    let doc = draft_document(path, &files["workflow.yaml"])?;
+    let previous: String = doc
+        .decode_at("/draft/base")
+        .map_err(CoordinatorError::from_report)?;
+    if previous != base.map_or("empty", |b| b.digest.as_str()) {
+        return Err(CoordinatorError::new("procedure.draft",
+            "The saved draft and the current checked procedure refer to different versions.")
+            .at(path, "/draft/base")
+            .suggest("Keep both versions. Reopen a copy of the draft with the checked files it was based on, then compare your changes with the current procedure."));
+    }
+    let dependencies: String = doc
+        .decode_at("/draft/dependencies")
+        .map_err(CoordinatorError::from_report)?;
+    if dependencies != installation.digest {
+        return Err(CoordinatorError::new("procedure.draft",
+            "The saved draft refers to a different installation.")
+            .at(path, "/draft/dependencies")
+            .suggest("Keep both versions. Reopen a copy with the reviewed dependencies.yaml and packs used when saving the draft."));
+    }
+    let diagram = &files["procedure.bpmn"];
+    let mut choices = decode_choices(&doc, diagram)?;
+    diagram::name(&mut choices, diagram, offers)?;
+    Ok(choices)
+}
+
+fn draft_document(path: &str, source: &str) -> Result<Document> {
+    Reader::new(path)
+        .with_hook(&mut registry_platform_config::AuthoredExpressions)
+        .read(source.as_bytes(), &Expect::one(&DRAFT_FORMAT))
+        .map_err(CoordinatorError::from_report)
+}
+
+fn decode_choices(doc: &Document, diagram: &str) -> Result<Choices> {
+    #[derive(Deserialize)]
+    #[serde(remote = "Self", rename_all = "kebab-case", deny_unknown_fields)]
+    enum Binding {
+        Call {
+            offer: String,
+            #[serde(rename = "copiedFrom")]
+            copied_from: Option<Origin>,
+            provider: Option<String>,
+            office: Option<LocalId>,
+            #[serde(rename = "ifUnchanged")]
+            _if_unchanged: Option<LocalId>,
+            #[serde(rename = "input")]
+            _input: Option<super::AuthoredMapping>,
+            sources: Option<Vec<SourceChoice>>,
+            rule: Option<Vec<super::classification::Row>>,
+        },
+        Finish {
+            #[serde(rename = "outcome")]
+            _outcome: LocalId,
+            #[serde(rename = "followUp")]
+            follow_up: Option<Duty>,
+        },
+    }
+    registry_platform_yaml::tagged_union!(Binding);
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Workflow {
+        start: Option<String>,
+        bindings: BTreeMap<String, Binding>,
+        #[serde(default, rename = "workLists")]
+        _work_lists: BTreeMap<LocalId, super::super::procedure::WorkList>,
+        #[serde(default, rename = "outcomes")]
+        _outcomes: BTreeMap<LocalId, super::super::Schema>,
+        #[serde(rename = "deadlineSeconds")]
+        limit_seconds: Option<Timeout>,
+        #[serde(rename = "deadlineFollowUp")]
+        deadline_follow_up: Option<Duty>,
+        #[serde(rename = "processId")]
+        _process_id: String,
+        #[serde(rename = "procedure")]
+        _procedure: String,
+    }
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Draft {
+        #[serde(rename = "base")]
+        _base: String,
+        #[serde(rename = "dependencies")]
+        _dependencies: String,
+        #[serde(default)]
+        examples: Vec<examples::Example>,
+    }
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct WorkingCopy {
+        draft: Draft,
+        workflow: Workflow,
+    }
+    let WorkingCopy {
+        draft,
+        mut workflow,
+    } = doc.decode().map_err(CoordinatorError::from_report)?;
+    let invalid = || refusal("The draft diagram no longer matches its bindings.");
+    let xml = roxmltree::Document::parse_with_options(
+        diagram,
+        roxmltree::ParsingOptions {
+            nodes_limit: 8192,
+            ..Default::default()
+        },
+    )
+    .map_err(|_| invalid())?;
+    let mut waits = BTreeMap::new();
+    let mut reminders = BTreeMap::new();
+    let mut corrections = BTreeMap::new();
+    for timer in xml
+        .descendants()
+        .filter(|node| node.has_tag_name("boundaryEvent"))
+    {
+        if timer
+            .children()
+            .any(|node| node.has_tag_name("errorEventDefinition"))
+        {
+            let attached = timer
+                .attribute("attachedToRef")
+                .filter(|id| valid_id(id, "work-"))
+                .ok_or_else(invalid)?;
+            if timer
+                .attribute("id")
+                .and_then(|id| id.strip_prefix("refusal-"))
+                != Some(attached)
+                || timer
+                    .attribute("cancelActivity")
+                    .is_some_and(|cancel| cancel != "true")
+            {
+                return Err(invalid());
+            }
+            continue;
+        }
+        let duration = timer
+            .descendants()
+            .find(|node| node.has_tag_name("timeDuration"))
+            .and_then(|node| node.text())
+            .and_then(seconds)
+            .ok_or_else(|| {
+                refusal("Give each timer whole days, hours, minutes or seconds up to one year, such as P14D.")
+            })?;
+        if let Some(id) = timer
+            .attribute("attachedToRef")
+            .and_then(|id| id.strip_prefix("revision-"))
+        {
+            if timer
+                .attribute("cancelActivity")
+                .is_some_and(|cancel| cancel != "true")
+                || corrections.insert(id, duration).is_some()
+            {
+                return Err(invalid());
+            }
+            continue;
+        }
+        let id = timer
+            .attribute("attachedToRef")
+            .and_then(|id| id.strip_prefix("wait-"))
+            .ok_or_else(invalid)?;
+        let timers = match timer.attribute("cancelActivity") {
+            Some("false") => &mut reminders,
+            Some("true") | None => &mut waits,
+            _ => return Err(invalid()),
+        };
+        if timers.insert(id, duration).is_some() {
+            return Err(invalid());
+        }
+    }
+    let mut placements = Vec::new();
+    let mut endings = Vec::new();
+    let mut joins = Vec::new();
+    let mut reached = BTreeSet::new();
+    let labels = xml
+        .descendants()
+        .filter(|n| n.has_tag_name("endEvent"))
+        .filter_map(|n| Some((n.attribute("id")?, n.attribute("name")?)))
+        .collect::<BTreeMap<_, _>>();
+    for edge in xml
+        .descendants()
+        .filter(|node| node.has_tag_name("sequenceFlow"))
+    {
+        let id = edge.attribute("targetRef").ok_or_else(invalid)?;
+        if id.starts_with("result-")
+            || id.starts_with("wait-")
+            || id.starts_with("revision-")
+            || id.starts_with("pending-")
+            || id.starts_with("notify-")
+            || id.starts_with("notified-")
+            || edge.parent().is_some_and(|n| n.has_tag_name("subProcess"))
+        {
+            // Internal edges of one activity are verified by the canonical
+            // file comparison along with the layout and timer attachments.
+            continue;
+        }
+        let source = edge.attribute("sourceRef").ok_or_else(invalid)?;
+        if source.starts_with("revision-") {
+            // Checked correction return edge back to its BReg record read.
+            continue;
+        }
+        let (from, exit) = if source == "start" {
+            ("start", "next")
+        } else if let Some(parent) = source.strip_prefix("limit-") {
+            (parent, PENDING_EXIT)
+        } else if let Some(parent) = source.strip_prefix("correction-limit-") {
+            (parent, CORRECTION_OVERDUE_EXIT)
+        } else if let Some(parent) = source.strip_prefix("refusal-") {
+            (parent, super::service_function::REFUSED_EXIT)
+        } else if valid_id(source, "work-") {
+            // Only a record read, disposition or service function leaves its task without a choice.
+            (source, NEXT_EXIT)
+        } else {
+            let condition = edge
+                .children()
+                .find(|n| n.tag_name().name() == "conditionExpression")
+                .and_then(|n| n.text())
+                .ok_or_else(invalid)?;
+            (
+                source.strip_prefix("result-").ok_or_else(invalid)?,
+                condition,
+            )
+        };
+        // The first edge places a destination. Any later one joins it.
+        if !reached.insert(id) {
+            joins.push(joins::Join {
+                from: from.to_owned(),
+                exit: exit.to_owned(),
+                to: id.to_owned(),
+            });
+            continue;
+        }
+        match workflow.bindings.remove(id).ok_or_else(invalid)? {
+            Binding::Call {
+                offer,
+                copied_from,
+                provider,
+                office,
+                sources,
+                rule,
+                ..
+            } => placements.push(Placement {
+                label: None,
+                copied_from,
+                provider,
+                office,
+                rule,
+                sources,
+                id: id.to_owned(),
+                offer,
+                from: from.to_owned(),
+                exit: exit.to_owned(),
+                wait_seconds: waits.remove(id),
+                reminder_after_seconds: reminders.remove(id),
+                correction_wait_seconds: corrections.remove(id),
+            }),
+            Binding::Finish { follow_up, .. } => endings.push(Ending {
+                id: id.to_owned(),
+                from: from.to_owned(),
+                exit: exit.to_owned(),
+                label: DisplayText::new(*labels.get(id).ok_or_else(invalid)?)
+                    .map_err(|_| invalid())?,
+                follow_up,
+            }),
+        }
+    }
+    if !workflow.bindings.is_empty()
+        || !waits.is_empty()
+        || !reminders.is_empty()
+        || !corrections.is_empty()
+    {
+        return Err(invalid());
+    }
+    Ok(Choices {
+        start: workflow.start,
+        examples: draft.examples,
+        limit_seconds: workflow.limit_seconds,
+        placements,
+        endings,
+        joins,
+        deadline_follow_up: workflow.deadline_follow_up,
+    })
+}
+
+fn valid_id(id: &str, prefix: &str) -> bool {
+    id.strip_prefix(prefix).is_some_and(|n| {
+        !n.is_empty()
+            && n.len() <= 9
+            && !n.starts_with('0')
+            && n.bytes().all(|b| b.is_ascii_digit())
+    })
+}
+
+fn escaped(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+struct Preview {
+    files: Files,
+    labels: BTreeMap<String, String>,
+    workflow: Value,
+    points: Vec<Value>,
+    suppliers: Vec<Value>,
+    resolved: BTreeMap<String, Vec<SourceChoice>>,
+    disposition_links: BTreeMap<String, (String, String)>,
+    function_links: BTreeMap<String, (String, String)>,
+    corrections: BTreeMap<String, Correction>,
+    distinct_record_guards: BTreeMap<String, Vec<(String, String)>>,
+    entry_inputs: BTreeMap<String, String>,
+    /// Warnings about the reading of a record that a decision uses.
+    readings: Vec<registry_platform_yaml::Diagnostic>,
+    max_points: usize,
+    layout_redrawn: bool,
+}
+
+enum Picker<'a> {
+    Verify,
+    /// The place for a shared activity and the diagram a modeller returned.
+    Edit(Option<&'a share::Destination>, Option<&'a str>),
+}
+
+fn read_target<'a>(
+    installed: &InstalledOffer<'a>,
+    read: &'a super::record_read::RecordRead,
+    inputs: &BTreeMap<&str, &'a str>,
+    outputs: &super::Outputs<'a>,
+    read_targets: &BTreeMap<&str, joins::ReadTarget<'a>>,
+) -> Option<joins::ReadTarget<'a>> {
+    let connection = installed.service.operations[&installed.work.operation]
+        .connection
+        .as_str();
+    let collection = read.collection.as_str();
+    let source = *inputs.get(read.id_from.slot.as_str())?;
+    let field = read.id_from.field.0.as_str();
+    if source == "start" {
+        return Some(joins::ReadTarget {
+            connection,
+            collection,
+            source: "start",
+            field: ("", field),
+        });
+    }
+    let (_, producer) = outputs.get(source)?;
+    if let Some(prior_read) = &producer.record {
+        let path = prior_read.path(field);
+        if path == super::record_read::RECORD_ID {
+            if let Some(&target) = read_targets.get(source) {
+                if target.connection == connection && target.collection == collection {
+                    return Some(target);
+                }
+            }
+        }
+        return Some(joins::ReadTarget {
+            connection,
+            collection,
+            source,
+            field: (path, ""),
+        });
+    }
+    let expose = producer.expose.as_ref()?;
+    Some(joins::ReadTarget {
+        connection,
+        collection,
+        source,
+        field: (expose.path.0.as_str(), field),
+    })
+}
+
+/// Guard steps whose runtime subject could alias an earlier reviewed or
+/// pre-write read on the same BReg `(connection, collection)`.
+fn collect_distinct_guards(
+    disposition_links: &BTreeMap<String, (String, String)>,
+    decision_sources: &BTreeMap<&str, (&str, joins::ReadTarget<'_>, &str)>,
+    read_targets: &BTreeMap<&str, joins::ReadTarget<'_>>,
+    routes: &joins::Routes<'_>,
+    ancestors: &BTreeMap<&str, BTreeMap<&str, &str>>,
+    choices: &Choices,
+) -> Result<BTreeMap<String, Vec<(String, String)>>> {
+    let dominates = |earlier: &str, later: &str| {
+        ancestors
+            .get(later)
+            .is_some_and(|prior| prior.contains_key(earlier))
+    };
+    let same_collection = |a: joins::ReadTarget<'_>, b: joins::ReadTarget<'_>| {
+        a.connection == b.connection && a.collection == b.collection && a != b
+    };
+    // Whether a correction that never comes leads from this decision to that step.
+    let overdue = |decision: &str, step: &str| {
+        let placed = choices.placements.iter().map(|p| (&p.from, &p.exit, &p.id));
+        let joined = choices.joins.iter().map(|j| (&j.from, &j.exit, &j.to));
+        placed.chain(joined).any(|(from, exit, to)| {
+            from == decision
+                && exit == CORRECTION_OVERDUE_EXIT
+                && (to == step || routes.is_before(to, step))
+        })
+    };
+    let mut guards: BTreeMap<String, BTreeSet<(String, String)>> = BTreeMap::new();
+    for (disp_id, (read_a, dec_a)) in disposition_links {
+        let Some(&(offer_a, target_a, _)) = decision_sources.get(dec_a.as_str()) else {
+            continue;
+        };
+        // A later review under the same decision over a different input on the
+        // same collection cannot silently supersede dec_a at runtime. Nor can
+        // an office doubt the approved record unseen, under any decision.
+        for (&dec_id, &(dec_offer, target_cur, read_cur)) in decision_sources {
+            if dec_id != dec_a.as_str()
+                && (dec_offer == offer_a || overdue(dec_id, disp_id))
+                && same_collection(target_cur, target_a)
+                && routes.is_before(dec_a.as_str(), dec_id)
+                && routes.is_before(dec_id, disp_id.as_str())
+            {
+                if !dominates(read_a.as_str(), dec_id) {
+                    return Err(refusal(
+                        "Place a later review of the same collection only where the earlier reviewed read is in scope so distinct records can be verified.",
+                    ));
+                }
+                guards
+                    .entry(dec_id.to_owned())
+                    .or_default()
+                    .insert((read_cur.to_owned(), read_a.clone()));
+            }
+        }
+        // If another guarded write on the same collection runs after read_a and
+        // can reach disp_id, attach the guard to that write's branch-local
+        // approval first so no-write branches stay usable even when read_b
+        // precedes the fork.
+        for (prev_disp_id, (read_b, dec_b)) in disposition_links {
+            let Some(&target_b) = read_targets.get(read_b.as_str()) else {
+                continue;
+            };
+            if prev_disp_id == disp_id
+                || !same_collection(target_b, target_a)
+                || !routes.is_before(read_a.as_str(), prev_disp_id.as_str())
+                || !routes.is_before(prev_disp_id.as_str(), disp_id.as_str())
+            {
+                continue;
+            }
+            let write_dominates = dominates(prev_disp_id.as_str(), disp_id.as_str());
+            let branch_local_dec_b = dominates(read_a.as_str(), dec_b.as_str())
+                && (!dominates(dec_b.as_str(), disp_id.as_str()) || write_dominates);
+            if branch_local_dec_b {
+                guards
+                    .entry(dec_b.clone())
+                    .or_default()
+                    .insert((read_b.clone(), read_a.clone()));
+            } else if write_dominates && dominates(read_b.as_str(), dec_a.as_str()) {
+                guards
+                    .entry(dec_a.clone())
+                    .or_default()
+                    .insert((read_a.clone(), read_b.clone()));
+            } else if dominates(read_a.as_str(), dec_b.as_str()) {
+                guards
+                    .entry(dec_b.clone())
+                    .or_default()
+                    .insert((read_b.clone(), read_a.clone()));
+            } else if dominates(read_b.as_str(), dec_a.as_str()) {
+                guards
+                    .entry(dec_a.clone())
+                    .or_default()
+                    .insert((read_a.clone(), read_b.clone()));
+            } else {
+                return Err(refusal(
+                    "Read a fresh record after a conditional write on the same collection before recording another disposition.",
+                ));
+            }
+        }
+    }
+    Ok(guards
+        .into_iter()
+        .map(|(step, pairs)| (step, pairs.into_iter().collect()))
+        .collect())
+}
+
+/// Name the input without one certain source, and the steps that offer it.
+fn unsupplied(
+    place: &str,
+    id: &str,
+    role: &str,
+    sources: Vec<&str>,
+    approved: Option<&str>,
+    choices: &Choices,
+    offers: &Offers,
+) -> CoordinatorError {
+    let who = named(id, choices, offers);
+    if sources.is_empty() {
+        return misplaced(
+            place,
+            format!("{who} needs {role}, which no earlier step on this route supplies."),
+            format!("Place {id} after an activity that supplies {role}."),
+        );
+    }
+    let offered = sources
+        .iter()
+        .map(|visit| named(visit, choices, offers))
+        .collect::<Vec<_>>()
+        .join(" or ");
+    misplaced(
+        place,
+        format!("{who} has no single source for {role}. It can come from {offered}."),
+        match approved.filter(|read| sources.contains(read)) {
+            Some(read) => format!("Add sources to {id}, with the role {role} and from {read}, the read that was approved."),
+            None => format!("Add sources to {id}, with the role {role} and the one of these activities that it should rely on."),
+        },
+    )
+}
+
+/// Say what stands between a disposition and the approval it needs.
+fn unapproved(
+    place: &str,
+    id: &str,
+    (decision, approved): (&str, &str),
+    (read_id, target): (&str, joins::ReadTarget<'_>),
+    guard: &joins::GuardState,
+    choices: &Choices,
+    offers: &Offers,
+) -> CoordinatorError {
+    let who = named(id, choices, offers);
+    if guard.changed(read_id) {
+        return misplaced(
+            place,
+            format!("{who} relies on the record read at {read_id}, which an earlier action has already changed."),
+            format!("Read the record again, ask for a decision on that read, and place {id} after its approval."),
+        );
+    }
+    match guard.approved(decision, target, approved) {
+        Some((read, visit)) => misplaced(
+            place,
+            format!("{} decided on the record read at {read}, but {who} would act on the one read at {read_id}.", named(visit, choices, offers)),
+            format!("Choose {read} as the source of {id}, or ask for a decision on the record read at {read_id}."),
+        ),
+        None => misplaced(
+            place,
+            format!(
+                "{who} needs the result {} of the activity {decision} ({}) on the record read at {read_id}.",
+                located::worded(approved, offers.get(decision)),
+                offers.get(decision).map_or(decision, |offer| offer.work.label.as_str()),
+            ),
+            format!("Ask for that decision and place {id} on the route for its result, before any other decision on the record."),
+        ),
+    }
+}
+
+// A new branch starts with only its parent's evidence. Never infer a supplier
+// from an identical field name, from a sibling branch or from a failed step.
+fn calculate(
+    choices: &Choices,
+    installation: &Installation,
+    starts: &Starts,
+    offers: &Offers,
+    base: Option<&checked::Base>,
+    picker: Picker<'_>,
+) -> Result<Preview> {
+    if let Some(base) = base {
+        base.require_examples(choices)?;
+    }
+    for (index, example) in choices.examples.iter().enumerate() {
+        example.check_events(starts).map_err(|error| {
+            let field = error.field.clone().unwrap_or_default();
+            error.at(located::CHOICES, format!("/examples/{index}{field}"))
+        })?;
+    }
+    if choices.placements.len() > 64 || (choices.start.is_none() && !choices.placements.is_empty())
+    {
+        return Err(refusal("Choose a start before adding up to 64 activities."));
+    }
+    if choices.endings.len() > 64 || (choices.start.is_none() && !choices.endings.is_empty()) {
+        return Err(refusal("Choose a start before adding up to 64 endings."));
+    }
+    let mut facts = Facts::default();
+    let mut workflow = json!({"procedure":"procedure.bpmn","processId":"procedure","bindings":{}});
+    if let Some(limit) = &choices.limit_seconds {
+        workflow["deadlineSeconds"] = json!(limit);
+    }
+    if let Some(duty) = &choices.deadline_follow_up {
+        if choices.start.is_none() || choices.limit_seconds.is_none() {
+            return Err(misplaced(
+                "/deadlineFollowUp",
+                "Work after the deadline needs a start and an overall limit.",
+                "Choose a start and set limitSeconds (the longest time for the whole procedure), or remove deadlineFollowUp (the office for the work after the deadline).",
+            ));
+        }
+        if duty.confirmation.is_some() {
+            return Err(misplaced(
+                "/deadlineFollowUp/confirmation",
+                "The procedure can reach its limit before a service issues a receipt.",
+                "Set confirmation on an ending instead.",
+            ));
+        }
+        duty.declare(
+            ("/deadlineFollowUp", "the deadline"),
+            &mut workflow,
+            installation,
+        )?;
+        workflow["deadlineFollowUp"] = json!(duty);
+    }
+    if let Some(id) = &choices.start {
+        let (alias, start) = starts.get(id).ok_or_else(|| {
+            misplaced(
+                "/start",
+                "This start is not installed.",
+                format!(
+                    "Choose one of {}.",
+                    listed(starts.keys().map(String::as_str))
+                ),
+            )
+        })?;
+        facts.start(alias, start);
+        workflow["start"] = json!(id);
+    }
+    let mut points = BTreeMap::from([(("start".to_owned(), "next".to_owned()), facts)]);
+    let mut guards = BTreeMap::from([(
+        ("start".to_owned(), "next".to_owned()),
+        joins::GuardState::default(),
+    )]);
+    let mut outputs = BTreeMap::new();
+    let mut suppliers = Vec::new();
+    let mut resolved = BTreeMap::new();
+    share::check_origins(choices, installation, offers)?;
+    let mut ancestors = BTreeMap::from([("start", BTreeMap::new())]);
+    let mut producers = BTreeMap::new();
+    let mut read_targets: BTreeMap<&str, joins::ReadTarget<'_>> = BTreeMap::new();
+    let mut decision_sources: BTreeMap<&str, (&str, joins::ReadTarget<'_>, &str)> = BTreeMap::new();
+    let mut disposition_reads: BTreeMap<&str, (&str, joins::ReadTarget<'_>)> = BTreeMap::new();
+    let mut disposition_offers: BTreeMap<&str, (&str, &str, &str)> = BTreeMap::new();
+    let mut disposition_links: BTreeMap<String, (String, String)> = BTreeMap::new();
+    let mut function_links: BTreeMap<String, (String, String)> = BTreeMap::new();
+    let mut corrections: BTreeMap<String, Correction> = BTreeMap::new();
+    let mut used = BTreeSet::new();
+    let mut timers = BTreeSet::new();
+    let mut routes = joins::Routes::new(choices, offers);
+    for (index, placement) in choices.placements.iter().enumerate() {
+        let Placement {
+            label: _,
+            id,
+            from,
+            exit,
+            offer,
+            copied_from,
+            provider,
+            office,
+            wait_seconds,
+            reminder_after_seconds,
+            correction_wait_seconds,
+            sources,
+            rule,
+        } = placement;
+        let place = format!("/placements/{index}");
+        if !valid_id(id, "work-") || workflow["bindings"].get(id).is_some() {
+            return Err(misplaced(
+                format!("{place}/id"),
+                "Each activity needs an identifier of its own.",
+                "Use work- and a number that no other activity has.",
+            ));
+        }
+        let installed = offers.get(offer).ok_or_else(|| {
+            misplaced(
+                format!("{place}/offer"),
+                format!("{id} uses an activity that is not installed."),
+                format!(
+                    "Choose one of {}.",
+                    listed(offers.keys().map(String::as_str))
+                ),
+            )
+        })?;
+        let who = named(id, choices, offers);
+        let InstalledOffer {
+            alias, work, exits, ..
+        } = installed;
+        if let Some(limit) = wait_seconds {
+            if let Some(observation) = installed.observation() {
+                if limit.get() < observation.interval_seconds.get() {
+                    return Err(misplaced(
+                        format!("{place}/waitSeconds"),
+                        format!(
+                            "The wait of {who} is shorter than the interval between two checks."
+                        ),
+                        "Allow at least one interval of the service.",
+                    ));
+                }
+            } else if installed.ask().is_none() {
+                return Err(misplaced(
+                    format!("{place}/waitSeconds"),
+                    format!("{who} answers at once and has no wait."),
+                    "Remove waitSeconds (the time limit of this step). Only report checks and requests to an office can wait.",
+                ));
+            }
+        }
+        if let Some(after) = reminder_after_seconds {
+            if !installed
+                .ask()
+                .is_some_and(|ask| ask.purpose == Purpose::Approval)
+                || office
+                    .as_ref()
+                    .and_then(|id| installation.work_lists.get(id))
+                    .and_then(|list| list.reminder.as_ref())
+                    .is_none()
+            {
+                return Err(misplaced(
+                    format!("{place}/reminderAfterSeconds"),
+                    format!("{who} has no office with a prepared reminder."),
+                    "Choose a decision office with a prepared reminder or remove the reminder.",
+                ));
+            }
+            if wait_seconds
+                .as_ref()
+                .is_none_or(|wait| after.get() >= wait.get())
+            {
+                return Err(CoordinatorError::new(
+                    "procedure.draft",
+                    "The reminder must come before the decision wait ends.",
+                )
+                .at(
+                    "choices.json",
+                    format!("/placements/{index}/reminderAfterSeconds"),
+                )
+                .suggest("Choose an earlier reminder, remove it, or keep a longer wait."));
+            }
+        }
+        if wait_seconds.is_some() {
+            timers.insert(id.as_str());
+        }
+        let route = joins::Route {
+            path: place.clone(),
+            to: id,
+            from,
+            exit,
+        };
+        let first = joins::open(&route, choices, offers, &points, &mut used, &timers)?;
+        let mut prior = ancestors[from.as_str()].clone();
+        prior.insert(from.as_str(), exit.as_str());
+        let mut guard = guards[&(from.clone(), exit.clone())].clone();
+        let mut incoming = vec![(place.clone(), (from, exit), first)];
+        for (index, join) in routes.take(id) {
+            let route = join.route(index);
+            let facts = joins::open(&route, choices, offers, &points, &mut used, &timers)?;
+            let mut other = ancestors[join.from.as_str()].clone();
+            other.insert(join.from.as_str(), join.exit.as_str());
+            prior.retain(|visit, exit| other.get(visit) == Some(exit));
+            guard.join(&guards[&(join.from.clone(), join.exit.clone())]);
+            incoming.push((format!("/joins/{index}"), (&join.from, &join.exit), facts));
+        }
+        if let Some((path, (from, _), _)) = incoming.iter().find(|(_, (from, exit), _)| {
+            exit.as_str() == PENDING_EXIT && routes.ask(from).is_some()
+        }) {
+            return Err(joins::unanswered(path, from, choices, offers));
+        }
+        routes.check_inputs(placement, installed, &incoming)?;
+        let mut available = first.clone();
+        for (_, _, facts) in &incoming[1..] {
+            available.join(facts);
+        }
+        routes.enter(id, incoming.iter().map(|(_, route, _)| *route).collect());
+        if let Some(output) = work.supplies() {
+            producers.insert(id.as_str(), (alias, output));
+        }
+        let roles = installed.facts();
+        let mut chosen = BTreeMap::new();
+        workflow["bindings"][id] = json!({"type":"call", "offer":offer});
+        if let Some(origin) = copied_from {
+            workflow["bindings"][id]["copiedFrom"] = json!(origin);
+        }
+        if let Some(office) = office {
+            let ask = installed.ask();
+            if !ask
+                .as_ref()
+                .is_some_and(|ask| ask.offices.contains_key(office))
+            {
+                let (message, action) = match ask {
+                    Some(ask) => (
+                        format!(
+                            "This office cannot {} at {who}.",
+                            match ask.purpose {
+                                Purpose::Approval => "make the decision",
+                                Purpose::Answer => "answer the question",
+                            }
+                        ),
+                        format!(
+                            "Choose one of {}.",
+                            listed(
+                                ask.offices
+                                    .keys()
+                                    .map(|id| located::office(id, &installation.work_lists))
+                            )
+                        ),
+                    ),
+                    None => (
+                        format!("{who} does not go to an office."),
+                        "Remove office. Only a question or a decision goes to one.".into(),
+                    ),
+                };
+                return Err(misplaced(format!("{place}/office"), message, action));
+            }
+            workflow["bindings"][id]["office"] = json!(office);
+        }
+        let selected = if let Some(other) = provider {
+            let proposed = offers.get(other)
+                .filter(|candidate| alternative(offer, installed, other, candidate))
+                .ok_or_else(|| misplaced(
+                    format!("{place}/provider"),
+                    format!("This service cannot take the place of the one chosen for {who}."),
+                    "Choose another installed version of this activity with the same inputs, request, timing and findings.",
+                ))?;
+            workflow["bindings"][id]["provider"] = json!(other);
+            proposed
+        } else {
+            installed
+        };
+        if let Some(rows) = rule {
+            selected
+                .work
+                .classification
+                .as_ref()
+                .ok_or_else(|| {
+                    misplaced(
+                        format!("{place}/rule"),
+                        format!("{who} has no table of findings."),
+                        "Remove rule, or choose an activity with observations.",
+                    )
+                })?
+                .effective(Some(rows))
+                .map_err(|error| error.at(located::CHOICES, format!("{place}/rule")))?;
+            workflow["bindings"][id]["rule"] = json!(rows);
+        }
+        if let Some(sources) = sources {
+            let names = roles
+                .iter()
+                .map(|&fact| installed.fact_name(fact))
+                .collect::<Vec<_>>();
+            if sources.is_empty() || sources.len() > roles.len() {
+                return Err(misplaced(
+                    format!("{place}/sources"),
+                    format!("{who} needs one source for each input."),
+                    format!(
+                        "Name each of these inputs at most once, or remove sources: {}.",
+                        listed(names.iter().map(String::as_str))
+                    ),
+                ));
+            }
+            for (number, source) in sources.iter().enumerate() {
+                let fact = source.fact(alias);
+                // An activity's own pack has one spelling in a saved copy.
+                if source.pack.as_ref() == Some(*alias) {
+                    return Err(misplaced(
+                        format!("{place}/sources/{number}/pack"),
+                        format!("{alias} is already the pack of {who}."),
+                        "Remove pack. Name it only for information from another pack.",
+                    ));
+                }
+                let capable = if source.from == "start" {
+                    starts
+                        .values()
+                        .any(|(owner, start)| (owner.as_str(), &start.produces) == fact)
+                } else {
+                    producers
+                        .get(source.from.as_str())
+                        .is_some_and(|(owner, output)| {
+                            (owner.as_str(), output.produces) == fact
+                                && prior.get(source.from.as_str()) == Some(&output.on_exit)
+                        })
+                };
+                if !roles.contains(&fact)
+                    || !capable
+                    || chosen.insert(fact, source.from.as_str()).is_some()
+                {
+                    return Err(misplaced(
+                        format!("{place}/sources/{number}"),
+                        format!("This source does not supply the named input to {who} on every route."),
+                        format!(
+                            "Choose an earlier activity that supplies it. The inputs are {}, each named once.",
+                            listed(names.iter().map(String::as_str))
+                        ),
+                    ));
+                }
+            }
+            // Keep the owner's choice through a change of start. If it stops
+            // supplying the role there will be no mapping until it is repaired.
+            workflow["bindings"][id]["sources"] = json!(sources);
+        }
+        ancestors.insert(id.as_str(), prior);
+        let mut found = BTreeMap::new();
+        let mut selected = available.clone();
+        for &fact in &roles {
+            let (pack, role) = fact;
+            suppliers.push(installed.in_pack(
+                fact,
+                json!({"id":id,"role":role,"from":available.candidates(pack,role)}),
+            ));
+            if let Some(producer) = selected.resolve(pack, role, chosen.get(&fact).copied()) {
+                resolved
+                    .entry(id.clone())
+                    .or_insert_with(Vec::new)
+                    .push(SourceChoice {
+                        pack: (pack != *alias).then(|| pack.to_owned()),
+                        role: role.clone(),
+                        from: producer.to_owned(),
+                    });
+                routes.resolves(id, fact);
+                found.insert(fact, producer);
+            }
+        }
+        let complete = found.len() == roles.len();
+        let open = roles.iter().find(|fact| !found.contains_key(*fact));
+        let open = open.map_or("", |(_, role)| role.as_str());
+        let inputs = installed
+            .inputs
+            .iter()
+            .filter_map(|(slot, fact)| Some((slot.as_str(), *found.get(fact)?)))
+            .collect::<BTreeMap<_, _>>();
+        // A decision without one certain source approved nothing yet.
+        let unsourced = |decision: &str| {
+            suppliers.iter().find_map(|row| {
+                let visit = row["id"].as_str()?;
+                let role = row["role"].as_str()?;
+                let mut chosen = resolved.get(visit).into_iter().flatten();
+                let mut placed = choices.placements.iter();
+                let number = placed.position(|p| p.id == visit && p.offer == decision)?;
+                if !ancestors[id.as_str()].contains_key(visit)
+                    || chosen.any(|source| source.role.as_str() == role)
+                {
+                    return None;
+                }
+                let from = row["from"].as_array().into_iter().flatten();
+                Some(unsupplied(
+                    &format!("/placements/{number}"),
+                    visit,
+                    role,
+                    from.filter_map(Value::as_str).collect(),
+                    None,
+                    choices,
+                    offers,
+                ))
+            })
+        };
+        if let (Some(disp), false) = (installed.disposition(), complete) {
+            let decision = format!("{}.{}", installed.alias, disp.decision);
+            let on = disp.on_decision.as_str();
+            let reads = available.candidates(alias, open).into_iter();
+            let reads = reads.filter_map(|read| Some((read, *read_targets.get(read)?)));
+            let reads = reads.collect::<Vec<_>>();
+            let mut current = reads.iter().filter(|(read, target)| {
+                guard
+                    .current_approval(&decision, *target, read, on)
+                    .is_some()
+            });
+            let first = current.next();
+            // No choice of a source helps before the record has an approval.
+            if let (None, Some(&read), None) = (first, reads.last(), unsourced(&decision)) {
+                let needed = (decision.as_str(), on);
+                return Err(unapproved(
+                    &place, id, needed, read, &guard, choices, offers,
+                ));
+            }
+            let approved = first.map(|(read, _)| *read);
+            let approved = approved.filter(|_| current.next().is_none());
+            return Err(unsupplied(
+                &place,
+                id,
+                open,
+                available.candidates(alias, open),
+                approved,
+                choices,
+                offers,
+            ));
+        }
+        if installed.after().is_some() && !complete {
+            return Err(unsupplied(
+                &place,
+                id,
+                open,
+                available.candidates(alias, open),
+                None,
+                choices,
+                offers,
+            ));
+        }
+        if complete {
+            match (
+                installed.ask(),
+                installed.disposition(),
+                installed.service_function(),
+                office,
+            ) {
+                (None, None, None, _) => {
+                    workflow["bindings"][id]["input"] =
+                        json!(installed.mapping(&inputs, &outputs)?);
+                    if let Some(read) = installed.record() {
+                        if let Some(target) =
+                            read_target(installed, read, &inputs, &outputs, &read_targets)
+                        {
+                            read_targets.insert(id.as_str(), target);
+                        }
+                    }
+                }
+                (None, Some(disp), None, _) => {
+                    let read_id = *inputs.get(disp.record.as_str()).ok_or_else(|| {
+                        refusal("Choose the reviewed record read before recording its disposition.")
+                    })?;
+                    let Some(&target) = read_targets.get(read_id) else {
+                        return Err(misplaced(
+                            place,
+                            format!("{who} would act on a record that this procedure has not read."),
+                            "Read the record from its register first, ask for the decision on that read, and choose the read as the source.",
+                        ));
+                    };
+                    let expected_decision = format!("{}.{}", installed.alias, disp.decision);
+                    let Some(decision_id) = guard.current_approval(
+                        &expected_decision,
+                        target,
+                        read_id,
+                        disp.on_decision.as_str(),
+                    ) else {
+                        if let Some(error) = unsourced(&expected_decision) {
+                            return Err(error);
+                        }
+                        return Err(unapproved(
+                            &place,
+                            id,
+                            (&expected_decision, disp.on_decision.as_str()),
+                            (read_id, target),
+                            &guard,
+                            choices,
+                            offers,
+                        ));
+                    };
+                    workflow["bindings"][id]["ifUnchanged"] = json!(read_id);
+                    workflow["bindings"][id]["input"] =
+                        json!(installed.disposition_mapping(disp, &inputs, &outputs)?);
+                    disposition_reads.insert(id.as_str(), (read_id, target));
+                    disposition_offers.insert(id.as_str(), (offer.as_str(), read_id, decision_id));
+                    disposition_links
+                        .insert(id.clone(), (read_id.to_owned(), decision_id.to_owned()));
+                }
+                (None, None, Some(func), _) if func.after().is_none() => {
+                    workflow["bindings"][id]["input"] =
+                        json!(installed.mapping(&inputs, &outputs)?);
+                }
+                (None, None, Some(func), _) => {
+                    let read_id = *inputs.values().next().ok_or_else(|| {
+                        refusal(
+                            "Choose the reviewed record read before calling its post-disposition service function.",
+                        )
+                    })?;
+                    let expected_disp = installed
+                        .after()
+                        .map(|after| format!("{}.{after}", installed.alias))
+                        .unwrap_or_default();
+                    let direct = (incoming.len() == 1 && exit == NEXT_EXIT)
+                        .then(|| disposition_offers.get(from.as_str()).copied())
+                        .flatten()
+                        .filter(|&(disp_offer, disp_read_id, _)| {
+                            disp_offer == expected_disp && disp_read_id == read_id
+                        });
+                    let Some((_, _, decision_id)) = direct else {
+                        return Err(misplaced(
+                            place,
+                            format!("{who} must directly follow the result next of {expected_disp} for the same record read."),
+                            "Place it there, with no step in between and no other route into it. Only one such service function can follow a disposition.",
+                        ));
+                    };
+                    workflow["bindings"][id]["input"] =
+                        installed.function_draft_input(func, from)?;
+                    function_links.insert(id.clone(), (from.clone(), decision_id.to_owned()));
+                }
+                (Some(ask), _, _, Some(office)) => {
+                    workflow["bindings"][id]["input"] =
+                        json!(installed.ask_mapping(&ask, office, &inputs, &outputs)?);
+                    if ask.purpose == Purpose::Approval {
+                        if let Some(slot) = ask.subject_slot() {
+                            if let Some(&producer) = inputs.get(slot.as_str()) {
+                                if let Some(&target) = read_targets.get(producer) {
+                                    decision_sources
+                                        .insert(id.as_str(), (offer.as_str(), target, producer));
+                                }
+                            }
+                        }
+                    }
+                }
+                // The request is fixed once an office has been chosen.
+                (Some(_), _, _, None) => {}
+                (None, Some(_), Some(_), _) => {
+                    return Err(refusal(
+                        "An activity cannot be both a disposition and a service function.",
+                    ));
+                }
+            }
+            if work.supplies().is_some() {
+                outputs.insert(id.as_str(), (installed.output_step(id), *work));
+            }
+        }
+        if let (Some(ask), Some(office)) = (installed.ask(), office) {
+            let repeated = corrections::asked_before(
+                id,
+                (&ask, office),
+                &inputs,
+                choices,
+                offers,
+                &resolved,
+                &installation.work_lists,
+            );
+            if let Some((message, action)) = repeated {
+                return Err(misplaced(format!("{place}/office"), message, action));
+            }
+        }
+        let correction = installed
+            .ask()
+            .filter(|ask| {
+                ask.purpose == Purpose::Approval
+                    && wait_seconds.is_some()
+                    && ask.results().any(|r| r == CHANGES_REQUESTED_EXIT)
+            })
+            .and_then(|ask| {
+                // Until a source is chosen, the reading just before the decision counts.
+                let slot = ask.subject_slot()?;
+                let read = *inputs.get(slot.as_str()).unwrap_or(&from.as_str());
+                let placed = choices.placements.iter().find(|p| p.id == read)?;
+                let source = offers.get(placed.selected())?;
+                let record = source.record()?;
+                let evidence = record.revision.clone()?;
+                let (pack, role) = installed.inputs[slot];
+                // Offer a wait only after a read of the pack that supplies the
+                // subject. Keep one already chosen, so that its draft still
+                // opens and names the missing input.
+                if *role != record.produces
+                    || (pack != source.alias && correction_wait_seconds.is_none())
+                    || (complete && installed.check_subject(&ask, &inputs, &outputs).is_err())
+                {
+                    return None;
+                }
+                Some(Correction {
+                    repeats: corrections::between(read, id, choices),
+                    read: read.to_owned(),
+                    evidence,
+                })
+            });
+        if correction_wait_seconds.is_some() && correction.is_none() {
+            return Err(misplaced(
+                format!("{place}/correctionWaitSeconds"),
+                format!("{who} cannot wait for a correction here."),
+                "A correction wait needs waitSeconds (a time limit for this step) and a decision that can ask for changes. The decision must be about a BReg record read whose service declares revision evidence.",
+            ));
+        }
+        if let Some(correction) = correction {
+            let refused = corrections::refusal(
+                id,
+                (&correction.read, &correction.repeats),
+                choices,
+                offers,
+                &resolved,
+                &corrections,
+            );
+            match refused {
+                Some((message, action)) if correction_wait_seconds.is_some() => {
+                    return Err(misplaced(
+                        format!("{place}/correctionWaitSeconds"),
+                        message,
+                        action,
+                    ));
+                }
+                Some(_) => {}
+                None => {
+                    corrections.insert(id.clone(), correction);
+                }
+            }
+        }
+        for result in exits {
+            let point_exit =
+                if correction_wait_seconds.is_some() && result == CHANGES_REQUESTED_EXIT {
+                    CORRECTION_OVERDUE_EXIT
+                } else {
+                    result.as_str()
+                };
+            let branch = available.on_exit(&selected, installed, id, result, complete);
+            points.insert((id.clone(), point_exit.to_owned()), branch);
+            let branch_guard = if let Some(&(decision_offer, target, read_id)) =
+                decision_sources.get(id.as_str())
+            {
+                guard.after_decision(decision_offer, target, read_id, id.as_str(), point_exit)
+            } else if let Some(&(read_id, target)) = disposition_reads.get(id.as_str()) {
+                guard.after_disposition(target, read_id)
+            } else if let Some(&target) = read_targets.get(id.as_str()) {
+                guard.after_read(target, id.as_str())
+            } else {
+                guard.clone()
+            };
+            guards.insert((id.clone(), point_exit.to_owned()), branch_guard);
+        }
+    }
+    for (index, ending) in choices.endings.iter().enumerate() {
+        let Ending {
+            id,
+            from,
+            exit,
+            label,
+            follow_up,
+        } = ending;
+        let place = format!("/endings/{index}");
+        if !valid_id(id, "end-") || workflow["bindings"].get(id).is_some() {
+            return Err(misplaced(
+                format!("{place}/id"),
+                "Each ending needs an identifier of its own.",
+                "Use end- and a number that no other ending has.",
+            ));
+        }
+        if !valid_line(label) {
+            return Err(misplaced(
+                format!("{place}/label"),
+                format!("The name of {id} is not one nonblank line of at most 512 bytes."),
+                "Give the ending a short name.",
+            ));
+        }
+        if from == "start" {
+            return Err(misplaced(
+                format!("{place}/from"),
+                format!("{id} would end the procedure before any activity."),
+                "Add an activity before choosing an ending.",
+            ));
+        }
+        let route = joins::Route {
+            path: place.clone(),
+            to: id,
+            from,
+            exit,
+        };
+        joins::open(&route, choices, offers, &points, &mut used, &timers)?;
+        let mut prior = ancestors[from.as_str()].clone();
+        prior.insert(from.as_str(), exit.as_str());
+        for (index, join) in routes.take(id) {
+            let route = join.route(index);
+            joins::open(&route, choices, offers, &points, &mut used, &timers)?;
+            let mut other = ancestors[join.from.as_str()].clone();
+            other.insert(join.from.as_str(), join.exit.as_str());
+            prior.retain(|visit, exit| other.get(visit) == Some(exit));
+        }
+        workflow["bindings"][id] = json!({"type":"finish","outcome":id});
+        workflow["outcomes"][id] = json!({"type":"null"});
+        if let Some(duty) = follow_up {
+            let path = format!("{place}/followUp");
+            duty.declare((&path, id), &mut workflow, installation)?;
+            duty.check_receipt(&path, &prior, choices, offers)?;
+            workflow["bindings"][id]["followUp"] = json!(duty);
+        }
+    }
+    routes.finish()?;
+    diagram::check_names(choices)?;
+    let labels = diagram::labels(choices, offers);
+    let generated = diagram::draw(choices, offers, &labels, &corrections);
+    // The owner's latest drawing is the one in the saved draft.
+    let written = match picker {
+        Picker::Edit(_, Some(returned)) => Some(returned),
+        _ => base.and_then(|base| base.exchanged.as_deref()),
+    };
+    let (xml, layout_redrawn) = match written {
+        Some(original) => match exchange::revise(original, &generated) {
+            Some(revised) => (revised, false),
+            None => (exchange::captioned(original, generated), true),
+        },
+        None => (generated, false),
+    };
+    let yaml = working_copy(
+        &workflow,
+        &installation.digest,
+        base.map_or("empty", |b| b.digest.as_str()),
+        &choices.examples,
+    )?;
+    if xml.len() > registry_platform_yaml::MAXIMUM_DOCUMENT_BYTES {
+        return Err(refusal(
+            "Reduce the draft to 1 MiB per file so it can be reopened.",
+        ));
+    }
+    let files = BTreeMap::from([
+        ("workflow.yaml".to_owned(), yaml),
+        ("procedure.bpmn".to_owned(), xml),
+    ]);
+    // A checked executable needs every route but no picker. Installing a
+    // larger catalogue must not make verification depend on display limits.
+    let (catalogue, destination) = match picker {
+        Picker::Verify => (None, None),
+        Picker::Edit(destination, _) => (Some(offers), destination),
+    };
+    // Missing and ambiguous roles are disjoint and each role is listed once.
+    let options: Vec<_> = catalogue
+        .into_iter()
+        .flatten()
+        .map(|(id, offer)| (id, offer, offer.facts()))
+        .collect();
+    let editing = catalogue.is_some();
+    let width: usize = options
+        .iter()
+        .map(|(_, offer, roles)| {
+            192 + (roles.len()
+                + usize::from(
+                    offer.disposition().is_some() || offer.after().is_some(),
+                ))
+                * 68
+        })
+        .sum::<usize>()
+        // Up to 64 activities and 64 endings can continue an open point.
+        + 128 * 20;
+    // One initial point plus at most 64 exits on each of 64 placements.
+    // Report the same ceiling to editors before they offer an impossible edit.
+    let max_points = (12 * 1024 * 1024 / width.max(1)).min(1 + 64 * 64);
+    if points.len() > max_points {
+        return Err(refusal(
+            "The proposed route has too many activity choices to display together.",
+        ));
+    }
+    let entry_inputs = destination
+        .and_then(|d| {
+            points
+                .get(&(d.from.clone(), d.exit.clone()))
+                .map(|facts| facts.unique_inputs(d.service.as_str()))
+        })
+        .unwrap_or_default();
+    // Listing what each destination lacks may not outgrow the same report.
+    let mut room = 12 * 1024 * 1024 - points.len() * width;
+    let mut continuations = BTreeMap::new();
+    let points = points
+        .iter()
+        .map(|((from, exit), facts)| {
+            // An open request can only be handed over, never worked past.
+            let ending_only = exit == PENDING_EXIT && routes.ask(from).is_some();
+            let mut passed = ancestors[from.as_str()].clone();
+            passed.insert(from.as_str(), exit.as_str());
+            let point_guard = &guards[&(from.clone(), exit.clone())];
+            let available: Vec<_> = options
+                .iter()
+                .filter(|_| !ending_only)
+                .map(|(id, offer, roles)| {
+                    let alias = &offer.alias;
+                    let mut missing: Vec<String> = roles
+                        .iter()
+                        .filter(|(pack, role)| facts.count(pack, role) == 0)
+                        .map(|&fact| offer.fact_name(fact))
+                        .collect();
+                    if let Some(disp) = offer.disposition() {
+                        let expected_decision = format!("{alias}.{}", disp.decision);
+                        let role = offer.work.inputs[&disp.record].as_str();
+                        let approved_match =
+                            facts.candidates(alias, role).into_iter().any(|read_id| {
+                                read_targets.get(read_id).is_some_and(|&target| {
+                                    point_guard
+                                        .current_approval(
+                                            &expected_decision,
+                                            target,
+                                            read_id,
+                                            disp.on_decision.as_str(),
+                                        )
+                                        .is_some()
+                                })
+                            });
+                        if !approved_match {
+                            missing.push(format!("{}.{}", disp.decision, disp.on_decision));
+                        }
+                    }
+                    if let Some(after) = offer.after() {
+                        let expected_disp = format!("{alias}.{after}");
+                        let role = offer
+                            .work
+                            .inputs
+                            .values()
+                            .next()
+                            .expect("checked single input slot")
+                            .as_str();
+                        let disp_match = exit == NEXT_EXIT
+                            && disposition_offers.get(from.as_str()).is_some_and(
+                                |&(disp_offer, disp_read_id, _)| {
+                                    disp_offer == expected_disp
+                                        && facts.candidates(alias, role).contains(&disp_read_id)
+                                },
+                            );
+                        if !disp_match {
+                            missing.push(format!("{after}.{NEXT_EXIT}"));
+                        }
+                    }
+                    let mut available = json!({"id":id,"missing":missing});
+                    if !installation.activities.is_empty() {
+                        let ambiguous = roles
+                            .iter()
+                            .filter(|(pack, role)| facts.count(pack, role) > 1)
+                            .map(|&fact| offer.fact_name(fact))
+                            .collect::<Vec<_>>();
+                        if !ambiguous.is_empty() {
+                            available["ambiguous"] = json!(ambiguous);
+                        }
+                    }
+                    available
+                })
+                .collect();
+            let mut point = json!({"from":from,"exit":exit,"available":available});
+            if ending_only {
+                point["endingOnly"] = json!(true);
+            }
+            if let Some(found) = corrections.get(from) {
+                if exit == CHANGES_REQUESTED_EXIT {
+                    let mut correction = found.describe();
+                    correction["minimumSeconds"] = json!(1);
+                    correction["expiredExit"] = json!(CORRECTION_OVERDUE_EXIT);
+                    point["correction"] = correction;
+                } else if exit == CORRECTION_OVERDUE_EXIT {
+                    if let Some(wait) = choices
+                        .placements
+                        .iter()
+                        .find(|p| p.id == *from)
+                        .and_then(|p| p.correction_wait_seconds.as_ref())
+                    {
+                        let mut correction = found.describe();
+                        correction["waitSeconds"] = json!(wait.get());
+                        correction["expiredExit"] = json!(CORRECTION_OVERDUE_EXIT);
+                        point["correction"] = correction;
+                    }
+                }
+            }
+            if editing && !used.contains(&(from.clone(), exit.clone())) {
+                // Results that supply nothing new continue in the same way.
+                let supplies = producers
+                    .get(from.as_str())
+                    .is_some_and(|(_, output)| output.on_exit == exit);
+                let (destinations, size) = continuations
+                    .entry((from, supplies, ending_only, point_guard))
+                    .or_insert_with(|| {
+                        // Another route into a corrected decision runs again with it.
+                        let accepts = |to: &str| {
+                            corrections.get(to).is_none_or(|correction| {
+                                let read = correction.read.as_str();
+                                let mut steps = corrections::between(read, from, choices);
+                                steps.push(from.clone());
+                                from == read
+                                    || (passed.contains_key(read)
+                                        && corrections::refusal(
+                                            to,
+                                            (read, &steps),
+                                            choices,
+                                            offers,
+                                            &resolved,
+                                            &corrections,
+                                        )
+                                        .is_none())
+                            })
+                        };
+                        let found = routes.destinations(
+                            (from, exit),
+                            &accepts,
+                            &points,
+                            &passed,
+                            &guards,
+                            &read_targets,
+                            &decision_sources,
+                            &disposition_reads,
+                        );
+                        let size = json!(found).to_string().len();
+                        (found, size.saturating_sub(128 * 20))
+                    });
+                room = room.checked_sub(*size).ok_or_else(|| {
+                    refusal("The proposed route has too many activity choices to display together.")
+                })?;
+                point["destinations"] = json!(destinations);
+            }
+            Ok(point)
+        })
+        .collect::<Result<_>>()?;
+    let distinct_record_guards = collect_distinct_guards(
+        &disposition_links,
+        &decision_sources,
+        &read_targets,
+        &routes,
+        &ancestors,
+        choices,
+    )?;
+    let mut readings = cautions::readings(
+        choices,
+        offers,
+        &resolved,
+        &decision_sources,
+        &read_targets,
+        &installation.work_lists,
+    );
+    readings.extend(cautions::same_record(
+        choices,
+        offers,
+        &distinct_record_guards,
+    ));
+    Ok(Preview {
+        labels,
+        workflow,
+        max_points,
+        layout_redrawn,
+        files,
+        points,
+        suppliers,
+        resolved,
+        disposition_links,
+        function_links,
+        corrections,
+        distinct_record_guards,
+        entry_inputs,
+        readings,
+    })
+}
+
+fn working_copy(
+    workflow: &Value,
+    dependencies: &str,
+    base: &str,
+    predictions: &[examples::Example],
+) -> Result<String> {
+    let mut source = json!({"apiVersion":DRAFT_VERSION,"kind":DRAFT_FORMAT.kind,
+        "draft":{"base":base,"dependencies":dependencies},"workflow":workflow});
+    if !predictions.is_empty() {
+        examples::validate_collection(predictions)?;
+        source["draft"]["examples"] = json!(predictions);
+    }
+    let yaml =
+        serde_norway::to_string(&source).map_err(|_| refusal("The draft could not be written."))?;
+    if yaml.len() > registry_platform_yaml::MAXIMUM_DOCUMENT_BYTES {
+        return Err(refusal(
+            "Reduce the draft to 1 MiB per file so it can be reopened.",
+        ));
+    }
+    Ok(yaml)
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "The installed project and how to answer are independent of the mode"
+)]
+pub(super) fn render(
+    root: &Path,
+    mode: Mode,
+    installation: &Installation,
+    starts: &Starts,
+    offers: &Offers,
+    mut diagnostics: registry_platform_yaml::Report,
+    deny_warnings: bool,
+    titles: &mut Titles,
+) -> Result<Value> {
+    let project = Release::project(root)?;
+    let (base, initial) = checked::open(&project, installation, starts, offers, titles)?;
+    let base = base.as_ref();
+    let existing = stored(&project, root, base.is_some())?;
+    let mut choices = existing
+        .as_ref()
+        .map(|files| resume(files, base, installation, offers))
+        .transpose()?
+        .unwrap_or(initial);
+    *titles = Titles::of(&choices, offers, installation);
+    let destination = (mode == Mode::PlaceActivity)
+        .then(|| share::destination(&project))
+        .transpose()?;
+    let mut preview = calculate(
+        &choices,
+        installation,
+        starts,
+        offers,
+        base,
+        Picker::Edit(destination.as_ref(), None),
+    )?;
+    // A modeller may return the saved diagram with another layout, other
+    // timers, task or ending names or captions. Never overwrite anything else
+    // the draft writer cannot reconstruct, including comments and bindings.
+    let restored;
+    let returned = if let Some(saved) = existing.as_ref().filter(|saved| **saved != preview.files) {
+        let source = saved["procedure.bpmn"].as_str();
+        preview = calculate(
+            &choices,
+            installation,
+            starts,
+            offers,
+            base,
+            Picker::Edit(destination.as_ref(), Some(source)),
+        )?;
+        let same = saved["workflow.yaml"] == preview.files["workflow.yaml"]
+            && exchange::returned(source, &preview.files["procedure.bpmn"])?;
+        if !same {
+            return Err(refusal("The draft files do not match the files this checker generates. Keep both copies and review the workflow and diagram with the original checker."));
+        }
+        Some(source)
+    } else if let Some(layout) = base
+        .and_then(|b| b.exchanged.as_ref())
+        .filter(|_| existing.is_some() && preview.layout_redrawn)
+    {
+        // Undo can restore the checked layout. Only the current draft can
+        // supply captions, since a removed message ID might be used again.
+        restored = exchange::captioned(&preview.files["procedure.bpmn"], layout.clone());
+        Some(restored.as_str())
+    } else {
+        None
+    };
+    if mode == Mode::ExportActivity {
+        if base.is_none() || existing.is_some() {
+            return Err(refusal(
+                "Finish the checked procedure and resolve any draft before sharing selected work.",
+            ));
+        }
+        // A shared activity carries the names of its service, not local ones.
+        for placement in &mut choices.placements {
+            placement.label = None;
+        }
+        let mut export = share::export(&project, &choices, &preview, offers)?;
+        export["diagnostics"] = diagnostics.to_json_value();
+        return Ok(export);
+    }
+    if matches!(mode, Mode::Rehearse | Mode::Example | Mode::Promote) {
+        if mode == Mode::Promote {
+            if let Some(problem) = rehearsal::same_endings(&choices).into_iter().next() {
+                return Err(located::in_choices(&project, &choices, problem.error));
+            }
+        }
+        if existing.is_none() {
+            return Err(refusal("Save a draft before you try a case."));
+        }
+        if matches!(mode, Mode::Example | Mode::Promote)
+            && !choices.placements.is_empty()
+            && examples::guide(&choices, starts, offers)?.is_none()
+        {
+            return Err(rehearsal::unguided());
+        }
+        for caution in cautions::check(&choices, offers)
+            .into_iter()
+            .chain(preview.readings.iter().cloned())
+        {
+            diagnostics.push(caution);
+        }
+        let candidate = rehearsal::prepare(&choices, preview, installation, starts, offers)
+            .map_err(|error| located::in_choices(&project, &choices, error))?;
+        let mut response = match mode {
+            Mode::Promote => examples::promote(
+                &project,
+                base,
+                &choices,
+                starts,
+                offers,
+                &candidate,
+                &mut diagnostics,
+            )?,
+            Mode::Example => examples::run(
+                &project,
+                &choices,
+                starts,
+                offers,
+                &candidate,
+                &mut diagnostics,
+            )?,
+            _ => {
+                let case = candidate
+                    .try_fixture(&project.read_bytes("fixture.yaml")?, &mut diagnostics)?;
+                json!({"capability":"procedure-rehearsal/v1","start":choices.start,"case":case})
+            }
+        };
+        for warning in diagnostics.diagnostics_mut() {
+            if warning.code == "coordinator.project.duplicate-step-label" {
+                warning.suggested_action = "Give the endings distinct names or review the labels in the installed service.".into();
+            }
+        }
+        if deny_warnings && registry_platform_config::has_denied_warnings(diagnostics.diagnostics())
+        {
+            return Err(CoordinatorError::from_report(diagnostics));
+        }
+        response["diagnostics"] = diagnostics.to_json_value();
+        return Ok(response);
+    }
+    if let Some(destination) = destination {
+        let before = choices.placements.len();
+        share::place(
+            destination,
+            installation,
+            &mut choices,
+            base.map_or(&[], |b| b.placements.as_slice()),
+            &preview.entry_inputs,
+        )?;
+        *titles = Titles::of(&choices, offers, installation);
+        preview = calculate(
+            &choices,
+            installation,
+            starts,
+            offers,
+            base,
+            Picker::Edit(None, returned),
+        )?;
+        if choices.placements[before..].iter().any(|placement| {
+            preview.workflow["bindings"][&placement.id]
+                .get("input")
+                .is_none()
+        }) {
+            return Err(refusal(
+                "Choose a branch with one earlier source for each input to the shared activity.",
+            ));
+        }
+    }
+    if mode == Mode::Plan {
+        choices = located::read(located::CHOICES, &project.read_bytes(located::CHOICES)?)?;
+        *titles = Titles::of(&choices, offers, installation);
+        joins::arrange(&mut choices)
+            .map_err(|error| located::in_choices(&project, &choices, error))?;
+        diagram::settle(&mut choices, offers);
+        // Equal titles are numbered in the order of the routes.
+        *titles = Titles::of(&choices, offers, installation);
+        preview = calculate(
+            &choices,
+            installation,
+            starts,
+            offers,
+            base,
+            Picker::Edit(None, returned),
+        )
+        .map_err(|error| located::in_choices(&project, &choices, error))?;
+    }
+    if matches!(mode, Mode::Plan | Mode::PlaceActivity) {
+        // Do not offer a working copy the same reader would refuse to edit.
+        reopen(&preview.files)?;
+    }
+    for caution in cautions::check(&choices, offers)
+        .into_iter()
+        .chain(preview.readings.iter().cloned())
+    {
+        diagnostics.push(caution);
+    }
+    if deny_warnings && registry_platform_config::has_denied_warnings(diagnostics.diagnostics()) {
+        return Err(CoordinatorError::from_report(diagnostics));
+    }
+    let fields = examples::guide(&choices, starts, offers)?;
+    let starts: Vec<_> = starts
+        .iter()
+        .map(|(id, (_, s))| json!({"id":id,"label":s.label,"produces":s.produces}))
+        .collect();
+    // A small role reused by many offers can otherwise expand into a very
+    // large review. Bound its repeated field names before copying them.
+    let mut field_bytes = 0;
+    let activities: Vec<_> = offers
+        .iter()
+        .map(|(id, installed)| {
+            let mut inputs = Vec::new();
+            // Review the required roles, not a field list inferred from
+            // optional properties. Binding slots stay in the workflow.
+            for fact in installed.facts() {
+                let schema = installed.contract(fact)?;
+                let mut fields = schema["required"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>();
+                fields.sort_unstable();
+                if fields.len() > 64
+                    || fields
+                        .iter()
+                        .any(|name| name.trim().is_empty() || name.len() > 256)
+                {
+                    return Err(refusal(
+                        "Use at most 64 named input fields of up to 256 bytes per role.",
+                    ));
+                }
+                field_bytes += fields.iter().map(|name| name.len() + 3).sum::<usize>();
+                if field_bytes > 1024 * 1024 {
+                    return Err(refusal(
+                        "The selected services require too many fields to review together.",
+                    ));
+                }
+                inputs.push(installed.in_pack(fact, json!({"role":fact.1,"fields":fields})));
+            }
+            let wait = installed
+                .observation()
+                .map(|o| json!({"intervalSeconds":o.interval_seconds,"pendingExit":PENDING_EXIT}))
+                .or_else(|| {
+                    installed
+                        .ask()
+                        .map(|_| json!({"minimumSeconds":1,"pendingExit":PENDING_EXIT}))
+                });
+            let mut entry = json!({"id":id,"label":installed.work.label,"kind":installed.work.kind,
+                "exits":installed.exits,"exitLabels":located::exit_labels(installed),
+                "connection":installed.read().connection,
+                "inputs":inputs,"wait":wait});
+            match (
+                installed.ask(),
+                installed.disposition(),
+                installed.service_function(),
+            ) {
+                (Some(ask), _, _) => {
+                    let key = ask.purpose.key();
+                    entry[key] = installed.describe_ask(&ask)?;
+                    field_bytes += entry[key].to_string().len();
+                    if field_bytes > 1024 * 1024 {
+                        return Err(refusal(
+                            "The selected services require too many fields to review together.",
+                        ));
+                    }
+                }
+                (None, Some(disp), _) => {
+                    entry["disposition"] = installed.describe_disposition(disp)?;
+                    field_bytes += entry["disposition"].to_string().len();
+                    if field_bytes > 1024 * 1024 {
+                        return Err(refusal(
+                            "The selected services require too many fields to review together.",
+                        ));
+                    }
+                }
+                (None, None, Some(func)) => {
+                    entry["function"] = installed.describe_function(func)?;
+                    field_bytes += entry["function"].to_string().len();
+                    if field_bytes > 1024 * 1024 {
+                        return Err(refusal(
+                            "The selected services require too many fields to review together.",
+                        ));
+                    }
+                }
+                (None, None, None) => {
+                    entry["request"] = installed.request();
+                    if installed.record().is_some() {
+                        field_bytes += entry["request"].to_string().len();
+                        if field_bytes > 1024 * 1024 {
+                            return Err(refusal(
+                                "The selected services require too many fields to review together.",
+                            ));
+                        }
+                    }
+                }
+            }
+            if let Some(table) = &installed.work.classification {
+                entry["classification"] = json!(table);
+                entry["release"] = installed.release();
+                let alternatives: Vec<_> = offers.iter()
+                    .filter(|(other, candidate)| alternative(id, installed, other, candidate))
+                    .map(|(other, _)| other).collect();
+                if !alternatives.is_empty() {
+                    entry["alternatives"] = json!(alternatives);
+                }
+                field_bytes += entry["classification"].to_string().len() + entry["release"].to_string().len()
+                    + entry.get("alternatives").map_or(0, |list| list.to_string().len());
+                if field_bytes > 1024 * 1024 {
+                    return Err(refusal("The selected services require too many fields and findings to review together."));
+                }
+            }
+            Ok(entry)
+        })
+        .collect::<Result<_>>()?;
+    let mut report = json!({"capability":"procedure-draft/v1","choices":choices,"starts":starts,
+        "offices":installation.offices(),"activities":activities,"points":preview.points,
+        "suppliers":preview.suppliers,"maxPoints":preview.max_points,
+        "files":preview.files,"diagnostics":diagnostics.to_json_value()});
+    if !installation.activities.is_empty() {
+        report["sharedActivities"] = share::library(installation)?;
+    }
+    if let Some(base) = base {
+        report["checkedBase"] = json!(base.identity);
+        report["checkedBase"]["exampleIds"] = json!(base.examples);
+    }
+    if preview.layout_redrawn {
+        report["layoutRedrawn"] = json!(true);
+    }
+    if let Some(fields) = fields {
+        report["exampleFields"] = fields;
+    } else if !choices.placements.is_empty() {
+        report["rehearsalBlocker"] = json!("event-fields");
+    }
+    let guided = report.get("exampleFields").is_some();
+    let mut problems = rehearsal::problems(&choices, offers, &preview, guided);
+    let saved = examples::predicted(&project);
+    let tried = match &saved {
+        Ok(Some(examples)) => examples,
+        Ok(None) => &choices.examples,
+        Err(_) => &Vec::new(),
+    };
+    report["requiredCases"] = examples::required_cases(&choices, offers)?
+        .iter()
+        .map(|case| case.describe(tried))
+        .collect();
+    if let Err(error) = saved {
+        problems.push(rehearsal::Problem::new("examples", None, error));
+    }
+    report["problems"] = problems.iter().map(|problem| problem.describe()).collect();
+    let blockers = rehearsal::blockers(&choices, offers, &preview);
+    if let Some((reason, step)) = blockers.into_iter().next() {
+        report["rehearsalBlocker"] = json!(reason);
+        match reason {
+            rehearsal::Blocker::DeadlineConflict(_) => report["deadlineConflict"] = json!(step),
+            rehearsal::Blocker::MissingInput(missing) => report["missingInputs"] = json!(missing),
+            _ => {}
+        }
+    } else if !rehearsal::same_endings(&choices).is_empty() {
+        report["rehearsalBlocker"] = json!("duplicate-ending");
+    }
+    Ok(report)
+}
+
+// The installed project claims this exact selection produced the checked
+// files. Verify that claim without touching a separate in-progress draft.
+pub(super) fn verify_checked(
+    root: &Path,
+    installation: &Installation,
+    starts: &Starts,
+    offers: &Offers,
+) -> Result<()> {
+    let project = Release::project(root)?;
+    let mut titles = Titles::default();
+    let (base, _) = checked::open(&project, installation, starts, offers, &mut titles)?;
+    base.ok_or_else(|| {
+        refusal("Restore the checked workflow before verifying its service selection.")
+    })?;
+    Ok(())
+}

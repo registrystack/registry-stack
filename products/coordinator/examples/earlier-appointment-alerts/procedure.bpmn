@@ -1,0 +1,475 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:di="http://www.omg.org/spec/DD/20100524/DI" xmlns:dc="http://www.omg.org/spec/DD/20100524/DC" xmlns:rs="https://id.registrystack.org/formats/coordinator/procedure/v1" targetNamespace="https://id.registrystack.org/formats/coordinator/procedure/v1">
+  <bpmn:process id="earlier-appointment-alert" name="Evaluate and send an earlier-appointment alert" isExecutable="true">
+    <bpmn:startEvent id="Start">
+      <bpmn:outgoing>Flow_1</bpmn:outgoing>
+    </bpmn:startEvent>
+    <bpmn:serviceTask id="read-subscription" name="Read subscription">
+      <bpmn:incoming>Flow_1</bpmn:incoming>
+      <bpmn:outgoing>Flow_2</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:exclusiveGateway id="source-state" name="Subscription state?">
+      <bpmn:incoming>Flow_2</bpmn:incoming>
+      <bpmn:outgoing>Flow_inspect</bpmn:outgoing>
+      <bpmn:outgoing>Flow_already_notified</bpmn:outgoing>
+      <bpmn:outgoing>Flow_dispatch_owned</bpmn:outgoing>
+      <bpmn:outgoing>Flow_source_suppressed</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:serviceTask id="read-appointment" name="Read appointment">
+      <bpmn:incoming>Flow_inspect</bpmn:incoming>
+      <bpmn:outgoing>Flow_3</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:exclusiveGateway id="appointment-state" name="Appointment matches?">
+      <bpmn:incoming>Flow_3</bpmn:incoming>
+      <bpmn:outgoing>Flow_match</bpmn:outgoing>
+      <bpmn:outgoing>Flow_changed</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:serviceTask id="preview" name="Preview availability">
+      <bpmn:incoming>Flow_match</bpmn:incoming>
+      <bpmn:outgoing>Flow_4</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:exclusiveGateway id="capacity" name="Earlier slot open?">
+      <bpmn:incoming>Flow_4</bpmn:incoming>
+      <bpmn:outgoing>Flow_available</bpmn:outgoing>
+      <bpmn:outgoing>Flow_unavailable</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:exclusiveGateway id="claim-state" name="Claim or resume?">
+      <bpmn:incoming>Flow_available</bpmn:incoming>
+      <bpmn:outgoing>Flow_claim</bpmn:outgoing>
+      <bpmn:outgoing>Flow_resume</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:serviceTask id="claim" name="Claim alert">
+      <bpmn:incoming>Flow_claim</bpmn:incoming>
+      <bpmn:outgoing>Flow_5</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:serviceTask id="read-current-subscription" name="Reread subscription">
+      <bpmn:incoming>Flow_resume</bpmn:incoming>
+      <bpmn:incoming>Flow_5</bpmn:incoming>
+      <bpmn:outgoing>Flow_6</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:serviceTask id="read-current-appointment" name="Reread appointment">
+      <bpmn:incoming>Flow_6</bpmn:incoming>
+      <bpmn:outgoing>Flow_7</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:exclusiveGateway id="final-state" name="Still eligible?">
+      <bpmn:incoming>Flow_7</bpmn:incoming>
+      <bpmn:outgoing>Flow_dispatch</bpmn:outgoing>
+      <bpmn:outgoing>Flow_final_suppressed</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:serviceTask id="final-preview" name="Recheck availability">
+      <bpmn:incoming>Flow_dispatch</bpmn:incoming>
+      <bpmn:outgoing>Flow_8</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:exclusiveGateway id="final-capacity" name="Slot still open?">
+      <bpmn:incoming>Flow_8</bpmn:incoming>
+      <bpmn:outgoing>Flow_final_available</bpmn:outgoing>
+      <bpmn:outgoing>Flow_final_unavailable</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:serviceTask id="authorize-dispatch" name="Authorize dispatch">
+      <bpmn:incoming>Flow_final_available</bpmn:incoming>
+      <bpmn:outgoing>Flow_9</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:serviceTask id="read-dispatching-subscription" name="Read subscription again">
+      <bpmn:incoming>Flow_9</bpmn:incoming>
+      <bpmn:outgoing>Flow_10</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:serviceTask id="read-dispatching-appointment" name="Read appointment again">
+      <bpmn:incoming>Flow_10</bpmn:incoming>
+      <bpmn:outgoing>Flow_11</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:exclusiveGateway id="dispatch-state" name="Ready to send?">
+      <bpmn:incoming>Flow_11</bpmn:incoming>
+      <bpmn:outgoing>Flow_send</bpmn:outgoing>
+      <bpmn:outgoing>Flow_dispatch_suppressed</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:serviceTask id="notify" name="Send alert message">
+      <bpmn:incoming>Flow_send</bpmn:incoming>
+      <bpmn:outgoing>Flow_12</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:serviceTask id="record-submission" name="Record alert submission">
+      <bpmn:incoming>Flow_12</bpmn:incoming>
+      <bpmn:outgoing>Flow_13</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:endEvent id="accepted" name="Alert message accepted">
+      <bpmn:incoming>Flow_13</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:endEvent id="already-notified" name="Already notified">
+      <bpmn:incoming>Flow_already_notified</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:endEvent id="dispatch-owned" name="Other run owns dispatch">
+      <bpmn:incoming>Flow_dispatch_owned</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:endEvent id="appointment-changed" name="Appointment changed">
+      <bpmn:incoming>Flow_changed</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:endEvent id="no-capacity" name="No current capacity">
+      <bpmn:incoming>Flow_unavailable</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:endEvent id="capacity-changed" name="Capacity changed">
+      <bpmn:incoming>Flow_final_unavailable</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:endEvent id="suppressed" name="Source suppressed">
+      <bpmn:incoming>Flow_source_suppressed</bpmn:incoming>
+      <bpmn:incoming>Flow_final_suppressed</bpmn:incoming>
+      <bpmn:incoming>Flow_dispatch_suppressed</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:sequenceFlow id="Flow_1" sourceRef="Start" targetRef="read-subscription"/>
+    <bpmn:sequenceFlow id="Flow_2" sourceRef="read-subscription" targetRef="source-state"/>
+    <bpmn:sequenceFlow id="Flow_inspect" sourceRef="source-state" targetRef="read-appointment" name="inspect">
+      <bpmn:conditionExpression>inspect</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_already_notified" sourceRef="source-state" targetRef="already-notified" name="already-notified">
+      <bpmn:conditionExpression>already-notified</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_dispatch_owned" sourceRef="source-state" targetRef="dispatch-owned" name="dispatch-owned">
+      <bpmn:conditionExpression>dispatch-owned</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_source_suppressed" sourceRef="source-state" targetRef="suppressed" name="suppressed">
+      <bpmn:conditionExpression>suppressed</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_3" sourceRef="read-appointment" targetRef="appointment-state"/>
+    <bpmn:sequenceFlow id="Flow_match" sourceRef="appointment-state" targetRef="preview" name="match">
+      <bpmn:conditionExpression>match</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_changed" sourceRef="appointment-state" targetRef="appointment-changed" name="changed">
+      <bpmn:conditionExpression>changed</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_4" sourceRef="preview" targetRef="capacity"/>
+    <bpmn:sequenceFlow id="Flow_available" sourceRef="capacity" targetRef="claim-state" name="available">
+      <bpmn:conditionExpression>available</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_unavailable" sourceRef="capacity" targetRef="no-capacity" name="unavailable">
+      <bpmn:conditionExpression>unavailable</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_claim" sourceRef="claim-state" targetRef="claim" name="claim">
+      <bpmn:conditionExpression>claim</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_resume" sourceRef="claim-state" targetRef="read-current-subscription" name="resume">
+      <bpmn:conditionExpression>resume</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_5" sourceRef="claim" targetRef="read-current-subscription"/>
+    <bpmn:sequenceFlow id="Flow_6" sourceRef="read-current-subscription" targetRef="read-current-appointment"/>
+    <bpmn:sequenceFlow id="Flow_7" sourceRef="read-current-appointment" targetRef="final-state"/>
+    <bpmn:sequenceFlow id="Flow_dispatch" sourceRef="final-state" targetRef="final-preview" name="dispatch">
+      <bpmn:conditionExpression>dispatch</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_final_suppressed" sourceRef="final-state" targetRef="suppressed" name="suppressed">
+      <bpmn:conditionExpression>suppressed</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_8" sourceRef="final-preview" targetRef="final-capacity"/>
+    <bpmn:sequenceFlow id="Flow_final_available" sourceRef="final-capacity" targetRef="authorize-dispatch" name="available">
+      <bpmn:conditionExpression>available</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_final_unavailable" sourceRef="final-capacity" targetRef="capacity-changed" name="unavailable">
+      <bpmn:conditionExpression>unavailable</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_9" sourceRef="authorize-dispatch" targetRef="read-dispatching-subscription"/>
+    <bpmn:sequenceFlow id="Flow_10" sourceRef="read-dispatching-subscription" targetRef="read-dispatching-appointment"/>
+    <bpmn:sequenceFlow id="Flow_11" sourceRef="read-dispatching-appointment" targetRef="dispatch-state"/>
+    <bpmn:sequenceFlow id="Flow_send" sourceRef="dispatch-state" targetRef="notify" name="send">
+      <bpmn:conditionExpression>send</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_dispatch_suppressed" sourceRef="dispatch-state" targetRef="suppressed" name="suppressed">
+      <bpmn:conditionExpression>suppressed</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_12" sourceRef="notify" targetRef="record-submission"/>
+    <bpmn:sequenceFlow id="Flow_13" sourceRef="record-submission" targetRef="accepted"/>
+  </bpmn:process>
+  <bpmndi:BPMNDiagram id="Diagram">
+    <bpmndi:BPMNPlane id="Plane" bpmnElement="earlier-appointment-alert">
+      <bpmndi:BPMNShape id="Start_di" bpmnElement="Start">
+        <dc:Bounds x="40" y="282" width="36" height="36"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="read-subscription_di" bpmnElement="read-subscription">
+        <dc:Bounds x="130" y="260" width="150" height="80"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="source-state_di" bpmnElement="source-state" isMarkerVisible="true">
+        <dc:Bounds x="350" y="275" width="50" height="50"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="238" y="238" width="124" height="22"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="read-appointment_di" bpmnElement="read-appointment">
+        <dc:Bounds x="560" y="260" width="150" height="80"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="appointment-state_di" bpmnElement="appointment-state" isMarkerVisible="true">
+        <dc:Bounds x="780" y="275" width="50" height="50"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="735" y="332" width="144" height="22"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="preview_di" bpmnElement="preview">
+        <dc:Bounds x="940" y="260" width="150" height="80"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="capacity_di" bpmnElement="capacity" isMarkerVisible="true">
+        <dc:Bounds x="1160" y="275" width="50" height="50"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1122" y="332" width="126" height="22"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="claim-state_di" bpmnElement="claim-state" isMarkerVisible="true">
+        <dc:Bounds x="1340" y="275" width="50" height="50"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1302" y="332" width="126" height="22"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="claim_di" bpmnElement="claim">
+        <dc:Bounds x="1500" y="260" width="150" height="80"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="read-current-subscription_di" bpmnElement="read-current-subscription">
+        <dc:Bounds x="1730" y="260" width="150" height="80"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="read-current-appointment_di" bpmnElement="read-current-appointment">
+        <dc:Bounds x="1940" y="260" width="150" height="80"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="final-state_di" bpmnElement="final-state" isMarkerVisible="true">
+        <dc:Bounds x="2160" y="275" width="50" height="50"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="2135" y="240" width="100" height="22"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="final-preview_di" bpmnElement="final-preview">
+        <dc:Bounds x="2320" y="260" width="150" height="80"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="final-capacity_di" bpmnElement="final-capacity" isMarkerVisible="true">
+        <dc:Bounds x="2540" y="275" width="50" height="50"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="2510" y="332" width="110" height="22"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="authorize-dispatch_di" bpmnElement="authorize-dispatch">
+        <dc:Bounds x="2700" y="260" width="150" height="80"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="read-dispatching-subscription_di" bpmnElement="read-dispatching-subscription">
+        <dc:Bounds x="2910" y="260" width="150" height="80"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="read-dispatching-appointment_di" bpmnElement="read-dispatching-appointment">
+        <dc:Bounds x="3120" y="260" width="150" height="80"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="dispatch-state_di" bpmnElement="dispatch-state" isMarkerVisible="true">
+        <dc:Bounds x="3340" y="275" width="50" height="50"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="3312" y="240" width="106" height="22"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="notify_di" bpmnElement="notify">
+        <dc:Bounds x="3500" y="260" width="150" height="80"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="record-submission_di" bpmnElement="record-submission">
+        <dc:Bounds x="3710" y="260" width="150" height="80"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="accepted_di" bpmnElement="accepted">
+        <dc:Bounds x="3930" y="282" width="36" height="36"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="3874" y="328" width="152" height="22"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="already-notified_di" bpmnElement="already-notified">
+        <dc:Bounds x="530" y="52" width="36" height="36"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="578" y="59" width="120" height="22"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="dispatch-owned_di" bpmnElement="dispatch-owned">
+        <dc:Bounds x="530" y="137" width="36" height="36"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="578" y="144" width="166" height="22"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="appointment-changed_di" bpmnElement="appointment-changed">
+        <dc:Bounds x="787" y="112" width="36" height="36"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="734" y="80" width="144" height="22"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="no-capacity_di" bpmnElement="no-capacity">
+        <dc:Bounds x="1167" y="112" width="36" height="36"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1116" y="80" width="138" height="22"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="capacity-changed_di" bpmnElement="capacity-changed">
+        <dc:Bounds x="2547" y="112" width="36" height="36"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="2502" y="80" width="126" height="22"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="suppressed_di" bpmnElement="suppressed">
+        <dc:Bounds x="2167" y="472" width="36" height="36"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="2120" y="518" width="130" height="22"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="Flow_1_di" bpmnElement="Flow_1">
+        <di:waypoint x="76" y="300"/>
+        <di:waypoint x="130" y="300"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_2_di" bpmnElement="Flow_2">
+        <di:waypoint x="280" y="300"/>
+        <di:waypoint x="350" y="300"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_inspect_di" bpmnElement="Flow_inspect">
+        <di:waypoint x="400" y="300"/>
+        <di:waypoint x="560" y="300"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="454" y="276" width="56" height="20"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_already_notified_di" bpmnElement="Flow_already_notified">
+        <di:waypoint x="375" y="275"/>
+        <di:waypoint x="375" y="70"/>
+        <di:waypoint x="530" y="70"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="404" y="46" width="108" height="20"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_dispatch_owned_di" bpmnElement="Flow_dispatch_owned">
+        <di:waypoint x="383" y="283"/>
+        <di:waypoint x="383" y="155"/>
+        <di:waypoint x="530" y="155"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="404" y="131" width="108" height="20"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_source_suppressed_di" bpmnElement="Flow_source_suppressed">
+        <di:waypoint x="375" y="325"/>
+        <di:waypoint x="375" y="490"/>
+        <di:waypoint x="2167" y="490"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="400" y="466" width="80" height="20"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_3_di" bpmnElement="Flow_3">
+        <di:waypoint x="710" y="300"/>
+        <di:waypoint x="780" y="300"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_match_di" bpmnElement="Flow_match">
+        <di:waypoint x="830" y="300"/>
+        <di:waypoint x="940" y="300"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="862" y="276" width="48" height="20"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_changed_di" bpmnElement="Flow_changed">
+        <di:waypoint x="805" y="275"/>
+        <di:waypoint x="805" y="148"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="815" y="200" width="64" height="20"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_4_di" bpmnElement="Flow_4">
+        <di:waypoint x="1090" y="300"/>
+        <di:waypoint x="1160" y="300"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_available_di" bpmnElement="Flow_available">
+        <di:waypoint x="1210" y="300"/>
+        <di:waypoint x="1340" y="300"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1242" y="276" width="68" height="20"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_unavailable_di" bpmnElement="Flow_unavailable">
+        <di:waypoint x="1185" y="275"/>
+        <di:waypoint x="1185" y="148"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1195" y="200" width="82" height="20"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_claim_di" bpmnElement="Flow_claim">
+        <di:waypoint x="1390" y="300"/>
+        <di:waypoint x="1500" y="300"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1422" y="276" width="46" height="20"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_resume_di" bpmnElement="Flow_resume">
+        <di:waypoint x="1365" y="275"/>
+        <di:waypoint x="1365" y="185"/>
+        <di:waypoint x="1805" y="185"/>
+        <di:waypoint x="1805" y="260"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1548" y="161" width="56" height="20"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_5_di" bpmnElement="Flow_5">
+        <di:waypoint x="1650" y="300"/>
+        <di:waypoint x="1730" y="300"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_6_di" bpmnElement="Flow_6">
+        <di:waypoint x="1880" y="300"/>
+        <di:waypoint x="1940" y="300"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_7_di" bpmnElement="Flow_7">
+        <di:waypoint x="2090" y="300"/>
+        <di:waypoint x="2160" y="300"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_dispatch_di" bpmnElement="Flow_dispatch">
+        <di:waypoint x="2210" y="300"/>
+        <di:waypoint x="2320" y="300"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="2234" y="276" width="64" height="20"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_final_suppressed_di" bpmnElement="Flow_final_suppressed">
+        <di:waypoint x="2185" y="325"/>
+        <di:waypoint x="2185" y="472"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="2195" y="390" width="80" height="20"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_8_di" bpmnElement="Flow_8">
+        <di:waypoint x="2470" y="300"/>
+        <di:waypoint x="2540" y="300"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_final_available_di" bpmnElement="Flow_final_available">
+        <di:waypoint x="2590" y="300"/>
+        <di:waypoint x="2700" y="300"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="2610" y="276" width="68" height="20"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_final_unavailable_di" bpmnElement="Flow_final_unavailable">
+        <di:waypoint x="2565" y="275"/>
+        <di:waypoint x="2565" y="148"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="2575" y="200" width="82" height="20"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_9_di" bpmnElement="Flow_9">
+        <di:waypoint x="2850" y="300"/>
+        <di:waypoint x="2910" y="300"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_10_di" bpmnElement="Flow_10">
+        <di:waypoint x="3060" y="300"/>
+        <di:waypoint x="3120" y="300"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_11_di" bpmnElement="Flow_11">
+        <di:waypoint x="3270" y="300"/>
+        <di:waypoint x="3340" y="300"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_send_di" bpmnElement="Flow_send">
+        <di:waypoint x="3390" y="300"/>
+        <di:waypoint x="3500" y="300"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="3422" y="276" width="44" height="20"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_dispatch_suppressed_di" bpmnElement="Flow_dispatch_suppressed">
+        <di:waypoint x="3365" y="325"/>
+        <di:waypoint x="3365" y="490"/>
+        <di:waypoint x="2203" y="490"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="3268" y="466" width="80" height="20"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_12_di" bpmnElement="Flow_12">
+        <di:waypoint x="3650" y="300"/>
+        <di:waypoint x="3710" y="300"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_13_di" bpmnElement="Flow_13">
+        <di:waypoint x="3860" y="300"/>
+        <di:waypoint x="3930" y="300"/>
+      </bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+</bpmn:definitions>

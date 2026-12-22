@@ -1,0 +1,187 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:di="http://www.omg.org/spec/DD/20100524/DI" xmlns:dc="http://www.omg.org/spec/DD/20100524/DC" xmlns:rs="https://id.registrystack.org/formats/coordinator/procedure/v1" targetNamespace="https://id.registrystack.org/formats/coordinator/procedure/v1">
+  <bpmn:process id="deferred-appointment" name="Wait and book an approved appointment" isExecutable="true">
+    <bpmn:startEvent id="Start">
+      <bpmn:outgoing>Flow_1</bpmn:outgoing>
+    </bpmn:startEvent>
+    <bpmn:serviceTask id="read-application" name="Read application">
+      <bpmn:incoming>Flow_1</bpmn:incoming>
+      <bpmn:outgoing>Flow_2</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:exclusiveGateway id="eligibility" name="Application eligible?">
+      <bpmn:incoming>Flow_2</bpmn:incoming>
+      <bpmn:outgoing>Flow_book</bpmn:outgoing>
+      <bpmn:outgoing>Flow_skip</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:intermediateCatchEvent id="due" name="Wait until booking time">
+      <bpmn:incoming>Flow_book</bpmn:incoming>
+      <bpmn:outgoing>Flow_3</bpmn:outgoing>
+      <bpmn:timerEventDefinition>
+        <bpmn:timeDate>waitUntil</bpmn:timeDate>
+      </bpmn:timerEventDefinition>
+    </bpmn:intermediateCatchEvent>
+    <bpmn:serviceTask id="metadata" name="Read scheduling metadata">
+      <bpmn:incoming>Flow_3</bpmn:incoming>
+      <bpmn:outgoing>Flow_4</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:serviceTask id="availability" name="Read availability">
+      <bpmn:incoming>Flow_4</bpmn:incoming>
+      <bpmn:outgoing>Flow_5</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:exclusiveGateway id="capacity" name="Slot available?">
+      <bpmn:incoming>Flow_5</bpmn:incoming>
+      <bpmn:outgoing>Flow_available</bpmn:outgoing>
+      <bpmn:outgoing>Flow_unavailable</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:serviceTask id="book" name="Book appointment">
+      <bpmn:incoming>Flow_available</bpmn:incoming>
+      <bpmn:outgoing>Flow_6</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:serviceTask id="notify" name="Send confirmation notice">
+      <bpmn:incoming>Flow_6</bpmn:incoming>
+      <bpmn:outgoing>Flow_7</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:endEvent id="accepted" name="Appointment confirmed">
+      <bpmn:incoming>Flow_7</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:endEvent id="skipped" name="No current eligibility">
+      <bpmn:incoming>Flow_skip</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:endEvent id="no-capacity" name="No current capacity">
+      <bpmn:incoming>Flow_unavailable</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:sequenceFlow id="Flow_1" sourceRef="Start" targetRef="read-application"/>
+    <bpmn:sequenceFlow id="Flow_2" sourceRef="read-application" targetRef="eligibility"/>
+    <bpmn:sequenceFlow id="Flow_book" sourceRef="eligibility" targetRef="due" name="book">
+      <bpmn:conditionExpression>book</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_skip" sourceRef="eligibility" targetRef="skipped" name="skip">
+      <bpmn:conditionExpression>skip</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_3" sourceRef="due" targetRef="metadata"/>
+    <bpmn:sequenceFlow id="Flow_4" sourceRef="metadata" targetRef="availability"/>
+    <bpmn:sequenceFlow id="Flow_5" sourceRef="availability" targetRef="capacity"/>
+    <bpmn:sequenceFlow id="Flow_available" sourceRef="capacity" targetRef="book" name="available">
+      <bpmn:conditionExpression>available</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_unavailable" sourceRef="capacity" targetRef="no-capacity" name="unavailable">
+      <bpmn:conditionExpression>unavailable</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_6" sourceRef="book" targetRef="notify"/>
+    <bpmn:sequenceFlow id="Flow_7" sourceRef="notify" targetRef="accepted"/>
+  </bpmn:process>
+  <bpmndi:BPMNDiagram id="Diagram">
+    <bpmndi:BPMNPlane id="Plane" bpmnElement="deferred-appointment">
+      <bpmndi:BPMNShape id="Start_di" bpmnElement="Start">
+        <dc:Bounds x="40" y="182" width="36" height="36"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="read-application_di" bpmnElement="read-application">
+        <dc:Bounds x="130" y="160" width="150" height="80"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="eligibility_di" bpmnElement="eligibility" isMarkerVisible="true">
+        <dc:Bounds x="350" y="175" width="50" height="50"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="305" y="140" width="136" height="22"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="due_di" bpmnElement="due">
+        <dc:Bounds x="500" y="182" width="36" height="36"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="456" y="140" width="136" height="22"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="metadata_di" bpmnElement="metadata">
+        <dc:Bounds x="610" y="160" width="150" height="80"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="availability_di" bpmnElement="availability">
+        <dc:Bounds x="820" y="160" width="150" height="80"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="capacity_di" bpmnElement="capacity" isMarkerVisible="true">
+        <dc:Bounds x="1040" y="175" width="50" height="50"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1010" y="140" width="110" height="22"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="book_di" bpmnElement="book">
+        <dc:Bounds x="1200" y="160" width="150" height="80"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="notify_di" bpmnElement="notify">
+        <dc:Bounds x="1410" y="160" width="150" height="80"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="accepted_di" bpmnElement="accepted">
+        <dc:Bounds x="1630" y="182" width="36" height="36"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1572" y="228" width="152" height="22"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="skipped_di" bpmnElement="skipped">
+        <dc:Bounds x="357" y="332" width="36" height="36"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="305" y="378" width="140" height="22"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="no-capacity_di" bpmnElement="no-capacity">
+        <dc:Bounds x="1047" y="332" width="36" height="36"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="995" y="378" width="140" height="22"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="Flow_1_di" bpmnElement="Flow_1">
+        <di:waypoint x="76" y="200"/>
+        <di:waypoint x="130" y="200"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_2_di" bpmnElement="Flow_2">
+        <di:waypoint x="280" y="200"/>
+        <di:waypoint x="350" y="200"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_book_di" bpmnElement="Flow_book">
+        <di:waypoint x="400" y="200"/>
+        <di:waypoint x="500" y="200"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="432" y="176" width="38" height="20"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_skip_di" bpmnElement="Flow_skip">
+        <di:waypoint x="375" y="225"/>
+        <di:waypoint x="375" y="332"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="385" y="268" width="38" height="20"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_3_di" bpmnElement="Flow_3">
+        <di:waypoint x="536" y="200"/>
+        <di:waypoint x="610" y="200"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_4_di" bpmnElement="Flow_4">
+        <di:waypoint x="760" y="200"/>
+        <di:waypoint x="820" y="200"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_5_di" bpmnElement="Flow_5">
+        <di:waypoint x="970" y="200"/>
+        <di:waypoint x="1040" y="200"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_available_di" bpmnElement="Flow_available">
+        <di:waypoint x="1090" y="200"/>
+        <di:waypoint x="1200" y="200"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1112" y="176" width="66" height="20"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_unavailable_di" bpmnElement="Flow_unavailable">
+        <di:waypoint x="1065" y="225"/>
+        <di:waypoint x="1065" y="332"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1075" y="268" width="82" height="20"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_6_di" bpmnElement="Flow_6">
+        <di:waypoint x="1350" y="200"/>
+        <di:waypoint x="1410" y="200"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_7_di" bpmnElement="Flow_7">
+        <di:waypoint x="1560" y="200"/>
+        <di:waypoint x="1630" y="200"/>
+      </bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+</bpmn:definitions>

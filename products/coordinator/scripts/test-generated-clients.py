@@ -178,7 +178,7 @@ def run(compiler: str | None = None, checker: str | None = None) -> None:
         run_command([str(pyright), "--version"], environment)
         for command in proof_commands():
             run_command(command, environment)
-    print("Generated-client proofs passed: strict types, four workflows, and successful terminal output.", flush=True)
+    print("Generated clients passed type checks, admission, cancellation and terminal output tests.", flush=True)
 
 
 def main() -> int:

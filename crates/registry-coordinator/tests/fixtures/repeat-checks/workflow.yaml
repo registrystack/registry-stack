@@ -1,0 +1,212 @@
+# A correction repeats the site report and any question to the site office
+# before the officer decides again. An overdue correction asks the permits
+# office what to do.
+apiVersion: id.registrystack.org/formats/coordinator/project/v1
+kind: CoordinatorProject
+project:
+  id: repeat-checks
+  version: '1'
+types:
+  workflow-input:
+    type: object
+    additionalProperties: false
+    required: [applicationId]
+    properties:
+      applicationId: {type: string, format: uuid}
+  report-response:
+    type: object
+    additionalProperties: false
+    required: [status, body]
+    properties:
+      status: {type: integer, const: 200}
+      body:
+        type: object
+        additionalProperties: false
+        required: [revision, state]
+        properties:
+          revision: {type: string, minLength: 1, maxLength: 19}
+          state: {type: string, enum: [pending, clear, unclear]}
+  report-result:
+    type: object
+    additionalProperties: false
+    required: [revision, finding]
+    properties:
+      revision: {type: string, minLength: 1, maxLength: 19}
+      finding: {type: string, enum: [clear, unclear]}
+  report-observation:
+    oneOf:
+      - type: object
+        additionalProperties: false
+        required: [state]
+        properties:
+          state: {type: string, const: pending}
+      - type: object
+        additionalProperties: false
+        required: [state, result]
+        properties:
+          state: {type: string, const: complete}
+          result: {typeRef: report-result}
+      - type: object
+        additionalProperties: false
+        required: [state, code]
+        properties:
+          state: {type: string, const: refused}
+          code: {type: string, enum: [report-withdrawn]}
+transforms:
+  report-request:
+    runtime: rhai
+    source: functions.rhai
+    entrypoint: report_request
+    inputs:
+      record: {operationOutput: read-application}
+    output: {operationInput: site-report}
+  report-observation:
+    runtime: rhai
+    source: functions.rhai
+    entrypoint: report_observation
+    inputs:
+      command: {operationInput: site-report}
+      response: {operationOutput: site-report}
+    output: {typeRef: report-observation}
+  site-question:
+    runtime: rhai
+    source: functions.rhai
+    entrypoint: site_question
+    inputs:
+      record: {operationOutput: read-application}
+    output: {operationInput: submit-review}
+  review-request:
+    runtime: rhai
+    source: functions.rhai
+    entrypoint: review_request
+    inputs:
+      record: {operationOutput: read-application}
+      report: {completionOutput: {operation: site-report, name: report}}
+    output: {operationInput: submit-review}
+  overdue-question:
+    runtime: rhai
+    source: functions.rhai
+    entrypoint: overdue_question
+    inputs:
+      record: {operationOutput: read-application}
+      result: {completionOutput: {operation: submit-review, name: result}}
+      report: {completionOutput: {operation: site-report, name: report}}
+    output: {operationInput: submit-review}
+operations:
+  read-application:
+    uses: breg.read-record/v1
+    connection: applications
+  site-report:
+    uses: external.get/v1
+    connection: sites
+    responseSchema: {typeRef: report-response}
+    completions:
+      report:
+        type: bounded-poll
+        interpret: report-observation
+        intervalSeconds: 60
+  submit-review:
+    uses: casework.submit-review-request/v1
+    connection: review
+workflow:
+  input: {typeRef: workflow-input}
+  deadlineSeconds: 5184000
+  procedure: procedure.bpmn
+  processId: RepeatChecks
+  workLists:
+    permits: {label: Permits office}
+  deadlineFollowUp:
+    office: permits
+    work: Check the application and any open question before arranging further work.
+  bindings:
+    read-application:
+      type: call
+      operation: read-application
+      input:
+        type: fields
+        fields:
+          collection: {type: literal, value: applications}
+          recordId: {type: input, path: /applicationId}
+    check-site:
+      type: call
+      operation: site-report
+      input:
+        type: transform
+        transform: report-request
+        inputs:
+          record: {type: step, step: read-application}
+    await-site:
+      type: wait-for
+      completion: {step: check-site, name: report}
+    report-state:
+      type: choose
+      choose: {type: step, step: await-site, path: /state}
+      expected: complete
+    site-finding:
+      type: choose
+      choose: {type: step, step: await-site, path: /result/finding}
+    ask-site:
+      type: call
+      operation: submit-review
+      input:
+        type: transform
+        transform: site-question
+        inputs:
+          record: {type: step, step: read-application}
+    await-answer:
+      type: wait-for
+      cutoff: completedAt
+      completion: {step: ask-site, name: result}
+    site-answer:
+      type: choose
+      choose: {type: step, step: await-answer, path: /status}
+    request-review:
+      type: call
+      operation: submit-review
+      input:
+        type: transform
+        transform: review-request
+        inputs:
+          record: {type: step, step: read-application}
+          report: {type: step, step: await-site}
+    await-review:
+      type: wait-for
+      cutoff: completedAt
+      completion: {step: request-review, name: result}
+    decide:
+      type: choose
+      choose: {type: step, step: await-review, path: /status}
+    await-revision:
+      type: wait-for-revision
+      read: read-application
+      request: request-review
+      statusField: status
+      submittedAtField: submittedAt
+    ask-office:
+      type: call
+      operation: submit-review
+      input:
+        type: transform
+        transform: overdue-question
+        inputs:
+          record: {type: step, step: read-application}
+          result: {type: step, step: await-review}
+          report: {type: step, step: await-site}
+    await-office:
+      type: wait-for
+      cutoff: completedAt
+      completion: {step: ask-office, name: result}
+    approved: {type: finish, outcome: approved}
+    not-approved: {type: finish, outcome: not-approved}
+    office-answered: {type: finish, outcome: office-answered}
+    unanswered:
+      type: finish
+      outcome: unanswered
+      followUp:
+        office: permits
+        work: Check the open question with the officer.
+  outcomes:
+    approved: {type: 'null'}
+    not-approved: {type: 'null'}
+    office-answered: {type: 'null'}
+    unanswered: {type: 'null'}

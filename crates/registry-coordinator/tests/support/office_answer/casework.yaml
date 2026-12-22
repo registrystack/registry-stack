@@ -1,0 +1,117 @@
+apiVersion: id.registrystack.org/formats/casework/project/v1
+kind: CaseworkProject
+project:
+  id: district-opinions
+  version: "1"
+accessProfiles:
+  staff:
+    principalClaim: sub
+    requiredScopes: [casework:staff]
+    actsAs: staff
+  supervisor:
+    principalClaim: sub
+    requiredScopes: [casework:supervisor]
+    actsAs: supervisor
+  administrator:
+    principalClaim: sub
+    requiredScopes: [casework:admin]
+    actsAs: administrator
+  requester:
+    principalClaim: sub
+    requiredScopes: [casework:request]
+    actsAs: requester
+queues:
+  accessibility:
+    label: Accessibility office
+  regional-access:
+    label: Regional access office
+reviewPolicies:
+  accessibility-opinion:
+    version: "1"
+    purpose: answer
+    context:
+      mode: submitted
+    stages:
+      - id: answer
+        queue: accessibility
+        decidingProfiles: [staff]
+        excludeInitiator: false
+        requiredApprovals: 1
+    retention:
+      terminalRetentionDays: 90
+      accountabilityRetentionDays: 365
+    displaySchema:
+      type: object
+      additionalProperties: false
+      required: [route, stop, planRevision]
+      properties:
+        route: {type: string, maxLength: 64}
+        stop: {type: string, maxLength: 64}
+        planRevision: {type: string, maxLength: 64}
+    resultSchema:
+      type: object
+      additionalProperties: false
+      required: [arrangement]
+      properties:
+        arrangement: {type: string, enum: [boarding-ramp, escort]}
+    outcomes:
+      approved:
+        label: Approved
+        settlement: answered
+        reasonRequired: false
+        publicReason: none
+        resultRequired: true
+      not-suitable:
+        label: Not suitable
+        settlement: answered
+        reasonRequired: false
+        publicReason: none
+  regional-access-opinion:
+    version: "1"
+    purpose: answer
+    context:
+      mode: submitted
+    stages:
+      - id: answer
+        queue: regional-access
+        decidingProfiles: [staff]
+        excludeInitiator: false
+        requiredApprovals: 1
+    retention:
+      terminalRetentionDays: 90
+      accountabilityRetentionDays: 365
+    displaySchema:
+      type: object
+      additionalProperties: false
+      required: [route, stop, planRevision]
+      properties:
+        route: {type: string, maxLength: 64}
+        stop: {type: string, maxLength: 64}
+        planRevision: {type: string, maxLength: 64}
+    resultSchema:
+      type: object
+      additionalProperties: false
+      required: [arrangement]
+      properties:
+        arrangement: {type: string, enum: [boarding-ramp, escort]}
+    outcomes:
+      approved:
+        label: Approved
+        settlement: answered
+        reasonRequired: false
+        publicReason: none
+        resultRequired: true
+      not-suitable:
+        label: Not suitable
+        settlement: answered
+        reasonRequired: false
+        publicReason: none
+trustedProducers:
+  coordinator:
+    profile: requester
+    issuer: https://identity.district.example.test
+    subject: coordinator
+    sourceNamespaces: [district]
+    reviewPolicies: [accessibility-opinion, regional-access-opinion]
+    retention:
+      receiptRetentionDays: 30

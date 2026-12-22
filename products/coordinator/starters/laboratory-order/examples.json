@@ -1,0 +1,301 @@
+{
+  "project": {
+    "id": "laboratory-follow-up",
+    "label": "Order and follow a laboratory test"
+  },
+  "examples": [
+    {
+      "id": "met",
+      "events": {
+        "laboratory.sampled": {
+          "/data/application": "application-42",
+          "/data/revision": "3",
+          "/data/assignment": "assignment-7",
+          "/data/lot": "lot-9",
+          "/data/visit": "visit-2"
+        }
+      },
+      "start": {
+        "application": "application-42",
+        "revision": "3",
+        "assignment": "assignment-7",
+        "lot": "lot-9",
+        "visit": "visit-2"
+      },
+      "reads": [
+        {
+          "id": "work-1",
+          "query": {
+            "application": "application-42",
+            "revision": "3",
+            "assignment": "assignment-7",
+            "lot": "lot-9",
+            "visit": "visit-2"
+          },
+          "result": "next",
+          "output": {
+            "receiptId": "00000000-0004-4000-8000-000000000001"
+          }
+        },
+        {
+          "id": "work-2",
+          "query": {
+            "receiptId": "00000000-0004-4000-8000-000000000001",
+            "application": "application-42",
+            "revision": "3",
+            "assignment": "assignment-7",
+            "lot": "lot-9",
+            "visit": "visit-2"
+          },
+          "result": "met",
+          "pending": 2,
+          "observations": {
+            "cleaning": "passed",
+            "germination": "passed"
+          }
+        }
+      ],
+      "ending": "end-1"
+    },
+    {
+      "id": "germination-failed",
+      "events": {
+        "laboratory.sampled": {
+          "/data/application": "application-42",
+          "/data/revision": "3",
+          "/data/assignment": "assignment-7",
+          "/data/lot": "lot-9",
+          "/data/visit": "visit-2"
+        }
+      },
+      "start": {
+        "application": "application-42",
+        "revision": "3",
+        "assignment": "assignment-7",
+        "lot": "lot-9",
+        "visit": "visit-2"
+      },
+      "reads": [
+        {
+          "id": "work-1",
+          "query": {
+            "application": "application-42",
+            "revision": "3",
+            "assignment": "assignment-7",
+            "lot": "lot-9",
+            "visit": "visit-2"
+          },
+          "result": "next",
+          "output": {
+            "receiptId": "00000000-0004-4000-8000-000000000001"
+          }
+        },
+        {
+          "id": "work-2",
+          "query": {
+            "receiptId": "00000000-0004-4000-8000-000000000001",
+            "application": "application-42",
+            "revision": "3",
+            "assignment": "assignment-7",
+            "lot": "lot-9",
+            "visit": "visit-2"
+          },
+          "result": "not-met",
+          "observations": {
+            "cleaning": "passed",
+            "germination": "failed"
+          }
+        }
+      ],
+      "ending": "end-2"
+    },
+    {
+      "id": "cleaning-failed",
+      "events": {
+        "laboratory.sampled": {
+          "/data/application": "application-42",
+          "/data/revision": "3",
+          "/data/assignment": "assignment-7",
+          "/data/lot": "lot-9",
+          "/data/visit": "visit-2"
+        }
+      },
+      "start": {
+        "application": "application-42",
+        "revision": "3",
+        "assignment": "assignment-7",
+        "lot": "lot-9",
+        "visit": "visit-2"
+      },
+      "reads": [
+        {
+          "id": "work-1",
+          "query": {
+            "application": "application-42",
+            "revision": "3",
+            "assignment": "assignment-7",
+            "lot": "lot-9",
+            "visit": "visit-2"
+          },
+          "result": "next",
+          "output": {
+            "receiptId": "00000000-0004-4000-8000-000000000001"
+          }
+        },
+        {
+          "id": "work-2",
+          "query": {
+            "receiptId": "00000000-0004-4000-8000-000000000001",
+            "application": "application-42",
+            "revision": "3",
+            "assignment": "assignment-7",
+            "lot": "lot-9",
+            "visit": "visit-2"
+          },
+          "result": "not-met",
+          "observations": {
+            "cleaning": "failed",
+            "germination": "passed"
+          }
+        }
+      ],
+      "ending": "end-2"
+    },
+    {
+      "id": "both-failed",
+      "events": {
+        "laboratory.sampled": {
+          "/data/application": "application-42",
+          "/data/revision": "3",
+          "/data/assignment": "assignment-7",
+          "/data/lot": "lot-9",
+          "/data/visit": "visit-2"
+        }
+      },
+      "start": {
+        "application": "application-42",
+        "revision": "3",
+        "assignment": "assignment-7",
+        "lot": "lot-9",
+        "visit": "visit-2"
+      },
+      "reads": [
+        {
+          "id": "work-1",
+          "query": {
+            "application": "application-42",
+            "revision": "3",
+            "assignment": "assignment-7",
+            "lot": "lot-9",
+            "visit": "visit-2"
+          },
+          "result": "next",
+          "output": {
+            "receiptId": "00000000-0004-4000-8000-000000000001"
+          }
+        },
+        {
+          "id": "work-2",
+          "query": {
+            "receiptId": "00000000-0004-4000-8000-000000000001",
+            "application": "application-42",
+            "revision": "3",
+            "assignment": "assignment-7",
+            "lot": "lot-9",
+            "visit": "visit-2"
+          },
+          "result": "not-met",
+          "observations": {
+            "cleaning": "failed",
+            "germination": "failed"
+          }
+        }
+      ],
+      "ending": "end-2"
+    },
+    {
+      "id": "no-report",
+      "events": {
+        "laboratory.sampled": {
+          "/data/application": "application-42",
+          "/data/revision": "3",
+          "/data/assignment": "assignment-7",
+          "/data/lot": "lot-9",
+          "/data/visit": "visit-2"
+        }
+      },
+      "start": {
+        "application": "application-42",
+        "revision": "3",
+        "assignment": "assignment-7",
+        "lot": "lot-9",
+        "visit": "visit-2"
+      },
+      "reads": [
+        {
+          "id": "work-1",
+          "query": {
+            "application": "application-42",
+            "revision": "3",
+            "assignment": "assignment-7",
+            "lot": "lot-9",
+            "visit": "visit-2"
+          },
+          "result": "next",
+          "output": {
+            "receiptId": "00000000-0004-4000-8000-000000000001"
+          }
+        },
+        {
+          "id": "work-2",
+          "query": {
+            "receiptId": "00000000-0004-4000-8000-000000000001",
+            "application": "application-42",
+            "revision": "3",
+            "assignment": "assignment-7",
+            "lot": "lot-9",
+            "visit": "visit-2"
+          },
+          "result": "pending-at-limit"
+        }
+      ],
+      "ending": "end-3",
+      "office": "sampling"
+    },
+    {
+      "id": "order-refused",
+      "events": {
+        "laboratory.sampled": {
+          "/data/application": "application-42",
+          "/data/revision": "3",
+          "/data/assignment": "assignment-7",
+          "/data/lot": "lot-9",
+          "/data/visit": "visit-2"
+        }
+      },
+      "start": {
+        "application": "application-42",
+        "revision": "3",
+        "assignment": "assignment-7",
+        "lot": "lot-9",
+        "visit": "visit-2"
+      },
+      "reads": [
+        {
+          "id": "work-1",
+          "query": {
+            "application": "application-42",
+            "revision": "3",
+            "assignment": "assignment-7",
+            "lot": "lot-9",
+            "visit": "visit-2"
+          },
+          "result": "refused",
+          "refusalCode": "order-refused"
+        }
+      ],
+      "ending": "end-4",
+      "office": "sampling"
+    }
+  ]
+}

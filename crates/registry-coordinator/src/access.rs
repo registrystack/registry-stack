@@ -814,6 +814,7 @@ pub(crate) fn take_call_context_audit(profile: &AuditProfile) -> Result<Option<C
 }
 
 pub struct Caller {
+    pub(crate) profile: String,
     pub actor: Actor,
     pub kind: CallerKind,
     /// Session facts for this request only. All grants come from bearer admission.
@@ -911,6 +912,7 @@ impl Caller {
 pub(crate) fn synthetic_caller(acts_as: ActsAs, grants: ProfileGrants) -> Caller {
     Caller {
         kind: CallerKind::Unspecified,
+        profile: String::new(),
         call_context: None,
         actor: Actor {
             issuer: "https://issuer.example".into(),
@@ -1104,6 +1106,7 @@ impl Authenticator {
         }
         let grants = self.grants.get(profile_id).cloned().unwrap_or_default();
         let caller = Caller {
+            profile: profile_id.to_string(),
             kind: caller.kind,
             call_context: None,
             actor: Actor {

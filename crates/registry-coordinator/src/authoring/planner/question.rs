@@ -1,0 +1,618 @@
+// SPDX-License-Identifier: Apache-2.0
+//! A request to an office. The installed service fixes its wording, the
+//! disclosed fields, the possible results and one reviewed policy per office.
+//! An answer is information for later work. It never approves anything. A
+//! decision is the status the office's approval policy records, never the name
+//! of an outcome.
+use super::{
+    invalid, record,
+    record_read::{RECORD_ID, REVISION},
+    request::Source,
+    valid_line, CoordinatorService, InstalledOffer, Offer, Outputs, Uses, Work, PENDING_EXIT,
+};
+use crate::{
+    authoring::{activities::CLOSED_STATUSES, FieldName},
+    definition::{Fields, Member, Reference},
+    CoordinatorError, Result,
+};
+use registry_platform_yaml::{Digest, DisplayText, ExternalId, LocalId};
+use registry_review_protocol::{ContentDigest, PolicyBinding, SubjectBinding};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// Casework can close a request that nobody answered.
+pub(super) const CLOSED_EXIT: &str = "closed-without-answer";
+pub(super) const CHANGES_REQUESTED_EXIT: &str = "changes-requested";
+pub(super) const COMPLETION: &str = "result";
+pub(super) const RESULT: &str = "/result";
+const DIGEST: &str = "^sha256:[0-9a-f]{64}$";
+
+/// A question answered by an officer under a reviewed answer policy.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub(super) struct Question {
+    /// The question as the officer reads it.
+    text: DisplayText,
+    /// Fields shown with the question. Keys are names in the policy's display.
+    #[cfg_attr(
+        feature = "schema",
+        schemars(schema_with = "super::request::query_schema")
+    )]
+    show: BTreeMap<FieldName, Source>,
+    /// Reference that lets the requester recognize this request. The officer receives it.
+    reference: Source,
+    /// The exact version the question concerns. The officer receives it.
+    subject: Subject,
+    /// Every outcome the policies declare. Keys are the outcome identifiers.
+    pub answers: BTreeMap<LocalId, Answer>,
+    /// Offices that can answer. Keys are prepared offices in dependencies.yaml.
+    offices: BTreeMap<LocalId, Office>,
+}
+
+/// A decision an office makes under a reviewed approval policy.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub(super) struct Review {
+    /// The decision to make, as the officer reads it.
+    text: DisplayText,
+    /// Fields shown with the request. Keys are names in the policy's display.
+    #[cfg_attr(
+        feature = "schema",
+        schemars(schema_with = "super::request::query_schema")
+    )]
+    show: BTreeMap<FieldName, Source>,
+    /// Reference that lets the requester recognize this request. The officer receives it.
+    reference: Source,
+    /// The exact version to decide on. The officer receives it.
+    subject: Subject,
+    /// Every status the policies' outcomes settle with. An approval policy always has approved.
+    #[cfg_attr(feature = "schema", schemars(schema_with = "decisions_schema"))]
+    decisions: BTreeMap<Decision, Decided>,
+    /// Offices that can decide. Keys are prepared offices in dependencies.yaml.
+    offices: BTreeMap<LocalId, Office>,
+}
+
+// The keys are status values, spelled as the review service returns them.
+#[cfg(feature = "schema")]
+fn decisions_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({
+        "type": "object",
+        "minProperties": 1,
+        "propertyNames": {"allOf": [
+            generator.subschema_for::<LocalId>(), generator.subschema_for::<Decision>()
+        ]},
+        "additionalProperties": generator.subschema_for::<Decided>()
+    })
+}
+
+/// Status that an outcome of an approval policy settles with.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "kebab-case")]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+enum Decision {
+    Approved,
+    Rejected,
+    ChangesRequested,
+}
+
+impl Decision {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Approved => "approved",
+            Self::Rejected => "rejected",
+            Self::ChangesRequested => "changes-requested",
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+struct Decided {
+    /// The decision as the owner reads it. The label never selects a route.
+    label: DisplayText,
+}
+
+/// The exact version an office is asked about. When a record read supplies any
+/// part, the identifier, version and digest all come from that same read.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+struct Subject {
+    /// Source of the subject, as registered with the review service.
+    source: LocalId,
+    /// Type of the subject in that source.
+    #[serde(rename = "type")]
+    kind: LocalId,
+    /// Where the identifier of the subject comes from.
+    id_from: Source,
+    /// Where the version of the subject read before asking comes from.
+    version_from: Source,
+    /// Where the SHA-256 digest of that version comes from.
+    digest_from: Source,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub(super) struct Answer {
+    /// The answer as the officer reads it. The label grants no authority.
+    label: DisplayText,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub(super) struct Office {
+    /// Exact reviewed policy this office works under. A question needs one with
+    /// purpose answer, and a review one with purpose approval.
+    policy: Policy,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+struct Policy {
+    /// Policy identifier in the review service.
+    id: LocalId,
+    /// Exact policy version.
+    version: ExternalId,
+    /// Digest of the compiled policy at that version.
+    digest: Digest,
+}
+
+impl Office {
+    /// The whole pin. Its digest covers the purpose of the policy.
+    pub(super) fn policy(&self) -> [&str; 3] {
+        let Policy {
+            id,
+            version,
+            digest,
+        } = &self.policy;
+        [id.as_str(), version.as_str(), digest.as_str()]
+    }
+}
+
+impl Subject {
+    /// Each part by the name it has in the review request.
+    fn fields(&self) -> [(&'static str, &Source); 3] {
+        [
+            ("id", &self.id_from),
+            ("version", &self.version_from),
+            ("digest", &self.digest_from),
+        ]
+    }
+}
+
+/// Purpose of the reviewed policy, as the review service names it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Purpose {
+    Answer,
+    Approval,
+}
+
+impl Purpose {
+    /// Name of the contract in the service and of its description in a report.
+    pub(super) fn key(self) -> &'static str {
+        match self {
+            Self::Answer => "question",
+            Self::Approval => "review",
+        }
+    }
+}
+
+/// What both kinds of request send to an office.
+#[derive(Clone)]
+pub(super) struct Ask<'a> {
+    pub purpose: Purpose,
+    text: &'a DisplayText,
+    pub show: &'a BTreeMap<FieldName, Source>,
+    reference: &'a Source,
+    subject: &'a Subject,
+    /// Declared answers or decision statuses, with their labels.
+    results: Vec<(&'a str, &'a DisplayText)>,
+    pub offices: &'a BTreeMap<LocalId, Office>,
+}
+
+impl Offer {
+    pub(super) fn ask(&self) -> Option<Ask<'_>> {
+        if let Some(review) = &self.review {
+            return Some(Ask {
+                purpose: Purpose::Approval,
+                text: &review.text,
+                show: &review.show,
+                reference: &review.reference,
+                subject: &review.subject,
+                results: review
+                    .decisions
+                    .iter()
+                    .map(|(status, decided)| (status.as_str(), &decided.label))
+                    .collect(),
+                offices: &review.offices,
+            });
+        }
+        let question = self.question.as_ref()?;
+        Some(Ask {
+            purpose: Purpose::Answer,
+            text: &question.text,
+            show: &question.show,
+            reference: &question.reference,
+            subject: &question.subject,
+            results: question
+                .answers
+                .iter()
+                .map(|(id, answer)| (id.as_str(), &answer.label))
+                .collect(),
+            offices: &question.offices,
+        })
+    }
+}
+
+impl<'a> Ask<'a> {
+    /// Identifiers of the declared answers or statuses.
+    pub(super) fn results(&self) -> impl Iterator<Item = &'a str> + '_ {
+        self.results.iter().map(|(id, _)| *id)
+    }
+
+    pub(super) fn labels(&self) -> impl Iterator<Item = (&'a str, &'a str)> + '_ {
+        self.results.iter().map(|(id, label)| (*id, label.as_str()))
+    }
+
+    /// The words of the service for a declared answer or status.
+    pub(super) fn label(&self, exit: &str) -> Option<&'a str> {
+        let declared = self.results.iter().find(|(id, _)| *id == exit);
+        declared.map(|(_, label)| label.as_str())
+    }
+
+    /// Whether an office can record this status at a time of its own. The
+    /// sample answer to a question always arrives at once.
+    pub(super) fn records(&self, status: &str) -> bool {
+        self.purpose == Purpose::Approval
+            && (self.results().any(|id| id == status) || self.closed().contains(&status))
+    }
+
+    /// Results for a request that ended without an answer or a decision.
+    pub(super) fn closed(&self) -> &'static [&'static str] {
+        match self.purpose {
+            Purpose::Answer => &[CLOSED_EXIT],
+            Purpose::Approval => &CLOSED_STATUSES,
+        }
+    }
+
+    pub(super) fn sources(&self) -> impl Iterator<Item = &'a Source> {
+        self.show
+            .values()
+            .chain([self.reference])
+            .chain(self.subject.fields().map(|(_, source)| source))
+    }
+
+    /// The role that supplies this review's subject when id, version and digest
+    /// all come from the same input slot.
+    pub(super) fn subject_role<'b>(&self, offer: &'b Offer) -> Option<&'b LocalId> {
+        offer.inputs.get(self.subject_slot()?)
+    }
+
+    /// The one input slot behind the subject's id, version and digest.
+    pub(super) fn subject_slot(&self) -> Option<&'a LocalId> {
+        let slot = &self.subject.id_from.slot;
+        (self.subject.version_from.slot == *slot && self.subject.digest_from.slot == *slot)
+            .then_some(slot)
+    }
+
+    /// Required fields of `role` visible to the approving office (shown in
+    /// `show` or bound in `subject`).
+    pub(super) fn visible_facts(&self, offer: &Offer, role: &LocalId) -> BTreeSet<&str> {
+        self.show
+            .values()
+            .chain(self.subject.fields().map(|(_, source)| source))
+            .filter(|source| offer.inputs.get(&source.slot) == Some(role))
+            .map(|source| source.field.0.as_str())
+            .collect()
+    }
+
+    fn check(&self, service: &CoordinatorService, offer: &Offer) -> Result<()> {
+        if !valid_line(self.text) || self.results.iter().any(|(_, label)| !valid_line(label)) {
+            return Err(invalid(
+                "Write the request and each answer or decision on one line of at most 512 bytes.",
+            ));
+        }
+        service.check_fields(offer, self.show)?;
+        for source in self.sources() {
+            service.check_field(offer, source)?;
+        }
+        if service.check_field(offer, &self.subject.digest_from)?["pattern"] != DIGEST {
+            return Err(invalid(
+                "The subject digest must come from a field limited to a lowercase SHA-256 digest.",
+            ));
+        }
+        let digest = || ContentDigest::for_bytes(b"contract check");
+        SubjectBinding {
+            source: self.subject.source.to_string(),
+            subject_type: self.subject.kind.to_string(),
+            id: "id".into(),
+            version: "version".into(),
+            digest: digest(),
+        }
+        .check()
+        .map_err(|_| invalid("Shorten the source or type of the request's subject."))?;
+        for office in self.offices.values() {
+            PolicyBinding {
+                id: office.policy.id.to_string(),
+                version: office.policy.version.to_string(),
+                digest: digest(),
+            }
+            .check()
+            .map_err(|_| invalid("Name the exact version of each reviewed policy."))?;
+        }
+        // The policy selects who answers. Two offices with one policy would
+        // send the same request whichever office the owner chose.
+        let mut pins = BTreeMap::new();
+        for (id, office) in self.offices {
+            let pin = office.policy();
+            if let Some(other) = pins.insert(pin, id) {
+                return Err(CoordinatorError::new(
+                    "pack.contract",
+                    format!("Offices {other} and {id} work under the same policy, so choosing between them has no effect."),
+                )
+                .suggest("Pin the reviewed policy of each office, or keep one of them."));
+            }
+        }
+        if self.offices.is_empty() || self.offices.len() > 64 {
+            return Err(invalid("Name between one and 64 offices for this request."));
+        }
+        match self.purpose {
+            Purpose::Answer
+                if self.results.is_empty()
+                    || self.results.len() > 31
+                    || self
+                        .results()
+                        .any(|id| matches!(id, PENDING_EXIT | CLOSED_EXIT)) =>
+            {
+                Err(invalid(
+                    "Declare one to 31 answers. Keep pending-at-limit and closed-without-answer for a question nobody answered.",
+                ))
+            }
+            Purpose::Approval if !self.results().any(|id| id == Decision::Approved.as_str()) => {
+                Err(invalid(
+                    "Declare approved among the decisions. Every approval policy has an outcome that approves.",
+                ))
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+impl CoordinatorService {
+    /// The possible results of a request to an office.
+    pub(super) fn office_exits(&self, offer: &Offer) -> Result<Vec<String>> {
+        let contract = match offer.kind {
+            Work::AskForDecision => offer.question.is_none(),
+            _ => offer.review.is_none(),
+        };
+        let (Some(ask), Some(op), true) =
+            (offer.ask(), self.operations.get(&offer.operation), contract)
+        else {
+            return Err(invalid(
+                "Give ask-for-answer a question and ask-for-decision a review, with a declared operation.",
+            ));
+        };
+        if op.uses != Uses::SubmitReviewRequest
+            || op.path.is_some()
+            || op.response_schema.is_some()
+            || !op.completions.is_empty()
+            || !offer.query.is_empty()
+            || offer.decision.is_some()
+            || offer.classification.is_some()
+        {
+            return Err(invalid(
+                "Ask an office through a review request. Its contract fixes the request and the reply.",
+            ));
+        }
+        ask.check(self, offer)?;
+        if let Some(expose) = &offer.expose {
+            if ask.purpose == Purpose::Approval {
+                return Err(invalid(
+                    "Remove expose from the decision. A review request returns no information with an approval.",
+                ));
+            }
+            let role = self.role(&expose.produces)?;
+            record(role, false)?;
+            if expose.path.0 != RESULT
+                || !ask.results().any(|id| id == expose.on_exit.as_str())
+                || role["additionalProperties"] != false
+            {
+                return Err(invalid(
+                    "Expose the policy's whole closed result at /result, on one declared answer.",
+                ));
+            }
+        }
+        Ok(ask
+            .results()
+            .chain(ask.closed().iter().copied())
+            .chain([PENDING_EXIT])
+            .map(str::to_owned)
+            .collect())
+    }
+}
+
+impl<'a> InstalledOffer<'a> {
+    /// The request this activity sends to an office, or nothing for a read.
+    pub(super) fn ask(&self) -> Option<Ask<'a>> {
+        self.work.ask()
+    }
+
+    fn describe_field(&self, source: &Source) -> Value {
+        let fact = self.inputs[&source.slot];
+        self.in_pack(fact, json!({"role":fact.1,"field":source.field.0}))
+    }
+
+    fn row(&self, name: &str, source: &Source) -> Result<Value> {
+        let mut row = self.describe_field(source);
+        row["name"] = json!(name);
+        let schema = self.contract(self.inputs[&source.slot])?;
+        if let Some(title) = schema["properties"][&source.field.0]["title"].as_str() {
+            row["label"] = json!(title);
+        }
+        Ok(row)
+    }
+
+    // Everything that leaves for the office is listed. The displayed fields
+    // are separate from the reference and subject the officer also receives.
+    pub(super) fn describe_ask(&self, ask: &Ask) -> Result<Value> {
+        let show = ask
+            .show
+            .iter()
+            .map(|(name, source)| self.row(&name.0, source))
+            .collect::<Result<Vec<_>>>()?;
+        let mut also = vec![self.row("requesterReference", ask.reference)?];
+        also.push(json!({"name":"subject.source","value":ask.subject.source}));
+        also.push(json!({"name":"subject.type","value":ask.subject.kind}));
+        for (name, source) in ask.subject.fields() {
+            also.push(self.row(&format!("subject.{name}"), source)?);
+        }
+        let mut results = Vec::new();
+        for (exit, label) in &ask.results {
+            let mut row = json!({"exit":exit,"label":label});
+            let expose = self.work.expose.as_ref();
+            if let Some(expose) = expose.filter(|e| e.on_exit.as_str() == *exit) {
+                let role = self.service.role(&expose.produces)?;
+                let mut fields = Vec::new();
+                for name in role["required"].as_array().into_iter().flatten() {
+                    let schema = &role["properties"][name.as_str().unwrap_or_default()];
+                    let mut field = json!({"name":name});
+                    if let Some(title) = schema["title"].as_str() {
+                        field["label"] = json!(title);
+                    }
+                    if schema["enum"].is_array() {
+                        field["values"] = schema["enum"].clone();
+                    }
+                    fields.push(field);
+                }
+                row["supplies"] = json!({"role":expose.produces,"fields":fields});
+                if let Some(title) = role["title"].as_str() {
+                    row["supplies"]["label"] = json!(title);
+                }
+            }
+            results.push(row);
+        }
+        let offices = ask
+            .offices
+            .iter()
+            .map(|(id, office)| json!({"office":id,"policy":office.policy}))
+            .collect::<Vec<_>>();
+        let mut entry = json!({"text":ask.text,"show":show,"alsoSent":also,"offices":offices});
+        let open = json!({"taskStaysOpen":true,"followUpRequired":true});
+        match ask.purpose {
+            Purpose::Answer => {
+                entry["purpose"] = json!("answer");
+                entry["answers"] = json!(results);
+                entry["closedExit"] = json!(CLOSED_EXIT);
+                entry["noAnswer"] = open;
+            }
+            Purpose::Approval => {
+                entry["purpose"] = json!("approval");
+                entry["decisions"] = json!(results);
+                entry["closedExits"] = json!(ask.closed());
+                entry["noDecision"] = open;
+                // The service supplies each pin. Only the review service can
+                // confirm that it holds that policy.
+                entry["policiesVerified"] = json!(false);
+            }
+        }
+        Ok(entry)
+    }
+
+    // A read proves one revision of one record. Nothing shows that an
+    // identifier, version or digest from elsewhere belongs to that revision.
+    pub(super) fn check_subject(
+        &self,
+        ask: &Ask,
+        inputs: &BTreeMap<&str, &str>,
+        outputs: &Outputs<'_>,
+    ) -> Result<()> {
+        let parts = ask.subject.fields().map(|(part, source)| {
+            let visit = inputs[source.slot.as_str()];
+            let producer = outputs.get(visit).map(|(_, producer)| *producer);
+            let path = producer
+                .filter(|producer| producer.record.is_some())
+                .map(|producer| producer.supplied_path(&source.field.0));
+            (part, visit, path)
+        });
+        let Some((_, read, _)) = parts.iter().find(|(_, _, path)| path.is_some()) else {
+            return Ok(());
+        };
+        let wrong = parts.iter().find(|(part, visit, path)| {
+            visit != read
+                || match *part {
+                    "id" => path.as_deref() != Some(RECORD_ID),
+                    "version" => path.as_deref() != Some(REVISION),
+                    _ => false,
+                }
+        });
+        let Some((part, ..)) = wrong else {
+            return Ok(());
+        };
+        let key = ask.purpose.key();
+        Err(CoordinatorError::new(
+            "pack.contract",
+            "The office needs the subject's identifier, version and digest from the same record read.",
+        )
+        .at(
+            format!("packs/{}/{}", self.alias, self.service.entry_file),
+            format!("/offers/{}/{key}/subject/{part}From", self.id),
+        )
+        .suggest("Take idFrom from the fact at /data/recordId, versionFrom from the fact at /data/revisionId and digestFrom from a fact of that record. Other information can still be shown or used as the reference."))
+    }
+
+    /// Values an officer request carries, by the name in its disclosure.
+    pub(super) fn ask_mapping(
+        &self,
+        ask: &Ask,
+        office: &LocalId,
+        inputs: &BTreeMap<&str, &str>,
+        outputs: &Outputs<'_>,
+    ) -> Result<Fields> {
+        self.check_subject(ask, inputs, outputs)?;
+        let literal = |value| Member::Reference(Reference::Literal { value });
+        let fields = |fields: BTreeMap<String, Member>| Fields {
+            kind: Default::default(),
+            fields,
+        };
+        let read = |source: &Source| {
+            self.reference(source, inputs, outputs)
+                .map(Member::Reference)
+        };
+        let mut subject = BTreeMap::from([
+            ("source".into(), literal(json!(ask.subject.source))),
+            ("type".into(), literal(json!(ask.subject.kind))),
+        ]);
+        for (name, source) in ask.subject.fields() {
+            subject.insert(name.into(), read(source)?);
+        }
+        let mut snapshot = BTreeMap::new();
+        for (name, source) in ask.show {
+            snapshot.insert(name.0.clone(), read(source)?);
+        }
+        let policy = &ask
+            .offices
+            .get(office)
+            .ok_or_else(|| invalid("Choose an office that this request can go to."))?
+            .policy;
+        Ok(fields(BTreeMap::from([
+            ("policy".into(), literal(json!(policy))),
+            ("subject".into(), Member::Fields(fields(subject))),
+            ("requesterReference".into(), read(ask.reference)?),
+            ("title".into(), literal(json!(ask.text))),
+            (
+                "context".into(),
+                Member::Fields(fields(BTreeMap::from([
+                    ("mode".into(), literal(json!("submitted"))),
+                    ("snapshot".into(), Member::Fields(fields(snapshot))),
+                ]))),
+            ),
+        ])))
+    }
+}

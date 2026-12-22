@@ -1299,6 +1299,13 @@ mod derived {
         )
     }
 
+    pub(super) fn request_evidence() -> (Value, Value) {
+        (
+            input::<crate::evidence::Submission>(),
+            output::<crate::evidence::Finding>(),
+        )
+    }
+
     pub(super) fn evaluate() -> (Value, Value) {
         (evaluation_input(), output::<DecisionResult>())
     }

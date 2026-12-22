@@ -200,8 +200,14 @@ workflow:
   input:
     typeRef: workflow-input
   deadlineSeconds: 600
-  start: read-subscription
-  steps:
+  procedure: procedure.bpmn
+  processId: earlier-appointment-alert
+  workLists:
+    appointments: {label: Appointments office}
+  deadlineFollowUp:
+    office: appointments
+    work: Check the subscription and whether the alert was accepted.
+  bindings:
     read-subscription:
       type: call
       operation: alerts-read-record
@@ -214,7 +220,6 @@ workflow:
           recordId:
             type: input
             path: /subscriptionId
-      next: source-state
     source-state:
       type: choose
       choose:
@@ -224,11 +229,6 @@ workflow:
           subscription:
             type: step
             step: read-subscription
-      cases:
-        inspect: read-appointment
-        already-notified: already-notified
-        suppressed: suppressed
-        dispatch-owned: dispatch-owned
     read-appointment:
       type: call
       operation: scheduling-read-appointment
@@ -241,7 +241,6 @@ workflow:
           subscription:
             type: step
             step: read-subscription
-      next: appointment-state
     appointment-state:
       type: choose
       choose:
@@ -254,9 +253,6 @@ workflow:
           appointment:
             type: step
             step: read-appointment
-      cases:
-        match: preview
-        changed: appointment-changed
     preview:
       type: call
       operation: scheduling-preview-availability
@@ -267,7 +263,6 @@ workflow:
           subscription:
             type: step
             step: read-subscription
-      next: capacity
     capacity:
       type: choose
       choose:
@@ -277,9 +272,6 @@ workflow:
           preview:
             type: step
             step: preview
-      cases:
-        available: claim-state
-        unavailable: no-capacity
     claim-state:
       type: choose
       choose:
@@ -289,9 +281,6 @@ workflow:
           subscription:
             type: step
             step: read-subscription
-      cases:
-        claim: claim
-        resume: read-current-subscription
     claim:
       type: call
       operation: alerts-claim
@@ -302,7 +291,6 @@ workflow:
           subscription:
             type: step
             step: read-subscription
-      next: read-current-subscription
     read-current-subscription:
       type: call
       operation: alerts-read-record
@@ -315,7 +303,6 @@ workflow:
           recordId:
             type: input
             path: /subscriptionId
-      next: read-current-appointment
     read-current-appointment:
       type: call
       operation: scheduling-read-appointment
@@ -328,7 +315,6 @@ workflow:
           subscription:
             type: step
             step: read-current-subscription
-      next: final-state
     final-state:
       type: choose
       choose:
@@ -341,9 +327,6 @@ workflow:
           appointment:
             type: step
             step: read-current-appointment
-      cases:
-        dispatch: final-preview
-        suppressed: suppressed
     final-preview:
       type: call
       operation: scheduling-preview-availability
@@ -354,7 +337,6 @@ workflow:
           subscription:
             type: step
             step: read-current-subscription
-      next: final-capacity
     final-capacity:
       type: choose
       choose:
@@ -364,9 +346,6 @@ workflow:
           preview:
             type: step
             step: final-preview
-      cases:
-        available: authorize-dispatch
-        unavailable: capacity-changed
     authorize-dispatch:
       type: call
       operation: alerts-authorize-dispatch
@@ -377,7 +356,6 @@ workflow:
           subscription:
             type: step
             step: read-current-subscription
-      next: read-dispatching-subscription
     read-dispatching-subscription:
       type: call
       operation: alerts-read-record
@@ -390,7 +368,6 @@ workflow:
           recordId:
             type: input
             path: /subscriptionId
-      next: read-dispatching-appointment
     read-dispatching-appointment:
       type: call
       operation: scheduling-read-appointment
@@ -403,7 +380,6 @@ workflow:
           subscription:
             type: step
             step: read-dispatching-subscription
-      next: dispatch-state
     dispatch-state:
       type: choose
       choose:
@@ -416,9 +392,6 @@ workflow:
           appointment:
             type: step
             step: read-dispatching-appointment
-      cases:
-        send: notify
-        suppressed: suppressed
     notify:
       type: call
       operation: notices-submit-message
@@ -429,7 +402,6 @@ workflow:
           subscription:
             type: step
             step: read-dispatching-subscription
-      next: record-submission
     record-submission:
       type: call
       operation: alerts-record-submission
@@ -443,7 +415,6 @@ workflow:
           message:
             type: step
             step: notify
-      next: accepted
     accepted:
       type: finish
       outcome: message-accepted

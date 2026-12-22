@@ -28,5 +28,6 @@ expect:
   - needs-information
   - request-information
   state: refused
+  followUp: applications
   outcome:
     type: none
