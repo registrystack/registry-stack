@@ -525,6 +525,13 @@ impl MutationPlan {
         })
     }
 
+    /// What a write under this plan means for the callers of `profile_id`.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn contract_reference(&self, profile_id: &str) -> String {
+        crate::record_contract::record_contract(&self.entity, &self.event_deliveries, profile_id)
+    }
+
     #[must_use]
     pub fn operation_id(&self) -> &str {
         &self.route.id
@@ -1311,6 +1318,9 @@ impl MutationTransaction {
                 route: &request.plan.route.path,
                 target_record: request.record_id,
                 package_revision: &self.expected.activation_id,
+                contract_reference: &request
+                    .plan
+                    .contract_reference(request.claims.access_profile()),
                 response_fields: &request.response_fields,
                 canonical_request_digest,
                 key_domain: IdempotencyKeyDomain::Caller,
@@ -1367,6 +1377,19 @@ impl MutationTransaction {
                 )
                 .await?;
             }
+            // The receipt's own reference is keyed under the activation that
+            // committed it. This entry names the active one.
+            let replayed_reference = match request.record_id {
+                Some(_) => binding.record_reference.clone(),
+                None => record_reference(
+                    self.audit.profile(),
+                    &self.expected.activation_id,
+                    &membership::replayed_record_ids(stored.response.body())?
+                        .first()
+                        .ok_or(MutationError::Unavailable)?
+                        .to_string(),
+                )?,
+            };
             let entry = terminal_entry(
                 self.audit.profile(),
                 TerminalAudit {
@@ -1380,15 +1403,7 @@ impl MutationTransaction {
                     selected_access_profile: request.claims.access_profile().to_owned(),
                     purpose_present: request.claims.purpose().is_some(),
                     principal_reference: Some(binding.principal_reference.clone()),
-                    record_reference: match &stored.metadata {
-                        StoredResultMetadata::Record {
-                            record_reference, ..
-                        } => Some(record_reference.clone()),
-                        StoredResultMetadata::Batch { .. }
-                        | StoredResultMetadata::Proposal { .. }
-                        | StoredResultMetadata::ImmediateAction { .. }
-                        | StoredResultMetadata::Release { .. } => None,
-                    },
+                    record_reference: Some(replayed_reference),
                     record_revision: match &stored.metadata {
                         StoredResultMetadata::Record {
                             record_revision, ..
@@ -1728,6 +1743,9 @@ impl MutationTransaction {
                 route: &request.plan.route.path,
                 target_record: None,
                 package_revision: &self.expected.activation_id,
+                contract_reference: &request
+                    .plan
+                    .contract_reference(request.claims.access_profile()),
                 response_fields: &request.response_fields,
                 canonical_request_digest,
                 // A durable-run chunk drives this same batch plan under a
