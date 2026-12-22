@@ -225,6 +225,12 @@ Then use the v0.61.0 tools for each service you run.
       v0.61.0 refuses higher values.
     - Send a Scheduling list `limit` from 1 to 200, or omit it. Other values now answer `400 request.limit-out-of-range` instead of being adjusted.
     - Upgrade Render and its clients together. A v0.60.x client that sends `Idempotency-Key` to a v0.61.0 server fails.
+11. If a BReg Action or another producer [pins a Casework policy](../../../configure/casework/#pin-a-policy-and-submit-a-request) by `version` and `digest`, update the pin before you package that producer.
+    v0.61.0 changes every Casework policy digest, even when the policy itself is unchanged.
+    Run the v0.61.0 `caseworkctl check PROJECT --format json` on the Casework project and copy `version` and `digest` from the policy's entry in `policyBindings`.
+    If the BReg review context changes too, package BReg and [pair Casework again](../../../configure/casework/#pair-and-verify-the-export) first, because pairing changes the digest. Then update the pin and package BReg again. The pin is not part of the context contract.
+    Casework answers a pin with the old digest with `409 review.policy-mismatch`. BReg ends that review as refused, and the requester must revise and submit it again.
+    A producer that names only the policy `id` needs no change.
 
 {/* Evidence: crates/registry-platform-oidc/src/authorization_claims.rs, ClaimNames,
     crates/registry-platform-oidc/src/lib.rs, fetch_discovery_for_issuer,
@@ -245,6 +251,9 @@ Then use the v0.61.0 tools for each service you run.
     crates/registry-platform-audit/src/writer.rs, DEFAULT_AUDIT_RETAIN_DAYS and MissingRetainDays,
     crates/registry-discovery/src/runtime_config.rs, listener_enforces_private_listener_tls_posture,
     crates/registry-platform-httpsec/src/server.rs, extract_idempotency_key,
+    crates/registry-casework-core/src/review.rs, ReviewPolicyClosureFormat and closure_digest,
+    crates/registry-caseworkctl/src/report.rs, CheckData, crates/registry-breg/src/review_store.rs, terminal_submission_problem_status,
+    crates/registry-breg/src/compiler/review_context.rs,
     crates/registry-adapter/src/facade.rs, crates/registry-adapter/src/payments/http.rs, crates/registry-coordinator/src/http.rs,
     crates/registry-evidence-authoring/src/target_binding.rs, crates/registry-scheduling/src/http.rs, crates/registry-render/src/server.rs. */}
 
@@ -294,7 +303,7 @@ Refresh your backups when none is left.
 
 Stop the old Session process. The first v0.61.0 start signs everyone out and ends pending sign-ins.
 If you run BReg, activate it before starting its callers.
-Start v0.61.0 Casework before or with BReg and any other service that submits reviews. v0.60.x Casework refuses review requests that name changed inputs.
+Start v0.61.0 Casework before or with BReg and any other service that submits reviews. v0.60.x Casework refuses every review request from BReg v0.61.0.
 Upgrade the Adapter job host and other BReg clients to v0.61.0 before you resume them.
 The Adapter job host sends Actions and Proposals, not direct writes, so it does not meet the new 409 `mutation.proposal-required`.
 Code that calls the v0.60.x connector library to write Records directly stops its pass on that 409 instead of refusing the item.
