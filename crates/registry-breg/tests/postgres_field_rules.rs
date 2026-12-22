@@ -1489,6 +1489,79 @@ async fn action_input_today_rules_are_enforced_at_invoke() {
     database.cleanup().await;
 }
 
+/// The reply was lost and the caller asks again on a later day, when the rule
+/// would refuse the same input as a new request.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_action_that_took_effect_answers_its_retry_when_a_today_rule_has_turned() {
+    let database = TestDatabase::create(8).await;
+    let (app, pool, _, _, _) = build_app(
+        &database,
+        person_project_json(false),
+        "field-rules-pg",
+        false,
+    )
+    .await;
+    let first_day = time::macros::datetime!(2030-01-01 12:00 UTC);
+    let later_day = time::macros::datetime!(2030-02-01 12:00 UTC);
+    let invoke = async |now: time::OffsetDateTime, key: &str, effective: &str| {
+        let mut request = Request::builder()
+            .method(Method::POST)
+            .uri("/v1/actions/schedule-review")
+            .header("content-type", "application/json")
+            .header("idempotency-key", key)
+            .body(Body::from(
+                serde_json::to_vec(
+                    &json!({"input": {"jurisdiction": "zone-a", "effectiveDate": effective}}),
+                )
+                .unwrap(),
+            ))
+            .expect("request builds");
+        let correlation = RequestCorrelation::from_headers(request.headers());
+        request
+            .extensions_mut()
+            .insert(correlation.with_request_instant(now));
+        request
+            .extensions_mut()
+            .insert(claims_with_scopes("zone-a", &["records:write"]));
+        let mut app = app.clone();
+        read_resp(app.call(request).await.expect("router responds")).await
+    };
+
+    let first = invoke(first_day, "lost-reply", "2030-01-15").await;
+    assert_eq!(first.status, StatusCode::OK, "{}", first.body);
+    let retry = invoke(later_day, "lost-reply", "2030-01-15").await;
+    assert_eq!(retry.status, StatusCode::OK, "{}", retry.body);
+    assert_eq!(retry.body, first.body);
+
+    // Another body under the same key is refused as a reused key, whether or
+    // not the rule would accept it today.
+    for effective in ["2030-01-16", "2030-03-01"] {
+        let changed = invoke(later_day, "lost-reply", effective).await;
+        assert_eq!(changed.status, StatusCode::CONFLICT, "{}", changed.body);
+        assert_eq!(changed.body["code"], "idempotency.key-reused");
+    }
+    let new = invoke(later_day, "new-request", "2030-01-15").await;
+    assert_eq!(new.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", new.body);
+    assert_eq!(new.body["code"], "field.rule-failed", "{}", new.body);
+
+    let written = database
+        .admin
+        .query_one(
+            "SELECT (SELECT count(*) FROM registry_internal.registry_revisions),
+                    (SELECT count(*) FROM registry_internal.registry_idempotency),
+                    (SELECT count(*) FROM registry_internal.registry_immediate_action_applications)",
+            &[],
+        )
+        .await
+        .unwrap();
+    let written: [i64; 3] = std::array::from_fn(|column| written.get(column));
+    assert_eq!(written, [1, 1, 1], "only the first request wrote");
+    database.assert_every_audit_request_answered_once();
+    drop(app);
+    drop(pool);
+    database.cleanup().await;
+}
+
 /// The key and the digest bind the exact inputs of the first call, which passed
 /// the field rules on its own day. A later day must not hide that effect.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

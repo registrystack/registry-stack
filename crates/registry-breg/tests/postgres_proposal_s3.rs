@@ -108,7 +108,9 @@ fn immediate_action_registry() -> registry_breg::CompiledRegistry {
                 "contentTypes":["text/plain"],"classification":"restricted","writeOnce":true}]}},
         "actions":{"register":{"execution":{"mode":"immediate"},"inputs":[
             {"id":"name","type":"string","required":true,"maximumLength":64,
-                "classification":"internal"}],
+                "classification":"internal"},
+            {"id":"reason","type":"string","maximumLength":64,"classification":"internal",
+                "requiredWhen":{"field":"name","equals":"Unexplained"}}],
             "plan":{"type":"fixed","effects":[{"id":"application",
                 "target":{"recordType":"application"},"operation":"create",
                 "set":{"name":{"fromInput":"name"}},
@@ -137,11 +139,19 @@ async fn invoke_immediate_action(
     client: &client_http::ClientHttp,
     idempotency_key: &str,
 ) -> (StatusCode, Value) {
+    invoke_immediate_action_with(client, idempotency_key, &immediate_action_body()).await
+}
+
+async fn invoke_immediate_action_with(
+    client: &client_http::ClientHttp,
+    idempotency_key: &str,
+    body: &Value,
+) -> (StatusCode, Value) {
     let response = registry_platform_httputil::reqwest_client()
         .post(format!("{}/v1/actions/register", client.base_url))
         .header("content-type", "application/json")
         .header("idempotency-key", idempotency_key)
-        .body(serde_json::to_vec(&immediate_action_body()).unwrap())
+        .body(serde_json::to_vec(body).unwrap())
         .send()
         .await
         .unwrap();
@@ -825,6 +835,41 @@ async fn immediate_action_s3_rollback_retry_and_exact_replay_converge() {
     );
 
     drop(faulted);
+    fixture.finish().await;
+}
+
+/// The refusal waits for the receipt lookup, which runs after the files of an
+/// accepted request are staged. A refused one must stage and send nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_action_a_field_rule_refuses_stages_and_sends_no_file() {
+    let s3 = S3Fixture::new().await;
+    let storage = s3.storage.clone();
+    let fixture = client_http::ClientFixture::start_with_mutations(
+        immediate_action_registry(),
+        claims("synthetic-author", "zone-a"),
+        move |mutations| mutations.with_attachment_storage(storage),
+    )
+    .await;
+    let requests = s3.state.requests.load(Ordering::SeqCst);
+    let mut body = immediate_action_body();
+    body["input"]["name"] = json!("Unexplained");
+    let (status, problem) =
+        invoke_immediate_action_with(&fixture.http, "refused-by-rule", &body).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{problem}");
+    assert_eq!(problem["code"], "field.rule-failed", "{problem}");
+    assert_eq!(s3.state.requests.load(Ordering::SeqCst), requests);
+    let blobs: i64 = fixture
+        .database
+        .admin
+        .query_one(
+            "SELECT count(*) FROM registry_internal.registry_attachment_blobs",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(blobs, 0, "no file is staged for a refused request");
+    postgres_harness::assert_every_audit_request_answered_once(&fixture.audit_capture.entries());
     fixture.finish().await;
 }
 
