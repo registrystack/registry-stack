@@ -7,15 +7,14 @@
   alone reads no governed row. `bregctl plan`, `bregctl apply` and `breg`
   refuse a database that lacks those roles, and the migration role cannot
   create them. Follow
-  [Upgrade a retained BReg database](../../docs/site/src/content/docs/operate/advanced/upgrade-and-retire.mdx#upgrade-a-retained-breg-database)
+  [Create the policy roles](../../docs/site/src/content/docs/operate/advanced/upgrade-and-retire.mdx#create-the-policy-roles)
   in this order:
   1. Provision. On the schema-test database run `bregctl provision PROJECT
      --baseline-package ACTIVE_PACKAGE` before `bregctl test`. On the live
      database run `bregctl provision --package SUCCESSOR_PACKAGE`. Both take
      `--runtime-config` and `--admin-url-file`. The running release keeps
-     serving. On the single-server reference, `deploy/prepare_local.py` creates
-     the live roles instead. It now requires `policy-roles.json` beside the
-     package, as [`deploy/README.md`](../../deploy/README.md) shows.
+     serving. If you skip this, `bregctl plan` and `bregctl apply` answer
+     `apply.database.prerequisite-missing` and change nothing.
   2. Activate with downtime, not as a rolling update. Pause callers, stop every
      `breg` of the previous release, take a backup, then run `bregctl plan` and
      `bregctl apply` from this release with the runtime file still on the
@@ -28,6 +27,19 @@
   4. Roll back only by restoring the backup from step 2 with the previous
      release's binary and package. Never start v0.60.x or earlier against the
      activated database: it does not read the recorded `policy_layout`.
+- BREAKING: `bregctl provision` without `--package` or a project directory
+  creates no policy roles. Add `--package PACKAGE` to scripts that provision a
+  live database, and the project directory to scripts that provision a
+  schema-test database.
+- BREAKING: where `bregctl` may not create roles, such as a managed database
+  under another team, a database administrator must create the policy roles
+  before `bregctl plan`. Print their statements with `bregctl provision
+  --package PACKAGE --print-sql --format json` and select the `role.policy`
+  steps.
+- BREAKING: `deploy/prepare_local.py`, the reference single-server setup, now
+  requires `policy-roles.json` beside the package, for an install, an upgrade
+  and a restore. [`deploy/README.md`](../../deploy/README.md#prepare-and-start-breg)
+  has the command that makes it.
 - Added: `bregctl provision PROJECT --baseline-package PACKAGE` plans the
   policy roles, and PostGIS when needed, of the baseline as well as the
   project, so a new test server can rehearse a successor that removes a

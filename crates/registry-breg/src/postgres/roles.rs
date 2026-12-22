@@ -270,7 +270,7 @@ pub async fn verify_policy_roles(
             .await?;
         let Some(row) = row else {
             return Err(PostgresKernelError::RoleInvariant(
-                "required policy role is missing; run bregctl provision",
+                "required policy role is missing; run bregctl provision with --package naming this package, or with the project directory before bregctl test",
             ));
         };
         if (0..=6).any(|index| row.get::<_, bool>(index)) {

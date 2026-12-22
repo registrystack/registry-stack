@@ -90,6 +90,13 @@ def input_file(path, private=False):
         os.close(descriptor)
 
 
+POLICY_ROLES_HELP = (
+    "Supply policy-roles.json as the list of policy role names of this package. Make it with "
+    "`bregctl provision --package PACKAGE --runtime-config FILE --print-sql --format json` "
+    "and the jq filter in deploy/README.md."
+)
+
+
 def policy_role_sql(content):
     """Return the SQL that creates each policy role the package runs under.
 
@@ -101,7 +108,7 @@ def policy_role_sql(content):
     except ValueError:
         roles = None
     if not isinstance(roles, list) or not all(isinstance(role, str) and POLICY_ROLE.fullmatch(role) for role in roles):
-        raise PrepareError("Supply policy-roles.json as the list of policy role names bregctl provision prints.")
+        raise PrepareError(POLICY_ROLES_HELP)
     return "".join(
         f"SELECT 'CREATE ROLE {role} NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS'\n"
         f"WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = '{role}') \\gexec\n"
@@ -263,7 +270,10 @@ def prepare(args):
         }
     if not file_hashes(root / "package"):
         raise PrepareError("Supply the sealed BReg package directory.")
-    policy_roles = policy_role_sql(input_file(root / "policy-roles.json"))
+    try:
+        policy_roles = policy_role_sql(input_file(root / "policy-roles.json"))
+    except PrepareError as error:
+        raise PrepareError(POLICY_ROLES_HELP) from error
 
     def kube(*command, data=None, timeout=60):
         return command_output(
