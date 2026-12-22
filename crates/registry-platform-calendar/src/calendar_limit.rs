@@ -14,6 +14,8 @@ pub const MAXIMUM_LIMIT_MONTHS: u32 = 120;
 /// The most calendar years one limit holds.
 pub const MAXIMUM_LIMIT_YEARS: u32 = 10;
 
+const DAY_SECONDS: u32 = 86_400;
+
 /// The Gregorian calendar repeats after 400 years.
 const CYCLE_MONTHS: u32 = 400 * 12;
 
@@ -94,19 +96,31 @@ impl CalendarLimit {
         Ok(CalendarLimitEnd { last_day, ends_at })
     }
 
-    /// The fewest days from an anchor's local date to the last day, over every
-    /// date of the calendar.
+    /// The fewest seconds from an anchor to the end, over every anchor and
+    /// every timezone: one day less than the shortest span of dates, for a
+    /// clock that moves forward or skips a date.
     ///
-    /// When one limit's [`longest_days`](Self::longest_days) is below another's
-    /// `shortest_days`, the first has the earlier last day for every anchor
-    /// they share.
-    pub fn shortest_days(self) -> u32 {
+    /// Limits in different units have no fixed order: 30 days can end before
+    /// or after one month. When the [`most_seconds`](Self::most_seconds) of one
+    /// limit are below the `least_seconds` of another, the first ends earlier
+    /// for every shared anchor. An amount of elapsed seconds compares the same
+    /// way, and limits that follow each other add up.
+    pub fn least_seconds(self) -> u32 {
+        (self.shortest_days() - 1) * DAY_SECONDS
+    }
+
+    /// The most seconds from an anchor to the end, over every anchor and every
+    /// timezone: two days more than the longest span of dates, for the rest of
+    /// the anchor's own date and for a clock that moves back.
+    pub fn most_seconds(self) -> u32 {
+        (self.longest_days() + 2) * DAY_SECONDS
+    }
+
+    fn shortest_days(self) -> u32 {
         self.bounds().0
     }
 
-    /// The most days from an anchor's local date to the last day, over every
-    /// date of the calendar.
-    pub fn longest_days(self) -> u32 {
+    fn longest_days(self) -> u32 {
         self.bounds().1
     }
 
@@ -118,7 +132,8 @@ impl CalendarLimit {
         }
     }
 
-    /// The fewest and the most days this limit spans.
+    /// The fewest and the most days from an anchor's date to the last day, over
+    /// every date of the calendar.
     ///
     /// From a day that the last month also has, a span of months is the length
     /// of the months it crosses. From a later day it is shorter by the missing
@@ -603,23 +618,76 @@ mod tests {
     }
 
     #[test]
-    fn days_and_months_are_ordered_only_when_no_date_reverses_them() {
-        let before = |inner: CalendarLimit, outer: CalendarLimit| {
-            inner.longest_days() < outer.shortest_days()
+    fn one_limit_fits_in_another_only_with_room_to_open_late() {
+        let fits = |inner: CalendarLimit, outer: CalendarLimit| {
+            inner.most_seconds() < outer.least_seconds()
         };
-        assert!(before(days(27), months(1)));
-        assert!(before(months(1), days(32)));
-        assert!(before(days(364), years(1)));
-        for (one, other) in [
-            (days(28), months(1)),
-            (days(31), months(1)),
-            (days(365), years(1)),
+        for (inner, outer) in [
+            (days(24), months(1)),
+            (months(1), months(2)),
+            (months(11), years(1)),
+            (days(361), years(1)),
+            (months(1), days(35)),
         ] {
-            assert!(
-                !before(one, other) && !before(other, one),
-                "{one:?} {other:?}"
-            );
+            assert!(fits(inner, outer), "{inner:?} {outer:?}");
         }
-        assert!(!before(months(12), years(1)), "equal limits end together");
+        // Each of these can end at the same midnight as the outer limit when
+        // it opens after the next local midnight, or has no order at all.
+        for (inner, outer) in [
+            (days(25), months(1)),
+            (days(27), months(1)),
+            (days(27), days(28)),
+            (days(364), years(1)),
+            (days(31), months(1)),
+            (months(12), years(1)),
+        ] {
+            assert!(!fits(inner, outer), "{inner:?} {outer:?}");
+        }
+    }
+
+    /// Every zone, from the first and the last second of every local date in
+    /// the year Samoa skipped a date and in a year to come.
+    #[test]
+    fn no_limit_is_shorter_or_longer_than_its_seconds_in_any_zone() {
+        assert_eq!(
+            (days(1).least_seconds(), days(1).most_seconds()),
+            (0, 259_200)
+        );
+        assert_eq!(
+            (years(1).least_seconds(), years(1).most_seconds()),
+            (31_449_600, 31_795_200)
+        );
+        let limits = [days(1), days(10), months(1), years(1)].map(|limit| {
+            let range = i64::from(limit.least_seconds())..=i64::from(limit.most_seconds());
+            (limit, range)
+        });
+        let check = |zones: &[Tz]| {
+            for zone in zones {
+                let name = zone.name();
+                for start in ["2011-01-01T12:00:00Z", "2027-01-01T12:00:00Z"] {
+                    for day in 0..366 {
+                        let next = days(1)
+                            .end(instant(start) + TimeDelta::days(day), name)
+                            .expect("in range")
+                            .ends_at;
+                        for anchor in [next - TimeDelta::seconds(1), next] {
+                            for (limit, range) in &limits {
+                                let end = limit.end(anchor, name).expect("in range").ends_at;
+                                let seconds = (end - anchor).num_seconds();
+                                assert!(
+                                    range.contains(&seconds),
+                                    "{limit:?} from {anchor} in {name}: {seconds}"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        };
+        std::thread::scope(|scope| {
+            for zones in chrono_tz::TZ_VARIANTS.chunks(chrono_tz::TZ_VARIANTS.len().div_ceil(8)) {
+                scope.spawn(|| check(zones));
+            }
+        });
     }
 }

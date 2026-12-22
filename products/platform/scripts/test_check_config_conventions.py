@@ -1532,6 +1532,16 @@ class QuantityTests(ConventionsTestCase):
         self.assertFinding(report, "CFG-QTY-2", P, at(PROJECT_SCHEMA, "/properties/pollMinutes"))
         self.assertEqual(len([key for key in keys(report.findings) if key[0] == "CFG-QTY-2"]), 1)
 
+    def test_cfg_name_4_and_qty_2_take_calendar_units_as_their_own(self) -> None:
+        # 30 calendar days and 30 periods of 24 hours are different lengths,
+        # so the calendar unit is not the unit Days of a longer stem.
+        for unit in ("CalendarDays", "Months", "Years"):
+            self.queue()[f"noticePeriod{unit}"] = {"type": "integer", "minimum": 1, "maximum": 10}
+        self.repo.project["properties"]["noticePeriodCalendarSeconds"] = {"type": "integer", "minimum": 1, "maximum": 10}
+        report = self.repo.run()
+        self.assertNoFinding(report, "CFG-NAME-4")
+        self.assertNoFinding(report, "CFG-QTY-2")
+
     def test_cfg_qty_3_reports_a_size_written_as_text(self) -> None:
         self.queue()["maximumBodyBytes"] = {"type": "string", "pattern": "^[0-9]+(KB|MB)$"}
         self.assertFinding(
