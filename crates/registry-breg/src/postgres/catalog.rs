@@ -19,8 +19,8 @@ use crate::model::CompiledRegistry;
 #[cfg(feature = "postgres-test")]
 use super::schema::install_empty_history_baseline_for_compiled_registry;
 use super::{
-    migration_ledger::install_migration_ledger, spatial_bbox_role, PostgresKernelError, Result,
-    RuntimeRevoke, SqlIdentifier,
+    migration_ledger::install_migration_ledger, prepared_indexes::UnfinishedIndexes,
+    spatial_bbox_role, PostgresKernelError, Result, RuntimeRevoke, SqlIdentifier,
 };
 
 /// The schemas a package creates its tables, functions and policies in. The
@@ -134,6 +134,10 @@ pub struct ExpectedManagedCatalog {
     column_privileges: BTreeSet<ManagedColumnPrivilege>,
     policies: BTreeSet<ManagedPolicy>,
     membership_locks: MembershipLocks,
+    /// Qualified names of the indexes the package declares, to tell a
+    /// declared index from a stray one when naming a repair. The schema
+    /// fingerprint, not this list, closes the index inventory.
+    declared_indexes: BTreeSet<String>,
 }
 
 const MAX_DIAGNOSTIC_CATALOG_OBJECTS: usize = 64;
@@ -182,27 +186,12 @@ pub async fn catalog_drift_objects(
         differences.insert(name.clone());
     }
 
-    let expected_indexes: BTreeSet<String> = registry
-        .ddl()
-        .statements
-        .iter()
-        .filter(|statement| statement.kind == DdlStatementKind::Index)
-        .filter_map(|statement| {
-            let name = sql_identifier_after(&statement.sql, " INDEX ")?;
-            let table = qualified_table_after(&statement.sql, " ON ")?;
-            let schema = table.split_once('.')?.0;
-            Some(format!("{schema}.{name}"))
-        })
-        .chain(
-            super::prepared_indexes::expected_internal_indexes(registry)
-                .into_iter()
-                .map(|spec| spec.qualified_name()),
-        )
-        .collect();
-    for invalid in super::prepared_indexes::invalid_managed_indexes(client).await? {
-        differences.insert(invalid);
-    }
-    let accepted_prepared = super::prepared_indexes::verified_prepared_index_names(client).await?;
+    let expected_indexes = &expected_catalog.declared_indexes;
+    let accepted_prepared = super::prepared_indexes::verified_prepared_index_names(
+        client,
+        UnfinishedIndexes::AcceptRecorded,
+    )
+    .await?;
     let index_rows = client
         .query(
             "SELECT n.nspname || '.' || i.relname
@@ -220,7 +209,7 @@ pub async fn catalog_drift_objects(
         .map(|row| row.get::<_, String>(0))
         .filter(|name| !accepted_prepared.contains(name))
         .collect();
-    for name in actual_indexes.symmetric_difference(&expected_indexes) {
+    for name in actual_indexes.symmetric_difference(expected_indexes) {
         differences.insert(name.clone());
     }
 
@@ -340,6 +329,10 @@ impl ExpectedManagedCatalog {
         );
     }
 
+    pub(crate) fn declared_indexes(&self) -> &BTreeSet<String> {
+        &self.declared_indexes
+    }
+
     /// Exact product inventory for one compiled Registry.
     #[must_use]
     pub fn compiled(registry: &CompiledRegistry) -> Self {
@@ -352,6 +345,7 @@ impl ExpectedManagedCatalog {
         membership_locks: MembershipLocks,
     ) -> Self {
         let mut catalog = Self::base(membership_locks);
+        catalog.declared_indexes = super::prepared_indexes::declared_index_names(registry);
         catalog.table(
             SUBJECT_ACCESS_LOG_TABLE,
             ["SELECT", "INSERT"],
@@ -785,6 +779,7 @@ impl ExpectedManagedCatalog {
             column_privileges: BTreeSet::new(),
             policies: BTreeSet::new(),
             membership_locks,
+            declared_indexes: BTreeSet::new(),
         };
         for schema in MANAGED_SCHEMAS {
             catalog.schema(schema);
@@ -1550,7 +1545,7 @@ pub async fn verify_catalog_identity_for_catalog(
     {
         return Err(PostgresKernelError::RegistryUnavailable);
     }
-    verify_managed_catalog(
+    verify_serving_catalog(
         client,
         expected,
         expected_catalog,
@@ -1575,7 +1570,7 @@ pub(super) async fn verify_active_catalog<'a>(
     use PostgresKernelError::{CatalogInvariant, SchemaFingerprintMismatch};
 
     let verify = |inventory| {
-        verify_managed_catalog(client, expected, inventory, migration_role, runtime_role)
+        verify_serving_catalog(client, expected, inventory, migration_role, runtime_role)
     };
     let Err(original) = verify(catalog).await else {
         return Ok(catalog);
@@ -1592,6 +1587,8 @@ pub(super) async fn verify_active_catalog<'a>(
     }
 }
 
+/// Verifies the catalog a package activates into: exactly its own, with no
+/// index build or drop left unfinished.
 pub(crate) async fn verify_managed_catalog(
     client: &impl GenericClient,
     expected: &ExpectedRegistryIdentity,
@@ -1599,7 +1596,51 @@ pub(crate) async fn verify_managed_catalog(
     migration_role: &SqlIdentifier,
     runtime_role: &SqlIdentifier,
 ) -> Result<()> {
-    super::prepared_indexes::verify_managed_indexes_valid(client).await?;
+    verify_catalog(
+        client,
+        expected,
+        expected_catalog,
+        migration_role,
+        runtime_role,
+        UnfinishedIndexes::Refuse,
+    )
+    .await
+}
+
+/// Verifies the catalog of the package that is active now, beside which a
+/// successor's indexes may still be building.
+async fn verify_serving_catalog(
+    client: &impl GenericClient,
+    expected: &ExpectedRegistryIdentity,
+    expected_catalog: &ExpectedManagedCatalog,
+    migration_role: &SqlIdentifier,
+    runtime_role: &SqlIdentifier,
+) -> Result<()> {
+    verify_catalog(
+        client,
+        expected,
+        expected_catalog,
+        migration_role,
+        runtime_role,
+        UnfinishedIndexes::AcceptRecorded,
+    )
+    .await
+}
+
+async fn verify_catalog(
+    client: &impl GenericClient,
+    expected: &ExpectedRegistryIdentity,
+    expected_catalog: &ExpectedManagedCatalog,
+    migration_role: &SqlIdentifier,
+    runtime_role: &SqlIdentifier,
+    unfinished: UnfinishedIndexes,
+) -> Result<()> {
+    super::prepared_indexes::verify_managed_indexes_valid(
+        client,
+        &expected_catalog.declared_indexes,
+        unfinished,
+    )
+    .await?;
     verify_managed_owners_for_catalog(client, migration_role, runtime_role, expected_catalog)
         .await?;
     verify_closed_ambient_catalog(client, expected_catalog).await?;
@@ -1612,15 +1653,28 @@ pub(crate) async fn verify_managed_catalog(
     .await?;
     verify_row_security(client, expected_catalog).await?;
     verify_policies(client, expected_catalog, runtime_role).await?;
-    let accepted_prepared = super::prepared_indexes::verified_prepared_index_names(client).await?;
-    let measured = fingerprint_catalog(client, runtime_role, &accepted_prepared).await?;
-    if measured != expected.schema_fingerprint {
-        return Err(PostgresKernelError::SchemaFingerprintMismatch {
-            declared: expected.schema_fingerprint.clone(),
-            measured,
-        });
+    let mut accepted =
+        super::prepared_indexes::verified_prepared_index_names(client, unfinished).await?;
+    loop {
+        let measured = fingerprint_catalog(client, runtime_role, &accepted).await?;
+        if measured == expected.schema_fingerprint {
+            return Ok(());
+        }
+        // A preparation records an index before it creates it, so an index
+        // that appeared after the ledger was read is named by reading it
+        // again. An unchanged ledger leaves the difference unexplained.
+        let mut again = accepted.clone();
+        again.extend(
+            super::prepared_indexes::verified_prepared_index_names(client, unfinished).await?,
+        );
+        if again == accepted {
+            return Err(PostgresKernelError::SchemaFingerprintMismatch {
+                declared: expected.schema_fingerprint.clone(),
+                measured,
+            });
+        }
+        accepted = again;
     }
-    Ok(())
 }
 
 async fn verify_closed_ambient_catalog(
@@ -2305,7 +2359,12 @@ pub async fn managed_schema_fingerprint(
     expected_catalog: &ExpectedManagedCatalog,
 ) -> Result<String> {
     let migration_role = current_role(client).await?;
-    super::prepared_indexes::verify_managed_indexes_valid(client).await?;
+    super::prepared_indexes::verify_managed_indexes_valid(
+        client,
+        &expected_catalog.declared_indexes,
+        UnfinishedIndexes::Refuse,
+    )
+    .await?;
     verify_managed_owners_for_catalog(client, &migration_role, runtime_role, expected_catalog)
         .await?;
     verify_closed_ambient_catalog(client, expected_catalog).await?;
@@ -2318,7 +2377,9 @@ pub async fn managed_schema_fingerprint(
     .await?;
     verify_row_security(client, expected_catalog).await?;
     verify_policies(client, expected_catalog, runtime_role).await?;
-    let accepted_prepared = super::prepared_indexes::verified_prepared_index_names(client).await?;
+    let accepted_prepared =
+        super::prepared_indexes::verified_prepared_index_names(client, UnfinishedIndexes::Refuse)
+            .await?;
     fingerprint_catalog(client, runtime_role, &accepted_prepared).await
 }
 
@@ -2878,6 +2939,7 @@ mod tests {
             column_privileges: compiled.column_privileges.clone(),
             policies: compiled.policies.clone(),
             membership_locks: MembershipLocks::Current,
+            declared_indexes: compiled.declared_indexes.clone(),
         };
         assert_eq!(predecessor, expected_predecessor);
 

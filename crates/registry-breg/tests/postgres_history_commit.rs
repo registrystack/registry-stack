@@ -16,6 +16,7 @@ mod model {
 #[allow(dead_code)]
 mod history_store;
 mod postgres {
+    pub use registry_breg::postgres::store_indexes_for_test as prepared_indexes;
     pub use registry_breg::postgres::{RuntimeRevoke, SqlIdentifier};
 }
 #[path = "../src/history_commit.rs"]

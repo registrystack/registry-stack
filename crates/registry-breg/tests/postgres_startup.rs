@@ -1836,6 +1836,212 @@ async fn startup_refuses_a_database_without_subject_access_log_storage_and_write
     database.cleanup().await;
 }
 
+/// A concurrent index build leaves its index invalid until it ends. The runtime
+/// keeps answering `/ready` for the whole build because the preparation ledger
+/// names that index, and refuses any other invalid index with the statement
+/// that removes it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn readiness_and_restart_hold_while_a_recorded_index_builds() {
+    let database = TestDatabase::create(6).await;
+    let fixture = StartupFixture::new();
+    let (package, _verified, active) = split_activated_startup_package(&database, &fixture).await;
+    let indexed = String::from_utf8(module_bytes(false)).unwrap().replace(
+        r#""accessProfiles""#,
+        r#""indexes":[{"id":"by-code","fields":["code"]}],"accessProfiles""#,
+    );
+    let successor_fingerprint = {
+        let provisional = PackageFixture::build_version_with_module(
+            &fixture.root,
+            fingerprint(2),
+            Some(&active.package_digest),
+            true,
+            indexed.clone().into_bytes(),
+        );
+        let verified = load_package(&provisional.root, &provisional.context()).unwrap();
+        let scratch = TestDatabase::create(1).await;
+        let (migration, task) = scratch.connect_migration().await;
+        install_compiled_schema(&migration, verified.registry(), &scratch.runtime_role)
+            .await
+            .expect("successor schema installs");
+        let measured = managed_schema_fingerprint(
+            &migration,
+            &scratch.runtime_role,
+            &ExpectedManagedCatalog::compiled(verified.registry()),
+        )
+        .await
+        .expect("successor fingerprint computes");
+        task.abort();
+        scratch.cleanup().await;
+        measured
+    };
+    let successor = PackageFixture::build_version_with_module(
+        &fixture.root,
+        successor_fingerprint,
+        Some(&active.package_digest),
+        true,
+        indexed.into_bytes(),
+    );
+    let verified_successor =
+        load_package(&successor.root, &successor.context()).expect("successor verifies");
+    let entity = &verified_successor.registry().entities()["neutral-record"];
+    let table = entity.physical_table.clone();
+
+    let idp = MockIdp::start().await;
+    let config_path = fixture.write_static_jwks_config(
+        &package,
+        &database.migration_role,
+        &database.runtime_role,
+        &idp,
+        Some("0123456789abcdef0123456789abcdef"),
+    );
+    let prepare = || {
+        prepare_with_connection_config_for_test(
+            &config_path,
+            database.runtime_config.clone(),
+            PRODUCTION_POSTURE,
+        )
+    };
+    let serving = prepare().await.expect("the predecessor serves");
+    assert_ready(&serving, StatusCode::OK).await;
+
+    // An open snapshot keeps the concurrent build in its waiting phase.
+    let (holder, holder_task) = database.connect_admin().await;
+    holder
+        .batch_execute(&format!(
+            "BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT count(*) FROM registry_data.{}",
+            quote(&table)
+        ))
+        .await
+        .expect("holder opens its snapshot");
+    let invalid_index = || async {
+        database
+            .admin
+            .query_opt(
+                "SELECT i.relname FROM pg_catalog.pg_index x
+                 JOIN pg_catalog.pg_class i ON i.oid = x.indexrelid
+                 JOIN pg_catalog.pg_class t ON t.oid = x.indrelid
+                 WHERE t.relname = $1 AND NOT x.indisvalid",
+                &[&table],
+            )
+            .await
+            .expect("index state reads")
+            .map(|row| row.get::<_, String>(0))
+    };
+    let serving = {
+        let apply = apply_startup_package_result(
+            &database,
+            &verified_successor,
+            ApplyPrecondition::Successor { current: &active },
+        );
+        tokio::pin!(apply);
+        let building = async {
+            while invalid_index().await.is_none() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        tokio::select! {
+            result = &mut apply => panic!("apply passed the open snapshot: {result:?}"),
+            () = building => {}
+        }
+        let during = async {
+            assert_ready(&serving, StatusCode::OK).await;
+            drop(serving);
+            let restarted = prepare().await.expect("a restart during the build serves");
+            assert_ready(&restarted, StatusCode::OK).await;
+            assert!(
+                invalid_index().await.is_some(),
+                "the index was still being built when readiness answered"
+            );
+            restarted
+        };
+        // Dropping `apply` after this closes its client connection, as an
+        // operator's interrupted `bregctl apply` does.
+        tokio::select! {
+            result = &mut apply => panic!("apply passed the open snapshot: {result:?}"),
+            restarted = during => restarted,
+        }
+    };
+    assert_ready(&serving, StatusCode::OK).await;
+    holder.batch_execute("ROLLBACK").await.unwrap();
+    holder_task.abort();
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while invalid_index().await.is_some() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("PostgreSQL finishes the build its client abandoned");
+    assert_ready(&serving, StatusCode::OK).await;
+    drop(serving);
+    let serving = prepare()
+        .await
+        .expect("the finished, unrecorded build serves");
+
+    // The same state under a name the ledger does not hold is refused.
+    let stray = format!("{table}_ccnew");
+    database
+        .admin
+        .batch_execute(&format!(
+            "SET allow_system_table_mods = on;
+             CREATE INDEX {stray} ON registry_data.{table} (record_id);
+             UPDATE pg_catalog.pg_index SET indisvalid = false
+              WHERE indexrelid = 'registry_data.{stray}'::regclass;",
+            stray = quote(&stray),
+            table = quote(&table),
+        ))
+        .await
+        .unwrap_or_else(|error| panic!("stray invalid index installs: {error:?}"));
+    assert_ready(&serving, StatusCode::SERVICE_UNAVAILABLE).await;
+    drop(serving);
+    let Some(StartupError::DatabaseIndexInvalid { index, repair }) = prepare().await.err() else {
+        panic!("startup names the invalid index");
+    };
+    assert_eq!(index, format!("registry_data.{stray}"));
+    assert!(repair.starts_with("DROP INDEX CONCURRENTLY "), "{repair}");
+    let (migration, migration_task) = database.connect_migration().await;
+    migration
+        .batch_execute(&repair)
+        .await
+        .expect("the named repair runs as the migration role");
+    let serving = prepare().await.expect("the repaired registry serves");
+    assert_ready(&serving, StatusCode::OK).await;
+    assert_eq!(
+        serving.unactivated_unique_indexes(),
+        Vec::<String>::new(),
+        "the recorded index is not unique"
+    );
+    drop(serving);
+
+    // A unique index built for a package that is not active is enforced
+    // already, so the startup check names it.
+    let unique = format!("{table}_ahead");
+    migration
+        .batch_execute(&format!(
+            "CREATE UNIQUE INDEX {quoted} ON registry_data.{table} (record_id);
+             INSERT INTO registry_internal.registry_prepared_indexes
+                 (index_name, table_name, package_digest, statement_sha256, definition, state)
+             SELECT 'registry_data.{unique}', 'registry_data.{name}', 'sha256:successor',
+                    'sha256:statement', pg_catalog.pg_get_indexdef('registry_data.{quoted}'::regclass),
+                    'prepared'",
+            quoted = quote(&unique),
+            table = quote(&table),
+            name = table,
+        ))
+        .await
+        .expect("the prepared unique index installs");
+    migration_task.abort();
+    let serving = prepare().await.expect("the registry serves beside it");
+    assert_ready(&serving, StatusCode::OK).await;
+    assert_eq!(
+        serving.unactivated_unique_indexes(),
+        [format!("registry_data.{unique}")]
+    );
+    drop(serving);
+
+    idp.stop().await;
+    database.cleanup().await;
+}
+
 /// A database a pre-1.0 release activated keeps the attachment verification
 /// shape that release installed: lease and attempt columns on the verdict
 /// table and no verification job table. Installing from code never revisits

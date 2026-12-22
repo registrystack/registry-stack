@@ -477,8 +477,7 @@ impl DedicatedApplyConnection {
                     statement.sql,
                     statement.checksum,
                 )
-                .await
-                .inspect_err(|_| {})?
+                .await?
             {
                 continue;
             }
@@ -944,25 +943,26 @@ impl DedicatedApplyConnection {
                     .await
                     .map_err(|_| PostgresKernelError::Connection)?;
             }
-            if statement.kind == DdlStatementKind::Index
+            // An adopted index already exists. Its adoption commits with the
+            // step, so a retry finds both or neither.
+            let adopted = statement.kind == DdlStatementKind::Index
                 && super::prepared_indexes::try_adopt_prepared_index(
                     &transaction,
                     statement.sql,
                     statement.checksum,
                 )
-                .await?
-            {
-                continue;
+                .await?;
+            if !adopted {
+                execute_compiled_ddl_statement(
+                    &transaction,
+                    statement.sql,
+                    statement.kind,
+                    statement.pattern_field,
+                    statement.membership_source,
+                    runtime_role,
+                )
+                .await?;
             }
-            execute_compiled_ddl_statement(
-                &transaction,
-                statement.sql,
-                statement.kind,
-                statement.pattern_field,
-                statement.membership_source,
-                runtime_role,
-            )
-            .await?;
             if !complete {
                 record_step_complete(&transaction, ledger, ledger_step, 0).await?;
             }
@@ -2205,6 +2205,7 @@ impl DedicatedApplyConnection {
         ledger: &MigrationLedgerEntry,
         event_destination_compatibility_inventory: Option<&EventDestinationCompatibilityInventory>,
         catalog_check: Option<SuccessorCatalogCheck<'_>>,
+        target_catalog: &ExpectedManagedCatalog,
     ) -> Result<()> {
         ensure_verified_package_session(self.locked, self.verified_migration_role)?;
         current.validate()?;
@@ -2221,14 +2222,29 @@ impl DedicatedApplyConnection {
             ));
         }
         let transaction = self.client.transaction().await?;
-        let began = begin_successor_in(
-            &transaction,
-            current,
-            target,
-            ledger,
-            event_destination_compatibility_inventory,
-            catalog_check,
-        )
+        let began = async {
+            let fresh = begin_successor_in(
+                &transaction,
+                current,
+                target,
+                ledger,
+                event_destination_compatibility_inventory,
+                catalog_check,
+            )
+            .await?;
+            // The checks after the DDL refuse an unusable index too, but by
+            // then the registry is in maintenance. A resumed activation is
+            // already there.
+            if fresh {
+                super::prepared_indexes::verify_managed_indexes_valid(
+                    &transaction,
+                    target_catalog.declared_indexes(),
+                    super::prepared_indexes::UnfinishedIndexes::Refuse,
+                )
+                .await?;
+            }
+            Ok(())
+        }
         .await;
         if let Err(error) = began {
             transaction.rollback().await?;
@@ -2273,6 +2289,7 @@ impl DedicatedApplyConnection {
                 catalog_check,
             )
             .await
+            .map(|_| ())
         }
         .await;
         transaction.rollback().await?;
@@ -3343,6 +3360,8 @@ async fn execute_initial_package_ddl_in(
 }
 
 /// The begin of a successor activation, inside the caller's transaction.
+/// Records maintenance for a successor, or verifies that the recorded
+/// maintenance is this successor's. Returns whether maintenance began here.
 async fn begin_successor_in(
     transaction: &tokio_postgres::Transaction<'_>,
     current: &ExpectedRegistryIdentity,
@@ -3350,7 +3369,7 @@ async fn begin_successor_in(
     ledger: &MigrationLedgerEntry,
     event_destination_compatibility_inventory: Option<&EventDestinationCompatibilityInventory>,
     catalog_check: Option<SuccessorCatalogCheck<'_>>,
-) -> Result<()> {
+) -> Result<bool> {
     // Refuse before maintenance or ledger state can start: otherwise a
     // successor could add new flip rows while an erase lifecycle is using
     // the current durable flip manifest for crash-resumable correlation.
@@ -3473,7 +3492,7 @@ async fn begin_successor_in(
         )
         .await?;
     }
-    Ok(())
+    Ok(changed == 1)
 }
 
 /// Refuse a fresh successor before maintenance when legacy data predates the

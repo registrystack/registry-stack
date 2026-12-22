@@ -141,8 +141,9 @@ pub(crate) use migration_ledger::{
     MigrationLedgerEntry, MigrationLedgerStep, MigrationLedgerStepKind,
 };
 pub use migration_ledger::{ActivationPlanKind, RoleMode};
+pub(crate) use prepared_indexes::unactivated_unique_indexes;
 pub use prepared_indexes::{
-    IndexPreparationEvent, IndexPreparationStatus, PlannedIndexPreparation,
+    drop_index_statement, IndexPreparationEvent, IndexPreparationStatus, PlannedIndexPreparation,
 };
 #[cfg(feature = "postgres-test")]
 #[doc(hidden)]
@@ -163,16 +164,25 @@ pub async fn prepare_successor_indexes_for_test(
     )
     .await?;
     let rewritten = std::collections::BTreeSet::new();
-    let res = prepared_indexes::prepare_successor_indexes(
-        config,
-        &prep,
-        registry,
-        package_digest,
-        statements,
-        &rewritten,
-        lock_timeout,
-        on_event,
-    )
+    let res = async {
+        let plan = prepared_indexes::classify_successor_indexes(
+            prep.client(),
+            registry,
+            statements,
+            &rewritten,
+        )
+        .await?;
+        prepared_indexes::prepare_successor_indexes(
+            config,
+            &prep,
+            registry,
+            package_digest,
+            &plan,
+            lock_timeout,
+            on_event,
+        )
+        .await
+    }
     .await;
     let _ = prep.release().await;
     res
@@ -217,6 +227,16 @@ pub use revision_read::RevisionReadFaultPoint;
 #[cfg(feature = "postgres-test")]
 #[doc(hidden)]
 pub use roles::find_runtime_write_authority as find_runtime_write_authority_for_test;
+
+/// The index declarations a store module names, for test targets that compile
+/// one store module from its source file.
+#[cfg(feature = "postgres-test")]
+#[doc(hidden)]
+pub mod store_indexes_for_test {
+    pub use super::prepared_indexes::{
+        ensure_static_internal_indexes, InternalIndexSpec, StaticInternalIndexSpec,
+    };
+}
 #[doc(hidden)]
 pub use roles::RuntimeRevoke;
 pub(crate) use roles::{find_runtime_write_authority, verify_postgis_prerequisites};
@@ -523,8 +543,9 @@ pub enum PostgresKernelError {
     #[error("PostgreSQL catalog invariant failed: {0}")]
     CatalogInvariant(&'static str),
     /// An index in a managed schema is not valid, ready, and live.
-    #[error("managed index `{index}` is invalid")]
-    IndexInvalid { index: String },
+    /// `repair` is the SQL statement that makes the catalog usable again.
+    #[error("managed index `{index}` is invalid; run `{repair}`")]
+    IndexInvalid { index: String, repair: String },
     /// A prepared index exists with a different definition or statement checksum.
     #[error("prepared index `{index}` does not match the expected definition")]
     PreparedIndexMismatch { index: String },
@@ -532,10 +553,13 @@ pub enum PostgresKernelError {
     #[error("another session is already preparing indexes for this registry")]
     PreparationInProgress,
     /// Building or dropping a prepared index failed before activation began.
+    /// `refuses_duplicates` marks a unique index that build left and that
+    /// could not be dropped: PostgreSQL may still enforce it.
     #[error("preparing index `{index}` failed: {failure}")]
     IndexPreparationFailed {
         index: String,
         failure: PostgresFailure,
+        refuses_duplicates: bool,
     },
     #[error(
         "the package declares schema fingerprint {declared}, but the catalog measures {measured}"

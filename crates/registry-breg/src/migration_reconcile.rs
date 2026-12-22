@@ -225,7 +225,7 @@ pub struct ReconcileReport {
 
 /// Value-free reconciliation failures. Neither SQL nor database or package
 /// values cross this boundary.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
+#[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum ReconcileError {
     #[error("migration reconciliation input is invalid")]
     InvalidInput,
@@ -250,6 +250,10 @@ pub enum ReconcileError {
         recorded: registry_platform_config::Posture,
         declared: registry_platform_config::Posture,
     },
+    /// An index in a managed schema cannot be used, so no catalog can be
+    /// compared until `repair`, a SQL statement, has run.
+    #[error("managed index `{index}` cannot be used; run `{repair}`")]
+    IndexInvalid { index: String, repair: String },
     #[error("migration reconciliation storage is unavailable")]
     Unavailable,
 }
@@ -281,9 +285,14 @@ impl From<PostgresKernelError> for ReconcileError {
             | PostgresKernelError::RetainedLocalHooks(_)
             | PostgresKernelError::RetainedHookBindings
             | PostgresKernelError::ConflictingImportRuns
-            | PostgresKernelError::IndexInvalid { .. }
-            | PostgresKernelError::PreparedIndexMismatch { .. }
             | PostgresKernelError::IndexPreparationFailed { .. } => Self::Unavailable,
+            PostgresKernelError::IndexInvalid { index, repair } => {
+                Self::IndexInvalid { index, repair }
+            }
+            PostgresKernelError::PreparedIndexMismatch { index } => Self::IndexInvalid {
+                repair: crate::postgres::drop_index_statement(&index),
+                index,
+            },
         }
     }
 }
@@ -333,9 +342,12 @@ impl From<MigrationError> for ReconcileError {
             | MigrationError::Pre1_0Schema
             | MigrationError::PrerequisiteMissing(_)
             | MigrationError::CatalogRefused(_)
-            | MigrationError::IndexInvalid { .. }
-            | MigrationError::PreparedIndexMismatch { .. }
             | MigrationError::IndexPreparationFailed { .. } => Self::Unavailable,
+            MigrationError::IndexInvalid { index, repair } => Self::IndexInvalid { index, repair },
+            MigrationError::PreparedIndexMismatch { index } => Self::IndexInvalid {
+                repair: crate::postgres::drop_index_statement(&index),
+                index,
+            },
             MigrationError::OperatorReference
             | MigrationError::LockKeyRefused
             | MigrationError::DatabaseConfigurationRefused(_) => Self::InvalidInput,

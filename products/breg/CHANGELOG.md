@@ -163,11 +163,8 @@
   lock-or-rewrite risk. A Record type can need several indexes or none.
   Listing profiles share an index for each distinct ordered set of boundary
   fields. The compiler skips an identical authored index and boundaries
-  served by the primary key. Activation holds the registry's exclusive lock
-  while building the indexes. Time the builds on a restored copy and set
-  `operationalTimeouts.migrationStatementMilliseconds` (60 seconds by default)
-  above the longest statement. A timed-out activation stays in maintenance until
-  the apply is retried. Fixes #3423.
+  served by the primary key. `bregctl apply` builds the indexes before
+  activation, while the registry keeps serving. Fixes #3423.
 - Added: a dataset entry of `GET /v1/registry` carries `codeLabels` for each
   vocabulary dimension, so a reader who holds only `read-releases` can read the
   label of each code without access to Records. Labels are current
@@ -761,6 +758,20 @@
 - Changed: submitting a Proposal runs its Action handler on a blocking thread,
   as invoking an immediate Action does, so a slow handler no longer holds up
   other requests on the same server thread.
+- Changed: `bregctl apply` builds each added index with `CREATE INDEX
+  CONCURRENTLY` before it takes the registry's exclusive activation lock, so
+  reads and writes continue while a large table is indexed. A failed or
+  interrupted build leaves the registry ready, and the next `apply` rebuilds
+  or uses it. A unique index refuses repeated values from the build onwards,
+  before the new package is active: `plan` and `doctor` name it, and `apply`
+  drops one whose build failed. Checks that need no index, such as the backup
+  file, now run before the first build. `bregctl plan` lists each index with its table, estimated rows
+  and state under `preparedIndexes`. Indexes on a table the activation creates
+  or rewrites are still built inside activation. An unusable index in a
+  managed schema is now refused with the statement that repairs it
+  (`startup.database.index-invalid`, `catalog.index-invalid`,
+  `migration.reconcile.index-invalid`) instead of advice to restore a backup.
+  Closes #3526.
 
 ## 0.60.0
 

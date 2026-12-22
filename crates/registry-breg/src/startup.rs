@@ -77,6 +77,10 @@ pub enum StartupError {
     /// connection details are included.
     #[error("the Registry database catalog differs from the runtime package")]
     DatabaseCatalogDrift { objects: Vec<String> },
+    /// One managed index cannot be used. Its rows are intact, so `repair`, a
+    /// SQL statement, restores the catalog without a backup.
+    #[error("the Registry database index `{index}` cannot be used; run `{repair}`")]
+    DatabaseIndexInvalid { index: String, repair: String },
     /// The database holds no registry state: no package was ever applied.
     #[error(
         "the Registry database records no activated package; run `bregctl apply --package DIR \
@@ -894,6 +898,9 @@ impl StartupError {
             Self::DatabaseCatalogDrift { .. } => {
                 "the Registry database catalog differs from the runtime package; run `bregctl doctor` to name the objects"
             }
+            Self::DatabaseIndexInvalid { .. } => {
+                "a Registry database index cannot be used; run `bregctl doctor` to name the index and the statement that repairs it"
+            }
             Self::DatabaseUninitialized => {
                 "the Registry database records no activated package; run `bregctl apply --package DIR --initial` to activate the first package"
             }
@@ -968,6 +975,7 @@ pub struct VerifiedStartup {
     expected: ExpectedRegistryIdentity,
     expected_catalog: ExpectedManagedCatalog,
     lock_key: RegistryLockKey,
+    unactivated_unique_indexes: Vec<String>,
 }
 
 impl VerifiedStartup {
@@ -996,6 +1004,7 @@ impl VerifiedStartup {
 /// only be created by consuming this value through [`serve`].
 pub struct PreparedServer {
     recorded_posture: registry_platform_config::Posture,
+    unactivated_unique_indexes: Vec<String>,
     bind: SocketAddr,
     app: Router,
     shutdown_grace: Duration,
@@ -1028,6 +1037,12 @@ pub struct PreparedMetricsListener {
 }
 
 impl PreparedServer {
+    /// Unique indexes an apply built for a package that is not active yet.
+    #[must_use]
+    pub fn unactivated_unique_indexes(&self) -> &[String] {
+        &self.unactivated_unique_indexes
+    }
+
     pub fn app(&self) -> Router {
         self.app.clone()
     }
@@ -1094,6 +1109,7 @@ impl PreparedServer {
     pub fn from_parts_for_test(bind: SocketAddr, app: Router, shutdown_grace: Duration) -> Self {
         Self {
             recorded_posture: registry_platform_config::Posture::Production,
+            unactivated_unique_indexes: Vec::new(),
             bind,
             app,
             shutdown_grace,
@@ -1138,6 +1154,7 @@ impl PreparedServer {
     ) -> Self {
         Self {
             recorded_posture: registry_platform_config::Posture::Production,
+            unactivated_unique_indexes: Vec::new(),
             bind,
             app,
             shutdown_grace,
@@ -1318,6 +1335,7 @@ async fn check_inputs(
             unavailable_external_projections: prepared.unavailable_external_projections().clone(),
             external_projections: prepared.external_projection_status.clone(),
             external_refresh_plans: prepared.external_refresh_status.clone(),
+            unactivated_unique_indexes: prepared.unactivated_unique_indexes().to_vec(),
         })
 }
 
@@ -1334,6 +1352,9 @@ pub struct CheckedStartup {
     pub unavailable_external_projections: BTreeMap<String, String>,
     pub external_projections: Vec<ExternalProjectionStatus>,
     pub external_refresh_plans: Vec<ExternalRefreshPlanStatus>,
+    /// Unique indexes an apply built for a package that is not active yet.
+    /// PostgreSQL enforces them already.
+    pub unactivated_unique_indexes: Vec<String>,
 }
 
 /// Value-free operational state for one configured refresh plan.
@@ -2349,6 +2370,7 @@ async fn finish_prepared_server(
         });
     Ok(PreparedServer {
         recorded_posture: startup.recorded_posture,
+        unactivated_unique_indexes: startup.unactivated_unique_indexes,
         bind: config.listener().bind(),
         app,
         shutdown_grace: config.operational_timeouts().shutdown_grace,
@@ -3131,7 +3153,7 @@ async fn verify_opened_startup(
         return Err(StartupError::PostureMismatch { recorded, declared });
     }
     verify_single_role_activation(&transaction, &expected, migration_role, runtime_role).await?;
-    if verify_catalog_identity_for_catalog(
+    if let Err(error) = verify_catalog_identity_for_catalog(
         &transaction,
         &expected,
         &expected_catalog,
@@ -3139,8 +3161,20 @@ async fn verify_opened_startup(
         runtime_role,
     )
     .await
-    .is_err()
     {
+        use crate::postgres::PostgresKernelError;
+        match error {
+            PostgresKernelError::IndexInvalid { index, repair } => {
+                return Err(StartupError::DatabaseIndexInvalid { index, repair });
+            }
+            PostgresKernelError::PreparedIndexMismatch { index } => {
+                return Err(StartupError::DatabaseIndexInvalid {
+                    repair: crate::postgres::drop_index_statement(&index),
+                    index,
+                });
+            }
+            _ => {}
+        }
         let objects = catalog_drift_objects(&transaction, package.registry(), &expected_catalog)
             .await
             .map_err(|_| StartupError::DatabaseUnready)?;
@@ -3149,6 +3183,10 @@ async fn verify_opened_startup(
         }
         return Err(StartupError::DatabaseCatalogDrift { objects });
     }
+    let unactivated_unique_indexes =
+        crate::postgres::unactivated_unique_indexes(&transaction, &expected.package_digest)
+            .await
+            .map_err(|_| StartupError::DatabaseUnready)?;
     transaction
         .commit()
         .await
@@ -3159,6 +3197,7 @@ async fn verify_opened_startup(
         expected,
         expected_catalog,
         lock_key: lock_key.for_posture(recorded),
+        unactivated_unique_indexes,
     })
 }
 

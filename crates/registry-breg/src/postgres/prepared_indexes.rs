@@ -27,7 +27,7 @@ const PROGRESS_POLL_INTERVAL: Duration = Duration::from_secs(10);
 
 /// One internal store index declared as data, without `IF NOT EXISTS`.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct InternalIndexSpec {
+pub struct InternalIndexSpec {
     pub schema: String,
     pub name: String,
     pub table: String,
@@ -35,7 +35,8 @@ pub(crate) struct InternalIndexSpec {
 }
 
 impl InternalIndexSpec {
-    pub(crate) const fn static_ref(
+    #[must_use]
+    pub const fn static_ref(
         schema: &'static str,
         name: &'static str,
         table: &'static str,
@@ -60,7 +61,7 @@ impl InternalIndexSpec {
 
 /// Const-constructible internal index spec declared beside each store's DDL.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct StaticInternalIndexSpec {
+pub struct StaticInternalIndexSpec {
     pub schema: &'static str,
     pub name: &'static str,
     pub table: &'static str,
@@ -136,6 +137,9 @@ pub struct PlannedIndexPreparation {
     pub table_name: String,
     pub estimated_rows: u64,
     pub status: IndexPreparationStatus,
+    /// A unique index PostgreSQL enforces from its build onwards, so the
+    /// active package refuses repeated values before the successor is active.
+    pub refuses_duplicates_before_activation: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
 }
@@ -158,6 +162,8 @@ pub enum IndexPreparationEvent {
     Building {
         index_name: String,
         table_name: String,
+        /// Whether PostgreSQL refuses repeated values from this build on.
+        unique: bool,
     },
     Progress {
         index_name: String,
@@ -175,6 +181,15 @@ pub enum IndexPreparationEvent {
     Failed {
         index_name: String,
     },
+    /// The index a failed unique build left was dropped.
+    DroppedFailedUnique {
+        index_name: String,
+    },
+    /// The index a failed unique build left could not be dropped, and
+    /// PostgreSQL may still refuse repeated values for it.
+    LeftFailedUnique {
+        index_name: String,
+    },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -185,6 +200,14 @@ pub(crate) struct PreparedIndexRow {
     pub statement_sha256: String,
     pub definition: Option<String>,
     pub state: String,
+}
+
+impl PreparedIndexRow {
+    /// A build or a drop of this index has started and its end is not
+    /// recorded.
+    fn unfinished(&self) -> bool {
+        self.state != "prepared"
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -198,6 +221,17 @@ pub(crate) struct PreparableIndexItem {
     pub estimated_rows: u64,
     pub status: IndexPreparationStatus,
     pub reason: Option<String>,
+}
+
+impl PreparableIndexItem {
+    /// Whether preparation leaves this index standing before activation.
+    fn stands_before_activation(&self) -> bool {
+        self.status != IndexPreparationStatus::InActivation
+    }
+
+    fn unique(&self) -> bool {
+        creates_unique_index(&self.statement_sql)
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -216,9 +250,25 @@ impl IndexPreparationPlan {
                 table_name: item.table_name.clone(),
                 estimated_rows: item.estimated_rows,
                 status: item.status,
+                refuses_duplicates_before_activation: item.stands_before_activation()
+                    && item.unique(),
                 reason: item.reason.clone(),
             })
             .collect()
+    }
+
+    /// Whether preparation builds or drops an index, rather than only
+    /// reusing what stands.
+    pub(crate) fn changes_indexes(&self) -> bool {
+        self.ledger_present
+            && (!self.abandoned.is_empty()
+                || self.items.iter().any(|item| {
+                    matches!(
+                        item.status,
+                        IndexPreparationStatus::ToBuild
+                            | IndexPreparationStatus::InvalidWillRebuild
+                    )
+                }))
     }
 }
 
@@ -381,34 +431,74 @@ pub(crate) async fn prepared_indexes_table_exists(client: &impl GenericClient) -
     Ok(exists)
 }
 
-/// Verifies every index in managed schemas is valid, ready, and live.
-/// Refuses the first invalid index by qualified name.
-pub(crate) async fn verify_managed_indexes_valid(client: &impl GenericClient) -> Result<()> {
-    let row = client
-        .query_opt(
-            "SELECT n.nspname || '.' || i.relname
-             FROM pg_catalog.pg_index x
-             JOIN pg_catalog.pg_class t ON t.oid = x.indrelid
-             JOIN pg_catalog.pg_class i ON i.oid = x.indexrelid
-             JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace
-             WHERE n.nspname = ANY($1::text[])
-               AND NOT (x.indisvalid AND x.indisready AND x.indislive)
-             ORDER BY n.nspname, i.relname
-             LIMIT 1",
-            &[&MANAGED_SCHEMAS],
-        )
-        .await?;
-    if let Some(row) = row {
-        return Err(PostgresKernelError::IndexInvalid { index: row.get(0) });
-    }
-    Ok(())
+/// Which indexes a catalog check accepts while they are not valid.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum UnfinishedIndexes {
+    /// Accept an index whose ledger row says `building`. PostgreSQL shows an
+    /// index as invalid until its concurrent build ends, and the active
+    /// package does not depend on it, so the registry keeps serving.
+    AcceptRecorded,
+    /// Accept none. An activation never commits over an unfinished index.
+    Refuse,
 }
 
-/// Lists all invalid, unready, or non-live indexes in managed schemas.
-pub(crate) async fn invalid_managed_indexes(client: &impl GenericClient) -> Result<Vec<String>> {
+/// Every index a compiled registry declares, Record and internal, by
+/// qualified name.
+pub(crate) fn declared_index_names(registry: &CompiledRegistry) -> BTreeSet<String> {
+    registry
+        .ddl()
+        .statements
+        .iter()
+        .filter(|statement| statement.kind == DdlStatementKind::Index)
+        .filter_map(|statement| parse_index_target(&statement.sql))
+        .map(|(schema, name, _)| format!("{schema}.{name}"))
+        .chain(
+            expected_internal_indexes(registry)
+                .iter()
+                .map(InternalIndexSpec::qualified_name),
+        )
+        .collect()
+}
+
+/// An index in a managed schema that is not valid, ready, and live.
+struct InvalidIndex {
+    schema: String,
+    name: String,
+    /// Backs a primary key or unique constraint, so only a rebuild repairs it.
+    backs_constraint: bool,
+}
+
+impl InvalidIndex {
+    fn qualified_name(&self) -> String {
+        format!("{}.{}", self.schema, self.name)
+    }
+
+    /// The refusal for this index, with the one statement that repairs it. A
+    /// declared index is rebuilt; an index no package declares, such as the
+    /// `_ccnew` copy a failed `REINDEX CONCURRENTLY` leaves, is dropped.
+    fn refusal(&self, declared: bool) -> PostgresKernelError {
+        let verb = if declared || self.backs_constraint {
+            "REINDEX INDEX CONCURRENTLY"
+        } else {
+            "DROP INDEX CONCURRENTLY"
+        };
+        PostgresKernelError::IndexInvalid {
+            index: self.qualified_name(),
+            repair: format!(
+                "{verb} {}.{}",
+                quote_identifier(&self.schema),
+                quote_identifier(&self.name)
+            ),
+        }
+    }
+}
+
+async fn invalid_managed_indexes(client: &impl GenericClient) -> Result<Vec<InvalidIndex>> {
     let rows = client
         .query(
-            "SELECT n.nspname || '.' || i.relname
+            "SELECT n.nspname::text, i.relname::text,
+                    EXISTS (SELECT 1 FROM pg_catalog.pg_constraint c
+                             WHERE c.conindid = i.oid AND c.contype IN ('p', 'u', 'x'))
              FROM pg_catalog.pg_index x
              JOIN pg_catalog.pg_class t ON t.oid = x.indrelid
              JOIN pg_catalog.pg_class i ON i.oid = x.indexrelid
@@ -419,7 +509,51 @@ pub(crate) async fn invalid_managed_indexes(client: &impl GenericClient) -> Resu
             &[&MANAGED_SCHEMAS],
         )
         .await?;
-    Ok(rows.into_iter().map(|row| row.get(0)).collect())
+    Ok(rows
+        .into_iter()
+        .map(|row| InvalidIndex {
+            schema: row.get(0),
+            name: row.get(1),
+            backs_constraint: row.get(2),
+        })
+        .collect())
+}
+
+/// Verifies every index in managed schemas is valid, ready, and live, and
+/// refuses the first one that is not, naming its repair. `declared` is the
+/// index inventory of the package the catalog belongs to.
+pub(crate) async fn verify_managed_indexes_valid(
+    client: &impl GenericClient,
+    declared: &BTreeSet<String>,
+    unfinished: UnfinishedIndexes,
+) -> Result<()> {
+    let invalid = invalid_managed_indexes(client).await?;
+    // Read after the index state: a build records itself before it starts.
+    let recorded = read_prepared_index_rows(client).await?;
+    for index in invalid {
+        let qualified = index.qualified_name();
+        if unfinished == UnfinishedIndexes::AcceptRecorded
+            && recorded
+                .get(&qualified)
+                .is_some_and(PreparedIndexRow::unfinished)
+        {
+            continue;
+        }
+        return Err(index.refusal(declared.contains(&qualified)));
+    }
+    if unfinished == UnfinishedIndexes::Refuse {
+        // A build that finished after its client went away is valid, but no
+        // package or ledger row vouches for its definition.
+        for (qualified, _) in recorded.iter().filter(|(_, row)| row.unfinished()) {
+            let Some((schema, name)) = qualified.split_once('.') else {
+                continue;
+            };
+            if query_index_state(client, schema, name).await?.is_some() {
+                return Err(recorded_index_invalid(schema, name));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Reads all rows in `registry_internal.registry_prepared_indexes`, or an
@@ -453,12 +587,15 @@ pub(crate) async fn read_prepared_index_rows(
     Ok(map)
 }
 
-/// Verifies every `prepared` row in `registry_internal.registry_prepared_indexes`
-/// against the live catalog (`indisvalid AND indisready AND indislive` and exact
-/// `pg_get_indexdef`). Returns the set of qualified index names accepted as
-/// prepared additions while the old package remains active.
+/// Names of the recorded indexes the active package's catalog may hold beside
+/// its own. A `prepared` row must match the live catalog (`indisvalid AND
+/// indisready AND indislive` and exact `pg_get_indexdef`). An unfinished row
+/// names an index a preparation is building or dropping, whose state changes
+/// under the reader, so it is accepted only with
+/// [`UnfinishedIndexes::AcceptRecorded`].
 pub(crate) async fn verified_prepared_index_names(
     client: &impl GenericClient,
+    unfinished: UnfinishedIndexes,
 ) -> Result<BTreeSet<String>> {
     let rows = read_prepared_index_rows(client).await?;
     if rows.is_empty() {
@@ -466,7 +603,10 @@ pub(crate) async fn verified_prepared_index_names(
     }
     let mut accepted = BTreeSet::new();
     for (qualified, entry) in rows {
-        if entry.state != "prepared" {
+        if entry.unfinished() {
+            if unfinished == UnfinishedIndexes::AcceptRecorded {
+                accepted.insert(qualified);
+            }
             continue;
         }
         let Some((schema, name)) = qualified.split_once('.') else {
@@ -476,8 +616,10 @@ pub(crate) async fn verified_prepared_index_names(
         let Some(live) = live else {
             continue;
         };
-        if !(live.valid && live.ready && live.live) {
-            return Err(PostgresKernelError::IndexInvalid { index: qualified });
+        if !live.usable() {
+            // The next preparation rebuilds or drops a recorded index, and
+            // dropping it by hand is always safe: no active package needs it.
+            return Err(recorded_index_invalid(schema, name));
         }
         if entry.definition.as_deref() != Some(live.definition.as_str()) {
             return Err(PostgresKernelError::PreparedIndexMismatch { index: qualified });
@@ -487,11 +629,62 @@ pub(crate) async fn verified_prepared_index_names(
     Ok(accepted)
 }
 
+/// The recorded unique indexes that stand while the active package does not
+/// declare them, by qualified name. PostgreSQL refuses repeated values for
+/// each, or may still do so when its build did not finish.
+pub(crate) async fn unactivated_unique_indexes(
+    client: &impl GenericClient,
+    active_package_digest: &str,
+) -> Result<Vec<String>> {
+    if !prepared_indexes_table_exists(client).await? {
+        return Ok(Vec::new());
+    }
+    let rows = client
+        .query(
+            "SELECT p.index_name
+             FROM registry_internal.registry_prepared_indexes p
+             JOIN pg_catalog.pg_namespace n
+               ON n.nspname = pg_catalog.split_part(p.index_name, '.', 1)
+             JOIN pg_catalog.pg_class i
+               ON i.relnamespace = n.oid
+              AND i.relname = pg_catalog.split_part(p.index_name, '.', 2)
+             JOIN pg_catalog.pg_index x ON x.indexrelid = i.oid
+             WHERE x.indisunique AND p.package_digest <> $1
+             ORDER BY p.index_name",
+            &[&active_package_digest],
+        )
+        .await?;
+    Ok(rows.into_iter().map(|row| row.get(0)).collect())
+}
+
+/// The statement that removes an index by the qualified name a refusal
+/// carries.
+#[must_use]
+pub fn drop_index_statement(qualified: &str) -> String {
+    let quoted: Vec<String> = qualified.splitn(2, '.').map(quote_identifier).collect();
+    format!("DROP INDEX CONCURRENTLY {}", quoted.join("."))
+}
+
+fn recorded_index_invalid(schema: &str, name: &str) -> PostgresKernelError {
+    InvalidIndex {
+        schema: schema.to_owned(),
+        name: name.to_owned(),
+        backs_constraint: false,
+    }
+    .refusal(false)
+}
+
 struct LiveIndexState {
     valid: bool,
     ready: bool,
     live: bool,
     definition: String,
+}
+
+impl LiveIndexState {
+    fn usable(&self) -> bool {
+        self.valid && self.ready && self.live
+    }
 }
 
 async fn query_index_state(
@@ -526,7 +719,7 @@ async fn query_index_state(
 }
 
 /// Convenience wrapper for const-declared static internal index slices.
-pub(crate) async fn ensure_static_internal_indexes(
+pub async fn ensure_static_internal_indexes(
     client: &impl GenericClient,
     specs: &[StaticInternalIndexSpec],
 ) -> Result<()> {
@@ -569,13 +762,13 @@ pub(crate) async fn ensure_internal_indexes(
         };
         if let Some((recorded_sha, recorded_def, state)) = prepared {
             if state != "prepared" {
-                return Err(PostgresKernelError::IndexInvalid { index: qualified });
+                return Err(recorded_index_invalid(&spec.schema, &spec.name));
             }
             let Some(live) = live else {
                 return Err(PostgresKernelError::PreparedIndexMismatch { index: qualified });
             };
-            if !(live.valid && live.ready && live.live) {
-                return Err(PostgresKernelError::IndexInvalid { index: qualified });
+            if !live.usable() {
+                return Err(recorded_index_invalid(&spec.schema, &spec.name));
             }
             if recorded_sha != expected_sha256
                 || recorded_def.as_deref() != Some(live.definition.as_str())
@@ -591,8 +784,13 @@ pub(crate) async fn ensure_internal_indexes(
             continue;
         }
         if let Some(live) = live {
-            if !(live.valid && live.ready && live.live) {
-                return Err(PostgresKernelError::IndexInvalid { index: qualified });
+            if !live.usable() {
+                return Err(InvalidIndex {
+                    schema: spec.schema.clone(),
+                    name: spec.name.clone(),
+                    backs_constraint: false,
+                }
+                .refusal(true));
             }
             continue;
         }
@@ -633,13 +831,13 @@ pub(crate) async fn try_adopt_prepared_index(
     let recorded_def: Option<String> = row.get(1);
     let state: String = row.get(2);
     if state != "prepared" {
-        return Err(PostgresKernelError::IndexInvalid { index: qualified });
+        return Err(recorded_index_invalid(&schema, &name));
     }
     let Some(live) = query_index_state(client, &schema, &name).await? else {
         return Err(PostgresKernelError::PreparedIndexMismatch { index: qualified });
     };
-    if !(live.valid && live.ready && live.live) {
-        return Err(PostgresKernelError::IndexInvalid { index: qualified });
+    if !live.usable() {
+        return Err(recorded_index_invalid(&schema, &name));
     }
     if recorded_sha != expected_sha256 || recorded_def.as_deref() != Some(live.definition.as_str())
     {
@@ -672,6 +870,12 @@ pub(crate) fn parse_index_target(sql: &str) -> Option<(String, String, String)> 
     let rest = rest.strip_prefix('.')?;
     let (table, _) = read_sql_ident(rest)?;
     Some((schema.clone(), index_name, format!("{schema}.{table}")))
+}
+
+fn creates_unique_index(sql: &str) -> bool {
+    strip_ascii_prefix_ci(sql.trim_start(), "CREATE")
+        .and_then(|rest| strip_ascii_prefix_ci(rest.trim_start(), "UNIQUE"))
+        .is_some()
 }
 
 /// Rewrites `CREATE [UNIQUE] INDEX <rest>` to
@@ -863,12 +1067,7 @@ pub(crate) async fn classify_successor_indexes(
         let has_ledger_row = recorded.contains_key(&qualified);
         // Only include internal indexes that are missing, invalid, or tracked
         // in the prepared-index ledger.
-        if live.is_none()
-            || has_ledger_row
-            || live
-                .as_ref()
-                .is_some_and(|s| !(s.valid && s.ready && s.live))
-        {
+        if live.is_none() || has_ledger_row || live.as_ref().is_some_and(|state| !state.usable()) {
             needed_names.insert(qualified);
             needed.push((
                 spec.schema,
@@ -899,6 +1098,12 @@ pub(crate) async fn classify_successor_indexes(
                 IndexPreparationStatus::InActivation,
                 Some("table is created by this activation".to_owned()),
             )
+        } else if drops_index(statements, &schema, &name) {
+            // The activation's drop would take the prepared index with it.
+            (
+                IndexPreparationStatus::InActivation,
+                Some("this activation drops the index of that name first".to_owned()),
+            )
         } else if rewritten_tables.contains(&table_name) {
             (
                 IndexPreparationStatus::InActivation,
@@ -914,21 +1119,33 @@ pub(crate) async fn classify_successor_indexes(
                     Some("column is added by this activation".to_owned()),
                 )
             } else if let Some(live_state) = &live {
-                if !(live_state.valid && live_state.ready && live_state.live) {
+                if !live_state.usable() {
                     preparable_names.insert(qualified.clone());
                     (IndexPreparationStatus::InvalidWillRebuild, None)
                 } else if let Some(row) = ledger_row {
-                    if row.state == "prepared"
-                        && row.statement_sha256 == statement_sha256
-                        && row.definition.as_deref() == Some(live_state.definition.as_str())
-                    {
-                        preparable_names.insert(qualified.clone());
-                        (IndexPreparationStatus::Prepared, None)
-                    } else {
-                        return Err(PostgresKernelError::PreparedIndexMismatch {
-                            index: qualified,
-                        });
-                    }
+                    let same_statement = row.statement_sha256 == statement_sha256;
+                    // A build whose client went away finishes in PostgreSQL
+                    // without anyone recording its definition. The row was
+                    // written for this statement before the name existed, so
+                    // the finished index is that build's. An unfinished row
+                    // for another statement is an earlier package's build.
+                    let status = match (row.unfinished(), same_statement) {
+                        (true, true) => IndexPreparationStatus::Prepared,
+                        (true, false) => IndexPreparationStatus::InvalidWillRebuild,
+                        (false, true)
+                            if row.definition.as_deref()
+                                == Some(live_state.definition.as_str()) =>
+                        {
+                            IndexPreparationStatus::Prepared
+                        }
+                        (false, _) => {
+                            return Err(PostgresKernelError::PreparedIndexMismatch {
+                                index: qualified,
+                            });
+                        }
+                    };
+                    preparable_names.insert(qualified.clone());
+                    (status, None)
                 } else {
                     (
                         IndexPreparationStatus::InActivation,
@@ -954,6 +1171,23 @@ pub(crate) async fn classify_successor_indexes(
         });
     }
 
+    // Any other invalid index would be found only after maintenance began, so
+    // it is refused here, for `plan` and `apply` alike.
+    let rebuilt: BTreeSet<String> = items
+        .iter()
+        .filter(|item| item.status == IndexPreparationStatus::InvalidWillRebuild)
+        .map(|item| format!("{}.{}", item.schema, item.name))
+        .collect();
+    for index in invalid_managed_indexes(client).await? {
+        let qualified = index.qualified_name();
+        if rebuilt.contains(&qualified) || recorded.contains_key(&qualified) {
+            continue;
+        }
+        let declared = declared_index_names(registry).contains(&qualified)
+            || drops_index(statements, &index.schema, &index.name);
+        return Err(index.refusal(declared));
+    }
+
     let abandoned = recorded
         .into_values()
         .filter(|row| !preparable_names.contains(&row.index_name))
@@ -963,6 +1197,22 @@ pub(crate) async fn classify_successor_indexes(
         items,
         abandoned,
         ledger_present,
+    })
+}
+
+/// Whether the activation itself drops this index, so the active package
+/// declares it and the drop still has to find it.
+fn drops_index(statements: &[DdlStatement], schema: &str, name: &str) -> bool {
+    let target = format!("{schema}.{}", quote_identifier(name));
+    let plain = format!("{schema}.{name}");
+    statements.iter().any(|statement| {
+        statement
+            .sql
+            .strip_prefix("DROP INDEX IF EXISTS ")
+            .is_some_and(|dropped| {
+                let dropped = dropped.trim_end_matches(';').trim();
+                dropped == target || dropped == plain
+            })
     })
 }
 
@@ -1098,21 +1348,22 @@ async fn connect_autocommit(
 }
 
 /// Drops abandoned prepared indexes, rebuilds invalid indexes, and builds each
-/// needed index one at a time in autocommit with `statement_timeout = 0` and
-/// progress polling every 10 seconds.
+/// needed index one at a time in autocommit with no timeout and progress
+/// polling every 10 seconds. An index is recorded as unfinished before its
+/// build or drop starts, so the active package's catalog check accepts it
+/// whenever this session or its client ends. The index a failed unique build
+/// leaves is dropped at once, because PostgreSQL may enforce it although it is
+/// invalid.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn prepare_successor_indexes(
     config: &ConnectionConfig,
     prep: &PreparationConnection,
     registry: &CompiledRegistry,
     package_digest: &str,
-    statements: &[DdlStatement],
-    rewritten_tables: &BTreeSet<String>,
+    plan: &IndexPreparationPlan,
     lock_timeout: Duration,
     on_event: Option<Arc<dyn Fn(IndexPreparationEvent) + Send + Sync>>,
 ) -> Result<()> {
-    let plan =
-        classify_successor_indexes(prep.client(), registry, statements, rewritten_tables).await?;
     if !plan.ledger_present {
         return Ok(());
     }
@@ -1121,10 +1372,17 @@ pub(crate) async fn prepare_successor_indexes(
             callback(event);
         }
     };
-    let lock_ms = lock_timeout.as_millis().max(1);
     let client = prep.client();
     let backend_pid: i32 = client
         .query_one("SELECT pg_catalog.pg_backend_pid()", &[])
+        .await?
+        .get(0);
+
+    let active_package_digest: String = client
+        .query_one(
+            "SELECT active_package_digest FROM registry_internal.registry_state WHERE singleton",
+            &[],
+        )
         .await?
         .get(0);
 
@@ -1134,22 +1392,16 @@ pub(crate) async fn prepare_successor_indexes(
             index_name: abandoned.index_name.clone(),
         });
         client
-            .batch_execute(&format!(
-                "SET lock_timeout = '{lock_ms}ms'; SET statement_timeout = 0;"
-            ))
+            .execute(
+                "UPDATE registry_internal.registry_prepared_indexes
+                 SET state = 'building', definition = NULL, recorded_at = now()
+                 WHERE index_name = $1",
+                &[&abandoned.index_name],
+            )
             .await?;
         if let Some((schema, name)) = abandoned.index_name.split_once('.') {
-            let drop_sql = format!(
-                "DROP INDEX CONCURRENTLY IF EXISTS {}.{}",
-                quote_identifier(schema),
-                quote_identifier(name)
-            );
-            client.batch_execute(&drop_sql).await.map_err(|error| {
-                PostgresKernelError::IndexPreparationFailed {
-                    index: abandoned.index_name.clone(),
-                    failure: PostgresFailure::from_error(&error),
-                }
-            })?;
+            drop_index_concurrently(client, &abandoned.table_name, schema, name, lock_timeout)
+                .await?;
         }
         client
             .execute(
@@ -1162,79 +1414,102 @@ pub(crate) async fn prepare_successor_indexes(
         });
     }
 
-    // Build one index at a time, autocommit, no build timeout.
     for item in &plan.items {
         let qualified = format!("{}.{}", item.schema, item.name);
         match item.status {
             IndexPreparationStatus::InActivation => continue,
             IndexPreparationStatus::Prepared => {
+                // Also records the definition of a build that finished after
+                // its client went away.
+                record_prepared(client, item, &qualified, package_digest).await?;
                 emit(IndexPreparationEvent::ReusingPrepared {
                     index_name: qualified,
                 });
                 continue;
             }
-            IndexPreparationStatus::InvalidWillRebuild => {
-                emit(IndexPreparationEvent::DroppingInvalid {
-                    index_name: qualified.clone(),
-                });
-                client
-                    .batch_execute(&format!(
-                        "SET lock_timeout = '{lock_ms}ms'; SET statement_timeout = 0;"
-                    ))
-                    .await?;
-                let drop_sql = format!(
-                    "DROP INDEX CONCURRENTLY IF EXISTS {}.{}",
-                    quote_identifier(&item.schema),
-                    quote_identifier(&item.name)
-                );
-                client.batch_execute(&drop_sql).await.map_err(|error| {
-                    PostgresKernelError::IndexPreparationFailed {
-                        index: qualified.clone(),
-                        failure: PostgresFailure::from_error(&error),
-                    }
-                })?;
-                client
-                    .execute(
-                        "DELETE FROM registry_internal.registry_prepared_indexes WHERE index_name = $1",
-                        &[&qualified],
-                    )
-                    .await?;
-            }
-            IndexPreparationStatus::ToBuild => {}
+            IndexPreparationStatus::InvalidWillRebuild | IndexPreparationStatus::ToBuild => {}
         }
 
         let concurrent_sql = rewrite_create_index_concurrently(&item.statement_sql)?;
+        // Preparation records an index before it stands, so an unrecorded one
+        // is the active package's own. Its row carries that package and its
+        // definition until the rebuild restores it.
+        let active_definition = if item.status == IndexPreparationStatus::InvalidWillRebuild {
+            let live = query_index_state(client, &item.schema, &item.name).await?;
+            let recorded = client
+                .query_opt(
+                    "SELECT package_digest, definition
+                     FROM registry_internal.registry_prepared_indexes
+                     WHERE index_name = $1",
+                    &[&qualified],
+                )
+                .await?;
+            match recorded {
+                None => live.map(|live| live.definition),
+                Some(row) if row.get::<_, String>(0) == active_package_digest => row.get(1),
+                Some(_) => None,
+            }
+        } else {
+            None
+        };
+        let recorded_package = if active_definition.is_some() {
+            active_package_digest.as_str()
+        } else {
+            package_digest
+        };
         client
             .execute(
                 "INSERT INTO registry_internal.registry_prepared_indexes
                      (index_name, table_name, package_digest, statement_sha256, definition, state, recorded_at)
-                 VALUES ($1, $2, $3, $4, NULL, 'building', now())
+                 VALUES ($1, $2, $3, $4, $5, 'building', now())
                  ON CONFLICT (index_name) DO UPDATE
                      SET table_name = EXCLUDED.table_name,
                          package_digest = EXCLUDED.package_digest,
                          statement_sha256 = EXCLUDED.statement_sha256,
-                         definition = NULL,
+                         definition = EXCLUDED.definition,
                          state = 'building',
                          recorded_at = now()",
                 &[
                     &qualified,
                     &item.table_name,
-                    &package_digest,
-                    &item.statement_sha256,
+                    &recorded_package,
+                    // Until the name is free, the row must not claim that
+                    // the index standing under it is this statement's.
+                    if item.status == IndexPreparationStatus::InvalidWillRebuild {
+                        &UNBUILT_STATEMENT
+                    } else {
+                        &item.statement_sha256
+                    },
+                    &active_definition,
                 ],
             )
             .await?;
+        if item.status == IndexPreparationStatus::InvalidWillRebuild {
+            emit(IndexPreparationEvent::DroppingInvalid {
+                index_name: qualified.clone(),
+            });
+            drop_index_concurrently(
+                client,
+                &item.table_name,
+                &item.schema,
+                &item.name,
+                lock_timeout,
+            )
+            .await?;
+            client
+                .execute(
+                    "UPDATE registry_internal.registry_prepared_indexes
+                     SET statement_sha256 = $2 WHERE index_name = $1",
+                    &[&qualified, &item.statement_sha256],
+                )
+                .await?;
+        }
 
         emit(IndexPreparationEvent::Building {
             index_name: qualified.clone(),
             table_name: item.table_name.clone(),
+            unique: item.unique(),
         });
-
-        client
-            .batch_execute(&format!(
-                "SET lock_timeout = '{lock_ms}ms'; SET statement_timeout = 0;"
-            ))
-            .await?;
 
         let (stop_tx, stop_rx) = oneshot::channel();
         let poller = on_event.as_ref().map(|cb| {
@@ -1250,60 +1525,208 @@ pub(crate) async fn prepare_successor_indexes(
             ))
         });
 
-        let build_result = client.batch_execute(&concurrent_sql).await;
+        let build_result =
+            execute_concurrently(client, &item.table_name, &concurrent_sql, lock_timeout).await;
         let _ = stop_tx.send(());
         if let Some(poller) = poller {
             let _ = poller.await;
         }
 
         if let Err(error) = build_result {
+            emit(IndexPreparationEvent::Failed {
+                index_name: qualified.clone(),
+            });
+            let refuses_duplicates = item.unique()
+                && active_definition.is_none()
+                && !drop_failed_unique_index(client, item, &qualified, lock_timeout).await;
+            if item.unique() && active_definition.is_none() {
+                emit(if refuses_duplicates {
+                    IndexPreparationEvent::LeftFailedUnique {
+                        index_name: qualified.clone(),
+                    }
+                } else {
+                    IndexPreparationEvent::DroppedFailedUnique {
+                        index_name: qualified.clone(),
+                    }
+                });
+            }
             if let Some(stmt_id) = item.statement_id.as_deref() {
                 if let Some(mapped) = super::schema::map_membership_index_error(
                     &error,
                     super::schema::compiled_membership_source(registry, stmt_id),
                 ) {
-                    emit(IndexPreparationEvent::Failed {
-                        index_name: qualified,
-                    });
                     return Err(mapped);
                 }
             }
-            emit(IndexPreparationEvent::Failed {
-                index_name: qualified.clone(),
-            });
             return Err(PostgresKernelError::IndexPreparationFailed {
                 index: qualified,
                 failure: PostgresFailure::from_error(&error),
+                refuses_duplicates,
             });
         }
 
-        let live = query_index_state(client, &item.schema, &item.name).await?;
-        let Some(live) = live else {
+        if let Err(error) = record_prepared(client, item, &qualified, package_digest).await {
             emit(IndexPreparationEvent::Failed {
-                index_name: qualified.clone(),
+                index_name: qualified,
             });
-            return Err(PostgresKernelError::IndexInvalid { index: qualified });
-        };
-        if !(live.valid && live.ready && live.live) {
-            emit(IndexPreparationEvent::Failed {
-                index_name: qualified.clone(),
-            });
-            return Err(PostgresKernelError::IndexInvalid { index: qualified });
+            return Err(error);
         }
-        client
-            .execute(
-                "UPDATE registry_internal.registry_prepared_indexes
-                 SET state = 'prepared', definition = $2, recorded_at = now()
-                 WHERE index_name = $1",
-                &[&qualified, &live.definition],
-            )
-            .await?;
         emit(IndexPreparationEvent::Built {
             index_name: qualified,
         });
     }
 
     Ok(())
+}
+
+/// The statement checksum of a ledger row whose name still holds an index
+/// left to drop. It is no statement's checksum.
+const UNBUILT_STATEMENT: &str = "none";
+
+/// Drops the index a failed unique build left and forgets its row, and
+/// returns whether nothing of it is left. The drop is bounded by
+/// `lock_timeout` in every wait, so a transaction that outlasts it delays the
+/// refusal by no more than that.
+async fn drop_failed_unique_index(
+    client: &Client,
+    item: &PreparableIndexItem,
+    qualified: &str,
+    lock_timeout: Duration,
+) -> bool {
+    let ms = lock_timeout.as_millis().max(1);
+    if client
+        .batch_execute(&format!("SET lock_timeout = '{ms}ms'"))
+        .await
+        .is_err()
+    {
+        return false;
+    }
+    let dropped = client
+        .batch_execute(&format!(
+            "DROP INDEX CONCURRENTLY IF EXISTS {}.{}",
+            quote_identifier(&item.schema),
+            quote_identifier(&item.name)
+        ))
+        .await;
+    if dropped.is_err()
+        && !matches!(
+            query_index_state(client, &item.schema, &item.name).await,
+            Ok(None)
+        )
+    {
+        return false;
+    }
+    // A row that outlives its index claims nothing: the next preparation
+    // builds the index again or forgets the row.
+    let _ = client
+        .execute(
+            "DELETE FROM registry_internal.registry_prepared_indexes WHERE index_name = $1",
+            &[&qualified],
+        )
+        .await;
+    true
+}
+
+/// Records the finished index with the definition PostgreSQL reports. An index
+/// rebuilt for the active package, with the definition that package gave it,
+/// needs no row: the active catalog holds it again.
+async fn record_prepared(
+    client: &Client,
+    item: &PreparableIndexItem,
+    qualified: &str,
+    package_digest: &str,
+) -> Result<()> {
+    let live = query_index_state(client, &item.schema, &item.name)
+        .await?
+        .filter(LiveIndexState::usable)
+        .ok_or_else(|| recorded_index_invalid(&item.schema, &item.name))?;
+    let restored = client
+        .execute(
+            "DELETE FROM registry_internal.registry_prepared_indexes
+             WHERE index_name = $1 AND state = 'building' AND definition = $2
+               AND package_digest = (SELECT active_package_digest
+                                     FROM registry_internal.registry_state WHERE singleton)",
+            &[&qualified, &live.definition],
+        )
+        .await?;
+    if restored == 0 {
+        client
+            .execute(
+                "UPDATE registry_internal.registry_prepared_indexes
+                 SET state = 'prepared', definition = $2, package_digest = $3, recorded_at = now()
+                 WHERE index_name = $1",
+                &[&qualified, &live.definition, &package_digest],
+            )
+            .await?;
+    }
+    Ok(())
+}
+
+async fn drop_index_concurrently(
+    client: &Client,
+    table: &str,
+    schema: &str,
+    name: &str,
+    lock_timeout: Duration,
+) -> Result<()> {
+    let sql = format!(
+        "DROP INDEX CONCURRENTLY IF EXISTS {}.{}",
+        quote_identifier(schema),
+        quote_identifier(name)
+    );
+    let Err(error) = execute_concurrently(client, table, &sql, lock_timeout).await else {
+        return Ok(());
+    };
+    let refuses_duplicates = client
+        .query_opt(
+            "SELECT 1
+             FROM pg_catalog.pg_index x
+             JOIN pg_catalog.pg_class i ON i.oid = x.indexrelid
+             JOIN pg_catalog.pg_namespace n ON n.oid = i.relnamespace
+             WHERE n.nspname = $1 AND i.relname = $2 AND x.indisunique",
+            &[&schema, &name],
+        )
+        .await
+        .is_ok_and(|row| row.is_some());
+    Err(PostgresKernelError::IndexPreparationFailed {
+        index: format!("{schema}.{name}"),
+        failure: PostgresFailure::from_error(&error),
+        refuses_duplicates,
+    })
+}
+
+/// Runs one concurrent index statement on `table`.
+///
+/// PostgreSQL applies `lock_timeout` to every wait of a concurrent index
+/// statement, including the waits for transactions that hold older
+/// snapshots, which come after the table has been read. A build must outlast
+/// those, so it runs without the timeout. The lock on the table itself is
+/// taken first, in its own transaction and under the timeout, so a build does
+/// not queue behind a schema change.
+async fn execute_concurrently(
+    client: &Client,
+    table: &str,
+    statement: &str,
+    lock_timeout: Duration,
+) -> std::result::Result<(), tokio_postgres::Error> {
+    let lock_ms = lock_timeout.as_millis().max(1);
+    let (schema, name) = table.split_once('.').unwrap_or(("registry_data", table));
+    let probe = client
+        .batch_execute(&format!(
+            "SET statement_timeout = 0; SET lock_timeout = 0;
+             BEGIN;
+             SET LOCAL lock_timeout = '{lock_ms}ms';
+             LOCK TABLE {}.{} IN SHARE UPDATE EXCLUSIVE MODE;
+             COMMIT;",
+            quote_identifier(schema),
+            quote_identifier(name),
+        ))
+        .await;
+    if let Err(error) = probe {
+        client.batch_execute("ROLLBACK").await?;
+        return Err(error);
+    }
+    client.batch_execute(statement).await
 }
 
 async fn poll_create_index_progress(
