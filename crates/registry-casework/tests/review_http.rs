@@ -10504,6 +10504,10 @@ async fn session_mode_serves_every_source_pair_shape_with_one_bearer() {
             ("authorization", bearer.to_str().unwrap().to_owned()),
             (ACCESS_PROFILE_QUERY_PARAM, profile.to_owned()),
         ];
+        if operation == "attachReviewTaskFile" {
+            // An HTTP client sends the length itself; this call has no client.
+            headers.push(("content-length", "2".into()));
+        }
         for header in &shape.headers {
             match header.as_str() {
                 "traceparent" => headers.push((
@@ -10511,7 +10515,6 @@ async fn session_mode_serves_every_source_pair_shape_with_one_bearer() {
                     "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01".into(),
                 )),
                 "idempotency-key" => headers.push(("idempotency-key", operation.to_owned())),
-                "content-length" => headers.push(("content-length", "2".into())),
                 "registry-content-digest" => headers.push((
                     "registry-content-digest",
                     ContentDigest::for_bytes(b"{}").as_str().to_owned(),
