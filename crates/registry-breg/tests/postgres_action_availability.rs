@@ -2112,6 +2112,102 @@ async fn inline_get_and_list_judge_the_same_guards_when_an_action_guards_two_ref
     database.cleanup().await;
 }
 
+/// The cursor carries the Actions of the first page, so a caller who pages
+/// with the cursor alone gets the same answers on every page.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn every_page_of_a_list_reports_the_actions_its_first_page_asked_for() {
+    let database = TestDatabase::create(8).await;
+    let (app, _pool, _compiled, _identity) = build_app(
+        &database,
+        guards_on_two_references_project(),
+        &[],
+        "avail-paged-actions-pkg",
+    )
+    .await;
+    let mut expected = BTreeMap::new();
+    for (status, compared) in [
+        ("open", json!({ "available": null, "reason": "dry-run" })),
+        (
+            "closed",
+            json!({
+                "available": false,
+                "reason": "guard-not-satisfied",
+                "code": "first-not-open",
+                "label": "The first item is not open."
+            }),
+        ),
+    ] {
+        let (id, _) = create_record(
+            &app,
+            "items",
+            clerk_claims("zone-a"),
+            json!({ "jurisdiction": "zone-a", "status": status }),
+            status,
+        )
+        .await;
+        expected.insert(
+            id,
+            json!([
+                { "action": "compare-items", "kind": "proposal", "availability": compared },
+                { "action": "attach-item", "kind": "proposal", "availability": { "available": null, "reason": "dry-run" } }
+            ]),
+        );
+    }
+
+    let page = async |query: String| {
+        let page = read_resp(
+            send(
+                &app,
+                Method::GET,
+                &format!("/v1/records/items?{query}"),
+                clerk_claims("zone-a"),
+                &[],
+                Vec::new(),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+        page.body
+    };
+    let first = page("include=actions&actions=compare-items,attach-item&limit=1".to_owned()).await;
+    let cursor = first["pageInfo"]["nextCursor"]
+        .as_str()
+        .expect("the first page continues");
+    let second = page(format!("cursor={cursor}")).await;
+    assert_eq!(second["pageInfo"]["nextCursor"], Value::Null);
+    let mut answered = BTreeMap::new();
+    for body in [&first, &second] {
+        assert_eq!(body["actionsChecked"], json!(["guards"]), "{body}");
+        let items = body["items"].as_array().expect("items array");
+        assert_eq!(items.len(), 1, "{body}");
+        answered.insert(
+            items[0]["recordId"].as_str().expect("recordId").to_owned(),
+            items[0]["actions"].clone(),
+        );
+    }
+    assert_eq!(answered, expected);
+    let included = database
+        .audit_records()
+        .iter()
+        .filter(|record| {
+            record["operationId"] == "records.item.list"
+                && record["includedActions"] == json!(["compare-items", "attach-item"])
+        })
+        .count();
+    assert_eq!(included, 2, "each page is journalled with its Actions");
+
+    // A List that asked for no Action keeps answering none.
+    let plain = page("limit=1".to_owned()).await;
+    let cursor = plain["pageInfo"]["nextCursor"]
+        .as_str()
+        .expect("the plain page continues");
+    let continued = page(format!("cursor={cursor}")).await;
+    assert_eq!(continued.get("actionsChecked"), None, "{continued}");
+    assert_eq!(continued["items"][0].get("actions"), None, "{continued}");
+    database.cleanup().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn inline_availability_get_refuses_more_than_32_matching_actions() {
     let mut actions = Map::new();
