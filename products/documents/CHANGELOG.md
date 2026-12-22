@@ -15,6 +15,9 @@
   the runtime first. Run `documentsctl apply --runtime-config FILE` even
   if the package digest is unchanged. Confirm schema
   version `104` with `documentsctl status --runtime-config FILE` before restarting.
+- Document Store frees the space of an upload that never started as soon as it
+  is removed. Content that was received counts against the custodian's quota
+  until it is erased.
 - The startup verifier binding sweep re-arms and cancels verification jobs in a
   single batched statement each instead of two statements per version.
 - The runtime PostgreSQL pool opens at most 10 connections by default, down

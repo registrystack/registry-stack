@@ -379,7 +379,10 @@ invariants:
       Reservation takes a transaction advisory lock per policy and custodian,
       identified by issuer, actor kind, and subject. It sums finalized and
       unexpired reserved bytes for that same identity and policy and checks
-      the quota before it inserts.
+      the quota before it inserts. A reservation whose removal was requested
+      counts only while a staged object names it. Staging an object holds the
+      version's row and refuses a removed one, so no content is stored without
+      being counted.
     refusal: >-
       Answer 422 custody.quota-exceeded and reserve nothing.
     negativeTest:

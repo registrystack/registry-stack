@@ -165,6 +165,10 @@ impl Drop for Fixture {
 
 impl Fixture {
     async fn new() -> Self {
+        Self::with_project(support::STARTER_PROJECT).await
+    }
+
+    async fn with_project(project: &str) -> Self {
         let state = Arc::new(Objects::default());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let endpoint = format!("http://{}", listener.local_addr().unwrap());
@@ -180,7 +184,7 @@ impl Fixture {
         let verifier = format!(
             "contentVerification:\n  type: http\n  url: {endpoint}/verify\n  authorizationRef: secret:file/verifier\n  policyId: synthetic-policy\n  attemptTimeoutMilliseconds: 2000\n"
         );
-        let mut deployment = Deployment::new(&storage, &verifier).await;
+        let mut deployment = Deployment::with_project(&storage, &verifier, project).await;
         deployment.secret("s3-access", "synthetic-access");
         deployment.secret("s3-key", "synthetic-test-secret");
         deployment.secret("verifier", "synthetic-verifier");
@@ -373,6 +377,66 @@ async fn an_http_verifier_rejection_or_outage_never_releases() {
     api.download(CITIZEN, &waiting, &waiting_version)
         .await
         .assert_problem(ProblemCode::DocumentVersionNotReleasable);
+}
+
+/// A removal and an upload of the same document meet in the version's row:
+/// the content is refused before it is stored, or it counts against the quota
+/// until it is gone.
+#[tokio::test]
+async fn content_that_meets_a_removal_is_refused_or_counted() {
+    let project = support::STARTER_PROJECT.replacen(
+        "maximumCustodianBytes: 1073741824",
+        "maximumCustodianBytes: 1000",
+        1,
+    );
+    assert_ne!(project, support::STARTER_PROJECT);
+    let fixture = Fixture::with_project(&project).await;
+    let (prepared, api) = fixture.start().await;
+    let content = pdf(600, 31);
+    let reserve = || api.reserve(APP, "citizen-delivery", CITIZEN.subject, &content, PDF);
+
+    // The removal comes while the content is still arriving.
+    let (document, _, path) = reservation(&reserve().await);
+    let (arriving, started) = tokio::sync::oneshot::channel();
+    let (removed, resume) = tokio::sync::oneshot::channel::<()>();
+    let late = content.clone();
+    let body = Body::from_stream(futures::stream::once(async move {
+        arriving.send(()).unwrap();
+        resume.await.unwrap();
+        Ok::<_, std::io::Error>(Bytes::from(late))
+    }));
+    let (put, ()) = tokio::join!(api.put(APP, &path, PDF, body), async {
+        started.await.unwrap();
+        assert_eq!(api.erase(CITIZEN, &document).await.status, 200);
+        removed.send(()).unwrap();
+    });
+    put.assert_problem(ProblemCode::UploadExpired);
+    assert_eq!(fixture.state.puts.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        fixture
+            .count("SELECT count(*) FROM documents_staged_objects")
+            .await,
+        0
+    );
+
+    // The content was stored, and the removal comes before it is finalized.
+    let (document, _, path) = reservation(&reserve().await);
+    fixture.state.mode.store(PUT_STORES_FAILS, Ordering::SeqCst);
+    api.put(APP, &path, PDF, Body::from(content.clone()))
+        .await
+        .assert_problem(ProblemCode::ServiceUnavailable);
+    fixture.state.mode.store(NORMAL, Ordering::SeqCst);
+    assert_eq!(api.erase(CITIZEN, &document).await.status, 200);
+    reserve()
+        .await
+        .assert_problem(ProblemCode::CustodyQuotaExceeded);
+    fixture
+        .deployment
+        .execute("UPDATE documents_staged_objects SET staged_at = now() - interval '2 days'")
+        .await;
+    prepared.sweep_due().await;
+    assert!(fixture.state.bytes.lock().await.is_empty());
+    reservation(&reserve().await);
 }
 
 #[tokio::test]
@@ -907,9 +971,9 @@ async fn a_failed_orphan_commit_is_audited_as_failed_and_retried() {
 
 /// A commit that arrives after the orphan sweep erased its object finds no
 /// staged row and is refused, so the version stays unfinalized and no
-/// object is left that no row names. The commit is held back by a lock on
-/// the version row that the staged row's foreign key check does not wait
-/// for, so the object is written first.
+/// object is left that no row names. The commit is held back by a shared
+/// lock on the version row, which staging the object does not wait for, so
+/// the object is written first.
 #[tokio::test]
 async fn a_commit_after_the_orphan_sweep_is_refused() {
     let fixture = Fixture::new().await;
@@ -927,7 +991,7 @@ async fn a_commit_after_the_orphan_sweep_is_refused() {
     let hold = holder.transaction().await.unwrap();
     hold.execute(
         &format!(
-            "SELECT 1 FROM {}.documents_versions WHERE version_id = '{version}' FOR NO KEY UPDATE",
+            "SELECT 1 FROM {}.documents_versions WHERE version_id = '{version}' FOR SHARE",
             fixture.deployment.schema
         ),
         &[],

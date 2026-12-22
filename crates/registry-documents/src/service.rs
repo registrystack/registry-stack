@@ -1255,6 +1255,9 @@ impl DocumentService {
             )
             .await
             .map_err(|error| unavailable("quota lock", &error))?;
+        // A removed reservation counts only when an upload attempt staged an
+        // object for it: no other content reaches storage before the version
+        // is finalized, and none is accepted after the removal.
         let held: i64 = transaction
             .query_one(
                 "SELECT COALESCE(SUM(version.length), 0)::bigint
@@ -1266,7 +1269,10 @@ impl DocumentService {
                     AND version.erasure_state <> 'erased'
                     AND (version.upload_state = 'finalized'
                          OR (version.upload_state = 'reserved'
-                             AND version.upload_expires_at > transaction_timestamp()))",
+                             AND version.upload_expires_at > transaction_timestamp()
+                             AND (version.erasure_state = 'none'
+                                  OR EXISTS (SELECT 1 FROM documents_staged_objects AS staged
+                                              WHERE staged.version_id = version.version_id))))",
                 &[
                     &custody.issuer,
                     &custody.kind.as_str(),
@@ -1587,6 +1593,21 @@ impl DocumentService {
                 .fence(&transaction)
                 .await
                 .map_err(|error| unavailable("upload package admission", &error))?;
+            // The row is held until the staged row commits, so a removal sees
+            // the content this attempt may store, or this attempt sees the
+            // removal and stores nothing.
+            let erasing: bool = transaction
+                .query_one(
+                    "SELECT erasure_state <> 'none' FROM documents_versions
+                      WHERE version_id = $1 FOR SHARE",
+                    &[&record.version_id],
+                )
+                .await
+                .and_then(|row| row.try_get(0))
+                .map_err(|error| unavailable("staged object removal check", &error))?;
+            if erasing {
+                return Err(ProblemCode::UploadExpired.into());
+            }
             // The pin commits with the staged row, before any byte reaches
             // the bucket, so an object a failed first write leaves behind
             // keeps a restart on other storage refused.
