@@ -159,6 +159,15 @@ async fn a_refused_machine_credential_logs_its_reason_and_no_token_or_claim() {
             "task-grant-claims",
             refused(&|claims| claims["registry_grant_id"] = json!("canary-grant")),
         ),
+        // Verified tokens that the addressed function does not admit.
+        (
+            "scope",
+            refused(&|claims| claims["scope"] = json!("function:canary-scope")),
+        ),
+        (
+            "requester-client",
+            refused(&|claims| claims["client_id"] = json!("permits-functions-caller")),
+        ),
     ];
     for (check, token) in cases {
         let logs = registry_platform_testing::CapturedDiagnosticLogs::default();
@@ -179,7 +188,54 @@ async fn a_refused_machine_credential_logs_its_reason_and_no_token_or_claim() {
         assert_eq!(line["fields"]["failed_check"], check);
         assert!(!written.contains(&token), "{check}: the token was logged");
         assert!(!written.contains("canary"), "{check}: {written}");
+        assert!(
+            !written.contains("permits-functions-caller"),
+            "{check}: {written}"
+        );
     }
+}
+
+/// Session refuses these before it verifies a bearer, so there is no failed
+/// check to name.
+#[tokio::test]
+async fn a_machine_request_refused_before_its_bearer_is_verified_logs_no_reason() {
+    let harness = machine(None).await;
+    let token = harness
+        .issuer
+        .machine_jwt("at+jwt", claims(&harness, "scheduler-client", "renew"));
+    let long = "a".repeat(8193);
+    let logs = registry_platform_testing::CapturedDiagnosticLogs::default();
+    let guard = tracing::dispatcher::set_default(&logs.subscriber());
+    for (token, headers) in [
+        (token.as_str(), &[("cookie", "a=b")][..]),
+        (token.as_str(), &[("authorization", "Bearer second")][..]),
+        ("two,tokens", &[][..]),
+        (long.as_str(), &[][..]),
+    ] {
+        assert_refused(&call_method(&harness, "GET", "renew", token, headers).await);
+    }
+    drop(guard);
+    let written = logs.text();
+    assert_eq!(written.matches("machine check").count(), 4, "{written}");
+    assert!(!written.contains("request refused"), "{written}");
+}
+
+/// A verified token the function does not admit shares the bound that keeps
+/// callers from filling the log.
+#[tokio::test]
+async fn refusals_by_the_addressed_function_log_at_most_five_lines_a_minute() {
+    let harness = machine(None).await;
+    let mut claims = claims(&harness, "scheduler-client", "renew");
+    claims["scope"] = json!("function:preview");
+    let token = harness.issuer.machine_jwt("at+jwt", claims);
+    let logs = registry_platform_testing::CapturedDiagnosticLogs::default();
+    let guard = tracing::dispatcher::set_default(&logs.subscriber());
+    for _ in 0..7 {
+        assert_refused(&call_method(&harness, "GET", "renew", &token, &[]).await);
+    }
+    drop(guard);
+    let written = logs.text();
+    assert_eq!(written.matches("request refused").count(), 5, "{written}");
 }
 
 #[tokio::test]
