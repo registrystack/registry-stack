@@ -1361,6 +1361,10 @@ pub struct CompiledMembershipBoundary {
     pub valid_until_column: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub within_hierarchy: Option<String>,
+    /// The parent field of that hierarchy. No query reads it here. It makes a
+    /// changed tree a changed rule for work that spans an activation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hierarchy_parent: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub closure_table: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
