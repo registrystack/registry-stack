@@ -169,6 +169,8 @@ pub mod proposal_workflow;
 pub mod query;
 #[cfg(feature = "runtime")]
 pub(crate) mod query_binding;
+#[cfg(feature = "runtime")]
+pub(crate) mod record_contract;
 pub mod record_profile;
 pub mod release_hooks;
 pub mod review_integration;

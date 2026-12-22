@@ -713,6 +713,155 @@ async fn recipient_added_successor_matches_fresh_install_and_refuses_consumed_ke
     database.cleanup().await;
 }
 
+/// A client that lost an answer resends the same request under the same key.
+/// An activation that changes no rule of the write leaves that retry exact:
+/// the held answer returns and nothing is written twice. A changed contract
+/// refuses it, and so does a caller who lost the grant.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_exact_retry_survives_an_activation_that_leaves_its_contract_unchanged() {
+    let database = TestDatabase::create(8).await;
+    let project = consent_project_bytes(false);
+    let registry = Arc::new(compile_bytes(&project));
+    let fingerprint = initial_schema_fingerprint(&database, &registry).await;
+    let initial = publish_and_load(
+        build_request_for_project(
+            project.clone(),
+            None,
+            &fingerprint,
+            PackageMigrationPlanInput::InitialCompiledDdl,
+        ),
+        package_context(),
+    );
+    let active = apply_package(
+        &database,
+        &initial.package,
+        ApplyPrecondition::InitialActivation,
+    )
+    .await;
+    let app = action_router(&database, registry.clone(), active.clone());
+    let subject = create_consent_subject(&app).await;
+    let consent = record_consent(&app, "consent-key", &subject, "wfp").await;
+    assert_eq!(consent.status, StatusCode::OK, "{}", consent.body);
+
+    // Other labels, and no rule.
+    let mut value: Value = serde_json::from_slice(&project).expect("project is JSON");
+    value["recordTypes"]["person"]["label"] = json!("Registered person");
+    value["accessProfiles"]["steward"]["label"] = json!("Records steward");
+    let (registry, active) =
+        activate_consent_successor(&database, &registry, &active, &value).await;
+    let app = action_router(&database, registry.clone(), active.clone());
+    assert_eq!(
+        create_consent_subject(&app).await,
+        subject,
+        "the create resent under its own key answers with the record it made"
+    );
+    let replayed = record_consent(&app, "consent-key", &subject, "wfp").await;
+    assert_eq!(replayed.status, StatusCode::OK, "{}", replayed.body);
+    assert_eq!(replayed.body, consent.body);
+    assert_eq!(entity_count(&database, &registry, "person").await, 1);
+    assert_eq!(
+        entity_count(&database, &registry, "consent-decision").await,
+        1
+    );
+    let other = create_person(&app, "Another Name").await;
+    assert_eq!(
+        other.status,
+        StatusCode::CONFLICT,
+        "another request under the spent key is refused: {}",
+        other.body
+    );
+
+    // The steward may no longer read a field the held answer shows.
+    let steward = &mut value["accessProfiles"]["steward"]["permissions"];
+    steward["records"][0]["readableFields"] = json!(["given-name"]);
+    let (registry, active) =
+        activate_consent_successor(&database, &registry, &active, &value).await;
+    let app = action_router(&database, registry.clone(), active.clone());
+    let narrowed = create_person(&app, "Alex").await;
+    assert_eq!(narrowed.status, StatusCode::CONFLICT, "{}", narrowed.body);
+    assert_eq!(narrowed.body["code"], "idempotency.key-reused");
+    assert!(!narrowed.body.to_string().contains("north"));
+    assert!(!narrowed.body.to_string().contains(&subject));
+    let replayed = record_consent(&app, "consent-key", &subject, "wfp").await;
+    assert_eq!(
+        replayed.status,
+        StatusCode::OK,
+        "the Action's own contract is unchanged: {}",
+        replayed.body
+    );
+
+    // The steward's grant now asks for another scope.
+    value["accessProfiles"]["steward"]["requiredScopes"] = json!(["records:other"]);
+    let (registry, active) =
+        activate_consent_successor(&database, &registry, &active, &value).await;
+    let app = action_router(&database, registry.clone(), active.clone());
+    let refused = record_consent(&app, "consent-key", &subject, "wfp").await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN, "{}", refused.body);
+    let refused = create_person(&app, "Alex").await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN, "{}", refused.body);
+    assert_eq!(entity_count(&database, &registry, "person").await, 1);
+    assert_eq!(
+        entity_count(&database, &registry, "consent-decision").await,
+        1
+    );
+
+    drop(initial);
+    database.cleanup().await;
+}
+
+/// Activate `project` over `active` as a metadata-only successor.
+async fn activate_consent_successor(
+    database: &TestDatabase,
+    prior: &Arc<CompiledRegistry>,
+    active: &ExpectedRegistryIdentity,
+    project: &Value,
+) -> (Arc<CompiledRegistry>, ExpectedRegistryIdentity) {
+    let project = serde_json::to_vec(project).expect("successor project serializes");
+    let registry = Arc::new(compile_bytes(&project));
+    let reviewed = compiled_registry_change_set(prior, &registry, &active.package_digest)
+        .changes
+        .iter()
+        .any(|change| {
+            change.class != registry_breg::package::CompiledRegistryChangeClass::CompatibleAdditive
+        });
+    let request = |fingerprint: &str| {
+        let prior_registry = Box::new((**prior).clone());
+        let migration_plan = if reviewed {
+            PackageMigrationPlanInput::ReviewedSuccessor {
+                prior_registry,
+                prior_schema_fingerprint: active.schema_fingerprint.clone(),
+                migrations: vec![metadata_only_source(
+                    prior,
+                    &registry,
+                    &active.package_digest,
+                    &active.schema_fingerprint,
+                    fingerprint,
+                )],
+            }
+        } else {
+            PackageMigrationPlanInput::Successor { prior_registry }
+        };
+        build_request_for_project(
+            project.clone(),
+            Some(active.package_digest.as_str()),
+            fingerprint,
+            migration_plan,
+        )
+    };
+    let provisional = publish_and_load(request(&active.schema_fingerprint), package_context());
+    let fingerprint = successor_schema_fingerprint(database, &provisional.package).await;
+    drop(provisional);
+    let package = publish_and_load(request(&fingerprint), package_context());
+    let identity = apply_package(
+        database,
+        &package.package,
+        ApplyPrecondition::Successor { current: active },
+    )
+    .await;
+    assert_ne!(identity.activation_id, active.activation_id);
+    (registry, identity)
+}
+
 #[derive(Clone, Copy, Debug)]
 enum Variant {
     NoAction,
@@ -1496,7 +1645,16 @@ fn steward_claims() -> VerifiedRequestClaims {
 }
 
 async fn create_consent_subject(app: &axum::Router) -> String {
-    let response = response_parts(
+    let response = create_person(app, "Alex").await;
+    assert_eq!(response.status, StatusCode::CREATED, "{}", response.body);
+    response.body["data"]["recordId"]
+        .as_str()
+        .expect("a created record carries its identifier")
+        .to_owned()
+}
+
+async fn create_person(app: &axum::Router, given_name: &str) -> ResponseParts {
+    response_parts(
         send(
             app,
             Method::POST,
@@ -1506,17 +1664,12 @@ async fn create_consent_subject(app: &axum::Router) -> String {
                 ("content-type", "application/json"),
                 ("idempotency-key", "consent-subject"),
             ],
-            serde_json::to_vec(&json!({"data": {"givenName": "Alex", "district": "north"}}))
+            serde_json::to_vec(&json!({"data": {"givenName": given_name, "district": "north"}}))
                 .expect("person request serializes"),
         )
         .await,
     )
-    .await;
-    assert_eq!(response.status, StatusCode::CREATED, "{}", response.body);
-    response.body["data"]["recordId"]
-        .as_str()
-        .expect("a created record carries its identifier")
-        .to_owned()
+    .await
 }
 
 async fn record_consent(

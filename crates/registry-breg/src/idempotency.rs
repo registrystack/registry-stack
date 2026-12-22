@@ -222,7 +222,13 @@ pub(crate) struct IdempotencyBinding<'a> {
     pub method: HttpMethod,
     pub route: &'a str,
     pub target_record: Option<&'a str>,
+    /// The activation the audit pseudonyms are keyed under. It never decides
+    /// whether a retry is exact.
     pub package_revision: &'a str,
+    /// What the write means and what its answer may show, from
+    /// [`crate::record_contract`]. An activation that leaves it unchanged
+    /// leaves an exact retry exact.
+    pub contract_reference: &'a str,
     pub response_fields: &'a BTreeSet<String>,
     pub canonical_request_digest: [u8; 32],
     /// The key scope the key is spent in. Every ordinary write route shares
@@ -260,6 +266,8 @@ pub(crate) struct ActionIdempotencyBinding<'a> {
     pub context: &'a ActionClaimContext,
     pub method: HttpMethod,
     pub route: &'a str,
+    /// The activation or Action revision the audit pseudonyms are keyed
+    /// under. It never decides whether a retry is exact.
     pub package_revision: &'a str,
     pub action_contract_fingerprint: &'a str,
     pub target_authority: &'a BTreeMap<String, Vec<RowBoundaryContext>>,
@@ -366,6 +374,7 @@ pub(crate) fn resolve_binding(
 ) -> Result<ResolvedIdempotencyBinding, IdempotencyError> {
     if binding.route.is_empty()
         || binding.package_revision.is_empty()
+        || binding.contract_reference.is_empty()
         || binding.response_fields.iter().any(|field| field.is_empty())
         || binding.target_record.is_some_and(str::is_empty)
     {
@@ -417,7 +426,7 @@ pub(crate) fn resolve_binding(
         "method": method_name(binding.method),
         "route": binding.route,
         "targetRecord": binding.target_record,
-        "packageRevision": binding.package_revision,
+        "contractReference": binding.contract_reference,
         "responseFields": binding.response_fields,
         "canonicalRequestDigest": hex(&binding.canonical_request_digest),
     });
@@ -430,7 +439,7 @@ pub(crate) fn resolve_binding(
     Ok(ResolvedIdempotencyBinding {
         key_reference: caller.key_reference(),
         binding_reference: sha256_reference(
-            "breg-idempotency-binding-v2",
+            "breg-idempotency-binding-v3",
             &[&canonical_text(&exact_binding)?],
         ),
         request_reference: audit_reference(
@@ -548,7 +557,6 @@ fn resolve_action_binding_for_caller(
         "context": binding_action_context(binding.context),
         "method": method_name(binding.method),
         "route": binding.route,
-        "packageRevision": binding.package_revision,
         "actionContractFingerprint": binding.action_contract_fingerprint,
         "targetAuthority": exact_authority,
         "resultEffects": binding.result_effects,
@@ -562,7 +570,7 @@ fn resolve_action_binding_for_caller(
     Ok(ResolvedIdempotencyBinding {
         key_reference: caller.key_reference(),
         binding_reference: sha256_reference(
-            "breg-action-idempotency-binding-v2",
+            "breg-action-idempotency-binding-v3",
             &[&canonical_text(&exact_binding)?],
         ),
         request_reference: audit_reference(
@@ -1568,6 +1576,7 @@ mod tests {
                         route: "/v1/records/entries",
                         target_record: None,
                         package_revision: "revision",
+                        contract_reference: "sha256:contract",
                         response_fields: &BTreeSet::new(),
                         canonical_request_digest: [1; 32],
                         key_domain: IdempotencyKeyDomain::Caller,
@@ -1599,7 +1608,7 @@ mod tests {
             let [record, action] = bindings(None, None);
             assert_eq!(
                 record.binding_reference,
-                "sha256:8a992a221f5aef460c5c5a7bd5df3d44fa23dd46d1ba4957fc880daa309f0fec"
+                "sha256:df3623f0ca80de26ba90fe259ba8ef69174eb6ad7a0723e80900373a3e918573"
             );
             assert_eq!(
                 record.request_reference,
@@ -1607,7 +1616,7 @@ mod tests {
             );
             assert_eq!(
                 action.binding_reference,
-                "sha256:ba1473268d59ffc429bbff1064b658ce0d37f3f45b9fabf4a27966865ffb365d"
+                "sha256:ac38e9bb165a564dee8e46e016885b2370fee733daa05743921e187bbc5b1676"
             );
             assert_eq!(
                 action.request_reference,
@@ -1831,6 +1840,7 @@ mod tests {
                     route: "/v1/records/contacts",
                     target_record: None,
                     package_revision: revision,
+                    contract_reference: "sha256:contract",
                     response_fields: &fields,
                     canonical_request_digest: digest,
                     key_domain: IdempotencyKeyDomain::Caller,
