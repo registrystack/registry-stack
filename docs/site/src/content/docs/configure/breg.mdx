@@ -150,8 +150,10 @@ An [encrypted field](../breg-field-encryption/) cannot use a pattern.
 
 Run [a schema test](../breg-journeys/#run-a-schema-test) with both valid and invalid values.
 Offline checks cannot verify PostgreSQL expressions.
-Generated JSON Schema and OpenAPI carry a pattern written in the portable subset: literals, `.`, sets, ranges, anchors, plain groups, alternation and quantifiers.
-They omit any other pattern, such as one using `[[:digit:]]`, and name its rule in `x-registry-serverChecked`.
+Generated JSON Schema and OpenAPI carry a pattern written in the portable subset: literals, sets, ranges, anchors, plain groups, alternation and quantifiers.
+They omit any other pattern and name its rule in `x-registry-serverChecked`.
+For example, PostgreSQL lets `.` match a line break and browsers do not, so a pattern with an unescaped `.` is left out, as is one using `[[:digit:]]`.
+To have a pattern served, list the characters you allow in a set, such as `[A-Z0-9-]`.
 Installation checks stored patterns, but PostgreSQL first evaluates an input pattern when the Action receives a value.
 For a write that violates a stored pattern or another row-local field rule (`requiredWhen`, `allowedWhen`, `compare`, `int-range`, or `vocabulary`), expect `outcome: refusal`,
 `status: 422`, and `problemCode: field.rule-failed`.
