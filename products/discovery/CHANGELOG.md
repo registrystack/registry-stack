@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## 0.61.0
+
+- Use the [DCAT example](examples/evidence-dcat/README.md) to find the signed
+  Evidence operation offline. A catalogue listing grants no access.
+- The starter declares Discovery in `service.yaml`. Keep the development
+  issuer and audience in `dev.yaml`.
+
 ## 0.60.0
 
 - Add public DCAT 3 JSON-LD (`dcat-jsonld`) and unauthenticated Eclipse
