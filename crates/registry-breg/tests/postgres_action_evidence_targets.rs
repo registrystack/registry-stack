@@ -25,6 +25,7 @@ use registry_breg::{
     },
     compiler::{compile_project_with_assets, CompileProfile},
     contract::{parse_project_yaml, ModuleAssetSource},
+    correlation::RequestCorrelation,
     cursor::CursorCodec,
     mutation::MutationFaultPoint,
     postgres::{
@@ -241,11 +242,23 @@ fn app(
 }
 
 async fn send(
+    app: axum::Router,
+    path: &str,
+    key: &str,
+    input: Value,
+    authorized: bool,
+) -> (StatusCode, Value) {
+    let now = time::OffsetDateTime::now_utc();
+    send_at(app, path, key, input, authorized, now).await
+}
+
+async fn send_at(
     mut app: axum::Router,
     path: &str,
     key: &str,
     input: Value,
     authorized: bool,
+    now: time::OffsetDateTime,
 ) -> (StatusCode, Value) {
     let claims = VerifiedRequestClaims::authenticated(
         "registry_principal",
@@ -270,6 +283,10 @@ async fn send(
         .header("idempotency-key", key)
         .body(Body::from(serde_json::to_vec(&input).unwrap()))
         .unwrap();
+    let correlation = RequestCorrelation::from_headers(request.headers());
+    request
+        .extensions_mut()
+        .insert(correlation.with_request_instant(now));
     request.extensions_mut().insert(claims);
     let response = app.call(request).await.unwrap();
     let status = response.status();
@@ -458,6 +475,71 @@ async fn final_local_target_checks_refuse_changes_during_external_wait_even_for_
         database.assert_every_audit_request_answered_once();
         database.cleanup().await;
     }
+}
+
+/// The Evidence lifecycle looks its receipt up at admission, so the same
+/// retry on a later day gets its answer there and asks Evidence nothing.
+#[tokio::test(flavor = "current_thread")]
+async fn an_evidence_action_answers_its_retry_when_a_today_rule_has_turned() {
+    let provider = EvidenceProvider::start().await;
+    let (database, registry, identity) = setup_edited(None, 60, false, |document| {
+        document["project"]["timezone"] = json!("UTC");
+        let action = &mut document["actions"]["register-landholding"];
+        action["inputs"].as_array_mut().unwrap().extend([
+            json!({"id":"opened-on","apiName":"openedOn","type":"date","required":true,"classification":"restricted"}),
+            json!({"id":"late-reason","apiName":"lateReason","type":"string","maximumLength":80,"classification":"restricted",
+                "requiredWhen":{"field":"opened-on","lessThan":{"today":{}}}}),
+        ]);
+        action["plan"]["inputs"]
+            .as_array_mut()
+            .unwrap()
+            .extend([json!("opened-on"), json!("late-reason")]);
+    })
+    .await;
+    let entity = &registry.entities()["local-register"];
+    let table = q(&entity.physical_table);
+    let zone = q(&entity.fields["zone"].physical_name);
+    let active = q(&entity.fields["active"].physical_name);
+    let checked = q(&entity.fields["checked"].physical_name);
+    database.admin.execute(&format!(
+        "INSERT INTO registry_data.{table} (record_id, record_revision, record_lifecycle, active_package_revision, {zone}, {active}, {checked}) VALUES ($1, 1, 'active', $2, 'permitted', true, false)"
+    ), &[&uuid::Uuid::parse_str(TARGET).unwrap(), &identity.activation_id]).await.unwrap();
+    let (app, _pool) = app(&database, registry.clone(), identity, &provider, None);
+    let condition = send(
+        app.clone(),
+        &format!("{ACTION}/target-conditions"),
+        "turned-condition",
+        json!({"input":{"localRegister":TARGET}}),
+        true,
+    )
+    .await;
+    assert_eq!(condition.0, StatusCode::OK, "{}", condition.1);
+    let today = time::OffsetDateTime::now_utc();
+    let later = today + time::Duration::days(3);
+    let mut body = input("turned", false);
+    body["input"]["localRegister"] = json!(TARGET);
+    body["input"]["openedOn"] = json!((today + time::Duration::days(1)).date().to_string());
+    body["preconditions"] = condition.1["preconditions"].clone();
+    let first = send_at(app.clone(), ACTION, "turned", body.clone(), true, today).await;
+    assert_eq!(first.0, StatusCode::OK, "{}", first.1);
+    let written = counts(&database, &registry).await;
+    let calls = provider.calls();
+
+    let retry = send_at(app.clone(), ACTION, "turned", body.clone(), true, later).await;
+    assert_eq!(retry, first);
+    let mut changed = body.clone();
+    changed["input"]["parcelCode"] = json!("another");
+    let changed = send_at(app.clone(), ACTION, "turned", changed, true, later).await;
+    assert_eq!(changed.0, StatusCode::CONFLICT, "{}", changed.1);
+    assert_eq!(changed.1["code"], "idempotency.key-reused");
+    let new = send_at(app, ACTION, "turned-new", body, true, later).await;
+    assert_eq!(new.0, StatusCode::UNPROCESSABLE_ENTITY, "{}", new.1);
+    assert_eq!(new.1["code"], "field.rule-failed", "{}", new.1);
+
+    assert_eq!(counts(&database, &registry).await, written);
+    assert_eq!(provider.calls(), calls, "no later request asks Evidence");
+    database.assert_every_audit_request_answered_once();
+    database.cleanup().await;
 }
 
 /// Add areas, the registrar's assignments to them, and visits that name two
