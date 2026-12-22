@@ -867,6 +867,47 @@
         "$ref": "#/$defs/MandateCheck"
       }
     },
+    "hierarchies": {
+      "description": "Record types that declare a hierarchy, with the parent field, the built-in limits and the access profiles that can change the parent. Omitted when the project declares none.",
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "recordType",
+          "parentField",
+          "maxDepth",
+          "maxClosureRewriteRows",
+          "parentWriteProfiles"
+        ],
+        "properties": {
+          "recordType": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "parentField": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "maxDepth": {
+            "description": "The most levels a tree can have below its root.",
+            "type": "integer",
+            "minimum": 1
+          },
+          "maxClosureRewriteRows": {
+            "description": "The most ancestor and descendant pairs one write can change.",
+            "type": "integer",
+            "minimum": 1
+          },
+          "parentWriteProfiles": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": {
+              "$ref": "#/$defs/LocalId"
+            }
+          }
+        }
+      }
+    },
     "statisticalDatasets": {
       "description": "Who may do what with each statistical dataset, ordered by dataset; empty when the project declares none. Each list names access profiles in order. `readExact` is every profile that reads exact values of ended periods. `readReleases` is every profile that reads the dataset's releases, and is empty when no profile publishes it.",
       "type": "array",
@@ -1101,6 +1142,19 @@
           },
           "validUntilField": {
             "$ref": "#/$defs/LocalId"
+          },
+          "withinHierarchy": {
+            "description": "The hierarchy Record type of a `within` boundary: the grant reaches the unit the membership names and every unit below it. Absent on a plain membership boundary.",
+            "$ref": "#/$defs/LocalId"
+          },
+          "fields": {
+            "description": "The fields a `within` boundary tests, as authored. Present only with withinHierarchy.",
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true,
+            "items": {
+              "$ref": "#/$defs/LocalId"
+            }
           }
         }
       }
