@@ -26,6 +26,7 @@
         "digest": "sha256:b7462d6ced2c15add3dbe47755277fa9618aceb17c68f507128896d622d4c5ee"
       },
       "requesterReference": "record-1",
+      "receivedAt": "2026-10-14T00:00:00Z",
       "createdAt": "2026-10-14T00:00:00Z",
       "stageIndex": 0,
       "stageId": "review",

@@ -349,6 +349,10 @@ export interface ReviewTask {
   subject: SubjectBinding
   requesterReference: string
   title?: string
+  /** When Casework received the review request. */
+  receivedAt: string
+  /** When the producer says the application was first submitted. Lists of work put the earliest first, or `receivedAt` when it is absent. */
+  firstSubmittedAt?: string
   deadlineAt?: string | null
   createdAt: string
   displayReference?: string

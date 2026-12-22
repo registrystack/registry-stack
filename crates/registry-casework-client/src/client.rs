@@ -2283,7 +2283,7 @@ fn valid_staffing_page(tasks: &[ReviewTask], query: &ReviewStaffingQuery) -> boo
             }
         };
         primary
-            .then_with(|| left.created_at.cmp(&right.created_at))
+            .then_with(|| left.waiting_since().cmp(&right.waiting_since()))
             .then_with(|| left.task_id.cmp(&right.task_id))
             .is_le()
     })

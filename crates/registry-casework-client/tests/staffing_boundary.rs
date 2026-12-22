@@ -13,7 +13,7 @@ use url::Url;
 const TRACE: &str = "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01";
 type Seen = Arc<Mutex<Vec<(String, HeaderMap, Value)>>>;
 fn task() -> Value {
-    json!({"taskId":Uuid::from_u128(1),"requestId":Uuid::from_u128(2),"subject":{"source":"records","type":"proposal","id":"proposal-7","version":"3","digest":ContentDigest::for_bytes(b"proposal")},"requesterReference":"REF-7","displayReference":"REF-7","deadlineAt":"2026-10-20T00:00:00Z","createdAt":"2026-10-14T00:00:00Z","stageIndex":0,"stageId":"review","queue":"review","revision":3,"eligibleProfiles":["staff"],"state":{"held":{"holder":{"issuer":"https://issuer.example","subject":"staff-1"}}},"heldByCaller":true})
+    json!({"taskId":Uuid::from_u128(1),"requestId":Uuid::from_u128(2),"subject":{"source":"records","type":"proposal","id":"proposal-7","version":"3","digest":ContentDigest::for_bytes(b"proposal")},"requesterReference":"REF-7","displayReference":"REF-7","deadlineAt":"2026-10-20T00:00:00Z","receivedAt":"2026-10-14T00:00:00Z","createdAt":"2026-10-14T00:00:00Z","stageIndex":0,"stageId":"review","queue":"review","revision":3,"eligibleProfiles":["staff"],"state":{"held":{"holder":{"issuer":"https://issuer.example","subject":"staff-1"}}},"heldByCaller":true})
 }
 async fn read(State(seen): State<Seen>, uri: Uri, headers: HeaderMap) -> impl IntoResponse {
     seen.lock()

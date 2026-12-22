@@ -5,6 +5,7 @@
   "queue": "licensing",
   "stageId": "review",
   "stageIndex": 0,
+  "receivedAt": "2026-12-01T09:00:00Z",
   "createdAt": "2026-12-01T09:00:00Z",
   "deadlineAt": "2026-12-08T17:00:00Z",
   "eligibleProfiles": [

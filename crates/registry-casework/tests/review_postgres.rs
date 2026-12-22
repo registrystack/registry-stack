@@ -9107,7 +9107,8 @@ async fn supervisory_state_filter_large_queue_plan() {
              )
              INSERT INTO casework_review_tasks(
                 task_id,request_id,stage_index,stage_id,slot,queue_id,state,holder_issuer,
-                holder_subject,assignment_kind,revision,created_at,updated_at,settled_at)
+                holder_subject,assignment_kind,revision,created_at,updated_at,settled_at,
+                waiting_since)
              SELECT gen_random_uuid(),request_id,0,'primary',0,'review',state,
                     CASE WHEN state<>'open' THEN $2::text END,
                     CASE WHEN state<>'open' THEN $3::text END,

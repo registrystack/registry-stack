@@ -4108,6 +4108,7 @@ fn enrich_tasks(value: &mut Value) {
                     }),
                 );
                 object.insert("requesterReference".into(), json!("record-1"));
+                object.insert("receivedAt".into(), json!("2026-10-14T00:00:00Z"));
                 object.insert("createdAt".into(), json!("2026-10-14T00:00:00Z"));
                 object.entry("deadlineAt").or_insert(Value::Null);
                 object.insert("futureTaskMember".into(), json!({"safeToIgnore": true}));
@@ -4657,6 +4658,7 @@ fn explicit_review_task(
         },
         "requesterReference": "record-1",
         "deadlineAt": deadline_at,
+        "receivedAt": "2026-10-14T00:00:00Z",
         "createdAt": "2026-10-14T00:00:00Z",
         "stageIndex": 0,
         "stageId": "review",

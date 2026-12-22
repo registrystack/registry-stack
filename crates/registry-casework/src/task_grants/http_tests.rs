@@ -289,8 +289,8 @@ async fn fixture_for_role_with_templates(
         "INSERT INTO casework_review_tasks(
             task_id,request_id,stage_index,stage_id,slot,queue_id,state,
             holder_issuer,holder_subject,assignment_kind,assignment_owner_issuer,
-            assignment_owner_subject,revision,created_at,updated_at)
-         VALUES($1,$2,0,'review',0,'review','claimed',$3,'human','claim',$3,'human',1,now(),now())",
+            assignment_owner_subject,revision,created_at,updated_at,waiting_since)
+         VALUES($1,$2,0,'review',0,'review','claimed',$3,'human','claim',$3,'human',1,now(),now(),now())",
         &[&review_task, &review_request, &ISSUER],
     )
     .await
