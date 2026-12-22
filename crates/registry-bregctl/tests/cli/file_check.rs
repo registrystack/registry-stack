@@ -709,6 +709,50 @@ fn a_project_check_resolves_the_journeys_against_the_project() {
     assert_eq!(diagnostics_about(&report, &file), expected, "{report}");
 }
 
+/// A refused reference points at the member to edit, with its cause and fix,
+/// and a member of the rstack dev journeys format says where this one holds it.
+#[test]
+fn a_refused_journey_member_is_located_and_explained() {
+    let (_scratch, project) = generic_fixture();
+    let file = project.join("tests/journeys.yaml");
+    let written = fs::read_to_string(&file).unwrap();
+    for (from, to, code, pointer, cause) in [
+        (
+            "accessProfile: operator",
+            "accessProfile: absent-profile",
+            "breg.journeys.access-profile-unknown",
+            "/journeys/0/steps/0/accessProfile",
+            "`operator`",
+        ),
+        (
+            "outcome: success",
+            "outcome: success\n          absentFields: [note]",
+            "config.unknown-key",
+            "/journeys/0/steps/0/expect/absentFields",
+            "no member lists absent fields",
+        ),
+    ] {
+        let edited = written.replacen(from, to, 1);
+        assert_ne!(edited, written);
+        let line = edited
+            .lines()
+            .position(|line| line.contains(to.lines().last().unwrap()))
+            .unwrap()
+            + 1;
+        fs::write(&file, edited).unwrap();
+        let output = bregctl(&["check", path(&project), "--format", "json"]);
+        let report = json_report(&output);
+        assert_eq!(output.status.code(), Some(1), "{report}");
+        let diagnostics = diagnostics_about(&report, &file);
+        assert_eq!(diagnostics.len(), 1, "{report}");
+        assert_eq!(diagnostics[0]["code"], code, "{report}");
+        assert_eq!(diagnostics[0]["path"], pointer, "{report}");
+        assert_eq!(diagnostics[0]["source"]["line"], line, "{report}");
+        assert!(diagnostics[0].to_string().contains(cause), "{report}");
+        assert!(!report.to_string().contains("absent-profile"), "{report}");
+    }
+}
+
 /// CFG-CHECK-2: every `.yaml` and `.yml` file under `tests/` is read and
 /// identified by its envelope. A second journeys document is checked, a file
 /// whose kind is not a BReg tool file's is refused instead of skipped, and a

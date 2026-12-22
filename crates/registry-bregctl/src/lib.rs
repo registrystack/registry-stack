@@ -8159,21 +8159,6 @@ fn test_lifecycle_failure(error: TestLifecycleError) -> FailureReport {
         TestLifecycleError::DatabaseConnection(cause) => {
             return schema_test_database_connection_failure(cause);
         }
-        TestLifecycleError::Journeys { message } => {
-            return FailureReport {
-                ok: false,
-                command: "test",
-                diagnostics: vec![tool_diagnostic(
-                    diagnostic(
-                        "test.journeys.refused",
-                        FIXTURE_JOURNEYS_PATH,
-                        &format!("the packaged schema-test journey suite was refused: {message}"),
-                    ),
-                    DiagnosticArtifact::FixtureJourneys,
-                    SuggestedAction::CorrectFixtureJourneys,
-                )],
-            };
-        }
         TestLifecycleError::Rehearsal(error) => return migration_rehearsal_failure(*error),
         // Both values are schema digests, not secrets: naming them lets the
         // author tell a stale review from a candidate that changed since.
@@ -8224,7 +8209,6 @@ fn test_lifecycle_failure(error: TestLifecycleError) -> FailureReport {
             DiagnosticArtifact::FixtureJourneys,
             SuggestedAction::CorrectFixtureJourneys,
         ),
-        TestLifecycleError::Journeys { .. } => unreachable!("handled before match"),
         TestLifecycleError::Credentials { .. } => unreachable!("handled before match"),
         TestLifecycleError::CredentialsDocument(_) => (
             "test.credentials.refused",
