@@ -420,3 +420,20 @@ cancellableClient.registryContract(undefined, { signal: readAbort.signal })
 cancellableClient.getRecord('records', 'id', { signal: readAbort.signal })
 // @ts-expect-error cancellation is not an option on mutations
 cancellableClient.cancelIngestionRun('records', 'run', undefined, { signal: readAbort.signal })
+
+// Availability sits beside one Record and on each Record of a collection.
+cancellableClient.getRecord('records', 'id', { includeActions: true }).then(outcome => {
+  const available: boolean | null | undefined = outcome.value.actions?.[0]?.availability.available
+  void available
+  // @ts-expect-error availability is not a typed member of the Record itself
+  outcome.value.data.actions?.[0]?.availability
+})
+cancellableClient.listRecords('records', { includeActions: true, actions: ['close'] }).then(outcome => {
+  const item = outcome.value.items[0]
+  const kind: 'immediate' | 'proposal' | undefined = item?.actions?.[0]?.kind
+  const available: boolean | null | undefined = item?.actions?.[0]?.availability.available
+  const checked: ReadonlyArray<'guards'> | undefined = outcome.value.actionsChecked
+  void kind
+  void available
+  void checked
+})
