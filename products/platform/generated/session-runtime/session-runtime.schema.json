@@ -988,7 +988,7 @@
               "pattern": "/$"
             }
           ],
-          "description": "A path prefix strictly below `prefix`, ending with `/`, whose files\ncarry a hash of their content in their names and so never change. The\ngateway lets the browser keep a 200 answer from the host under it\nwhose content type is present and not HTML\n(`private, max-age=31536000, immutable`). Every other answer keeps\n`no-cache`: an HTML fallback page, an answer without a content type,\nerrors, redirects and the gateway's own answers. The host must answer\na missing file under the prefix with 404. Signed-in pages only: the\nfiles must be the same bytes for every person."
+          "description": "A path prefix strictly below `prefix`, ending with `/`, whose files\ncarry a hash of their content in their names and so never change. The\ngateway lets the browser keep a 200 answer from the host under it\nwhose content type is present and not HTML\n(`private, max-age=31536000, immutable`). A 304 names no cache header,\nso the browser keeps the one it stored. Every other answer keeps\n`no-cache`: an HTML fallback page, an answer without a content type,\nerrors, redirects and the gateway's own answers. The host must answer\na missing file under the prefix with 404. Signed-in pages only: the\nfiles must be the same bytes for every person."
         },
         "match": {
           "$ref": "#/$defs/PageMatch",

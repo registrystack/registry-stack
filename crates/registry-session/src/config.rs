@@ -524,7 +524,8 @@ pub struct PageConfig {
     /// carry a hash of their content in their names and so never change. The
     /// gateway lets the browser keep a 200 answer from the host under it
     /// whose content type is present and not HTML
-    /// (`private, max-age=31536000, immutable`). Every other answer keeps
+    /// (`private, max-age=31536000, immutable`). A 304 names no cache header,
+    /// so the browser keeps the one it stored. Every other answer keeps
     /// `no-cache`: an HTML fallback page, an answer without a content type,
     /// errors, redirects and the gateway's own answers. The host must answer
     /// a missing file under the prefix with 404. Signed-in pages only: the
