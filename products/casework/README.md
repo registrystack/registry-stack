@@ -274,11 +274,11 @@ The bounded `insufficient-distinct-approvers` task notice identifies a staffing 
 listing team members. `caseworkctl doctor` warns when current serving-team membership cannot staff
 a configured stage; offline `check` cannot inspect live Directory membership.
 
-Deploy the BReg context provider and BReg at exactly the same Registry Stack version.
-The provider checks `Registry-Engine-Version` before reading subjects, including when incompatible
-metadata cannot decode. `source.version-mismatch` names an incompatible peer;
-`source.version-unavailable` means the peer did not supply a usable version.
-Neither refusal echoes the peer's header or source data.
+The BReg context provider checks the exported contract's id, revision and schema digest on every
+read, before it releases a field. Casework and BReg can run different Registry Stack versions while
+that contract is the same. `source.version-mismatch` means Casework cannot read the metadata of a
+BReg on another version. `source.version-unavailable` means it cannot read the metadata of a BReg
+that reports no version. Neither refusal echoes the peer's header or source data.
 
 The task list's optional `unreadMessages` count is the number of party messages
 past the office's shared read position. Casework uses the count only when the

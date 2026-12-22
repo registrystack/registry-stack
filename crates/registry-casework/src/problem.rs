@@ -305,8 +305,8 @@ Self::RuntimeFailure=>"Casework could not complete the request.",
 Self::ServiceUnavailable=>{
                 "Casework storage is unavailable. Try again after the service recovers."
             },
-Self::SourceVersionMismatch=>"Deploy the same Registry Stack version for Casework and its source.",
-Self::SourceVersionUnavailable=>"The source did not report its engine version. Deploy matching Registry Stack versions.",
+Self::SourceVersionMismatch=>"Casework cannot read the metadata of this source, which runs another version. Deploy Registry Stack versions that share the review contract.",
+Self::SourceVersionUnavailable=>"Casework cannot read the metadata of this source, which reports no version. Deploy Registry Stack versions that share the review contract.",
 Self::SourceAuthorizationRequired=>{
                 "Send a separate source bearer token in the Registry-Source-Authorization header along with Registry-Source-Profile."
             },

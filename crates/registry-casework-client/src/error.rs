@@ -539,8 +539,8 @@ impl CaseworkProblemCode {
                 "Source profile required",
                 "Send the Registry-Source-Profile header to select the source profile for this request.",
             ),
-            Self::SourceVersionMismatch => ("Source version mismatch", "Deploy the same Registry Stack version for Casework and its source."),
-            Self::SourceVersionUnavailable => ("Source version unavailable", "The source did not report its engine version. Deploy matching Registry Stack versions."),
+            Self::SourceVersionMismatch => ("Source version mismatch", "Casework cannot read the metadata of this source, which runs another version. Deploy Registry Stack versions that share the review contract."),
+            Self::SourceVersionUnavailable => ("Source version unavailable", "Casework cannot read the metadata of this source, which reports no version. Deploy Registry Stack versions that share the review contract."),
             Self::SourceBadGateway => (
                 "Invalid source response",
                 "The source returned a response that does not match its registered contract.",
