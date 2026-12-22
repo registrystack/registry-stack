@@ -15,8 +15,9 @@ use membership::RecordMembership;
 pub(crate) use membership::{action_write_stays_in_reach, probe_action_memberships};
 mod proposal;
 pub(crate) use proposal::{
-    for_same_request, link_readable, proposal_http_method, proposal_operation_name, thread_of,
-    CheckedProposalTaskAuthority, ProposalApplyPreflight, ProposalReadDisclosure,
+    additional_form_digest, for_same_request, link_readable, proposal_http_method,
+    proposal_operation_name, thread_of, CheckedProposalTaskAuthority, ProposalApplyPreflight,
+    ProposalReadDisclosure,
 };
 pub(crate) use proposal::{PUBLIC_REASON_REFERENCE, REVIEW_PROGRESS_REFERENCE};
 mod timer;

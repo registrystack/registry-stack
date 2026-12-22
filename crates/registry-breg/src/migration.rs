@@ -26,7 +26,9 @@ use crate::migration_plan::{
     read_backup_binding_document, ExternalBackupBinding, ReviewedMigrationStepDescriptor,
     ValidatedReviewedMigrationPlan,
 };
-use crate::open_work_report::{open_proposal_impacts_reading, OpenProposalImpact};
+use crate::open_work_report::{
+    open_proposal_impacts_reading, OpenImportRunImpact, OpenProposalImpact, OpenWorkBlocked,
+};
 use crate::package::{
     CompiledRegistryChangeClass, CompiledRegistryChangeCode, CompiledRegistryMigrationBaseline,
     PackageFileRole, VerifiedPackage, VerifiedPredecessorPackage,
@@ -174,6 +176,10 @@ pub enum MigrationError {
     /// destination this deployment no longer has.
     #[error("retained hook deliveries wait for a destination this deployment does not have")]
     RetainedHookBindings(crate::postgres::RetainedHookDestinations),
+    /// Refused before maintenance: the package would block more open work
+    /// than the operator accepted.
+    #[error("{0}")]
+    OpenWorkBlocked(OpenWorkBlocked),
     /// Retained Review requests must settle on the release that created them.
     #[error("{}", crate::review_store::REVIEW_INITIATOR_UPGRADE_ADVICE)]
     ReviewInitiatorUpgrade,
@@ -1117,6 +1123,7 @@ pub struct ApplyVerifiedPackageRequest<'a> {
     audit: Option<RegistryAudit>,
     operator_reference: Option<&'a str>,
     on_index_preparation_event: Option<Arc<dyn Fn(IndexPreparationEvent) + Send + Sync>>,
+    accepted_blocks: u64,
 }
 
 /// The key source one apply resolves field-encryption data keys through. It
@@ -1167,6 +1174,7 @@ impl<'a> ApplyVerifiedPackageRequest<'a> {
             audit: Some(audit),
             operator_reference: None,
             on_index_preparation_event: None,
+            accepted_blocks: 0,
         }
     }
 
@@ -1211,6 +1219,7 @@ impl<'a> ApplyVerifiedPackageRequest<'a> {
             audit: None,
             operator_reference: None,
             on_index_preparation_event: None,
+            accepted_blocks: 0,
         }
     }
 
@@ -1219,6 +1228,16 @@ impl<'a> ApplyVerifiedPackageRequest<'a> {
     #[must_use]
     pub fn with_operator_reference(mut self, operator_reference: &'a str) -> Self {
         self.operator_reference = Some(operator_reference);
+        self
+    }
+
+    /// Accept that this activation blocks up to `count` items of open work,
+    /// as [`crate::open_work_report::blocked_open_work`] counts them. Without
+    /// it, an activation that would block any is refused before it changes
+    /// anything.
+    #[must_use]
+    pub fn with_accepted_blocks(mut self, count: u64) -> Self {
+        self.accepted_blocks = count;
         self
     }
 
@@ -1268,10 +1287,10 @@ impl<'a> ApplyVerifiedPackageRequest<'a> {
             .map(VerifiedPredecessorPackage::migration_baseline)
     }
 
-    /// The active package's model as local hook deliveries were captured under:
-    /// the verified active archive, or this package itself when a role change
+    /// The active package's model, when this request can vouch for it: the
+    /// verified active archive, or this package itself when a role change
     /// activates it again.
-    fn hook_authority_baseline(&self) -> Option<Cow<'a, CompiledRegistryMigrationBaseline>> {
+    fn active_model_baseline(&self) -> Option<Cow<'a, CompiledRegistryMigrationBaseline>> {
         if matches!(self.precondition, ApplyPrecondition::RoleChange { .. }) {
             return Some(Cow::Owned(
                 CompiledRegistryMigrationBaseline::from_compiled(
@@ -1432,6 +1451,7 @@ fn already_active_plan(
         timer_previews: Vec::new(),
         statistical_release_impacts: Vec::new(),
         open_proposals: Vec::new(),
+        open_import_runs: OpenImportRunImpact::default(),
         field_rule_impacts: Vec::new(),
         prepared_indexes: Vec::new(),
         hierarchy_fills: Vec::new(),
@@ -1464,6 +1484,8 @@ pub struct AppliedActivation {
     /// The open submitted Proposals of each changed Proposal Action, counted
     /// by the activation guard before the activation's first write.
     pub open_proposals: Vec<OpenProposalImpact>,
+    /// The open import runs, counted at the same point.
+    pub open_import_runs: OpenImportRunImpact,
 }
 
 /// The activation a package would make, as [`plan_verified_package`]
@@ -1488,6 +1510,8 @@ pub struct ActivationPlan {
     /// The open submitted Proposals of each changed Proposal Action, counted
     /// with the predicate activation applies.
     pub open_proposals: Vec<OpenProposalImpact>,
+    /// The open import runs, counted with the check activation applies.
+    pub open_import_runs: OpenImportRunImpact,
     /// Existing-row violation counts for new or changed conditional field rules
     /// (`requiredWhen` / `allowedWhen`, #3523 D12).
     pub field_rule_impacts: Vec<FieldRuleImpact>,
@@ -2209,6 +2233,7 @@ async fn activate_inner(
         )
         .await;
         let open_proposals = rehearsed?;
+        let open_import_runs = open_import_runs(&connection, request, current).await?;
         let timer_previews = if let Some(predecessor) = request
             .package
             .manifest()
@@ -2285,6 +2310,7 @@ async fn activate_inner(
             timer_previews,
             statistical_release_impacts,
             open_proposals,
+            open_import_runs,
             field_rule_impacts,
             prepared_indexes,
             hierarchy_fills,
@@ -2298,15 +2324,23 @@ async fn activate_inner(
     };
     if let (ApplyMode::Check, Some(current)) = (mode, current) {
         let checked = async {
-            refuse_open_work_and_stored_records(
+            let open_proposals = refuse_open_work_and_stored_records(
                 &mut connection,
                 request,
                 current,
                 successor_history.and_then(|(baseline, _)| baseline),
             )
             .await?;
+            let open_import_runs = open_import_runs(&connection, request, Some(current)).await?;
+            if let Some(refused) =
+                OpenWorkBlocked::check(request.accepted_blocks, &open_proposals, &open_import_runs)
+            {
+                return Err(MigrationError::OpenWorkBlocked(refused));
+            }
             connection
                 .rehearse_successor_package(
+                    request.package.registry(),
+                    request.active_model_baseline().as_deref(),
                     current,
                     &target,
                     &ledger,
@@ -2358,10 +2392,29 @@ async fn activate_inner(
         }
     };
     let mut open_proposals = Vec::new();
-    // Activating the same package again, as a role change does, blocks no open
-    // Proposal, so no guard runs on it. A carried submission whose target was
-    // edited stays carried, and Apply refuses it: it writes at the target
-    // revision Submit froze.
+    let open_import_runs = match open_import_runs(&connection, request, current).await {
+        Ok(runs) => runs,
+        Err(refused) => return refuse_and_release(connection, attempt, &target, refused).await,
+    };
+    // Activating the same package again, as a role change does, changes no
+    // Action, so no guard runs on it and only its blocks are counted. A carried
+    // submission whose target was edited stays carried, and Apply refuses it:
+    // it writes at the target revision Submit froze.
+    if let Some(current) = current.filter(|_| role_change) {
+        match role_change_proposal_impacts(
+            connection.client_for_activation_inspection(),
+            request,
+            current,
+        )
+        .await
+        {
+            Ok(impacts) => open_proposals = impacts,
+            Err(error) => {
+                let refused = guard_refusal(error);
+                return refuse_and_release(connection, attempt, &target, refused).await;
+            }
+        }
+    }
     if let Some(current) = current.filter(|_| !role_change) {
         match refuse_open_work_and_stored_records(
             &mut connection,
@@ -2377,11 +2430,19 @@ async fn activate_inner(
             }
         }
     }
+    // This apply holds the registry lock, so no item joins these counts
+    // between the check and the commit that blocks what they name.
+    if let Some(refused) =
+        OpenWorkBlocked::check(request.accepted_blocks, &open_proposals, &open_import_runs)
+    {
+        let refused = MigrationError::OpenWorkBlocked(refused);
+        return refuse_and_release(connection, attempt, &target, refused).await;
+    }
     let began = if let Some(current) = current {
         connection
             .begin_successor_package(
                 request.package.registry(),
-                request.hook_authority_baseline().as_deref(),
+                request.active_model_baseline().as_deref(),
                 current,
                 &target,
                 &ledger,
@@ -2478,6 +2539,7 @@ async fn activate_inner(
                 Activated::Applied(AppliedActivation {
                     identity,
                     open_proposals,
+                    open_import_runs,
                 })
             });
     }
@@ -2639,6 +2701,7 @@ async fn activate_inner(
             Activated::Applied(AppliedActivation {
                 identity,
                 open_proposals,
+                open_import_runs,
             })
         })
 }
@@ -2738,6 +2801,25 @@ async fn refuse_begin<T>(
     refuse_and_release(connection, attempt, target, refused).await
 }
 
+/// What the activation does to the open import runs. A first activation has
+/// none.
+async fn open_import_runs(
+    connection: &VerifiedPackageApplyConnection,
+    request: &ApplyVerifiedPackageRequest<'_>,
+    current: Option<&ExpectedRegistryIdentity>,
+) -> Result<OpenImportRunImpact> {
+    if current.is_none() {
+        return Ok(OpenImportRunImpact::default());
+    }
+    crate::ingestion_store::open_run_impact(
+        connection.client_for_activation_inspection(),
+        request.package.registry(),
+        request.package.package_digest(),
+    )
+    .await
+    .map_err(|_| MigrationError::ApplyFailed)
+}
+
 /// Run the checks apply's successor or initial begin makes, in the order
 /// apply makes them, in transactions that roll back, and answer what the
 /// activation would do to open submitted Proposals.
@@ -2759,7 +2841,13 @@ async fn rehearse_begin(
     };
     // The guard reads current Proposal state before successor maintenance.
     let open_proposals = if role_change {
-        Vec::new()
+        role_change_proposal_impacts(
+            connection.client_for_activation_inspection(),
+            request,
+            current,
+        )
+        .await
+        .map_err(guard_refusal)?
     } else {
         guard_open_proposals(
             connection.client_for_activation_inspection(),
@@ -2773,7 +2861,7 @@ async fn rehearse_begin(
     connection
         .rehearse_successor_package(
             request.package.registry(),
-            request.hook_authority_baseline().as_deref(),
+            request.active_model_baseline().as_deref(),
             current,
             target,
             ledger,
@@ -2866,7 +2954,36 @@ async fn guard_open_proposals(
         &rewritten,
     )
     .await?;
-    open_proposal_impacts_reading(client, candidate, predecessor, current, &statements, reads).await
+    open_proposal_impacts_reading(
+        client,
+        candidate,
+        predecessor,
+        current,
+        &statements,
+        reads,
+        &rewritten,
+    )
+    .await
+}
+
+/// Count what activating the same package again, as a role change does, does
+/// to open submitted Proposals. It changes no Action and reads no target
+/// Record, and it blocks only submissions this release cannot evaluate.
+async fn role_change_proposal_impacts(
+    client: &impl tokio_postgres::GenericClient,
+    request: &ApplyVerifiedPackageRequest<'_>,
+    current: &ExpectedRegistryIdentity,
+) -> crate::proposal_retention::Result<Vec<OpenProposalImpact>> {
+    open_proposal_impacts_reading(
+        client,
+        request.package.registry(),
+        request.active_model_baseline().as_deref(),
+        current,
+        &crate::proposal_retention::OpenWorkStatements::new(),
+        RecordReads::LeftOut,
+        &std::collections::BTreeSet::new(),
+    )
+    .await
 }
 
 /// Collect every Record field rule (`requiredWhen` / `allowedWhen`) that is

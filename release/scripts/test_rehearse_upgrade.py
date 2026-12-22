@@ -927,13 +927,16 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
                 return {"packageDigest": successor_digest}
             if command == "plan":
                 return {"activePackageDigest": predecessor_digest, "packageDigest": successor_digest,
-                        "activation": "successor", "pending": True}
+                        "activation": "successor", "pending": True,
+                        "applyCommand": "bregctl apply --package '/a b' --accept-blocked 2"}
             self.assertEqual(command, "status")
             return {"activePackageDigest": successor_digest, "maintenanceStatus": "ready"}
 
         def bregctl(side, binary, command, *args, **kwargs):
             self.assertEqual(binary, "bregctl")
             events.append(("cli", side.label, command))
+            if side.label == "to" and command == "apply":
+                self.assertEqual(args[-2:], ("--accept-blocked", "2"))
             stderr_text = ""
             if side.label == "to" and command == "test" and "--baseline-package" in args:
                 stderr_text = "advisory: migration.rehearsal.baseline-fingerprint-drift\n"

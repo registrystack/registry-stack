@@ -1016,10 +1016,10 @@ async fn the_open_work_count_names_each_block_by_detail() {
 }
 
 /// The report `plan` and `apply` print counts every open submission of a
-/// changed Action as carried or blocked, and leaves out an Action with
+/// changed Action as continuing or blocked, and leaves out an Action with
 /// nothing to say and a Proposal an earlier activation already blocked.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn the_open_proposal_report_counts_carried_and_blocked_submissions() {
+async fn the_open_proposal_report_counts_continuing_and_blocked_submissions() {
     use registry_breg::open_work_report::{open_proposal_impacts, OpenProposalImpact};
     let source = registry_source(false);
     let (fixture, published) = proposal_activation::start_over_published_package(
@@ -1059,15 +1059,31 @@ async fn the_open_proposal_report_counts_carried_and_blocked_submissions() {
             .unwrap()
         }
     };
-    let impact = |carried: u64, blocked: &[(&str, u64)]| OpenProposalImpact {
+    let oldest: chrono::DateTime<chrono::Utc> = fixture
+        .database
+        .admin
+        .query_one(
+            "SELECT min(p.created_at)
+               FROM registry_internal.registry_proposal_submissions p
+               JOIN registry_internal.registry_proposal_state s USING(action_id,proposal_id)
+              WHERE s.action_id='correct-name' AND s.blocked_reason IS NULL",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let impact = |continues: u64, blocked: &[(&str, u64)]| OpenProposalImpact {
         action_id: "correct-name".to_owned(),
-        carried,
+        continues,
         blocked: blocked.iter().map(|(_, count)| count).sum(),
+        oldest_blocked_at: (!blocked.is_empty()).then_some(oldest),
         blocked_by_detail: blocked
             .iter()
             .map(|(detail, count)| ((*detail).to_owned(), *count))
             .collect(),
         review_requests_unsettled: 0,
+        may_be_blocked: 0,
+        additional_forms_changed: 0,
         dropped_recovery_targets: Vec::new(),
     };
     let state = |mode| BTreeMap::from([("correct-name".to_owned(), stated(mode, None))]);
