@@ -816,6 +816,12 @@ impl VerifiedPredecessorPackage {
         sealed_by_an_earlier_release(&self.manifest.compiler, "0.60.0")
     }
 
+    /// Whether this predecessor was sealed before v0.61.0 introduced the
+    /// prepared-indexes ledger.
+    pub(crate) fn predates_prepared_indexes(&self) -> bool {
+        sealed_by_an_earlier_release(&self.manifest.compiler, "0.61.0")
+    }
+
     pub(crate) fn membership_locks(&self) -> crate::membership::MembershipLocks {
         match self.compiler_release().and_then(parse_compiler_release) {
             Some([0, 58, _]) => crate::membership::MembershipLocks::V058,
