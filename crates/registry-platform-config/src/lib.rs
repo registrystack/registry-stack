@@ -37,6 +37,7 @@ pub mod session_scopes;
 
 use sha2::{Digest, Sha256};
 
+pub use blocks::is_https_task_grant_source_issuer;
 pub use blocks::non_empty_assertion_issuers;
 #[cfg(feature = "schema")]
 pub use blocks::{assertion_issuers_schema, url_hook_destinations_schema};

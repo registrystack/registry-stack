@@ -2365,6 +2365,14 @@ pub const DEFAULT_TASK_GRANT_STATUS_PATH: &str = "/v1/task-grants/{grantId}/stat
 /// `statusScope` is omitted, Casework's status scope.
 pub const DEFAULT_TASK_GRANT_STATUS_SCOPE: &str = "casework:grants:status";
 
+/// Whether `issuer` has the form a BReg task-grant profile accepts for
+/// `taskGrant.sourceIssuer`: a lowercase `https://` identifier without
+/// whitespace. The identifier is compared exactly and never fetched. The BReg
+/// project compiler and `rstack dev` share this check.
+pub fn is_https_task_grant_source_issuer(issuer: &str) -> bool {
+    issuer.starts_with("https://") && !issuer.chars().any(char::is_whitespace)
+}
+
 /// One task authority whose grants a runtime checks for fresh status, and the
 /// runtime's own credentials for that check, written as one entry of
 /// `taskGrantStatus`. The status route and scope default to Casework's.

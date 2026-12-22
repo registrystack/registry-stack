@@ -3919,7 +3919,7 @@ mod tests {
         };
         plan.external_breg = Some(
             serde_json::from_value(task_grant(
-                "http://127.0.0.1:41001",
+                "https://casework.journey.example",
                 "breg-status",
                 "breg-status",
             ))
@@ -3972,7 +3972,6 @@ mod tests {
         for pointer in [
             "/reviewAuthority/endpoint",
             "/reviewAuthority/tokenEndpoint",
-            "/taskGrant/sourceIssuer",
             "/taskGrant/statusUrl",
             "/taskGrant/tokenEndpoint",
         ] {
@@ -3993,7 +3992,8 @@ mod tests {
                         "resource": "casework", "scopes": []
                     },
                     "taskGrant": {
-                        "sourceIssuer": url, "assertionClient": "assertion", "statusUrl": url,
+                        "sourceIssuer": "https://casework.journey.example",
+                        "assertionClient": "assertion", "statusUrl": url,
                         "tokenEndpoint": url, "statusClient": "status",
                         "statusKeyRef": "secret:file/key", "statusResource": "casework"
                     }
@@ -4005,6 +4005,48 @@ mod tests {
                 assert_eq!(error.field, format!("/externalBreg{pointer}"));
                 assert!(error.reason.contains("numeric loopback HTTP"));
             }
+        }
+    }
+
+    /// The forms are the ones `task_grant_source_issuers_are_lowercase_https_identifiers`
+    /// compiles in `crates/registry-breg/tests/standing_agent_ceiling.rs`.
+    #[test]
+    fn external_breg_source_issuer_takes_the_identifiers_breg_compiles() {
+        let root = tempfile::tempdir().unwrap();
+        fs::create_dir(root.path().join("fixture")).unwrap();
+        crate::write_private(&root.path().join("fixture/key"), b"synthetic").unwrap();
+        let validate = |issuer: &str| {
+            serde_json::from_value::<crate::external_breg::ExternalBreg>(json!({"taskGrant": {
+                "sourceIssuer": issuer, "assertionClient": "assertion",
+                "statusUrl": "http://127.0.0.1:41001",
+                "tokenEndpoint": "http://127.0.0.1:41000/oauth2/token",
+                "statusClient": "status", "statusKeyRef": "secret:file/key",
+                "statusResource": "casework"
+            }}))
+            .map(|external| external.validate(root.path()))
+        };
+        for accepted in [
+            "https://casework.example",
+            "https://casework.example/",
+            "https://casework.example:8443/authority",
+            "https://casework.example/?tenant=a",
+            "https://127.0.0.1:41001",
+        ] {
+            validate(accepted)
+                .unwrap()
+                .unwrap_or_else(|refusal| panic!("{accepted}: {refusal}"));
+        }
+        for refused in [
+            "http://127.0.0.1:41001",
+            "http://casework.example",
+            "HTTPS://casework.example",
+        ] {
+            let refusal = validate(refused).unwrap().unwrap_err();
+            assert_eq!(refusal.field, "/externalBreg/taskGrant/sourceIssuer");
+            assert!(refusal.reason.contains("https://"), "{refused}: {refusal}");
+        }
+        for unreadable in ["urn:casework:issuer", "https://casework.example/a b"] {
+            assert!(validate(unreadable).is_err(), "{unreadable}");
         }
     }
 

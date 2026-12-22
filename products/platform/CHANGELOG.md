@@ -22,6 +22,13 @@
   project, and keeps undelivered events over a restart. It refuses to start
   while BReg keeps an event for a trigger or hook that you removed or changed,
   and the refusal says how to settle the event.
+- `rstack dev` starts a project that sets `externalBreg.taskGrant`.
+  `sourceIssuer` now takes the same `https://` identifier as the access
+  profile in `registry.yaml`. Before, the run accepted only a loopback HTTP
+  address there and BReg accepted only `https://`, so no value worked. If
+  `dev.yaml` has the loopback address, replace it with the profile's
+  `sourceIssuer`. `statusUrl` and `tokenEndpoint` still need numeric loopback
+  HTTP addresses.
 - Set `directBrowserAccess: false` on a Registry Session module to keep
   product calls behind a declared `asCaller` function. The module's sign-in
   restrictions and the product's permissions still apply. Existing

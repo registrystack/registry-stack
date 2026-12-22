@@ -64,6 +64,8 @@ pub(super) struct ReviewAuthority {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct TaskGrant {
+    /// The task authority's issuer, an `https` identifier exactly as the task
+    /// grant states it. It is compared and never called.
     source_issuer: Url,
     pub assertion_client: String,
     status_url: Url,
@@ -323,10 +325,12 @@ impl ExternalBreg {
         }
         if let Some(grant) = &self.task_grant {
             require(
-                crate::products::is_loopback_run_issuer(grant.source_issuer.as_str()),
+                registry_platform_config::is_https_task_grant_source_issuer(
+                    grant.source_issuer.as_str(),
+                ),
                 "/externalBreg/taskGrant/sourceIssuer",
-                "The source issuer must use a numeric loopback HTTP origin.",
-                "Set sourceIssuer to the exact numeric loopback HTTP issuer origin with its port.",
+                "The source issuer must be an https:// identifier. The run compares it and never calls it.",
+                "Copy taskGrant.sourceIssuer from the access profile in registry.yaml.",
             )?;
             for (field, value) in [
                 (
