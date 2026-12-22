@@ -206,12 +206,13 @@ The binding then holds the length, and the drawing cannot show a different one.
 | --- | --- |
 | `after` | One of `calendarDays` (1 to 3650), `months` (1 to 120) or `years` (1 to 10) |
 | `anchor.type` | `case-started` for the whole case, `wait-opened` for a wait |
-| `workflow.timezone` | The IANA time zone of the institution. Required with a calendar limit and refused without one |
+| `workflow.timezone` | The IANA time zone of the institution. Required with a calendar limit and refused without one. Every limit of the workflow uses it, and a limit cannot set its own |
 
 The day on which the time starts is not counted.
 The last day counts in full, until midnight in `workflow.timezone`.
 If the last month is too short, its last day counts: one month from 31 January ends with 28 February, or 29 February in a leap year.
 Weekends and holidays are normal days here. The last day does not move if it falls on one.
+You cannot count working days or name a calendar of holidays yet. The checker refuses both.
 
 | Limit in Africa/Dakar | Starts | Last day |
 | --- | --- | --- |
