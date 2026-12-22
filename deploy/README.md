@@ -153,7 +153,7 @@ yq -o=json "$PROJECT/tests/journeys.yaml" | jq '{
     credential: {type: "bearer", tokenRef: "secret:file/test-token"}}]}' > "$T/credentials.yaml"
 ```
 
-Provision the test database, run the test, then build the package from its receipt. `bregctl package --format json` reports the digest as `packageDigest`. Save it next to the package as `package-digest`, and pin it as `package.expectedDigest` in the serving `runtime.yaml`, which the chart requires to equal `breg.package.expectedDigest`:
+Provision the test database, run the test, then build the package from its receipt. `bregctl package --format json` reports the digest as `packageDigest`. Save it next to the package as `package-digest`, and pin it as `package.expectedDigest` in the serving `runtime.yaml`, which the chart requires to equal `breg.package.expectedDigest`. The last `provision` prints the plan for the finished package without connecting. BReg runs each access profile under its own PostgreSQL role, and `policy-roles.json` lists those roles for `prepare_local.py` to create:
 
 ```bash
 bregctl provision "$PROJECT" --posture production --runtime-config "$T/runtime.yaml" --admin-url-file "$T/admin-database-url"
@@ -164,15 +164,19 @@ bregctl package "$PROJECT" --posture production --test-receipt "$T/receipt.json"
 cp -R build/package package
 jq -er '.packageDigest' package-report.json > package-digest
 DIGEST=$(cat package-digest) yq -i '.package.expectedDigest = strenv(DIGEST)' runtime.yaml
+bregctl provision --package "$PWD/build/package" --posture production \
+  --runtime-config "$T/runtime.yaml" --print-sql --format json \
+  | jq -e '[.statements[] | select(.step == "role.policy") | .sql
+      | capture("CREATE ROLE \"(?<role>[^\"]+)\"").role]' > policy-roles.json
 docker stop breg-schema-test
 ```
 
-`test` refuses a database it already used. To run it again, start a new container. Stopping the container deletes the database, because it ran with `--rm`. Delete `schema-test/` once the package is built: it holds the synthetic key. The [Compose reference host](examples/business-registration/README.md#prepare-the-breg-deployment-inputs-manually) prepares the same test inputs for the reference project. Copy the sealed `package/` root, its digest and the serving `runtime.yaml` to the server.
+`test` refuses a database it already used. To run it again, start a new container. Stopping the container deletes the database, because it ran with `--rm`. Delete `schema-test/` once the package is built: it holds the synthetic key. The [Compose reference host](examples/business-registration/README.md#prepare-the-breg-deployment-inputs-manually) prepares the same test inputs for the reference project. Copy the sealed `package/` root, its digest, `policy-roles.json` and the serving `runtime.yaml` to the server.
 
 A plain `tar` on macOS adds `._*` files and extended attributes to the archive. Make the archive without them, then copy it to the server.
 
 ```bash
-COPYFILE_DISABLE=1 tar --no-xattrs -cf breg-inputs.tar package package-digest runtime.yaml
+COPYFILE_DISABLE=1 tar --no-xattrs -cf breg-inputs.tar package package-digest policy-roles.json runtime.yaml
 scp breg-inputs.tar admin@server.example.org:
 ```
 
@@ -192,6 +196,7 @@ Copy [the example values](examples/local-breg/values.json) into that directory a
 | `values.json` | Helm bindings with no credential values |
 | `runtime.yaml` | BReg runtime file with the [chart's fixed mount paths](helm/registry-stack/README.md#breg-input-contract), exact issuer, audience and clients, and stable database and instance IDs |
 | `package/` | Closed package reported by the matching release of `bregctl package` |
+| `policy-roles.json` | Policy role names `bregctl provision` prints for that package |
 | `breg-runtime/` | `runtime-database-url`, `database-ca`, `audit-key`, `cursor-key`, and any other reviewed runtime files |
 | `breg-migration/` | `migration-database-url` and any files needed only by migration Jobs |
 | `pg-server.crt`, `pg-server.key` | PostgreSQL server certificate with the Service DNS name and matching key |
