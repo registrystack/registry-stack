@@ -1386,7 +1386,7 @@ pub(crate) fn leading_field_indexed(
 
 /// Whether a list read path can use an index leading with `field`. Beyond
 /// [`leading_field_indexed`], a unique constraint scoped to exactly
-/// `when: [active-lifecycle]` counts on an entity without a change request,
+/// `activeOnly: true` counts on an entity without a change request,
 /// because every select policy there already requires
 /// `record_lifecycle = 'active'`. A change request's select policy also
 /// admits tombstoned rows, and a reference index needs whole-table coverage

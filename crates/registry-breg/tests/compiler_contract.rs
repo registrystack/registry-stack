@@ -10360,8 +10360,7 @@ fn a_union_variant_is_named_in_kebab_case_and_refused_in_snake_case() {
     );
 }
 
-// CFG-EMPTY-1: an unset record value is stated with `isNull`, `beforeIsNull`,
-// or `afterIsNull`, and `null` is never a comparison literal.
+// CFG-EMPTY-1: an unset record value is stated with `isNull`, and `null` is never a comparison literal.
 #[test]
 fn an_unset_value_is_stated_explicitly_and_a_null_literal_is_refused() {
     use registry_breg::contract::{ActionRequirementSource, EventConditionSource};

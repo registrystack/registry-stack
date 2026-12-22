@@ -2390,7 +2390,7 @@
     },
     "EventConditionSource": {
       "additionalProperties": false,
-      "description": "Closed Version 1 event selection language.\n\nA tagged shape leaves room for a later, separately governed rule ABI\nwithout turning fields into an ad hoc expression language. The shared\nreader's union helper decodes it, so an error inside a variant keeps its\nposition (CFG-SCHEMA-8). An unset value is named in `beforeIsNull` or\n`afterIsNull`; `null` is never a comparison literal (CFG-EMPTY-1).",
+      "description": "Closed Version 1 event selection language.\n\nA tagged shape leaves room for a later, separately governed rule ABI\nwithout turning fields into an ad hoc expression language. The shared\nreader's union helper decodes it, so an error inside a variant keeps its\nposition (CFG-SCHEMA-8). An unset value is stated with `isNull` in\n`before` or `after`; `null` is never a comparison literal (CFG-EMPTY-1).",
       "properties": {
         "after": {
           "$ref": "#/$defs/Predicate",
@@ -5315,7 +5315,7 @@
           "description": "An optional human label for the project."
         },
         "timezone": {
-          "description": "The IANA time zone the registry answers \"today\" in, such as\n`Asia/Colombo`. Required when the project reads a date-interval\n`:current`, compares a `currentDate` requirement, calls\n`registry_context.evaluation_date()` on a live read, or declares a\nstatistics dataset.",
+          "description": "The IANA time zone the registry answers \"today\" in, such as\n`Asia/Colombo`. Required when the project reads a date-interval\n`:current`, compares a guard with `today`, calls\n`registry_context.evaluation_date()` on a live read, or declares a\nstatistics dataset.",
           "type": "string"
         },
         "titleField": {

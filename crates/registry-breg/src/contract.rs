@@ -2123,7 +2123,7 @@ pub struct RegistryIdentitySource {
     pub title_field: Option<String>,
     /// The IANA time zone the registry answers "today" in, such as
     /// `Asia/Colombo`. Required when the project reads a date-interval
-    /// `:current`, compares a `currentDate` requirement, calls
+    /// `:current`, compares a guard with `today`, calls
     /// `registry_context.evaluation_date()` on a live read, or declares a
     /// statistics dataset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -6451,8 +6451,8 @@ pub struct HookSource {
 /// A tagged shape leaves room for a later, separately governed rule ABI
 /// without turning fields into an ad hoc expression language. The shared
 /// reader's union helper decodes it, so an error inside a variant keeps its
-/// position (CFG-SCHEMA-8). An unset value is named in `beforeIsNull` or
-/// `afterIsNull`; `null` is never a comparison literal (CFG-EMPTY-1).
+/// position (CFG-SCHEMA-8). An unset value is stated with `isNull` in
+/// `before` or `after`; `null` is never a comparison literal (CFG-EMPTY-1).
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -6474,10 +6474,10 @@ pub struct EventConditionSource {
 
 /// A comparison literal: a boolean, a number, or text.
 ///
-/// `null` is never one (CFG-EMPTY-1): an unset value is stated with `isNull`,
-/// `beforeIsNull`, or `afterIsNull`. Objects and arrays are refused during
-/// source parsing. The compiler then validates each scalar against the
-/// declared Registry field type. Schema name `ScalarLiteral`.
+/// `null` is never one (CFG-EMPTY-1): an unset value is stated with `isNull`.
+/// Objects and arrays are refused during source parsing. The compiler then
+/// validates each scalar against the declared Registry field type. Schema name
+/// `ScalarLiteral`.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum EventScalarValue {
     Boolean(bool),
