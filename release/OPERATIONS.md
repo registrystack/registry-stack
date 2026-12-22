@@ -1183,9 +1183,12 @@ example's Action, which the rehearsal holds for manual Apply. The draft must
 keep its input and stay unblocked. The rehearsal edits and submits it after
 the upgrade.
 
-On an unchanged model, the submission must stay unblocked. The rehearsal
-applies it with its original submission version and effect digest and reads
-back the created Record. With the same compiler release, the optional field
+On an unchanged model, the submission must stay unblocked. BReg v0.61.0 and
+later cannot apply a submission from before v0.61.0. For that upgrade, Apply
+must answer `410 proposal.evaluation-contract-retired`, and the rehearsal then
+cancels the submission. For any other pair of releases, the rehearsal applies
+it with its original submission version and effect digest and reads back the
+created Record. With the same compiler release, the optional field
 changes the shape of the contact the Action creates. The draft must take the
 new Action revision. Only the submission must show `package-changed`, with
 its version and effect digest intact. The rehearsal cancels it through the
