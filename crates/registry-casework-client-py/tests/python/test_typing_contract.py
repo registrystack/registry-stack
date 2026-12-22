@@ -205,7 +205,7 @@ class TypingContractTests(unittest.TestCase):
         }
         self.assertEqual(
             optional_task_fields,
-            {"decidedByCaller": "bool", "decisionReceipt": "ReviewDecisionReceipt", "deadlineAt": "str | None", "displayReference": "str", "marker": "ReviewTaskMarker", "staffingDiagnostic": "StaffingDiagnostic", "title": "str", "unreadMessages": "SafeInteger"},
+            {"decidedByCaller": "bool", "decisionReceipt": "ReviewDecisionReceipt", "deadlineAt": "str | None", "displayReference": "str", "firstSubmittedAt": "str", "marker": "ReviewTaskMarker", "staffingDiagnostic": "StaffingDiagnostic", "title": "str", "unreadMessages": "SafeInteger"},
         )
         self.assertEqual(
             ast.unparse(aliases["ReviewTaskOwnership"].value),

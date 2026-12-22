@@ -197,7 +197,7 @@ class GeneratedContractTests(unittest.TestCase):
     def test_output_presence_and_input_omission_are_separate_contracts(self):
         self.assertIn("deadlineAt",self.schemas["ReviewTask"]["required"])
         self.assertNotIn("queue",self.schemas["ReviewCaseloadMoveRequest"].get("required",[]))
-        for field in ["subject","requesterReference","createdAt"]:self.assertIn(field,self.schemas["ReviewTask"]["required"])
+        for field in ["subject","requesterReference","receivedAt","createdAt"]:self.assertIn(field,self.schemas["ReviewTask"]["required"])
         self.assertIn("dependencies",self.schemas["ReviewPolicyClosure"]["required"])
 
     def test_review_title_is_optional_and_holder_equality_is_required(self):
