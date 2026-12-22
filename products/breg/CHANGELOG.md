@@ -120,6 +120,12 @@
   (`breg.unattended.open-import-runs-affected`). `target-changed` is never part
   of the count. `rstack dev start` accepts the blocks of your development data
   and prints how many and why.
+- When no access profile can start an Action, a blocked Proposal on it no longer
+  names Rebase. Its recovery is `cancel`, or `revise` where Revise still lifts
+  the block. Update BReg clients before BReg: earlier clients refuse
+  `package-changed` with `cancel`. In the reports, `openProposals` adds
+  `closedToNewWork`, which says that a blocked Proposal on the Action can only be
+  cancelled until you grant Start again.
 - The metric `breg_ingestion_runs` counts an open run from an earlier package
   as open, because it goes on.
 - BReg starts while deliveries wait for a changed or removed hook destination.
