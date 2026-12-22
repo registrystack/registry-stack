@@ -98,7 +98,13 @@
     Record type or Action, not the package. Today's grants, fields,
     memberships and party still decide whether the caller may see it. A
     changed contract still answers `409 idempotency.key-reused`. A receipt
-    from an earlier release is refused once, after the upgrade.
+    from an earlier release is refused once, after the upgrade. A field rule
+    on an Action input that reads today's date refuses new requests only, not
+    the retry of an Action that took effect. Another body under a used key
+    answers `409 idempotency.key-reused` also where a field rule refuses it,
+    which could answer `422 field.rule-failed`. An Action request that a
+    field rule or a pattern refuses now leaves an attempt and its refusal in
+    the audit journal.
   - An import run and an import authority go on when no rule they use changed.
     When one did, the activation blocks the run and records it in the audit
     trail at once, and `ingestion.run-blocked` names the reason. Runs and
