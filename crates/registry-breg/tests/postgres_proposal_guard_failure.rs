@@ -3411,9 +3411,7 @@ async fn a_v060_submission_stays_concealed_outside_the_callers_boundary() {
     for id in &ids {
         let mut answer = get_json(&base, &format!("/v1/proposals/{id}")).await;
         // The trace is fresh for every request.
-        for value in [&mut answer.1] {
-            value.as_object_mut().unwrap().remove("traceId");
-        }
+        answer.1.as_object_mut().unwrap().remove("traceId");
         let mut expected = absent.clone();
         expected.1.as_object_mut().unwrap().remove("traceId");
         assert_eq!(answer, expected);

@@ -10085,6 +10085,8 @@ journeys:
         }
         // The reviewed conflict carries no Action list.
         let mut conflict = suite.journeys[0].steps[0].clone();
+        conflict.expect.status = 409;
+        conflict.expect.problem_code = Some("mutation.conflict".to_owned());
         conflict.problem_bindings = FixtureProblemBindings::default();
         let generic = json!({
             "type": crate::problem::type_uri("mutation.conflict"),
