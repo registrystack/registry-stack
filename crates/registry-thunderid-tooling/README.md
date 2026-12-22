@@ -50,7 +50,9 @@ attributes to project into access tokens. Each such client belongs to one
 declared signer. First-party mapping cannot project grant-provenance fields.
 Both mappings also copy that verified `iss` into
 `registry_assertion_issuer`, so a resource server reading an exchanged token
-can tell which assertion authority signed the subject token it came from. The
+can tell which assertion authority signed the subject token it came from, when
+the exchanging client's attribute list includes it. Session exchange clients
+have an empty list. The
 issuer verified that `iss` when it selected the connection, so no exchanging
 client and no signer can choose the value.
 `IdentityToken`, the connection for an external sign-in provider, maps no
