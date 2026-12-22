@@ -2983,6 +2983,8 @@ async fn proposal_apply_refuses_retired_or_missing_evaluation_contract() {
     }
 }
 
+const RETIRED_CONTRACT_DETAIL: &str = "This submission was made before an upgrade that changed how guards are checked, so it can no longer be applied. File a new Proposal.";
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn proposal_apply_refuses_legacy_pre_3522_snapshot_with_410() {
     for (label, mutate_evidence_only) in [("legacy-guard", false), ("legacy-evidence", true)] {
@@ -2991,7 +2993,8 @@ async fn proposal_apply_refuses_legacy_pre_3522_snapshot_with_410() {
             claims(),
         )
         .await;
-        let (draft, _) = draft(&fixture, "open", 10, &format!("legacy-draft-{label}")).await;
+        let (draft, record_id) =
+            draft(&fixture, "open", 10, &format!("legacy-draft-{label}")).await;
         let submitted = submit(&fixture, &draft, &format!("legacy-submit-{label}"))
             .await
             .unwrap();
@@ -3062,6 +3065,53 @@ async fn proposal_apply_refuses_legacy_pre_3522_snapshot_with_410() {
             Some("proposal.evaluation-contract-retired"),
             "{label}: {problem}"
         );
+        assert_eq!(
+            problem["detail"].as_str(),
+            Some(RETIRED_CONTRACT_DETAIL),
+            "{label}: {problem}"
+        );
+
+        // The retired submission cannot be cancelled either, so the detail
+        // must not send the caller back to it.
+        let (status, problem) = raw_transition(
+            &fixture,
+            &submitted,
+            "cancel",
+            json!({}),
+            &format!("legacy-cancel-{label}"),
+        )
+        .await;
+        assert_eq!(status, 410, "{label}: {problem}");
+        assert_eq!(
+            problem["detail"].as_str(),
+            Some(RETIRED_CONTRACT_DETAIL),
+            "{label}: {problem}"
+        );
+
+        // A new Proposal for the same target works while the retired one is open.
+        let client = &fixture.http.client;
+        let metadata = client.registry_contract(Some("clerk")).await.unwrap();
+        let action = metadata
+            .value
+            .select_action("correct-name", "clerk")
+            .unwrap();
+        let input = BRegActionInvocationRequest::new(
+            &action,
+            map(json!({"target":record_id,"value":"Again","minimum":5})),
+            None,
+        )
+        .unwrap();
+        let replacement = client
+            .start_proposal(&action, &input, &key(&format!("legacy-again-{label}")))
+            .await
+            .unwrap()
+            .value;
+        let replacement = submit(&fixture, &replacement, &format!("legacy-resubmit-{label}"))
+            .await
+            .unwrap();
+        apply(&fixture, &replacement, &format!("legacy-reapply-{label}"))
+            .await
+            .unwrap();
         fixture.finish().await;
     }
 }
