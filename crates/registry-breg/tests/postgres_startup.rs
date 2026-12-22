@@ -330,9 +330,9 @@ async fn startup_refuses_an_instance_id_change_while_deliveries_are_pending() {
         );
     }
 
-    // Restoring the previous instance id passes the source check; this
-    // package activates no destination, so the retained binding check that
-    // follows is what refuses the same pending work.
+    // Restoring the previous instance id passes the source check. This
+    // package activates no destination, so startup holds the same pending
+    // work, names it and serves everything else.
     let restored_path = fixture.root.join("runtime-restored-instance.yaml");
     fs::write(
         &restored_path,
@@ -344,6 +344,40 @@ async fn startup_refuses_an_instance_id_change_while_deliveries_are_pending() {
             ),
     )
     .expect("restored runtime config writes");
+    let prepared = prepare_with_connection_config_for_test(
+        &restored_path,
+        database.runtime_config.clone(),
+        PRODUCTION_POSTURE,
+    )
+    .await
+    .expect("deliveries without their destination do not refuse startup");
+    let [blocked] = prepared.blocked_hook_deliveries() else {
+        panic!("startup reports the one destination it does not have");
+    };
+    assert_eq!(
+        blocked.logical_destination_id.as_deref(),
+        Some("neutral-events")
+    );
+    assert_eq!(
+        blocked.reason,
+        registry_breg::hooks::HookDeliveryFailureReason::DestinationBindingRefused
+    );
+    assert_eq!((blocked.unfinished, blocked.dead_lettered), (2, 0));
+    drop(prepared);
+
+    // Local work without its program would be dead-lettered by the worker,
+    // so it still refuses startup.
+    database
+        .admin
+        .execute(
+            "UPDATE registry_internal.registry_webhook_deliveries AS delivery
+                SET handler_kind = 'rhai', logical_destination_id = NULL
+               FROM registry_internal.registry_webhook_delivery_state AS state
+              WHERE state.event_id = delivery.event_id AND state.state = 'pending'",
+            &[],
+        )
+        .await
+        .expect("one retained delivery becomes local");
     assert_eq!(
         prepare_with_connection_config_for_test(
             &restored_path,
@@ -353,7 +387,7 @@ async fn startup_refuses_an_instance_id_change_while_deliveries_are_pending() {
         .await
         .err(),
         Some(StartupError::RetainedHookBindings {
-            retained_deliveries: 2
+            retained_deliveries: 1
         })
     );
 

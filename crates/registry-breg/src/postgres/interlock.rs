@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use registry_platform_audit::AuditEntry;
+use registry_platform_hooks::{delivery::blocked_deliveries_in_transaction, HookHandlerKind};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tokio::task::JoinHandle;
@@ -3666,6 +3667,15 @@ pub struct RetainedLocalHookDeliveries {
     pub truncated: bool,
 }
 
+/// Retained `url` deliveries whose recipient the successor deployment does
+/// not have, by the destination each was captured for.
+#[derive(Clone, Debug, Default, Eq, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RetainedHookDestinations {
+    pub retained_deliveries: u64,
+    pub logical_destination_ids: Vec<String>,
+}
+
 /// Whether an answer from `delivery` applies under no more authority in
 /// `successor` than in the active package `predecessor`.
 ///
@@ -3801,7 +3811,7 @@ pub(crate) async fn retained_local_hook_deliveries(
 }
 
 /// Refuse a successor before changing maintenance state when its activated
-/// non-secret destination bindings cannot finish every retained non-terminal
+/// destinations are not the recipients of every retained non-terminal
 /// delivery. The package session's exclusive advisory lock prevents Registry
 /// workers or mutations from changing this inventory while the check and
 /// maintenance transition commit together.
@@ -3837,45 +3847,34 @@ async fn verify_retained_hook_delivery_bindings(
         return Err(PostgresKernelError::RetainedLocalHooks(retained));
     }
 
-    let (logical_destination_ids, binding_digests): (Vec<String>, Vec<String>) = inventory
-        .into_iter()
-        .flat_map(EventDestinationCompatibilityInventory::binding_digests)
-        .map(|(logical_id, digest)| (logical_id.to_owned(), digest.to_owned()))
-        .unzip();
-    let incompatible = transaction
-        .query_opt(
-            "SELECT 1
-             FROM registry_internal.registry_webhook_delivery_state AS state
-             JOIN registry_internal.registry_webhook_deliveries AS delivery
-               ON delivery.event_id = state.event_id
-              AND delivery.compiled_delivery_id = state.compiled_delivery_id
-             JOIN registry_internal.registry_outbox AS outbox
-               ON outbox.event_id = delivery.event_id
-             WHERE delivery.handler_kind = 'url'
-               AND (
-                       state.state IN ('pending', 'leased')
-                       OR (
-                           state.state = 'dead-lettered'
-                           AND delivery.operator_replay
-                       )
-                   )
-               AND outbox.payload IS NOT NULL
-               AND outbox.payload_expires_at > transaction_timestamp()
-               AND NOT EXISTS (
-                   SELECT 1
-                   FROM unnest($1::text[], $2::text[])
-                       AS activated(logical_destination_id, binding_digest)
-                   WHERE activated.logical_destination_id = delivery.logical_destination_id
-                     AND activated.binding_digest = delivery.destination_binding_digest
-               )
-             LIMIT 1",
-            &[&logical_destination_ids, &binding_digests],
-        )
-        .await?;
-    if incompatible.is_some() {
-        return Err(PostgresKernelError::RetainedHookBindings);
+    let blocked = blocked_deliveries_in_transaction(
+        transaction,
+        crate::hooks::DELIVERY_SCHEMA,
+        // Local work is settled above.
+        |captured| {
+            captured.handler_kind != Some(HookHandlerKind::Url)
+                || inventory.is_some_and(|inventory| inventory.accepts(captured))
+        },
+    )
+    .await
+    .map_err(|_| PostgresKernelError::RegistryUnavailable)?;
+    if blocked.is_empty() {
+        return Ok(());
     }
-    Ok(())
+    Err(PostgresKernelError::RetainedHookBindings(
+        RetainedHookDestinations {
+            retained_deliveries: blocked
+                .iter()
+                .map(|entry| entry.unfinished.saturating_add(entry.dead_lettered))
+                .fold(0, u64::saturating_add),
+            logical_destination_ids: blocked
+                .into_iter()
+                .filter_map(|entry| entry.logical_destination_id)
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect(),
+        },
+    ))
 }
 
 /// Drop every view in the two compiler-owned read schemas.

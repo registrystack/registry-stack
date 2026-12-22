@@ -648,6 +648,13 @@ fn expected_operational_event(
             None,
             Some("hook.worker.iteration_failed"),
         ),
+        OperationalEvent::HookDeliveriesBlocked => (
+            OperationalLogLevel::Warn,
+            "registry_breg::hooks",
+            "retained hook deliveries are blocked because their destination changed or is gone; run `bregctl doctor` to name it",
+            None,
+            Some("hook.deliveries.destination_blocked"),
+        ),
         OperationalEvent::RecordTimerIterationFailed(cause) => (
             OperationalLogLevel::Warn,
             "registry_breg::record_timer",
@@ -862,7 +869,7 @@ fn expected_startup_error(error: StartupError) -> &'static str {
         }
         StartupError::EventDestinations(_) => "the Registry event destination bindings were refused",
         StartupError::RetainedHookBindings { .. } => {
-            "retained hook deliveries require superseded bindings; run `bregctl doctor` to name the recovery"
+            "retained local hook deliveries need a program this package does not hold; run `bregctl doctor` to name the recovery"
         }
         StartupError::InstanceIdChangedWithPendingDeliveries { .. } => {
             "pending hook deliveries were captured under a different identity.instanceId; restore the previous identity.instanceId until they drain, and run `bregctl doctor` to name it"
@@ -1006,6 +1013,7 @@ async fn every_operational_event_renders_exact_closed_value_free_json_fields() {
     events.push(OperationalEvent::RoleMode(RoleMode::Split));
     events.push(OperationalEvent::ClientsUnrestricted);
     events.push(OperationalEvent::HookWorkerIterationFailed);
+    events.push(OperationalEvent::HookDeliveriesBlocked);
     events.extend(
         RecordTimerIterationCause::ALL
             .into_iter()

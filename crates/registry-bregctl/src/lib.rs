@@ -9133,13 +9133,22 @@ fn lifecycle_failure(command: &'static str, error: ApplyLifecycleError) -> Failu
                     SuggestedAction::DrainLocalHooks,
                 );
             }
-            registry_breg::migration::MigrationError::RetainedHookBindings => (
-                "apply.hooks.retained-bindings",
-                "hooks",
-                "retained hook deliveries require a hook or destination binding that this package or its runtime configuration changes or removes. Nothing was changed. Keep the hook and its destinations.hooks entry as they are until the active package delivers the events, or settle them with `bregctl hook list`, `bregctl hook replay` and `bregctl hook discard` and the active package's runtime configuration, then run the same command again",
-                DiagnosticArtifact::PackageActivation,
-                SuggestedAction::VerifyHookOperation,
-            ),
+            registry_breg::migration::MigrationError::RetainedHookBindings(retained) => {
+                return source_failure(
+                    command,
+                    diagnostic(
+                        "apply.hooks.retained-bindings",
+                        "destinations.hooks",
+                        &format!(
+                            "{} retained hook deliveries wait for a destination this package and runtime file change or remove: {}. Nothing was changed: the registry remains ready with no pinned target. Restore each entry until its deliveries drain (only deliveryCeilings may differ), or settle them with `bregctl hook replay` or `bregctl hook discard` and the active runtime file, then run plan or apply again",
+                            retained.retained_deliveries,
+                            retained.logical_destination_ids.join(", "),
+                        ),
+                    ),
+                    DiagnosticArtifact::PackageActivation,
+                    SuggestedAction::CorrectRuntimeConfiguration,
+                );
+            }
             registry_breg::migration::MigrationError::ConflictingImportRuns => (
                 "apply.ingestion-runs.conflict",
                 "ingestionRun",
@@ -15386,6 +15395,7 @@ fn write_doctor_success(
 ) -> ExitCode {
     let registry_breg::startup::CheckedStartup {
         postgres_advisories: advisories,
+        blocked_hook_deliveries,
         role_mode,
         unbound_review_authorities,
         unavailable_external_projections,
@@ -15429,6 +15439,30 @@ fn write_doctor_success(
             severity: "warning",
             message,
             observed: ObservedNumbers(&[]),
+        });
+    }
+    let hook_messages = blocked_hook_deliveries
+        .iter()
+        .map(|blocked| {
+            (
+                format!(
+                    "Deliveries of `{}` captured for destination `{}` are blocked: this runtime file has another binding under that name, or none. Nothing is sent and no attempt is spent. Restore that `destinations.hooks` entry until they drain (only `deliveryCeilings` may differ), or discard each with `bregctl hook discard`.",
+                    blocked.compiled_delivery_id,
+                    blocked.logical_destination_id.as_deref().unwrap_or_default(),
+                ),
+                [
+                    ("unfinished", i64::try_from(blocked.unfinished).unwrap_or(i64::MAX)),
+                    ("deadLettered", i64::try_from(blocked.dead_lettered).unwrap_or(i64::MAX)),
+                ],
+            )
+        })
+        .collect::<Vec<_>>();
+    for (message, observed) in &hook_messages {
+        doctor_advisories.push(DoctorAdvisory {
+            code: "hook-delivery.blocked".to_owned(),
+            severity: "warning",
+            message,
+            observed: ObservedNumbers(observed),
         });
     }
     let projection_messages = unavailable_external_projections
@@ -17931,6 +17965,7 @@ mod tests {
             checked: registry_breg::startup::CheckedStartup {
                 recorded_posture: Posture::Production,
                 postgres_advisories: advisories.to_vec(),
+                blocked_hook_deliveries: Vec::new(),
                 role_mode,
                 unbound_review_authorities: unbound_review_authorities.to_vec(),
                 unavailable_external_projections: unavailable_external_projections.clone(),
@@ -20928,6 +20963,15 @@ mod tests {
                 checked: registry_breg::startup::CheckedStartup {
                     recorded_posture: recorded,
                     postgres_advisories: Vec::new(),
+                    blocked_hook_deliveries: vec![registry_breg::hooks::HookBlockedDeliveries {
+                        reason:
+                            registry_breg::hooks::HookDeliveryFailureReason::DestinationBindingRefused,
+                        logical_destination_id: Some("case-operations".to_owned()),
+                        compiled_delivery_id: "events.case.created.webhook".to_owned(),
+                        package_revision: "captured".to_owned(),
+                        unfinished: 2,
+                        dead_lettered: 1,
+                    }],
                     role_mode: RoleMode::Split,
                     unbound_review_authorities: Vec::new(),
                     unavailable_external_projections: BTreeMap::new(),
@@ -20942,6 +20986,19 @@ mod tests {
             assert_eq!(exit, ExitCode::SUCCESS);
             let report: Value = serde_json::from_slice(&stdout).unwrap();
             assert_eq!(report["status"], "complete");
+            let blocked = report["advisories"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|advisory| advisory["code"] == "hook-delivery.blocked")
+                .expect("doctor passes and names the blocked deliveries");
+            assert_eq!(blocked["severity"], "warning");
+            assert_eq!(blocked["observed"]["unfinished"], 2);
+            assert_eq!(blocked["observed"]["deadLettered"], 1);
+            assert!(blocked["message"]
+                .as_str()
+                .unwrap()
+                .contains("destination `case-operations`"));
             let diagnostic = &report["diagnostics"][0];
             assert_eq!(diagnostic["code"], "platform.activation.posture-mismatch");
             assert_eq!(diagnostic["severity"], "warning");
@@ -24064,29 +24121,35 @@ fn plan_and_apply_report_retained_local_hooks_without_reconciliation() {
 
 #[cfg(test)]
 #[test]
-fn plan_and_apply_name_retained_hook_bindings_without_reconciliation() {
+fn plan_and_apply_name_the_destination_retained_deliveries_wait_for() {
     for command in ["plan", "apply"] {
         let report = lifecycle_failure(
             command,
             ApplyLifecycleError::Apply(
-                registry_breg::migration::MigrationError::RetainedHookBindings,
+                registry_breg::migration::MigrationError::RetainedHookBindings(
+                    registry_breg::postgres::RetainedHookDestinations {
+                        retained_deliveries: 3,
+                        logical_destination_ids: vec!["case-operations".to_owned()],
+                    },
+                ),
             ),
         );
         let diagnostic = &report.diagnostics[0];
         assert_eq!(diagnostic.code, "apply.hooks.retained-bindings");
-        assert_eq!(diagnostic.path, "hooks");
+        assert_eq!(diagnostic.path, "destinations.hooks");
         assert_eq!(
             diagnostic.suggested_action,
-            SuggestedAction::VerifyHookOperation
+            SuggestedAction::CorrectRuntimeConfiguration
         );
-        for detail in ["Nothing was changed", "hook replay", "hook discard"] {
-            assert!(
-                diagnostic.message.contains(detail),
-                "{}",
-                diagnostic.message
-            );
+        for detail in [
+            "3 retained hook deliveries",
+            "case-operations",
+            "no pinned target",
+            "bregctl hook replay",
+            "bregctl hook discard",
+        ] {
+            assert!(diagnostic.message.contains(detail), "missing {detail}");
         }
-        assert!(!diagnostic.message.contains("reconcil"));
     }
 }
 
@@ -24162,6 +24225,7 @@ fn unique_indexes_built_ahead_are_named_by_plan_doctor_and_a_failed_apply() {
         checked: registry_breg::startup::CheckedStartup {
             recorded_posture: registry_platform_config::Posture::Production,
             postgres_advisories: Vec::new(),
+            blocked_hook_deliveries: Vec::new(),
             role_mode: registry_breg::postgres::RoleMode::Split,
             unbound_review_authorities: Vec::new(),
             unavailable_external_projections: BTreeMap::new(),
