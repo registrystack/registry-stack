@@ -165,9 +165,16 @@ pub(super) fn metadata(
 }
 
 /// The Proposal Actions that perform `operation` on this Record type and that
-/// the caller may start. They come from the discovery behind [`metadata`], so
-/// the list names no Action the caller's own metadata omits, and no Record is
-/// read to build it.
+/// the caller may start, through any of their profiles and not only the one
+/// that selected the write. They come from the discovery behind [`metadata`],
+/// so the list names no Action the caller's own metadata omits, and no Record
+/// is read to build it.
+///
+/// The list can tell the caller that an Action changes this Record type when
+/// `resultEffects` in the metadata does not. A grant's `results` limit the
+/// effects a start reports, and its `targets` cover every Record type the
+/// Action changes. That disclosure is accepted, because the caller holds both
+/// the write grant and the start grant.
 pub(super) fn startable_for(
     service: &HttpService,
     claims: &VerifiedRequestClaims,

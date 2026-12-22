@@ -733,6 +733,9 @@ the change was made before trying again. For a refused BReg guard, pass the labe
 for its guards, keyed by `guardReason`, as
 `describeError(error, { guardLabels })`. The sentence is then that label, and
 otherwise a fixed sentence. The OpenAPI document does not carry guard labels.
+A direct change that BReg accepts only through a Proposal (409
+`mutation.proposal-required`) gets its own sentence. Read the Actions the caller
+may start from `error.problem.actions`.
 Read `traceId` from the error.
 
 `RegistryError.kind` distinguishes a validated product refusal, an unreachable

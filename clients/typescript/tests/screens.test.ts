@@ -96,6 +96,20 @@ test('describeError never repeats product problem detail', () => {
   for (const value of [email, trace, 'in use', 'Trace']) assert.ok(!sentence.includes(value))
 })
 
+test('describeError sends a direct change that needs a Proposal to an application, not to a reload', () => {
+  const key = 'availability.proposal-required'
+  const error = failure({ status: 409, problem: { code: 'mutation.proposal-required',
+    actions: ['correct-status'], detail: 'Synthetic detail.', traceId: trace } })
+  const sentence = describeError(error)
+  assert.equal(sentence, clientSentences[key])
+  assert.match(sentence, oneSentence)
+  assert.match(sentence, /application/u)
+  for (const value of ['reload', 'try again', 'correct-status', 'Synthetic', trace]) assert.ok(!sentence.includes(value))
+  assert.equal(describeError(error, { clientSentences: { [key]: 'Déposez une demande.' } }), 'Déposez une demande.')
+  // Any other conflict still asks for a reload.
+  assert.match(describeError(failure({ status: 409, problem: { code: 'mutation.conflict' } })), /reload and try again/u)
+})
+
 test('describeError shows a fixed sentence for a code the client raised itself and never its detail', () => {
   const detail = 'Served reason: ' + trace + ' for alice@example.org.'
   const own = (code: string) => failure({ status: 409, raisedByClient: true, problem: { code, detail } })
