@@ -237,8 +237,9 @@ Secret files follow [Secret files](../hardening-checklist/#secret-files) (use `m
 9. **Keep Envoy access logs free of credentials and queries**: use literal + stream-stat formats, disable router logs and tracing on managers serving public routes, and exclude public request details from function logs.
 10. **Run function hosts outside the Session/Envoy network namespace**: `passCheckListener` must stay loopback (unreachable by function hosts), and `gateway.internalDoors.functions` must be a non-loopback Unix socket or isolated network shared only with function hosts. In a deployed function host, function code runs in the host's process and is not sandboxed, so deploy only function code you have reviewed.
 11. **Check every route to a module that sets `directBrowserAccess: false`**: confirm that no other cluster name or route outside Session exposes the same data, and review the inputs, operations and response fields of each function that calls it.
+12. **Set `audit.retentionDays` (1 to 36500) when audit writes to a file.** Session does not start without it. Ship sealed files off-host before that period ends.
 
-{/* Evidence: crates/registry-session/src/config.rs RuntimeConfig, SESSION_COOKIE, DEVELOPMENT_LOOPBACK;
+{/* Evidence: crates/registry-session/src/config.rs RuntimeConfig, SESSION_COOKIE, DEVELOPMENT_LOOPBACK, MissingRetainDays;
     crates/registry-session/src/gateway/verify.rs verify_assembled, verify_chain, credential_logs,
     verify_path_processing, refused_extensions,
     a_response_header_above_the_routes_that_copies_a_credential_is_refused,

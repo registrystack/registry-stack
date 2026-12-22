@@ -82,7 +82,7 @@ Keep its provider credentials and delivery state separate from other products.
 3. **Apply new package digests explicitly and restart** (copy packages in place because symlink mounts are refused).
 4. **Run split database roles** and migrate with the migration credential only.
 5. **Enforce edge rate limits** against authenticated floods (`MESSAGING-RES-02`).
-6. **Ship both runtime and `messagingctl` audit streams** to append-only storage before local `retentionDays` expires.
+6. **Ship both runtime and `messagingctl` audit streams** to append-only storage before local `retentionDays` expires. When audit writes to a file, set `audit.retentionDays` (1 to 36500). Messaging does not start without it.
 7. **Require callers to use random idempotency keys** (`MESSAGING-RES-01`, [Messaging API](../../reference/apis/registry-messaging/)).
 8. **Set `principalClaim: sub`** on profiles requiring `(issuer, subject)` receipt ownership.
 9. **Configure `scopeClaim` explicitly** if your issuer places scopes outside `scope`.
@@ -96,7 +96,7 @@ Keep its provider credentials and delivery state separate from other products.
 {/* Evidence: crates/registry-messaging/src/runtime.rs activation_plan;
     crates/registry-messaging/src/activation.rs unattended_reasons;
     crates/registry-platform-config/src/caller_issuers.rs default_scope_claim;
-    crates/registry-messaging/src/config.rs runtime_reads_the_explicit_http_issuer_opt_in;
+    crates/registry-messaging/src/config.rs runtime_reads_the_explicit_http_issuer_opt_in, MissingRetainDays;
     crates/registry-messaging/src/http_provider/aws_tests.rs aws_settings;
     crates/registry-messaging/tests/postgres_messages.rs an_exact_retry_across_an_audit_key_rotation_replays_and_never_sends_again;
     crates/registry-platform-config/src/blocks.rs COMPOSE_NATIVE_SECRET_MOUNT;

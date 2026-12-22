@@ -67,7 +67,8 @@ A write commits its custody in PostgreSQL before its final entry, so a crash bet
 the exchange with no `completed` entry. The journal never records a write custody did not commit.
 Monitor `adapter_audit_write_failures_total` and readiness.
 
-The journal is a file the Adapter process owns, or its standard output. Keep the file's directory
+The journal is a file the Adapter process owns, or its standard output. With the `file` destination, set
+`audit.retentionDays` (1 to 36500). The Adapter does not start without it. Keep the file's directory
 owner-only and back it up with the rest of your audit evidence. Only the identities that review it
 should read it. Keep the `audit.hashKeyRef` secret as long as you keep the journal. It keys the
 caller references, and an auditor needs it to match a caller to its entries.
@@ -133,7 +134,7 @@ Configured hook ingress increments it for credential and rate-limit refusals. Th
 `adapter_job_hook_refusals_total` also counts hook refusals such as an oversized body.
 
 {/* Evidence: crates/registry-adapter/src/facade.rs, audit_failure, record_audit, begin_audit;
-    crates/registry-adapter/src/audit.rs, FacadeAudit;
+    crates/registry-adapter/src/audit.rs, FacadeAudit; crates/registry-adapter-core/src/checks.rs, MissingRetainDays;
     crates/registry-adapter/tests/read_only_audit_served.rs, an_unwritable_audit_destination_refuses_the_call_before_any_source_io;
     crates/registry-adapter/tests/postgres_served_write.rs, an_audit_failure_after_custody_commits_is_replayed_after_restart_without_a_fresh_send;
     crates/registry-adapter/tests/postgres_security_boundaries.rs, assert_no_markers;

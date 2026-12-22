@@ -32,7 +32,7 @@ REQUIRED_INVARIANTS = {
     "sec-profile-parser-confinement", "sec-build-resource-bounds",
     "sec-origin-record-isolation", "sec-atomic-index-package", "sec-package-integrity",
     "sec-discovery-not-trust", "sec-query-and-log-minimization",
-    "sec-retired-service-kind",
+    "sec-retired-service-kind", "sec-listener-tls-posture",
 }
 REQUIRED_DOD_IDS = {
     "discovery-dod-16-1-product-scope", "discovery-dod-16-2-standards-profile",

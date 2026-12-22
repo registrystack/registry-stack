@@ -92,6 +92,15 @@
       "requiredNegativeBehavior": "Emit only value-free bounded diagnostic categories and never persist or log DSP continuation URLs or auth payloads.",
       "negativeTest": "discovery-diagnostics-redact-query-and-description-canaries",
       "binding": {"path": "crates/registry-discovery/src/server.rs", "name": "real_trace_and_problem_output_exclude_request_canaries"}
+    },
+    {
+      "id": "sec-listener-tls-posture",
+      "status": "enforced",
+      "threat": "An operator exposes the plaintext HTTP listener on a public or shared address without a declared TLS boundary.",
+      "enforcementPoint": "Discovery runtime configuration. listener.tlsTermination is required, and the shared private-listener rule checks bind, tlsTermination, and networkExposure together before startup.",
+      "requiredNegativeBehavior": "Refuse a runtime file without listener.tlsTermination, a non-loopback bind under loopback-plaintext, and a wildcard bind without networkExposure container-private.",
+      "negativeTest": "listener-without-a-private-tls-posture-is-refused",
+      "binding": {"path": "crates/registry-discovery/src/runtime_config.rs", "name": "listener_enforces_private_listener_tls_posture"}
     }
   ]
 }

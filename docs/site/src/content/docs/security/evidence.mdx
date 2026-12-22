@@ -306,12 +306,15 @@ Full duties live in the [operator contract](https://github.com/registrystack/reg
 - Mount packages, `runtime.yaml`, CA bundles, and extracts read-only (Evidence refuses writable files outside read-only mounts).
 - Pass all secrets via `secret:` references only. Sign production via non-exportable workload-local Transit keys ([Rotate signing keys](../../tutorials/rotate-evidence-signing-keys/)).
 - Ship audit to append-only storage ([Operate Evidence audit](../../operate/evidence-audit/)) and keep Evidence and extract-publisher clocks synchronised.
+- Set `audit.retentionDays` (1 to 36500) when audit writes to a file. Evidence takes it from the deployment target you package, and each wallet service from its own runtime file. None of them starts without it.
 
 {/* Evidence: crates/registry-evidence/src/bundle.rs, validate_runtime_secret_root, validate_read_only;
     products/evidence/OPERATOR-CONTRACT.md, evidence.deployment.future-extract;
     products/evidence/contracts/bundle.schema.yaml, hashKeyRef;
     products/evidence/contracts/runtime.schema.yaml, secretProviders;
-    crates/registry-evidence/src/config.rs, COMPOSE_NATIVE_REFUSED_ACTION. */}
+    crates/registry-evidence/src/config.rs, COMPOSE_NATIVE_REFUSED_ACTION, MissingRetainDays;
+    crates/registry-evidence-authoring/src/target_binding.rs, TargetAudit;
+    crates/registry-evidence-oid4vci/src/config.rs, MissingRetainDays; crates/registry-evidence-oid4vp/src/config.rs, MissingRetainDays. */}
 
 ## Report a vulnerability
 
