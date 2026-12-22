@@ -255,7 +255,7 @@ fn interrupting_wait_is_bound_to_the_accepted_call_and_exact_message() {
         panic!()
     };
     assert_eq!(wait_for.step, "submit");
-    assert_eq!(*timeout_seconds, 1209600);
+    assert_eq!(*timeout_seconds, Some(1209600));
     assert_eq!(next, "done");
     assert_eq!(on_timeout.as_deref(), Some("late"));
     assert_eq!(

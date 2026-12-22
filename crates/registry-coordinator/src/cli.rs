@@ -2694,16 +2694,27 @@ fn meaning_words(value: &Value) -> Option<&'static str> {
         .map(crate::definition::Meaning::words)
 }
 
+/// The time a run or a wait may take, in the form its author wrote.
+fn time_limit(seconds: &Value, limit: &Value) -> String {
+    serde_json::from_value::<crate::definition::CalendarAmount>(limit["after"].clone()).map_or_else(
+        |_| format!("{seconds} seconds"),
+        |amount| format!("{amount} to the end of the last day"),
+    )
+}
+
 /// Steps in graph order with their procedure wording, then triggers and execution bounds.
 fn render_explain(value: &Value) -> String {
     let mut out = format!(
-        "Workflow {} version {}\nDefinition: {}\nDeadline: {} seconds; outcomes: {}\n",
+        "Workflow {} version {}\nDefinition: {}\nDeadline: {}; outcomes: {}\n",
         text(&value["workflow"]),
         text(&value["workflowVersion"]),
         text(&value["workflowRevision"]),
-        value["deadlineSeconds"],
+        time_limit(&value["deadlineSeconds"], &value["limit"]),
         listed(&value["outcomes"])
     );
+    if let Some(timezone) = value["timezone"].as_str() {
+        out.push_str(&format!("Time zone: {timezone}\n"));
+    }
     if let Some(target) = value["onDeadline"].as_str() {
         out.push_str(&format!(
             "Service deadline in {} seconds routes to {target} while waiting.\n",
@@ -2737,10 +2748,10 @@ fn render_explain(value: &Value) -> String {
         let line = match step["kind"].as_str().unwrap_or_default() {
             "wait-until" => format!("wait until {}, then {next}", mapping(&step["mapping"])),
             "wait-for" => format!(
-                "wait for the {} of {}, at most {} seconds, then {}; on timeout {}; on cancel {}",
+                "wait for the {} of {}, at most {}, then {}; on timeout {}; on cancel {}",
                 text(&step["completion"]["name"]),
                 text(&step["completion"]["step"]),
-                step["timeoutSeconds"],
+                time_limit(&step["timeoutSeconds"], &step["limit"]),
                 text(&step["next"][0]),
                 match step["onTimeout"].as_str() {
                     Some(target) => target.to_owned(),
