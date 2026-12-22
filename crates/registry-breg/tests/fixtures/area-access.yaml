@@ -71,6 +71,7 @@ accessProfiles:
   registrar:
     default: true
     principalClaim: sub
+    requireAccessReason: true
     requiredScopes: ["case:admin"]
     permissions:
       records:
