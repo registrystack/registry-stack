@@ -3,6 +3,7 @@
 #[path = "../../../registry-breg/tests/support/postgres_harness.rs"]
 #[allow(dead_code)]
 mod postgres_harness;
+use super::native_exchange_tests::AUTHORITY;
 use axum::{
     body::{to_bytes, Body},
     http::{Method, Request, StatusCode},
@@ -311,6 +312,7 @@ authentication:
         scopeClaim: scope
         scopeSeparator: " "
         allowedClients: [task-agent, other-agent, seed-client, other-seed-client]
+        assertionIssuers: {{task-agent: ["{AUTHORITY}"], other-agent: ["{AUTHORITY}"]}}
         maximumTokenLifetimeSeconds: 3600
         leewayMilliseconds: 60000
         jwksSource: {{type: discovery}}
