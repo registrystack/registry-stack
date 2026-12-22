@@ -231,12 +231,17 @@ Then use the v0.61.0 tools for each service you run.
 Stop the old Session process. The first v0.61.0 start signs everyone out and ends pending sign-ins.
 If you run BReg, activate it before starting its callers.
 Upgrade the Adapter job host and other BReg clients to v0.61.0 before you resume them.
-A v0.60.x Adapter job does not know the new 409 `mutation.proposal-required`, so it stops its pass with `adapter.job.breg-unavailable` instead of refusing that Record.
+The Adapter job host sends Actions and Proposals, not direct writes, so it does not meet the new 409 `mutation.proposal-required`.
+Code that calls the v0.60.x connector library to write Records directly stops its pass on that 409 instead of refusing the item.
+If your Adapter serves GovStack writes through the `breg-records` pack, also replace the pack and its digest in your project.
+The v0.60.x pack reads that 409 as an unconfirmed write and asks the caller to retry a write that cannot succeed.
 If a client or test expects 400 `request.invalid` when a direct write needs a Proposal, change it to expect that 409.
 
 {/* Evidence: crates/registry-breg/src/problem.rs, mutation.proposal-required,
     crates/registry-adapter-connectors/src/breg.rs, classify,
-    crates/registry-adapter-job/src/direct_breg.rs, fault_outcome. */}
+    crates/registry-adapter-job/src/direct_breg.rs, DirectBregOperation,
+    products/adapter/packs/breg-records/scripts/not-found.rhai, is_rejected_request,
+    crates/registry-adapter/src/custody.rs, should_release_resume_after_failure. */}
 
 1. Keep the BReg runtime file on the original package through [plan and apply](../../breg-changes/#activate-the-successor).
    Pass the successor **package digest** from `bregctl package` as `--expected-digest` to both commands.
