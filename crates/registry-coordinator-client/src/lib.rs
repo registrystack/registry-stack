@@ -1,20 +1,21 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Bounded server-side Coordinator admissions, progress and original-receipt recovery.
+//! Bounded server-side Coordinator admissions, progress, office handovers and recovery.
 //!
-//! `list`, `status`, `inspect`, `reconcile`, `retry_same`, `retry_same_if` and
-//! `cancel` send exactly one request; the retry methods and `cancel` take no
-//! idempotency key, so the client never resends them. `start` resends an
-//! admission whose outcome is unknown under the caller's same key and body, at most
+//! Reads, office actions and recovery calls each send once. After an uncertain
+//! control response, inspect the run before deciding what to do next.
+//! `start` resends an admission whose outcome
+//! is unknown under the caller's same key and body, at most
 //! `CoordinatorClientConfig::with_maximum_mutation_retries` times. The caller
 //! chooses the key and, after an error whose outcome is unknown, must retain
 //! the same verified issuer, subject, client, workflow, input and key to recover.
 //! A service-owned run never becomes citizen-owned because its input names a
 //! citizen's record. Authorize the source record independently before
 //! disclosing an application-level correlation.
-//! Reconciliation observes the original supported product receipt; it never
-//! retries or replaces the product command. The operator routes (doctor,
-//! holds, execution recovery and retention) are not part of this client;
-//! `coordinatorctl` owns them.
+//! Reconciliation observes the original supported product receipt without
+//! retrying or replacing the command. Office actions require their own
+//! authorization. A late decision can start a linked run while the original
+//! stays closed. Use `coordinatorctl` for doctor, holds, execution recovery and
+//! retention.
 //! `retry_same_if` binds acceptance to the exact inspected step and positive
 //! generation supplied by the caller. `retry_same` remains available for
 //! callers that do not supply that freshness check. Inspection preserves the
@@ -45,10 +46,10 @@ pub use config::CoordinatorClientConfig;
 pub use error::{CoordinatorClientError, CoordinatorProtocolFailure};
 pub use model::{
     CoordinatorReason, CoordinatorReasonCode, EffectKind, EffectState, EffectStatus, ExpectedRetry,
-    HoldDetail, KeyRequirement, LastObservation, OperationIdentity, ProposalTurn,
-    RecoverySemantics, RecoveryStatus, RetryBlockReason, RetryScheduled, RunInspection, RunList,
-    RunListQuery, RunListState, RunStatus, StartRunRequest, StepStatus, WaitStatus,
-    WorkflowContract,
+    FollowUpStatus, HoldDetail, KeyRequirement, LastObservation, OperationIdentity, ProposalTurn,
+    RecoveryAction, RecoverySemantics, RecoveryStatus, ReminderState, ReminderStatus, ResolvedBy,
+    RetryBlockReason, RetryScheduled, RunInspection, RunList, RunListQuery, RunListState,
+    RunStatus, StartRunRequest, StepStatus, WaitStatus, WorkResolution, WorkflowContract,
 };
 pub use registry_platform_audit::operator_reason::{
     reason_code, InvalidOperatorReference, MissingOperatorReference, OperatorReason,

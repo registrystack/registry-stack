@@ -36,15 +36,38 @@ const reconciled: Promise<CoordinatorOutcome<RunInspection>> = client.reconcile(
   '0f8c2a51-6d3e-4b7a-9c10-2e5f7a8b9c0d',
   { reasonCode: 'response-lost', operatorReference: 'OPS-4821' },
 )
+const parentRunId = '0f8c2a51-6d3e-4b7a-9c10-2e5f7a8b9c0d'
+const confirmed: Promise<CoordinatorOutcome<RunInspection>> = client.reconcileReminder(
+  'token', parentRunId, 'await-review', 2, { reasonCode: 'response-lost' },
+)
+const resolved: Promise<CoordinatorOutcome<RunInspection>> = client.resolveFollowUp('token', parentRunId, 'OPS-1')
+const sourced: Promise<CoordinatorOutcome<RunInspection>> = client.confirmFollowUp('token', parentRunId, 'incident')
+// @ts-expect-error a reason that needs a reference cannot ask the source
+client.confirmFollowUp('token', parentRunId, 'other')
+const linked: Promise<CoordinatorOutcome<RunStatus>> = client.acceptLateDecision('token', parentRunId, 'OPS-2')
+const recorded: Promise<CoordinatorOutcome<RunInspection>> = client.resolveLateDecision('token', parentRunId, 'OPS-3', 'OPS-4')
+// @ts-expect-error the visit must be a number
+client.reconcileReminder('token', parentRunId, 'await-review', '2', { reasonCode: 'incident' })
+// @ts-expect-error both the outcome and notice references are required
+client.resolveLateDecision('token', parentRunId, 'OPS-3')
 const listed: Promise<CoordinatorOutcome<RunList>> = client.list('header.payload.signature', 20)
+const unconfirmed: Promise<CoordinatorOutcome<RunList>> = client.list(
+  'token', 20, { office: 'permits', unknownReminders: true },
+)
+// @ts-expect-error the unconfirmed reminder filter is a boolean
+client.list('token', 20, { unknownReminders: 'unknown' })
+const open: Promise<CoordinatorOutcome<RunList>> = client.list(
+  'header.payload.signature', 20, { office: 'permits' },
+)
+void open
 const attention: Promise<CoordinatorOutcome<RunList>> = client.list(
-  'header.payload.signature', 20, 'opaque', 'attention', true,
+  'header.payload.signature', 20, { cursor: 'opaque', state: 'attention', attention: true },
 )
 const followed: Promise<CoordinatorOutcome<RunList>> = client.list(
-  'header.payload.signature', 20, null, null, null, '0f8c2a51-6d3e-4b7a-9c10-2e5f7a8b9c0d', 'official',
+  'header.payload.signature', 20, { proposal: '0f8c2a51-6d3e-4b7a-9c10-2e5f7a8b9c0d', turn: 'official' },
 )
 const finished: Promise<CoordinatorOutcome<RunList>> = client.list(
-  'header.payload.signature', 20, null, 'finished', null, null, null, 'applied',
+  'header.payload.signature', 20, { state: 'finished', outcome: 'applied' },
 )
 const retried: Promise<CoordinatorOutcome<RetryScheduled>> = client.retrySame(
   'header.payload.signature',

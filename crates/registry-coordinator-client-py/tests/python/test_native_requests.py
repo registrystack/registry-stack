@@ -387,6 +387,47 @@ class NativeRequestTests(unittest.TestCase):
         self.assertEqual(outcome, {"kind": "complete", "value": document})
         self.assertNotIn("protected-detail-canary", repr(outcome))
 
+    def test_inspect_and_reconcile_keep_handover_and_reminder_status_only(self) -> None:
+        handover = {
+            "office": "permits", "work": "Check the review", "resolution": "source-confirmation-required",
+            "recordedAt": STATUS["deadlineAt"], "resolvedAt": None,
+            "requestLink": "https://casework.example.invalid/requests/one",
+            "continuation": "7b7d2950-da90-493d-80fa-6f6ed2c7fa90", "noticeRequired": True,
+        }
+        reminder = {"step": "notify", "visit": 1, "state": "unknown", "recordedAt": STATUS["admittedAt"]}
+        document = {
+            **INSPECTION, "run": {**STATUS, "state": "expired"},
+            "followUp": handover, "reminders": [reminder],
+        }
+        for call in (
+            lambda: self.client.inspect("token", RUN),
+            lambda: self.client.reconcile("token", RUN, REASON_LOST),
+        ):
+            self.service.script(ok({
+                **document, "followUp": {**handover, "operatorReference": "private-reference"},
+                "reminders": [{**reminder, "destination": "private-recipient"}],
+            }))
+            self.assertEqual(call(), {"kind": "complete", "value": document})
+            self.assertEqual(len(self.observed()), 1)
+
+    def test_inspect_preserves_reconcile_for_an_uncertain_linked_write_without_retrying(self) -> None:
+        operation = {
+            "id": "breg.invoke-action/v1", "version": 1, "product": "breg", "effect": "mutation",
+            "keyRequirement": "required", "requiresPreparation": True, "recovery": "same-command", "readReceipt": False,
+        }
+        step = "approve"
+        document = {
+            **INSPECTION,
+            "run": {**STATUS, "step": step, "stepLabel": "Approve", "state": "attention", "uncertain": True},
+            "steps": [{**INSPECTION["steps"][0], "step": step}],
+            "effects": [{"step": step, "operation": operation, "operationRevision": "sha256:" + "1" * 64, "state": "unknown"}],
+            "recovery": {"retryAllowed": False, "reason": "mutation-uncertain", "nextAction": "reconcile", "operation": operation},
+        }
+        self.service.script(ok(document))
+        self.assertEqual(self.client.inspect("token", RUN), {"kind": "complete", "value": document})
+        (request,) = self.observed()
+        self.assertEqual((request["method"], request["path"]), ("GET", f"/deployment/v1/runs/{RUN}/inspect"))
+
     def test_inspect_reads_the_inspection(self) -> None:
         self.service.script(ok(INSPECTION))
 
@@ -496,6 +537,59 @@ class NativeRequestTests(unittest.TestCase):
                     self.client.list("token", 20, outcome=name)
                 self.assertEqual(raised.exception.kind, "invalid-request")
         self.assertEqual(len(self.observed()), 1)
+
+    def test_list_filters_open_work_by_office_and_refuses_invalid_names_before_io(self) -> None:
+        page = {"runs": [{**STATUS, "state": "expired"}]}
+        self.service.script(ok(page))
+        result = self.client.list("token", 1, cursor="cursor-before", office="permits")
+        self.assertEqual(result, {"kind": "complete", "value": page})
+        (observed,) = self.observed()
+        self.assertEqual(observed["path"], "/deployment/v1/runs?limit=1&cursor=cursor-before&office=permits")
+        for office in ("", "has space", "a/b", "x" * 65):
+            with self.subTest(office=office):
+                with self.assertRaises(CoordinatorClientError) as raised:
+                    self.client.list("token", 1, office=office)
+                self.assertEqual(raised.exception.kind, "invalid-request")
+        self.assertEqual(len(self.observed()), 1)
+
+    def test_list_selects_unknown_reminders_and_refuses_a_non_boolean_before_io(self) -> None:
+        closed = {**STATUS, "state": "expired"}
+        first_page = {"runs": [closed], "nextCursor": "cursor-next"}
+        last_page = {"runs": [closed]}
+        runs = "/deployment/v1/runs?limit=1"
+
+        self.service.script(ok(last_page))
+        alone = self.client.list("token", 1, None, None, None, None, None, None, None, True)
+        self.assertEqual(alone, {"kind": "complete", "value": last_page})
+        (observed,) = self.observed()
+        self.assertEqual(observed["path"], f"{runs}&reminder=unknown")
+
+        self.service.script(ok(first_page), ok(last_page))
+        first = self.client.list("token", 1, office="permits", unknown_reminders=True)
+        self.assertEqual(first, {"kind": "complete", "value": first_page})
+        following = self.client.list(
+            "token", 1, first["value"]["nextCursor"], office="permits", unknown_reminders=True
+        )
+        self.assertEqual(following, {"kind": "complete", "value": last_page})
+        self.assertEqual(
+            [observed["path"] for observed in self.observed()],
+            [f"{runs}&office=permits&reminder=unknown", f"{runs}&cursor=cursor-next&office=permits&reminder=unknown"],
+        )
+
+        for omitted in (False, None):
+            with self.subTest(unknown_reminders=omitted):
+                self.service.script(ok(last_page))
+                self.client.list("token", 1, unknown_reminders=omitted)
+                (observed,) = self.observed()
+                self.assertEqual(observed["path"], runs)
+
+        self.service.script()
+        for value in (1, 0, "true", "unknown"):
+            with self.subTest(unknown_reminders=value):
+                with self.assertRaises(CoordinatorClientError) as raised:
+                    self.client.list("token", 1, unknown_reminders=value)
+                self.assertEqual(raised.exception.kind, "invalid-request")
+        self.assertEqual(self.observed(), [])
 
     def test_list_refuses_received_runs_outside_intersected_state_and_attention_filters(self) -> None:
         for state_filter, attention, returned in (
@@ -752,6 +846,22 @@ class NativeRequestTests(unittest.TestCase):
                     self.assertEqual(outcome, {"kind": "complete", "value": response})
                     (observed,) = self.observed()
                     self.assertEqual(observed["path"], f"/deployment/v1/runs/{RUN}{suffix}")
+
+    def test_the_documented_run_id_keyword_reaches_every_run_route(self) -> None:
+        for method, suffix, response in (
+            ("status", "", STATUS),
+            ("inspect", "/inspect", INSPECTION),
+            ("reconcile", "/reconcile", INSPECTION),
+            ("retry_same", "/retry-same", RETRY_SCHEDULED),
+            ("cancel", "/cancel", {**STATUS, "cancelRequested": True}),
+        ):
+            with self.subTest(method=method):
+                self.service.script(ok(response))
+                reason = {"reason": REASON_LOST} if method in ("reconcile", "retry_same", "cancel") else {}
+                outcome = getattr(self.client, method)(token="token", run_id=RUN, **reason)
+                self.assertEqual(outcome, {"kind": "complete", "value": response})
+                (observed,) = self.observed()
+                self.assertEqual(observed["path"], f"/deployment/v1/runs/{RUN}{suffix}")
 
     def test_invalid_run_ids_are_refused_before_io(self) -> None:
         for run in ("", "../ready", "not-a-uuid", RUN + "/inspect", f"urn:uuid:{RUN}/inspect"):

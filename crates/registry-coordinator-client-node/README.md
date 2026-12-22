@@ -14,13 +14,11 @@ identically and under the caller's same key, at most `maximumMutationRetries` ti
 (default 2, at most 2, 0 disables); a 4xx refusal is never resent. A key is
 scoped to the caller and the workflow, so the same key under two workflows starts two
 runs, and an allowed workflow the deployment does not serve is refused with 404
-`workflow.not-served`, a known outcome never resent. `workflow`, `list`,
-`status`, `inspect`, `reconcile`, `retrySame`, `retrySameIf`, and `cancel` send exactly one
-request. `reconcile` reads the receipt for the original operation and updates
-recovery state; it never resubmits that operation. `retrySame`, `retrySameIf`, and `cancel`
+`workflow.not-served`, a known outcome never resent. All other methods send
+one request. `reconcile` reads the receipt for the original operation and updates
+recovery state without resubmitting the operation. `retrySame`, `retrySameIf`, and `cancel`
 take no idempotency key, so after an unknown outcome read the run before
-asking again. Operator routes are not part of this binding; `coordinatorctl`
-owns them.
+asking again. Use `coordinatorctl` for deployment, restore and retention.
 
 `retrySameIf(token, runId, reason, { step, generation })` is the conditional
 form for an operator interface. The step must be a Coordinator name and the
@@ -38,6 +36,14 @@ Inspection adds accepted or unknown `effects` and named completion `waits`, incl
 revisions, deadlines, next observations, persistent floors, and count/limit. A wait that
 follows a BReg Proposal also carries `lastObservation` once a read has answered. A BReg Proposal
 wait or an active Casework review wait can carry `requestLink` from its connection's template.
+When present, `followUp` identifies the office, work and resolution rule. An open handover
+has `resolvedAt: null` and may link to the original Casework request.
+For a late decision, `followUp.continuation` gives the linked run ID when available.
+The original run stays closed. If the linked run reports `recovery.nextAction` as
+`reconcile`, check the original receipt with `reconcile`. Never retry that write.
+If `followUp.noticeRequired` is true, the receipt
+arrived late and the office must record the outcome and notice. Optional `reminders`
+record the state for each wait visit. Messaging acceptance does not confirm delivery.
 Coordinator keeps original inputs, raw product responses and prepared requests in protected custody.
 The reviewed Workflow declares any terminal output projection.
 
@@ -47,13 +53,43 @@ Their `start`, `get`, and `cancel` methods pin the compiled revision and check r
 identity and declared outcome names. They add no transport or authorization semantics; runtime
 schema checks remain with Coordinator. Regenerate the wrapper when the execution contract changes.
 
-`list(token, limit, cursor?, state?, attention?, proposal?, turn?)` preserves
-a returned opaque cursor and its filters exactly. `attention: true` selects
+Use named filters to find open work. Keep the same filters on each page.
+
+```js
+let cursor;
+do {
+  const page = await client.list(token, 20, { office: 'permits', cursor });
+  for (const run of page.value.runs) console.log(run.runId);
+  cursor = page.value.nextCursor;
+} while (cursor);
+```
+
+`list(token, limit, filters?)` reads one page. `attention: true` selects
 runs whose effective state is `attention` or `failed`; `state` accepts any one
 of the eight closed run states. `proposal` selects runs waiting on that BReg
 Proposal, and `turn` (`'party'`, `'official'` or `'nobody'`) selects runs whose
-Proposal wait last showed that turn. Invalid cursors and filters fail before
-I/O.
+Proposal wait last showed that turn. `outcome` selects finished runs with the
+exact named outcome. `office` requires inspection access and selects open
+handovers for that office, including those on closed runs. Set `unknownReminders`
+to `true` to find unconfirmed submissions even without a handover. This also
+requires inspection access. When you supply both filters, a run must match both.
+False, null or omission leaves the reminder filter off. Invalid cursors and
+filters fail before I/O.
+
+Each office action sends a single request. Inspect the original run again if
+the response is lost. Use non-personal ticket references.
+
+- `reconcileReminder(token, runId, step, visit, reason)` checks the original
+  receipt for the visit shown by `inspect`. It never resends the message.
+- `resolveFollowUp(token, runId, operatorReference)` records an external
+  settlement when the handover accepts a recorded reference.
+- `confirmFollowUp(token, runId, reasonCode)` asks the service that issued a
+  handover's receipt to confirm the work. It takes no reference, so `'other'`
+  is refused before I/O. A refusal leaves the handover open.
+- `acceptLateDecision(token, runId, operatorReference)` requires the designated
+  office's authorization. It returns the linked run's status.
+- `resolveLateDecision(token, runId, outcomeReference, noticeReference)` records
+  the office outcome and notice receipt with two distinct references.
 
 Configuration, request documents, UUIDs, and JavaScript integer bounds are
 checked before I/O. Errors expose a fixed safe message and the closed failure

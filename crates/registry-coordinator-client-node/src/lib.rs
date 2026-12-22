@@ -10,7 +10,7 @@ use napi_derive::napi;
 use registry_coordinator_client::{
     BearerToken, CoordinatorClient as CoreClient, CoordinatorClientConfig as CoreConfig,
     CoordinatorClientError, CoordinatorComplete, CoordinatorProtocolFailure, CoordinatorReason,
-    ExpectedRetry, ProposalTurn, RunListQuery, RunListState, StartRunRequest,
+    ExpectedRetry, OperatorReference, ProposalTurn, RunListQuery, RunListState, StartRunRequest,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -158,32 +158,136 @@ impl CoordinatorClient {
     }
 
     #[napi(
-        ts_args_type = "token: string, limit: number, cursor?: string | null, state?: import('./client').RunListState | null, attention?: boolean | null, proposal?: string | null, turn?: import('./client').ProposalTurn | null, outcome?: string | null",
+        js_name = "reconcileReminder",
+        ts_args_type = "token: string, runId: import('./client').RunId, step: string, visit: number, reason: import('./client').OperatorReason",
+        ts_return_type = "Promise<import('./client').CoordinatorOutcome<import('./client').RunInspection>>"
+    )]
+    pub async fn reconcile_reminder(
+        &self,
+        token: String,
+        run_id: String,
+        step: String,
+        visit: f64,
+        reason: Value,
+    ) -> Result<CoordinatorOutcome> {
+        let token = bearer(token)?;
+        let run = run_id_value(run_id)?;
+        let reason = input(reason)?;
+        // N-API's integer conversion truncates fractions and wraps large numbers.
+        // Only an exact integer may select a particular visit.
+        let visit = u16::try_from(request_u32(visit)?).map_err(|_| invalid_argument())?;
+        outcome(
+            self.inner
+                .reconcile_reminder(&token, run, &step, visit, &reason)
+                .await,
+        )
+    }
+
+    #[napi(
+        js_name = "resolveFollowUp",
+        ts_args_type = "token: string, runId: import('./client').RunId, operatorReference: string",
+        ts_return_type = "Promise<import('./client').CoordinatorOutcome<import('./client').RunInspection>>"
+    )]
+    pub async fn resolve_follow_up(
+        &self,
+        token: String,
+        run_id: String,
+        operator_reference: String,
+    ) -> Result<CoordinatorOutcome> {
+        let token = bearer(token)?;
+        let run = run_id_value(run_id)?;
+        let reference = reference_value(operator_reference)?;
+        outcome(self.inner.resolve_follow_up(&token, run, &reference).await)
+    }
+
+    #[napi(
+        js_name = "confirmFollowUp",
+        ts_args_type = "token: string, runId: import('./client').RunId, reasonCode: import('./client').SourceConfirmationReason",
+        ts_return_type = "Promise<import('./client').CoordinatorOutcome<import('./client').RunInspection>>"
+    )]
+    pub async fn confirm_follow_up(
+        &self,
+        token: String,
+        run_id: String,
+        reason_code: String,
+    ) -> Result<CoordinatorOutcome> {
+        let token = bearer(token)?;
+        let run = run_id_value(run_id)?;
+        let reason = reason_code.parse().map_err(|_| invalid_argument())?;
+        outcome(self.inner.confirm_follow_up(&token, run, reason).await)
+    }
+
+    #[napi(
+        js_name = "acceptLateDecision",
+        ts_args_type = "token: string, runId: import('./client').RunId, operatorReference: string",
+        ts_return_type = "Promise<import('./client').CoordinatorOutcome<import('./client').RunStatus>>"
+    )]
+    pub async fn accept_late_decision(
+        &self,
+        token: String,
+        run_id: String,
+        operator_reference: String,
+    ) -> Result<CoordinatorOutcome> {
+        let token = bearer(token)?;
+        let run = run_id_value(run_id)?;
+        let reference = reference_value(operator_reference)?;
+        outcome(
+            self.inner
+                .accept_late_decision(&token, run, &reference)
+                .await,
+        )
+    }
+
+    #[napi(
+        js_name = "resolveLateDecision",
+        ts_args_type = "token: string, runId: import('./client').RunId, outcomeReference: string, noticeReference: string",
+        ts_return_type = "Promise<import('./client').CoordinatorOutcome<import('./client').RunInspection>>"
+    )]
+    pub async fn resolve_late_decision(
+        &self,
+        token: String,
+        run_id: String,
+        outcome_reference: String,
+        notice_reference: String,
+    ) -> Result<CoordinatorOutcome> {
+        let token = bearer(token)?;
+        let run = run_id_value(run_id)?;
+        let decision = reference_value(outcome_reference)?;
+        let notice = reference_value(notice_reference)?;
+        outcome(
+            self.inner
+                .resolve_late_decision(&token, run, &decision, &notice)
+                .await,
+        )
+    }
+
+    #[napi(
+        ts_args_type = "token: string, limit: number, filters?: import('./client').RunListFilters | null",
         ts_return_type = "Promise<import('./client').CoordinatorOutcome<import('./client').RunList>>"
     )]
-    #[allow(clippy::too_many_arguments)] // JavaScript callers pass the list filters positionally, as the other bindings do.
     pub async fn list(
         &self,
         token: String,
         limit: f64,
-        cursor: Option<String>,
-        state: Option<String>,
-        attention: Option<bool>,
-        proposal: Option<String>,
-        turn: Option<String>,
-        run_outcome: Option<String>,
+        filters: Option<Value>,
     ) -> Result<CoordinatorOutcome> {
         let token = bearer(token)?;
-        let limit = list_limit(limit)?;
-        let mut query = RunListQuery::new(limit);
-        query.cursor = cursor;
-        query.state = state.map(|state| list_state(&state)).transpose()?;
-        query.attention = attention;
-        // A Proposal id is a UUID, checked as a run id is.
-        query.proposal = proposal.map(run_id_value).transpose()?;
-        query.turn = turn.map(|turn| list_turn(&turn)).transpose()?;
-        // The client checks the outcome name before sending.
-        query.outcome = run_outcome;
+        let mut query = RunListQuery::new(request_u32(limit)?);
+        if let Some(filters) = filters {
+            // An array or a misspelled filter must never widen the requested page.
+            if !filters.is_object() {
+                return Err(invalid_argument());
+            }
+            let filters: RunListFilters = input(filters)?;
+            query.cursor = filters.cursor;
+            query.state = filters.state;
+            query.attention = filters.attention;
+            query.proposal = filters.proposal.map(run_id_value).transpose()?;
+            query.turn = filters.turn.as_deref().map(list_turn).transpose()?;
+            query.outcome = filters.outcome;
+            query.office = filters.office;
+            query.unknown_reminders = filters.unknown_reminders.unwrap_or_default();
+        }
         outcome(self.inner.list_page(&token, &query).await)
     }
 
@@ -413,34 +517,37 @@ fn mutation_retries(value: f64) -> Result<u8> {
     }
 }
 
-/// The list limit as a JavaScript number. Only a whole number in the `u32`
-/// range reaches the client, which refuses one outside `1..=100`.
-fn list_limit(value: f64) -> Result<u32> {
+fn invalid_argument() -> NapiError {
+    binding_error(
+        "invalid-request",
+        "Coordinator client arguments are invalid",
+    )
+}
+
+fn reference_value(value: String) -> Result<OperatorReference> {
+    OperatorReference::parse(value).map_err(|_| invalid_argument())
+}
+
+/// The client checks the narrower range for each argument.
+fn request_u32(value: f64) -> Result<u32> {
     if value.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(&value) {
         Ok(value as u32)
     } else {
-        Err(binding_error(
-            "invalid-request",
-            "Coordinator client arguments are invalid",
-        ))
+        Err(invalid_argument())
     }
 }
 
-fn list_state(value: &str) -> Result<RunListState> {
-    match value {
-        "running" => Ok(RunListState::Running),
-        "finished" => Ok(RunListState::Finished),
-        "failed" => Ok(RunListState::Failed),
-        "cancelled" => Ok(RunListState::Cancelled),
-        "cancelled-after-effect" => Ok(RunListState::CancelledAfterEffect),
-        "expired" => Ok(RunListState::Expired),
-        "attention" => Ok(RunListState::Attention),
-        "cancel-requested" => Ok(RunListState::CancelRequested),
-        _ => Err(binding_error(
-            "invalid-request",
-            "Coordinator client arguments are invalid",
-        )),
-    }
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RunListFilters {
+    cursor: Option<String>,
+    state: Option<RunListState>,
+    attention: Option<bool>,
+    proposal: Option<String>,
+    turn: Option<String>,
+    outcome: Option<String>,
+    office: Option<String>,
+    unknown_reminders: Option<bool>,
 }
 
 fn list_turn(value: &str) -> Result<ProposalTurn> {
@@ -485,11 +592,11 @@ mod tests {
     }
 
     #[test]
-    fn list_limits_are_whole_numbers_in_the_u32_range() {
-        assert_eq!(list_limit(20.0).ok(), Some(20));
-        assert_eq!(list_limit(4_294_967_295.0).ok(), Some(u32::MAX));
+    fn limits_and_visits_are_whole_numbers_in_the_u32_range() {
+        assert_eq!(request_u32(20.0).ok(), Some(20));
+        assert_eq!(request_u32(4_294_967_295.0).ok(), Some(u32::MAX));
         for value in [-1.0, 1.5, 4_294_967_296.0, f64::NAN, f64::INFINITY] {
-            assert!(list_limit(value).is_err(), "{value}");
+            assert!(request_u32(value).is_err(), "{value}");
         }
     }
 

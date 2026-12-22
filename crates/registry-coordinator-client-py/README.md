@@ -25,9 +25,13 @@ recovered = client.reconcile(
     run_id,
     {"reasonCode": "response-lost", "operatorReference": "INC-4821"},
 )
-latest = client.list(operator_token, 20, None, "attention", True)
+latest = client.list(operator_token, 20, state="attention", attention=True)
 cursor = latest["value"].get("nextCursor")
-next_page = client.list(operator_token, 20, cursor, "attention", True) if cursor else None
+next_page = (
+    client.list(operator_token, 20, cursor=cursor, state="attention", attention=True)
+    if cursor
+    else None
+)
 current = next(
     step for step in inspection["value"]["steps"]
     if step["step"] == inspection["value"]["run"]["step"]
@@ -68,7 +72,46 @@ argument accepts one of the eight closed run states. `attention=True` selects
 effective state `attention` or `failed`; it can be combined with an exact
 state when that is useful. `proposal=` selects runs waiting on that BReg
 Proposal, and `turn=` (`"party"`, `"official"` or `"nobody"`) selects runs
-whose Proposal wait last showed that turn.
+whose Proposal wait last showed that turn. With workflow inspection access,
+`client.list(operator_token, 20, office="permits")` finds open handovers for
+that office, including those on closed runs. Also with inspection access,
+`client.list(operator_token, 20, unknown_reminders=True)` finds runs with an
+unconfirmed reminder submission, including closed runs without a handover.
+Adding `office=` limits the results to runs with an open handover for that
+office. Inspect a run to read its optional `followUp` and `reminders`. An open
+handover has `resolvedAt=None`.
+For a late decision, `followUp.get("continuation")` gives the linked run ID when
+available. The original run stays closed. If the linked run reports
+`recovery.get("nextAction") == "reconcile"`, check the original receipt with
+`client.reconcile`. Never retry that write. If `followUp.get("noticeRequired")`
+is true, the receipt arrived late and the office must record the outcome and notice.
+Each reminder identifies the step and visit. Its state describes submission to
+Messaging. An accepted submission does not confirm delivery.
+
+With workflow recovery access,
+`client.reconcile_reminder(operator_token, run_id, step, visit, reason)` checks
+one unknown reminder against its original Messaging receipt and never sends the
+reminder again. Take `step` and `visit` (1 to 256) from the inspected
+`reminders`. A complete answer shows that step and visit as accepted. If the
+receipt stays uncertain, inspect the run again.
+
+For a handover whose `resolution` is `"recorded-reference"`,
+`client.resolve_follow_up(operator_token, run_id, operator_reference)` records
+the responsible office's reference with reason `settled-out-of-band` and leaves
+the run's outcome unchanged. For a `"source-confirmation-required"` handover,
+`client.confirm_follow_up(operator_token, run_id, reason_code)` asks the service
+that issued the receipt to confirm the work. It takes no reference, so `other`
+is refused before I/O, and a refusal leaves the handover open.
+Where the workflow and deployment authorize a
+designated office to act on a late decision,
+`client.accept_late_decision(office_token, run_id, operator_reference)` sends
+reason `other` and returns the linked run's status. After an uncertain answer,
+inspect the original run for `continuation`.
+`client.resolve_late_decision(office_token, run_id, outcome_reference, notice_reference)`
+records two distinct references on the original run: the office's outcome and
+its notice receipt. These three resolution methods return an inspection of the
+original run with the handover resolved. Keep personal data out of every
+reference.
 
 The client keeps service configuration, but never a bearer token. Supply it
 explicitly on each call. The binding never acquires a token and never invents
@@ -100,9 +143,8 @@ The only resend is the Rust client's bounded same-key retry of `start`. An
 admission whose outcome is unknown (a timeout or broken exchange after it was
 sent, an unusable answer, or a 5xx) is resent identically under the same key up
 to `maximum_mutation_retries` times: 0 to 2, default 2, and 0 sends it once. A 4xx
-answer is never resent. `workflow`, `list`, `status`, `inspect`, `reconcile`,
-`retry_same`, `retry_same_if`, and `cancel` send exactly one request; the retry
-methods and `cancel` take no idempotency key, so after an unknown outcome read the run before
+answer is never resent. Every other method sends exactly one request and
+takes no idempotency key, so after an unknown outcome read the run before
 asking again. When the returned `CoordinatorClientError` still reports
 `outcome_unknown`, the run may have been admitted: recover by sending `start`
 again with the same service identity, key, workflow, revision, and input, because a new key can
@@ -124,7 +166,10 @@ and otherwise preserves the caller-specific `True` or `False`. An explicit
 `{"reasonCode": ..., "operatorReference": ...}` using Coordinator's closed reason
 codes and an optional `operatorReference` (1 to 64 ASCII letters, digits, and
 `. _ : / # -`, starting with a letter or digit, required when `reasonCode` is
-`"other"`), checked before sending. `reconcile` observes the original supported
+`"other"`), checked before sending. `reconcile_reminder` takes the same mapping,
+and its `visit` is an `int`, never a `bool`. Each reference argument of the
+office actions follows the `operatorReference` syntax and is checked before
+sending. `reconcile` observes the original supported
 product receipt from the runtime's saved command. It never resubmits it. A missing
 or expired receipt remains uncertain. `cancel` never undoes a product effect.
 Deployment-wide operator routes are not part of this binding: `coordinatorctl` owns them.

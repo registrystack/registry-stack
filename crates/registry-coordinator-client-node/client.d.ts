@@ -38,6 +38,9 @@ export type CoordinatorReasonCode =
   | 'incident'
   | 'other'
 
+/** A reason that needs no reference, because the original service confirms the work. */
+export type SourceConfirmationReason = Exclude<CoordinatorReasonCode, 'other'>
+
 /**
  * Why an operator acts: a closed reason code and an optional external
  * tracker reference (`^[A-Za-z0-9][A-Za-z0-9._:/#-]{0,63}$`). Required when
@@ -84,6 +87,12 @@ export interface RunStatus {
   restoreReviewRequired: boolean
   cancelRequested: boolean
   authoredCancelRequested: boolean
+  /** The office that must act on this run now, for operators only. It does not settle an uncertain call or make one safe to repeat. */
+  office?: string | null
+  /** Why the newer revision that a correction last read answers nothing. The run keeps waiting, and the code remains after the correction is overdue. */
+  revisionFinding?: 'revision-unrecognized' | 'revision-before-request' | null
+  /** Who closed this run's follow-up work, for operators only. With `person`, no service confirmed the outcome. */
+  followUpResolvedBy?: ResolvedBy | null
 }
 
 export interface StepStatus {
@@ -147,6 +156,8 @@ export interface RecoveryStatus {
   retryAuthorized?: boolean
   reason?: RetryBlockReason | null
   operation?: OperationIdentity
+  /** Check the original receipt without resending the linked write. */
+  nextAction?: 'reconcile'
 }
 
 export type EffectState = 'accepted' | 'unknown'
@@ -186,11 +197,41 @@ export interface WaitStatus {
   requestLink?: string
 }
 
+export type WorkResolution = 'source-confirmation-required' | 'recorded-reference'
+/** `service`: the owning service confirmed the outcome. `person`: an operator recorded a reference and no service confirmed it. */
+export type ResolvedBy = 'service' | 'person'
+export interface FollowUpStatus {
+  office: string
+  work: string
+  resolution: WorkResolution
+  recordedAt: Instant
+  resolvedAt: Instant | null
+  /** Who closed the work, once it is closed. */
+  resolvedBy?: ResolvedBy
+  /** Original Casework request link when available for an open handover. */
+  requestLink?: string
+  /** Linked run that continues the original review after its deadline. */
+  continuation?: RunId
+  /** A late receipt requires the office to record the outcome and notice. */
+  noticeRequired?: boolean
+}
+
+/** Acceptance by Messaging does not establish delivery. */
+export type ReminderState = 'unknown' | 'accepted' | 'rejected'
+export interface ReminderStatus {
+  step: string
+  visit: SafeInteger
+  state: ReminderState
+  recordedAt: Instant
+}
+
 export interface RunInspection {
   run: RunStatus
   steps: ReadonlyArray<StepStatus>
   effects: ReadonlyArray<EffectStatus>
   waits: ReadonlyArray<WaitStatus>
+  followUp?: FollowUpStatus
+  reminders?: ReadonlyArray<ReminderStatus>
   recovery: RecoveryStatus
 }
 
@@ -206,6 +247,18 @@ export type RunListState =
 
 /** Whose turn a followed BReg Proposal showed at its last answered read. */
 export type ProposalTurn = 'party' | 'official' | 'nobody'
+
+/** Repeat the same filters with the returned cursor to read another page. */
+export interface RunListFilters {
+  cursor?: string | null
+  state?: RunListState | null
+  attention?: boolean | null
+  proposal?: string | null
+  turn?: ProposalTurn | null
+  outcome?: string | null
+  office?: string | null
+  unknownReminders?: boolean | null
+}
 
 /** One stable page of runs the caller may read, newest admission first. */
 export interface RunList { runs: ReadonlyArray<RunStatus>; nextCursor?: string }
@@ -258,17 +311,28 @@ export class CoordinatorClient {
   inspect(token: string, runId: RunId): Promise<CoordinatorOutcome<RunInspection>>
   /** Read the original operation's receipt and update recovery state. Never resubmits the operation. */
   reconcile(token: string, runId: RunId, reason: OperatorReason): Promise<CoordinatorOutcome<RunInspection>>
+  /** Look up the original Messaging receipt for this waiting step and visit. Never sends a reminder. */
+  reconcileReminder(token: string, runId: RunId, step: string, visit: SafeInteger, reason: OperatorReason): Promise<CoordinatorOutcome<RunInspection>>
+  /** Record an office's external settlement of a handover that accepts a recorded reference. */
+  resolveFollowUp(token: string, runId: RunId, operatorReference: string): Promise<CoordinatorOutcome<RunInspection>>
+  /** Ask the service that issued a handover's receipt to confirm the work. A refusal leaves the handover open. */
+  confirmFollowUp(token: string, runId: RunId, reasonCode: SourceConfirmationReason): Promise<CoordinatorOutcome<RunInspection>>
+  /** Authorize a linked run for a late decision. Returns that run's status. */
+  acceptLateDecision(token: string, runId: RunId, operatorReference: string): Promise<CoordinatorOutcome<RunStatus>>
+  /** Record distinct external references for the late outcome and notice receipt. */
+  resolveLateDecision(token: string, runId: RunId, outcomeReference: string, noticeReference: string): Promise<CoordinatorOutcome<RunInspection>>
   /**
    * Read one stable page of caller-visible runs. Pass `nextCursor` unchanged
-   * with the same caller, `state`, `attention`, `proposal`, `turn`, and
-   * `outcome` values. `attention: true` selects the effective states
+   * with the same caller and filters. `attention: true` selects the effective states
    * `attention` and `failed`. `proposal` selects runs waiting on that BReg
    * Proposal; `turn` selects runs whose Proposal wait last showed that turn.
    * `outcome` selects runs that finished with that workflow outcome, matched
    * exactly; it is 1 to 64 letters, digits, hyphens or underscores, checked
-   * before sending.
+   * before sending. `office` selects the runs that office must act on: open
+   * handovers, even on closed runs, and stopped runs. `unknownReminders: true` selects runs with at least one
+   * unconfirmed reminder submission. Both filters require inspection access.
    */
-  list(token: string, limit: SafeInteger, cursor?: string | null, state?: RunListState | null, attention?: boolean | null, proposal?: string | null, turn?: ProposalTurn | null, outcome?: string | null): Promise<CoordinatorOutcome<RunList>>
+  list(token: string, limit: SafeInteger, filters?: RunListFilters | null): Promise<CoordinatorOutcome<RunList>>
   /**
    * Schedule the run's saved command again, unchanged, when its inspection
    * allows a retry. Takes no idempotency key, so it is sent exactly once.

@@ -134,3 +134,32 @@ test('the live service plan admits every requester client named by staged produc
     }
   }
 })
+
+test('the live service plan gives a person every operator profile the workflow deployment needs', t => {
+  const root = mkdtempSync(join(tmpdir(), 'rstack-ts-plan-operators-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const project = stageMainPlan(root, 'http://127.0.0.1:8081')
+  const read = (path: string): unknown => parse(readFileSync(join(project, path), 'utf8'))
+  const { roles } = read('service.yaml') as { roles: Record<string, ServiceRole> }
+  const { people } = read('dev.yaml') as { people: Record<string, DevPerson> }
+  const { deployment } = read('coordinator/runtime.yaml') as {
+    deployment: {
+      operatorProfiles: string[]
+      recoveryProfiles: string[]
+      authentication: { accessProfiles: Record<string, { requesterClients: string[]; subjects: string[] }> }
+    }
+  }
+
+  // A development run keeps only the profiles a person holds, and Coordinator
+  // refuses a workflow with office work that no operator can see.
+  const operators = new Set([...deployment.operatorProfiles, ...deployment.recoveryProfiles])
+  assert.ok(operators.size > 0)
+  for (const profileName of operators) {
+    const profile = deployment.authentication.accessProfiles[profileName]!
+    const holder = Object.values(people).find(person =>
+      person.roles.some(role => roles[role]?.accessProfiles?.coordinator?.includes(profileName)))
+    assert.ok(holder, `no dev.yaml person holds the coordinator profile ${profileName}`)
+    assert.ok(profile.requesterClients.includes(holder.client), holder.client)
+    assert.ok(profile.subjects.includes(holder.subject), holder.subject)
+  }
+})

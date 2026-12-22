@@ -17,8 +17,9 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
 use crate::{
     BearerToken, CoordinatorClientConfig, CoordinatorClientError as Error,
-    CoordinatorProtocolFailure as Failure, CoordinatorReason, ExpectedRetry, RetryScheduled,
-    RunInspection, RunList, RunListQuery, RunStatus, StartRunRequest, Uuid, WorkflowContract,
+    CoordinatorProtocolFailure as Failure, CoordinatorReason, CoordinatorReasonCode, ExpectedRetry,
+    OperatorReference, ReminderState, RetryScheduled, RunInspection, RunList, RunListQuery,
+    RunStatus, StartRunRequest, Uuid, WorkResolution, WorkflowContract,
 };
 
 const MAXIMUM_REQUEST_BYTES: usize = 65_536;
@@ -229,8 +230,8 @@ impl CoordinatorClient {
     }
 
     /// One stable page of caller-visible runs under optional state,
-    /// attention, Proposal, turn and outcome filters. Pass `next_cursor` back unchanged with the same
-    /// filters and caller.
+    /// attention, Proposal, turn, outcome, office and reminder filters.
+    /// Pass `next_cursor` back unchanged with the same filters and caller.
     pub async fn list_page(
         &self,
         token: &BearerToken,
@@ -241,10 +242,10 @@ impl CoordinatorClient {
                 .cursor
                 .as_deref()
                 .is_some_and(|cursor| !valid_cursor(cursor))
-            || query
-                .outcome
-                .as_deref()
-                .is_some_and(|outcome| !valid_outcome_name(outcome))
+            || [query.outcome.as_deref(), query.office.as_deref()]
+                .into_iter()
+                .flatten()
+                .any(|name| !valid_name(name))
         {
             return Err(Error::invalid_request("the run list query is invalid"));
         }
@@ -266,6 +267,12 @@ impl CoordinatorClient {
         }
         if let Some(outcome) = &query.outcome {
             parameters.push(("outcome", outcome.clone()));
+        }
+        if let Some(office) = &query.office {
+            parameters.push(("office", office.clone()));
+        }
+        if query.unknown_reminders {
+            parameters.push(("reminder", "unknown".to_owned()));
         }
         let request = self
             .prepare(token, Method::GET, "v1/runs", None, None)?
@@ -339,6 +346,154 @@ impl CoordinatorClient {
             return Err(protocol(200, Failure::Body));
         }
         Ok(CoordinatorComplete { value })
+    }
+
+    /// Check one unknown reminder using its original Messaging receipt. This
+    /// sends one lookup and never resubmits a reminder. Acceptance confirms
+    /// the submission only. Inspect the run again if the answer is uncertain.
+    pub async fn reconcile_reminder(
+        &self,
+        token: &BearerToken,
+        run: Uuid,
+        step: &str,
+        visit: u16,
+        reason: &CoordinatorReason,
+    ) -> Result<CoordinatorComplete<RunInspection>, Error> {
+        #[derive(Serialize)]
+        struct Lookup<'a> {
+            step: &'a str,
+            visit: u16,
+            #[serde(flatten)]
+            reason: &'a CoordinatorReason,
+        }
+        if !valid_name(step) || !(1..=256).contains(&visit) {
+            return Err(Error::invalid_request(
+                "the reminder step or visit is invalid",
+            ));
+        }
+        check_reason(reason)?;
+        let body = request_bytes(&Lookup {
+            step,
+            visit,
+            reason,
+        })?;
+        let value: RunInspection = self
+            .office_action(token, run, "reconcile-reminder", body)
+            .await?;
+        if value.run.run_id != run
+            || !value.reminders.iter().any(|receipt| {
+                receipt.step == step
+                    && receipt.visit == visit
+                    && receipt.state == ReminderState::Accepted
+            })
+        {
+            return Err(protocol(200, Failure::Body));
+        }
+        Ok(CoordinatorComplete { value })
+    }
+
+    /// Record the office's external settlement of a recorded-reference
+    /// handover. This sends one request and leaves the run's outcome intact.
+    pub async fn resolve_follow_up(
+        &self,
+        token: &BearerToken,
+        run: Uuid,
+        reference: &OperatorReference,
+    ) -> Result<CoordinatorComplete<RunInspection>, Error> {
+        let body = reason_body(&CoordinatorReason {
+            reason_code: CoordinatorReasonCode::SettledOutOfBand,
+            operator_reference: Some(reference.clone()),
+        })?;
+        let value = self
+            .office_action(token, run, "resolve-follow-up", body)
+            .await?;
+        resolved_handover(run, value, WorkResolution::RecordedReference)
+    }
+
+    /// Ask the service that issued a handover's receipt to confirm the work.
+    /// This sends one request with a reason code and no evidence, so `other`,
+    /// which needs a reference, is refused before sending. A refusal leaves
+    /// the handover open.
+    pub async fn confirm_follow_up(
+        &self,
+        token: &BearerToken,
+        run: Uuid,
+        reason_code: CoordinatorReasonCode,
+    ) -> Result<CoordinatorComplete<RunInspection>, Error> {
+        let body = reason_body(&CoordinatorReason {
+            reason_code,
+            operator_reference: None,
+        })?;
+        let value = self
+            .office_action(token, run, "confirm-follow-up", body)
+            .await?;
+        resolved_handover(run, value, WorkResolution::SourceConfirmationRequired)
+    }
+
+    /// Ask once for the linked run under the designated office's authority.
+    /// Returns the child status. Inspect the original run for its continuation
+    /// after an uncertain answer.
+    pub async fn accept_late_decision(
+        &self,
+        token: &BearerToken,
+        run: Uuid,
+        reference: &OperatorReference,
+    ) -> Result<CoordinatorComplete<RunStatus>, Error> {
+        let body = reason_body(&CoordinatorReason {
+            reason_code: CoordinatorReasonCode::Other,
+            operator_reference: Some(reference.clone()),
+        })?;
+        let value: RunStatus = self
+            .office_action(token, run, "accept-late-decision", body)
+            .await?;
+        if value.run_id == run {
+            return Err(protocol(200, Failure::Body));
+        }
+        Ok(CoordinatorComplete { value })
+    }
+
+    /// Record distinct references to the office's outcome and notice receipt
+    /// in one request. Returns the original run with the handover resolved.
+    pub async fn resolve_late_decision(
+        &self,
+        token: &BearerToken,
+        run: Uuid,
+        outcome_reference: &OperatorReference,
+        notice_reference: &OperatorReference,
+    ) -> Result<CoordinatorComplete<RunInspection>, Error> {
+        if outcome_reference == notice_reference {
+            return Err(Error::invalid_request(
+                "the outcome and notice references must differ",
+            ));
+        }
+        let body = request_bytes(&serde_json::json!({
+            "outcomeReference": outcome_reference,
+            "noticeReference": notice_reference,
+        }))?;
+        let value = self
+            .office_action(token, run, "resolve-late-decision", body)
+            .await?;
+        resolved_handover(run, value, WorkResolution::SourceConfirmationRequired)
+    }
+
+    async fn office_action<T: DeserializeOwned>(
+        &self,
+        token: &BearerToken,
+        run: Uuid,
+        action: &'static str,
+        body: Vec<u8>,
+    ) -> Result<T, Error> {
+        if run.is_nil() {
+            return Err(Error::invalid_request("the run identifier must be nonnil"));
+        }
+        self.exchange(
+            token,
+            Method::POST,
+            &format!("v1/runs/{run}/{action}"),
+            None,
+            Some(body),
+        )
+        .await
     }
 
     /// Schedule the run's saved command again, unchanged, when its inspection
@@ -591,8 +746,25 @@ fn records_cancellation(run: &RunStatus) -> bool {
         )
 }
 
-/// A workflow outcome name, as a definition declares one.
-fn valid_outcome_name(name: &str) -> bool {
+fn resolved_handover(
+    run: Uuid,
+    value: RunInspection,
+    expected: WorkResolution,
+) -> Result<CoordinatorComplete<RunInspection>, Error> {
+    if value.run.run_id != run
+        || !value.follow_up.as_ref().is_some_and(|work| {
+            work.resolution == expected
+                && work.resolved_at.is_some()
+                && work.notice_required != Some(true)
+        })
+    {
+        return Err(protocol(200, Failure::Body));
+    }
+    Ok(CoordinatorComplete { value })
+}
+
+/// A workflow's outcome, office and step share the same local name syntax.
+fn valid_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 64
         && name
@@ -619,12 +791,16 @@ fn request_bytes(value: &impl Serialize) -> Result<Vec<u8>, Error> {
     Ok(bytes)
 }
 
+fn check_reason(reason: &CoordinatorReason) -> Result<(), Error> {
+    reason
+        .check()
+        .map_err(|_| Error::invalid_request("the operator reason requires an operator reference"))
+}
+
 /// A `{reasonCode, operatorReference?}` body validated against the shared
 /// operator reason rules before sending.
 fn reason_body(reason: &CoordinatorReason) -> Result<Vec<u8>, Error> {
-    reason.check().map_err(|_| {
-        Error::invalid_request("the operator reason requires an operator reference")
-    })?;
+    check_reason(reason)?;
     request_bytes(reason)
 }
 

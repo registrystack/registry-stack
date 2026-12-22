@@ -1,4 +1,4 @@
-from typing import Generic, Literal, TypeAlias, TypedDict, TypeVar
+from typing import Generic, Literal, NotRequired, TypeAlias, TypedDict, TypeVar
 
 JsonScalar: TypeAlias = str | int | float | bool | None
 JsonValue: TypeAlias = JsonScalar | list["JsonValue"] | dict[str, "JsonValue"]
@@ -25,6 +25,17 @@ CoordinatorReasonCode: TypeAlias = Literal[
     "database-restore",
     "incident",
     "other",
+]
+
+# A reason that needs no reference, because the original service confirms the work.
+SourceConfirmationReason: TypeAlias = Literal[
+    "receiver-recovered",
+    "response-lost",
+    "settled-out-of-band",
+    "request-withdrawn",
+    "superseded",
+    "database-restore",
+    "incident",
 ]
 
 class _OperatorReasonOptional(TypedDict, total=False):
@@ -67,6 +78,15 @@ class RunStatus(TypedDict):
     restoreReviewRequired: bool
     cancelRequested: bool
     authoredCancelRequested: bool
+    # The office that must act on this run now, for operators only. It does not
+    # settle an uncertain call or make one safe to repeat.
+    office: str | None
+    # Why the newer revision that a correction last read answers nothing. The run
+    # keeps waiting, and the code remains after the correction is overdue.
+    revisionFinding: str | None
+    # Who closed this run's follow-up work, for operators only. With "person",
+    # no service confirmed the outcome.
+    followUpResolvedBy: ResolvedBy | None
 
 class HoldDetail(TypedDict):
     """The records and date behind a held step."""
@@ -128,6 +148,7 @@ class OperationIdentity(TypedDict):
 
 class _RecoveryStatusOptional(TypedDict, total=False):
     operation: OperationIdentity
+    nextAction: Literal["reconcile"]
     retryAuthorized: bool
 
 class RecoveryStatus(_RecoveryStatusOptional):
@@ -170,12 +191,36 @@ class WaitStatus(_WaitStatusOptional):
     observations: int
     observationLimit: int
 
+WorkResolution: TypeAlias = Literal["source-confirmation-required", "recorded-reference"]
+ResolvedBy: TypeAlias = Literal["service", "person"]
+
+class FollowUpStatus(TypedDict):
+    office: str
+    work: str
+    resolution: WorkResolution
+    recordedAt: Instant
+    resolvedAt: Instant | None
+    resolvedBy: NotRequired[ResolvedBy]
+    requestLink: NotRequired[str]
+    continuation: NotRequired[RunId]
+    noticeRequired: NotRequired[bool]
+
+ReminderState: TypeAlias = Literal["unknown", "accepted", "rejected"]
+
+class ReminderStatus(TypedDict):
+    step: str
+    visit: int
+    state: ReminderState
+    recordedAt: Instant
+
 class RunInspection(TypedDict):
     run: RunStatus
     steps: list[StepStatus]
     effects: list[EffectStatus]
     waits: list[WaitStatus]
     recovery: RecoveryStatus
+    followUp: NotRequired[FollowUpStatus]
+    reminders: NotRequired[list[ReminderStatus]]
 
 RunListState: TypeAlias = Literal[
     "running",
@@ -261,15 +306,45 @@ class CoordinatorClient:
     # Stop further progression; never undoes a product effect. Takes no key,
     # so it is sent exactly once. `reason` is checked as for `retry_same`.
     def cancel(self, token: str, run_id: RunId, reason: OperatorReason) -> Complete[RunStatus]: ...
+    # The five actions below take no key and are sent exactly once. After an
+    # error whose `outcome_unknown` is True, inspect the run before asking
+    # again. An office reference follows the `operatorReference` syntax and is
+    # checked before sending; keep personal data out of it.
+    # Check one unknown reminder against its original Messaging receipt; the
+    # reminder is never sent again. `step` and `visit` (1 to 256) come from the
+    # inspected `reminders`. Requires workflow recovery access. A complete
+    # answer shows that step and visit as accepted.
+    def reconcile_reminder(self, token: str, run_id: RunId, step: str, visit: int, reason: OperatorReason) -> Complete[RunInspection]: ...
+    # Record the responsible office's settlement of a "recorded-reference"
+    # handover. Sends reason "settled-out-of-band" and leaves the run's
+    # outcome unchanged. The answer shows the handover resolved.
+    def resolve_follow_up(self, token: str, run_id: RunId, operator_reference: str) -> Complete[RunInspection]: ...
+    # Ask the service that issued a handover's receipt to confirm the work, for
+    # a "source-confirmation-required" handover. A refusal leaves it open. The
+    # answer shows the handover resolved.
+    def confirm_follow_up(self, token: str, run_id: RunId, reason_code: SourceConfirmationReason) -> Complete[RunInspection]: ...
+    # Ask for the linked run after a late decision, where a designated office
+    # is authorized to act. Sends reason "other". The answer is the linked
+    # run's status, never the original run's; after an uncertain answer,
+    # inspect the original run for `continuation`.
+    def accept_late_decision(self, token: str, run_id: RunId, operator_reference: str) -> Complete[RunStatus]: ...
+    # Record two distinct references on the original run: the office's outcome
+    # and its notice receipt. The answer shows the handover resolved.
+    def resolve_late_decision(self, token: str, run_id: RunId, outcome_reference: str, notice_reference: str) -> Complete[RunInspection]: ...
     # One stable page of caller-visible runs. Pass nextCursor unchanged with
-    # the same caller, state, attention, proposal, turn, and outcome values.
+    # the same caller, state, attention, proposal, turn, outcome, office, and
+    # unknown_reminders values.
     # attention=True selects the effective states attention and failed.
     # proposal selects runs waiting on that BReg Proposal; turn selects runs
     # whose Proposal wait last showed that turn. outcome selects runs that
     # finished with that workflow outcome, matched exactly; it is 1 to 64
     # letters, digits, hyphens or underscores, checked before sending.
+    # office selects open handovers and stopped runs, and requires workflow inspection access.
+    # unknown_reminders=True selects runs with an unconfirmed reminder
+    # submission, including closed runs without a handover, and requires
+    # workflow inspection access. False and None leave the filter out.
     # Declared last: mypy reads `list` in any later annotation in this class
     # as this method.
-    def list(self, token: str, limit: int, cursor: str | None = None, state: RunListState | None = None, attention: bool | None = None, proposal: str | None = None, turn: ProposalTurn | None = None, outcome: str | None = None) -> Complete[RunList]: ...
+    def list(self, token: str, limit: int, cursor: str | None = None, state: RunListState | None = None, attention: bool | None = None, proposal: str | None = None, turn: ProposalTurn | None = None, outcome: str | None = None, office: str | None = None, unknown_reminders: bool | None = None) -> Complete[RunList]: ...
 
 __version__: str

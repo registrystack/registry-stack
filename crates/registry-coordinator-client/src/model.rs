@@ -142,6 +142,16 @@ pub struct RunStatus {
     pub restore_review_required: bool,
     pub cancel_requested: bool,
     pub authored_cancel_requested: bool,
+    /// The office that must act on this run now, for operators only. A named
+    /// office does not settle an uncertain call or make it safe to repeat.
+    pub office: Option<String>,
+    /// Why the newer revision that a correction last read answers nothing:
+    /// `revision-unrecognized` or `revision-before-request`. The run keeps
+    /// waiting, and the code remains after the correction is overdue.
+    pub revision_finding: Option<String>,
+    /// Who closed this run's follow-up work, for operators only. It is absent
+    /// while the work is open, when there is none, and after erasure.
+    pub follow_up_resolved_by: Option<ResolvedBy>,
 }
 
 // Admissions add a positive authored duration; retained status keeps that deadline.
@@ -172,6 +182,12 @@ struct RunStatusDocument {
     restore_review_required: bool,
     cancel_requested: bool,
     authored_cancel_requested: bool,
+    #[serde(default)]
+    office: Option<String>,
+    #[serde(default)]
+    revision_finding: Option<String>,
+    #[serde(default)]
+    follow_up_resolved_by: Option<ResolvedBy>,
 }
 
 impl TryFrom<RunStatusDocument> for RunStatus {
@@ -209,6 +225,9 @@ impl TryFrom<RunStatusDocument> for RunStatus {
             restore_review_required: document.restore_review_required,
             cancel_requested: document.cancel_requested,
             authored_cancel_requested: document.authored_cancel_requested,
+            office: document.office,
+            revision_finding: document.revision_finding,
+            follow_up_resolved_by: document.follow_up_resolved_by,
         })
     }
 }
@@ -295,6 +314,15 @@ pub struct OperationIdentity {
     pub recovery: RecoverySemantics,
     pub read_receipt: bool,
 }
+
+/// The run's recovery instruction takes precedence over the operation defaults.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum RecoveryAction {
+    /// Check the original receipt without sending the command again.
+    Reconcile,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", try_from = "RecoveryStatusDocument")]
 pub struct RecoveryStatus {
@@ -306,6 +334,8 @@ pub struct RecoveryStatus {
     pub reason: Option<RetryBlockReason>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub operation: Option<OperationIdentity>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_action: Option<RecoveryAction>,
 }
 // Validate the runtime's one recovery decision before exposing it.
 #[derive(Deserialize)]
@@ -316,13 +346,17 @@ struct RecoveryStatusDocument {
     retry_authorized: Option<bool>,
     reason: Option<RetryBlockReason>,
     operation: Option<OperationIdentity>,
+    #[serde(default, deserialize_with = "present")]
+    next_action: Option<RecoveryAction>,
 }
 
 impl TryFrom<RecoveryStatusDocument> for RecoveryStatus {
     type Error = &'static str;
 
     fn try_from(document: RecoveryStatusDocument) -> Result<Self, Self::Error> {
-        if document.retry_allowed != document.reason.is_none() {
+        if document.retry_allowed != document.reason.is_none()
+            || (document.retry_allowed && document.next_action.is_some())
+        {
             return Err("expected a consistent recovery decision");
         }
         Ok(Self {
@@ -330,6 +364,7 @@ impl TryFrom<RecoveryStatusDocument> for RecoveryStatus {
             retry_authorized: document.retry_authorized,
             reason: document.reason,
             operation: document.operation,
+            next_action: document.next_action,
         })
     }
 }
@@ -446,6 +481,77 @@ impl TryFrom<WaitStatusDocument> for WaitStatus {
     }
 }
 
+/// A Messaging receipt describes acceptance of the submission, never delivery.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum ReminderState {
+    Accepted,
+    Rejected,
+    Unknown,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ReminderStatus {
+    pub step: String,
+    pub visit: u16,
+    pub state: ReminderState,
+    pub recorded_at: DateTime<Utc>,
+}
+
+/// Which evidence the office needs to resolve a handover.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum WorkResolution {
+    SourceConfirmationRequired,
+    RecordedReference,
+}
+
+/// Who closed a handover.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ResolvedBy {
+    /// The owning service confirmed the outcome.
+    Service,
+    /// An authorized operator recorded a reference. No service confirmed it.
+    Person,
+}
+
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FollowUpStatus {
+    pub office: String,
+    pub work: String,
+    pub resolution: WorkResolution,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub request_link: Option<String>,
+    /// Linked run for a late decision. The original run stays closed.
+    #[serde(
+        default,
+        deserialize_with = "continuation_id",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub continuation: Option<Uuid>,
+    /// The office must record the late outcome and notice when this is true.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub notice_required: Option<bool>,
+    pub recorded_at: DateTime<Utc>,
+    // The service explicitly returns null while the handover remains open.
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub resolved_at: Option<DateTime<Utc>>,
+    /// Who closed the work, once it is closed.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub resolved_by: Option<ResolvedBy>,
+}
+
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", try_from = "RunInspectionDocument")]
 pub struct RunInspection {
@@ -453,6 +559,10 @@ pub struct RunInspection {
     pub steps: Vec<StepStatus>,
     pub effects: Vec<EffectStatus>,
     pub waits: Vec<WaitStatus>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub follow_up: Option<FollowUpStatus>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub reminders: Vec<ReminderStatus>,
     pub recovery: RecoveryStatus,
 }
 
@@ -465,7 +575,24 @@ struct RunInspectionDocument {
     steps: Vec<StepStatus>,
     effects: Vec<EffectStatus>,
     waits: Vec<WaitStatus>,
+    #[serde(default)]
+    reminders: Vec<ReminderStatus>,
+    #[serde(default, deserialize_with = "present")]
+    follow_up: Option<FollowUpStatus>,
     recovery: RecoveryStatus,
+}
+
+// An optional property may be absent. If present, its value cannot be null.
+fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    deserializer: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(deserializer).map(Some)
+}
+
+fn continuation_id<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Uuid>, D::Error> {
+    run_id(deserializer).map(Some)
 }
 
 impl TryFrom<RunInspectionDocument> for RunInspection {
@@ -500,8 +627,16 @@ impl TryFrom<RunInspectionDocument> for RunInspection {
                 return Err("expected one wait per waiting run step");
             }
         }
+        let mut visits = BTreeSet::new();
+        for notice in &document.reminders {
+            if !(1..=256).contains(&notice.visit) || !visits.insert((&notice.step, notice.visit)) {
+                return Err("expected one reminder per wait visit");
+            }
+        }
         Ok(Self {
             run: document.run,
+            follow_up: document.follow_up,
+            reminders: document.reminders,
             steps: document.steps,
             effects: document.effects,
             waits: document.waits,
@@ -579,6 +714,8 @@ impl ProposalTurn {
 ///     proposal: None,
 ///     turn: None,
 ///     outcome: None,
+///     office: None,
+///     unknown_reminders: false,
 /// };
 /// ```
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -591,6 +728,9 @@ pub struct RunListQuery {
     pub proposal: Option<Uuid>,
     pub turn: Option<ProposalTurn>,
     pub outcome: Option<String>,
+    pub office: Option<String>,
+    /// Select only runs with unconfirmed reminder submissions.
+    pub unknown_reminders: bool,
 }
 
 impl RunListQuery {
@@ -604,6 +744,8 @@ impl RunListQuery {
             proposal: None,
             turn: None,
             outcome: None,
+            office: None,
+            unknown_reminders: false,
         }
     }
     #[must_use]
@@ -634,6 +776,19 @@ impl RunListQuery {
     #[must_use]
     pub fn with_outcome(mut self, value: impl Into<String>) -> Self {
         self.outcome = Some(value.into());
+        self
+    }
+    /// Include open work for this office, even if the run has finished.
+    #[must_use]
+    pub fn with_office(mut self, value: impl Into<String>) -> Self {
+        self.office = Some(value.into());
+        self
+    }
+    /// Require at least one unconfirmed reminder. Includes closed runs
+    /// without a handover. The caller needs workflow inspection access.
+    #[must_use]
+    pub fn with_unknown_reminders(mut self) -> Self {
+        self.unknown_reminders = true;
         self
     }
 }

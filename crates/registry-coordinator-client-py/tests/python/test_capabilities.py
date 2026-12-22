@@ -14,8 +14,8 @@ from registry_coordinator_client import (  # noqa: E402
 from scripted import INSPECTION, STATUS  # noqa: E402
 
 _METHODS = {
-    "start", "workflow", "status", "inspect", "reconcile", "list",
-    "retry_same", "retry_same_if", "cancel",
+    "start", "workflow", "status", "inspect", "reconcile", "list", "retry_same", "retry_same_if", "cancel",
+    "reconcile_reminder", "resolve_follow_up", "confirm_follow_up", "accept_late_decision", "resolve_late_decision",
 }
 _STUB = (
     pathlib.Path(__file__).resolve().parents[2]
@@ -68,7 +68,7 @@ class CapabilityTests(unittest.TestCase):
         self.assertEqual(declared["StepStatus"], set(INSPECTION["steps"][0]) | {"holdDetail"})
         self.assertEqual(
             declared["RecoveryStatus"],
-            {"retryAllowed", "retryAuthorized", "reason", "operation"},
+            {"retryAllowed", "retryAuthorized", "reason", "operation", "nextAction"},
         )
 
     def test_the_stub_declares_the_conditional_retry_expectation(self) -> None:

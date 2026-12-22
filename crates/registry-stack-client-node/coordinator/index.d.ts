@@ -8,7 +8,12 @@ export declare class CoordinatorClient {
   status(token: string, runId: import('./client').RunId): Promise<import('./client').CoordinatorOutcome<import('./client').RunStatus>>
   inspect(token: string, runId: import('./client').RunId): Promise<import('./client').CoordinatorOutcome<import('./client').RunInspection>>
   reconcile(token: string, runId: import('./client').RunId, reason: import('./client').OperatorReason): Promise<import('./client').CoordinatorOutcome<import('./client').RunInspection>>
-  list(token: string, limit: number, cursor?: string | null, state?: import('./client').RunListState | null, attention?: boolean | null, proposal?: string | null, turn?: import('./client').ProposalTurn | null, outcome?: string | null): Promise<import('./client').CoordinatorOutcome<import('./client').RunList>>
+  reconcileReminder(token: string, runId: import('./client').RunId, step: string, visit: number, reason: import('./client').OperatorReason): Promise<import('./client').CoordinatorOutcome<import('./client').RunInspection>>
+  resolveFollowUp(token: string, runId: import('./client').RunId, operatorReference: string): Promise<import('./client').CoordinatorOutcome<import('./client').RunInspection>>
+  confirmFollowUp(token: string, runId: import('./client').RunId, reasonCode: import('./client').SourceConfirmationReason): Promise<import('./client').CoordinatorOutcome<import('./client').RunInspection>>
+  acceptLateDecision(token: string, runId: import('./client').RunId, operatorReference: string): Promise<import('./client').CoordinatorOutcome<import('./client').RunStatus>>
+  resolveLateDecision(token: string, runId: import('./client').RunId, outcomeReference: string, noticeReference: string): Promise<import('./client').CoordinatorOutcome<import('./client').RunInspection>>
+  list(token: string, limit: number, filters?: import('./client').RunListFilters | null): Promise<import('./client').CoordinatorOutcome<import('./client').RunList>>
   retrySame(token: string, runId: import('./client').RunId, reason: import('./client').OperatorReason): Promise<import('./client').CoordinatorOutcome<import('./client').RetryScheduled>>
   retrySameIf(token: string, runId: import('./client').RunId, reason: import('./client').OperatorReason, expected: import('./client').ExpectedRetry): Promise<import('./client').CoordinatorOutcome<import('./client').RetryScheduled>>
   cancel(token: string, runId: import('./client').RunId, reason: import('./client').OperatorReason): Promise<import('./client').CoordinatorOutcome<import('./client').RunStatus>>

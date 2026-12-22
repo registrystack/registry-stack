@@ -5,9 +5,10 @@ this crate from source. The unified Node.js and Python client packages carry the
 `coordinator` namespace from v0.44.0, built from the internal bindings. Browser apps call their
 own authorized server routes.
 
-The operations are `workflow`, `start`, `list`, `status`, `inspect`, `reconcile`,
-`retry_same`, `retry_same_if`, and `cancel`. The operator routes (doctor, holds, execution
-recovery and retention) are not part of this client; `coordinatorctl` owns them.
+The client supports workflow discovery, admission, progress, recovery and
+office handovers. Use `coordinatorctl` for doctor, holds, execution recovery
+and retention.
+
 `workflow` discovers the permitted active input and outcome contracts under current start
 authority, including the computed `workflowRevision`, without starting a run. Admission requires
 a caller-chosen idempotency key and `{workflow, workflowRevision, input}`. HTTP
@@ -26,10 +27,9 @@ It never resends after a 4xx status line. An error that still leaves the
 outcome unknown may have admitted a run: the caller retains the exact key,
 workflow, revision, input, and service identity in durable state before dispatch and
 recovers under that same identity. Changing the key or the verified
-issuer/subject can create another run. `workflow`, `list`, `status`, `inspect`,
-`reconcile`, `retry_same`, `retry_same_if` and `cancel` send exactly once. The
-retry methods and `cancel` take no idempotency key, so the client never resends them: after an
-error that leaves the outcome unknown, read the run before asking again.
+issuer/subject can create another run. Every operation except `start` sends
+once and takes no idempotency key. After an uncertain answer to a control
+request, read the run before asking again.
 `list` takes a limit from 1 to 100 and returns the first page of runs the
 caller may read, newest admission first. `list_page` also accepts the opaque
 cursor returned as `next_cursor`, an exact state, an attention filter, a BReg
@@ -69,6 +69,20 @@ any hand-off refusal code, when it was read and since when Coordinator has seen 
 once a read has answered. A BReg Proposal wait or an active Casework review wait can carry
 `requestLink` from its connection's template. Coordinator keeps original inputs, raw product
 responses and prepared requests in protected custody.
+
+With workflow inspection access, use `RunListQuery::new(20).with_unknown_reminders()`
+to find unconfirmed reminder submissions, including those on closed runs.
+Inspect each run for the step and visit. Keep the filter when using the next cursor.
+Adding `with_office` limits the results to runs with an open handover for that office.
+
+Use `RunListQuery::with_office` with inspection access to find open handovers,
+including work on finished runs. Inspection can include `followUp` with the
+office, its task and resolution policy. A null `resolvedAt` means the work is
+open. For a late decision, `continuation` identifies the linked run if one
+exists. The original run stays closed. When `noticeRequired` is true, the
+office must record both the outcome and notice.
+Each entry in `reminders` identifies a wait and visit. An accepted
+submission says nothing about delivery or whether the office finished its work.
 The reviewed Workflow declares any terminal output projection.
 
 `retry_same_if` is the conditional form for operator interfaces. It binds the
@@ -78,6 +92,32 @@ legacy `retry_same` remains available for callers that do not supply that
 freshness check. Inspection's optional `recovery.retry_authorized` member is
 absent for an older Coordinator and otherwise preserves the caller-specific
 `true` or `false`. An explicit `null` is refused as a malformed response.
+
+With workflow recovery access, call `reconcile_reminder` with the inspected
+step, visit (1 to 256) and a `CoordinatorReason`. It checks the original
+Messaging receipt without resending the reminder. A successful lookup
+must show that exact step and visit as accepted. If the receipt remains
+uncertain, inspect again and never resend the reminder.
+
+For an administrative handover that allows `recorded-reference`, a recovery
+operator can use `resolve_follow_up` with the responsible office's
+`OperatorReference`. The client sends `settled-out-of-band`. This records
+the resolution without changing the original outcome.
+
+For a handover that declares a source confirmation, a recovery operator can
+call `confirm_follow_up` with the run ID and a reason code. The client sends no
+reference or evidence. Coordinator reads the original receipt from the service
+that issued it, and a successful answer shows the handover closed. Any refusal
+or uncertain answer leaves it open until inspection shows otherwise.
+
+Where the workflow and deployment authorize a designated office to act on
+a late decision, `accept_late_decision` takes the original run ID and the
+office's reference. It sends reason `other` and returns the linked run's
+status. After an uncertain answer, inspect the original for `continuation`.
+Use `resolve_late_decision` on the original run to record distinct references
+to the office outcome and the notice receipt. Both resolution methods
+return an inspection of the original run showing the handover closed.
+Keep personal data out of all references.
 
 `coordinatorctl types PROJECT --language typescript --output FILE` and the equivalent
 `--language python` export typed Workflow wrappers over the maintained public generic clients.
@@ -92,8 +132,8 @@ their explicit record-to-run correlation before displaying selected progress.
 The same holds for start input: Coordinator does not compare the identifiers a
 backend passes with its subject, so the backend authorizes them first.
 
-`reconcile`, `retry_same`, `retry_same_if` and `cancel` take a `CoordinatorReason`
-(`OperatorReason<CoordinatorReasonCode>`): one of Coordinator's closed reason
+`reconcile`, `reconcile_reminder`, `retry_same`, `retry_same_if` and `cancel` take a `CoordinatorReason`
+(`OperatorReason<CoordinatorReasonCode>`) with one of Coordinator's closed reason
 codes and an optional `OperatorReference` (1 to 64 ASCII letters, digits, and
 `. _ : / # -`, starting with a letter or digit; required with `other`), checked
 before sending. `reconcile` observes the original
@@ -101,6 +141,8 @@ supported product receipt from the runtime's saved command. It does not
 resubmit a notice. A missing or expired receipt remains uncertain. A Messaging
 acceptance is never proof of provider delivery. `retry_same` schedules the
 saved command again, unchanged, only when the run's inspection allows it.
+When `recovery.nextAction` is `reconcile`, check the original receipt without
+resending the command, even if the operation normally allows a retry.
 `cancel` stops further progression and never undoes a product effect.
 
 Configuration validates a fixed HTTPS endpoint, or an explicit loopback HTTP
