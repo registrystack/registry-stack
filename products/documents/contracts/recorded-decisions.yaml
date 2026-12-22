@@ -450,12 +450,14 @@ decisions:
       digest; serve refuses a package that is not the active one, so adding,
       removing, or changing a hook takes documentsctl apply before restart.
       A destination's binding in the runtime configuration does not change
-      the package, but every pending or leased delivery pins the binding it
-      was captured under, and startup refuses while one remains whose
-      binding is gone. The binding identity covers the destination id, URL,
-      current HMAC key reference, timeout, attempt budget, and any selected
-      private plaintext transport and configured private ranges. To change
-      those inputs, bind a new destination id, point the hook at it, and apply
+      the package, but every pending or leased delivery is pinned to the
+      recipient it was captured for. When that recipient is gone, startup
+      serves and reports the delivery, and the worker leaves it blocked until
+      the recipient is configured again or its payload retention ends. The
+      recipient is the destination id, URL, current HMAC key reference, and
+      any selected private plaintext transport and configured private ranges.
+      A changed timeout or attempt budget applies to later captures. To change
+      the recipient, bind a new destination id, point the hook at it, and apply
       while the old entry stays until its deliveries drain or expire. No command
       abandons pending deliveries. The delivery tables are created by the embedded
       schema apply installs, and the runtime role is granted them with the
@@ -466,7 +468,7 @@ decisions:
     evidence:
       - {path: crates/registry-documents/tests/postgres_hooks.rs, name: a_split_runtime_role_captures_and_delivers_under_its_own_grants}
       - {path: crates/registry-documents/tests/postgres_hooks.rs, name: delivery_sends_the_signed_envelope_and_refuses_a_returned_proposal}
-      - {path: crates/registry-documents/tests/postgres_hooks.rs, name: a_destination_changed_under_a_pending_delivery_refuses_startup_until_it_drains}
+      - {path: crates/registry-documents/tests/postgres_hooks.rs, name: a_destination_changed_under_a_pending_delivery_is_blocked_and_startup_serves}
   - id: DOCUMENTS-DEC-32
     subject: Event data schemas are closed and require no member
     decision: >-
@@ -598,11 +600,11 @@ decisions:
       Deliveries are captured with operator replay allowed, so a dead letter
       keeps its payload until the hook payload retention ends and an
       operator may replay or discard it. Like a pending delivery, such a dead
-      letter pins its destination binding: a runtime whose configuration no
-      longer holds that binding refuses to start until the operator discards
-      it or its payload retention ends.
+      letter is pinned to its recipient: while the configuration no longer
+      holds that recipient, startup reports the dead letter, a replay is
+      refused, and a discard still ends it.
     evidence:
-      - {path: crates/registry-documents/tests/postgres_hooks.rs, name: a_destination_changed_under_a_pending_delivery_refuses_startup_until_it_drains}
+      - {path: crates/registry-documents/tests/postgres_hooks.rs, name: a_destination_changed_under_a_pending_delivery_is_blocked_and_startup_serves}
       - {path: crates/registry-documents/tests/postgres_hooks.rs, name: a_posture_transition_updates_hook_response_policy_with_the_database_fence_intact}
   - id: DOCUMENTS-DEC-43
     subject: >-

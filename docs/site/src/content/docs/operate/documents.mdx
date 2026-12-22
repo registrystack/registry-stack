@@ -894,12 +894,22 @@ restart.
 
 ### Move a hook
 
-Retained deliveries (pending, leased, or dead-lettered with payload still held) pin their captured
-destination binding (`destinationId`, URL, current HMAC key ref, timeout, attempt budget,
-`private-network-plaintext`, and `allowedPrivateCidrs`). If a retained delivery's binding changes
-or disappears, `documents serve` exits with status 1 at startup.
+A retained delivery (pending, leased, or dead-lettered with its payload still held) is pinned to the
+recipient it was captured for: `destinationId`, URL, current HMAC key ref,
+`private-network-plaintext`, and `allowedPrivateCidrs`. If you change one of these in place or remove
+the entry, `documents serve` starts, but those deliveries are blocked. A blocked delivery stays
+pending, spends no attempt, and is sent nowhere. Startup logs one warning for each blocked binding
+with `error_code` `hooks.delivery.retained_blocked`, the reason `destination-binding-refused`, the
+destination ID, and the counts. The operator API and `documentsctl hook list` show a blocked delivery
+as `pending`, without the reason.
 
-To change any of those fields:
+To release blocked deliveries, restore the old entry and restart. Otherwise they expire after
+`retention.hookPayloadRetentionDays`. While the old entry is missing, replaying one of its
+dead-lettered deliveries returns `503`. Discarding it still works.
+
+A changed timeout or attempt count applies to new events only and blocks nothing.
+
+To change the recipient without blocking anything:
 
 1. Add a new entry under a new ID in `destinations.hooks`, keeping the old entry untouched. Review
    any `platform.posture.destination-private-plaintext` report from `documentsctl check` (with
@@ -913,11 +923,13 @@ To change any of those fields:
 4. Replay or discard each dead-lettered delivery under the old ID (see
    [Replay or discard an item](#replay-or-discard-an-item)), or wait for
    `retention.hookPayloadRetentionDays` to expire.
-5. Remove the old entry once no retained delivery remains and restart.
+5. Remove the old entry once no retained delivery remains and restart. The startup log then has no
+   `hooks.delivery.retained_blocked` warning.
 
 {/* Evidence: products/documents/contracts/recorded-decisions.yaml, DOCUMENTS-DEC-31,
     DOCUMENTS-DEC-42; crates/registry-platform-hooks/src/delivery/service.rs,
-    verify_retained_bindings; crates/registry-platform-hooks/src/delivery/url_binding.rs;
+    blocked_destinations; crates/registry-platform-hooks/src/delivery/binding.rs, BlockedDeliveries;
+    crates/registry-platform-hooks/src/delivery/url_binding.rs;
     crates/registry-documents/src/config.rs,
     private_hook_settings_have_positioned_offline_diagnostics;
     crates/registry-documents/tests/postgres_hooks.rs;
