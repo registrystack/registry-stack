@@ -1075,11 +1075,29 @@ fn run(root: &Path) -> Result<()> {
         "configured sign-in provider's ID token refused after the refusals",
     )?;
     println!("PASS Gate0.external-sign-in-issuer-key-and-audience");
-    // The connection does not bind the provider to one exchange client.
+    // The provider's own ID token, addressed to ThunderID instead of the
+    // connection's trusted audience.
+    let (status, response) = exchange(
+        &client_key,
+        CLIENT,
+        &signed(
+            &sign_in_key,
+            "sign-in-provider",
+            &id_token_claims(&provider, &issuer),
+        )?,
+    )?;
+    check(
+        status == 200 && verified(token(&response)?, &jwks)?["sub"] == "synthetic-person",
+        "ID token whose audience is ThunderID itself refused",
+    )?;
+    println!("PASS Gate0.external-sign-in-audience-of-the-issuer-itself");
+    // This connection names no client, and a second registered client can
+    // exchange the same ID token.
     let (status, response) = exchange(&second_key, SECOND_CLIENT, &configured)?;
     check(
         status == 200 && verified(token(&response)?, &jwks)?["client_id"] == SECOND_CLIENT,
-        "the pinned issuer's client binding changed; update the Session security page",
+        "a second registered client could not exchange the ID token, although this \
+         connection names no client; update the Session security page",
     )?;
     println!("PASS Gate0.external-sign-in-has-no-client-binding (documented limit)");
 
