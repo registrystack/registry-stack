@@ -2985,133 +2985,531 @@ async fn proposal_apply_refuses_retired_or_missing_evaluation_contract() {
 
 const RETIRED_CONTRACT_DETAIL: &str = "This submission was made before an upgrade that changed how guards are checked, so it can no longer be applied. File a new Proposal.";
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn proposal_apply_refuses_legacy_pre_3522_snapshot_with_410() {
-    for (label, mutate_evidence_only) in [("legacy-guard", false), ("legacy-evidence", true)] {
-        let fixture = client_http::ClientFixture::start(
-            registry(&["name", "status", "capacity", "jurisdiction"]),
-            claims(),
+/// Proposal rows and target Records exactly as released v0.60.0 code stored
+/// them. The README beside them says how they were made.
+const V060_SUBMISSIONS: [&str; 2] = [
+    include_str!("fixtures/v0.60.0-proposal-submissions/guarded.json"),
+    include_str!("fixtures/v0.60.0-proposal-submissions/rejected.json"),
+];
+/// The same project without `commitGuards`, applied by hand and by the worker.
+const V060_UNCONDITIONAL: [&str; 2] = [
+    include_str!("fixtures/v0.60.0-proposal-submissions/unconditional.json"),
+    include_str!("fixtures/v0.60.0-proposal-submissions/automatic-unconditional.json"),
+];
+const V060_AUTOMATIC: &str =
+    include_str!("fixtures/v0.60.0-proposal-submissions/automatic-evidence.json");
+
+/// Put stored v0.60.0 rows in the fixture database, as an upgrade leaves them.
+/// Only the owner is replaced, with the reference this fixture's caller has:
+/// each installation derives it from its own key.
+async fn restore_v060(fixture: &client_http::ClientFixture, stored: &str, owner: &str) {
+    let mut stored: Value = serde_json::from_str(stored).unwrap();
+    for state in stored["proposals"]["registry_proposal_state"]
+        .as_array_mut()
+        .unwrap()
+    {
+        state["owner_reference"] = json!(owner);
+    }
+    let physical = &fixture.registry.entities()["target"].physical_table;
+    // A result names the revision it wrote. The journal row's content is not
+    // read, so the fixture leaves it out, as an erasure does.
+    fixture
+        .database
+        .admin
+        .execute(
+            "INSERT INTO registry_internal.registry_revisions
+                 (entity_id,record_id,record_reference,record_revision,record_lifecycle,
+                  package_revision,operation_id,mutation_kind,principal_reference,
+                  request_reference,erased_at)
+             SELECT r.target_entity_id,r.target_record_id,'v060',r.target_revision,'active',
+                    'v060','proposals.correct-name.apply','patch','v060','v060',now()
+               FROM jsonb_populate_recordset(
+                    NULL::registry_internal.registry_proposal_results,$1) r",
+            &[&stored["proposals"]["registry_proposal_results"]],
         )
-        .await;
-        let (draft, record_id) =
-            draft(&fixture, "open", 10, &format!("legacy-draft-{label}")).await;
-        let submitted = submit(&fixture, &draft, &format!("legacy-submit-{label}"))
-            .await
-            .unwrap();
-        let proposal_id = uuid::Uuid::parse_str(submitted.id()).unwrap();
-        let row = fixture
-            .database
-            .admin
-            .query_one(
-                "SELECT snapshot, effect_digest FROM registry_internal.registry_proposal_submissions \
-                  WHERE proposal_id=$1",
-                &[&proposal_id],
-            )
-            .await
-            .unwrap();
-        let mut snapshot: Value = row.get(0);
-        let digest_str: String = row.get(1);
-        snapshot
-            .as_object_mut()
-            .expect("snapshot is object")
-            .remove("evaluationContract");
-        if mutate_evidence_only {
-            snapshot["applicationPreconditions"]["evidence"] = json!([{
-                "capability": "verify",
-                "subjects": {},
-                "requires": [{ "field": "status", "equals": "open" }]
-            }]);
-        } else {
-            snapshot["applicationPreconditions"]["contract"][0] = json!({
-                "input": "target",
-                "recordType": "target",
-                "revisionUnchanged": false,
-                "reason": "target-not-open",
-                "field": "status",
-                "equals": "open",
-                "currentDate": "on-or-after"
-            });
-            snapshot["applicationPreconditions"]["evidence"] = json!([{
-                "capability": "verify",
-                "subjects": {},
-                "requires": [{ "field": "status", "equals": "open" }]
-            }]);
-        }
+        .await
+        .unwrap();
+    let mut rows = vec![(
+        format!("registry_data.\"{physical}\""),
+        stored["records"].take(),
+    )];
+    for table in [
+        "registry_proposal_state",
+        "registry_proposal_submissions",
+        "registry_proposal_targets",
+        "registry_proposal_applications",
+        "registry_proposal_results",
+        "registry_proposal_application_jobs",
+        "registry_proposal_review_submissions",
+        "registry_proposal_review_results",
+    ] {
+        rows.push((
+            format!("registry_internal.{table}"),
+            stored["proposals"][table].take(),
+        ));
+    }
+    for (table, rows) in rows {
+        let Some(first) = rows.as_array().and_then(|rows| rows.first()) else {
+            continue;
+        };
+        let columns = first
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(|column| format!("\"{column}\""))
+            .collect::<Vec<_>>()
+            .join(",");
         fixture
             .database
             .admin
             .execute(
-                "UPDATE registry_internal.registry_proposal_submissions \
-                    SET snapshot=$2 WHERE proposal_id=$1",
-                &[&proposal_id, &snapshot],
+                &format!(
+                    "INSERT INTO {table} ({columns}) SELECT {columns} \
+                       FROM jsonb_populate_recordset(NULL::{table}, $1)"
+                ),
+                &[&rows],
+            )
+            .await
+            .unwrap_or_else(|error| panic!("{table}: {error:?}"));
+    }
+}
+
+/// Every stored row of the Proposals and their targets, to compare before and
+/// after a command.
+async fn stored_rows(fixture: &client_http::ClientFixture, id: &str) -> Value {
+    let physical = &fixture.registry.entities()["target"].physical_table;
+    fixture
+        .database
+        .admin
+        .query_one(
+            &format!(
+                "SELECT jsonb_build_object(
+                    'state',(SELECT to_jsonb(s) FROM registry_internal.registry_proposal_state s
+                              WHERE s.proposal_id=$1::text::uuid),
+                    'submission',(SELECT to_jsonb(s) FROM registry_internal.registry_proposal_submissions s
+                              WHERE s.proposal_id=$1::text::uuid),
+                    'applications',(SELECT count(*) FROM registry_internal.registry_proposal_applications a
+                              WHERE a.proposal_id=$1::text::uuid),
+                    'targets',(SELECT jsonb_agg(to_jsonb(r) ORDER BY r.record_id) FROM registry_data.\"{physical}\" r))"
+            ),
+            &[&id],
+        )
+        .await
+        .unwrap()
+        .get(0)
+}
+
+async fn get_json(base_url: &str, path: &str) -> (u16, Value) {
+    let response = registry_platform_httputil::reqwest_client()
+        .get(format!("{base_url}{path}"))
+        .query(&[("accessProfile", "clerk")])
+        .send()
+        .await
+        .unwrap();
+    (
+        response.status().as_u16(),
+        response.json().await.unwrap_or(Value::Null),
+    )
+}
+
+async fn owner_reference(fixture: &client_http::ClientFixture, id: &str) -> String {
+    fixture
+        .database
+        .admin
+        .query_one(
+            "SELECT owner_reference FROM registry_internal.registry_proposal_state
+              WHERE proposal_id=$1::text::uuid",
+            &[&id],
+        )
+        .await
+        .unwrap()
+        .get(0)
+}
+
+/// A command sent without the link, as a caller holding an older document can.
+async fn raw_command(
+    fixture: &client_http::ClientFixture,
+    document: &Value,
+    operation: &str,
+    body: &Value,
+    key: &str,
+) -> (u16, Value) {
+    let response = registry_platform_httputil::reqwest_client()
+        .post(format!(
+            "{}/v1/proposals/{}/{operation}",
+            fixture.http.base_url,
+            document["id"].as_str().unwrap()
+        ))
+        .query(&[("accessProfile", "clerk")])
+        .header("idempotency-key", key)
+        .header(
+            "if-match",
+            document["links"]["cancel"]["ifMatch"].as_str().unwrap(),
+        )
+        .json(body)
+        .send()
+        .await
+        .unwrap();
+    (response.status().as_u16(), response.json().await.unwrap())
+}
+
+fn assert_retired(status: u16, problem: &Value) {
+    assert_eq!(status, 410, "{problem}");
+    assert_eq!(
+        problem["code"], "proposal.evaluation-contract-retired",
+        "{problem}"
+    );
+    assert_eq!(problem["detail"], RETIRED_CONTRACT_DETAIL, "{problem}");
+}
+
+fn refused_job() -> (String, String) {
+    ("blocked".to_owned(), "application-refused".to_owned())
+}
+
+/// The state of the one automatic application job and why it last stopped.
+async fn automatic_job(fixture: &client_http::ClientFixture, id: &str) -> (String, String) {
+    let job = fixture
+        .database
+        .admin
+        .query_one(
+            "SELECT state,COALESCE(last_error_code,'')
+               FROM registry_internal.registry_proposal_application_jobs
+              WHERE proposal_id=$1::text::uuid",
+            &[&id],
+        )
+        .await
+        .unwrap();
+    (job.get(0), job.get(1))
+}
+
+/// The document offers neither Apply nor Retry, both answer `410` and change
+/// nothing, and Cancel works without rewriting the submission.
+async fn assert_only_cancel_works(fixture: &client_http::ClientFixture, id: &str) {
+    let base = fixture.http.base_url.trim_end_matches('/');
+    let path = format!("/v1/proposals/{id}");
+    let (_, document) = get_json(base, &path).await;
+    for name in ["apply", "retry"] {
+        assert_eq!(
+            document["links"][name]["availability"]["available"],
+            json!(false),
+            "{name}: {document}"
+        );
+    }
+    assert_eq!(
+        document["links"]["cancel"]["availability"]["available"],
+        json!(true)
+    );
+    let before = stored_rows(fixture, id).await;
+    let binding = json!({
+        "submissionVersion": document["submissionVersion"],
+        "effectDigest": document["effectDigest"],
+    });
+    for (operation, body) in [("apply", &binding), ("retry", &json!({}))] {
+        let (status, problem) = raw_command(
+            fixture,
+            &document,
+            operation,
+            body,
+            &format!("retired-{operation}"),
+        )
+        .await;
+        assert_retired(status, &problem);
+        assert_eq!(stored_rows(fixture, id).await, before, "{operation}");
+    }
+
+    let (status, cancelled) =
+        raw_command(fixture, &document, "cancel", &json!({}), "retired-cancel").await;
+    assert_eq!(status, 200, "{cancelled}");
+    assert_eq!(cancelled["state"], "cancelled", "{cancelled}");
+    let after = stored_rows(fixture, id).await;
+    assert_eq!(
+        after["submission"], before["submission"],
+        "a stored submission is evidence and is never rewritten"
+    );
+    assert_eq!(after["targets"], before["targets"]);
+}
+
+/// A submission v0.60.0 stored keeps its commit rules in a form this release
+/// does not evaluate. It stays readable in every state and can be cancelled,
+/// and nothing applies it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn stored_v060_submissions_stay_readable_and_cancellable_but_never_apply() {
+    let fixture = client_http::ClientFixture::start(
+        registry(&["name", "status", "capacity", "jurisdiction"]),
+        claims(),
+    )
+    .await;
+    let base = fixture.http.base_url.trim_end_matches('/').to_owned();
+    let (current, _) = draft(&fixture, "open", 10, "current-beside-retired").await;
+    let current = submit(&fixture, &current, "current-beside-retired-submit")
+        .await
+        .unwrap();
+    let owner = owner_reference(&fixture, current.id()).await;
+    for stored in V060_SUBMISSIONS {
+        restore_v060(&fixture, stored, &owner).await;
+    }
+
+    let (status, page) = get_json(&base, "/v1/proposals").await;
+    assert_eq!(status, 200, "{page}");
+    let mut listed = page["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|item| item["id"] != current.id())
+        .map(|item| {
+            (
+                item["state"].as_str().unwrap().to_owned(),
+                item["id"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect::<BTreeMap<_, _>>();
+    assert_eq!(page["items"].as_array().unwrap().len(), 5, "{page}");
+    assert_eq!(
+        listed.keys().collect::<Vec<_>>(),
+        ["applied", "cancelled", "rejected", "submitted"],
+        "{page}"
+    );
+    for (state, id) in &listed {
+        let (status, document) = get_json(&base, &format!("/v1/proposals/{id}")).await;
+        assert_eq!(status, 200, "{state}: {document}");
+        assert_eq!(document["state"], json!(state), "{document}");
+        assert_eq!(document["input"]["value"], "After", "{document}");
+        match state.as_str() {
+            "rejected" => {
+                assert_eq!(document["decision"]["status"], "rejected", "{document}");
+                assert_eq!(
+                    document["decision"]["publicReason"], "Public reason canary",
+                    "{document}"
+                );
+            }
+            "applied" => assert_eq!(
+                document["applicationStatus"]["state"], "applied",
+                "{document}"
+            ),
+            _ => {}
+        }
+        // Nothing in the document says what the unread rules compared.
+        assert!(!document.to_string().contains("below-minimum"));
+    }
+
+    let id = listed.remove("submitted").unwrap();
+    assert_only_cancel_works(&fixture, &id).await;
+    fixture.finish().await;
+}
+
+/// The operator closes a stored v0.60.0 submission that activation blocked.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_operator_cancels_a_blocked_v060_submission() {
+    use registry_breg::proposal_retention::ProposalRetentionOperatorService;
+    use registry_breg::review_recovery::{
+        ProposalCancellationScope, ReviewRecoveryOperatorService,
+    };
+
+    let fixture = client_http::ClientFixture::start(
+        registry(&["name", "status", "capacity", "jurisdiction"]),
+        claims(),
+    )
+    .await;
+    let (own, _) = draft(&fixture, "open", 10, "operator-owner").await;
+    let owner = owner_reference(&fixture, own.id()).await;
+    restore_v060(&fixture, V060_SUBMISSIONS[0], &owner).await;
+    let id: uuid::Uuid = fixture
+        .database
+        .admin
+        .query_one(
+            "UPDATE registry_internal.registry_proposal_state
+                SET blocked_reason='package-changed'
+              WHERE state='submitted' RETURNING proposal_id",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let before = stored_rows(&fixture, &id.to_string()).await;
+    let registry = fixture.registry.as_ref();
+    let service = ProposalRetentionOperatorService::new_for_test(
+        registry.clone(),
+        fixture.identity.clone(),
+        registry_breg::postgres::ExpectedManagedCatalog::compiled(registry),
+        registry_breg::postgres::RegistryLockKey::derive(registry.registry_id()).unwrap(),
+        fixture.database.migration_config.clone(),
+        fixture.database.migration_role.clone(),
+        fixture.database.runtime_role.clone(),
+        fixture.database.activation_audit(),
+    );
+    let cancelled = ReviewRecoveryOperatorService::over_retention_service_for_test(service)
+        .cancel_proposal(ProposalCancellationScope {
+            action_id: "correct-name",
+            proposal_id: id,
+            operator_reference: "case-1",
+        })
+        .await
+        .unwrap();
+    assert_eq!(cancelled.state, "cancelled");
+    let after = stored_rows(&fixture, &id.to_string()).await;
+    assert_eq!(after["state"]["state"], "cancelled");
+    assert_eq!(after["submission"], before["submission"]);
+    assert_eq!(after["targets"], before["targets"]);
+    fixture.finish().await;
+}
+
+/// Reading a retired submission needs the same authority over its target as
+/// reading any other.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_v060_submission_stays_concealed_outside_the_callers_boundary() {
+    let mut source = guard_project(&["name", "status", "capacity", "jurisdiction"], None);
+    let grant = &mut source["accessProfiles"]["clerk"]["permissions"]["proposals"][0];
+    grant["readableInputs"] = json!(["target"]);
+    grant["operations"] = json!(["get", "list", "submit", "cancel", "apply"]);
+    let fixture = client_http::ClientFixture::start(compile_source(source), claims()).await;
+    let base = fixture.http.base_url.trim_end_matches('/').to_owned();
+    let (own, _) = draft(&fixture, "open", 10, "concealed-owner").await;
+    let owner = owner_reference(&fixture, own.id()).await;
+    restore_v060(&fixture, V060_SUBMISSIONS[0], &owner).await;
+    let ids = fixture
+        .database
+        .admin
+        .query(
+            "SELECT proposal_id::text FROM registry_internal.registry_proposal_submissions",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| row.get::<_, String>(0))
+        .collect::<Vec<_>>();
+    assert_eq!(ids.len(), 3);
+    // An input the profile may not read is left out of Get.
+    for id in &ids {
+        let (status, document) = get_json(&base, &format!("/v1/proposals/{id}")).await;
+        assert_eq!(status, 200, "{document}");
+        assert_eq!(
+            document["input"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .collect::<Vec<_>>(),
+            ["target"],
+            "{document}"
+        );
+    }
+    let entity = &fixture.registry.entities()["target"];
+    fixture
+        .database
+        .admin
+        .execute(
+            &format!(
+                "UPDATE registry_data.\"{}\" SET \"{}\"='zone-b'",
+                entity.physical_table, entity.fields["jurisdiction"].physical_name
+            ),
+            &[],
+        )
+        .await
+        .unwrap();
+    let absent = get_json(&base, "/v1/proposals/00000000-0000-4000-8000-000000000000").await;
+    assert_eq!(absent.0, 404);
+    for id in &ids {
+        let mut answer = get_json(&base, &format!("/v1/proposals/{id}")).await;
+        // The trace is fresh for every request.
+        for value in [&mut answer.1] {
+            value.as_object_mut().unwrap().remove("traceId");
+        }
+        let mut expected = absent.clone();
+        expected.1.as_object_mut().unwrap().remove("traceId");
+        assert_eq!(answer, expected);
+    }
+    let (status, page) = get_json(&base, "/v1/proposals").await;
+    assert_eq!((status, &page["items"]), (200, &json!([])), "{page}");
+    fixture.finish().await;
+}
+
+/// The automatic worker refuses a retired submission without asking Evidence
+/// for anything, and goes on to the next job.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_automatic_worker_refuses_a_v060_submission_and_keeps_working() {
+    use proposal_commit_evidence::ProposalCommitEvidenceHarness;
+
+    let (harness, current, _) =
+        ProposalCommitEvidenceHarness::start_automatic_submitted("beside-retired").await;
+    let owner = owner_reference(&harness.fixture, current.id()).await;
+    restore_v060(&harness.fixture, V060_AUTOMATIC, &owner).await;
+    let id: String = harness
+        .fixture
+        .database
+        .admin
+        .query_one(
+            "UPDATE registry_internal.registry_proposal_application_jobs
+                SET next_attempt_at=transaction_timestamp()-interval '1 day'
+              WHERE proposal_id<>$1::text::uuid RETURNING proposal_id::text",
+            &[&current.id()],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let before = stored_rows(&harness.fixture, &id).await;
+    assert!(
+        before["submission"]["snapshot"]["applicationPreconditions"]["evidence"][0]["requires"]
+            .is_array()
+    );
+
+    assert!(harness.run_automatic_once().await);
+    assert_eq!(harness.provider.calls(), 0);
+    assert_eq!(stored_rows(&harness.fixture, &id).await, before);
+    assert_eq!(automatic_job(&harness.fixture, &id).await, refused_job());
+
+    assert!(harness.run_automatic_once().await);
+    assert_eq!(harness.provider.calls(), 1);
+    assert_eq!(harness.application_count(current.id()).await, 1);
+    harness.fixture.finish().await;
+}
+
+/// A v0.60.0 submission that froze no commit rule has nothing unread, but its
+/// fields were still checked under the old contract. It is refused like the
+/// others, applied by hand or by the worker.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_v060_submission_without_commit_rules_never_applies() {
+    for (automatic, stored) in [false, true].into_iter().zip(V060_UNCONDITIONAL) {
+        let mut source = guard_project(&["name", "status", "capacity", "jurisdiction"], None);
+        let action = source["actions"]["correct-name"].as_object_mut().unwrap();
+        action.remove("commitGuards");
+        if automatic {
+            action["execution"]["proposal"]["application"] =
+                json!({"mode":"automatic","maximumAttempts":3});
+        }
+        let fixture = client_http::ClientFixture::start(compile_source(source), claims()).await;
+        let base = fixture.http.base_url.trim_end_matches('/').to_owned();
+        let (own, _) = draft(&fixture, "open", 10, "unconditional-owner").await;
+        let owner = owner_reference(&fixture, own.id()).await;
+        restore_v060(&fixture, stored, &owner).await;
+        let row = fixture
+            .database
+            .admin
+            .query_one(
+                "SELECT proposal_id::text,snapshot
+                   FROM registry_internal.registry_proposal_submissions",
+                &[],
             )
             .await
             .unwrap();
+        let id: String = row.get(0);
+        let snapshot: Value = row.get(1);
+        assert!(snapshot.get("applicationPreconditions").is_none());
+        assert!(snapshot.get("evaluationContract").is_none());
 
-        let (status, problem) = raw_transition(
-            &fixture,
-            &submitted,
-            "apply",
-            json!({
-                "submissionVersion": submitted.submission_version(),
-                "effectDigest": digest_str,
-            }),
-            &format!("legacy-apply-{label}"),
-        )
-        .await;
-        assert_eq!(status, 410, "{label}: {problem}");
-        assert_eq!(
-            problem["code"].as_str(),
-            Some("proposal.evaluation-contract-retired"),
-            "{label}: {problem}"
-        );
-        assert_eq!(
-            problem["detail"].as_str(),
-            Some(RETIRED_CONTRACT_DETAIL),
-            "{label}: {problem}"
-        );
-
-        // The retired submission cannot be cancelled either, so the detail
-        // must not send the caller back to it.
-        let (status, problem) = raw_transition(
-            &fixture,
-            &submitted,
-            "cancel",
-            json!({}),
-            &format!("legacy-cancel-{label}"),
-        )
-        .await;
-        assert_eq!(status, 410, "{label}: {problem}");
-        assert_eq!(
-            problem["detail"].as_str(),
-            Some(RETIRED_CONTRACT_DETAIL),
-            "{label}: {problem}"
-        );
-
-        // A new Proposal for the same target works while the retired one is open.
-        let client = &fixture.http.client;
-        let metadata = client.registry_contract(Some("clerk")).await.unwrap();
-        let action = metadata
-            .value
-            .select_action("correct-name", "clerk")
-            .unwrap();
-        let input = BRegActionInvocationRequest::new(
-            &action,
-            map(json!({"target":record_id,"value":"Again","minimum":5})),
-            None,
-        )
-        .unwrap();
-        let replacement = client
-            .start_proposal(&action, &input, &key(&format!("legacy-again-{label}")))
-            .await
-            .unwrap()
-            .value;
-        let replacement = submit(&fixture, &replacement, &format!("legacy-resubmit-{label}"))
-            .await
-            .unwrap();
-        apply(&fixture, &replacement, &format!("legacy-reapply-{label}"))
-            .await
-            .unwrap();
+        let (status, page) = get_json(&base, "/v1/proposals").await;
+        assert_eq!(status, 200, "{page}");
+        assert_eq!(page["items"].as_array().unwrap().len(), 2, "{page}");
+        let before = stored_rows(&fixture, &id).await;
+        if automatic {
+            assert!(fixture
+                .mutations
+                .run_automatic_proposal_once_for_test()
+                .await
+                .unwrap());
+            assert_eq!(stored_rows(&fixture, &id).await, before);
+            assert_eq!(automatic_job(&fixture, &id).await, refused_job());
+        }
+        assert_only_cancel_works(&fixture, &id).await;
         fixture.finish().await;
     }
 }

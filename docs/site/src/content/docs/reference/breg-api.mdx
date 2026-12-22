@@ -278,7 +278,7 @@ Batch review-context reads preserve input order with `status: visible` or `statu
 Every transition and file mutation requires `If-Match` carrying the Proposal `ETag` (`428 precondition.required` if missing), which binds the caller's profile, principal, purpose, target scope, and Proposal revision.
 Refetch the Proposal after every transition and follow only promoted links.
 
-- **Exact submission (`GET /v1/proposals/{proposal_id}/submissions/{submission_version}`):** returns `effectDigest`, `review`, `decision`, `application`, and attested `submitGuards` (until erased). Answers `410 proposal.submission-expired` once its result window expires with no application receipt, and `410 proposal.evaluation-contract-retired` when the submission lacks the current evaluation contract.
+- **Exact submission (`GET /v1/proposals/{proposal_id}/submissions/{submission_version}`):** returns `effectDigest`, `review`, `decision`, `application`, and attested `submitGuards` (until erased). Answers `410 proposal.submission-expired` once its result window expires with no application receipt.
 - **Proposal asks (`POST /v1/proposals/{proposal_id}/asks/{ask_id}/answer`):** requires `answer` authority, `If-Match`, `Idempotency-Key`, and JSON with optional `text`, `additions`, and `formEntries` matching the ask's wants. Human review context includes answers in `context.asks`, and cited files download via `reviewAskId` with `submissionVersion`, `effectDigest`, and `contextSchemaDigest`. Institutional task-grant context omits asks.
 
 ### Proposal attachments

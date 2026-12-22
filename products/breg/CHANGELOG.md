@@ -118,10 +118,9 @@
     <field> ne null` to keep the old result.
 - BREAKING: a Proposal submitted before the upgrade cannot be applied and
   answers `410 proposal.evaluation-contract-retired`. Apply or cancel every
-  submitted Proposal before you upgrade. A submission that froze Action guards
-  or Evidence requirements in the old form also refuses revise and cancel
-  after the upgrade. Confirm with `GET /v1/proposals` that none is left in
-  `submitted`.
+  submitted Proposal before you upgrade, and confirm with `GET /v1/proposals`
+  that none is left in `submitted`. One that is left stays readable and can
+  still be cancelled.
 
 - BREAKING: BReg no longer accepts WebAssembly Action Plans, Record or
   Proposal hooks, `.wasm` assets or `wasmExecution`. The handler SDK and the

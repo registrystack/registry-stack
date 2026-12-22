@@ -1,0 +1,267 @@
+{
+  "proposals": {
+    "registry_proposal_application_jobs": [
+      {
+        "action_href": null,
+        "action_id": "correct-name",
+        "action_if_match": null,
+        "application_id": null,
+        "attempt_count": 0,
+        "claim_token": null,
+        "created_at": "2026-12-22T07:10:41.713532+00:00",
+        "executor": "builtin",
+        "job_id": "b6f11faf-6374-4630-9033-f8a691f2c3dc",
+        "last_error_code": null,
+        "maximum_attempts": 2,
+        "next_attempt_at": "2026-12-22T07:10:41.713532+00:00",
+        "proposal_digest": "sha256:04d69183ff26bbeeb8e092149362fe12406534e4cad49325bc125874e79a1491",
+        "proposal_id": "2c074b8d-d542-4eb6-ada9-86debcb94b40",
+        "receipt_recovered": false,
+        "result_id": null,
+        "state": "queued",
+        "submission_version": 1,
+        "system_grant_revision": "sha256:34c17660d7513d404f6e0fa8489a43de5ad81dbf96ba925509735fed7c2456c2",
+        "updated_at": "2026-12-22T07:10:41.713532+00:00"
+      }
+    ],
+    "registry_proposal_applications": [],
+    "registry_proposal_results": [],
+    "registry_proposal_state": [
+      {
+        "acting_for_party": null,
+        "action_id": "correct-name",
+        "action_revision": "sha256:133b69d2f09e99908c22190104bff79889a3a6ec7801636c769cf14b82454ba1",
+        "action_title": null,
+        "blocked_reason": null,
+        "created_at": "2026-12-22T07:10:41.16818+00:00",
+        "detail_erased_at": null,
+        "input": {
+          "target": "47ea4a27-5958-441b-b5d6-ee214fec57d6",
+          "value": "After"
+        },
+        "input_targets": [
+          [
+            "target",
+            "47ea4a27-5958-441b-b5d6-ee214fec57d6"
+          ]
+        ],
+        "official_read_position": 0,
+        "owner_reference": "sha256:001da5c76cbb53bf24c4ead8d4c92b2782dcbab15aa26395ce9fcf6cfe95fce1",
+        "party_read_position": 0,
+        "party_refusal_binding": null,
+        "party_scope": null,
+        "proposal_id": "2c074b8d-d542-4eb6-ada9-86debcb94b40",
+        "state": "submitted",
+        "subject_reference": null,
+        "submission_version": 1,
+        "updated_at": "2026-12-22T07:10:41.713532+00:00",
+        "workflow_revision": 2
+      }
+    ],
+    "registry_proposal_submissions": [
+      {
+        "action_id": "correct-name",
+        "contract_fingerprint": "sha256:133b69d2f09e99908c22190104bff79889a3a6ec7801636c769cf14b82454ba1",
+        "created_at": "2026-12-22T07:10:41.713532+00:00",
+        "effect_digest": "sha256:04d69183ff26bbeeb8e092149362fe12406534e4cad49325bc125874e79a1491",
+        "erased_at": null,
+        "input_revision": 1,
+        "proposal_id": "2c074b8d-d542-4eb6-ada9-86debcb94b40",
+        "snapshot": {
+          "applicationPolicy": {
+            "maximumAttempts": 2,
+            "mode": "automatic"
+          },
+          "applicationPreconditions": {
+            "contract": [],
+            "evidence": [
+              {
+                "capability": {
+                  "assuranceProfile": "local",
+                  "audience": "urn:example:landholding",
+                  "contractFingerprint": "sha256:e4ad52cde10a0d220b53fdcb3a2135093e110db65f5ac381f18892c032bb3b92",
+                  "definition": {
+                    "concepts": [
+                      {
+                        "concept": "urn:example:farmer:active",
+                        "form": {
+                          "type": "boolean"
+                        },
+                        "handle": "active",
+                        "required": true
+                      }
+                    ],
+                    "configurationRevision": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+                    "evidenceType": "urn:example:farmer:status-evidence",
+                    "handle": "farmer-status",
+                    "kind": "information-requirement",
+                    "purpose": "land-registration",
+                    "referenceFrameworks": [
+                      "urn:example:farmer:framework"
+                    ],
+                    "requirement": "urn:example:farmer:status-v1",
+                    "responseFormats": [
+                      "signed-jws"
+                    ],
+                    "subjects": [
+                      {
+                        "cardinality": "one",
+                        "role": "farmer",
+                        "selector": {
+                          "fields": [
+                            {
+                              "maximumBytes": 77,
+                              "minimumBytes": 3,
+                              "name": "farmer-number",
+                              "type": "string"
+                            }
+                          ],
+                          "maximumAggregateBytes": 128,
+                          "profile": "farmer-number-v1",
+                          "valueOrigin": "request"
+                        }
+                      }
+                    ]
+                  },
+                  "id": "farmer-status",
+                  "issuedBy": "urn:example:farmer-authority",
+                  "maximumObservationAgeSeconds": 60,
+                  "outputs": [
+                    "active"
+                  ],
+                  "providedBy": "urn:example:farmer-registry",
+                  "provider": "farmer-registry",
+                  "subjectResolution": "trusted-provider-exact-selector"
+                },
+                "requires": [
+                  {
+                    "expected": {
+                      "kind": "literal",
+                      "value": true
+                    },
+                    "output": "active"
+                  }
+                ],
+                "subjects": {
+                  "farmer": {
+                    "profile": "farmer-number-v1",
+                    "selectors": {
+                      "farmer-number": {
+                        "field": "farmer-number",
+                        "input": "target",
+                        "type": "target-field"
+                      }
+                    }
+                  }
+                }
+              }
+            ],
+            "inputValues": {
+              "target": "47ea4a27-5958-441b-b5d6-ee214fec57d6",
+              "value": "After"
+            },
+            "targets": [
+              {
+                "entityId": "target",
+                "expectedRevision": 1,
+                "id": "target",
+                "recordId": "47ea4a27-5958-441b-b5d6-ee214fec57d6",
+                "values": {
+                  "farmer-number": "FR-12345"
+                }
+              }
+            ]
+          },
+          "combinedSnapshotBytes": 2117,
+          "contractFingerprint": "sha256:133b69d2f09e99908c22190104bff79889a3a6ec7801636c769cf14b82454ba1",
+          "effectDigest": "sha256:04d69183ff26bbeeb8e092149362fe12406534e4cad49325bc125874e79a1491",
+          "effects": [
+            {
+              "fieldChanges": [
+                {
+                  "after": {
+                    "kind": "present",
+                    "value": "After"
+                  },
+                  "before": {
+                    "kind": "present",
+                    "value": "Before"
+                  },
+                  "field": "name"
+                }
+              ],
+              "id": "name",
+              "operation": "patch",
+              "target": {
+                "base_revision": 1,
+                "entity_id": "target",
+                "kind": "existing",
+                "record_id": "47ea4a27-5958-441b-b5d6-ee214fec57d6"
+              }
+            }
+          ],
+          "inputRevision": 1,
+          "inputTargets": [
+            {
+              "recordId": "47ea4a27-5958-441b-b5d6-ee214fec57d6",
+              "recordType": "target"
+            }
+          ],
+          "inputs": {
+            "target": "47ea4a27-5958-441b-b5d6-ee214fec57d6",
+            "value": "After"
+          },
+          "originatingPackage": "14ef6154-0185-432c-8aa0-d4102f9accea",
+          "planningBinding": {
+            "abiIdentifier": "registry.action-plan/v1",
+            "kind": "declarative"
+          },
+          "reviewRequirement": {
+            "type": "none"
+          },
+          "submissionVersion": 1,
+          "submittedAt": "2026-12-22T07:10:41.782870+00:00",
+          "submittedBy": "hmac-sha256:2ae0dc68ae1ab81ff2152a18b4205cd5d926a77549b79ef8dcf7de34ce6e2b41",
+          "submittedProfile": "clerk",
+          "systemGrantRevision": "sha256:34c17660d7513d404f6e0fa8489a43de5ad81dbf96ba925509735fed7c2456c2"
+        },
+        "submission_version": 1
+      }
+    ],
+    "registry_proposal_targets": [
+      {
+        "action_id": "correct-name",
+        "after_snapshot": {
+          "farmer-number": "FR-12345",
+          "jurisdiction": "zone-a",
+          "name": "After"
+        },
+        "base_snapshot": {
+          "farmer-number": "FR-12345",
+          "jurisdiction": "zone-a",
+          "name": "Before"
+        },
+        "erased_at": null,
+        "expected_revision": 1,
+        "operation": "patch",
+        "proposal_id": "2c074b8d-d542-4eb6-ada9-86debcb94b40",
+        "submission_version": 1,
+        "target_entity_id": "target",
+        "target_record_id": "47ea4a27-5958-441b-b5d6-ee214fec57d6"
+      }
+    ]
+  },
+  "records": [
+    {
+      "active_package_revision": "14ef6154-0185-432c-8aa0-d4102f9accea",
+      "breg_f_target_farmer_number_708eb0a1da07d920": "FR-12345",
+      "breg_f_target_jurisdiction_40970e4a489befab": "zone-a",
+      "breg_f_target_name_ec9be896a5b633c5": "Before",
+      "created_at": "2026-12-22T07:10:40.450524+00:00",
+      "record_id": "47ea4a27-5958-441b-b5d6-ee214fec57d6",
+      "record_lifecycle": "active",
+      "record_revision": 1,
+      "updated_at": "2026-12-22T07:10:40.450524+00:00"
+    }
+  ]
+}
