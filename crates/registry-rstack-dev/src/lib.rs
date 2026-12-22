@@ -1135,8 +1135,14 @@ fn emit(output: &mut dyn Write, report: &Value, machine: bool) -> std::io::Resul
             .flatten()
             .map(|(reason, count)| format!("{count} Proposal(s) {reason}"))
             .collect::<Vec<_>>();
-        if let Some(runs) = blocked["importRuns"].as_u64().filter(|runs| *runs > 0) {
-            reasons.push(format!("{runs} import run(s)"));
+        for (kind, label) in [
+            ("importRuns", "import run(s)"),
+            ("reviews", "review(s)"),
+            ("completionDeliveries", "completion delivery(s)"),
+        ] {
+            if let Some(count) = blocked[kind].as_u64().filter(|count| *count > 0) {
+                reasons.push(format!("{count} {label}"));
+            }
         }
         writeln!(
             output,
@@ -4803,6 +4809,9 @@ mod tests {
                 "blockedOpenWork": [{
                     "project": "breg", "blocked": 4,
                     "proposals": {"field-changed": 1, "shape-changed": 2}, "importRuns": 1
+                }, {
+                    "project": "casework", "blocked": 2,
+                    "reviews": 2, "completionDeliveries": 0
                 }],
                 "sinks": {
                     "mail-relay": {"type": "smtp", "smtp": "127.0.0.1:1025", "url": "http://127.0.0.1:8025"},
@@ -4821,6 +4830,12 @@ mod tests {
             text.contains(
                 "  breg blocked 4 open item(s) this change does not fit: \
                  1 Proposal(s) field-changed, 2 Proposal(s) shape-changed, 1 import run(s)\n"
+            ),
+            "{text}"
+        );
+        assert!(
+            text.contains(
+                "  casework blocked 2 open item(s) this change does not fit: 2 review(s)\n"
             ),
             "{text}"
         );
