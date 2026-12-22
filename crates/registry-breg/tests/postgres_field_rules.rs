@@ -3,7 +3,7 @@
 //! Live PostgreSQL 17 integration tests for conditional field rules
 //! (`requiredWhen` / `allowedWhen`, issue #3523).
 
-#![cfg(feature = "postgres-test")]
+#![cfg(all(feature = "postgres-test", feature = "tooling"))]
 
 #[path = "support/postgres_harness.rs"]
 #[allow(dead_code)]
@@ -29,9 +29,14 @@ use registry_breg::migration::{
     apply_verified_package, plan_verified_package, ActivationDeployment, ApplyPrecondition,
     ApplyRoles, ApplyTimeouts, ApplyVerifiedPackageRequest, FieldRuleImpact, MigrationError,
 };
+use registry_breg::migration_plan::{
+    MigrationRehearsalReceipt, ReviewedChangeCover, ReviewedMigrationDescriptor,
+    ReviewedMigrationFile, ReviewedMigrationRecovery, ReviewedMigrationSource,
+};
 use registry_breg::package::{
-    load_package, prepare_package, PackageBuildRequest, PackageLoadContext,
-    PackageMigrationPlanInput, PackageModuleSource, PackageSourceFile,
+    compiled_registry_change_set, load_package, prepare_package, CompiledRegistryChangeClass,
+    PackageBuildRequest, PackageLoadContext, PackageMigrationPlanInput, PackageModuleSource,
+    PackageSourceFile,
 };
 use registry_breg::postgres::{
     initialize_compiled_registry_state_for_test, install_compiled_schema,
@@ -1860,6 +1865,88 @@ impl AppliedRegistry {
         )
     }
 
+    /// A successor whose review names every change that needs one and runs no
+    /// step.
+    async fn reviewed_successor(
+        &self,
+        name: &str,
+        module: Vec<u8>,
+    ) -> registry_breg::package::VerifiedPackage {
+        let canonical = |value: &Value| {
+            registry_platform_canonical_json::canonicalize_json(value).expect("canonical JSON")
+        };
+        let candidate = {
+            let module = parse_module_yaml(&module).expect("module parses");
+            let project = parse_project_json(&migration_project_bytes(&module_digest(&module)))
+                .expect("project parses");
+            compile_project(&project, &[module], CompileProfile::Authoring)
+                .expect("project compiles")
+        };
+        let mut covers = compiled_registry_change_set(
+            self.initial.registry(),
+            &candidate,
+            &self.active.package_digest,
+        )
+        .changes
+        .iter()
+        .filter(|change| change.class != CompiledRegistryChangeClass::CompatibleAdditive)
+        .map(ReviewedChangeCover::from)
+        .collect::<Vec<_>>();
+        covers.sort();
+        assert!(!covers.is_empty(), "the edit needs a review");
+        let base = "modules/core/migrations/access-review";
+        let descriptor = ReviewedMigrationDescriptor {
+            id: "access-review".to_owned(),
+            change_class: CompiledRegistryChangeClass::AccessOrDisclosureChange,
+            covers,
+            open_work: Vec::new(),
+            recovery: ReviewedMigrationRecovery::ExactTargetResume,
+            history: None,
+            lock_timeout_ms: 10_000,
+            statement_timeout_ms: 60_000,
+            steps: Vec::new(),
+            pre_assertions: Vec::new(),
+            post_assertions: Vec::new(),
+            rehearsal_receipt_path: format!("{base}/rehearsal.json"),
+            backup_binding_path: None,
+        };
+        let descriptor_bytes = canonical(&serde_json::to_value(&descriptor).unwrap());
+        let fingerprint = module_fingerprint(&module).await;
+        let receipt = MigrationRehearsalReceipt {
+            prior_package_digest: self.active.package_digest.clone(),
+            prior_schema_fingerprint: self.active.schema_fingerprint.clone(),
+            plan_sha256: registry_platform_config::sha256_uri(&descriptor_bytes),
+            sql_sha256: Vec::new(),
+            assertion_sha256: Vec::new(),
+            fixture_inventory: Vec::new(),
+            postgres_major: 17,
+            row_assertions: Vec::new(),
+            final_schema_fingerprint: fingerprint.clone(),
+        };
+        build_package_in_dir(
+            &self.packages,
+            name,
+            Some(&self.active.package_digest),
+            fingerprint,
+            module,
+            PackageMigrationPlanInput::ReviewedSuccessor {
+                prior_registry: Box::new(self.initial.registry().clone()),
+                prior_schema_fingerprint: self.active.schema_fingerprint.clone(),
+                migrations: vec![ReviewedMigrationSource {
+                    module_id: "core".to_owned(),
+                    descriptor: ReviewedMigrationFile {
+                        path: format!("{base}/descriptor.json"),
+                        bytes: descriptor_bytes,
+                    },
+                    files: vec![ReviewedMigrationFile {
+                        path: descriptor.rehearsal_receipt_path,
+                        bytes: canonical(&serde_json::to_value(&receipt).unwrap()),
+                    }],
+                }],
+            },
+        )
+    }
+
     async fn planned_impacts(
         &self,
         package: &registry_breg::package::VerifiedPackage,
@@ -2225,6 +2312,54 @@ async fn plan_reads_every_field_the_package_adds_as_empty() {
         assert_eq!(impact.violation_filter, None, "{name}");
     }
 
+    registry.database.cleanup().await;
+}
+
+/// A review that names access or metadata changes runs nothing over the
+/// Records, so it does not stand in for the count.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn apply_counts_a_rule_that_arrives_with_a_review_of_access_alone() {
+    let registry = AppliedRegistry::start(edited_module(|_| {})).await;
+    let (app, pool) = registry.serve(&registry.initial, &registry.active);
+    let created = create_person(
+        &app,
+        "married",
+        json!({ "jurisdiction": "zone-a", "maritalStatus": "married" }),
+    )
+    .await;
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+    drop(app);
+    drop(pool);
+
+    let module = edited_module(|person| {
+        add_spouse_rule(
+            person,
+            "requiredWhen",
+            json!({ "field": "marital-status", "equals": "married" }),
+        );
+        person["accessProfiles"]["writer"]["filterableFields"] = json!(["marital-status"]);
+    });
+    let successor = registry.reviewed_successor("reviewed-access", module).await;
+    let plan = successor
+        .reviewed_migration_plan()
+        .expect("the package carries a reviewed migration");
+    assert!(plan
+        .migrations()
+        .iter()
+        .all(|migration| migration.steps.is_empty()));
+
+    assert_eq!(
+        only_impact(&registry.planned_impacts(&successor).await).violating_rows,
+        Some(1)
+    );
+    let before = registry.activation_state().await;
+    match registry.apply_successor(&successor).await {
+        Err(MigrationError::FieldRuleViolations(violations)) => {
+            assert_eq!(only_impact(&violations).violating_rows, Some(1));
+        }
+        other => panic!("expected MigrationError::FieldRuleViolations, got {other:?}"),
+    }
+    assert_eq!(registry.activation_state().await, before);
     registry.database.cleanup().await;
 }
 

@@ -1074,6 +1074,14 @@ impl ValidatedReviewedMigrationPlan {
             .collect()
     }
 
+    /// Whether the plan changes the database itself. A plan that only reviews
+    /// access or metadata changes runs no step.
+    pub(crate) fn runs_steps(&self) -> bool {
+        self.migrations
+            .iter()
+            .any(|migration| !migration.steps.is_empty())
+    }
+
     pub(crate) fn statement_count(&self) -> usize {
         self.migrations
             .iter()

@@ -2628,6 +2628,12 @@ async fn activate_inner(
         })
 }
 
+fn runs_reviewed_steps(package: &VerifiedPackage) -> bool {
+    package
+        .reviewed_migration_plan()
+        .is_some_and(ValidatedReviewedMigrationPlan::runs_steps)
+}
+
 /// Refuse the open Proposals and existing records activation cannot carry, and
 /// count what it does to the Proposals it lets through.
 async fn refuse_open_work_and_field_rules(
@@ -2639,10 +2645,8 @@ async fn refuse_open_work_and_field_rules(
     let open_proposals = guard_open_proposals_reading_targets(connection, request, current)
         .await
         .map_err(guard_refusal)?;
-    // A reviewed migration may bring the records in line itself.
-    if let Some(predecessor) =
-        predecessor.filter(|_| request.package.reviewed_migration_plan().is_none())
-    {
+    // The steps of a reviewed migration may bring the records in line.
+    if let Some(predecessor) = predecessor.filter(|_| !runs_reviewed_steps(request.package)) {
         let violations: Vec<FieldRuleImpact> =
             inspect_field_rule_impacts(connection, request, predecessor)
                 .await?
@@ -2915,8 +2919,8 @@ pub fn new_or_changed_field_rules(
 /// The columns one field rule reads from the predecessor table, as a `SELECT`
 /// list under the candidate's names. A field the package adds has no column
 /// yet and arrives empty in every stored Record, so it reads as NULL. `None`
-/// when a reviewed migration adds or converts one of the columns: only that
-/// migration decides what the rule will read there.
+/// when the package runs reviewed steps and one of the columns is new or
+/// converted: only those steps decide what the rule will read there.
 fn field_rule_projection(
     previous: &crate::model::CompiledEntity,
     candidate: &crate::model::CompiledEntity,
@@ -2954,7 +2958,7 @@ async fn inspect_field_rule_impacts(
     if entries.is_empty() {
         return Ok(Vec::new());
     }
-    let reviewed = request.package.reviewed_migration_plan().is_some();
+    let reviewed = runs_reviewed_steps(request.package);
     // What each rule reads from the predecessor table, or `None` when its rows
     // cannot be counted.
     let mut projections = Vec::with_capacity(entries.len());
