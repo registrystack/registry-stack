@@ -10,10 +10,52 @@ impl CaseworkService {
         token: &str,
         query: ReviewStaffingQuery,
     ) -> Result<ReviewTaskPage, ReviewRuntimeError> {
-        self.review_staffing_tasks_with_delegation(actor, source_profile, token, query, None, None)
-            .await
+        self.review_staffing_tasks_with_delegation(
+            actor,
+            source_profile,
+            token,
+            query,
+            None,
+            None,
+            false,
+        )
+        .await
     }
 
+    /// The first task of the due ordering whose review can continue. A claim on
+    /// a blocked review is refused, so offering one would hand the same task to
+    /// every reviewer. A list cursor never moves the answer.
+    pub async fn next_review_task(
+        &self,
+        actor: &ActorContext,
+        source_profile: Option<&str>,
+        token: &str,
+        query: ReviewStaffingQuery,
+    ) -> Result<Option<ReviewTask>, ReviewRuntimeError> {
+        let query = ReviewStaffingQuery {
+            sort: ReviewTaskSort::Due,
+            cursor: None,
+            limit: Some(1),
+            ownership: Some(query.ownership.unwrap_or(ReviewTaskOwnership::Unclaimed)),
+            ..query
+        };
+        Ok(self
+            .review_staffing_tasks_with_delegation(
+                actor,
+                source_profile,
+                token,
+                query,
+                None,
+                None,
+                true,
+            )
+            .await?
+            .items
+            .into_iter()
+            .next())
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn review_staffing_tasks_with_delegation(
         &self,
         actor: &ActorContext,
@@ -22,6 +64,7 @@ impl CaseworkService {
         query: ReviewStaffingQuery,
         delegated: Option<&DelegatedCredentialContext>,
         delegated_reader_policy: Option<&str>,
+        pass_over_blocked: bool,
     ) -> Result<ReviewTaskPage, ReviewRuntimeError> {
         if delegated.is_some() != delegated_reader_policy.is_some() {
             return Err(ReviewRuntimeError::Invalid);
@@ -183,6 +226,8 @@ impl CaseworkService {
         let mut examined = 0;
         let mut items = Vec::new();
         let mut skipped_without_source_profile = false;
+        let configuration = self.store.current_configuration()?;
+        let mut read_ahead = false;
         loop {
             if examined >= self.project.inbox.maximum_candidate_scan
                 || tokio::time::Instant::now() >= until
@@ -190,11 +235,13 @@ impl CaseworkService {
                 return Err(ReviewRuntimeError::QueryTooBroad);
             }
             let remaining = self.project.inbox.maximum_candidate_scan - examined;
-            let batch_limit = if ordinary {
+            let wanted = if ordinary {
                 (limit - items.len()).min(remaining)
             } else {
                 100.min(remaining)
             };
+            // One row at a time would be slow through many reviews to pass over.
+            let batch_limit = if read_ahead { 100 } else { wanted };
             let page = if ordinary {
                 self.store
                     .staffing_candidates(actor, &query, &after, batch_limit)
@@ -212,7 +259,28 @@ impl CaseworkService {
                     )
                     .await?
             };
-            let records = self.store.inbox_records(&page.items).await?;
+            let mut records = self.store.inbox_records(&page.items).await?;
+            // A review passed over is never read from its source, so it does not
+            // count as examined. The page deadline still bounds the walk.
+            let mut candidates = Vec::with_capacity(wanted);
+            let mut reached = None;
+            for task in &page.items {
+                if candidates.len() == wanted {
+                    break;
+                }
+                reached = Some(task);
+                let record = records
+                    .get(&task.request_id)
+                    .ok_or(ReviewRuntimeError::Corrupt)?;
+                if pass_over_blocked && !record.block_reasons(&configuration).is_empty() {
+                    read_ahead = true;
+                } else {
+                    candidates.push(task);
+                }
+            }
+            records.retain(|id, _| candidates.iter().any(|task| task.request_id == *id));
+            let more = page.next_cursor.is_some()
+                || reached.map(|task| task.task_id) != page.items.last().map(|task| task.task_id);
             observations
                 .prepare(
                     self,
@@ -223,8 +291,7 @@ impl CaseworkService {
                     false,
                 )
                 .await?;
-            let ids = page
-                .items
+            let ids = candidates
                 .iter()
                 .map(|task| task.task_id)
                 .collect::<Vec<_>>();
@@ -235,7 +302,7 @@ impl CaseworkService {
             if tokio::time::Instant::now() >= until {
                 return Err(ReviewRuntimeError::SourceUnavailable);
             }
-            for task in &page.items {
+            for task in candidates {
                 examined += 1;
                 let record = records
                     .get(&task.request_id)
@@ -275,7 +342,7 @@ impl CaseworkService {
                 }
                 items.push(row);
             }
-            if ordinary && items.len() == limit && page.next_cursor.is_some() {
+            if ordinary && items.len() == limit && more {
                 let key = staffing_position(&items[limit - 1]);
                 let cursor = Uuid::new_v4();
                 let client = self.store.client().await?;
@@ -291,12 +358,14 @@ impl CaseworkService {
                     status: PageStatus::Complete,
                 });
             }
-            let Some(next) = page.next_cursor else { break };
-            if position == Some(next) {
+            let Some(last) = reached.filter(|_| more) else {
+                break;
+            };
+            if position == Some(last.task_id) {
                 return Err(ReviewRuntimeError::Corrupt);
             }
-            position = Some(next);
-            after = page.items.last().map(staffing_position);
+            position = Some(last.task_id);
+            after = Some(staffing_position(last));
         }
         if ordinary {
             if items.is_empty() && skipped_without_source_profile {

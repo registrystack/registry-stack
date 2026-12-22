@@ -75,6 +75,7 @@ impl crate::CaseworkService {
                 },
                 Some(&reader.credential_context),
                 Some(&reader.policy_id),
+                false,
             )
             .await
             .map(|mut page| {
