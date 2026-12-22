@@ -1189,6 +1189,38 @@ fn authored_stack_journeys_coexist_with_native_breg_fixture_journeys() {
     assert!(!state.exists());
 }
 
+#[test]
+fn check_never_repeats_free_text_written_as_an_access_profile() {
+    let scratch = tempfile::tempdir().unwrap();
+    let state = scratch.path().join("state");
+    fixture_project(scratch.path(), "");
+    let dev = fs::read_to_string(scratch.path().join("dev.yaml")).unwrap();
+    let (prefix, _) = dev.split_once("journeyFile:").unwrap();
+    fs::write(
+        scratch.path().join("dev.yaml"),
+        format!("{prefix}journeyFile: dev-journeys.yaml\n"),
+    )
+    .unwrap();
+    for status in [200, 403] {
+        fs::write(
+            scratch.path().join("dev-journeys.yaml"),
+            format!("apiVersion: id.registrystack.org/formats/rstack/journeys/v1alpha1\nkind: RStackJourneys\njourneys:\n  - id: read\n    steps:\n      - {{id: list, product: breg, as: operator, method: GET, path: \"/v1/records?accessProfile=Bearer%20SECRET-1\", expect: {{status: {status}}}}}\n"),
+        )
+        .unwrap();
+        for json in [true, false] {
+            let result = check(scratch.path(), &state, json);
+
+            assert_eq!(result.status.code(), Some(1), "{result:?}");
+            let output = [result.stdout, result.stderr].concat();
+            let output = String::from_utf8(output).unwrap();
+            assert!(!output.contains("SECRET"), "{output}");
+            assert!(output.contains("/journeys/0/steps/0/path"), "{output}");
+            assert!(output.contains("Step `list`"), "{output}");
+        }
+    }
+    assert!(!state.exists());
+}
+
 fn check(root: &std::path::Path, state: &std::path::Path, json: bool) -> std::process::Output {
     rstack_dev(state, json)
         .args(["check", utf8(root), "--deny-warnings"])
