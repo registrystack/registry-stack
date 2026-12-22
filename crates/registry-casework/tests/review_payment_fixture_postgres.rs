@@ -304,6 +304,7 @@ impl PaymentStore {
                 }),
             },
             result_constraints: None,
+            first_submitted_at: None,
         })
     }
 

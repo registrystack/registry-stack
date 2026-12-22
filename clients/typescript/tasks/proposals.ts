@@ -103,6 +103,8 @@ export interface ServedProposal {
   targets?: ProposalTarget[]
   title?: string
   createdAt?: string
+  /** When the Proposal was first submitted. A corrected version keeps it. */
+  firstSubmittedAt?: string
   status?: string
 }
 
@@ -131,6 +133,8 @@ export interface Proposal<Action extends string = string> {
   revision: number
   title?: string
   createdAt?: string
+  /** When the Proposal was first submitted. A corrected version keeps it. */
+  firstSubmittedAt?: string
   decision?: { status: string; decidedAt: string; publicReason?: string }
   effectDigest?: string
   handoffRefusal?: ServedProposal['handoffRefusal']
@@ -319,6 +323,7 @@ export function proposalFromServed(served: ServedProposal, options: Words = {}):
     submissionVersion: served.submissionVersion, revision: served.revision,
     ...(served.title === undefined ? {} : { title: served.title }),
     ...(served.createdAt === undefined ? {} : { createdAt: served.createdAt }),
+    ...(served.firstSubmittedAt === undefined ? {} : { firstSubmittedAt: served.firstSubmittedAt }),
     ...(served.decision === undefined ? {} : { decision: served.decision }),
     ...(served.effectDigest === undefined ? {} : { effectDigest: served.effectDigest }),
     ...(served.handoffRefusal === undefined ? {} : { handoffRefusal: served.handoffRefusal }),

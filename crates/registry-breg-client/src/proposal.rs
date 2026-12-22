@@ -673,6 +673,8 @@ pub struct BRegProposal {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     created_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    first_submitted_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     effect_digest: Option<String>,
     links: BTreeMap<String, BRegProposalLink>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -800,10 +802,10 @@ impl BRegProposal {
                 .blocked_reason
                 .as_deref()
                 .is_some_and(|reason| !blocked_reason_code(reason))
-            || self
-                .created_at
-                .as_deref()
-                .is_some_and(|created_at| proposal_instant(created_at).is_none())
+            || [&self.created_at, &self.first_submitted_at]
+                .into_iter()
+                .flatten()
+                .any(|instant| proposal_instant(instant).is_none())
             || self.state == BRegProposalState::Draft && self.decision.is_some()
             // A refused hand-off belongs to a submission; a later draft has none.
             || self.state == BRegProposalState::Draft && self.handoff_refusal.is_some()
@@ -1048,6 +1050,11 @@ impl BRegProposal {
     /// replayed from before the creation time was served carries none.
     pub fn created_at(&self) -> Option<&str> {
         self.created_at.as_deref()
+    }
+    /// When the Proposal was first submitted (RFC 3339 UTC). Revise and
+    /// Rebase keep it. A Proposal never submitted carries none.
+    pub fn first_submitted_at(&self) -> Option<&str> {
+        self.first_submitted_at.as_deref()
     }
     pub fn title(&self) -> Option<&str> {
         self.title.as_deref()
@@ -4403,6 +4410,22 @@ mod tests {
         }
         value["applicationStatus"] = status;
         value
+    }
+
+    #[test]
+    fn first_submission_time_is_exposed_and_must_be_a_valid_instant() {
+        let mut value = document();
+        let read = |value: &Value| BRegProposal::from_slice(&serde_json::to_vec(value).unwrap());
+        assert_eq!(read(&value).unwrap().first_submitted_at(), None);
+        value["firstSubmittedAt"] = json!("2026-10-16T01:02:03.123456Z");
+        assert_eq!(
+            read(&value).unwrap().first_submitted_at(),
+            Some("2026-10-16T01:02:03.123456Z")
+        );
+        for invalid in [json!("yesterday"), json!(""), json!(17)] {
+            value["firstSubmittedAt"] = invalid;
+            assert!(read(&value).is_err());
+        }
     }
 
     #[test]

@@ -191,6 +191,7 @@ Inspect Proposal configuration offline with `bregctl check`, `bregctl --format j
 At runtime, follow promoted links and refetch after every transition:
 
 - Derived `turn` (`party`, `official`, `nobody`) and `status` (`draft`, `awaiting-party`, `in-review`, `approved`, `processing`, `applied`, `rejected`, `cancelled`) come from one pure rule and never grant operations by themselves. List by turn with `GET /v1/proposals?turn=party` (`pendingManualApplication=true` lists manual work ready to apply, `id=...` looks up a maximum of 100 UUIDs with `notFound`, `include=targets` adds readable target titles).
+- `firstSubmittedAt` is when the Proposal was first submitted. Revise and Rebase keep it, and each review request carries it, so a corrected application keeps its place in the review queue.
 - Required attachment slots block Submit (`attachment-required` / `422 attachment.required` with `fieldPath`) while empty or rejected, and `attachment-pending` / `409 attachment.verification-pending` while verification runs.
 - `decision` (`approved`, `rejected`, `changes-requested`, or `answered`, plus optional `publicReason`) appears on Get, List, per-version submission reads, and command responses for Get holders. Reviewer notes and identity stay in Casework.
 - `rejected` is terminal (`409 proposal.rejected` on every mutation): start a new Proposal. `changes-requested` returns the turn to `party` for Revise and fresh Submit.

@@ -2225,6 +2225,7 @@ fn proposal_schema_for(options: ProposalSchemaOptions) -> Value {
         "submittedActionRevision":{"type":"string"},
         "actingFor":{"type":"string","format":"uuid"},
         "createdAt":{"type":"string","format":"date-time"},
+        "firstSubmittedAt":{"type":"string","format":"date-time"},
         "submissionVersion":{"type":"integer","minimum":0},"revision":{"type":"integer","minimum":1},
         "state":{"enum":["draft","submitted","applied","cancelled","rejected"]},
         "status":{"enum":crate::lifecycle::ProposalStatus::ALL.map(crate::lifecycle::ProposalStatus::as_str)},
@@ -9726,6 +9727,8 @@ mod problem_contract_tests {
         proposal.as_object_mut().unwrap().remove("createdAt");
         assert!(validator.is_valid(&proposal));
         proposal["createdAt"] = json!("2026-10-16T01:00:00.000000Z");
+        proposal["firstSubmittedAt"] = json!("2026-10-16T01:00:00.000000Z");
+        assert!(validator.is_valid(&proposal));
         proposal["request"] = json!({});
         assert!(!validator.is_valid(&proposal));
         proposal.as_object_mut().unwrap().remove("request");

@@ -740,6 +740,11 @@ async fn evidence_change(automatic: bool, fits: bool) {
         expected_outage_status: registry_breg_client::BRegProposalStatus::Approved,
     };
     let (draft, target) = harness.create_and_start(FARMER_NUMBER, "adopted").await;
+    assert_eq!(
+        draft.first_submitted_at(),
+        None,
+        "a draft was not submitted yet"
+    );
     let submitted = harness.submit(&draft, "adopted-submit").await.unwrap();
     for _ in 0..2 {
         assert!(

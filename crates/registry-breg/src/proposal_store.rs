@@ -421,9 +421,19 @@ async fn install_party_storage(client: &impl GenericClient) -> Result<(), Mutati
                  CHECK (official_read_position >= 0),
              ADD COLUMN IF NOT EXISTS acting_for_party uuid,
              ADD COLUMN IF NOT EXISTS party_refusal_binding text,
+             ADD COLUMN IF NOT EXISTS first_submitted_at timestamptz,
              ADD COLUMN IF NOT EXISTS evidence_held_version bigint,
              ADD COLUMN IF NOT EXISTS party_scope jsonb
                  CHECK ((acting_for_party IS NULL) = (party_scope IS NULL));
+         -- A Proposal submitted before the column existed keeps its real
+         -- filing time: the time its earliest submission was stored.
+         UPDATE registry_internal.registry_proposal_state s
+            SET first_submitted_at = filed.at
+           FROM (SELECT action_id, proposal_id, min(created_at) AS at
+                   FROM registry_internal.registry_proposal_submissions
+                  GROUP BY action_id, proposal_id) filed
+          WHERE s.first_submitted_at IS NULL
+            AND s.action_id = filed.action_id AND s.proposal_id = filed.proposal_id;
          CREATE TABLE IF NOT EXISTS registry_internal.registry_proposal_messages (
              action_id text NOT NULL,
              proposal_id uuid NOT NULL,
@@ -926,6 +936,9 @@ pub(crate) struct ProposalDocument {
     pub party_message_unread: bool,
     /// When the draft was started, as RFC 3339 UTC text.
     pub created_at: String,
+    /// When the Proposal was first submitted, as RFC 3339 UTC text. Revise
+    /// and Rebase keep it.
+    pub first_submitted_at: Option<String>,
     pub header: ProposalWorkflowHeader,
 }
 
@@ -981,6 +994,7 @@ pub(crate) async fn load_document_with_ask(
                   WHERE f.action_id=p.action_id AND f.proposal_id=p.proposal_id
                     AND f.submission_version=p.submission_version
                     AND {ledger_row} AND {ACTIVE_LEDGER_ROW_SQL}),
+                to_char(first_submitted_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'),
                 COALESCE(p.evidence_held_version=p.submission_version,false)
            FROM registry_internal.registry_proposal_state p WHERE proposal_id=$1{lock}",
         PARTY_UNREAD_SQL = crate::proposal_messages::PARTY_UNREAD_SQL,
@@ -1020,13 +1034,32 @@ pub(crate) async fn load_document_with_ask(
         blocked_reason: row.get(4),
         party_refusal_binding: row.get(9),
         created_at: row.get(6),
-        evidence_held: row.get(11),
+        first_submitted_at: row.get(11),
+        evidence_held: row.get(12),
         ask_open: row.get(7),
         party_message_unread: row.get(8),
         header,
         input_targets: serde_json::from_value(row.get(5))
             .map_err(|_| MutationError::Unavailable)?,
     })
+}
+
+/// When the Proposal was first submitted, whatever version it is at now.
+pub(crate) async fn first_submitted_at(
+    transaction: &Transaction<'_>,
+    action_id: &str,
+    proposal_id: Uuid,
+) -> Result<Option<chrono::DateTime<chrono::Utc>>, MutationError> {
+    transaction
+        .query_opt(
+            "SELECT first_submitted_at FROM registry_internal.registry_proposal_state
+              WHERE action_id=$1 AND proposal_id=$2",
+            &[&action_id, &proposal_id],
+        )
+        .await
+        .map_err(map_store_error)?
+        .ok_or(MutationError::Unavailable)
+        .map(|row| row.get(0))
 }
 
 pub(crate) async fn save_input_targets(
@@ -1509,6 +1542,9 @@ pub(crate) async fn save(
         .execute(
             "UPDATE registry_internal.registry_proposal_state
          SET state = $3, submission_version = $4, workflow_revision = $5,
+             first_submitted_at = CASE WHEN state = 'draft' AND $3 = 'submitted'
+                 THEN COALESCE(first_submitted_at, transaction_timestamp())
+                 ELSE first_submitted_at END,
              updated_at = transaction_timestamp()
          WHERE action_id = $1 AND proposal_id = $2 AND workflow_revision = $6",
             &[
