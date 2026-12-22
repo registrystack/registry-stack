@@ -3060,9 +3060,10 @@ types:
   notice:
     type: object
     additionalProperties: false
-    required: [trigger, event]
+    required: [trigger, event, subjectId]
     properties:
       trigger: {type: string, maxLength: 64}
+      subjectId: {type: string, maxLength: 128}
       event: {type: string, format: uuid}
 workflow:
   input:
@@ -3148,9 +3149,9 @@ def hook_delivery_project(root, bin_dir, env):
     registry = yaml.safe_load(registry_file.read_text())
     url = lambda destination: {"type": "url", "destinationId": destination}
     registry["recordTypes"]["contact"]["hooks"] = [
-        {"id": f"contact-{trigger}-v1", "phase": "after", "trigger": trigger,
+        {"id": event, "phase": "after", "trigger": "created",
          "projection": ["name"], "handler": url(destination)}
-        for trigger, destination in (("created", "contact-events"), ("patched", "contact-changes"))
+        for event, destination in (("contact-created-v1", "contact-events"), ("contact-audited-v1", "contact-audit"))
     ]
     registry["actions"]["register-contact"]["execution"]["proposal"]["hooks"] = [
         {"id": "registration-submitted", "transitions": ["submitted"], "handler": url("registrations")},
@@ -3189,20 +3190,25 @@ def hook_delivery_project(root, bin_dir, env):
         bin_dir / "bregctl", "--format", "json", "explain", "events", checkout / "registry", env=env,
     ))["explanation"]["deliveries"]
     schemas = {item["destinationId"]: item["dataSchema"] for item in deliveries}
-    events = {"contact-events": "contact-created-v1", "registrations": "proposal.submitted"}
+    events = {"contact-events": ("contact-created-v1", "recordId"),
+              "registrations": ("proposal.submitted", "proposalId")}
 
     def write_triggers(triggers):
         workflow = yaml.safe_load(EVENT_NOTICES)
         workflow["workflow"]["eventTriggers"] = {
             trigger: {
                 "source": "registry",
-                "eventType": events[destination],
+                "eventType": events[destination][0],
                 "dataSchema": schemas[destination],
-                "event": {"type": "object", "required": ["id"],
-                          "properties": {"id": {"type": "string", "format": "uuid"}}},
+                "event": {"type": "object", "required": ["id", "data"], "properties": {
+                    "id": {"type": "string", "format": "uuid"},
+                    "data": {"type": "object", "required": [events[destination][1]],
+                             "properties": {events[destination][1]: {"type": "string", "maxLength": 128}}},
+                }},
                 "input": {"type": "fields", "fields": {
                     "trigger": {"type": "literal", "value": trigger},
                     "event": {"type": "input", "path": "/id"},
+                    "subjectId": {"type": "input", "path": f"/data/{events[destination][1]}"},
                 }},
             }
             for trigger, destination in triggers.items()
@@ -3230,8 +3236,7 @@ def verify_hook_delivery(root, bin_dir):
     checkout, write_triggers = hook_delivery_project(root, bin_dir, env)
     operators = {}
 
-    def noted(run, report):
-        """The trigger of every workflow run Coordinator holds."""
+    def workflow_runs(run, report):
         if run not in operators:
             operators[run] = credential(bin_dir, env, checkout, run, "operator")
         status, body = get_body(report["products"]["coordinator"] + "/v1/runs?limit=100", operators[run])
@@ -3240,7 +3245,20 @@ def verify_hook_delivery(root, bin_dir):
         assert all(item["workflow"] == "notices" for item in runs), runs
         assert len({item["output"]["event"] for item in runs if item["output"]}) == sum(
             1 for item in runs if item["output"]), runs
-        return sorted(item["output"]["trigger"] if item["output"] else item["state"] for item in runs)
+        return runs
+
+    def noted(run, report):
+        """The trigger of every workflow run Coordinator holds."""
+        return sorted(item["output"]["trigger"] if item["output"] else item["state"]
+                      for item in workflow_runs(run, report))
+
+    def started_for(run, report, trigger, written):
+        """Whether exactly one run of `trigger` names the Record or Proposal `written`."""
+        return [item["output"]["trigger"] for item in workflow_runs(run, report)
+                if item["output"]["subjectId"] == written] == [trigger]
+
+    def captured(url):
+        return [json.loads(item["body"]) for item in get_json(url)]
 
     def settles_at(run, report, expected):
         expected = sorted(expected)
@@ -3260,6 +3278,7 @@ def verify_hook_delivery(root, bin_dir):
             {"data": {"name": name, "email": "contact@example.test", "jurisdiction": "zone-a"}},
         )
         assert status == 201, (status, result)
+        return result["data"]["recordId"]
 
     def binding(report, destination):
         return report["bregHookBindings"]["destinations"][destination]
@@ -3276,12 +3295,17 @@ def verify_hook_delivery(root, bin_dir):
                 "url": f"{coordinator}/v1/events/notices/{trigger}",
             }, first["bregHookBindings"]
         received = first["bregHookSink"]["receivedUrl"]
-        assert binding(first, "contact-changes") == {"captured": received}, first["bregHookBindings"]
+        assert binding(first, "contact-audit") == {"captured": received}, first["bregHookBindings"]
         assert noted(run, first) == []
 
         editor = credential(bin_dir, env, checkout, run, "editor")
-        create(first, editor, "First contact")
+        contact = create(first, editor, "First contact")
         settles_at(run, first, ["contact-created"])
+        assert started_for(run, first, "contact-created", contact), workflow_runs(run, first)
+        # No trigger names this contact's other event, so the run captures it.
+        eventually(lambda: captured(received), "the unmatched hook was not captured", timeout=60)
+        [audited] = captured(received)
+        assert (audited["type"], audited["data"]["recordId"]) == ("contact-audited-v1", contact), audited
 
         breg = first["products"]["breg"]
         status, draft = post_json(
@@ -3298,7 +3322,9 @@ def verify_hook_delivery(root, bin_dir):
         assert status in (200, 201), (status, submitted)
         # The Proposal also creates its contact, which is a Record event.
         settles_at(run, first, ["contact-created", "contact-created", "registration"])
-        assert get_json(received) == [], "no bound delivery is captured"
+        assert started_for(run, first, "registration", draft["id"]), workflow_runs(run, first)
+        eventually(lambda: len(captured(received)) == 2, "the unmatched hook was not captured", timeout=60)
+        assert {item["type"] for item in captured(received)} == {"contact-audited-v1"}, captured(received)
 
         def stop_keeping(run, report, name):
             """Ends the run while BReg holds an event it has not sent. The run
@@ -3306,14 +3332,15 @@ def verify_hook_delivery(root, bin_dir):
             editor = credential(bin_dir, env, checkout, run, "editor")
             [frozen] = listener_pids(report["products"]["coordinator"])
             os.kill(int(frozen), signal.SIGSTOP)
-            create(report, editor, name)
+            contact = create(report, editor, name)
             command(bin_dir / "rstack", "dev", "stop", run, env=env, cwd=checkout)
             eventually(lambda: not live_runs(state), "the run did not end", timeout=120)
+            return contact
 
         # An rstack that sent hooks to Coordinator directly kept another
         # address. BReg refuses to drop its deliveries, and the refusal says
         # how to deliver them.
-        stop_keeping(run, first, "Kept contact")
+        contact = stop_keeping(run, first, "Kept contact")
         [kept_port] = state.glob("development-project-*/breg-hook-port")
         earlier_port = kept_port.with_name("coordinator-event-port")
         port = kept_port.read_text()
@@ -3330,11 +3357,12 @@ def verify_hook_delivery(root, bin_dir):
         assert not earlier_port.exists()
         before = ["contact-created", "contact-created", "contact-created", "registration"]
         settles_at(run, second, before)
+        assert started_for(run, second, "contact-created", contact), workflow_runs(run, second)
 
         # A renamed trigger takes the event BReg has not sent yet. It never
         # takes one the earlier trigger took, or may have taken when the
         # answer was lost.
-        stop_keeping(run, second, "Held contact")
+        contact = stop_keeping(run, second, "Held contact")
         record = kept_port.with_name("breg-hook-deliveries.jsonl")
         taken = next(entry["event"] for entry in map(json.loads, record.read_text().splitlines())
                      if entry["destination"] == "contact-events" and entry["state"] == "accepted")
@@ -3350,6 +3378,7 @@ def verify_hook_delivery(root, bin_dir):
         assert binding(third, "contact-events")["trigger"] == "contact-issued", third["bregHookBindings"]
         after = [*before, "contact-issued"]
         settles_at(run, third, after)
+        assert started_for(run, third, "contact-issued", contact), workflow_runs(run, third)
         for event, answer in ((taken, 204), (uncertain, 409)):
             retry = Request(f"http://127.0.0.1:{port}/events/contact-events", data=b"{}",
                             headers={"webhook-id": event}, method="POST")

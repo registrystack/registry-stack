@@ -2301,7 +2301,12 @@ class CiChangesTest(unittest.TestCase):
         for path in (
             "crates/registry-session/src/gateway.rs",
             "crates/registry-session/tests/binary.rs",
+            "crates/registry-session/tests/browser/second-load.mjs",
             "crates/registry-platform-oidc/src/lib.rs",
+            # One of its tests drives the browser these three install.
+            "clients/typescript/package.json",
+            "clients/typescript/package-lock.json",
+            ".github/scripts/install-chromium.sh",
         ):
             for pull_request in (False, True):
                 with self.subTest(path=path, pull_request=pull_request):
@@ -2309,7 +2314,11 @@ class CiChangesTest(unittest.TestCase):
                         self.workspace, (path,), pull_request=pull_request
                     )
                     self.assertTrue(outputs["session_gateway"])
-        for path in ("crates/registry-messaging/src/lib.rs", "README.md"):
+        for path in (
+            "crates/registry-messaging/src/lib.rs",
+            "clients/typescript/README.md",
+            "README.md",
+        ):
             with self.subTest(path=path):
                 self.assertFalse(classify(self.workspace, (path,))["session_gateway"])
         self.assertTrue(classify(self.workspace, (), run_all=True)["session_gateway"])
