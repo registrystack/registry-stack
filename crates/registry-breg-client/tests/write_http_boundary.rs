@@ -2448,6 +2448,11 @@ fn problem_detail(code: BRegProblemCode) -> &'static str {
         }
         Code::RequestInvalid => "The request is invalid.",
         Code::FieldRuleFailed => "A field rule was not satisfied.",
+        Code::HierarchyCycle => "The write would create a cycle in the hierarchy.",
+        Code::HierarchyMoveTooLarge => {
+            "The write would rewrite more closure rows than the limit allows."
+        }
+        Code::HierarchyTooDeep => "The write would exceed the maximum hierarchy depth.",
         Code::ProposalEvaluationContractRetired => {
             "This submission was made before an upgrade that changed how guards are checked, so it can no longer be applied. File a new Proposal."
         }
