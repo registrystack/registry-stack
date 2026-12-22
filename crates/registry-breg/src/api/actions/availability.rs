@@ -349,7 +349,7 @@ pub(in crate::api) async fn observe_for_record_get(
                     NotCheckedReason::EarlierRefusal,
                     true,
                 );
-                Availability {
+                let refused = Availability {
                     available: Some(false),
                     reason: Some(AvailabilityReason::OutsideBoundary),
                     code: None,
@@ -358,7 +358,17 @@ pub(in crate::api) async fn observe_for_record_get(
                     checked: vec![AvailabilityStage::Authority],
                     not_checked,
                     missing_inputs: None,
-                }
+                };
+                audit_answer_without_dry_run(
+                    service,
+                    &candidate.surface,
+                    entity,
+                    record_id,
+                    &refused,
+                    &item_correlation,
+                )
+                .await?;
+                refused
             }
             Err(response) => return Err(response),
         };
@@ -593,6 +603,124 @@ fn populate_skipped_stages(
     populate_never_run_stages(registry, action, primary_entity, effects, not_checked);
 }
 
+async fn begin_availability_attempt(
+    mutations: &crate::postgres::PostgresRecordMutationService,
+    action: &AuthorizedActionSurface<'_>,
+    record_id: &str,
+    correlation: &RequestCorrelation,
+) -> Result<registry_platform_audit::AuditRequest, Response> {
+    let claims = build_action_claims(&action.context).map_err(|response| *response)?;
+    crate::audit::begin_availability_pre_io_audit(
+        mutations.audit(),
+        mutations.expected(),
+        &claims,
+        &action.route.id,
+        record_id,
+        correlation,
+    )
+    .await
+    .map_err(|_| unavailable())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn finish_availability_attempt(
+    attempt: registry_platform_audit::AuditRequest,
+    mutations: &crate::postgres::PostgresRecordMutationService,
+    action: &AuthorizedActionSurface<'_>,
+    entity: &CompiledEntity,
+    record_id: &str,
+    availability_outcome: &'static str,
+    record_revision: Option<i64>,
+    correlation: &RequestCorrelation,
+) -> Result<(), Response> {
+    let terminal = crate::audit::availability_terminal_record(
+        mutations.audit().profile(),
+        crate::audit::AvailabilityTerminalAudit {
+            context: action.context.audit_context().cloned(),
+            action_id: &action.action.id,
+            operation_id: &action.route.id,
+            entity_id: &entity.id,
+            target_record: record_id,
+            package_revision: &mutations.expected().activation_id,
+            selected_access_profile: action.context.selected_profile(),
+            purpose_present: action.context.purpose().is_some(),
+            principal: action.context.principal(),
+            caller_issuer: action.context.caller_issuer(),
+            record_revision,
+            acting_for: action.context.acting_for(),
+            availability_outcome,
+            correlation: correlation.clone(),
+        },
+    )
+    .map_err(|_| unavailable())?;
+    attempt.finish(terminal).await.map_err(|_| unavailable())
+}
+
+/// Journal an answer that needed no dry run. It is released only after the
+/// journal accepted it, as an answer of the dry run is.
+async fn audit_answer_without_dry_run(
+    service: &HttpService,
+    action: &AuthorizedActionSurface<'_>,
+    entity: &CompiledEntity,
+    record_id: &str,
+    answer: &Availability,
+    correlation: &RequestCorrelation,
+) -> Result<(), Response> {
+    #[cfg(test)]
+    if service.mutations.is_none() {
+        return Ok(());
+    }
+    let mutations = service.mutations.as_ref().ok_or_else(unavailable)?;
+    let attempt = begin_availability_attempt(mutations, action, record_id, correlation).await?;
+    finish_availability_attempt(
+        attempt,
+        mutations,
+        action,
+        entity,
+        record_id,
+        answer.outcome_vocabulary(),
+        None,
+        correlation,
+    )
+    .await
+}
+
+/// The answer when the profile cannot read every fact the Action checks. The
+/// Record is not probed.
+async fn answer_undisclosed_target(
+    service: &HttpService,
+    action: &AuthorizedActionSurface<'_>,
+    entity: &CompiledEntity,
+    record_id: &str,
+    mode: ObserveMode,
+    correlation: &RequestCorrelation,
+) -> Result<Availability, Response> {
+    let mut not_checked = BTreeMap::new();
+    populate_skipped_stages(
+        &service.registry,
+        action.action,
+        &action.context,
+        entity,
+        None,
+        mode,
+        &mut not_checked,
+        NotCheckedReason::NotDisclosed,
+        true,
+    );
+    let answer = Availability {
+        available: None,
+        reason: Some(AvailabilityReason::NotDisclosed),
+        code: None,
+        label: None,
+        observed_revision: None,
+        checked: vec![AvailabilityStage::Authority],
+        not_checked,
+        missing_inputs: None,
+    };
+    audit_answer_without_dry_run(service, action, entity, record_id, &answer, correlation).await?;
+    Ok(answer)
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn observe_inner(
     service: &HttpService,
@@ -634,28 +762,8 @@ async fn observe_inner(
     // 1. Authority stage runs FIRST (D10): refuse with 403 or concealed 404
     // whatever guards decide.
     let Some(boundaries) = action.context.target_authority().get(target) else {
-        let mut not_checked = BTreeMap::new();
-        populate_skipped_stages(
-            &service.registry,
-            action.action,
-            &action.context,
-            entity,
-            None,
-            mode,
-            &mut not_checked,
-            NotCheckedReason::NotDisclosed,
-            true,
-        );
-        return Ok(Availability {
-            available: None,
-            reason: Some(AvailabilityReason::NotDisclosed),
-            code: None,
-            label: None,
-            observed_revision: None,
-            checked: vec![AvailabilityStage::Authority],
-            not_checked,
-            missing_inputs: None,
-        });
+        return answer_undisclosed_target(service, action, entity, record_id, mode, correlation)
+            .await;
     };
     let boundaries = boundaries
         .iter()
@@ -698,28 +806,8 @@ async fn observe_inner(
     )
     .await?
     else {
-        let mut not_checked = BTreeMap::new();
-        populate_skipped_stages(
-            &service.registry,
-            action.action,
-            &action.context,
-            entity,
-            None,
-            mode,
-            &mut not_checked,
-            NotCheckedReason::NotDisclosed,
-            true,
-        );
-        return Ok(Availability {
-            available: None,
-            reason: Some(AvailabilityReason::NotDisclosed),
-            code: None,
-            label: None,
-            observed_revision: None,
-            checked: vec![AvailabilityStage::Authority],
-            not_checked,
-            missing_inputs: None,
-        });
+        return answer_undisclosed_target(service, action, entity, record_id, mode, correlation)
+            .await;
     };
 
     // Determine which guards have all their `{input}` operands present.
@@ -764,26 +852,15 @@ async fn observe_inner(
     }
 
     let mutations = service.mutations.as_ref().ok_or_else(unavailable)?;
-    let action_claims = build_action_claims(&action.context).map_err(|response| *response)?;
     let read_claims = build_read_claims(&service.registry, &action.context, entity, &boundaries)
         .map_err(|response| *response)?;
     let pool = mutations.pool();
     let expected = mutations.expected();
     let lock_key = mutations.lock_key();
     let lock_timeout = mutations.lock_timeout();
-    let audit = mutations.audit();
 
     // Write pre-I/O Attempt audit BEFORE the READ ONLY transaction.
-    let attempt = crate::audit::begin_availability_pre_io_audit(
-        audit,
-        expected,
-        &action_claims,
-        &action.route.id,
-        record_id,
-        correlation,
-    )
-    .await
-    .map_err(|_| unavailable())?;
+    let attempt = begin_availability_attempt(mutations, action, record_id, correlation).await?;
 
     let (result, audit_outcome, observed_rev_i64) = match run_dry_run_in_readonly_tx(
         service,
@@ -821,27 +898,17 @@ async fn observe_inner(
     };
 
     // Write terminal audit AFTER the READ ONLY transaction (outside it).
-    let terminal = crate::audit::availability_terminal_record(
-        audit.profile(),
-        crate::audit::AvailabilityTerminalAudit {
-            context: action.context.audit_context().cloned(),
-            action_id: &action.action.id,
-            operation_id: &action.route.id,
-            entity_id: &entity.id,
-            target_record: record_id,
-            package_revision: &expected.activation_id,
-            selected_access_profile: action.context.selected_profile(),
-            purpose_present: action.context.purpose().is_some(),
-            principal: action.context.principal(),
-            caller_issuer: action.context.caller_issuer(),
-            record_revision: observed_rev_i64,
-            acting_for: action.context.acting_for(),
-            availability_outcome: audit_outcome,
-            correlation: correlation.clone(),
-        },
+    finish_availability_attempt(
+        attempt,
+        mutations,
+        action,
+        entity,
+        record_id,
+        audit_outcome,
+        observed_rev_i64,
+        correlation,
     )
-    .map_err(|_| unavailable())?;
-    attempt.finish(terminal).await.map_err(|_| unavailable())?;
+    .await?;
 
     result
 }
