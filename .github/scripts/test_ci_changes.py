@@ -7008,6 +7008,28 @@ class ScheduledVerificationTest(unittest.TestCase):
         self.assertEqual(result["env"]["TYPESCRIPT_LIVE_REQUIRED"], "${{ " + selection + " }}")
         return aggregate["run"]
 
+    def assert_reviewed_evidence_workflow(self, workflow):
+        job_name = "typescript-live"
+        job, run = self.required_step(workflow, job_name, "Run the reviewed Evidence journey")
+        _, uv = self.required_step(workflow, job_name, "Install uv for the reviewed Evidence journey")
+        _, build = self.required_step(workflow, job_name, "Build the product binaries from source")
+        self.assertTrue(uv["uses"].startswith("astral-sh/setup-uv@"))
+        for prerequisite in (uv, build):
+            self.assertLess(job["steps"].index(prerequisite), job["steps"].index(run))
+        journey = "products/breg/acceptance/reviewed-evidence-journey"
+        strict, command = (shlex.split(line) for line in run["run"].replace("\\\n", " ").splitlines())
+        self.assertEqual(strict, ["set", "-euo", "pipefail"])
+        self.assertEqual(
+            command[:7],
+            ["uv", "run", "--locked", "--project", journey, "python", f"{journey}/tests/run_live.py"],
+        )
+        self.assertEqual(command[command.index("--bin-dir") + 1], "${GITHUB_WORKSPACE}/target/debug")
+        args = shlex.split(build["run"])
+        packages = {args[index + 1] for index, value in enumerate(args) if value == "-p"}
+        built = set().union(*(self.package_binaries[package] for package in packages))
+        required = {"breg", "bregctl", "casework", "caseworkctl", "evidence", "evidencectl"}
+        self.assertLessEqual(required, built, f"missing journey binary builds: {required - built}")
+
     def assert_journey_workflow(self, workflow):
         job, run = self.required_step(workflow, "repository-checks", "Test the acceptance journey harness")
         self.assertNotIn("if", job)
@@ -7056,6 +7078,9 @@ class ScheduledVerificationTest(unittest.TestCase):
                 )
                 self.assertEqual(completed.returncode, expected, completed.stderr)
 
+    def test_reviewed_evidence_journey_runs_with_the_scheduled_live_job(self) -> None:
+        self.assert_reviewed_evidence_workflow(self.workflow)
+
     def test_opt_in_evidence_and_journey_verification_are_wired(self) -> None:
         self.assert_journey_workflow(self.workflow)
         script = self.assert_evidence_workflow(self.workflow)
@@ -7091,6 +7116,7 @@ class ScheduledVerificationTest(unittest.TestCase):
     def test_disabled_advisory_or_incomplete_wiring_fails(self) -> None:
         for job_name, step_name, check in (
             ("typescript-live", "Run live Node, Deno and Chromium tests", self.assert_live_workflow),
+            ("typescript-live", "Run the reviewed Evidence journey", self.assert_reviewed_evidence_workflow),
             ("repository-checks", "Test the acceptance journey harness", self.assert_journey_workflow),
             ("evidence-tutorials", "Test opt-in Evidence authoring cases", self.assert_evidence_workflow),
         ):
