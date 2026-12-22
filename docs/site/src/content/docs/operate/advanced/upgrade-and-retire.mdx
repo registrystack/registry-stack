@@ -16,6 +16,7 @@ check which versions can read its sealed package before you schedule downtime.
 Check the [target release notes](https://github.com/registrystack/registry-stack/releases) before stopping a service.
 A release that needs a fresh database cannot carry your pending work across the switch.
 For v0.61.0, [prepare the upgrade from v0.60.x](#upgrade-from-v060x-to-v0610) before the maintenance window.
+If you run Coordinator, finish its open cases first. They [do not survive this upgrade](#replace-the-coordinator-database).
 If you're [retiring a service](#retire-a-deployment), stop its callers first.
 
 ## Run one release everywhere
@@ -69,13 +70,11 @@ Keep the original database untouched when a fresh installation is required.
 
 When a release introduces `initiator.principalClaim`, pause new Review
 submissions and let the previous matching release settle outstanding BReg
-Proposal reviews. Finish or cancel Coordinator runs that submit reviews on
-that release. BReg checks unfinished requests using the earlier initiator
+Proposal reviews. BReg checks unfinished requests using the earlier initiator
 format at startup, plan and apply. This includes failed reviews that an
 operator could still resubmit. If `bregctl review-recovery resubmit` reports
 `initiator-upgrade`, finish or cancel the affected work on the previous
-matching release. Coordinator holds runs sealed with the earlier Review
-operation binding before dispatch.
+matching release.
 
 After upgrading, you can still follow the `reviewStatus` link for a retained
 BReg Review with a named initiator from the previous release. This includes
@@ -142,6 +141,7 @@ Reloading Records changes their IDs. Stop if you cannot remap references or acco
 5. Upgrade [Scheduling](../../scheduling/) and [Messaging](../../messaging/) independently.
    On a fresh database, account for outstanding appointments before reopening capacity.
    A callback for a message missing from the new database can return `204` without recording the report.
+   Start Coordinator after every service that its workflows call.
 6. Confirm each service is ready and test a request with the matching client before resuming traffic.
    If a check fails, keep callers paused and [assess rollback](#roll-back).
 
@@ -274,6 +274,40 @@ Then use the v0.61.0 tools for each service you run.
    BReg v0.61.0 can build indexes before activation, but only in a database that already ran a v0.61.0 activation. `bregctl plan` lists each index as `in activation` for this upgrade.
    Raise `operationalTimeouts.migrationStatementMilliseconds` above the longest statement if 60 seconds is too short.
 
+### Replace the Coordinator database
+
+:::danger[Running Coordinator cases do not survive this upgrade]
+Coordinator v0.61.0 refuses the database of v0.60.x (schema version 8). It creates a new one with schema version 10.
+There is no upgrade in place ([#2498](https://github.com/registrystack/registry-stack/issues/2498)).
+A case that is still open stays in the old database with its waits, deadlines and history. The new version can't read, continue or list it.
+:::
+
+Skip this step if you don't run Coordinator. Otherwise do it before you stop v0.60.x:
+
+1. Stop new cases. Pause the callers and event sources that start them, and keep Coordinator running.
+   Calendar triggers run inside Coordinator, so pausing callers does not stop them. For each workflow with `calendarTriggers`, activate a package without them, or [remove the workflow](../../coordinator/#change-the-workflows) once its cases have ended.
+   With v0.60.x, leave out `--operator-reference`, which that version does not accept.
+2. Let the open cases finish. Run `coordinatorctl list` with `--state running`, then `--state attention`, `--state failed` and `--state cancel-requested`.
+   Each answer shows at most 20 cases. Pass its `nextCursor` to `--cursor` and repeat until there is none.
+   Settle each case that can't finish, or give it to the responsible office with its record number to complete outside Coordinator.
+   A case that waits for a BReg Proposal must end before you activate BReg v0.61.0, which [can't apply a Proposal submitted under v0.60.x](#prepare-the-breg-successor).
+   Apply or cancel that Proposal, then let the case finish.
+3. Stop Coordinator. Back up its database, state keys, packages, runtime file and audit journal together, and keep the v0.60.x binaries or image.
+   You need them to look up an old case and to [go back](#roll-back).
+4. Set `namespace` in the runtime file to a name that the database doesn't use yet. Leave the old namespace as it is.
+   If you rewrote the conditions of an Action that a workflow calls, export its contract again with `bregctl generate actions` and package the workflow with the new contract.
+5. With the v0.61.0 tools, [plan and apply](../../coordinator/#apply-and-start) the new installation. Expect `schema.pending` to contain only `10`.
+   Don't start it yet. Coordinator refuses to call an Action whose contract in BReg differs from the one in its workflow.
+   You [start it after BReg v0.61.0 is ready](#check-the-remaining-services-before-reopening-traffic).
+6. Tell callers not to repeat a start they sent before the switch.
+   The new database doesn't know the earlier requests, so a repeated start opens a second case.
+
+{/* Evidence: crates/registry-coordinator/src/store.rs SCHEMA_VERSION;
+    crates/registry-coordinator/src/deployment.rs UNSUPPORTED_LAYOUT, current_ledger;
+    crates/registry-coordinator/src/breg_action.rs binding, action-contract-changed;
+    crates/registry-breg/src/proposal_workflow.rs evaluable;
+    crates/registry-coordinator/tests/deployment_postgres.rs prior_layouts_cannot_be_planned_or_activated_over_existing_work. */}
+
 ### Stop services and activate the successor
 
 [Pause callers and drain services](#upgrade-in-this-order).
@@ -392,6 +426,7 @@ Handle `409 booking.duplicate-active` when confirming an arrival-window hold. Th
    Pass `--coordinator-runtime FILE` to `deploy/helm_service_bundle.py` and `--operator-reference` with your change reference to an `install` that activates Coordinator.
    Direct `coordinatorctl apply` keeps the reference optional.
    Confirm the active workflows with `coordinatorctl --runtime-config FILE deployment-status`.
+   Once BReg and the other services that your workflows call are ready, start `coordinator --runtime-config FILE`, then reopen its callers and event sources.
 4. Update Casework dashboards and alerts that watch `failed_check=visibility` or `casework_request_refusals_total{check="visibility"}`.
    A task the source refuses or hides from a reviewer now counts under `source-authority`. Keep `visibility` for the other cases.
 5. Start `registry-session --runtime-config FILE`. Migration 2 clears sessions and pending sign-ins once.
@@ -886,7 +921,6 @@ The table records the transition from alpha format identifiers to `v1`. See
 | BReg | `lifecycle-explanation` | `v1alpha10` |
 | Casework | `project`, `runtime`, `fixture`, `breg-context-export` | `v1alpha1` |
 | Casework | `report` | `v1alpha2` |
-| Coordinator | `project`, `runtime`, `fixture` | `v1alpha1` |
 | Evidence | `runtime`, `codelist` | `v1alpha1` |
 | Discovery | `origins`, `evidence-mapping`, `runtime`, `index` | `v1alpha1` |
 
@@ -964,10 +998,9 @@ claim, keep the previous compatible deployment and follow
 Rerun Casework JSON report producers with the matching tools and update their consumers,
 including `rstack dev facts`. See [Plan, apply, and serve Casework](../../casework/#plan-apply-and-serve).
 
-Keep the Coordinator's sealed packages, operation IDs, and retained run snapshots. After the
-applicable Review drain, run `coordinatorctl check DIR` and `coordinatorctl test DIR`
-on the edited sources. Build a successor with `coordinatorctl package DIR --output NEW_DIR`,
-update the runtime pin, then plan and apply. See [Deploy Registry Coordinator](../../coordinator/).
+For Coordinator, [replace the database](#replace-the-coordinator-database). It refuses earlier database layouts, and running cases stay behind.
+To [replace a workflow](../../coordinator/#change-the-workflows) on the current installation,
+keep the bindings needed by admitted runs and review the changes with `coordinatorctl plan`.
 
 ### Evidence and Discovery
 
@@ -1256,6 +1289,10 @@ If you cannot account for every effect, keep traffic stopped and repair the upgr
   Check which bookings already exist before rebooking. Tell affected people about any change.
 - For Scheduling and Document Store, restore the pre-upgrade database, because v0.60.0 refuses to start on one that retains
   a blocked hook delivery or one captured with a different timeout or attempt count than its destination now has.
+- For Coordinator, never point v0.60.x at the database of v0.61.0, or the other way round. Neither can read it.
+  To go back, start the v0.60.x binaries or image with the untouched old namespace, state keys, packages and runtime file.
+  Start it after BReg and the other services it calls are back on v0.60.x.
+  Cases started on v0.61.0 stay in the new database. Settle them before you switch.
 - For BReg and Casework, reconcile Records, Proposals, review decisions and pending webhooks together.
   Restore the matching pair. To undo a model change alone,
   [activate a successor](../../breg-changes/#roll-back-by-rolling-forward).

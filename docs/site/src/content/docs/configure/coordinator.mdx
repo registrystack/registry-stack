@@ -190,6 +190,220 @@ Valid runtime configuration
     crates/registry-coordinator/src/mapping_check.rs;
     crates/registry-coordinator/src/definition.rs semantic_revision, valid_name. */}
 
+## Check a permit procedure
+
+A permits office allows officers 14 days to decide.
+The office wants a reminder on day seven and a decision by day eight.
+What happens to an approval on day ten?
+
+Use a copy of `products/coordinator/examples/permit-decision` from the Registry Stack source checkout and the matching development build of `coordinatorctl`.
+The examples use a simulated clock and synthetic replies.
+You can check the routes without a database or live service.
+
+1. From the directory containing your copy, run `coordinatorctl check permit-decision --explain`.
+   Follow `await-review` to `decide`.
+   An approval needs advice on conditions before the register records it.
+   A refusal skips that assessment.
+   In `unchangedRecords`, both writes name the read that supplied the officer's application.
+   If the record changed during review, Coordinator stops before writing.
+2. Run `coordinatorctl test permit-decision`.
+   All eight cases pass.
+   In `reply-on-day-ten`, Casework still reports the review as pending on day seven.
+   Messaging accepts a reminder to the office and the review continues.
+   In `review-times-out` the reminder submission is uncertain and the wait still ends on day fourteen.
+3. In `procedure.bpmn`, change the interrupting timer from `P14D` to `P8D`.
+   Leave the non-interrupting reminder at `P7D`.
+   If you set both to seven days, the checker refuses the procedure because the reminder must come first.
+4. Run `coordinatorctl test permit-decision` again.
+   Two cases fail.
+   Both waits now end after eight days and the day-ten reply reaches `review-timed-out`.
+   The register receives no decision and the permits office needs to check the open task.
+5. If the approval still counts, restore `P14D`.
+   If the office adopts eight days, set `expect.workflowElapsedSeconds` to `691200` in both `fixtures/reply-on-day-ten.yaml` and `fixtures/review-times-out.yaml`.
+   In the day-ten case copy `expect.path`, `expect.outcome` and `expect.followUp` from the timeout case and remove `expect.output`.
+   Keep each case's own `expect.reminders`.
+   Repeat the check and test until all eight cases pass.
+
+The procedure describes who acts, what confirms each step and who takes over unfinished work.
+Check those statements with the office.
+The [typed bindings](../../reference/coordinator-configuration/#bpmn-procedures) in `workflow.yaml` tell Coordinator which operations to call and which data to send.
+Review the mappings against the officer's actual disclosure needs.
+Only the receiving service can grant access or confirm a live decision.
+
+A late reply alone leaves the original outcome unchanged.
+If the office permits a separate officer to act on a late decision, [configure the policy](../../reference/coordinator-configuration/#late-permit-decisions) before admitting applications.
+This option applies to the review timeout, not the overall run deadline.
+
+{/* Evidence: crates/registry-coordinator/src/store/late.rs admit_decision, plan;
+    crates/registry-coordinator/src/deployment.rs LateDecisionPolicy. */}
+
+Before adapting this example, check what happens if the application changes during review.
+The permit register checks the submitted status, activity and site when it records a decision.
+The Action's concurrency check covers changes since preparation.
+If your policy requires the exact revision seen by the officer, the register must also check that revision at the time of the write.
+
+{/* Evidence: products/coordinator/examples/permit-decision/procedure.bpmn;
+    products/coordinator/examples/permit-decision/workflow.yaml;
+    products/coordinator/examples/permit-decision/fixtures/reply-on-day-ten.yaml;
+    products/coordinator/examples/permit-decision/fixtures/review-times-out.yaml;
+    products/platform/examples/service-previews/permit-review/project/registry.yaml;
+    crates/registry-coordinator/src/breg_action.rs prepare_as;
+    crates/registry-coordinator/tests/reminder_bpmn.rs only_an_isolated_pending_branch_can_send_before_the_cutoff;
+    crates/registry-coordinator/src/cli.rs check, test;
+    crates/registry-coordinator/src/scenarios.rs execute. */}
+
+### Ask for corrections
+
+Use the neighbouring `revise-application` project when the applicant can submit a corrected version.
+Follow `fixtures/correct-twice.yaml` through two requests for changes and approval of revision 3.
+The permits office receives a notice identifying that revision if Messaging delivers it.
+In a copy of the example, set `reviewedRevision` in `expect.messages` to `"1"`.
+The test points to `/expect/messages/0` even though the simulated receipt still says `queued`.
+
+Each corrected version gets a new review that starts at the first stage of the policy.
+Follow `changes-requested` to the `await-revision` subprocess.
+Its `wait-for-revision` binding names the original read, the review request and the register fields that establish submission.
+
+```yaml
+await-revision:
+  type: wait-for-revision
+  read: read-application
+  request: request-review
+  statusField: status
+  submittedAtField: submittedAt
+```
+
+Both field names refer to members of `data.domainData`.
+If your register calls them `lifecycle` and `lodgedOn`, use those names and read `data.domainData.lifecycle` in the review transform.
+When the register also uses its own status codes, add the mapping under `await-revision`.
+
+```yaml
+statuses:
+  submitted: LODGED
+  draft: IN PREPARATION
+  withdrawn: WITHDRAWN
+```
+
+Match the register's spelling and case exactly. A missing or unrecognised status does not count as a submission.
+Give the other decisions an exit.
+The applicant submits the correction through the application service.
+
+The officer has 14 days for each review.
+When the officer requests changes, the applicant has 14 days from that decision to submit a higher revision of the same application.
+Coordinator checks the register's `submittedAt`, so a submission at the limit counts even if the final read is delayed.
+The wait stays open until the limit for a draft, a withdrawal, an unchanged revision, or a revision submitted before the officer's request.
+The same applies when Coordinator cannot recognise the status or read the submission time. At the limit, the named office takes over.
+If the register is unavailable, a failed read cannot establish that the applicant missed the deadline.
+In `fixtures/correction-overdue.yaml` the officer requests changes on day three.
+On day 17 the register still shows the first revision, so the permits office takes over.
+
+You can place checks between the record read and the review request.
+A correction runs all of them again on the new revision, so the officer never decides on an earlier report.
+Use only record reads, record lookups, in-force reads, report checks and questions there. The checker names any other call and asks you to place it after the decision.
+Each repeated question is a new request. A lost reply or a restart uses the original request again.
+Until a check has run again, no step can use its earlier result.
+A lookup or in-force read takes its `onDeclaredRefusal` route on the visit that finds no single record, and can answer on the next.
+
+The expiry route can lead to further work, such as a question to an office.
+That work can use the officer's result and the checks behind it. A draft saved after the decision does not replace the record the officer reviewed.
+If the route ends directly, its `finish` binding needs a `followUp`.
+
+Each review uses a fresh request ID.
+The result must match the accepted request ID, subject, policy and submission digest.
+A result from an earlier review cannot approve the correction.
+Coordinator remembers request and result IDs for every visit to the same review step.
+The checker reports the limit as `maximumReviewsPerStep` for a procedure with corrections.
+After 256 reviews at that step, a further submission needs operator attention.
+All visits share the original run deadline.
+
+{/* Evidence: products/coordinator/examples/revise-application/fixtures/correct-twice.yaml;
+    products/coordinator/examples/revise-application/fixtures/correction-overdue.yaml;
+    products/coordinator/examples/revise-application/procedure.bpmn;
+    crates/registry-coordinator/tests/correction_window.rs;
+    products/coordinator/examples/revise-application/functions.rhai review_request, notice_request;
+    crates/registry-coordinator/src/definition.rs correction_finding, start_visit, record_read_matches, question_refusal, review_acceptance_matches;
+    crates/registry-coordinator/src/scenarios.rs correlate;
+    crates/registry-coordinator/tests/correction_postgres.rs two_corrections_recover_the_same_request_and_notify_once;
+    crates/registry-coordinator/tests/repeated_checks.rs;
+    crates/registry-coordinator/tests/repeated_checks_postgres.rs. */}
+
+### Check what each activity needs
+
+In the permit project's `workflow.activities`, find `permit-review`.
+It groups the request, wait and decision in the diagram.
+Its `approval` output is available only on the `approved` exit.
+Both the assessment and the register write require that output.
+If you connect a refusal to the assessment, the checker rejects the route even if no fixture takes it.
+
+Use `coordinatorctl check <project> --explain` to review the activities and handovers with the office.
+Replace `<project>` with the directory of a neighbouring example.
+Run `coordinatorctl test <project>` to compare the synthetic cases.
+
+| What the office needs | Example and cases to compare |
+| --- | --- |
+| Use one laboratory check with two providers | In `lab-handover`, compare `national` and `district`. Both use the same pack. The national laboratory has three days and the district laboratory has two. |
+| Find the next office for a school journey | In `school-transport`, compare `served` with `conditional`. Placements can review seat availability for the first journey. Accessibility must check conditions for the second. Neither reserves a seat. |
+| Check reports already held by another service | In `seed-certification`, follow `certified` from lot assignment to the laboratory check. Compare `report-release-refused`, where the office needs to check access. |
+| Prepare drafts for staff to complete | In `seed-production`, compare `certified-in-one-run` with `laboratory-silent-for-90-days-withdraws`. The latter needs confirmation from BReg that it withdrew the draft. |
+| Check a signed answer using synthetic data | In `household-membership`, compare `nonmember` with `withheld`. Only a verified negative finding counts as a negative answer. See the [development limits](../../reference/coordinator-configuration/#evidence-connections). |
+
+To design the school journey yourself, copy `products/coordinator/starters/school-transport-start` to a working directory.
+Run `coordinatorctl check <copy> --explain` with the path to that copy.
+It has the same operation contracts and Transforms as `school-transport`, but the route goes straight from `Start` to `ready` without calling either service.
+This starting point has no fixtures.
+Use `coordinatorctl test school-transport` to see the completed example's cases, then add fixtures for your own routes.
+
+{/* Evidence: products/coordinator/examples/permit-decision/workflow.yaml;
+    crates/registry-coordinator/src/authoring/activities.rs requires_exit;
+    crates/registry-coordinator/tests/lab_handover.rs the_same_release_uses_distinct_sources_and_wait_limits;
+    products/coordinator/starters/school-transport-start/procedure.bpmn;
+    products/coordinator/starters/school-transport-start/workflow.yaml;
+    products/coordinator/examples/school-transport/workflow.yaml;
+    products/coordinator/examples/seed-production/fixtures/laboratory-silent-for-90-days-withdraws.yaml;
+    products/coordinator/examples/household-membership/workflow.yaml;
+    products/coordinator/examples/household-membership/fixtures/withheld.yaml. */}
+
+### Choose a finding for each reading
+
+What happens when a testing service sends a code and the office decides what to do next?
+Try the [water sample starter](https://github.com/registrystack/registry-stack/tree/main/products/coordinator/starters/water-office) in a writable copy with `jq` and a build of `coordinatorctl` that includes the experimental `author` command.
+The service translates `B` to `borderline`.
+The installed rule sends that reading to `repeat`.
+In the second exercise, the office chooses `routine` for the same reading at one use of the activity.
+The [rule and examples](../../reference/coordinator-configuration/#findings-from-provider-codes) change together, while the service and diagram stay the same.
+
+Before revising a checked project, reopen it with `coordinatorctl author <project> --draft` and the original installation.
+Coordinator checks that it can reproduce the workflow, functions and fixtures exactly.
+It checks the returned BPMN diagram against the procedure and runs the examples.
+A modelling tool can reformat XML, spell out supported defaults or move shapes and connector points.
+Reopening keeps those changes. A structural edit can redraw the diagram, so review the preview before saving.
+If the checks fail, compare the files with the last reviewed copy.
+Once you save a draft, changing the checked diagram outside the draft makes it stale.
+Running the standalone fixtures checks the saved procedure without making this comparison.
+
+{/* Evidence: products/coordinator/starters/water-office/packs/river/sampling.yaml;
+    crates/registry-coordinator/tests/procedure_draft/water.rs an_office_can_change_findings_without_changing_the_provider_or_the_routes;
+    crates/registry-coordinator/src/authoring/planner/draft/checked.rs open;
+    crates/registry-coordinator/tests/procedure_draft/revisions.rs exchanged_bpmn_keeps_positions_and_connector_points_when_editing_a_wait;
+    crates/registry-coordinator/src/authoring/planner/draft/examples/restore.rs restore;
+    crates/registry-coordinator/tests/procedure_draft/examples.rs checked_source_requires_every_ending_and_runs_without_the_planner. */}
+
+### Check reports from another service
+
+In `seed-certification`, check the `cleaning-check` activity against the [local activity pack](../../reference/coordinator-configuration/#activity-packs).
+It takes the lot from `await-assignment` and makes `passed-tests` available only after a satisfactory finding.
+The recommendation requires that output.
+Check that each report concerns the same application revision, lot, assignment and visit.
+The two services supply the assignment and visit independently.
+Coordinator compares them without sending either value to the laboratory.
+The reports service must verify who acted and whether a different officer made the final decision.
+An offline case can check how Coordinator handles that assertion.
+It cannot prove that two people acted or issue a certificate.
+
+{/* Evidence: products/coordinator/examples/seed-certification/workflow.yaml;
+    products/coordinator/examples/seed-certification/functions.rhai;
+    crates/registry-coordinator/tests/activity_library.rs a_new_request_must_reject_an_earlier_assignment_of_the_same_lot, a_passing_fixture_cannot_justify_a_missing_proof_on_another_route. */}
+
 ## Routing, deadlines, and Transforms
 
 - `choose`: routes on a mapped string (all possible values covered) or a `compare` (`all` or `any` of 1 to 16 conditions using `equals`, `oneOf`, `less`, `greater`, or `present`, yielding `matched`/`unmatched`). Guard optional values with `present: true` first because missing or mistyped values fail with `choice-invalid`. Optional `expected` metadata names the everyday case for diagram tools without changing `workflowRevision`.
@@ -278,6 +492,18 @@ See [Waits](../../operate/coordinator/#waits) for read floors, budgets, and canc
 
 {/* Evidence: crates/registry-coordinator/src/definition.rs graph_findings;
     crates/registry-coordinator/tests/wait_for_authoring.rs a_wait_with_on_cancel_must_directly_follow_the_call_it_observes. */}
+
+For a bounded poll, compare `served.yaml` and `conditional.yaml` in the school transport example's `fixtures/` directory.
+The first answer in `waits.await-assessment.responses` can settle the wait immediately, as it does in `served.yaml`.
+In `conditional.yaml`, the first answer is pending, so Coordinator checks the same journey six hours later.
+Keep the district's direct read under `replies.read-selection`.
+Omit `replies.read-assessment` unless the first assessment read fails before any observation.
+See [bounded poll fixtures](../../reference/coordinator-configuration/#bounded-poll-fixtures) for the final check and delayed reads.
+
+{/* Evidence: products/coordinator/examples/school-transport/fixtures/served.yaml;
+    products/coordinator/examples/school-transport/fixtures/conditional.yaml;
+    products/coordinator/examples/school-transport/fixtures/unavailable.yaml;
+    crates/registry-coordinator/tests/procedure_draft/examples.rs the_first_report_response_is_the_opening_read. */}
 
 ## BReg, Casework, and Payment operations
 

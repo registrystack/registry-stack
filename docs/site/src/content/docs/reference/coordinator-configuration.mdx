@@ -18,7 +18,7 @@ import ConfigurationReference from '../../../components/ConfigurationReference.a
 import CoordinatorOperationsTable from '../../../components/CoordinatorOperationsTable.astro';
 import reference from '../../../data/generated/coordinator-configuration.json';
 
-Registry Coordinator reads three formats (all promised at 1.0): `workflow.yaml` (`CoordinatorProject`, [`project.schema.json`](https://github.com/registrystack/registry-stack/blob/main/products/coordinator/generated/project/project.schema.json)), `fixtures/*.yaml` (`CoordinatorFixture`, [`fixture.schema.json`](https://github.com/registrystack/registry-stack/blob/main/products/coordinator/generated/fixture/fixture.schema.json)), and `runtime.yaml` (`CoordinatorRuntimeConfig`, [`runtime.schema.json`](https://github.com/registrystack/registry-stack/blob/main/products/coordinator/generated/runtime/runtime.schema.json)).
+The three Registry Coordinator YAML formats covered by the 1.0 promise are `workflow.yaml` (`CoordinatorProject`, [`project.schema.json`](https://github.com/registrystack/registry-stack/blob/main/products/coordinator/generated/project/project.schema.json)), `fixtures/*.yaml` (`CoordinatorFixture`, [`fixture.schema.json`](https://github.com/registrystack/registry-stack/blob/main/products/coordinator/generated/fixture/fixture.schema.json)), and `runtime.yaml` (`CoordinatorRuntimeConfig`, [`runtime.schema.json`](https://github.com/registrystack/registry-stack/blob/main/products/coordinator/generated/runtime/runtime.schema.json)).
 
 JSON Schema alone is not enough: run `coordinatorctl check` to verify operation aliases, mapping paths, step routes, and completion references ([Author a Coordinator workflow](../../configure/coordinator/)). Two schema exclusions in `runtime.yaml` do not appear in the generated tables: `type: scheduling` requires `observationAuthorization` if and only if `authorization.taskAuthority` is set, and `type: external-http` refuses `authorization.taskAuthority`. See [Configuration files](../configuration-files/) for shared YAML, `${VAR}`, and secret-provider rules.
 
@@ -29,6 +29,845 @@ JSON Schema alone is not enough: run `coordinatorctl check` to verify operation 
     crates/registry-coordinator/src/runtime.rs, RuntimeConfig;
     crates/registry-coordinator/src/scenarios.rs, CoordinatorFixture;
     crates/registry-coordinator/src/project_check.rs. */}
+
+## BPMN procedures
+
+Use one source for the routes in a workflow.
+For an inline workflow, set `workflow.start` and `workflow.steps` and keep drafts under a different name such as `procedure.draft.bpmn`.
+For a procedure, set `workflow.procedure: procedure.bpmn` and supply `workflow.bindings` instead.
+Set `workflow.processId` to the exact `id` of the executable process, such as `Procedure` in the permit example.
+Keep the regular UTF-8 XML file beside `workflow.yaml`, up to 1 MiB, without a document type declaration.
+
+Coordinator accepts a subset of Business Process Model and Notation (BPMN) 2.0 XML.
+Use one executable process with one start event and sequence flows.
+Local messages and errors can accompany the process.
+You can include one diagram for the process and one for each wait subprocess.
+Each diagram controls layout only and refers to elements within its own scope.
+If you name an outgoing flow from an exclusive gateway, use its exact condition label.
+Parallel gateways, arbitrary loops, user tasks and scripts are outside this subset.
+
+Match each binding key to the element's `id`.
+Keep route targets in the XML.
+
+| BPMN element | Binding type | What the binding supplies |
+| --- | --- | --- |
+| `serviceTask` | `call` | Operation alias, input mapping and optional party authority |
+| `exclusiveGateway` | `choose` | A value matching one outgoing `conditionExpression` label |
+| `intermediateCatchEvent` with timer `timeDate` set to `waitUntil` | `wait-until` | An RFC 3339 instant with an offset |
+| `subProcess` containing a start, message catch and end | `wait-for` | Accepted call step and completion name |
+| `subProcess` on a return for changes | `wait-for-revision` | Original record read, review request, status field and submission time field |
+| `endEvent` | `finish` | Declared outcome, optional output mapping and any `followUp` for an office |
+
+The Base Registry Engine (BReg) can apply an immediate Action to one record.
+To require the revision from an earlier read, set `ifUnchanged` on the `call` binding to that read step.
+In the [permit procedure](../../configure/coordinator/#check-a-permit-procedure), both decisions use `ifUnchanged: read-application`.
+Choose an Action with one conditional target and one required result for the reviewed record.
+Use service authority on the same connection for both calls.
+Map the target directly from the read's `/data/recordId`.
+Coordinator obtains the target condition, then checks the record again through the same authoritative read.
+A changed revision stops the write even if the fields have reverted.
+BReg checks that condition at commit.
+Use `check --explain` to inspect `unchangedRecords`.
+
+The message catch points to a declared message by ID.
+For a completion, join the step ID and completion name with a dot.
+For a correction, use the original read ID followed by `.revision`.
+You can translate the optional message caption without changing the reference.
+
+For example, the [permit procedure](../../configure/coordinator/#check-a-permit-procedure) uses `messageRef="request-review.result"`.
+The message has `id="request-review.result"` and the caption `Permit decision`.
+The corresponding entry in `workflow.bindings` is
+
+```yaml
+await-review:
+  type: wait-for
+  cutoff: completedAt
+  completion:
+    step: request-review
+    name: result
+```
+
+Attach an interrupting timer to the subprocess.
+Use a single whole unit in `timeDuration`, such as `P14D`, `PT12H`, `PT30M` or `PT60S`.
+Route the timeout to a bound step or an unbound end event with `rs:terminal="timeout"` for a failed wait.
+An optional interrupting message with `messageRef="Cancel"` follows the [cancellation rules](../../operate/coordinator/#waits).
+A service task can catch interrupting errors with code `failure` or `declared-refusal` where the operation permits that route.
+
+Bind `rs` to `https://id.registrystack.org/formats/coordinator/procedure/v1`.
+Use `rs:responsible` and `rs:confirms` to describe duties and evidence.
+Pair `rs:policy` with `rs:choices` on a gateway to distinguish officer choices from other statuses such as cancellation.
+These descriptions grant no authority and create no tasks.
+For a named process, move any `rs:cutoff` into the wait binding and replace `rs:outstanding` and `rs:handoverOwner` with a [work list](#work-lists-and-reminders).
+Only the [correction route](../../configure/coordinator/#ask-for-corrections) can return to a previous step.
+It repeats every step from the record read to the review gateway. Those steps can be record reads, `external.get` calls with their report waits, Casework questions with their result waits, and gateways.
+Enter them only through the record read. The review request, its result wait and the gateway must follow each other directly.
+Every question in the repeated steps must be about the corrected record. Map its `subject.id` and `subject.version` from the record read.
+Casework keeps one request for each subject version and policy, so a repeated question about another record would return the earlier request.
+The checker refuses a subject version that cannot change. Otherwise the rehearsal and the run refuse the question before it is sent.
+Place a question about another record after the decision.
+For the same reason, no two steps of a procedure with a correction may ask under the same policy about the same version. Give a question on the overdue route its own policy.
+
+{/* Evidence: crates/registry-coordinator/src/authoring/procedure.rs Binding, graph, parse, gateway, annotations, Exceptions;
+    crates/registry-coordinator/src/authoring/procedure/graph.rs wait, timeout_terminal;
+    crates/registry-coordinator/src/authoring/procedure/xml.rs RS;
+    crates/registry-coordinator/tests/bpmn.rs diagram_elements_are_presentation_only_and_refer_to_real_elements, refuses_two_graphs_unused_bindings_and_binding_targets;
+    products/coordinator/examples/permit-decision/workflow.yaml. */}
+
+### Which deadline applies?
+
+- `workflow.deadlineSeconds` limits the entire run from admission.
+  A correction, restart or late reply cannot extend it.
+  Allow time for follow-up calls after the last wait.
+- A boundary timer normally starts when the run enters that wait.
+  For the applicant's correction window, count from the officer's `completedAt`.
+  In `revise-application`, a higher revision submitted within 14 days counts even if the register read comes later.
+  Set the wait duration below the hard run limit.
+  On the `wait-for-revision` binding, set `statusField` and `submittedAtField` to two different member names under `data.domainData`.
+  The default status codes are `draft`, `withdrawn` and `submitted`.
+  If the register uses different codes, declare their exact text under `statuses`.
+  Include `submitted` and only the other states your register can distinguish.
+  For a new submitted revision, the time field must hold an RFC 3339 timestamp for that revision.
+  It must fall between the officer's `completedAt` and the limit.
+  Any other status or time does not count as a submission. The wait continues, and its expiry route applies at the limit.
+- For an earlier service deadline, set `rs:serviceDeadlineSeconds` and `rs:onDeadline` together on the process.
+  The offset runs from admission and must be shorter than the run limit.
+  Point to a separate route that needs no output from the interrupted wait.
+  While waiting, the earlier timer applies and the service deadline wins a tie.
+  Operator cancellation takes precedence over the service deadline.
+
+A final read can find a valid result even when an outage delays the read.
+By default that result can settle the wait, even if the decision came after the timer.
+Use `cutoff: completedAt` only on the `wait-for` binding for a Casework review result in a procedure with `workflow.processId`.
+With this setting the decision must have been recorded at or before the applicable cutoff.
+A later decision takes the timeout or service deadline route.
+Invalid or mismatched evidence requires investigation.
+The hard run deadline still applies.
+
+In an offline Casework fixture, use `type: event` with `at` for availability and `finalReadAt` to simulate a final read at or after timeout.
+Use `value.completedAt` for the decision itself.
+For repeated reviews and questions use `type: events` with one result per visit in `values`.
+A call that a correction repeats takes one reply per visit from `replies`, also after a visit that followed `onFailure`.
+For a report that a correction reads again, use `type: observations` with one list of responses per visit in `visits`. Supply either `visits` or `responses`.
+Use `coordinatorctl check <project> --explain --format json` to inspect the compiled procedure, including `correctionRoutes`, `maximumReviewsPerStep` and `completionCutoffs` when present.
+When all examples pass, `procedureCases` can show each example's name, visited step IDs in order, final state and outcome.
+This summary omits input and output values.
+If there are no examples or the summary would exceed 64 KiB, the checker omits the entire list.
+Run `coordinatorctl test <project>` to inspect the individual results.
+
+{/* Evidence: products/coordinator/examples/revise-application/procedure.bpmn;
+    crates/registry-coordinator/tests/correction_window.rs;
+    crates/registry-coordinator/src/definition.rs correctionRoutes, completionCutoffs;
+    crates/registry-coordinator/src/project_check.rs procedure_cases;
+    crates/registry-coordinator/src/scenarios.rs AuthoredWait, delayed_final_read_distinguishes_availability_from_decision_time;
+    crates/registry-coordinator/src/store.rs begin_observation, service_deadline_at;
+    crates/registry-coordinator/src/worker.rs apply_completion_cutoff, wait_result;
+    crates/registry-coordinator/tests/correction_postgres.rs delayed_final_read_uses_only_the_pinned_decision_cutoff, late_result_cannot_resume_a_corrected_run;
+    crates/registry-coordinator/tests/bpmn.rs only_an_explicit_casework_subprocess_can_select_completion_time. */}
+
+### Bounded poll fixtures
+
+For an `external.get/v1` call followed by its own `bounded-poll` wait, use `type: observations` under `waits.<wait-id>`.
+Supply 1 to 128 responses in read order.
+The first GET supplies `responses[0]`. Coordinator interprets it once and can settle the wait immediately.
+Keep the wait in `expect.path` even when no time passes.
+
+- Omit the successful call from `replies`. Use `replies: {}` if there are no other replies.
+- If the first attempt fails, put the failure in `replies.<call-id>`. Omit the wait if the call stops there.
+- If a correction repeats the read, list one failure in `replies.<call-id>` for each visit that fails, starting with the first visit. The later visits take their responses from `visits`. A case cannot show a failure after a visit that answered.
+- If the operator retries the read, set `recovery.<call-id>` to `retry-same`. Keep the failed attempts in `replies` and put the first successful read in the wait's `responses[0]`.
+- Keep direct reads in `replies`, even if another use of the same operation polls.
+- Stop at the first terminal response. An event, a bare timeout or extra responses cannot stand in for the reads the workflow makes.
+
+To rehearse operator cancellation, use `type: cancel` with the responses through the last pending read.
+The run follows `onCancel` or stops as `cancelled` at that instant. A terminal answer or an expired wait leaves nothing to cancel.
+For a wait without a bounded poll, omit `responses` when cancelling.
+
+An ordinary poll stops at its timeout. If the worker resumes after the cutoff,
+it follows the timeout route without another request. The last pending reply
+cannot establish whether the job later completed. Check the provider before
+acting on that assumption.
+
+For a `check-report` activity, a pending response on the required final read establishes expiry.
+If the next permitted read falls after the wait limit, Coordinator waits until then.
+To simulate a delay, supply at least two responses and set `finalReadAt` for the last one.
+Choose a time at or after both the wait limit and the next permitted read.
+A matching report at that check still counts before the run deadline.
+
+{/* Evidence: crates/registry-coordinator/src/scenarios.rs poll_wait, a_bounded_read_cannot_fail_to_open_and_also_supply_observations,
+    a_terminal_opening_read_settles_once_and_rejects_later_samples, a_delayed_final_read_needs_a_separate_opening_observation;
+    crates/registry-coordinator/tests/reminder_cases.rs a_poll_retries_the_opening_read_before_consuming_observations, a_poll_can_be_cancelled_only_while_the_last_observation_is_pending, a_report_timeout_between_polls_cannot_move_the_final_read_forward, delayed_final_observation_counts_until_the_hard_run_limit;
+    crates/registry-coordinator/tests/external_wait_postgres.rs a_saved_opening_read_is_interpreted_before_any_later_reply, final_observation_waits_for_the_floor_and_a_failed_read_proves_nothing, an_ordinary_timeout_does_not_start_an_overdue_provider_read;
+    crates/registry-coordinator/tests/procedure_draft/rehearsal.rs native_report_wait_proves_every_route_and_requires_the_final_observation;
+    products/coordinator/examples/lab-handover/fixtures/district-expired.yaml. */}
+
+### Work lists and reminders
+
+Declare each office under `workflow.workLists` with a `label`.
+`resolution` decides what closes the work that a finish hands over.
+The default `source-confirmation-required` keeps it open until its source confirms it.
+Only use `recorded-reference` for administrative work the office can confirm with a ticket.
+Coordinator rejects it on a finish when the workflow can change records.
+Use its key as `office` and describe the outstanding task in `work`.
+Set `workflow.deadlineFollowUp` to the office for the run limit. A decision cutoff requires it.
+The same office owns a run that stops before the limit, for example when an agency cannot be reached or a reply is lost.
+A run that ends in failure is handed to that office at once. A run that an operator can still recover stays open and names the office until it resumes.
+A cancelled run is handed over as well, even if it was cancelled before its first call. Someone may still need to tell the applicant. Only an authored `onCancel` route decides its own ending.
+No service can confirm the work of a stopped run, so an authorised person can always [close it with a reference](../../operate/coordinator/#check-an-offices-work-list), whatever `resolution` says. Inspection then shows `resolvedBy: person`.
+To give one failure to another office, route `onFailure` or a declared refusal to a finish with its own `followUp`.
+An uncertain call never follows a route, so it stays with the run limit's office.
+The checker warns with `coordinator.follow-up.stopped-unowned` if work can be left outstanding and no office is named.
+Give the wait timer a route that deals with the open review.
+If it leads straight to a finish, set `followUp` there too.
+The permit procedure uses this finish binding.
+
+```yaml
+review-timed-out:
+  type: finish
+  outcome: review-timed-out
+  followUp:
+    office: permits
+    work: Check whether the officer task is still open.
+```
+
+To remind the office while the review continues, attach a second timer with `cancelActivity="false"` to the review subprocess.
+Use a positive duration shorter than the interrupting timer and set `cutoff: completedAt` on the wait.
+Route the second timer to an exclusive gateway with two conditions.
+The `pending` branch calls `messaging.submit-message/v1` and ends.
+The `settled` branch goes directly to the same end.
+Bind only the service task on this branch and keep both routes separate from the main flow.
+
+Coordinator needs a pending observation at or after the reminder time and before expiry.
+It attempts at most one reminder per visit to the wait.
+A delayed check can miss that interval.
+In fixtures, check `expect.reminders` separately from `expect.path`.
+Use `expect.messages` for messages on the main route.
+List the `step`, `connection` and complete synthetic `input` once per visit, in order.
+Retries reuse the same request.
+Set `messages: []` to require no messages on that route.
+Omit it to leave those requests unchecked.
+The [correction example](../../configure/coordinator/#ask-for-corrections) checks the approved revision before accepting the simulated receipt.
+Use `expect.followUp` for the office key or `expect.followUpAbsent: true` to check that no office receives work.
+A fixture that ends `refused`, `uncertain`, `retryable` or `timed-out` reports the run limit's office.
+If you omit both, the fixture leaves the assignment unchecked.
+Use `expect.workflowElapsedSeconds` for elapsed time.
+An uncertain submission leaves the review running and needs a separate [receipt check](../../operate/coordinator/#check-an-offices-work-list).
+
+{/* Evidence: products/coordinator/examples/permit-decision/workflow.yaml;
+    products/coordinator/examples/permit-decision/procedure.bpmn;
+    products/coordinator/examples/permit-decision/fixtures/review-times-out.yaml;
+    crates/registry-coordinator/src/authoring/procedure.rs check_decision_handovers;
+    crates/registry-coordinator/src/definition.rs unowned_stop_warning;
+    crates/registry-coordinator/tests/duty_deadlines.rs a_stopped_case_names_the_office_of_the_run_limit;
+    crates/registry-coordinator/tests/review_wait_postgres.rs a_run_that_ends_in_failure_is_handed_to_the_deadline_office_once, a_held_run_names_the_deadline_office_until_it_resumes, an_owner_never_settles_an_unknown_or_refused_call;
+    crates/registry-coordinator/src/scenarios.rs follow_up_absence_requires_explicit_true_and_survives_native_execution;
+    crates/registry-coordinator/src/store/continuity.rs reserve_reminder;
+    crates/registry-coordinator/src/definition.rs WorkResolution, definition.follow-up-evidence;
+    crates/registry-coordinator/src/protocol.rs writes_records;
+    crates/registry-coordinator/tests/reminder_bpmn.rs reminder_needs_a_review_cutoff_and_a_messaging_binding, only_an_isolated_pending_branch_can_send_before_the_cutoff;
+    crates/registry-coordinator/src/worker.rs reserve_reminder. */}
+
+### Late permit decisions
+
+To allow the permits office to act after a review timeout, add this setting under the finish binding's `followUp`.
+Keep the default work list resolution.
+Leave the setting out if the office requires a new application.
+
+```yaml
+lateDecision:
+  from: await-review
+  policy: accept-late
+  limit: P2D
+```
+
+Use the permit example's direct route from the decision wait to the timeout finish.
+The procedure must start with a register read and use a Casework review with a completion cutoff.
+The register must still show the submitted revision. By default Coordinator looks for the value `submitted` in `status`.
+For a register that uses `lifecycle` and `LODGED`, set `statusField` to `lifecycle` and `submittedStatus` to `LODGED` under `lateDecision`.
+This option excludes correction loops, delegated authority and service deadlines.
+The linked run has up to two days from admission here, or until the Casework receipt expires if sooner.
+
+Review the changed workflow and replace the placeholder below with its `workflowRevision` from `coordinatorctl --format json check PROJECT`.
+Define a separate `permits-officer` operator profile.
+Merge these fields into `deployment.workflows.permit-flow` in the runtime file, keeping the existing package and starting profiles.
+
+```yaml
+operatorProfiles:
+  - permit-operator
+  - permits-officer
+recoveryProfiles:
+  - permit-operator
+lateDecisionPolicies:
+  accept-late:
+    profile: permits-officer
+    workflowRevision: "<reviewed digest>"
+    notice: office-receipt
+```
+
+The named officer must have workflow operator access and cannot have recovery access for this workflow.
+The office keeps the notice receipt outside Coordinator.
+Review the [operating procedure](../../operate/coordinator/#handle-a-late-permit-decision) before enabling the policy.
+
+{/* Evidence: crates/registry-coordinator/src/store/late.rs plan, admit_decision;
+    crates/registry-coordinator/src/deployment.rs LateDecisionPolicy, late_decision_policies;
+    crates/registry-coordinator/src/runtime.rs late_decision_grant;
+    crates/registry-coordinator/tests/support/permit_continuity.rs rehearse. */}
+
+### Choose an office reminder
+
+An implementer can prepare a reminder for an office in `dependencies.yaml`.
+For example, expand the `central` entry in the officer decision starter and keep the other offices.
+
+```yaml
+workLists:
+  central:
+    label: Central permits
+    reminder:
+      connection: notices
+      senderProfile: transactional
+      to:
+        email: central@example.invalid
+      template:
+        id: check-current-reviews
+        version: "1"
+      locale: en
+```
+
+The owner sees `reminderAvailable: true` for that office.
+The operator must configure the Messaging connection and allow the sender profile and template.
+The template gets an empty data object.
+Keep the recipient in mind when sharing source files or packages.
+
+To remind Central permits after seven days, set `reminderAfterSeconds` to `604800` on the decision placement.
+The reminder must come before `waitSeconds`.
+When you shorten the wait to seven days, move the reminder earlier or remove it.
+The original start of the wait still determines the decision cutoff.
+
+In an example, set `reminder` on the decision in `reads` to `accepted`, `refused`, `retryable` or `uncertain` when you expect a submission.
+Omit it when you expect none.
+An approval recorded at the cutoff counts even when the next read comes later.
+An approval recorded one second later misses the cutoff.
+
+Offline examples assume an opening read and at least 30 seconds between reads on a wait with a reminder.
+A timer due after ten seconds can first prompt a notice at 30 seconds.
+If the review is still pending then, the next read can occur at 60 seconds.
+The live connection can require a longer interval.
+
+The whole procedure deadline wins a tie with that read.
+To predict this stop, set the final decision's `result` to `procedure-deadline`, omit `ending` and name the deadline office in `office`.
+Keep samples for work the procedure no longer reaches in `comparisonReads`.
+Neither the interrupted decision nor those samples prove a route to an ending.
+
+{/* Evidence: crates/registry-coordinator/tests/procedure_draft/reminders.rs an_opening_read_can_delay_or_suppress_a_short_reminder, reminders_do_not_replace_decisions_move_the_deadline_or_disclose_the_application;
+    crates/registry-coordinator/tests/procedure_draft/timed_decision.rs a_deadline_example_covers_no_decision_work_or_ending;
+    crates/registry-coordinator/tests/messaging_integration.rs authored_decision_reminder_sends_one_accepted_office_notice_through_restart_and_zero_when_settled_before_due. */}
+
+### Activities
+
+Set `workflow.processId` and use `workflow.activities` to group existing steps in execution order.
+List their IDs in `elements`.
+A step can belong to only one activity and routes must enter at the first step.
+Keep the routes in BPMN and the data mappings in the bindings.
+
+| `kind` | Steps in order |
+| --- | --- |
+| `action` | One call, choice or timed wait, or a call followed by a choice using its result |
+| `ask-for-decision` | Submit a Casework review, wait for `result`, then choose by the recorded status |
+| `ask-for-answer` | Ask an office a question in Casework, wait for `result`, then use a transform to choose a route |
+| `prepare-proposal` | Start a Base Registry Engine (BReg) Proposal, wait for `proposal`, then choose by outcome |
+| `check-report` | Read the source, wait for a bounded poll, then check release status, finding or both |
+| `finish` | One finish |
+
+When you choose **Request a decision** in an installed service, `coordinatorctl author` builds an `ask-for-decision` activity.
+It routes the recorded Casework status. A policy can name an outcome `grant` and record the status `approved`.
+If you map the result yourself, use `/status` or a transform that preserves each allowed status.
+For a transform, take only the current wait's `/status` and list the permitted statuses in its input enum.
+Give each status one route. A return for corrections needs `changes-requested`.
+Coordinator checks that the transform returns each status unchanged.
+Keep `answered` on a separate route from `approved`. An officer's answer supplies information.
+Approval alone changes no register record.
+
+- Connect `approved` to the next step. Give `rejected` and `changes-requested` a route if the policy offers them.
+- Give `cancelled` and `superseded` a destination even when the officer makes no decision.
+- At `pending-at-limit`, the procedure stops waiting. Choose the office and the follow-up work. The Casework task can still be open.
+
+The draft report shows `review.policiesVerified: false` because authoring works offline.
+Run `caseworkctl explain PROJECT` on the matching Casework project.
+For each office, compare the policy ID, version and digest, check `purpose: approval` and confirm the queue, permitted fields and outcome statuses.
+
+In a synthetic example, give the review receipt a nonzero `requestId`.
+Copy the submitted `subject` exactly and use the selected `policy`, including its version and digest when pinned.
+The checker compares the receipt with the request even if the wait expires.
+If a result arrives, it must match the receipt, including the submission digest.
+Only the live connection supplies the producer identity needed to verify that digest against the request.
+
+For `ask-for-answer`, set `cutoff: completedAt` on the wait and pass its whole result to the transform.
+In each transform input, include `status` in `required`.
+Under `properties.status`, use `enum: [answered, cancelled, superseded]` to handle answers and both ways a question can close without one.
+The checker requires an explicit `enum` that includes `answered` and allows only those three statuses.
+An answer labelled `Approved` records the office's opinion and grants no access or approval.
+
+If you write the transform yourself, test each answer and a review that closes without an answer.
+The checker verifies which result the transform receives.
+Your examples verify which route it chooses.
+
+Name the completion `report` for an activity with a pack binding or a read with several completions.
+For a read with one completion and no pack binding, use the name declared by the service.
+
+Choosing `check-report` changes how the wait ends.
+Expiry requires a final pending observation. If the source is unavailable,
+Coordinator keeps the work for recovery instead of assuming that time ran out.
+
+Set `outputs.<name>.onExit` to a case of the final choice.
+A later activity can name the producer and output in `requires`.
+Every route to that activity must take the specified exit.
+This check also covers routes the fixtures never visit.
+
+{/* Evidence: crates/registry-coordinator/src/authoring/activities.rs validate, compound, requires_exit;
+    crates/registry-coordinator/src/scenarios.rs check_review_receipt, correlate;
+    crates/registry-coordinator/tests/wait_for_authoring.rs matching_review_receipt_and_result_cannot_replace_the_submission;
+    crates/registry-coordinator/src/authoring/planner/draft/candidate.rs bind_ask, decision;
+    crates/registry-coordinator/src/authoring/planner/question.rs policiesVerified;
+    crates/registry-coordinator/tests/procedure_draft/officer_decision.rs the_recorded_status_selects_the_route_whatever_the_outcome_is_called;
+    products/coordinator/starters/officer-decision/packs/permits/service.yaml;
+    crates/registry-coordinator/tests/procedure_draft/officer_answer.rs a_checked_question_is_presented_as_an_answer, an_answer_activity_must_declare_answered_and_no_decision_status;
+    products/coordinator/starters/officer-answer/README.md;
+    crates/registry-coordinator/tests/procedure_draft/archives.rs archives_keep_the_proposal_and_the_selected_packet_distinct_across_a_wait;
+    crates/registry-coordinator/tests/activity_library.rs a_passing_fixture_cannot_justify_a_missing_proof_on_another_route. */}
+
+### Read a register record before a decision
+
+An installed service can offer a single BReg read as an `action`. The owner chooses the read and the office.
+The service author names the facts the office can use.
+
+This excerpt from a permit service reads the application named by the submission.
+The `application-reference` type supplies a UUID called `application`.
+The `submitted-application` type declares all six fields below as required strings and allows no extra fields.
+
+```yaml
+operations:
+  read-application:
+    uses: breg.read-record/v1
+    connection: applications
+offers:
+  application:
+    kind: action
+    label: Read the submitted application
+    operation: read-application
+    inputs:
+      reference: application-reference
+    record:
+      collection: permit-applications
+      idFrom:
+        slot: reference
+        field: application
+      produces: submitted-application
+      facts:
+        application: /data/recordId
+        version: /data/revisionId
+        contentDigest: /data/domainData/fingerprint
+        activity: /data/domainData/trade
+        location: /data/domainData/site
+        stage: /data/domainData/status
+```
+
+The read has one exit, `next`. A different record ID stops the run.
+Use a constraint such as `const: submitted` on `stage` if only submitted applications may proceed.
+A step that uses the record checks the declared facts before sending its request.
+A read with no consumer checks the response shape and identity alone at runtime.
+
+When the record identifies the subject of a question or decision, use `idFrom`, `versionFrom` and `digestFrom` to take all three values from the same read.
+The register must supply a digest for that revision. Coordinator cannot verify how the register calculated it.
+In examples, predict the record ID you asked for and all the fields in the role.
+
+{/* Evidence: crates/registry-coordinator/src/authoring/planner/record_read.rs record_exits;
+    crates/registry-coordinator/src/authoring/planner/question.rs check_subject;
+    crates/registry-coordinator/tests/procedure_draft/record_read.rs an_owner_reads_the_record_before_an_office_decides_on_it,
+    an_office_decides_on_the_record_and_revision_that_were_read, a_predicted_record_must_fit_the_facts_of_the_service. */}
+
+Every wait counts elapsed time, not calendar days. If the clocks change during a wait, it ends an hour earlier or later by local time.
+
+### Warnings about a missing answer
+
+The `author` command reports two warnings about a wait that ends in silence, at `pending-at-limit` or `correction-overdue`.
+Neither stops you from saving or promoting the procedure, unless you pass `--deny-warnings`.
+
+| Code | Meaning | Usual repair |
+| --- | --- | --- |
+| `procedure.no-answer.shared-ending` | The missing answer ends in the same place as a given answer | Give the missing answer its own ending |
+| `procedure.no-answer.no-office` | The missing answer leads to an ending with no `followUp` | Name the office that looks into it |
+
+Each warning names the activity and the ending.
+A cancelled, superseded or closed request is not a given answer.
+These can share an ending with a missing answer or an overdue correction.
+The warnings cover endings only.
+An activity that both a given answer and a missing one lead to gets no warning.
+Coordinator doesn't judge the name of an ending.
+
+{/* Evidence: crates/registry-coordinator/src/authoring/planner/draft/cautions.rs check;
+    crates/registry-coordinator/tests/procedure_draft/cautions.rs. */}
+
+### Warnings about two readings of one record
+
+A record can change between two readings.
+The `author` command compares the reading that a decision uses with the other readings of the same record before it.
+
+| Code | Meaning | Usual repair |
+| --- | --- | --- |
+| `procedure.decision.earlier-reading` | A later activity read the record again, but the decision uses the earlier reading | Choose the later reading in the `sources` of the decision |
+| `procedure.decision.check-of-other-reading` | A check or question before the decision used another reading | Place the check between the reading that is decided and the decision |
+
+Each warning names the activities.
+Keep your choice if you have a reason to decide on the earlier reading, or if the check holds for both.
+Readings of different records are not compared.
+
+Two activities can read the same kind of record and take the identifier from different places.
+The `author` command can't tell whether both find the same record. A case compares them where one approval must not stand in for another.
+If they are the same record, the case stops before it asks the next office, and goes to the office in `deadlineFollowUp`.
+The warning `procedure.decision.same-record` names that decision and both readings.
+Complete the work on the first record before the procedure reads the other one, or keep the order if they are always different records.
+
+{/* Evidence: crates/registry-coordinator/src/authoring/planner/draft/cautions.rs readings, same_record;
+    crates/registry-coordinator/tests/procedure_draft/cautions.rs;
+    crates/registry-coordinator/tests/procedure_draft/overdue_work.rs. */}
+
+### Repeat the checks after a correction
+
+Set `correctionWaitSeconds` on a decision to wait for a newer version of the record after `changes-requested`.
+The procedure then returns to the reading that the decision uses.
+Every activity between that reading and the decision runs again, with a new request and a new answer.
+A check looks at the new version only if it uses that reading, or a repeated step that uses it.
+An approval counts only for the version that the office decided on.
+Each correction sends a new review request, which starts at the first stage of the Casework policy.
+The officers of earlier stages decide again, even if the policy sets `resubmission: resume-at-returning-stage`, because Coordinator doesn't name the changed inputs.
+
+A check can take its input from the start instead, or stand before the reading.
+The warning `procedure.decision.check-of-first-version` names a check that still asks about the first version after a correction.
+Place it after the reading and choose the reading as its source.
+Keep it if a correction cannot change what it checks. There is no warning for a check of another record.
+
+In the draft report, `correction` on the result of the decision names the reading in `read` and the repeated activities in `repeats`.
+The `author` command refuses a correction wait in these cases:
+
+| Before the decision | Usual repair |
+| --- | --- |
+| A step that records a disposition or calls a service function | Place it after the decision |
+| A question about another reading, or about other information | Choose the reading of the decision as its source, or place it after the decision |
+| Another decision with a correction wait for the same activities | Read the record again after the first decision |
+
+In an example, list each repeated activity again after the repeated reading. Only that reading has a `revision`.
+A repeated question needs an answer. To try a question that nobody answers, use an example without a correction.
+
+Without a newer version in time, the procedure continues at `correction-overdue`.
+This result can lead to an ending with an office, or to more work such as a question about the reason for the delay.
+That work uses the version that the office returned. An action that needs an approval also needs a new decision on this route.
+An approval that another office gave before no longer counts, on this or any other reading of the same record.
+Two readings can take the identifier from different places. If the action would still use the first approval after an overdue correction, Coordinator compares the two records before it asks the second office. If they are the same record, the case stops there and goes to the office in `deadlineFollowUp`. The warning `procedure.decision.same-record` points out this place.
+
+Casework keeps one request for each version of a record and each policy.
+The `author` command refuses a second question to the same office about the same reading, because the earlier answer would come back.
+If the same office decides or answers again on a later reading, the warning `procedure.decision.same-office-again` names both requests.
+The case would stop if the record had no newer version by then.
+
+{/* Evidence: crates/registry-coordinator/src/authoring/planner/draft/corrections.rs;
+    crates/registry-coordinator/src/authoring/planner/draft/cautions.rs readings;
+    crates/registry-coordinator/tests/procedure_draft/repeated_checks.rs;
+    crates/registry-coordinator/tests/procedure_draft/overdue_work.rs. */}
+
+### Starts that follow a register event
+
+A start whose `dataSchema` names a BReg event reads the identifier from `/data/recordId` for a record, or from `/data/proposalId` for a proposal.
+The event's `subject` carries a keyed hash of the record, or the path of the proposal.
+The `author` command refuses a mapping from either.
+In a workflow written by hand, `coordinatorctl check` refuses it when the value reaches a BReg read or action.
+You can still keep the reference there to recognize a case without its identifier.
+
+To check the rest of the start, run `bregctl generate schemas` and add the event schema to the service pack.
+Declare it under `contracts` with `type: breg`, as you do for the action contract.
+Set `eventType` and `dataSchema` to the `type` and `dataschema` that `bregctl hook sample` prints.
+The digest at the end of `dataSchema` selects the installed contract.
+Coordinator then compares the `event.data` rules of the start with that contract.
+It refuses a field that the register does not send and a rule that the contract does not promise.
+When the register changes the event, its digest changes. Export the contract again and update both values.
+
+{/* Evidence: crates/registry-coordinator/src/authoring/planner/event.rs check_contract, check_register;
+    crates/registry-coordinator/src/event_trigger.rs mapping_findings;
+    crates/registry-coordinator/tests/procedure_draft/register_event.rs;
+    crates/registry-coordinator/tests/fixture_event.rs;
+    products/coordinator/starters/reviewed-copy/packs/copies/service.yaml;
+    crates/registry-breg/src/outbox.rs. */}
+
+### Refusals from the author command
+
+A refusal names the file, the place in it and the activity, then what to write instead.
+It lists the accepted names and leaves out the value it refused.
+An activity's path counts the entries as you wrote them in `choices.json`.
+Without that file, the path points at the binding in `draft/workflow.yaml`.
+
+| What you see | What to do |
+| --- | --- |
+| Two activities can supply the same input | Add `sources` to the named activity. A disposition must use the read that its decision used |
+| An example has missing or unexpected fields | Give exactly the fields listed for that activity. A disposition names its record as the BReg action does |
+| `pack.digest` | Restore the file. If you made and reviewed the change yourself, run [`coordinatorctl project lock`](#renew-digests-after-a-change) |
+| A checked file was changed by hand | Restore it, or change `choices.json` and promote again |
+
+The JSON files use the same strict reader as the YAML files, so an unknown or repeated key is refused at its line.
+
+{/* Evidence: crates/registry-coordinator/src/authoring/planner/draft/located.rs;
+    crates/registry-coordinator/tests/procedure_draft/repairs.rs. */}
+
+### Save the files of a guided step
+
+These steps of the experimental `coordinatorctl author` command show files and write nothing: `--plan`, `--draft`, `--promote`, `--export-activity` and `--place-activity`.
+Review the files with `--format json`, then add `--output` to save them:
+
+```sh
+coordinatorctl author PROJECT --plan --output PROJECT/draft
+coordinatorctl author PROJECT --promote --output CHECKED
+```
+
+Save a draft in the `draft` directory of the project, and any other result in a new directory.
+The command refuses to write to the root of the project itself. The checked procedure there is the one that the draft is based on.
+`--promote` also refuses a directory named `draft` and any directory that contains one, with or without `--force`.
+This protects the project that you copied, if it has a draft. The command can't recognize an original without one, so check the directory before you add `--force`.
+
+The command creates the directory if it is missing, inside a directory that exists.
+It names each file it changed. In the JSON report, `written` lists them and `output` names the directory.
+If an error stops it, every file is as it was before.
+A file that already has the same content is left alone, and so is any other file in the directory.
+
+If a file has other content, the command names it and changes nothing.
+Compare the two versions, then add `--force` to replace the file. You need it each time you save a changed plan over the last draft.
+`--force` keeps no copy of what it replaces.
+
+A checked procedure can be opened only when `generated` and `fixtures` hold exactly its own files.
+If `--promote` finds another file there, it names the file and changes nothing, also with `--force`. Write the result to a new directory.
+
+Stopping the command from outside, for example with Ctrl-C, can leave working files that start with `.coordinatorctl-`, and only some of the files changed.
+The next run names them and refuses to continue. The file ending in `.old` is the original, and the one ending in `.new` is what the command wanted to write.
+Keep the content you want under the ordinary name, then remove both.
+
+The directory can't be a symbolic link, and the command follows no link inside it.
+
+{/* Evidence: crates/registry-coordinator/src/cli/author_output.rs AuthorOutput;
+    crates/registry-coordinator/src/authoring/output.rs save;
+    crates/registry-coordinator/tests/procedure_draft/saving.rs. */}
+
+### Renew digests after a change
+
+`pack.yaml` records the digest of each file beside it, and `dependencies.yaml` records the digest of each `pack.yaml`.
+After you review a change to one of these files, renew the digests together:
+
+```sh
+coordinatorctl project lock PROJECT
+```
+
+The command names every changed file with the digest it had and the digest it has now, and where that digest is recorded.
+Run the command with `--check` first and look at each name, then lock. A file you did not mean to change is accepted once you lock it.
+The digest identifies the file. It doesn't show that the content is correct, so run `coordinatorctl author PROJECT` next.
+
+`--check` compares without writing. It exits with an error when any digest differs, so you can use it in CI.
+For a file you add to `members`, write `sha256:` and 64 zeros, then lock.
+
+The command changes digests only. If an error stops it, every file is as it was before.
+It refuses a release whose publisher, ID or version differs from `dependencies.yaml`, and a file that `members` does not list.
+It leaves the digest of an activity under `pack` in `workflow.yaml` alone.
+That digest comes from the publisher, so calculating it from the local file would remove the check.
+
+{/* Evidence: crates/registry-coordinator/src/authoring/procedure/packs/installed/lock.rs lock;
+    crates/registry-coordinator/src/authoring/output.rs write; crates/registry-coordinator/tests/project_lock.rs. */}
+
+### What a draft still needs
+
+`coordinatorctl author PROJECT --plan` and `--draft` accept an unfinished procedure.
+With `--format json`, `problems` lists everything that stops you from trying or saving it. An empty list means that the examples can run.
+
+| Member | Content |
+|---|---|
+| `reason` | A stable name for the kind of problem, such as `question-office` |
+| `step` | The activity or ending, or `start`. Absent when the whole procedure is concerned |
+| `path` | A JSON pointer into `choices` in the same report. The order there can differ from your `choices.json` |
+| `message`, `suggestedAction` | What is missing and how to repair it |
+| `results` | For `open-result`, each result of the activity without a destination |
+| `roles` | For `missing-input`, the information without a source |
+| `related` | The identifiers and values behind the names in the text. See the following table for its members |
+| `file`, `line` | Only for `examples`: where `examples.json` can't be read. `path` then points into that file |
+
+With `--format json`, texts call each step and ending by its title, as in the drawing.
+When two titles are equal, the report adds a number to the second one. The drawing numbers equal steps in the same way, but prints equal endings without a number.
+Texts also use words for a result, an office and a member of `choices.json`, such as "No answer in time" or "the longest time for the whole procedure".
+A finding from a table, or a result that its service gives no label, keeps its value.
+
+Each entry in `activities` lists its results in `exits` and the name of each one in `exitLabels`, such as "Replaced by a newer request" for `superseded`.
+The label of the service comes first. A value without a label is written as words, such as "Not acceptable" for `not-acceptable`.
+A decision that can return the record also names `correction-overdue`, which needs `correctionWaitSeconds`.
+
+`diagnostics` and `problems` list the original values in `related`, in the order in which the text first names them:
+
+| Member of `related` | Content |
+|---|---|
+| `message` | One identifier or value, such as `work-2`, `end-1`, `pending-at-limit`, `waitSeconds` or `permits.decision` |
+| `file` | `choices.json` |
+| `path` | Empty |
+
+The output for the terminal writes the identifier in the text instead, because you need it to edit `choices.json`.
+
+`--rehearse`, `--example` and `--promote` refuse with the message and repair of one of these problems.
+It is usually the first one. `--promote` names endings with the same label first, and `--example` and `--promote` name event fields that no example can use before the others.
+A repair can reveal another problem, for example a later wait that also passes the overall limit.
+
+Choices that contradict the installed services give a failed report with `diagnostics` instead.
+Warnings stay under `diagnostics` and don't count as problems.
+
+`requiredCases` lists each case that an example must try before `--promote` accepts the procedure:
+
+| `kind` | The case | Members beside `step` |
+|---|---|---|
+| `observations` | One row of a findings table, at each use of the activity | `observations`, `finding` |
+| `result` | One result of a decision, including `pending-at-limit` | `result` |
+| `correction` | A decision on a second version, for a decision with `correctionWaitSeconds` | `label`, the case in words |
+| `ending` | One ending, named in `step` | none |
+
+`coveredBy` names the examples that try the case. An empty list is still to do.
+The examples come from `examples.json`. Without that file, they are the ones that the checked procedure was saved with.
+An example counts here by what it predicts. `--promote` uses the same list, and it also runs each example and refuses a wrong prediction.
+
+If you build a tool that reads these reports, test it against the [sample reports](https://github.com/registrystack/registry-stack/tree/main/crates/registry-coordinator/tests/golden/author).
+They show a finished draft, a correction, a findings table, a warning, a draft with every warning about its choices, several problems, unreadable examples and refused choices. Their `version` is always `0.0.0`.
+
+{/* Evidence: crates/registry-coordinator/src/authoring/planner/draft/rehearsal.rs problems;
+    crates/registry-coordinator/src/authoring/planner/draft/titles.rs Titles;
+    crates/registry-coordinator/src/authoring/planner/draft/examples.rs required_cases;
+    crates/registry-coordinator/tests/procedure_draft/problems.rs;
+    crates/registry-coordinator/tests/procedure_draft/required_cases.rs;
+    crates/registry-coordinator/tests/procedure_draft/report_samples.rs. */}
+
+### Event samples in procedure examples
+
+For the experimental `author` command, each example in `example.json` or `examples.json` requires an `events` map.
+Use the selected start ID as the key and supply raw values by JSON pointer.
+In the draft report, `exampleFields.event` maps each predicted field name to its pointer on that start.
+Predict the mapped input independently in the example's `start` field.
+
+In the [journey starter](https://github.com/registrystack/registry-stack/tree/main/products/coordinator/starters/journey-office), both district application events produce `application`.
+If you switch from `district.submitted` to `district.received`, keep the original sample for comparison and add the new one alongside it.
+Only the selected start's sample counts.
+The following fields belong in each example for application 21.
+
+```json
+{
+  "events": {
+    "district.submitted": {"/subject/recordReference": "application-21"},
+    "district.received": {"/data/newApplication": "application-21"}
+  },
+  "start": {"application": "application-21"}
+}
+```
+
+A request can reach its receiver although the reply is lost.
+Add `lostReply: true` to that activity in `reads` to predict that an operator sends the same request again and the case continues.
+Keep the `result` and `output` that the repeated request returns.
+The first request may already have taken effect, so the receiver must recognize the repeated one.
+You can use it on a request to an office, a record action or a service function, wherever `exampleFields.activities[].lostReply` is `true`.
+The example retries at once. It doesn't show how long the case waits for the operator, so a real case can still reach its overall limit first.
+A `refused` result can't follow a lost reply, because a refusal doesn't show what the first request did.
+
+{/* Evidence: crates/registry-coordinator/src/authoring/planner/draft/examples.rs build;
+    crates/registry-coordinator/tests/procedure_draft/lost_reply.rs. */}
+
+For a `pending-at-limit` ending, round the report wait up to a whole number of polling intervals.
+The final observation, including time spent on earlier waits, must fall strictly before the procedure's overall limit.
+With six-hour polls, a 25-hour wait needs 30 hours plus time for any earlier waits.
+An overall limit of exactly 30 hours leaves no time for that last observation.
+
+{/* Evidence: products/coordinator/starters/journey-office/packs/district/service.yaml;
+    crates/registry-coordinator/src/authoring/planner/draft/examples.rs guide, fixture;
+    crates/registry-coordinator/src/scenarios.rs execute. */}
+
+### Findings from provider codes
+
+In the experimental [procedure authoring exercise](../../configure/coordinator/#choose-a-finding-for-each-reading), the installed service defines `classification` on an activity.
+Only the result named by `onResult` uses the table.
+For that result, each observation maps a field under `/body` to a meaning using `codes`.
+A missing or unknown code stops classification.
+Other results, including pending and withheld replies, bypass the table.
+
+Compare the installed `activities[].classification.rows` in the draft report with `choices.placements[].rule` for the selected use.
+Omit `rule` to use the installed findings.
+To choose different findings, retain all `when` combinations in order and use every declared finding at least once.
+The table supports up to 32 combinations.
+
+To review a different version of the same check, look at the activity's `release` and `alternatives`.
+Both releases must already be installed under separate aliases.
+An existing checked procedure keeps its revision when you add another valid release.
+Its dependency digest covers the selected start, pins and assigned work lists.
+For each placement, it also covers the offer, provider, copy origin, input sources and rules.
+An open draft compares the entire saved installation on reopening.
+Keep a copy of the installation with any unfinished draft before adding a release.
+An alternative must match the publisher, pack, activity, subject, request, response structure and timing.
+It can change which codes mean "passed" or "failed" and which finding follows a combination.
+The installation does not prove the publisher's identity or grant access to a live service.
+
+Set `choices.placements[].provider` to an offered alternative for that use only.
+Keep `offer` unchanged so that the original service still supplies the inputs.
+To retain local findings, keep the current rows in `rule`.
+To adopt the selected release's defaults, omit `rule`.
+Review each saved prediction against the new provider codes.
+
+{/* Evidence: crates/registry-coordinator/src/authoring/planner/releases.rs compatible, same_table;
+    crates/registry-coordinator/tests/procedure_draft/providers.rs selection_preserves_the_offer_and_compiles_each_translation_separately,
+    codes_and_coverage_belong_to_each_use, installing_a_second_provider_after_promotion_preserves_the_checked_revision,
+    identical_contracts_still_pin_the_provider_of_each_placement;
+    crates/registry-coordinator/src/authoring/planner/draft/checked.rs references;
+    crates/registry-coordinator/tests/procedure_draft/revisions.rs reopening_verifies_the_old_checked_sources_and_the_saved_base_independently. */}
+
+In `examples.json`, predict the raw codes under `reads[].observations` and the finding in `result`.
+Omit `observations` for results that bypass the table.
+Cover every ending and every row at each use, including repeated uses of the same activity.
+One example can cover a row at several activities along its route.
+If `rehearsalBlocker` is `example-limit`, the routes and rows require more than 64 examples.
+
+{/* Evidence: crates/registry-coordinator/src/authoring/planner/classification.rs Classification, effective;
+    crates/registry-coordinator/src/authoring/planner/draft.rs rehearsalBlocker;
+    crates/registry-coordinator/src/authoring/planner/draft/examples.rs require_coverage;
+    crates/registry-coordinator/tests/procedure_draft/observations.rs every_combination_needs_a_prediction_and_only_settled_reports_supply_codes,
+    a_repeated_assessment_needs_its_own_examples_for_every_row, example_limit_counts_rows_and_the_routes_they_can_cover_together;
+    crates/registry-coordinator/tests/procedure_draft/water.rs the_office_can_only_reassign_a_complete_table. */}
+
+### Activity packs
+
+The [seed certification example](../../configure/coordinator/#check-reports-from-another-service) uses a local pack for one read-only report check.
+It checks the release status before using the laboratory finding.
+The pack binds the report to an earlier assignment and restricts which query fields can leave the workflow.
+
+1. Review the publisher, model, examples, fields and allowed exits.
+   Obtain the SHA-256 digest of the reviewed `pack.yaml` independently.
+   A matching digest alone cannot tell you who supplied it.
+2. Put `pack.yaml` and exactly the model and examples it names under `packs/<publisher>/<id>/<version>/` in your project.
+   Use regular files of at most 1 MiB each without links.
+3. In the activity's `pack`, specify `publisher`, `id`, `version`, `activity` and the manifest `digest` with the `sha256:` prefix.
+   Set `subject.step` and `subject.output` to the earlier observation and its named output.
+   Map the assigned lot directly from that observation.
+   Use the report type in the pack's `needs[].report` in the query and the shared examples.
+   The local service must echo the application, revision, report type and assigned lot.
+   A completed report must also return the assignment and visit supplied independently by the assigning service.
+   Coordinator compares both references privately.
+   A pending or refused reply may omit them but cannot name a different assignment or visit.
+4. Run `coordinatorctl check <project> --explain` and `coordinatorctl test <project>` with your project directory.
+   The checker verifies the manifest, the files it names and their compatibility with the activity.
+   Test the local interpretation against the release examples for each provider.
+   The digest cannot establish whether local result codes mean the same thing.
+   For `pack.digest`, restore the reviewed bytes or review a new release before changing the pin.
+   The message shows the digest of the file as it is now.
+5. Keep new versions alongside old ones so you can reproduce each project.
+   Update the pin, repeat the checks and [build a new package](../../configure/coordinator/#package-and-export-a-typed-caller).
+   The packaged definition can run without the publisher directory.
+
+{/* Evidence: products/coordinator/examples/seed-certification/workflow.yaml;
+    crates/registry-coordinator/src/completion.rs interpret_poll;
+    crates/registry-coordinator/src/authoring/procedure/packs.rs verify, inventory, check_model, pack.digest;
+    crates/registry-coordinator/src/authoring/activities.rs attach_pack, validate_subject;
+    crates/registry-coordinator/tests/activity_library.rs the_checker_explains_a_linked_activity_and_the_package_does_not_need_the_publisher,
+    a_placement_cannot_query_a_report_other_than_the_one_in_the_release, the_host_checks_report_identity_even_if_the_local_interpreter_does_not. */}
 
 ## Key paths
 
@@ -110,9 +949,30 @@ The check warns if a route can change product state before the first party call
 
 ## Connections
 
-`runtime.yaml` declares at most 16 logical entries under `connections`, each typed as `breg`, `casework-review-producer`, `messaging`, `payments`, `scheduling`, `external-http`, `service-function`, or `evaluation`. Downstream endpoints require HTTPS (or numeric loopback HTTP for local development). `authorization.clientAssertionAudience` is required on OAuth client-assertion connections and must equal the issuer identifier published in metadata (RFC 10070 section 4). See the [deployment runbook](../../operate/coordinator/) for `deployment` settings.
+`runtime.yaml` declares at most 16 logical entries under `connections`, each typed as `breg`, `casework-review-producer`, `messaging`, `payments`, `scheduling`, `external-http`, `service-function`, `evaluation` or the development-only `evidence`.
+Downstream endpoints require HTTPS (or numeric loopback HTTP for local development).
+`authorization.clientAssertionAudience` is required on OAuth client-assertion connections and must equal the issuer identifier published in metadata (RFC 10070 section 4).
+See the [deployment runbook](../../operate/coordinator/) for `deployment` settings.
 
 {/* Evidence: crates/registry-coordinator/src/runtime.rs ConnectionConfig. */}
+
+### Evidence connections
+
+Use `type: evidence` only for controlled tests with synthetic data.
+The runtime requires development posture, a numeric loopback address and local assurance.
+Production activation is blocked.
+
+The `household-membership` project uses `evidence.request-and-verify/v1` for one Boolean question about two distinct subject roles.
+Pin the question in `operations.<alias>.evidence` and map `application` and `revision` directly from the admitted input.
+The [protected enrolment](../../security/coordinator/#synthetic-evidence-checks) supplies the selectors.
+The next step must use `compare` with a single `all` condition testing `/finding` against `true`.
+Only this choice can use the verified finding.
+Missing, withheld or stale evidence cannot establish a negative answer.
+
+{/* Evidence: products/coordinator/examples/household-membership/workflow.yaml;
+    crates/registry-coordinator/src/evidence.rs check_target, workflow_findings;
+    crates/registry-coordinator/src/runtime.rs validate_evidence_targets;
+    crates/registry-coordinator/src/evidence_tests.rs only_one_exact_audience_scoped_answer_supplies_a_finding. */}
 
 ### Base Registry Engine connections
 
@@ -144,7 +1004,25 @@ A `service-function` connection binds one function (`function`) on `baseUrl` for
 Coordinator needs a whole JSON answer. If `rstack service check` reports `rstack.service.function-stream-caller`, remove `limits.stream` to keep the workflow step or remove `callers.coordinator` to keep the stream.
 Coordinator asks for `Accept-Encoding: identity`. An answer with any other `Content-Encoding` holds the step as uncertain with `function-answer-encoded`, so return unencoded JSON.
 If [Coordinator holds the step as uncertain](../../configure/coordinator/#call-an-external-provider), the function may already have applied the command.
-There is no receipt lookup, so `reconcile` reports `reconciliation-unavailable`. Use `retry-same` before the run deadline only if the function still deduplicates the original `Idempotency-Key`.
+For an uncertain function command, `reconcile` reports `reconciliation-unavailable`. Use `retry-same` before the run deadline only if the function still deduplicates the original `Idempotency-Key`.
+
+For a new order, set `function.type` to `order` in the installed service. Map the fields to send in `function.request` and name the receipt in `function.receipt`.
+The acceptance receipt lets the procedure check the report for that particular order. Wait for a matching report before acting on its findings.
+For work that requires a reviewed register change, set `function.type` to `after-disposition` and name the preceding action in `function.after`.
+On that action, set `disposition.idField` to the field mapped to `/data/recordId` in the earlier read.
+For example, the reviewed copy service uses `requestId` so the approval applies to the request the office reviewed.
+
+Once the service has returned a checked receipt for that change, an ending can require a separate confirmation.
+For example, the office may need to verify that access to a copy ended. The service must support a read-only `GET` on the same function route.
+The checker refuses a confirmation when a route can reach that ending without the accepted receipt, and refuses one on `deadlineFollowUp`.
+The request must send `recordId` and `revision`. The accepted result must require `receiptId`, `recordId` and `revision` as strings.
+The [recovery operator](../../operate/coordinator/#check-an-offices-work-list) asks Coordinator to check the original receipt. Keep the receipt, record and revision out of query logs.
+
+{/* Evidence: products/coordinator/starters/laboratory-order/packs/laboratory/service.yaml;
+    products/coordinator/starters/reviewed-copy/packs/copies/service.yaml;
+    crates/registry-coordinator/src/mapping_check.rs check_confirmations;
+    crates/registry-coordinator/src/store/confirmation.rs confirm_follow_up_owned;
+    crates/registry-coordinator/src/external_http.rs function_receipt. */}
 
 Credential isolation is enforced at load and startup (use `service-function`, never `external-http`, for function hosts):
 

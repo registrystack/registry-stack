@@ -28,7 +28,7 @@ function bulletItems(sectionText) {
     if (line.startsWith('- ')) {
       items.push(line.slice(2));
       active = true;
-    } else if (active && /^  \S/.test(line)) {
+    } else if (active && /^  +\S/.test(line)) {
       items[items.length - 1] += ` ${line.trim()}`;
     } else {
       active = false;
@@ -49,6 +49,9 @@ const GROUPED_EXPERIMENTAL_LABELS = [
 const EXACT_EXPERIMENTAL_LABELS = {
   'breg/mcp-runtime': '`breg-mcp`',
   'breg/review-runtime': '`breg-review`',
+  'coordinator/dependencies': '`dependencies.yaml`',
+  'coordinator/pack': '`packs/*/pack.yaml`',
+  'coordinator/service': '`packs/*/service.yaml`',
   'evidence/oid4vci-runtime': '`evidence-oid4vci`',
   'evidence/oid4vp-runtime': '`evidence-oid4vp`',
   'platform/mcp-runtime': '`registry-mcp`',
@@ -63,6 +66,7 @@ const EXACT_EXPERIMENTAL_LABELS = {
 
 const COORDINATOR_PROMISED_PRODUCTS = new Set(['breg', 'casework', 'external-http', 'evaluation']);
 const COORDINATOR_EXPERIMENTAL_PRODUCTS = new Set([
+  'evidence',
   'messaging',
   'scheduling',
   'payments',

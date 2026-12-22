@@ -16,9 +16,9 @@ This page states Registry Coordinator's trust boundaries, guarantees (`COORDINAT
 ## Scope and trust boundaries
 
 - **Operator vs author vs provider**: operator `runtime.yaml` owns endpoints, credentials, issuers, Base Registry Engine (BReg) profiles, payment connections, and bound service functions (trusted). Workflow authors supply bodies, mappings, and pure Transforms only (untrusted), and the closed operation catalogue controls destinations, methods, and recovery. Receiving products (BReg, Casework, Scheduling, Adapter payments, external HTTP) remain authoritative and check every call independently. Service functions hold no product credentials.
-- **Access profiles and visibility**: `deployment.authentication.issuers` requires explicit `allowedClients` (or single-issuer `from-access-profiles`), with each client bound to one issuer and one profile (`actsAs: requester` or `operator`, exact `subjects`, `requiredScopes`). Workflows declare required `startingProfiles`, `operatorProfiles`, and `recoveryProfiles` (subset of `operatorProfiles`), and deployment-wide routes use `deployment.operatorProfiles` (`doctor`) and `deployment.recoveryProfiles` (`restore-hold`, `release-restore-hold`, `release-admission-hold`, `complete-execution-recovery`, `retain`). Owners cannot inspect or recover their own runs. Recovery routes check operator visibility first (`404 run.not-visible` vs `403 operation.not-authorized`). `GET /v1/doctor` returns deployment-wide counts and `heldRuns` across all workflows to `deployment.operatorProfiles`. Start input is the caller's assertion (not compared against `sub`). A BReg step marked `as: party` states a verified actor separately from the input, and the register decides whether that actor holds a mandate for the party (`COORDINATOR-INV-20`).
+- **Access profiles and visibility**: `deployment.authentication.issuers` requires explicit `allowedClients` (or single-issuer `from-access-profiles`), with each client bound to one issuer and one profile (`actsAs: requester` or `operator`, exact `subjects`, `requiredScopes`). Workflows declare required `startingProfiles`, `operatorProfiles`, and `recoveryProfiles` (subset of `operatorProfiles`). A workflow that can leave work to an office needs an entry in both operator lists, or Coordinator refuses the deployment. Deployment-wide routes use `deployment.operatorProfiles` (`doctor`) and `deployment.recoveryProfiles` (`restore-hold`, `release-restore-hold`, `release-admission-hold`, `complete-execution-recovery`, `retain`). Owners cannot inspect or recover their own runs. Recovery routes check operator visibility first (`404 run.not-visible` vs `403 operation.not-authorized`). `GET /v1/doctor` returns deployment-wide counts and `heldRuns` across all workflows to `deployment.operatorProfiles`. Start input is the caller's assertion (not compared against `sub`). A BReg step marked `as: party` states a verified actor separately from the input, and the register decides whether that actor holds a mandate for the party (`COORDINATOR-INV-20`).
 - **Retry permission and confirmation**: HTTP inspection reports the caller's workflow retry permission (`recovery.retryAuthorized`) separately from the run's eligibility (`recovery.retryAllowed`). Coordinator checks permission again on every retry. A supplied `expected` pair binds the retry to the inspected step and generation. Requests without it can retry the current job.
-- **Audit and clear references**: durable audit uses `registry-coordinator/audit/v2` (reading historical `v1`) with tamper evidence via append-only off-host shipping. Recovery and hold actions write `reasonCode` (8-code closed set) and `operatorReference` (`^[A-Za-z0-9][A-Za-z0-9._:/#-]{0,63}$`, required on `other`, hold releases, and execution recovery) in clear (`COORDINATOR-RES-30`). Package activation (`coordinatorctl apply`) accepts an `operatorReference` under the same grammar. The activation ledger and the `activation.apply` audit request record it only as a keyed hash scoped to that activation.
+- **Audit and clear references**: durable audit uses `registry-coordinator/audit/v2` with tamper evidence via append-only off-host shipping. Recovery and hold actions write `reasonCode` (8-code closed set) and `operatorReference` (`^[A-Za-z0-9][A-Za-z0-9._:/#-]{0,63}$`, required on `other`, hold releases, and execution recovery) in clear (`COORDINATOR-RES-30`). Package activation (`coordinatorctl apply`) accepts an `operatorReference` under the same grammar. The activation ledger and the `activation.apply` audit request record it only as a keyed hash scoped to that activation.
 - **Signed ingress**: Standard Webhooks verifies `webhook-id`, `webhook-timestamp` (within 300 s), and body over keys selected by trigger URL or `Registry-Recipient-Binding`. Startup refuses reused current or previous key bytes across triggers and completions. Events admit idempotently by `(producer URI, webhook-id, trigger)` and reject envelopes carrying `posture` as `event.invalid`. Completions only wake an authoritative Casework result read.
 - **Posture, metrics, tooling, and DB**: run one posture stack-wide (development adds `Registry-Posture: development` and omits loopback HSTS, and production clients/`doctor` refuse development peers). Private `coordinator_request_refusals_total{check}` tracks 45 closed checks beside legacy `coordinator_authentication_refusals_total{reason}` ([Refused requests](../#refused-requests)). `coordinatorctl` is local tooling for trusted single-user hosts. Coordinator does not defend against PostgreSQL superusers, and plaintext PostgreSQL is allowed only to Unix sockets, loopback IPs, or `localhost` (matched by spelling, not resolved IP).
 
@@ -36,7 +36,8 @@ This page states Registry Coordinator's trust boundaries, guarantees (`COORDINAT
     crates/registry-coordinator/src/access/token_characterisation.rs;
     crates/registry-coordinator/tests/refusal_golden.rs, failedCheck;
     crates/registry-coordinator/src/reason.rs, CoordinatorReasonCode, OperatorReference, OPERATOR_REFERENCE_PATTERN, parse_wire_reason;
-    crates/registry-coordinator/src/store.rs, AUDIT_SCHEMA, AUDIT_SCHEMA_V1, parse_audit_entry;
+    crates/registry-coordinator/src/store.rs, AUDIT_SCHEMA, parse_audit_entry, the_journal_reader_accepts_only_the_current_recovery_record;
+    crates/registry-coordinator/tests/recovery_audit.rs, recovery_audit_requires_the_current_reason_record;
     crates/registry-coordinator/src/store/recovery.rs, audit_begin, activation_operator_reference_hash;
     crates/registry-coordinator/src/store.rs, retry_same_if;
     crates/registry-coordinator/tests/deployment_postgres.rs, retry_confirmation_is_workflow_authorized_and_fenced_to_the_inspected_job;
@@ -56,11 +57,33 @@ This page states Registry Coordinator's trust boundaries, guarantees (`COORDINAT
     crates/registry-coordinator-client/src/client.rs send;
     crates/registry-platform-httputil/src/lib.rs PeerPolicy, validate_response_headers. */}
 
+### Offline procedure editing
+
+Use synthetic information in drafts and fixtures. The offline authoring command
+can return the complete proposed files, including the example values.
+Treat these files and any editor recovery copies as project data.
+The installed service selects logical connections. Its digest identifies
+reviewed bytes. Check the publisher and deployment grants separately.
+
+A draft cannot start work. If a draft save stops partway through, the
+previously checked procedure can still run. During an interrupted promotion,
+retain the project and compare both versions before reopening it.
+Coordinator refuses to package the project while the recovery record is
+present. An existing deployment continues to use its admitted definitions.
+
+{/* Evidence: crates/registry-coordinator/src/authoring/planner/draft/examples.rs promote;
+    crates/registry-coordinator/src/authoring/planner/draft/checked.rs open;
+    crates/registry-coordinator/src/project_read.rs ProjectRead;
+    crates/registry-coordinator/tests/procedure_draft/revisions.rs an_interrupted_promotion_cannot_be_read_or_packaged_as_one_version;
+    crates/registry-coordinator/src/definition.rs from_snapshot. */}
+
 ## Guarantees
 
 ### `COORDINATOR-INV-01`: lapsed leases retry only reads
 
 Only catalogue operations marked `read-again` retry after a worker lease lapses (within existing 10-attempt and deadline budgets, after committing `lease-lapsed` audit, fenced by generation, attempt, and lease token). Mutations, evaluations, same-command calls, waits, and local steps hold as `unknown`.
+
+A later attempt that stops or holds, for any reason, keeps the uncertainty of an earlier attempt of that step. Only an accepted answer or a confirmed receipt clears it.
 
 ### `COORDINATOR-INV-02`: Scheduling commands are never replayed on inference
 
@@ -96,7 +119,7 @@ A derived metadata client raises the limit to 8 MiB for BReg contract metadata o
 
 ### `COORDINATOR-INV-09`: the pure Transform profile is bounded and deterministic
 
-Transforms run Rhai `=1.27.0` with `compact_str` (`COORDINATOR-RES-18`), no clock/sleep/I/O/callbacks/`curry`, hard ceilings (100,000 ops, call depth 32, expr depth 64, 65,536 B source, 16,384 B strings with pre-allocation bounds on `pad`/`replace`, 256 array/map entries, 131,072 B JSON, depth 32), and deterministic math only (no transcendental `BasicMathPackage`, no `**`/`**=`, `pow` requires integer exponent and uses fixed binary64 squaring, NaN/infinity rejected as `transform.execution`). Frozen definitions pin ABI `coordinator/pure-rhai-1.27.0/v4` (`deterministic-math-pow-int-binary`), holding incompatible `v3` runs with `definition-refused` (settle/cancel live v0.59.0 runs before upgrading to v0.60.0).
+Transforms run Rhai `=1.27.0` with `compact_str` (`COORDINATOR-RES-18`), no clock/sleep/I/O/callbacks/`curry`, hard ceilings (100,000 ops, call depth 32, expr depth 64, 65,536 B source, 16,384 B strings with pre-allocation bounds on `pad`/`replace`, 256 array/map entries, 131,072 B JSON, depth 32), and deterministic math only (no transcendental `BasicMathPackage`, no `**`/`**=`, `pow` requires integer exponent and uses fixed binary64 squaring, NaN/infinity rejected as `transform.execution`). Frozen definitions pin ABI `coordinator/pure-rhai-1.27.0/v4` (`deterministic-math-pow-int-binary`). An incompatible retained definition puts the affected run on hold with `definition-refused`.
 
 ### `COORDINATOR-INV-10`: only listed subjects start runs, and delegated tokens are refused
 
@@ -141,9 +164,39 @@ Payment operations accept only exact authoritative IDs (`billId`/`billVersion`, 
 
 `service.invoke-function/v1` posts only to `functions/<function>` on a `type: service-function` connection bound in the operation revision and connection digest, with one dedicated credential (`authorization` without `taskAuthority`, or `hostKeyRef`). Load and startup checks refuse any `resource`, `clientId`, key ref, or resolved key bytes/JWK thumbprint colliding with any product, external, evaluation, completion, event, or deployment credential (other `service-function` connections may share). Applies `COORDINATOR-INV-03` bounds, treats `registry-function-outcome: unknown` as uncertain, and routes replies only through the pinned Transform.
 
+A guided order sends only the fields declared in `function.request`.
+The receipt proves that the service accepted that order.
+Check the matching report separately before treating the work as complete.
+
+{/* Evidence: crates/registry-coordinator/src/authoring/planner/service_function.rs check_order. */}
+
 ### `COORDINATOR-INV-18`: an optional Casework link discloses only the accepted request ID
 
 `requestLink` expands only for authorised workflow inspectors when current connection binding matches the run, exposing only the request ID while Casework enforces caller authentication, supervision, and visibility on the target app.
+
+#### Who can use a late decision
+
+An inspection link gives no permission to act on the result.
+The office must [enable a policy for the reviewed workflow revision](../../reference/coordinator-configuration/#late-permit-decisions).
+Assign that office profile separately from technical recovery and review who holds each profile.
+The officer checks the institutional basis for using a late decision.
+Coordinator checks the original Casework result and the current application, then admits at most one linked run.
+The original run stays closed.
+
+The first register reply must identify the application Coordinator requested.
+When resuming the decision, Coordinator compares the saved application with the original read request and checks that the register still returns the same record and revision.
+If the first read returned another application, check the register connection before retrying the read.
+
+The worker checks the office grant again and verifies the reviewed application after preparing the conditional register write.
+If the result of that write is uncertain, [reconcile the original receipt](../../operate/coordinator/#handle-a-late-permit-decision).
+The office remains responsible for any separate disposition and notice to the applicant.
+Coordinator records the references supplied by the office. It cannot establish that the applicant received the notice.
+
+{/* Evidence: crates/registry-coordinator/src/store/late.rs admit_decision, resolve_late_decision, matches_receipt, record_read_agreement_cannot_redirect_a_retained_decision;
+    crates/registry-coordinator/src/protocol.rs matches_record;
+    crates/registry-coordinator/tests/support/permit_continuity.rs a_persistently_wrong_application_never_reaches_review_even_after_restart;
+    crates/registry-coordinator/src/runtime.rs late_decision_grant;
+    crates/registry-coordinator/tests/support/permit_continuity.rs only_the_designated_officer_can_use_the_original_decision_once_after_rollback, a_receipt_for_another_application_cannot_close_the_original_handover, an_application_changed_before_dispatch_allows_resolution_after_cancellation. */}
 
 ### `COORDINATOR-INV-19`: authored cancellation applies only to an adjacent wait and its dispatched call
 
@@ -152,6 +205,8 @@ Any `wait-for` declaring `onCancel` must have its sole incoming edge be `next` o
 {/* Evidence: crates/registry-coordinator/src/store.rs decode_lapsed, admission_lock, adjacent_cancellable_wait, StepCancelIntent, apply_success;
     crates/registry-coordinator/tests/read_lease_recovery.rs lapsed_read_retries_and_fences_the_old_attempt,
     lapsed_mutation_holds_unknown_for_operator_review, lapsed_read_holds_when_attempts_are_spent, lapsed_read_holds_after_its_deadline;
+    crates/registry-coordinator/src/worker.rs keep_uncertain, only_an_accepted_answer_clears_an_earlier_uncertain_attempt;
+    crates/registry-coordinator/tests/support/permit_continuity.rs a_lost_reply_stays_uncertain_when_the_application_changes_before_the_retry;
     crates/registry-coordinator/tests/scheduling_adapter.rs lifecycle_operations_use_exact_public_client_routes_bodies_and_keys,
     unkeyed_hold_release_holds_an_ambiguous_dispatch_without_replay, only_appointment_creation_and_confirmation_have_original_result_receipts,
     standing_reads_are_bounded_and_never_authorize_a_commitment;
@@ -223,12 +278,13 @@ Any `wait-for` declaring `onCancel` must have its sole incoming edge be `next` o
     pow_integer_is_checked, pow_refuses_a_float_exponent, a_result_holding_nan_or_infinity_is_refused_not_turned_into_null;
     crates/registry-coordinator/tests/authoring.rs snapshot_restore_refuses_the_v3_interpreter_that_used_host_pow,
     pure_profile_has_no_clock_sleep_or_io_and_limits_computation, resource_limits_include_recursion_input_values_and_non_object_commands;
-    crates/registry-coordinator/tests/deployment_postgres.rs v059_to_current_real_binaries_hold_retained_v3_run_while_fresh_v4_completes,
+    crates/registry-coordinator/tests/deployment_postgres.rs prior_layouts_cannot_be_planned_or_activated_over_existing_work,
     a_listed_client_token_for_an_unlisted_subject_is_refused_at_start_and_creates_no_run,
     a_run_whose_retained_definition_does_not_restore_is_held_alone,
     an_unreadable_snapshot_or_store_outage_fails_the_check_and_holds_nothing,
     split_activation_and_real_router_enforce_owned_progress_and_operator_recovery;
-    crates/registry-coordinator/tests/support/upgrade_rehearsal.rs assert_workflow_replaced_plan, assert_unchanged_runs_held_plan;
+    crates/registry-coordinator/tests/support/upgrade_rehearsal.rs a_missing_migration_ledger_is_not_a_new_installation,
+    a_missing_activation_history_is_not_a_new_installation, a_namespace_without_history_and_ledger_is_not_a_new_installation;
     crates/registry-platform-script/src/rhai.rs rhai_maps_use_compact_string_keys_and_owned_unicode_round_trips;
     crates/registry-coordinator/tests/authoring_findings.rs a_thrown_rhai_error_names_its_kind_and_position_but_no_value;
     crates/registry-coordinator/src/definition.rs cancel_not_run_owned, graph_findings, DEFINITION_REFUSED;
@@ -408,6 +464,82 @@ A hold does not withdraw a submitted Proposal. Authorised reviewers can still de
     real_postgres_acting_for_steward_apply_records_the_submitted_party_without_memberships,
     real_postgres_acting_for_system_apply_after_the_submitters_membership_expired. */}
 
+### Corrections and decision times
+
+On a correction route, Coordinator checks the identity and revision of the Record before asking for another review.
+The owning register must provide increasing revision numbers for the same Record.
+Casework must confirm the requested subject with a fresh request ID.
+Checks placed before the review run again on the corrected Record, and their earlier results cannot be read. A correction cannot repeat a call that changes a Record, sends a message or requests a payment.
+When a correction is overdue, the expiry route carries no approval.
+The register's status and submission time decide whether a correction was made. If Coordinator cannot recognise either, it opens no review and the named office takes over at the limit.
+If the office relies on [decision time](../../reference/coordinator-configuration/#which-deadline-applies), it also relies on the accuracy of the Casework clock and its recorded `completedAt`.
+Check those assumptions with the service owners before enabling the procedure.
+A name or duty in the diagram cannot enforce officer assignment or separation of duties.
+
+{/* Evidence: crates/registry-coordinator/src/definition.rs record_read_matches, question_refusal, review_acceptance_matches;
+    crates/registry-coordinator/src/worker.rs apply_completion_cutoff;
+    crates/registry-coordinator/src/authoring/procedure.rs annotations;
+    crates/registry-coordinator/tests/correction_postgres.rs delayed_final_read_uses_only_the_pinned_decision_cutoff, an_unproven_revision_reaches_the_office_when_the_correction_period_ends;
+    crates/registry-coordinator/src/definition.rs correction_finding, start_visit;
+    crates/registry-coordinator/tests/repeated_checks_postgres.rs the_review_of_a_corrected_revision_sees_the_new_report, an_overdue_correction_asks_the_office_about_the_returned_version. */}
+
+### Office access and reminders
+
+Give workflow inspection access only to operators who may see work for every office in that workflow.
+An office filter cannot restrict their access.
+A requester who reads a stopped run does not see which office holds it.
+The `reminder=unknown` filter requires inspection access even for a requester's own runs.
+It selects runs within the operator's workflows, including closed runs.
+Listing a run grants no right to reconcile a receipt or repeat a submission.
+Keep personal details out of work descriptions, reminder templates and resolution references.
+In the permit example Messaging receives a general request to check current reviews without applicant details.
+A decision can arrive between the pending check and delivery.
+Ask staff to check Casework before acting.
+
+Before setting a hard deadline, agree who will monitor [open handovers](../../operate/coordinator/#check-an-offices-work-list).
+An operator's reference cannot establish an authoritative decision.
+By default the open handover of a finished run can prevent erasure indefinitely, even if another service has closed the case.
+
+A recovery operator can close the work of an expired, failed or cancelled run with a reference, also in a workflow that can change records.
+Coordinator cannot check that statement. It refuses while a call or reminder of the run is uncertain, keeps the outcome, and records the operator, the reason and the reference in the audit journal.
+Inspection and lists show `person` instead of `service`, so the statement never reads as a confirmation.
+Closing the work also allows the run's erasure. Give `recoveryProfiles` only to people who may make that decision.
+
+When a handover declares `confirmation`, a recovery operator for that workflow can ask the issuing service to confirm the work.
+The operator supplies a reason code. Coordinator reads the original service with the bound credential and checks the saved receipt ID, record ID and revision.
+Keep these query parameters out of host and proxy logs.
+Only a matching reply with the declared state and a valid time at or before the observation closes the handover.
+The service clock may run up to five minutes ahead of the Coordinator database clock. Coordinator rejects an observation dated later than that.
+The service is responsible for verifying that state. For example, a custodian must verify that the grant was revoked.
+If the check fails, the handover stays open. The check never repeats the original command or changes the run's outcome.
+
+{/* Evidence: products/coordinator/examples/permit-decision/workflow.yaml;
+    crates/registry-coordinator/src/http.rs office, run_recovery_caller;
+    crates/registry-coordinator/tests/review_wait_postgres.rs unknown_reminders_are_scoped_to_the_operator_workflows_and_cursor;
+    crates/registry-coordinator/tests/deployment_postgres.rs two_flows_upgrade_roll_back_and_remove_without_touching_each_other;
+    crates/registry-coordinator/src/store/continuity.rs resolve_follow_up_owned, reserve_reminder;
+    crates/registry-coordinator/src/store/confirmation.rs confirm_follow_up_owned;
+    crates/registry-coordinator/src/external_http.rs function_receipt;
+    crates/registry-coordinator/src/store/recovery.rs run_work. */}
+
+### Synthetic Evidence checks
+
+Keep [Evidence connections](../../reference/coordinator-configuration/#evidence-connections) in development posture on numeric loopback with synthetic subjects.
+Offline examples simulate replies.
+They cannot verify a provider's records, the identity of either subject or the office's right to ask.
+
+Keep `tokenRef`, `trustedJwksRef` and `enrollmentsRef` outside the portable workflow.
+Pin the issuer, provider, audience and approved verification key independently.
+The enrolment must match the target, question, run, step and submission revision.
+It supplies both selectors and their audience-specific subject bindings.
+The workflow must use the finding immediately, before the assertion, enrolment or observation expires.
+If dispatch is uncertain, inspect the original run.
+Do not replay the request or treat the absence of an answer as a refusal of membership.
+
+{/* Evidence: crates/registry-coordinator/src/evidence.rs EvidenceConfig, checked, workflow_findings;
+    crates/registry-coordinator/src/operations.rs RequestEvidence, can_retry_after_unknown;
+    crates/registry-coordinator/src/evidence_tests.rs only_one_exact_audience_scoped_answer_supplies_a_finding. */}
+
 ## Operator obligations
 
 If you run Coordinator from the [shared serving image](../#using-one-image-for-several-products), keep its workflow state and caller credentials private to its workload.
@@ -479,7 +611,7 @@ Residuals reference these obligations by number. Secret files follow [Secret fil
 - **`COORDINATOR-RES-23` (advisory consent read)**: consent revoked between a pre-send read and Messaging send is not caught by Coordinator or Messaging.
 - **`COORDINATOR-RES-24` (starter input digest)**: `applicationDigest` in reviewed-notice patterns is a starter trust assumption (obligation 11).
 - **`COORDINATOR-RES-25` (shared Casework producer)**: workflows in one deployment share one Casework producer (`COORDINATOR-INV-11` is structural). Separate deployments to isolate (obligation 12).
-- **`COORDINATOR-RES-26` (held incompatible run)**: `definition-refused` runs refuse `retry-same`, `reconcile`, and `cancel` until a compatible release ends them (obligation 8).
+- **`COORDINATOR-RES-26` (held incompatible run)**: `definition-refused` runs refuse `retry-same`, `reconcile`, and `cancel` until the original definition can be restored (obligation 8).
 - **`COORDINATOR-RES-27` (recomputed held finding code)**: `doctor` restores retained snapshots to compute finding codes, so unreadable snapshots fail `doctor`.
 - **`COORDINATOR-RES-28` (cross-deployment function audience)**: Coordinator checks credential collisions within `runtime.yaml` only, not at external products/IdPs (obligation 15).
 - **`COORDINATOR-RES-29` (`external-http` function bypass)**: binding a function host as `external-http` skips `service-function` credential checks (obligation 15).

@@ -113,7 +113,7 @@ test('gates formats by the docset product that publishes them', async () => {
   assert.equal(product('documents').checkPage, 'reference/documents-configuration');
 });
 
-test('publishes the three Coordinator formats with their owned check commands', async () => {
+test('publishes Coordinator formats with their stability and check commands', async () => {
   const document = await buildConfigurationFormats();
   const coordinator = document.products.find((product) => product.id === 'coordinator');
   assert.equal(coordinator.checkPage, 'reference/coordinator-configuration');
@@ -122,15 +122,19 @@ test('publishes the three Coordinator formats with their owned check commands', 
     'operate/coordinator',
     'reference/coordinator-configuration',
   ]);
-  assert.deepEqual(coordinator.formats.map((format) => format.id), [
-    'coordinator/project', 'coordinator/runtime', 'coordinator/fixture',
+  const checkProject = 'coordinatorctl check <project>';
+  const author = 'coordinatorctl author <project>';
+  assert.deepEqual(coordinator.formats.map(({ id, stability, check }) => [id, stability, check]), [
+    ['coordinator/project', 'promised', checkProject],
+    ['coordinator/runtime', 'promised', 'coordinatorctl check --runtime-config <file>'],
+    ['coordinator/dependencies', 'experimental', author],
+    ['coordinator/pack', 'experimental', author],
+    ['coordinator/service', 'experimental', author],
+    ['coordinator/fixture', 'promised', checkProject],
   ]);
   for (const format of coordinator.formats) {
     const name = format.id.split('/')[1];
     assert.equal(format.apiVersion, `id.registrystack.org/formats/coordinator/${name}/v1`);
-    assert.equal(format.check, name === 'runtime'
-      ? 'coordinatorctl check --runtime-config <file>'
-      : 'coordinatorctl check <project>');
     assert.ok(format.schemaId);
   }
 });

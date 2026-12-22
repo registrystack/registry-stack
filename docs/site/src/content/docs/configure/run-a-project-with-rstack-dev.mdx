@@ -385,8 +385,12 @@ BReg stops trying after a few attempts.
 While the project runs, [replay or discard](../../operate/breg-webhooks/#inspect-and-recover-deliveries) such an event with `bregctl hook replay` or `bregctl hook discard`.
 Add `--posture development` and `--runtime-config` with the BReg path in `runtimeConfigs`.
 
+This version cannot use Coordinator development data from v0.60.x or from an earlier unreleased build.
+Start such a project once with `rstack dev start . --clean`, also when BReg still keeps an event for it.
+This deletes the kept development data of every product in the project, including those events.
+
 {/* Evidence: crates/registry-rstack-dev/src/bindings.rs BregEventTriggers, near_misses, check_runtime_text;
-    crates/registry-rstack-dev/src/products.rs breg_fed_coordinator, explain_kept_hooks;
+    crates/registry-rstack-dev/src/products.rs breg_fed_coordinator, explain_kept_hooks, retained_coordinator_refusal;
     crates/registry-rstack-dev/src/hook_deliveries.rs HookDeliveries;
     products/platform/scripts/test-rstack-dev.py verify_hook_delivery. */}
 

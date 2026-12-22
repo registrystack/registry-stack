@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+- BREAKING: Running cases do not survive this upgrade. This version refuses a
+  Coordinator database of schema 8, the layout of v0.60.x, and there is no
+  upgrade in place (#2498). Finish or settle every open case on the old version
+  first. Then start a new installation in an unused namespace, where `apply`
+  creates protected state schema 10. Confirm it with
+  `coordinatorctl --runtime-config FILE deployment-status`. Keep the old
+  database, keys and binaries to look up earlier cases and to go back. An
+  earlier version cannot open the new database either. Coordinator also refuses
+  missing activation history. The audit reader accepts
+  `registry-coordinator/audit/v2`. Once a run is admitted on this version,
+  changing a workflow preserves its rules and deadlines. A project that
+  `rstack dev` keeps from an earlier version needs one
+  `rstack dev start . --clean`, which deletes its development data. The refusal
+  now says so.
+- BREAKING: The Node client takes the filters of `list` as one object.
+  Before: `client.list(token, limit, cursor, state, attention, proposal, turn, outcome)`.
+  Now: `client.list(token, limit, { cursor, state, attention, proposal, turn, outcome })`.
+  Leave out a filter that you do not use. The object also takes `office` and
+  `unknownReminders`. In Rust, `RunListQuery` gains the same two filters, and
+  code that starts from `RunListQuery::new` still compiles. `RunStatus`,
+  `RecoveryStatus` and `RunInspection` gain public fields, so a test double that
+  builds one itself must set them.
 - HTTP run inspection reports the caller's workflow permission as
   `recovery.retryAuthorized` separately from the run's `recovery.retryAllowed`.
   To confirm the inspected job, send its `step` and `generation` together in
@@ -77,6 +99,203 @@
 - The operator refusals for a failed initial apply Job, a Coordinator served outside a reviewed bundle, and a bundle generated without `--coordinator-runtime` now name the remedy (#3220).
 - `coordinatorctl plan` no longer says apply would register a state key version the database already registers with other key bytes or under another database identity. It says apply would refuse and names the custody to restore (#3303).
 - When the issuer network policy refuses an issuer or a `jwksSource.uri`, the startup refusal now names the endpoint and the fix under `access.configuration` instead of the generic access configuration message. A `jwksSource.uri` on a cloud metadata or link-local address now stops startup instead of failing the first key fetch (#2138).
+
+- See everything that a draft still needs in one report. `coordinatorctl author
+  --plan` and `--draft` list each open point under `problems`, with its step,
+  message and repair. `rehearsalBlocker` still names the first reason.
+  `requiredCases` lists each case to try before saving, and which examples
+  cover it. The reference links to sample reports for tools that read them.
+  With `--format json`, messages and repairs call each step and ending by its
+  title and use words for results, offices and members of the file. `related`
+  lists the original values.
+- Save the files of a guided step without copying them by hand. Add `--output
+  DIR` to `coordinatorctl author` with `--plan`, `--draft`, `--promote`,
+  `--export-activity` or `--place-activity`. It writes only inside `DIR`, puts
+  every file back after an error, and refuses a file with other content unless
+  you add `--force`. It never writes to the root of the project it reads. A
+  promotion never replaces a working draft or the procedure beside one, and it
+  also refuses an unused file in `generated` or `fixtures`. The run
+  after an interruption names the working files that were left. Without
+  `--output` these steps stay a preview.
+- Read what each step does from its label in the starters. The reviewed copy
+  starter now speaks of a document request, its release and the recipient's
+  access. The ids are unchanged.
+- Renew digests with one command after you review a change. `coordinatorctl
+  project lock PROJECT` names each changed file with its old and new digest and
+  renews `pack.yaml` and `dependencies.yaml` together. `--check` writes nothing
+  and fails when a digest differs. The digest of an activity in `workflow.yaml`
+  stays by hand, because its publisher supplies it and a digest calculated from
+  the local file would prove nothing.
+- See when a decision uses an older reading of a record. `coordinatorctl
+  author` warns when a later activity read the same record again, or when a
+  check before the decision used another reading.
+  Another warning names a decision where the case would stop because two
+  readings from different places turn out to hold the same record.
+- Show each result by name. The JSON report of `coordinatorctl author` gives
+  the names in `exitLabels`, and a superseded request is called "Replaced by a
+  newer request", as in Casework.
+- Keep an example of a lost reply with the procedure. Add `lostReply: true` to
+  a request in `examples.json` to predict that the same request is sent again
+  and the case continues.
+- Find a mistake from its message. `coordinatorctl author` names the file, the
+  line, the activity or example, the missing and unexpected fields and what to
+  write instead. It says when an activity must choose between two reads. A
+  digest that does not match is shown as it is now. `choices.json`,
+  `example.json`, `examples.json`, `place.json` and `export.json` refuse
+  repeated keys and environment expressions, like the YAML files.
+- See a warning when silence could pass for an answer. `coordinatorctl author`
+  points out a `pending-at-limit` or `correction-overdue` result that shares
+  an ending with a given answer, or that leads to an ending with no office.
+- Start a procedure from the identifier that BReg really sends. A record event
+  carries it in `/data/recordId` and a keyed hash in its subject. The reviewed
+  copy starter read the subject, so its procedure could not have read the
+  record. `coordinatorctl author` now refuses that mapping, and
+  `coordinatorctl check` refuses it in a workflow written by hand when the value
+  reaches a BReg read or action. `author` also compares a
+  start with the event contract exported by `bregctl generate schemas` when the
+  service pack installs it.
+- Start a project with `coordinatorctl init` and edit its routes in `procedure.bpmn`.
+  The standalone review and reviewed notice examples now use the Casework
+  `completedAt` cutoff. A decision exactly at the fourteen-day limit counts.
+  A later approval sends no notice. At the thirty-day deadline the Review
+  office takes responsibility for unfinished work.
+- Keep an open review visible when a service deadline or cancellation ends
+  the wait. If cancelling would abandon the review, `run.cancel-refused`
+  tells the operator to check the review or follow its withdrawal route.
+  After a correction, only the answer to the latest request of each question
+  allows it. This also holds for a review whose wait has no `completedAt`
+  cutoff.
+- See which office must act on a stopped run. `deadlineFollowUp` now also owns
+  a run that fails, waits for recovery or is cancelled, so `office` in the run
+  status and `coordinatorctl list --office` include it. A cancelled run, or a
+  failed run that cannot be recovered, is handed over at once and blocks
+  erasure until the work is closed. Fixtures that stop report the same office
+  in `followUp`. The checker warns if work can be left outstanding and no
+  office is named. A workflow with `deadlineFollowUp`, `followUp` or `reminders`
+  needs at least one entry in both `operatorProfiles` and `recoveryProfiles` of
+  its `deployment.workflows` entry. Coordinator refuses to deploy it without
+  somebody who can see and close the work.
+- Close the work of a stopped run with `resolve-follow-up`, a reason and a
+  reference, also in a procedure that can change records. The case shows
+  `resolvedBy: person`, or `service` when the owning service confirmed the
+  work. The run status and list carry it as `followUpResolvedBy`. Coordinator
+  refuses while a call or reminder is uncertain and says how to settle it.
+  A finish that needs its source confirmed is unchanged. A cancelled run is
+  no longer kept open by a step whose worker stopped before sending anything.
+- Follow `followUp.requestLink` to the open Casework review of a cancelled or
+  failed run too, not only after a timeout or the run limit.
+- Find a stopped late-decision run in the work list of the office that
+  authorised it. Its status now names that office.
+- Allow the designated office to act on a late decision in a linked run
+  when the procedure permits it. The original timeout stands. The office
+  checks the reviewed record and records the register outcome and the
+  applicant notice separately.
+- Use your register's status codes in corrections and late decisions.
+  Set `statuses` for a revision wait and `statusField` and `submittedStatus`
+  for a late decision. An unknown code cannot authorise either action.
+- Keep waiting for a correction when the newer revision was submitted before
+  the officer's request, or when its status or submission time cannot be
+  recognised. The run no longer stops in `attention` for these. At the limit
+  the named office takes over. `revisionFinding` on the run status shows
+  `revision-before-request` or `revision-unrecognized` while the run waits and
+  after it ends. Failed and mismatched reads still need an operator.
+- Repeat the checks before a review when the applicant sends a correction.
+  Record reads, record lookups, in-force reads, report checks and questions
+  between the record read and the review run again on the new revision. Their earlier results cannot be used.
+  A question asked there must be about the corrected record, and each question
+  about one version needs its own policy. The checker refuses any other call.
+  An overdue correction can now lead to further work instead of an ending. In
+  a fixture, list one reply per visit in `replies`, also after a visit that
+  followed `onFailure`, and the responses of each visit to a repeated report
+  in `visits`.
+  In `coordinatorctl author`, a decision with `correctionWaitSeconds` can
+  follow checks of the record. The draft report names the activities that run
+  again under `repeats`, and examples can predict each visit. An overdue
+  correction can lead to more work there too, never to the approved action
+  without a new decision. An approval that another office gave before ends with
+  it, on every reading of the same record. A second question to the same office about the same
+  reading is refused, and a warning names a decision or question that would go
+  to the same office again on a later reading. Each corrected version gets a new
+  review at the first stage of its Casework policy. Another warning names a check that still
+  asks about the first version. Saving asks for an example in which the office
+  decides on a second version.
+- Keep a refused opening read of a report in `attention`. An operator
+  can retry the read without placing another order.
+
+- Author a procedure in a supported subset of BPMN 2.0 XML with typed
+  `workflow.bindings` in `workflow.yaml`. Inline workflows still use
+  `start` and `steps`. Rename any unused `procedure.bpmn` beside an inline
+  workflow to `procedure.draft.bpmn` to avoid conflicting routes.
+- Match a BPMN message by its ID. A completion uses `step.completion`, a
+  correction uses `read.revision` and cancellation uses `Cancel`. You can
+  change or omit the caption without changing the result of the wait.
+- Return a Casework request for changes to a fresh BReg read and review
+  each new revision under the original run deadline. Set `statusField` and
+  `submittedAtField` on `wait-for-revision` to the two fields the register
+  uses for that revision's status and submission time. A Casework result
+  wait can opt into a cutoff based on the recorded decision time.
+  Offline fixtures can model repeated reviews and a delayed final read.
+  Use `expect.messages` to check the recipient, template and complete input
+  of each main-route message before any retry.
+- Set `ifUnchanged` on a conditional BReg Action to require the exact
+  record revision from an earlier read. Both writes in the permit decision
+  example use it. The checker also verifies which record the receipt names.
+- Reopen a saved draft after editing a service task name, timer or layout
+  in a BPMN tool. The name applies to that use of the activity.
+  Keep the original examples for comparison and repair any changed results
+  before saving the next checked version.
+- Group procedure steps into named activities. Use the checked local report
+  pack to reuse a laboratory check with separate connections and clocks.
+  The checker verifies the selected files and rejects a report that changes
+  the assigned subject or bypasses a required outcome.
+- Build a question for an officer or request a formal decision with
+  `coordinatorctl author`. The chosen office uses its own pinned Casework
+  policy. A question supplies information. A decision routes work by the
+  recorded status and leaves any register change to a separate operation.
+- Place a register read before an office decision or question. When the
+  record supplies the subject, use `idFrom`, `versionFrom` and `digestFrom`
+  to take all three values from that read. The example checker points to a
+  prediction that needs correction.
+- Order work from an installed service with `coordinatorctl author`. Set
+  `function.type` to `order`, declare the fields to send in
+  `function.request` and name the accepted receipt in
+  `function.receipt`. The [laboratory starter](starters/laboratory-order/README.md)
+  orders a test directly from a submission. The [laboratory service](examples/laboratory-order/README.md)
+  records the order once and returns the original receipt on a retry.
+  A separate check matches the report to that order. For a call that
+  requires a reviewed register change, set `function.type` to
+  `after-disposition` and name the earlier action in `function.after`.
+- Set `followUp.confirmation` on an ending to keep work open until the
+  issuing service confirms the final state. A recovery operator can run
+  `coordinatorctl confirm-follow-up` to check the original receipt without
+  repeating the command. The [reviewed copy starter](starters/reviewed-copy/README.md)
+  uses this check to confirm withdrawal of access.
+  `coordinatorctl check` refuses a confirmation that could never close: one
+  on `deadlineFollowUp`, on an ending that a route reaches without the
+  accepted receipt, or on a call that does not carry the receipt members. The
+  service clock may be up to five minutes ahead.
+- Try the document suggestions example to follow a job across a lost reply.
+  The application keeps the file and suggested values outside Coordinator.
+- Offline examples now check each successful review receipt against the
+  submitted subject and selected policy, even if the wait expires. Give the
+  receipt a nonzero request ID and keep decision routes tied to the status.
+- Choose a prepared office reminder on a decision and predict its receipt
+  in an example. The example can also end at the procedure deadline with
+  a separate follow-up office. A result for another request fails even
+  when the procedure expires first.
+- Use `check --explain` to see the office that receives an authored request
+  when its installation is verified. A portable procedure still names the
+  office that takes over at the deadline.
+- Schedule one conditional reminder for a pending review. Inspect its
+  Messaging receipt independently and keep unresolved work with its office
+  after the run ends. An administrative reference can close only a work
+  list expressly configured for it.
+  Rust, Node.js and Python clients can filter open handovers by office,
+  inspect reminders and follow-up work, and ask the issuing service to confirm
+  a handover.
+- Try signed Evidence requests with the maintained client and a controlled
+  loopback provider in development. The operation stays disabled for live
+  deployments.
 
 ## 0.60.0
 
