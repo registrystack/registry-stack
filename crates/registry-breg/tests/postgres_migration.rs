@@ -3130,7 +3130,105 @@ async fn real_postgres_a_role_change_activates_when_the_recorded_runtime_role_is
     let rows = ledger_roles(&database).await;
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[1].5, renamed.as_str());
+    assert_policy_role_grants_moved(&database, package.registry(), &renamed).await;
+    // Both sets of policy roles belong to the login under its recorded name.
+    drop_policy_roles(&database, package.registry(), &renamed).await;
     database.cleanup().await;
+}
+
+/// A dropped runtime role leaves its policy roles behind with every privilege
+/// and no member. A role change finds them by those privileges. The next
+/// runtime role here is so long that its policy roles do not carry its name,
+/// and it keeps the privileges the activation gave them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn real_postgres_a_role_change_retires_the_policy_roles_of_a_dropped_runtime_role() {
+    let (database, package) = initial_package_database().await;
+    let initial = apply(&database, &package, ApplyPrecondition::InitialActivation)
+        .await
+        .expect("the initial package activates in split mode");
+    let recorded = quote(database.runtime_role.as_str());
+    let next = registry_breg::postgres::SqlIdentifier::parse(&format!(
+        "{:_<60}",
+        database.runtime_role.as_str()
+    ))
+    .expect("the next runtime role is an identifier");
+    database
+        .admin
+        .batch_execute(&format!(
+            "DROP OWNED BY {recorded}; DROP ROLE {recorded}; \
+             CREATE ROLE {} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS",
+            quote(next.as_str())
+        ))
+        .await
+        .expect("administrator replaces the runtime role");
+    provision_policy_roles_for(&database, package.registry(), &next).await;
+    assert!(
+        registry_breg::postgres::required_policy_roles(package.registry(), &next)
+            .values()
+            .all(|role| role.as_str().starts_with("breg_p_"))
+    );
+
+    let changed = apply_verified_package(ApplyVerifiedPackageRequest::new(
+        &database.migration_config,
+        &package,
+        deployment(),
+        ApplyPrecondition::RoleChange { current: &initial },
+        ApplyRoles::new(&database.migration_role, &next),
+        timeouts(),
+        database.activation_audit(),
+    ))
+    .await
+    .expect("the role change activates without the recorded runtime role");
+    assert_ne!(changed.activation_id, initial.activation_id);
+    assert_policy_role_grants_moved(&database, package.registry(), &next).await;
+
+    drop_policy_roles(&database, package.registry(), &database.runtime_role).await;
+    drop_policy_roles(&database, package.registry(), &next).await;
+    database
+        .admin
+        .batch_execute(&format!(
+            "DROP OWNED BY {next}; DROP ROLE {next}; CREATE ROLE {recorded} NOLOGIN",
+            next = quote(next.as_str())
+        ))
+        .await
+        .expect("administrator restores the roles the fixture removes");
+    database.cleanup().await;
+}
+
+/// After a role change from the fixture's runtime role to `serving`, only the
+/// policy roles of `serving` hold privileges on the registry.
+async fn assert_policy_role_grants_moved(
+    database: &TestDatabase,
+    registry: &CompiledRegistry,
+    serving: &registry_breg::postgres::SqlIdentifier,
+) {
+    for (runtime, holds) in [(&database.runtime_role, false), (serving, true)] {
+        let roles = registry_breg::postgres::required_policy_roles(registry, runtime);
+        assert!(!roles.is_empty());
+        for role in roles.values() {
+            assert_eq!(
+                retired_role_privileges(database, role.as_str()).await > 0,
+                holds,
+                "{}",
+                role.as_str()
+            );
+        }
+    }
+}
+
+async fn drop_policy_roles(
+    database: &TestDatabase,
+    registry: &CompiledRegistry,
+    runtime: &registry_breg::postgres::SqlIdentifier,
+) {
+    for role in registry_breg::postgres::required_policy_roles(registry, runtime).values() {
+        let role = quote(role.as_str());
+        database
+            .admin
+            .batch_execute(&format!("DROP OWNED BY {role}; DROP ROLE {role}"))
+            .await
+            .expect("test cleanup removes a policy role");
+    }
 }
 
 /// A successor serves with the roles the active activation records. Only a

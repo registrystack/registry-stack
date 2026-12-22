@@ -3,7 +3,7 @@
 use super::*;
 use registry_breg::migration::{
     read_activation_status, successor_plan_is_empty_with_predecessor, ActivationPlan,
-    ActivationStatus,
+    ActivationStatus, ReviewedMigrationFaultPoint,
 };
 use registry_breg::migration_reconcile::{
     reconcile_failed_migration, v051_predecessor_catalog_for_test, ReconcileActiveCatalog,
@@ -827,23 +827,7 @@ async fn v060_predecessor_moves_to_a_policy_role_for_each_profile() {
         PlanChoice::AreaTables,
     ] {
         let fixture = V059PredecessorFixture::install_sealed_by("0.60.0", target).await;
-        let layout = async || -> (String, i64) {
-            let row = fixture
-                .database
-                .admin
-                .query_one(
-                    "SELECT policy_layout,
-                            (SELECT count(*) FROM pg_catalog.pg_policies
-                              WHERE schemaname = 'registry_data' AND permissive = 'PERMISSIVE'
-                                AND roles && ARRAY['public', $1]::name[])
-                       FROM registry_internal.registry_state WHERE singleton",
-                    &[&fixture.database.runtime_role.as_str()],
-                )
-                .await
-                .unwrap();
-            (row.get(0), row.get(1))
-        };
-        let (before_layout, shared_policies) = layout().await;
+        let (before_layout, shared_policies) = fixture.policy_layout().await;
         assert_eq!(before_layout, "legacy");
         assert!(shared_policies > 0);
         let before = fixture.status().await;
@@ -854,12 +838,59 @@ async fn v060_predecessor_moves_to_a_policy_role_for_each_profile() {
         assert_eq!(activated.package_digest, fixture.target.package_digest());
         assert_eq!(activated.schema_fingerprint, fixture.target_fingerprint);
         assert_eq!(
-            layout().await,
+            fixture.policy_layout().await,
             ("role-scoped".to_owned(), 0),
             "no permissive policy names PUBLIC or the runtime login"
         );
         fixture
             .assert_target_catalog_and_privileges("the upgrade ends at the compiled catalog")
+            .await;
+        fixture.finish().await;
+    }
+}
+
+/// The policies and grants of the successor commit before its activation. An
+/// upgrade that stops between the two leaves the v0.60 activation recorded and
+/// the registry closed, and the same apply then finishes it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn v060_predecessor_resumes_after_the_policy_roles_hold_their_grants() {
+    for (target, kind) in [
+        (PlanChoice::Schema, "metadata-only"),
+        (PlanChoice::SecondTable, "compiled-additive"),
+        (PlanChoice::AreaTables, "compiled-additive"),
+    ] {
+        let fixture = V059PredecessorFixture::install_sealed_by("0.60.0", target).await;
+        assert_eq!(
+            fixture
+                .apply_until(
+                    V059PredecessorFixture::timeouts(),
+                    Some(ReviewedMigrationFaultPoint::BeforeActivation),
+                )
+                .await
+                .err(),
+            Some(MigrationError::ApplyFailed)
+        );
+        let (_, activation) = fixture
+            .assert_unactivated_successor_status("failed", kind)
+            .await;
+        assert_eq!(
+            fixture.policy_layout().await,
+            ("legacy".to_owned(), 0),
+            "the successor's policies are in place under the recorded v0.60 activation"
+        );
+        fixture
+            .assert_target_catalog_and_privileges("the grants committed before the stop")
+            .await;
+
+        let planned = fixture.plan().await.expect("the stopped upgrade plans");
+        assert_eq!(planned.resumes_activation_id.as_deref(), Some(&*activation));
+        let resumed = fixture.apply().await.expect("the same apply resumes");
+        assert_eq!(resumed.activation_id, activation);
+        assert_eq!(resumed.schema_fingerprint, fixture.target_fingerprint);
+        assert_eq!(fixture.policy_layout().await, ("role-scoped".to_owned(), 0));
+        assert_eq!(fixture.status().await.maintenance_status, "ready");
+        fixture
+            .assert_target_catalog_and_privileges("the resumed upgrade keeps the target catalog")
             .await;
         fixture.finish().await;
     }
@@ -1941,6 +1972,25 @@ impl V059PredecessorFixture {
         ApplyTimeouts::new(Duration::from_secs(1), Duration::from_secs(5)).unwrap()
     }
 
+    /// The recorded policy layout, and how many permissive row policies name
+    /// PUBLIC or the runtime login.
+    async fn policy_layout(&self) -> (String, i64) {
+        let row = self
+            .database
+            .admin
+            .query_one(
+                "SELECT policy_layout,
+                        (SELECT count(*) FROM pg_catalog.pg_policies
+                          WHERE schemaname = 'registry_data' AND permissive = 'PERMISSIVE'
+                            AND roles && ARRAY['public', $1]::name[])
+                   FROM registry_internal.registry_state WHERE singleton",
+                &[&self.database.runtime_role.as_str()],
+            )
+            .await
+            .unwrap();
+        (row.get(0), row.get(1))
+    }
+
     async fn status(&self) -> ActivationStatus {
         read_activation_status(
             &self.database.migration_config,
@@ -1982,26 +2032,35 @@ impl V059PredecessorFixture {
         &self,
         timeouts: ApplyTimeouts,
     ) -> Result<ExpectedRegistryIdentity, MigrationError> {
+        self.apply_until(timeouts, None).await
+    }
+
+    async fn apply_until(
+        &self,
+        timeouts: ApplyTimeouts,
+        fault: Option<ReviewedMigrationFaultPoint>,
+    ) -> Result<ExpectedRegistryIdentity, MigrationError> {
         let history = self.predecessor.history_schema_descriptor();
         self.database
             .provision_policy_roles(self.target.registry())
             .await;
-        apply_verified_package(
-            ApplyVerifiedPackageRequest::new(
-                &self.database.migration_config,
-                &self.target,
-                ActivationDeployment::new("local", INSTANCE, DATABASE),
-                ApplyPrecondition::Successor {
-                    current: &self.current,
-                },
-                ApplyRoles::new(&self.database.migration_role, &self.database.runtime_role),
-                timeouts,
-                self.database.activation_audit(),
-            )
-            .with_verified_predecessor(&self.predecessor)
-            .with_predecessor_history_descriptor(&history),
+        let mut request = ApplyVerifiedPackageRequest::new(
+            &self.database.migration_config,
+            &self.target,
+            ActivationDeployment::new("local", INSTANCE, DATABASE),
+            ApplyPrecondition::Successor {
+                current: &self.current,
+            },
+            ApplyRoles::new(&self.database.migration_role, &self.database.runtime_role),
+            timeouts,
+            self.database.activation_audit(),
         )
-        .await
+        .with_verified_predecessor(&self.predecessor)
+        .with_predecessor_history_descriptor(&history);
+        if let Some(fault) = fault {
+            request = request.with_fault_for_test(fault);
+        }
+        apply_verified_package(request).await
     }
 
     async fn pin_applying(&self) -> (Uuid, ActivationStatus) {
