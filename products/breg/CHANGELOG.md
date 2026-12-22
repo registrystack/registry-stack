@@ -13,7 +13,9 @@
      --baseline-package ACTIVE_PACKAGE` before `bregctl test`. On the live
      database run `bregctl provision --package SUCCESSOR_PACKAGE`. Both take
      `--runtime-config` and `--admin-url-file`. The running release keeps
-     serving.
+     serving. On the single-server reference, `deploy/prepare_local.py` creates
+     the live roles instead. It now requires `policy-roles.json` beside the
+     package, as [`deploy/README.md`](../../deploy/README.md) shows.
   2. Activate with downtime, not as a rolling update. Pause callers, stop every
      `breg` of the previous release, take a backup, then run `bregctl plan` and
      `bregctl apply` from this release with the runtime file still on the

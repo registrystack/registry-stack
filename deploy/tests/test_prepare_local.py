@@ -148,6 +148,13 @@ class InputFileTest(unittest.TestCase):
 
 
 SESSION_HOST = "registry-postgres.directory.svc.cluster.local:5432"
+POLICY_ROLES = ["registry_runtime__p_0123456789abcdef", "registry_runtime__p_fedcba9876543210"]
+POLICY_ROLE_SQL = "".join(
+    f"SELECT 'CREATE ROLE {role} NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS'\n"
+    f"WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = '{role}') \\gexec\n"
+    f"GRANT {role} TO registry_runtime WITH INHERIT FALSE, SET TRUE, ADMIN FALSE;\n"
+    for role in POLICY_ROLES
+)
 
 
 class SessionDatabaseTest(unittest.TestCase):
@@ -173,6 +180,7 @@ class SessionDatabaseTest(unittest.TestCase):
         self.write("pg-server.key", "synthetic key\n")
         self.write("pg-bootstrap", "synthetic bootstrap")
         self.write("package/SHA256SUMS", "synthetic package\n")
+        self.write("policy-roles.json", json.dumps(POLICY_ROLES))
         self.session_urls("session-migration-fixture", "session-runtime-fixture")
         (self.sessions / "sealing-key").write_bytes(bytes(32))
         (self.sessions / "sealing-key").chmod(0o600)
@@ -239,10 +247,11 @@ class SessionDatabaseTest(unittest.TestCase):
             with self.subTest(for_restore=for_restore):
                 psql = self.run_prepare(self.sessions, for_restore)
                 scripts = [data for arguments, data in psql if data and not self.sets_password(arguments)]
-                self.assertEqual(scripts, [
+                breg, session = (
                     (Path(__file__).resolve().parents[1] / "postgres" / name).read_text()
                     for name in ("provision-breg.sql", "provision-session.sql")
-                ])
+                )
+                self.assertEqual(scripts, [breg, POLICY_ROLE_SQL, session])
                 self.assertEqual(self.password_writes(psql), [
                     ("\\password registry_runtime", "breg-runtime-fixture\nbreg-runtime-fixture\n"),
                     ("\\password registry_migration", "breg-migration-fixture\nbreg-migration-fixture\n"),
@@ -251,6 +260,35 @@ class SessionDatabaseTest(unittest.TestCase):
                 ])
                 self.assertEqual(self.printed,
                                  "Prepared the retained local PostgreSQL, BReg inputs and Session's database.\n")
+
+    def test_the_policy_roles_of_the_package_exist_before_an_install_or_a_restore(self):
+        for for_restore in (False, True):
+            with self.subTest(for_restore=for_restore):
+                scripts = [data for arguments, data in self.run_prepare(for_restore=for_restore)
+                           if data and not self.sets_password(arguments)]
+                self.assertEqual(scripts[1:], [POLICY_ROLE_SQL])
+
+    def test_policy_roles_other_than_derived_names_are_refused_before_any_change(self):
+        for name, content in (
+            ("not JSON", "registry_runtime__p_0123456789abcdef"),
+            ("not a list", json.dumps({"roles": POLICY_ROLES})),
+            ("not a name", json.dumps([1])),
+            ("the migration role", json.dumps(["registry_migration"])),
+            ("another runtime role", json.dumps(["other_runtime__p_0123456789abcdef"])),
+            ("a second statement", json.dumps(["registry_runtime__p_0123456789abcdef; DROP ROLE x"])),
+            ("a trailing newline", json.dumps(["registry_runtime__p_0123456789abcdef\n"])),
+            ("missing", None),
+        ):
+            with self.subTest(name=name):
+                self.setUp()
+                if content is None:
+                    (self.root / "policy-roles.json").unlink()
+                else:
+                    self.write("policy-roles.json", content)
+                with self.assertRaisesRegex(PrepareError, "policy-roles.json"):
+                    self.run_prepare()
+                self.kube.assert_not_called()
+                self.storage.assert_not_called()
 
     def test_the_session_url_pair_is_checked_before_any_change(self):
         url = f"postgresql://session_runtime:session-runtime-fixture@{SESSION_HOST}/session"

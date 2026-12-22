@@ -244,7 +244,7 @@ that keeps the active package and its digest, after the checks in
 That pass activates nothing. Then upgrade to the successor package with the
 steps below.
 
-1. Retain the previous chart, exact image digests, package claim, config and Secrets. Stage the successor package in a new read-only claim, with versioned runtime inputs that name the successor digest. On the reference single server, copy the private input directory to `/srv/registry-directory/successor` and replace its package. Set the successor digest in `runtime.yaml` and `values.json`, and the target release's BReg image digest in `values.json`. Give the runtime ConfigMap and package claim new versioned names. Then run `prepare_local.py` with the copy. Run the block as root. `NEW_BUILD` holds the successor package, with its `package-digest` file, after you check it with `sha256sum -c`. `TARGET_MANIFEST` is the target release's `registry-stack-<tag>-release-manifest.json` release asset, verified as [`release/VERIFY.md`](../release/VERIFY.md) describes. Its `breg` image entry gives the digest.
+1. Retain the previous chart, exact image digests, package claim, config and Secrets. Stage the successor package in a new read-only claim, with versioned runtime inputs that name the successor digest. On the reference single server, copy the private input directory to `/srv/registry-directory/successor` and replace its package. Set the successor digest in `runtime.yaml` and `values.json`, and the target release's BReg image digest in `values.json`. Give the runtime ConfigMap and package claim new versioned names. Then run `prepare_local.py` with the copy. Run the block as root. `NEW_BUILD` holds the successor package, with its `package-digest` and [`policy-roles.json`](README.md#prepare-and-start-breg) files, after you check it with `sha256sum -c`. `TARGET_MANIFEST` is the target release's `registry-stack-<tag>-release-manifest.json` release asset, verified as [`release/VERIFY.md`](../release/VERIFY.md) describes. Its `breg` image entry gives the digest.
 
    ```bash
    IN=/srv/registry-directory/inputs
@@ -259,7 +259,7 @@ steps below.
    NEW_BREG_IMAGE=$(jq -er '[.images[], .distribution_components[]?.images[]]
      | map(select(.name == "breg"))[0].digest | select(test("^sha256:[0-9a-f]{64}$"))' "$TARGET_MANIFEST")
    rm -r "$NEW/package" "$NEW/package-digest"
-   cp -a "$NEW_BUILD/package" "$NEW_BUILD/package-digest" "$NEW/"
+   cp -a "$NEW_BUILD/package" "$NEW_BUILD/package-digest" "$NEW_BUILD/policy-roles.json" "$NEW/"
    sed -i "s/$OLD_DIGEST/$NEW_DIGEST/" "$NEW/runtime.yaml" "$NEW/values.json"
    jq --arg image "$NEW_BREG_IMAGE" '.breg.image.digest = $image
      | .breg.runtimeConfig.configMapName = "directory-runtime-v2" | .breg.package.existingClaim = "directory-package-v2"' \
@@ -444,7 +444,7 @@ values when its BReg checks pass.
    mv "$IN/values.json.new" "$IN/values.json"
    ```
 
-   On the reference single server use `prepare_local.py --for-restore` to prepare an empty database and the roles. For an existing cluster, prepare a new empty database and recreate the exact roles there. Keep ingress traffic closed.
+   On the reference single server use `prepare_local.py --for-restore` to prepare an empty database and the roles. For an existing cluster, prepare a new empty database and recreate the exact roles there, including the policy roles `bregctl provision --package` creates for the active package. Keep ingress traffic closed.
 3. Restore each dump into its empty target. The tool refuses a database with existing application objects and restores each dump in one transaction.
 
    ```bash
