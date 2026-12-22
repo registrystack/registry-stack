@@ -26,6 +26,7 @@ from state_bundle import BundleError, file_hashes
 DEPLOY = Path(__file__).resolve().parent
 OWNERSHIP = "registrystack.org/local-installation"
 FILE_KEY = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+POLICY_ROLE = re.compile(r"registry_runtime__p_[0-9a-f]{16}")
 SCRAM_VERIFIER = re.compile(r"SCRAM-SHA-256\$([1-9][0-9]{0,9}):([A-Za-z0-9+/=]+)\$([A-Za-z0-9+/=]+):([A-Za-z0-9+/=]+)")
 SASLPREP_PROHIBITED = (
     stringprep.in_table_c12, stringprep.in_table_c21, stringprep.in_table_c22, stringprep.in_table_c3,
@@ -87,6 +88,26 @@ def input_file(path, private=False):
             return data.read()
     finally:
         os.close(descriptor)
+
+
+def policy_role_sql(content):
+    """Return the SQL that creates each policy role the package runs under.
+
+    The names come from `bregctl provision --print-sql`. Only a name BReg
+    derives from the serving role is accepted, so the file cannot carry SQL.
+    """
+    try:
+        roles = json.loads(content)
+    except ValueError:
+        roles = None
+    if not isinstance(roles, list) or not all(isinstance(role, str) and POLICY_ROLE.fullmatch(role) for role in roles):
+        raise PrepareError("Supply policy-roles.json as the list of policy role names bregctl provision prints.")
+    return "".join(
+        f"SELECT 'CREATE ROLE {role} NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS'\n"
+        f"WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = '{role}') \\gexec\n"
+        f"GRANT {role} TO registry_runtime WITH INHERIT FALSE, SET TRUE, ADMIN FALSE;\n"
+        for role in roles
+    )
 
 
 def saslprep(password):
@@ -242,6 +263,7 @@ def prepare(args):
         }
     if not file_hashes(root / "package"):
         raise PrepareError("Supply the sealed BReg package directory.")
+    policy_roles = policy_role_sql(input_file(root / "policy-roles.json"))
 
     def kube(*command, data=None, timeout=60):
         return command_output(
@@ -302,6 +324,8 @@ def prepare(args):
 
     prepare_schema = "false" if args.for_restore else "true"
     postgres_command("-v", f"prepare_schema={prepare_schema}", data=(DEPLOY / "postgres/provision-breg.sql").read_text())
+    if policy_roles:
+        postgres_command(data=policy_roles)
     if session_secrets is not None:
         postgres_command(data=(DEPLOY / "postgres/provision-session.sql").read_text())
     set_role_passwords(postgres_command, passwords)
