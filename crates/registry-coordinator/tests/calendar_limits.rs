@@ -185,7 +185,7 @@ type Edit = fn(&mut Value);
 
 #[test]
 fn a_limit_that_cannot_be_kept_is_refused_with_what_to_write() {
-    let cases: [(&str, Edit, &str, &str, &str); 14] = [
+    let cases: [(&str, Edit, &str, &str, &str); 17] = [
         (
             "both forms for the case",
             |w| w["deadlineSeconds"] = json!(2_592_000),
@@ -234,6 +234,27 @@ fn a_limit_that_cannot_be_kept_is_refused_with_what_to_write() {
             "config.unknown-variant",
             "/workflow/limit/after/days",
             "calendarDays",
+        ),
+        (
+            "working days",
+            |w| w["limit"]["after"] = json!({"workingDays": 10}),
+            "config.unknown-variant",
+            "/workflow/limit/after/workingDays",
+            "calendarDays",
+        ),
+        (
+            "a calendar of holidays",
+            |w| w["limit"]["calendar"] = json!("national-holidays"),
+            "config.unknown-key",
+            "/workflow/limit/calendar",
+            "calendar",
+        ),
+        (
+            "a time zone of its own",
+            |w| w["bindings"]["await-result"]["limit"]["timezone"] = json!("Africa/Dakar"),
+            "config.unknown-key",
+            "/workflow/bindings/await-result/limit/timezone",
+            "timezone",
         ),
         (
             "more than ten years",
@@ -701,6 +722,53 @@ fn a_rehearsed_month_ends_with_its_last_day() {
             json!(path),
             "{completed_at}"
         );
+    }
+}
+
+/// Weekends and holidays count like any other day, and the last day stays
+/// where it falls. `workflow.timezone` is the zone of every limit: the same
+/// project ends the case and the decision on another instant in another zone.
+#[test]
+fn the_last_day_stays_on_a_weekend_or_a_holiday_in_the_zone_of_the_workflow() {
+    use chrono::Datelike;
+    let at = |value: &str| value.parse::<chrono::DateTime<chrono::Utc>>().unwrap();
+    for (zone, midnight) in [
+        ("Africa/Dakar", "T00:00:00Z"),
+        ("Asia/Bangkok", "T17:00:00Z"),
+    ] {
+        let mut project = project();
+        project["workflow"]["timezone"] = json!(zone);
+        let definition = load(&project).unwrap();
+        // Two months from 25 October 2027 end with Saturday 25 December.
+        let last = chrono::NaiveDate::from_ymd_opt(2027, 12, 25).unwrap();
+        assert_eq!(last.weekday(), chrono::Weekday::Sat);
+        let end = definition.deadline_at(at("2027-10-25T09:00:00Z")).unwrap();
+        let day = if zone == "Africa/Dakar" {
+            "2027-12-26"
+        } else {
+            "2027-12-25"
+        };
+        assert_eq!(end, at(&format!("{day}{midnight}")), "{zone}");
+        // The month for the decision ends with Sunday 31 January 2027, in the
+        // same zone.
+        let day = if zone == "Africa/Dakar" {
+            "2027-02-01"
+        } else {
+            "2027-01-31"
+        };
+        let end = at(&format!("{day}{midnight}"));
+        let second = chrono::Duration::seconds(1);
+        for (completed_at, path) in [(end, json!(IN_TIME)), (end + second, json!(LATE))] {
+            assert_eq!(
+                rehearse(
+                    &definition,
+                    "2026-12-31T09:00:00Z",
+                    &completed_at.to_rfc3339()
+                ),
+                path,
+                "{zone}"
+            );
+        }
     }
 }
 
