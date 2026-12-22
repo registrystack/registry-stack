@@ -767,6 +767,9 @@ impl CaseworkProject {
         required
     }
 
+    /// The configuration a policy uses, and nothing else the project holds. The
+    /// policy digest covers all of it, so an unrelated queue, team, profile or
+    /// policy must not appear here.
     pub(crate) fn policy_dependencies(
         &self,
         policy: &ReviewPolicy,
@@ -778,10 +781,67 @@ impl CaseworkProject {
             .cloned()
             .collect();
         let calendars = self.calendars.iter().filter(|calendar| clocks.iter().any(|clock| matches!(clock, ClockPolicy::Stage { calendar: id, .. } if *id == calendar.id))).cloned().collect();
+        let trusted_producers: Vec<_> = self
+            .trusted_producers
+            .iter()
+            .filter(|producer| producer.review_policies.contains(&policy.id))
+            .cloned()
+            .map(|mut producer| {
+                producer.review_policies.retain(|id| *id == policy.id);
+                producer
+            })
+            .collect();
+        let used_queues: BTreeSet<&str> = policy
+            .stages
+            .iter()
+            .map(|stage| stage.queue.as_str())
+            .chain(policy.routing.iter().map(|rule| rule.queue.as_str()))
+            .chain(clocks.iter().flat_map(|clock| {
+                match clock {
+                    ClockPolicy::Subject { .. } => Vec::new(),
+                    ClockPolicy::Stage { steps, .. } => steps
+                        .iter()
+                        .map(|step| step.action.reassign.queue.as_str())
+                        .collect(),
+                }
+            }))
+            .collect();
+        let teams: Vec<_> = self
+            .teams
+            .iter()
+            .cloned()
+            .map(|mut team| {
+                team.serves
+                    .retain(|queue| used_queues.contains(queue.as_str()));
+                team
+            })
+            .filter(|team| !team.serves.is_empty())
+            .collect();
+        let used_profiles: BTreeSet<&str> = policy
+            .stages
+            .iter()
+            .flat_map(|stage| stage.deciding_profiles.iter().map(String::as_str))
+            .chain(
+                trusted_producers
+                    .iter()
+                    .map(|producer| producer.profile.as_str()),
+            )
+            .collect();
+        let access_profiles = self
+            .access_profiles
+            .iter()
+            .filter(|profile| used_profiles.contains(profile.id.as_str()))
+            .cloned()
+            .collect();
         crate::ReviewPolicyDependencies {
-            access_profiles: self.access_profiles.clone(),
-            queues: self.queues.clone(),
-            teams: self.teams.clone(),
+            access_profiles,
+            queues: self
+                .queues
+                .iter()
+                .filter(|queue| used_queues.contains(queue.id.as_str()))
+                .cloned()
+                .collect(),
+            teams,
             clocks,
             calendars,
             context_provider: match &policy.context {
@@ -806,15 +866,10 @@ impl CaseworkProject {
                 .task_templates
                 .iter()
                 .filter(|template| template.review_policies.contains(&policy.id))
-                .cloned()
+                .map(|template| template.for_policy(&policy.id))
                 .collect(),
-            trusted_producers: self
-                .trusted_producers
-                .iter()
-                .filter(|producer| producer.review_policies.contains(&policy.id))
-                .cloned()
-                .collect(),
-            inbox: self.inbox.clone(),
+            trusted_producers,
+            inbox: None,
         }
     }
 

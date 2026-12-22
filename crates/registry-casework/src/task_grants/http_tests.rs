@@ -152,6 +152,21 @@ pub(super) struct Fixture {
     pub(super) store: PostgresStore,
     audit: crate::AuditCapture,
 }
+impl Fixture {
+    /// The store as the service uses it, reading the fixture's project as the
+    /// active configuration.
+    fn serving_store(&self) -> PostgresStore {
+        let source = Arc::new(Source {
+            mode: self.mode.clone(),
+            read_started: self.read_started.clone(),
+            read_continue: self.read_continue.clone(),
+        }) as Arc<dyn ReviewContextProvider>;
+        self.store.clone().with_current_configuration(
+            Arc::new(self.project.clone()),
+            Arc::new(BTreeMap::from([(source.provider_id().to_owned(), source)])),
+        )
+    }
+}
 fn review_summary_template(profile_id: &str, lifetime: u64) -> TaskTemplate {
     serde_json::from_value(json!({"id":"review-summary","version":"1","label":"Prepare review summary","eligibleTeams":["team"],"eligibleProfiles":[profile_id],"source":"source","reviewPolicies":["external-review"],"agent":{"issuer":ISSUER,"subject":"agent"},"client":"agent-client","resource":"urn:breg:test","purpose":"prepare-review-summary","scopes":["records:get"],"bounds":{"type":"breg","permissions":[{"collection":"people","operations":["get"]}]},"subjects":{"person_reference":"person-reference"},"lifetimeSeconds":lifetime})).unwrap()
 }
@@ -648,6 +663,7 @@ async fn development_runtime_marks_probes_audit_and_task_assertions() {
                 package_digest: verified.digest(),
                 project: verified.project(),
                 providers: &[],
+                completion_destinations: &[],
             },
             &ApplyRequest::default(),
         )
@@ -2182,8 +2198,9 @@ async fn review_task_grant_approval_recovers_a_lost_response_after_the_task_revi
         approved_at: now,
         expires_at: now + 900,
     };
+    let store = f.serving_store();
     // The approval commits, but the response is lost before the caller sees it.
-    f.store
+    store
         .approve_review_task_grant(&actor, "lost-response", grant.clone())
         .await
         .unwrap();
@@ -2198,8 +2215,7 @@ async fn review_task_grant_approval_recovers_a_lost_response_after_the_task_revi
         .await
         .unwrap();
     // The documented exact retry: same idempotency key, original task_revision.
-    let recovered = f
-        .store
+    let recovered = store
         .approve_review_task_grant(&actor, "lost-response", grant.clone())
         .await
         .unwrap();
@@ -2224,7 +2240,7 @@ async fn review_task_grant_approval_recovers_a_lost_response_after_the_task_revi
         subject: "someone-else".into(),
     };
     assert!(matches!(
-        f.store
+        store
             .approve_review_task_grant(&actor, "lost-response", different_holder)
             .await,
         Err(StoreError::IdempotencyConflict)
@@ -2244,7 +2260,7 @@ async fn review_task_grant_approval_recovers_a_lost_response_after_the_task_revi
         .await
         .unwrap();
     assert!(matches!(
-        f.store
+        store
             .approve_review_task_grant(&actor, "lost-response", grant)
             .await,
         Err(StoreError::Forbidden(FailedCheck::AccessProfile))
@@ -2521,6 +2537,7 @@ async fn review_task_grant_database_bound_allows_postgres_jsonb_rendering_overhe
         .unwrap();
     let f =
         fixture_for_role_with_templates(900, CaseworkActsAs::Staff, Some(template.clone())).await;
+    let store = f.serving_store();
     let database = f.store.client().await.unwrap();
     f.store
         .activate_task_templates(&[template.clone()])
@@ -2569,7 +2586,7 @@ async fn review_task_grant_database_bound_allows_postgres_jsonb_rendering_overhe
     assert!(rendered_record > 65_536);
     assert!(rendered_record <= 131_072);
 
-    f.store
+    store
         .approve_review_task_grant(&actor, "jsonb-boundary", grant.clone())
         .await
         .unwrap();
@@ -2590,7 +2607,7 @@ async fn review_task_grant_database_bound_allows_postgres_jsonb_rendering_overhe
         .insert("oversized".into(), json!("x".repeat(65_536)));
     assert!(serde_json::to_vec(&oversized).unwrap().len() > 65_536);
     assert!(matches!(
-        f.store
+        store
             .approve_review_task_grant(&actor, "jsonb-boundary-oversized", oversized)
             .await,
         Err(StoreError::Invalid)

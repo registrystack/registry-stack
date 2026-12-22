@@ -218,9 +218,8 @@ review-monitor:
 ```
 
 Reserve this scope for the named operators. Upgrade clients that read policy
-descriptions first. Adding the profile changes every policy digest, so check
-the new bindings and update exact pins for new submissions before rollout.
-Accepted requests retain their pinned policy.
+descriptions first. No policy uses this profile, so adding it changes no
+policy digest.
 
 Use the operator's Casework token without source headers. Start with
 `GET /v1/operator/review-requests?state=reviewing&minAgeSeconds=3600` to find
@@ -243,8 +242,8 @@ reflects current state. An absent or expired detail returns 404.
 Leave `operator` read-only. If someone needs to queue a failed completion
 again, give that person a separate human profile with `actsAs: recovery`,
 the same principal claim and its own scope such as `casework:recover`.
-This grants the same deployment-wide reads plus one action. The policy
-pin and client upgrade steps above apply to this profile too.
+This grants the same deployment-wide reads plus one action. The client
+upgrade step above applies to this profile too.
 
 1. Check that the producer can handle a duplicate notification. Read the
    exact delivery with the recovery profile. Proceed only if it includes

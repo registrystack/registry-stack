@@ -76,75 +76,101 @@ fn execute(url: &str, sql: &str) {
         });
 }
 
+/// A packaged standalone deployment in its own schema of the disposable
+/// database.
 #[cfg(all(feature = "postgres-test", unix))]
-#[test]
-fn apply_reports_a_schema_newer_than_this_binary_with_its_own_refusal() {
-    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-    let base = std::env::var("CASEWORK_REVIEW_TEST_DATABASE_URL")
-        .expect("disposable review database required");
-    let schema = format!("operator_{}", uuid::Uuid::new_v4().simple());
-    execute(&base, &format!("CREATE SCHEMA {schema}"));
-    let separator = if base.contains('?') { '&' } else { '?' };
-    let scoped = format!("{base}{separator}options=-csearch_path%3D{schema}");
-    let secret =
-        format!("CASEWORKCTL_OPERATOR_{}", uuid::Uuid::new_v4().simple()).to_ascii_uppercase();
-    std::env::set_var(&secret, &scoped);
-    struct Cleanup {
-        base: String,
-        schema: String,
-        secret: String,
+struct OperatorDeployment {
+    base: String,
+    schema: String,
+    secret: String,
+    scoped: String,
+    project: PathBuf,
+    config: PathBuf,
+    _directory: tempfile::TempDir,
+}
+
+#[cfg(all(feature = "postgres-test", unix))]
+impl Drop for OperatorDeployment {
+    fn drop(&mut self) {
+        execute(&self.base, &format!("DROP SCHEMA {} CASCADE", self.schema));
+        std::env::remove_var(&self.secret);
     }
-    impl Drop for Cleanup {
-        fn drop(&mut self) {
-            execute(&self.base, &format!("DROP SCHEMA {} CASCADE", self.schema));
-            std::env::remove_var(&self.secret);
-        }
-    }
-    let _cleanup = Cleanup {
-        base: base.clone(),
-        schema,
-        secret: secret.clone(),
-    };
-    let directory = canonical_tempdir();
-    let project = directory.path().join("standalone");
-    project::init(&project, "standalone-decision").unwrap();
-    project::package(
-        &project,
-        &project.join(project::LOCAL_PACKAGE_DIRECTORY),
-        None,
-    )
-    .unwrap();
-    let secrets = project.join("secrets");
-    std::fs::create_dir(&secrets).unwrap();
-    let audit_key = secrets.join("casework-audit-key");
-    std::fs::write(&audit_key, "0".repeat(64)).unwrap();
-    std::fs::set_permissions(&audit_key, std::fs::Permissions::from_mode(0o600)).unwrap();
-    std::fs::DirBuilder::new()
-        .mode(0o700)
-        .create(project.join("state"))
+}
+
+#[cfg(all(feature = "postgres-test", unix))]
+impl OperatorDeployment {
+    fn new() -> Self {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        let base = std::env::var("CASEWORK_REVIEW_TEST_DATABASE_URL")
+            .expect("disposable review database required");
+        let schema = format!("operator_{}", uuid::Uuid::new_v4().simple());
+        execute(&base, &format!("CREATE SCHEMA {schema}"));
+        let separator = if base.contains('?') { '&' } else { '?' };
+        let scoped = format!("{base}{separator}options=-csearch_path%3D{schema}");
+        let secret =
+            format!("CASEWORKCTL_OPERATOR_{}", uuid::Uuid::new_v4().simple()).to_ascii_uppercase();
+        std::env::set_var(&secret, &scoped);
+        let directory = canonical_tempdir();
+        let project = directory.path().join("standalone");
+        let deployment = Self {
+            base,
+            schema,
+            secret: secret.clone(),
+            scoped,
+            config: project.join("runtime.yaml"),
+            project: project.clone(),
+            _directory: directory,
+        };
+        project::init(&project, "standalone-decision").unwrap();
+        project::package(
+            &project,
+            &project.join(project::LOCAL_PACKAGE_DIRECTORY),
+            None,
+        )
         .unwrap();
-    let mut runtime = registry_platform_yaml::Reader::new("runtime.example.yaml")
-        .scan(&std::fs::read(project.join("runtime.example.yaml")).unwrap())
-        .unwrap()
-        .expect("the maintained runtime fixture is not empty")
-        .to_json_value();
-    runtime["secretProviders"]["environment"] = json!({});
-    runtime["authentication"]["oidc"]["issuers"]["main"]["allowedClients"] =
-        json!(["operator-test"]);
-    runtime["database"] = json!({"runtimeUrlRef":format!("secret:env/{secret}"),"migrationUrlRef":format!("secret:env/{secret}"),"transport": "loopback-plaintext"});
-    let config = project.join("runtime.yaml");
-    std::fs::write(&config, serde_norway::to_string(&runtime).unwrap()).unwrap();
-    let invoke = |command: &str, posture: &str, extra: &[&str]| {
+        let secrets = project.join("secrets");
+        std::fs::create_dir(&secrets).unwrap();
+        let audit_key = secrets.join("casework-audit-key");
+        std::fs::write(&audit_key, "0".repeat(64)).unwrap();
+        std::fs::set_permissions(&audit_key, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(project.join("state"))
+            .unwrap();
+        let mut runtime = registry_platform_yaml::Reader::new("runtime.example.yaml")
+            .scan(&std::fs::read(project.join("runtime.example.yaml")).unwrap())
+            .unwrap()
+            .expect("the maintained runtime fixture is not empty")
+            .to_json_value();
+        runtime["secretProviders"]["environment"] = json!({});
+        runtime["authentication"]["oidc"]["issuers"]["main"]["allowedClients"] =
+            json!(["operator-test"]);
+        runtime["database"] = json!({"runtimeUrlRef":format!("secret:env/{secret}"),"migrationUrlRef":format!("secret:env/{secret}"),"transport": "loopback-plaintext"});
+        std::fs::write(
+            &deployment.config,
+            serde_norway::to_string(&runtime).unwrap(),
+        )
+        .unwrap();
+        deployment
+    }
+
+    fn audit(&self) -> String {
+        std::fs::read_to_string(self.project.join("state/audit.caseworkctl.ndjson")).unwrap()
+    }
+
+    fn invoke(&self, command: &[&str], posture: &str, extra: &[&str]) -> (ExitCode, Value) {
         let mut args = vec![
             OsString::from("caseworkctl"),
             OsString::from("--format"),
             OsString::from("json"),
-            OsString::from(command),
+        ];
+        args.extend(command.iter().map(OsString::from));
+        args.extend([
             OsString::from("--runtime-config"),
-            config.as_os_str().to_owned(),
+            self.config.as_os_str().to_owned(),
             OsString::from("--posture"),
             OsString::from(posture),
-        ];
+        ]);
         args.extend(extra.iter().map(OsString::from));
         let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
         let exit = main_entry_with_posture_resolver(args, &mut stdout, &mut stderr, |flag| {
@@ -175,9 +201,19 @@ fn apply_reports_a_schema_newer_than_this_binary_with_its_own_refusal() {
             };
         }
 
-        assert!(!report.to_string().contains(&scoped));
+        assert!(!report.to_string().contains(&self.scoped));
         assert!(!report.to_string().contains("CHANGE_REFERENCE_CANARY"));
         (exit, report)
+    }
+}
+
+#[cfg(all(feature = "postgres-test", unix))]
+#[test]
+fn apply_reports_a_schema_newer_than_this_binary_with_its_own_refusal() {
+    let deployment = OperatorDeployment::new();
+    let scoped = &deployment.scoped;
+    let invoke = |command: &str, posture: &str, extra: &[&str]| {
+        deployment.invoke(&[command], posture, extra)
     };
     let (exit, plan) = invoke("plan", "development", &[]);
     assert_eq!(exit, ExitCode::SUCCESS, "{plan:?}");
@@ -197,7 +233,7 @@ fn apply_reports_a_schema_newer_than_this_binary_with_its_own_refusal() {
         .as_array()
         .unwrap()
         .is_empty());
-    let audit = std::fs::read_to_string(project.join("state/audit.caseworkctl.ndjson")).unwrap();
+    let audit = deployment.audit();
     assert!(!audit.is_empty());
     for line in audit.lines() {
         let line: Value = serde_json::from_str(line).unwrap();
@@ -242,7 +278,7 @@ fn apply_reports_a_schema_newer_than_this_binary_with_its_own_refusal() {
         .as_i64()
         .unwrap();
     execute(
-        &scoped,
+        scoped,
         &format!(
             "INSERT INTO casework_schema_migrations(version,applied_at) VALUES({},now())",
             supported + 1
@@ -274,6 +310,257 @@ fn apply_reports_a_schema_newer_than_this_binary_with_its_own_refusal() {
         plan["diagnostics"][0]["code"],
         "casework.activation.schema-newer"
     );
+}
+
+/// Submit one review as the standalone requester, under the package the
+/// project directory holds now.
+#[cfg(all(feature = "postgres-test", unix))]
+fn submit_review(deployment: &OperatorDeployment, id: &str) -> String {
+    use registry_casework_core as core;
+    let project = project::load_and_check_policy(&deployment.project).unwrap();
+    let store = registry_casework::PostgresStore::connect_runtime(
+        &registry_casework::DatabaseConfig {
+            runtime_url_ref: format!("secret:env/{}", deployment.secret),
+            migration_url_ref: format!("secret:env/{}", deployment.secret),
+            ca_bundle_ref: None,
+            transport: Some(
+                registry_platform_config::Gated::everywhere(
+                    registry_platform_config::DatabaseTransport::LoopbackPlaintext,
+                )
+                .unwrap(),
+            ),
+        },
+        &registry_platform_config::SecretResolver::new(
+            [registry_platform_config::SecretProvider::Environment],
+            deployment.project.clone(),
+        )
+        .unwrap(),
+        None,
+    )
+    .unwrap()
+    .with_audit(registry_casework::CaseworkAudit::capture().0);
+    let policy = project.compile_policy("decision").unwrap().binding();
+    let request: core::ReviewCreateRequest = serde_json::from_value(json!({
+        "policy": policy,
+        "subject": {
+            "source": "standalone", "type": "decision", "id": id, "version": "1",
+            "digest": core::ContentDigest::for_bytes(id.as_bytes()),
+        },
+        "requesterReference": id,
+        "context": {"mode": "submitted", "snapshot": {"summary": "Decide", "reference": id}},
+    }))
+    .unwrap();
+    let producer = &project.trusted_producers[0];
+    let requester = core::ActorContext {
+        principal: core::IssuerPrincipal {
+            issuer: producer.issuer.clone(),
+            subject: producer.subject.clone(),
+        },
+        profile_id: producer.profile.clone(),
+        role: core::CaseworkActsAs::Requester,
+    };
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            registry_casework::CaseworkService::new(store, project, Vec::new())
+                .unwrap()
+                .create_review_request(&requester, request, id)
+                .await
+                .unwrap()
+                .accepted
+                .request_id
+                .to_string()
+        })
+}
+
+/// The whole operator path: a package that strands a review is planned with
+/// the count to accept, refused without it, applied with it, reported by
+/// doctor, and the review is ended by one audited command.
+#[cfg(all(feature = "postgres-test", unix))]
+#[test]
+fn blocked_reviews_are_planned_accepted_and_cancelled_by_an_operator() {
+    let deployment = OperatorDeployment::new();
+    let development = "development";
+    let (exit, applied) = deployment.invoke(&["apply"], development, &[]);
+    assert_eq!(exit, ExitCode::SUCCESS, "{applied:?}");
+    let blocked = submit_review(&deployment, "stranded");
+    let (exit, plan) = deployment.invoke(&["plan"], development, &[]);
+    assert_eq!(exit, ExitCode::SUCCESS, "{plan:?}");
+    assert_eq!(
+        plan["plan"]["effects"]["openWork"]["reviews"]["continues"],
+        1
+    );
+    assert!(plan.get("applyCommand").is_none(), "{plan:?}");
+
+    // The next package serves the policy from another queue.
+    let policy = deployment.project.join("casework.yaml");
+    let authored = std::fs::read_to_string(&policy).unwrap();
+    let next = authored
+        .replace(
+            "  decisions:\n    label: Decisions awaiting review",
+            "  triage:\n    label: Decisions to triage",
+        )
+        .replace("queue: decisions", "queue: triage");
+    assert_ne!(next, authored);
+    std::fs::write(&policy, next).unwrap();
+    let package = deployment.project.join("next-package");
+    project::package(&deployment.project, &package, None).unwrap();
+    let mut runtime = registry_platform_yaml::Reader::new("runtime.yaml")
+        .scan(&std::fs::read(&deployment.config).unwrap())
+        .unwrap()
+        .expect("the deployment has a runtime file")
+        .to_json_value();
+    runtime["package"]["root"] = json!(package);
+    std::fs::write(
+        &deployment.config,
+        serde_norway::to_string(&runtime).unwrap(),
+    )
+    .unwrap();
+
+    let (exit, plan) = deployment.invoke(&["plan"], development, &[]);
+    assert_eq!(exit, ExitCode::SUCCESS, "{plan:?}");
+    let reviews = &plan["plan"]["effects"]["openWork"]["reviews"];
+    assert_eq!(reviews["blocked"], 1);
+    assert_eq!(reviews["blockedBy"][0]["requestIds"], json!([blocked]));
+    let apply_command = plan["applyCommand"].as_str().unwrap();
+    assert_eq!(
+        apply_command,
+        format!(
+            "caseworkctl apply --runtime-config {} --posture development --accept-blocked 1",
+            deployment.config.display()
+        )
+    );
+    let warned = |report: &Value| {
+        report["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|diagnostic| diagnostic["code"] == "casework.open-work.blocked")
+            .cloned()
+    };
+    let warning = warned(&plan).expect("plan warns about blocked reviews");
+    assert_eq!(warning["severity"], "warning");
+    assert!(warning["message"]
+        .as_str()
+        .unwrap()
+        .contains("queue decisions"));
+    assert!(warning["suggestedAction"]
+        .as_str()
+        .unwrap()
+        .contains("caseworkctl review-recovery cancel-review"));
+
+    let (exit, refused) = deployment.invoke(&["apply"], development, &[]);
+    assert_eq!(exit, ExitCode::from(DOMAIN_REFUSAL_EXIT), "{refused:?}");
+    let refusal = &refused["diagnostics"][0];
+    assert_eq!(refusal["code"], "casework.activation.open-work-blocked");
+    assert!(refusal["message"]
+        .as_str()
+        .unwrap()
+        .contains("would block 1 item(s)"));
+    let action = refusal["suggestedAction"].as_str().unwrap();
+    assert!(action.contains("caseworkctl plan"), "{action}");
+    assert!(action.contains(apply_command), "{action}");
+    assert!(warned(&refused).is_some(), "{refused:?}");
+    let (exit, applied) = deployment.invoke(&["apply"], development, &["--accept-blocked", "1"]);
+    assert_eq!(exit, ExitCode::SUCCESS, "{applied:?}");
+    assert_eq!(applied["effects"]["openWork"]["reviews"]["blocked"], 1);
+    assert!(warned(&applied).is_some(), "{applied:?}");
+    let (exit, doctor) = deployment.invoke(&["doctor"], development, &[]);
+    assert_eq!(exit, ExitCode::SUCCESS, "blocked work is not a fault");
+    assert!(warned(&doctor).is_some(), "{doctor:?}");
+
+    let continuing = submit_review(&deployment, "continuing");
+    let cancel = |request_id: &str| {
+        deployment.invoke(
+            &["review-recovery", "cancel-review"],
+            development,
+            &[
+                "--request-id",
+                request_id,
+                "--operator-reference",
+                "CHANGE_REFERENCE_CANARY",
+            ],
+        )
+    };
+    let refusal = |request_id: &str| {
+        let (exit, report) = cancel(request_id);
+        assert_eq!(exit, ExitCode::from(DOMAIN_REFUSAL_EXIT), "{report:?}");
+        assert_eq!(report["command"], "review-recovery-cancel-review");
+        report["diagnostics"][0]["code"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    assert_eq!(
+        refusal(&continuing),
+        "casework.review-recovery.review-not-blocked"
+    );
+    let (exit, cancelled) = cancel(&blocked);
+    assert_eq!(exit, ExitCode::SUCCESS, "{cancelled:?}");
+    assert_eq!(cancelled["requestId"], json!(blocked));
+    assert_eq!(cancelled["reviewStatus"], "cancelled");
+    assert_eq!(cancelled["status"], "complete");
+    assert_eq!(refusal(&blocked), "casework.review-recovery.review-settled");
+    assert_eq!(
+        refusal(&uuid::Uuid::new_v4().to_string()),
+        "casework.review-recovery.review-not-found"
+    );
+    let audit = deployment.audit();
+    assert!(audit.contains("casework.review-cancelled"));
+    assert!(audit.contains("operatorReferenceHash"));
+    assert!(!audit.contains("CHANGE_REFERENCE_CANARY"));
+    let (_, doctor) = deployment.invoke(&["doctor"], development, &[]);
+    assert!(warned(&doctor).is_none(), "{doctor:?}");
+}
+
+#[test]
+fn cancelling_a_review_needs_a_named_operator_and_an_exact_request() {
+    let id = uuid::Uuid::new_v4().to_string();
+    for (case, extra, named) in [
+        (
+            "no reference",
+            vec!["--request-id", &id],
+            "--operator-reference",
+        ),
+        (
+            "invalid reference",
+            vec!["--request-id", &id, "--operator-reference", "two words"],
+            "--operator-reference",
+        ),
+        (
+            "no request",
+            vec!["--operator-reference", "OPS-1042"],
+            "--request-id",
+        ),
+        (
+            "invalid request",
+            vec!["--request-id", "all", "--operator-reference", "OPS-1042"],
+            "--request-id",
+        ),
+    ] {
+        let mut args = vec![
+            "caseworkctl",
+            "--format",
+            "json",
+            "review-recovery",
+            "cancel-review",
+            "--runtime-config",
+            "/unused/runtime.yaml",
+        ];
+        args.extend(extra);
+        let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+        let exit = main_entry_with_posture_resolver(
+            args.into_iter().map(OsString::from),
+            &mut stdout,
+            &mut stderr,
+            |flag| registry_platform_config::declared_from(flag, None),
+        );
+        assert_eq!(exit, ExitCode::from(report::USAGE_EXIT), "{case}");
+        let report = String::from_utf8(stdout).unwrap();
+        assert!(report.contains(named), "{case}: {report}");
+    }
 }
 
 #[test]

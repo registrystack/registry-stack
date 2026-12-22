@@ -171,22 +171,57 @@ Using one role for both URLs records single-role mode.
     SchemaLayout::PublicForMigration; crates/registry-caseworkctl/tests/provision.rs;
     crates/registry-casework/src/activation.rs, grant_runtime_role(), observe_role(), and stray_authority(). */}
 
-## Refuse a package that strands pinned work
+## Resolve blocked open work
 
-Accepted reviews keep their admission policy closure, and retained initiators keep their pinned principal claim until accountability expiry.
-`plan` and `apply` refuse a candidate with `casework.activation.stranded-work` if it breaks active queues, reviewer profiles, bound producers, current-source bindings, or retained initiator claims.
+Open work is every review waiting for a decision and every completion waiting for delivery.
+A new package or release never moves it to other rules: each review keeps the policy it was accepted under.
+Most open work continues. An item that cannot is *blocked*: it stays open and unchanged, and everything else goes on, startup included.
 
-To clear the refusal:
+A review is blocked when:
 
-- Revise the candidate to preserve the required dependencies and claim, then rerun `plan`, or
-- Keep the previous compatible release and package serving until active reviews finish or bound producers cancel them, and [keep the erasure worker running](../casework-retention/#keep-erasure-running) until retained initiators expire, or
-- [Provision a fresh database](#provision-postgresql) for the candidate while earlier reviews finish on the compatible deployment.
+- the package no longer has a queue its remaining stages use, or any access profile that may decide one of them
+- a deciding profile or a named initiator would be identified by another principal claim
+- its producer, or its context provider and contract, is not the one it was accepted with
+- this release cannot read or verify its stored policy.
 
-{/* Evidence: crates/registry-casework/src/pinned_work.rs, compare_pinned_work() and stranded_work_refusal();
-    crates/registry-casework/src/activation.rs, stranded-work;
-    crates/registry-casework/src/store.rs, pinned_work_inventory_in();
-    crates/registry-casework/src/review/maintenance.rs, erase_expired_reviews_at();
-    crates/registry-casework/tests/review_postgres.rs, activation_preserves_the_claim_binding_of_retained_initiators. */}
+A completion is blocked when no `destinations.hooks` entry matches its destination.
+It is delivered once the destination is back, unless its result has expired.
+
+`plan` reports how much continues in `effects.openWork`. For each policy version it says how many reviews are blocked, why, since when and what resolves them, with the oldest ten request IDs.
+`plan`, `apply` and `doctor` also give one `casework.open-work.blocked` warning for each kind of blocked work.
+`casework.open-work.context-provider-unbound` is different: the package blocks none of those reviews.
+The runtime configuration you ran the command with has no `contextProviders` entry for their provider.
+Add it and run the command again before you accept a count.
+`apply` refuses with `casework.activation.open-work-blocked`, and changes nothing, when it finds more blocked items than you accept.
+Accept them with `--accept-blocked COUNT` (default `0`). `plan` prints the full command in `applyCommand`, and the refusal prints it again with the count it found.
+
+To resolve a blocked review, put back what its reason names and apply again. Otherwise cancel it with the migration credential:
+
+```sh
+caseworkctl review-recovery cancel-review --runtime-config /etc/registry-casework/runtime.yaml \
+  --request-id REQUEST_ID --operator-reference CHANGE-1234
+```
+
+Cancelling needs the package that is active and a writable audit journal. It refuses a review that can continue, and it cannot approve, reject or change an outcome.
+It also refuses a review blocked only by a missing `contextProviders` entry.
+The producer reads `cancelled`, as after its own cancel, unless the package no longer has that producer under the same issuer and subject.
+A producer cannot read it under a new identity. Put the old one back until it has, or the applicant files again there.
+The audit journal records a keyed hash of the reference you give, which is not a verified login.
+
+Staff can still find a blocked review, release it and add notes. Claiming, deciding or asking on it answers `409 review.blocked`.
+So do drafts when a BReg holds its context.
+A review whose context provider changed is in no staff list. Only the operator commands and the startup log show it.
+Its producer sees an open review and can cancel it while it keeps its identity.
+`stalledBy` counts reviews that can continue although one of the access profiles that could decide them no longer reaches them.
+
+{/* Evidence: crates/registry-casework/src/open_work.rs, block_reasons(), stalled_profiles(), blocked_groups(), open_deliveries();
+    crates/registry-casework/src/activation.rs, refuse_unaccepted_blocks();
+    crates/registry-casework/src/review/recovery.rs, cancel_blocked_review();
+    crates/registry-casework/tests/support/open_work.rs, removing_a_queue_blocks_its_reviews_until_an_operator_cancels_them,
+    an_operator_cannot_cancel_with_a_configuration_that_is_not_active, a_blocked_review_can_be_released_and_noted,
+    a_review_whose_provider_changed_is_named_to_the_operator_only, a_cancelled_result_waits_for_the_producers_old_identity,
+    deliveries_to_an_unconfigured_destination_wait_for_it, a_deciding_profile_that_asks_for_more_stalls_its_people_only;
+    crates/registry-caseworkctl/src/operator_tests.rs, blocked_reviews_are_planned_accepted_and_cancelled_by_an_operator. */}
 
 ## Plan, apply, and serve
 
@@ -337,7 +372,7 @@ For later edits, send `PUT /v1/directory/teams/{teamId}` with the latest revisio
 Ordinary reads scan a bounded database page before source visibility checks, while filtering or sorting by live source reference scans the bounded queue (narrow with an exact subject or queue selector).
 Continuations charge re-observing their anchor to the source budget, so both `maximumSourceReads` and `maximumCandidateScan` require at least `2`.
 This minimum of `2` is a breaking change: `check`, `package`, `plan`, `apply`, `doctor`, and startup refuse authored or sealed packages (including v0.52 packages) that set either to `1`.
-Update affected projects (for example `defaultPageSize: 1`, `maximumSourceReads: 2`, `maximumCandidateScan: 2`, or remove the overrides), repackage, and activate (or settle pinned reviews first using [pinned-work recovery](#refuse-a-package-that-strands-pinned-work)).
+Update affected projects (for example `defaultPageSize: 1`, `maximumSourceReads: 2`, `maximumCandidateScan: 2`, or remove the overrides), repackage, and activate.
 An ordinary read that hits a budget fails whole with `review.query-too-broad`, while supervision and own-decision feeds return partial pages with cursors.
 Caseload previews refuse more than 100 claimed tasks (split by queue or move individually).
 
@@ -357,22 +392,21 @@ Run the preflight as the runtime user:
 caseworkctl doctor --runtime-config /etc/registry-casework/runtime.yaml
 ```
 
-Doctor checks configuration, package integrity, active database alignment, audit writability, pinned reviews and retained initiator bindings, and warns if serving teams lack enough distinct reviewers for a stage.
+Doctor checks configuration, package integrity, active database alignment and audit writability. It warns about [blocked open work](#resolve-blocked-open-work) and about serving teams that lack enough distinct reviewers for a stage.
 It opens no listener and does not probe issuers or providers.
 
 {/* Evidence: crates/registry-caseworkctl/src/project.rs, doctor();
-    crates/registry-casework/src/pinned_work.rs, compare_pinned_work. */}
+    crates/registry-casework/src/open_work.rs, blocked_groups(). */}
 
 ## Change the active package
 
 Running processes keep their startup package and never recheck the activation ledger, so an old process left running keeps admitting work under the old policy.
 Drain and stop every running process, then `plan`, `apply`, and start the successor at once.
-If startup reports stranded pinned reviews after apply, plan and reapply the previous compatible package with its matching release, restart it, and follow [pinned-work recovery](#refuse-a-package-that-strands-pinned-work).
+Startup logs a warning for each kind of blocked work and serves everything else. See [Resolve blocked open work](#resolve-blocked-open-work).
 [Change an active package](../change-a-casework-package/) walks through a local session.
 
-{/* Evidence: crates/registry-casework/src/runtime.rs, serve_from_path() and check_pinned_work();
-    crates/registry-casework/src/service.rs, ready() checks only the database and audit writer;
-    crates/registry-casework/src/pinned_work.rs, stranded_work_refusal(). */}
+{/* Evidence: crates/registry-casework/src/runtime.rs, serve_from_path() and report_open_work();
+    crates/registry-casework/src/service.rs, ready() checks only the database and audit writer. */}
 
 ## Troubleshooting
 
@@ -382,6 +416,7 @@ If startup reports stranded pinned reviews after apply, plan and reapply the pre
 | Startup names a different active package | Plan and apply the configured package, or point `package.root` at the active one |
 | `review.policy-mismatch` on admission | Reconcile the producer's policy pin with the deployed policy |
 | Current-source task concealed or unavailable | Read the `request refused` log line for the call. `failed_check=source-authority` means the source refused or hid the subject for that reviewer: check the reviewer's source profile and the source's own access rules. `failed_check=visibility` means Casework hid it: check the task's queue, holding, and the reviewer's role. The caller gets the same answer in both cases. Never use the status credential for human display |
+| `review.blocked` | Run `plan` or `doctor` and [resolve the blocked review](#resolve-blocked-open-work) |
 | `review.query-too-broad` | Narrow queue or subject, lower page limit, review `inbox` budgets, or split a caseload move |
 | `precondition.failed` | Re-read the task or directory and take a fresh preview where required |
 | `service.unavailable` and `/ready` returns `503` | Repair database or audit path, space, or permissions, restart, and retry interrupted writes with the original key |

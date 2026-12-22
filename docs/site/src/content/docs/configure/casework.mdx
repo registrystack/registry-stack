@@ -67,8 +67,8 @@ from all other profiles. A supervisor can continue to use queue-specific reads w
 If someone also needs to redeliver a dead-lettered completion, give that person a
 separate human profile with `actsAs: recovery` and its own scope such as `casework:recover`.
 It includes the same deployment-wide reads. The operator profile stays read-only.
-Before enabling either profile, upgrade clients that decode policy descriptions and check
-each producer's policy pins. Adding a profile changes every policy digest.
+Before enabling either profile, upgrade clients that decode policy descriptions. No policy uses
+these profiles, so adding one changes no policy digest.
 See [Casework trust boundaries](../../security/casework/#scope-and-trust-boundaries).
 
 {/* Evidence: crates/registry-casework-core/src/config.rs, profiles_without_a_separate_scope, policy_dependencies;
@@ -136,7 +136,7 @@ submissions with `review.policy-mismatch` once the digest changes.
 
 {/* Evidence: crates/registry-caseworkctl/src/templates.rs, approval_project;
     crates/registry-casework-core/src/review.rs, ReviewNegativeDecisionMode, record_review_decision,
-    digest_with(); crates/registry-caseworkctl/src/report.rs, ExplainStage;
+    closure_digest(); crates/registry-caseworkctl/src/report.rs, ExplainStage;
     crates/registry-casework-core/src/config.rs, policy_dependencies(), ReviewProducerPolicy;
     crates/registry-review-protocol/src/lib.rs, PolicySelection::matches, HumanIdentity;
     crates/registry-casework-core/src/http.rs, REVIEW_POLICY_MISMATCH_PROBLEM;
@@ -326,9 +326,9 @@ its bearer, and the institution must approve the source agent profile's disclosu
 ## Pin a policy and submit a request
 
 Labels are single-line presentation text (control characters are refused) and do not affect policy
-digests. Because each policy binding closes over every access profile, queue, team, and inbox in
-the project, adding even an unused queue or team changes every policy digest (`explain` separates
-full `dependencies` from per-policy usage).
+digests. A policy digest covers the policy and only what it uses. That is its queues, the teams that
+serve them, its deciding access profiles, producers, clocks, calendars and context provider.
+Adding an unrelated queue, team or profile leaves it unchanged.
 
 Authenticated calls carry `Authorization: Bearer ...` and optional `accessProfile` query selection
 when multiple profiles admit the token. For strict policy pinning, read `policyBindings[]` from
@@ -356,7 +356,7 @@ policy updates. Responses carry `Registry-Review-Producer` to expose producer-ID
   Completion destinations receive at-least-once Standard Webhooks wakes with IDs only (never
   decisions). See [Receive Casework completion wakes](../casework-completion-receivers/).
 
-{/* Evidence: crates/registry-casework-core/src/review.rs, digest_with, public_progress_code;
+{/* Evidence: crates/registry-casework-core/src/review.rs, closure_digest, public_progress_code;
     crates/registry-caseworkctl/src/report.rs, ExplainStage;
     crates/registry-review-protocol/src/lib.rs, PolicySelection;
     crates/registry-casework-core/src/http.rs, REVIEW_POLICY_MISMATCH_PROBLEM;
@@ -654,9 +654,7 @@ short `budget-exhausted` page: pass `state=open` and follow `nextCursor` unchang
 
 Both offline commands and runtime startup refuse `maximumSourceReads: 1` or
 `maximumCandidateScan: 1`, including retained sealed packages from v0.52: update `inbox` to a valid
-combination (minimum 2, with `defaultPageSize <= maximumCandidateScan`) and repackage. If active
-reviews block activation, follow
-[refuse a package that strands pinned work](../../operate/casework/#refuse-a-package-that-strands-pinned-work).
+combination (minimum 2, with `defaultPageSize <= maximumCandidateScan`) and repackage.
 
 {/* Evidence: crates/registry-casework-core/src/config.rs, InboxPolicy;
     crates/registry-caseworkctl/src/project.rs; crates/registry-casework/src/config.rs;

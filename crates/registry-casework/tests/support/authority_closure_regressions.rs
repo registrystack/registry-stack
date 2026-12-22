@@ -38,44 +38,28 @@ async fn store_snapshot_as_earlier_release(f: &Fixture, request: Uuid) {
 }
 
 #[tokio::test]
-async fn a_review_stored_by_an_earlier_release_is_refused_naming_the_removed_member() {
+async fn a_review_stored_with_a_removed_member_is_blocked_naming_it() {
     let f = Fixture::new(project_value(false, false)).await;
     let accepted = f.create("stored-by-earlier-release").await;
     let task = f.task(accepted.request_id).await;
     store_snapshot_as_earlier_release(&f, accepted.request_id).await;
 
-    let project = decode(&project_value(false, false));
-    let candidate = ActivationCandidate {
-        posture: registry_platform_config::Posture::Production,
-        database_id: "authority-closure-tests",
-        package_digest: "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        project: &project,
-        providers: &[],
-    };
-    let refusal = f.store.plan_activation(&candidate).await.unwrap_err();
-    let text = refusal.to_string();
+    let open_work = f.store.open_work(&f.project, &[], &[]).await.unwrap();
+    assert_eq!(open_work.reviews.blocked, 1);
     assert!(
-        text.contains("stored by an earlier release") && text.contains("accessProfiles[*].role"),
-        "{text}"
+        open_work.reviews.blocked_by[0].reasons[0].contains("role"),
+        "{open_work:?}"
     );
-
-    let read = f
-        .service
+    f.service
         .review_task(&actor("a", CaseworkActsAs::Staff), task, None, "")
         .await
-        .unwrap_err();
-    assert!(
-        read.to_string().contains("stored by an earlier release"),
-        "{read}"
-    );
-}
+        .expect("a blocked review is still shown");
+    assert!(matches!(
+        assign(&f.service, task, "a", "blocked").await,
+        Err(ReviewRuntimeError::Blocked(_))
+    ));
 
-#[tokio::test]
-async fn a_decided_review_stored_by_an_earlier_release_refuses_activation() {
-    let f = Fixture::new(project_value(false, false)).await;
-    let accepted = f.create("decided-by-earlier-release").await;
-    // No review stays open: the only stored snapshot belongs to a cancelled
-    // review still inside its result window.
+    // A settled review needs no policy this release can run.
     f.db.execute(
         "UPDATE casework_review_requests SET lifecycle='cancelled', active_stage_index=NULL,
             terminal_at=now(), result_available_until=now()+interval '1 day',
@@ -85,21 +69,13 @@ async fn a_decided_review_stored_by_an_earlier_release_refuses_activation() {
     )
     .await
     .unwrap();
-    store_snapshot_as_earlier_release(&f, accepted.request_id).await;
-
-    let project = decode(&project_value(false, false));
-    let candidate = ActivationCandidate {
-        posture: registry_platform_config::Posture::Production,
-        database_id: "authority-closure-tests",
-        package_digest: "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        project: &project,
-        providers: &[],
-    };
-    let refusal = f.store.plan_activation(&candidate).await.unwrap_err();
-    let text = refusal.to_string();
-    assert!(
-        text.contains("stored by an earlier release") && text.contains("accessProfiles[*].role"),
-        "{text}"
+    assert_eq!(
+        f.store
+            .open_work(&f.project, &[], &[])
+            .await
+            .unwrap()
+            .blocked(),
+        0
     );
 }
 
@@ -232,6 +208,7 @@ async fn accepted_plain_policy_does_not_pin_another_policys_optional_provider_ca
         package_digest: "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         project: &project,
         providers: &[&provider],
+        completion_destinations: &[],
     };
     let plan = f.store.plan_activation(&candidate).await.unwrap();
     assert!(plan.refusals.is_empty(), "{:?}", plan.refusals);
@@ -253,20 +230,23 @@ async fn accepted_plain_policy_does_not_pin_another_policys_optional_provider_ca
         project: &changed,
         ..candidate
     };
-    assert!(f
+    let effects = f
         .store
         .plan_activation(&candidate)
         .await
         .unwrap()
-        .refusals
-        .iter()
-        .any(|r| r.code == "casework.activation.stranded-work"));
+        .effects
+        .unwrap();
+    assert_eq!(effects.open_work.reviews.blocked, 1);
+    assert!(effects.open_work.reviews.blocked_by[0].reasons[0].contains("notice-context"));
 }
 
+/// The frozen policy names the profiles that may decide. What such a profile
+/// acts as is read from the configuration that runs.
 #[tokio::test]
-async fn assignment_roles_stay_pinned_and_activation_refuses_changed_deciding_authority() {
+async fn assignment_follows_what_a_deciding_profile_acts_as_now() {
     let f = Fixture::new(project_value(false, false)).await;
-    let accepted = f.create("role-pinned").await;
+    let accepted = f.create("current-role").await;
     let task = f.task(accepted.request_id).await;
     let mut value = project_value(false, false);
     value["accessProfiles"].as_object_mut().unwrap().insert(
@@ -286,7 +266,7 @@ async fn assignment_roles_stay_pinned_and_activation_refuses_changed_deciding_au
     .unwrap();
     let before = f.holders().await;
     assert!(matches!(
-        assign(&service, task, "supervisor", "wrong-role").await,
+        assign(&service, task, "a", "former-role").await,
         Err(ReviewRuntimeError::Forbidden(FailedCheck::Operation))
     ));
     assert_eq!(f.holders().await, before);
@@ -296,16 +276,19 @@ async fn assignment_roles_stay_pinned_and_activation_refuses_changed_deciding_au
         package_digest: "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         project: &changed,
         providers: &[],
+        completion_destinations: &[],
     };
-    assert!(f
+    let effects = f
         .store
         .plan_activation(&candidate)
         .await
         .unwrap()
-        .refusals
-        .iter()
-        .any(|r| r.code == "casework.activation.stranded-work"));
-    assign(&service, task, "a", "pinned-role").await.unwrap();
+        .effects
+        .unwrap();
+    assert_eq!(effects.open_work.blocked(), 0);
+    assign(&service, task, "supervisor", "current-role")
+        .await
+        .unwrap();
 }
 
 #[tokio::test]

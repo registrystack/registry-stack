@@ -509,7 +509,19 @@ payload!(PlanData {
         feature = "schema",
         schemars(with = "registry_casework::ActivationPlan")
     )]
-    plan: Value
+    plan: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    apply_command: Option<String>
+});
+payload!(CancelReviewData {
+    runtime_config: PathBuf,
+    request_id: uuid::Uuid,
+    policy: String,
+    policy_version: String,
+    producer: String,
+    review_status: registry_casework_core::ReviewResultStatus,
+    result_id: uuid::Uuid,
+    blocked_by: Vec<String>
 });
 payload!(ApplyData {runtime_config:PathBuf,#[cfg_attr(feature="schema",schemars(with="registry_casework::Activation"))]activation:Value,
     schema_versions_applied:Vec<i64>,#[cfg_attr(feature="schema",schemars(with="registry_casework::ActivationEffects"))]effects:Value,single_role_statement:Option<String>});
@@ -567,7 +579,7 @@ fn serialized_payload_members<T: schemars::JsonSchema>() -> PayloadMembers {
         .collect();
     PayloadMembers { required, present }
 }
-reports!(Init=>"init":InitData,Check=>"check":CheckData,Explain=>"explain":ExplainData,Test=>"test":TestData,Types=>"types":TypesData,GenerateIdentityFacts=>"generate-identity-facts":IdentityFactsData,ProviderAdd=>"provider-add":crate::provider_add::ProviderAddData,ProviderPair=>"provider-pair":ProviderPairData,Lifecycle=>"lifecycle":LifecycleData,Package=>"package":PackageData,Doctor=>"doctor":DoctorData,Plan=>"plan":PlanData,Apply=>"apply":ApplyData,Status=>"status":StatusData,Usage=>"usage":UsageData,Internal=>"internal":InternalData);
+reports!(Init=>"init":InitData,Check=>"check":CheckData,Explain=>"explain":ExplainData,Test=>"test":TestData,Types=>"types":TypesData,GenerateIdentityFacts=>"generate-identity-facts":IdentityFactsData,ProviderAdd=>"provider-add":crate::provider_add::ProviderAddData,ProviderPair=>"provider-pair":ProviderPairData,Lifecycle=>"lifecycle":LifecycleData,Package=>"package":PackageData,Doctor=>"doctor":DoctorData,Plan=>"plan":PlanData,Apply=>"apply":ApplyData,CancelReview=>"review-recovery-cancel-review":CancelReviewData,Status=>"status":StatusData,Usage=>"usage":UsageData,Internal=>"internal":InternalData);
 
 impl CliReport {
     pub(crate) fn from_value(command: &str, value: Value) -> anyhow::Result<Self> {
@@ -612,7 +624,8 @@ impl CliReport {
                 let runtime = fields
                     .remove("runtimeConfig")
                     .ok_or_else(|| anyhow::anyhow!("plan report has no runtime configuration"))?;
-                serde_json::json!({"runtimeConfig":runtime,"plan":fields})
+                let apply = fields.remove("applyCommand");
+                serde_json::json!({"runtimeConfig":runtime,"applyCommand":apply,"plan":fields})
             }
             "status" => {
                 let runtime = fields

@@ -8,6 +8,9 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(super) struct InboxObservations {
     human: BTreeMap<Uuid, Result<HumanDisplayObservation, ReviewContextError>>,
     status: BTreeMap<Uuid, Result<ServiceStatusObservation, ReviewContextError>>,
+    /// Source-backed reviews whose source can no longer be read under the
+    /// policy they were accepted with.
+    unreadable: BTreeSet<Uuid>,
 }
 
 #[derive(Clone, Copy)]
@@ -107,22 +110,22 @@ impl InboxObservations {
             if self.human.contains_key(id) {
                 continue;
             }
-            if let ReviewContextPolicy::CurrentSource { provider, contract } =
-                &record.policy.context
-            {
+            if let Some((provider, contract)) = service.readable_source(record) {
                 if profile.is_none()
                     && (credential.delegated.is_some()
                         || service.session_source_profile(provider).is_none())
                 {
                     continue;
                 }
-                groups.entry(provider.clone()).or_default().push((
+                groups.entry(provider.to_owned()).or_default().push((
                     *id,
                     ReviewContextIdentity {
                         subject: record.subject.clone(),
                         contract: contract.clone(),
                     },
                 ));
+            } else if !record.submitted {
+                self.unreadable.insert(*id);
             }
         }
         let needed: usize = groups.values().map(Vec::len).sum();
@@ -246,15 +249,14 @@ impl InboxObservations {
     }
 
     pub(super) fn complete(&self, record: &ReviewRequestRecord) -> bool {
-        !matches!(
-            record.policy.context,
-            ReviewContextPolicy::CurrentSource { .. }
-        ) || self
-            .human
-            .get(&record.request_id)
-            .is_some_and(|observation| {
-                observation.is_err() || self.status.contains_key(&record.request_id)
-            })
+        record.submitted
+            || self.unreadable.contains(&record.request_id)
+            || self
+                .human
+                .get(&record.request_id)
+                .is_some_and(|observation| {
+                    observation.is_err() || self.status.contains_key(&record.request_id)
+                })
     }
 
     pub(super) fn display(
@@ -264,8 +266,17 @@ impl InboxObservations {
         reviewable: bool,
         with_status: bool,
     ) -> Result<Option<String>, ReviewRuntimeError> {
-        let ReviewContextPolicy::CurrentSource { contract, .. } = &record.policy.context else {
+        if record.submitted {
             return Ok(Some(record.requester_reference.clone()));
+        }
+        // Nothing can be shown from a source the review can no longer read.
+        // Leaving it out keeps every other review listed.
+        if self.unreadable.contains(&record.request_id) {
+            return Err(ReviewRuntimeError::SourceConcealed);
+        }
+        let policy = record.policy.closure()?;
+        let ReviewContextPolicy::CurrentSource { contract, .. } = &policy.context else {
+            return Err(ReviewRuntimeError::Corrupt);
         };
         profile.ok_or(ReviewRuntimeError::SourceProfileRequired)?;
         let identity = ReviewContextIdentity {
@@ -281,10 +292,9 @@ impl InboxObservations {
         if view.identity != identity || (reviewable && !view.reviewable) {
             return Err(ReviewRuntimeError::NotFound);
         }
-        record
-            .policy
+        policy
             .validate_display(&serde_json::to_value(&view.fields)?)
-            .map_err(|error| invalid_provider_display(&record.policy, error))?;
+            .map_err(|error| invalid_provider_display(policy, error))?;
         if view
             .display_reference
             .as_ref()
@@ -397,14 +407,13 @@ impl PostgresStore {
             {
                 continue;
             }
-            let policy = crate::store::stored_policy(row.get(9))?;
+            let policy = PolicyDocument::new(row.get(9));
             let stage_index =
                 u16::try_from(row.get::<_, i32>(2)).map_err(|_| ReviewRuntimeError::Corrupt)?;
             if !supervisory
-                && policy
-                    .stages
-                    .get(usize::from(stage_index))
-                    .is_none_or(|stage| !stage.deciding_profiles.contains(&actor.profile_id))
+                && !policy
+                    .deciding_profiles(stage_index)
+                    .contains(&actor.profile_id)
             {
                 continue;
             }
@@ -426,7 +435,9 @@ impl PostgresStore {
             }
             tasks.insert(task.task_id, task);
         }
-        let shortfalls = review_task_staffing_shortfalls(&client, task_ids).await?;
+        let shortfalls =
+            review_task_staffing_shortfalls(&client, &self.current_configuration()?, task_ids)
+                .await?;
         for task in tasks.values_mut() {
             current_staffing_diagnostic(
                 task,
@@ -532,7 +543,7 @@ impl PostgresStore {
         let mut items = rows
             .into_iter()
             .map(|row| {
-                let policy = crate::store::stored_policy(row.get(9))?;
+                let policy = PolicyDocument::new(row.get(9));
                 reviewer_task_from_row(&row, &policy, &actor.principal)
             })
             .collect::<Result<Vec<_>, _>>()?;

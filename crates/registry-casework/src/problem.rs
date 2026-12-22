@@ -45,6 +45,7 @@ pub enum ProblemCode {
     ReviewAskNotOpen,
     ReviewAskProducerUnsupported,
     ReviewAskTaskInactive,
+    ReviewBlocked,
     ReviewDistinctApproverRequired,
     ReviewInitiatorExcluded,
     ReviewInitiatorRequired,
@@ -99,6 +100,7 @@ impl ProblemCode {
         Self::ReviewAskNotOpen,
         Self::ReviewAskProducerUnsupported,
         Self::ReviewAskTaskInactive,
+        Self::ReviewBlocked,
         Self::ReviewDistinctApproverRequired,
         Self::ReviewInitiatorExcluded,
         Self::ReviewInitiatorRequired,
@@ -153,6 +155,7 @@ impl ProblemCode {
             Self::ReviewAskNotOpen => registry_casework_core::REVIEW_ASK_NOT_OPEN_PROBLEM,
             Self::ReviewAskProducerUnsupported => "review.ask-producer-unsupported",
             Self::ReviewAskTaskInactive => "review.ask-task-inactive",
+            Self::ReviewBlocked => "review.blocked",
             Self::ReviewDistinctApproverRequired => "review.distinct-approver-required",
             Self::ReviewInitiatorExcluded => "review.initiator-excluded",
             Self::ReviewInitiatorRequired => "review.initiator-required",
@@ -208,6 +211,7 @@ impl ProblemCode {
             Self::ReviewAskNotOpen => "Review ask not open",
             Self::ReviewAskProducerUnsupported => "Review ask producer unsupported",
             Self::ReviewAskTaskInactive => "Review ask task inactive",
+            Self::ReviewBlocked => "Review blocked",
             Self::ReviewDistinctApproverRequired => "Distinct approver required",
             Self::ReviewInitiatorExcluded => "Review initiator excluded",
             Self::ReviewInitiatorRequired => "Review initiator required",
@@ -285,6 +289,7 @@ Self::ReviewAskFormUnknown=>"The review source does not declare the requested fo
 Self::ReviewAskNotOpen=>"This ask was already answered or closed, or the applicant answered after its due date.",
 Self::ReviewAskProducerUnsupported=>"The producer of this request does not read asks, so the reviewer cannot ask the applicant.",
 Self::ReviewAskTaskInactive=>"Ask from a task at the active stage of a request that is still under review.",
+Self::ReviewBlocked=>"This review cannot continue under the current configuration. An operator restores what it needs or cancels it.",
 Self::ReviewDistinctApproverRequired=>"Each approval in this stage must be supplied by a different reviewer.",
 Self::ReviewInitiatorExcluded=>{
                 "You submitted this request, and this review stage excludes the person who submitted it. Another reviewer must take it."
@@ -360,6 +365,7 @@ Self::ReviewQueryTooBroad=>"Narrow the queue or exact subject query to complete 
             Self::ReviewAskNotOpen => 409,
             Self::ReviewAskProducerUnsupported => 409,
             Self::ReviewAskTaskInactive => 409,
+            Self::ReviewBlocked => 409,
             Self::ReviewDistinctApproverRequired => 403,
             Self::ReviewInitiatorExcluded => 403,
             Self::ReviewInitiatorRequired => 422,
@@ -453,6 +459,7 @@ const READ: &[ProblemCode] = &[
     ProblemCode::SourceProfileNotApplicable,
     ProblemCode::ServiceUnavailable,
     ProblemCode::RuntimeFailure,
+    ProblemCode::ReviewBlocked,
 ];
 /// Read routes that accept no `accessProfile` selector (task-grant status and
 /// delegated staff reads) cannot answer `access-profile.ambiguous`.
@@ -512,6 +519,7 @@ const MUTATION: &[ProblemCode] = &[
     ProblemCode::AbsenceInvalidPeriod,
     ProblemCode::AbsenceOverlap,
     ProblemCode::AbsenceSelfCover,
+    ProblemCode::ReviewBlocked,
 ];
 /// What a review decision can refuse with in addition to the shared mutation
 /// boundary.
@@ -550,6 +558,7 @@ const DECISION: &[ProblemCode] = &[
     ProblemCode::AbsenceInvalidPeriod,
     ProblemCode::AbsenceOverlap,
     ProblemCode::AbsenceSelfCover,
+    ProblemCode::ReviewBlocked,
 ];
 /// Mutation routes that accept no `accessProfile` selector (task-grant
 /// assertion) cannot answer `access-profile.ambiguous`.
@@ -635,6 +644,7 @@ const ASK_COMMAND: &[ProblemCode] = &[
     ProblemCode::SourceProfileNotApplicable,
     ProblemCode::ServiceUnavailable,
     ProblemCode::RuntimeFailure,
+    ProblemCode::ReviewBlocked,
 ];
 pub const OPERATION_CONTRACTS: &[OperationContract] = &[
     OperationContract {
