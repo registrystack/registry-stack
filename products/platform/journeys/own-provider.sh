@@ -1806,6 +1806,39 @@ refresh_server_log() {
 	fi
 }
 
+# report_server_stderr NAME FILE: print the end of a server's saved, redacted
+# stderr, so a run whose output folder is not kept still names the cause.
+report_server_stderr() {
+	local name=$1 file=$2 state='still running' tail_text
+	if [[ -n "${JOURNEY_PROCESS_STATUS:-}" ]]; then
+		state="exit $JOURNEY_PROCESS_STATUS"
+	fi
+	if tail_text=$(tail -c 4096 -- "$file"); then
+		printf 'journey: %s stderr tail (%s):\n%s\n' "$name" "$state" "$tail_text" >&2
+	else
+		printf 'journey: cannot read the stderr of %s\n' "$name" >&2
+	fi
+}
+
+# start_composed_scheduling RUNTIME_FILE URL: serve the composed Scheduling
+# runtime and wait until it is ready.
+start_composed_scheduling() {
+	local runtime_file=$1 url=$2 server_err
+	journey_start hook comp-scheduling --settle 2 -- "$SERVER_BIN" --posture development --runtime-config "$runtime_file" serve || {
+		report_server_stderr comp-scheduling "$JOURNEY_STEP_STDERR"
+		journey_harness_failure "composed Scheduling failed to start"
+	}
+	server_err=$JOURNEY_STEP_STDERR
+	journey_ready hook comp-scheduling --typed '' --timeout 90 -- \
+		curl --silent --show-error --fail --output /dev/null "$url/ready" || {
+		if journey_process_running comp-scheduling; then
+			journey_process_log comp-scheduling server_err
+		fi
+		report_server_stderr comp-scheduling "$server_err"
+		journey_harness_failure "composed Scheduling did not become ready"
+	}
+}
+
 # stop_named_after_failure NAME: stop a helper process belonging to CELL if it
 # is still running after a step failure.
 stop_named_after_failure() {
@@ -1873,6 +1906,7 @@ step_start() {
 			SERVER_LOG_ERR=$JOURNEY_STEP_STDERR
 		fi
 		if [[ $status -ne 0 ]]; then
+			report_server_stderr "$CELL" "$SERVER_LOG_ERR"
 			stop_with_product_code start "$SERVER_LOG_OUT" "$SERVER_LOG_ERR"
 			return 0
 		fi
@@ -1883,6 +1917,7 @@ step_start() {
 	journey_ready ready server --timeout 90 -- curl --silent --show-error --fail --output /dev/null "$ready_url" || status=$?
 	if [[ $status -ne 0 ]]; then
 		refresh_server_log
+		report_server_stderr "$CELL" "$SERVER_LOG_ERR"
 		if [[ -z "${JOURNEY_PROCESS_STATUS:-}" ]]; then
 			journey_harness_failure "$product kept running but $ready_url did not answer 2xx within 90 seconds; see $SERVER_LOG_ERR"
 		fi
@@ -2715,11 +2750,7 @@ JSON
 		journey_harness_failure "composed Casework did not publish journey-task-authority on /.well-known/jwks.json"
 
 	if [[ "$SCHEDULING_RUNTIME" == standalone ]]; then
-		journey_start hook comp-scheduling --settle 2 -- "$SERVER_BIN" --posture development --runtime-config "$sched_rt" serve ||
-			journey_harness_failure "composed Scheduling failed to start"
-		journey_ready hook comp-scheduling --typed '' --timeout 90 -- \
-			curl --silent --show-error --fail --output /dev/null "$sched_url/ready" ||
-			journey_harness_failure "composed Scheduling did not become ready"
+		start_composed_scheduling "$sched_rt" "$sched_url"
 	fi
 
 	# 7) Bootstrap Casework directory.

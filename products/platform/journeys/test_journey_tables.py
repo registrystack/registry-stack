@@ -602,6 +602,61 @@ class KeycloakRecipe(unittest.TestCase):
                 self.assertEqual(yaml.safe_load(runtime_file.read_text(encoding="utf-8")), runtime)
 
 
+class ServerStderrTail(unittest.TestCase):
+    """A server that does not start leaves its redacted stderr in the journey's own output."""
+
+    def run_composed_start(self, server: str, timeout: str = "90"):
+        script = (TABLES / "own-provider.sh").read_text(encoding="utf-8")
+        functions = ""
+        for name in ("report_server_stderr", "start_composed_scheduling"):
+            match = re.search(rf"^{name}\(\) \{{\n.*?^\}}\n", script, re.M | re.S)
+            self.assertIsNotNone(match, name)
+            functions += match.group(0)
+        functions = functions.replace("--timeout 90", f"--timeout {timeout}")
+        driver = r"""
+source "$1/lib.sh"
+journey_init own-provider -- --product scheduling --out "$2/run"
+journey_cell_begin scheduling
+SECRETS=$JOURNEY_OUT/secrets SERVER_BIN=$2/scheduling
+journey_secret_new scheduling-fixture-secret 32
+export FIXTURE_SECRET=$SECRETS/scheduling-fixture-secret
+start_composed_scheduling "$2/runtime.yaml" http://127.0.0.1:9
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            binary = Path(directory) / "scheduling"
+            binary.write_text("#!/usr/bin/env bash\n" + server, encoding="utf-8")
+            binary.chmod(0o755)
+            result = subprocess.run(
+                ["bash", "-euo", "pipefail", "-c", functions + driver,
+                 "composed-scheduling-start", str(TABLES), directory],
+                env={**os.environ, "JOURNEY_TABLES_DIR": str(TABLES)},
+                capture_output=True, text=True, timeout=30,
+            )
+        self.assertEqual(result.returncode, 3, result.stderr)
+        self.assertFalse(re.search(r"[0-9a-f]{64}", result.stderr), "stderr exposed a synthetic credential")
+        return result.stderr
+
+    def test_an_exited_server_reports_a_bounded_redacted_tail(self):
+        stderr = self.run_composed_start(
+            "echo early >&2; printf 'x%.0s' {1..8192} >&2\n"
+            'cat "$FIXTURE_SECRET" >&2; echo "cannot reach the issuer" >&2; exit 7\n'
+        )
+        heading = "comp-scheduling stderr tail (exit 7):\n"
+        self.assertIn(heading, stderr)
+        tail = stderr.split(heading, 1)[1].split("journey: harness failure:", 1)[0]
+        self.assertLessEqual(len(tail.encode()), 4097)
+        self.assertNotIn("early", tail)
+        self.assertIn("[redacted:scheduling-fixture-secret]", tail)
+        self.assertIn("cannot reach the issuer", tail)
+        self.assertIn("harness failure: composed Scheduling failed to start", stderr)
+
+    def test_a_server_that_never_becomes_ready_reports_its_log_and_not_the_probe(self):
+        stderr = self.run_composed_start('echo "waiting for the issuer" >&2; exec sleep 20\n', timeout="2")
+        self.assertIn("comp-scheduling stderr tail (still running):\nwaiting for the issuer\n", stderr)
+        self.assertNotIn("curl:", stderr)
+        self.assertIn("harness failure: composed Scheduling did not become ready", stderr)
+
+
 class DocumentsReceiver(unittest.TestCase):
     def test_failed_receiver_start_reports_only_a_bounded_redacted_stderr_tail(self):
         script = (TABLES / "own-provider.sh").read_text(encoding="utf-8")
