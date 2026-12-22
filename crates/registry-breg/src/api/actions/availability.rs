@@ -249,6 +249,68 @@ pub(in crate::api) fn action_authorized_for_profile(
     authorize_availability_route(service, action, selected_profile, claims, &options).is_some()
 }
 
+/// Whether `action` can be narrowed to the party the request names, as Invoke
+/// narrows it. Always true for a request that names none and needs none.
+pub(in crate::api) fn action_binds_named_party(
+    service: &HttpService,
+    action: &CompiledAction,
+    selected_profile: &str,
+    claims: &VerifiedRequestClaims,
+    headers: &HeaderMap,
+) -> bool {
+    let mut options = QueryOptions::default();
+    options.parsed.access_profile = Some(selected_profile.to_owned());
+    authorize_availability_route(service, action, selected_profile, claims, &options).is_some_and(
+        |(_, _, mut surface)| {
+            super::super::acting_for::bind_action_acting_for(
+                &service.registry,
+                &mut surface,
+                claims,
+                headers,
+            )
+            .is_ok()
+        },
+    )
+}
+
+/// Answer `outside-boundary` for every Action in `refused` beside each listed
+/// Record, whatever its guards decided. The other answers stay as read.
+pub(in crate::api) fn refuse_listed_actions(
+    response: HeldReadResponse,
+    refused: &BTreeSet<String>,
+) -> Result<HeldReadResponse, ReadServiceError> {
+    if refused.is_empty() {
+        return Ok(response);
+    }
+    let mut body: Value =
+        serde_json::from_slice(response.body()).map_err(|_| ReadServiceError::Unavailable)?;
+    let items = body
+        .get_mut("items")
+        .and_then(Value::as_array_mut)
+        .ok_or(ReadServiceError::Unavailable)?;
+    for item in items {
+        let actions = item
+            .get_mut("actions")
+            .and_then(Value::as_array_mut)
+            .ok_or(ReadServiceError::Unavailable)?;
+        for entry in actions {
+            if entry["action"]
+                .as_str()
+                .is_some_and(|action| refused.contains(action))
+            {
+                entry["availability"] = json!({
+                    "available": false,
+                    "reason": AvailabilityReason::OutsideBoundary.as_str(),
+                });
+            }
+        }
+    }
+    match response.content_type() {
+        "application/ld+json" => HeldReadResponse::from_json_ld(&body),
+        _ => HeldReadResponse::from_json(&body),
+    }
+}
+
 /// Evaluate inline Action availability for `GET /v1/records/{type}/{id}?include=actions`
 /// (D3 integration entry point).
 ///

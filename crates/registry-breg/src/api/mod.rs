@@ -1791,6 +1791,7 @@ async fn read_dispatch(
                 Some(query.cursor_query.included_actions.clone())
                     .filter(|requested| !requested.is_empty())
             };
+            let mut refused_actions = BTreeSet::new();
             if let Some(requested) = &include_actions {
                 let selected_profile = surface.context.selected_profile();
                 let valid = requested.iter().all(|action_id| {
@@ -1825,6 +1826,25 @@ async fn read_dispatch(
                     )
                     .await;
                 }
+                // The party that narrows the List narrows each Action too, as
+                // it does beside one Record.
+                refused_actions = service
+                    .registry
+                    .actions()
+                    .actions
+                    .iter()
+                    .filter(|action| {
+                        requested.contains(&action.id)
+                            && !actions::availability::action_binds_named_party(
+                                &service,
+                                action,
+                                selected_profile,
+                                &claims,
+                                &headers,
+                            )
+                    })
+                    .map(|action| action.id.clone())
+                    .collect();
             }
             query.cursor_query.included_actions = include_actions.clone().unwrap_or_default();
             let maximum_records = usize::from(query.page_size) + 1;
@@ -1855,7 +1875,10 @@ async fn read_dispatch(
                 include_actions,
                 correlation: correlation.clone(),
             };
-            match service.records.list(request).await {
+            let listed = service.records.list(request).await.and_then(|response| {
+                actions::availability::refuse_listed_actions(response, &refused_actions)
+            });
+            match listed {
                 Ok(response) => exact_read_no_store(
                     response,
                     surface.response_entity,
