@@ -264,6 +264,7 @@
   enters it too. Releases stored before this change then form an earlier series. A protected dataset under
   `minimum-count-and-rounding` must withdraw any unwithdrawn release of a period
   from an earlier series before publishing that period under the new series.
+  `bregctl migration draft` writes the review of the change.
   Refs #3373.
 - Added: statistical release publication and dry run refuse with `422`
   `statistical-dataset.release-refused` under two new refusal codes:
@@ -420,6 +421,9 @@
   statement. Apply verifies a carried submission against its frozen commit
   guards and commit Evidence rules and the timestamp inputs Submit now freezes
   with them.
+- Fixed: a successor that adds, changes or removes a statistical dataset can be
+  reviewed. The change needs no SQL, but the review was refused without a SQL
+  step, and no step could cover it.
 - Fixed: `bregctl test` rehearses a successor that changes a record timer or
   the Action it invokes. It refused one with
   `migration.rehearsal.schema-mismatch`.

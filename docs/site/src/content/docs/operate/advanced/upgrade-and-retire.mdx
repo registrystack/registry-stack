@@ -205,6 +205,8 @@ Then use the v0.61.0 tools for each service you run.
 ### Prepare the BReg successor
 
 1. [Check the active seal](#upgrade-a-retained-breg-database) and run `bregctl check PROJECT`.
+   Rewrite each condition it refuses in the [predicate grammar](../../../reference/breg-configuration/#unified-predicates).
+   Keep the active package unchanged. `bregctl` reads the old conditions in it.
    Give consent-gated and ungated readers of the same Record type separate clients.
    Match the membership boundaries on Proposal Start and owner grants.
    Check access to party validity fields and to every target of another person's attachment.
@@ -861,7 +863,8 @@ If the project declares `statisticalDatasets`, rename `unit` to `recordType` and
 [predicate](../../../reference/breg-configuration/#unified-predicates). A sealed legacy package
 keeps its measure order. Compiling a successor orders the measures by ID, which can change the
 definition digest and start a new release series after activation. Review the affected series
-and both digests in database-aware `bregctl plan` before applying. Result documents and discovery
+and both digests in database-aware `bregctl plan` before applying. `bregctl migration draft` writes
+the [review](../../breg-changes/#write-a-reviewed-migration-descriptor) the change needs. Result documents and discovery
 call the Record type `unitType`. See [Statistical dataset declarations](../../../reference/breg-configuration/#statistical-dataset-declarations).
 
 If the successor introduces attested filing, a v0.52 binary cannot read submissions made under a

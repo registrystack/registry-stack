@@ -87,9 +87,9 @@ bregctl diff ./directory --package /srv/registry/build-1/package
 When a candidate needs review, `bregctl test` refuses with `migration.review.required` and lists
 the uncovered changes.
 
-For access or disclosure changes that need no SQL (profiles, routes, queries, Actions, optionally
-paired with compatible-additive changes), generate the descriptor and rehearsal receipt directly
-with `bregctl migration draft`:
+For access or disclosure changes that need no SQL (profiles, routes, queries, Actions, timers,
+statistical datasets, optionally paired with compatible-additive changes), generate the descriptor
+and rehearsal receipt directly with `bregctl migration draft`:
 
 ```sh test-skip="needs the reader's baseline package and disposable database"
 bregctl migration draft ./directory \
