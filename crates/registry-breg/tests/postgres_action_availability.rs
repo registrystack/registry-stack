@@ -2419,7 +2419,7 @@ async fn record_list_inline_actions_enforces_per_action_claim_authorization() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn dry_run_marks_secondary_existing_targets_dry_run_and_checks_create_write_boundary() {
-    let project = json!({
+    let mut project = json!({
         "apiVersion": "id.registrystack.org/formats/breg/project/v1",
         "kind": "BRegProject",
         "project": {
@@ -2554,6 +2554,12 @@ async fn dry_run_marks_secondary_existing_targets_dry_run_and_checks_create_writ
         }
     });
 
+    // The same grants, without the field that bounds the named target.
+    let mut unreadable = project["accessProfiles"]["clerk"].clone();
+    unreadable["default"] = json!(false);
+    unreadable["permissions"]["records"][0]["readableFields"] = json!(["note"]);
+    project["accessProfiles"]["unreadable-clerk"] = unreadable;
+
     let database = TestDatabase::create(4).await;
     let (app, _pool, _compiled, _identity) =
         build_app(&database, project, &[], "avail-checked-accuracy-pkg").await;
@@ -2588,7 +2594,7 @@ async fn dry_run_marks_secondary_existing_targets_dry_run_and_checks_create_writ
     assert_eq!(secondary.status, StatusCode::OK, "{}", secondary.body);
     let avail = &secondary.body["availability"];
     assert_eq!(avail["available"], Value::Null, "{avail}");
-    assert_eq!(avail["reason"], json!("not-disclosed"), "{avail}");
+    assert_eq!(avail["reason"], json!("dry-run"), "{avail}");
     assert_eq!(
         avail["notChecked"]["record-rules"],
         json!("dry-run"),
@@ -2602,6 +2608,27 @@ async fn dry_run_marks_secondary_existing_targets_dry_run_and_checks_create_writ
     let checked = avail["checked"].as_array().expect("checked");
     assert!(!checked.contains(&json!("record-rules")), "{avail}");
     assert!(!checked.contains(&json!("write-boundary")), "{avail}");
+
+    // One boundary the caller may not read and one that only the write can
+    // test: the answer is `not-disclosed`, whatever else is unknown.
+    let both = post_availability(
+        &app,
+        "touch-both",
+        clerk_claims("zone-a"),
+        Some("unreadable-clerk"),
+        "parent",
+        json!({ "parent": parent_id, "child": child_id }),
+    )
+    .await;
+    assert_eq!(both.status, StatusCode::OK, "{}", both.body);
+    let avail = &both.body["availability"];
+    assert_eq!(avail["available"], Value::Null, "{avail}");
+    assert_eq!(avail["reason"], json!("not-disclosed"), "{avail}");
+    assert_eq!(
+        avail["notChecked"]["write-boundary"],
+        json!("not-disclosed"),
+        "{avail}"
+    );
 
     // Create effect outside the caller's row boundary -> outside-boundary.
     let create_wb = post_availability(
@@ -2908,6 +2935,10 @@ async fn dry_run_answers_a_membership_boundary_as_the_write_does() {
             "{action}: {availability}"
         );
         if available.is_null() {
+            assert_eq!(
+                availability["reason"], "dry-run",
+                "{action}: {availability}"
+            );
             assert_eq!(
                 availability["notChecked"]["write-boundary"], "dry-run",
                 "{action}: {availability}"

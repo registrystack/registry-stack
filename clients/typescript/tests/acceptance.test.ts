@@ -27,7 +27,7 @@ test('generated invoke fills an undefined profile and preserves an explicit prof
 
 test('the register module exports its published profiles and availability reasons', () => {
   assert.deepEqual(minimalContract.profiles, ['directory-editor'])
-  assert.deepEqual(Object.keys(minimalContract.reasons).sort(), ['external-call', 'guard-not-satisfied', 'input-required', 'input-rule-failed', 'not-disclosed', 'outside-boundary', 'plan-refused', 'record-rule-failed'])
+  assert.deepEqual(Object.keys(minimalContract.reasons).sort(), ['dry-run', 'external-call', 'guard-not-satisfied', 'input-required', 'input-rule-failed', 'not-disclosed', 'outside-boundary', 'plan-refused', 'record-rule-failed'])
   for (const [code, text] of Object.entries(minimalContract.reasons)) assert.notEqual(text, clientFallbackSentence, code)
   assert.equal(minimalContract.reasons['not-disclosed'], 'It is unclear whether this action is available.')
 })
@@ -54,6 +54,8 @@ for (const { answer, reason, requestInput, options, extra } of [
   { answer: { available: null, observedRevision: null, reason: 'not-disclosed', ...stages },
     reason: 'Ask your supervisor.', requestInput: { contactId },
     options: { clientSentences: { 'availability.not-disclosed': 'Ask your supervisor.' } } },
+  { answer: { available: null, observedRevision: 1, reason: 'dry-run', checked: ['authority'], notChecked: { 'write-boundary': 'dry-run' } },
+    reason: 'Whether this action is available is known only when it runs.', requestInput: input },
 ]) {
   test('generated availability presents the register answer: ' + reason, async () => {
     let sent = false

@@ -1582,7 +1582,7 @@ pub(crate) fn openapi_action_availability_response_schema(action: &CompiledActio
                         "properties": {
                             "available": {"type": "null"},
                             "observedRevision": observed_revision,
-                            "reason": {"const": "external-call"},
+                            "reason": {"enum": ["external-call", "dry-run"]},
                             "checked": availability_checked,
                             "notChecked": availability_not_checked,
                         },

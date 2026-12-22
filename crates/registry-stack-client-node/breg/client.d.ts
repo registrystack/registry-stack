@@ -712,6 +712,7 @@ export type BRegActionAvailabilityReason =
   | 'input-required'
   | 'not-disclosed'
   | 'external-call'
+  | 'dry-run'
 
 export interface BRegActionAvailability {
   readonly available: boolean | null

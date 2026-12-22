@@ -440,6 +440,7 @@ BRegActionAvailabilityReason = Literal[
     "input-required",
     "not-disclosed",
     "external-call",
+    "dry-run",
 ]
 
 class BRegActionAvailability(TypedDict):
