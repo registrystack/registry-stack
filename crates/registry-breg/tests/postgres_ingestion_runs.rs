@@ -4516,6 +4516,114 @@ async fn a_pattern_violation_is_a_refused_chunk_not_an_outage() {
     assert_eq!(durable_widget_count(&harness).await, 0);
 }
 
+/// A widget registry whose optional `note` is required from quantity 100 on.
+/// `operator-minimal` writes the quantity without reading it, which a rule
+/// that depends on the quantity does not allow, so the fixture drops it.
+fn note_rule_registry() -> Arc<registry_breg::CompiledRegistry> {
+    let mut source: Value = serde_json::from_str(&format!("{FIXTURE_HEAD}{FIXTURE_TAIL}"))
+        .expect("the ingestion fixture is JSON");
+    source["recordTypes"]["widget"]["fields"]
+        .as_array_mut()
+        .expect("widget fields are listed")
+        .push(json!({
+            "id":"note","type":"string","maximumLength":64,"classification":"public",
+            "requiredWhen":{"field":"quantity","atLeast":100}
+        }));
+    let profiles = source["accessProfiles"]
+        .as_object_mut()
+        .expect("access profiles are named");
+    profiles.remove("operator-minimal");
+    let grant = &mut profiles["operator"]["permissions"]["records"][0];
+    for list in ["readableFields", "writableFields"] {
+        grant[list]
+            .as_array_mut()
+            .expect("the grant lists its fields")
+            .push(json!("note"));
+    }
+    let project =
+        parse_project_json(&serde_json::to_vec(&source).expect("the rule fixture serializes"))
+            .expect("the rule fixture parses");
+    Arc::new(
+        compile_project(&project, &[], CompileProfile::Authoring)
+            .expect("the rule fixture compiles to trusted inventories"),
+    )
+}
+
+/// One item that satisfies the `note` rule, then one that breaks it.
+fn note_rule_items() -> Vec<Value> {
+    [("rule-satisfied", 1), ("rule-broken-canary", 100)]
+        .into_iter()
+        .map(|(label, quantity)| {
+            json!({"operation":"create","data":{
+                "jurisdiction":"zone-a","label":label,"quantity":quantity
+            }})
+        })
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_batch_item_that_breaks_a_conditional_rule_refuses_the_whole_batch() {
+    let harness = IngestionHarness::from_registry(note_rule_registry()).await;
+    let response = send(
+        &harness.app,
+        Method::POST,
+        "/v1/records/widgets:batch",
+        Some(operator_claims(PRINCIPAL, "zone-a")),
+        &[
+            ("content-type", "application/json"),
+            ("idempotency-key", "note-rule-batch"),
+        ],
+        serde_json::to_vec(&json!({"items": note_rule_items()})).expect("batch body"),
+    )
+    .await;
+    let status = response.status();
+    let problem = body_json(response).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{problem}");
+    assert_eq!(problem["code"], "field.rule-failed", "{problem}");
+    assert_eq!(problem["rule"], "required-when", "{problem}");
+    assert_eq!(problem["fieldPath"], "/note", "{problem}");
+    assert_eq!(
+        problem["constraint"],
+        json!({"recordType":"widget","constraintId":"note.required-when","field":"note"}),
+        "{problem}"
+    );
+    assert!(
+        !problem.to_string().contains("rule-broken-canary"),
+        "{problem}"
+    );
+    assert_no_reference_batch_commit(&harness).await;
+}
+
+/// A run answers a broken rule with its generic refusal, which names neither
+/// the rule nor the item, and the run stays open at the same chunk.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_chunk_item_that_breaks_a_conditional_rule_refuses_the_whole_chunk() {
+    let harness = IngestionHarness::from_registry(note_rule_registry()).await;
+    let claims = operator_claims(PRINCIPAL, "zone-a");
+    let chunks = plan_chunks(&note_rule_items(), 3);
+    let run_id = harness.create_run(&claims, &chunks).await;
+    let response = harness
+        .post_json(
+            &format!("/v1/records/widgets/ingestion-runs/{run_id}/chunks"),
+            &claims,
+            chunk_body(&chunks, 0),
+        )
+        .await;
+    let status = response.status();
+    let problem = body_json(response).await;
+    assert_eq!(status, StatusCode::PRECONDITION_FAILED, "{problem}");
+    assert_eq!(problem["code"], "precondition.failed", "{problem}");
+    for concealed in ["note", "required-when", "rule-broken-canary"] {
+        assert!(!problem.to_string().contains(concealed), "{problem}");
+    }
+    let run = harness.read_run(&claims, &run_id).await;
+    assert_eq!(run["status"], "open", "{run}");
+    assert_eq!(run["nextChunkIndex"], 0, "{run}");
+    assert_eq!(run["committedItems"], 0, "{run}");
+    assert_eq!(run["lastAttempt"]["outcome"], "refused", "{run}");
+    assert_no_reference_batch_commit(&harness).await;
+}
+
 /// Ingestion consumes the batch mutation outcome behind its run protocol. An
 /// item outside the run's bound row context therefore retains the run's
 /// established generic 412 refusal instead of exposing the direct-route 403.
