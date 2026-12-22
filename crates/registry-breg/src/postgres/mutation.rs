@@ -1076,11 +1076,10 @@ impl PostgresRecordMutationService {
             party,
         )
         .await
-        .map_err(|_| IngestionServiceError::Unavailable)?;
-        guarded
-            .reset_policy_role()
-            .await
-            .map_err(|_| IngestionServiceError::Unavailable)?;
+        .map_err(|_| IngestionServiceError::Unavailable);
+        let held = guarded
+            .leave_policy_role(held, IngestionServiceError::Unavailable)
+            .await?;
         if !held {
             return Err(IngestionServiceError::ActingForNotHeld);
         }

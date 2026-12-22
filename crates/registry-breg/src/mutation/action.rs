@@ -3411,40 +3411,18 @@ impl MutationTransaction {
             )
             .await
             .map_err(|_| MutationError::Unavailable)?;
-        let transaction = guarded.transaction();
-        for ((entity_id, record_uuid), mut effects) in targets {
-            effects.sort_by_key(|effect| &effect.id);
-            let entity = registry
-                .entities()
-                .get(&entity_id)
-                .ok_or(MutationError::Unavailable)?;
-            let read_context = action_target_context(
-                registry,
-                action,
-                effects[0],
-                claims,
-                target_authority,
-                record_uuid,
-                None,
-                false,
-                None,
-                &self.expected.activation_id,
-                None,
-            )?;
-            transaction
-                .execute(
-                    "SELECT set_config('registry.immediate_action_target_context', $1, true)",
-                    &[&read_context.canonical_context()],
-                )
-                .await
-                .map_err(map_database_error)?;
-            let current =
-                load_action_row(transaction, entity, &record_uuid.to_string(), false).await?;
-            for effect in effects {
-                let target_context = action_target_context(
+        let authorized = async {
+            let transaction = guarded.transaction();
+            for ((entity_id, record_uuid), mut effects) in targets {
+                effects.sort_by_key(|effect| &effect.id);
+                let entity = registry
+                    .entities()
+                    .get(&entity_id)
+                    .ok_or(MutationError::Unavailable)?;
+                let read_context = action_target_context(
                     registry,
                     action,
-                    effect,
+                    effects[0],
                     claims,
                     target_authority,
                     record_uuid,
@@ -3454,29 +3432,53 @@ impl MutationTransaction {
                     &self.expected.activation_id,
                     None,
                 )?;
-                target_context
-                    .authorize_rows(
-                        entity,
-                        (effect.operation == Operation::Patch).then_some(&current.data),
-                        &current.data,
-                        current.record_uuid,
+                transaction
+                    .execute(
+                        "SELECT set_config('registry.immediate_action_target_context', $1, true)",
+                        &[&read_context.canonical_context()],
                     )
-                    .map_err(|_| MutationError::PreconditionFailed)?;
-                probe_action_memberships(
-                    transaction,
-                    claims.access_profile(),
-                    target_context.membership_boundaries(),
-                    Some(current.record_uuid),
-                    &current.data,
-                )
-                .await?;
+                    .await
+                    .map_err(map_database_error)?;
+                let current =
+                    load_action_row(transaction, entity, &record_uuid.to_string(), false).await?;
+                for effect in effects {
+                    let target_context = action_target_context(
+                        registry,
+                        action,
+                        effect,
+                        claims,
+                        target_authority,
+                        record_uuid,
+                        None,
+                        false,
+                        None,
+                        &self.expected.activation_id,
+                        None,
+                    )?;
+                    target_context
+                        .authorize_rows(
+                            entity,
+                            (effect.operation == Operation::Patch).then_some(&current.data),
+                            &current.data,
+                            current.record_uuid,
+                        )
+                        .map_err(|_| MutationError::PreconditionFailed)?;
+                    probe_action_memberships(
+                        transaction,
+                        claims.access_profile(),
+                        target_context.membership_boundaries(),
+                        Some(current.record_uuid),
+                        &current.data,
+                    )
+                    .await?;
+                }
             }
+            Ok(())
         }
+        .await;
         guarded
-            .reset_policy_role()
+            .leave_policy_role(authorized, MutationError::Unavailable)
             .await
-            .map_err(|_| MutationError::Unavailable)?;
-        Ok(())
     }
 }
 

@@ -2787,6 +2787,81 @@ async fn a_wider_direct_grant_does_not_widen_an_action_or_a_proposal_in_the_data
     fixture.finish().await;
 }
 
+/// Start answers with the input only when the profile's own Proposal read
+/// admits the draft. A read its area refuses withholds the input, and the
+/// rest of the answer and the commit still run as the service.
+#[tokio::test]
+async fn a_start_outside_the_proposal_read_area_answers_without_the_input() {
+    let mut project = wider_direct_grant_project();
+    let start = project["accessProfiles"]["case-officer"]["permissions"]["actions"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|grant| grant["action"] == "propose-case-move")
+        .unwrap();
+    start["targets"][0]["rowBoundaries"] = json!("unrestricted");
+    let registry = compile_value(project);
+    let admin = claims_for("admin-user", "org:admin");
+    let fixture =
+        client_http::ClientFixture::start_with_pool(registry, admin.clone(), 4, |m| m).await;
+    let mut router = registry_breg::api::router(fixture.service());
+    let units = seed_units(&mut router, &admin).await;
+    let officer = claims_for("alice", "case:officer");
+    for (code, unit, readable) in [("held", &units.a, true), ("foreign", &units.b, false)] {
+        let (case, _) = create_record(
+            &mut router,
+            admin.clone(),
+            "org-admin",
+            "cases",
+            json!({
+                "code": code, "title": code, "caseUnit": unit,
+                "recordedOn": "2026-01-15", "active": true
+            }),
+        )
+        .await;
+        let started = call_api(
+            &mut router,
+            officer.clone(),
+            "case-officer",
+            Method::POST,
+            "/v1/actions/propose-case-move/proposals",
+            None,
+            Some(json!({"input": {"case": case, "targetUnit": units.a1}})),
+        )
+        .await;
+        assert_eq!(
+            started.status,
+            StatusCode::CREATED,
+            "{code}: {}",
+            started.body
+        );
+        assert_eq!(
+            started.body.get("input").is_some(),
+            readable,
+            "{code}: {}",
+            started.body
+        );
+        let read = call_api(
+            &mut router,
+            officer.clone(),
+            "case-officer",
+            Method::GET,
+            &format!("/v1/proposals/{}", started.body["id"].as_str().unwrap()),
+            None,
+            None,
+        )
+        .await;
+        let expected = if readable {
+            StatusCode::OK
+        } else {
+            StatusCode::NOT_FOUND
+        };
+        assert_eq!(read.status, expected, "{code}: {}", read.body);
+    }
+
+    fixture.finish().await;
+}
+
 /// The service names one policy role for each write path, and the row policies
 /// of that role alone decide. With the settings that admit both the direct
 /// grant and the Action, the wider direct grant reaches every case under its
