@@ -1568,10 +1568,8 @@ async fn a_queue_is_read_by_first_submission_and_shows_both_times() {
     assert_eq!(next.items[0].stage_index, 1);
 }
 
-/// The time a producer gives reaches the queue through its own request. Drop
-/// `ignore` when the review protocol carries `firstSubmittedAt`.
+/// The time a producer gives reaches the queue through its own request.
 #[tokio::test]
-#[ignore = "the review protocol has no firstSubmittedAt member yet"]
 async fn a_producers_first_submission_time_orders_the_queue() {
     let fixture = fixture().await;
     let service = &fixture.service_v1;
