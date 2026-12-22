@@ -2601,7 +2601,7 @@
       "protocol": "id.registrystack.org/protocols/review/v1"
     }
   ],
-  "revision": "sha256:e04d2d4192382ba13f78ad3a312a04adaa06666d83090c6319dd7daf90dfe07e",
+  "revision": "sha256:270307e6f4ccb7df7e4a4dc04ae81caa69c04e55391a45d52df5b6be913ecd40",
   "statisticalDatasets": [],
   "version": "0.1.0"
 }

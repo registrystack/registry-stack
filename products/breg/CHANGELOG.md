@@ -772,6 +772,18 @@
   (`startup.database.index-invalid`, `catalog.index-invalid`,
   `migration.reconcile.index-invalid`) instead of advice to restore a backup.
   Closes #3526.
+- Added: `requiredWhen` and `allowedWhen` on Record fields and Action inputs
+  require or allow a value only while a condition on other fields holds.
+  BReg checks them on every write, a refusal answers `422
+  field.rule-failed`, and an activation is refused while existing Records break
+  an added rule. See
+  [Unified predicates](https://docs.registrystack.org/reference/breg-configuration/#unified-predicates).
+  Closes #3523.
+- Added: Action availability runs the same checks as the write in a read-only
+  transaction, and says which it could not run. `GET
+  /v1/records/{type}/{id}?include=actions` returns the availability of the
+  Actions on a Record beside it, and a list takes `include=actions&actions=<ids>`.
+  Closes #3524 and #2503.
 - Added: a Record type can declare `hierarchy: {parent: <field>}`, and a row
   boundary `within: <type>` with `fields` and `membership` admits Records at or
   below a node the caller is assigned to. It holds on every read path, and every
