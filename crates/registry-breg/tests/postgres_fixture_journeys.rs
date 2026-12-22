@@ -1075,21 +1075,27 @@ async fn production_schema_test_executor_uses_only_prepared_database_and_private
     )
     .await
     .expect("claim-mismatch database prepares");
-    assert_eq!(
-        execute_schema_test(
-            claim_mismatch_database,
-            &claim_mismatch_config,
-            &package.prepared,
-            &suite,
-            overprivileged_credential_bindings(&suite, &idp),
-        )
-        .await
-        .unwrap_err(),
-        FixtureError::StepFailed {
-            journey_index: 0,
-            step_index: 0,
-            error: Box::new(FixtureError::AuthorityWideningRefused),
-        }
+    let claim_mismatch_error = execute_schema_test(
+        claim_mismatch_database,
+        &claim_mismatch_config,
+        &package.prepared,
+        &suite,
+        overprivileged_credential_bindings(&suite, &idp),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(
+            &claim_mismatch_error,
+            FixtureError::StepFailed {
+                journey_index: 0,
+                step_index: 0,
+                error,
+            } if matches!(&**error, FixtureError::StepRefused(refusal)
+                if refusal.code == "breg.journeys.credential-claims"
+                    && refusal.pointer == "/claims/scopes")
+        ),
+        "{claim_mismatch_error:?}"
     );
 
     let substituted = TestDatabase::create(8).await;

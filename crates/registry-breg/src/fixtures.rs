@@ -32,7 +32,10 @@ use tower::Service as _;
 use zeroize::Zeroizing;
 
 mod proposals;
+mod refusal;
 use proposals::ProposalJourneyOperation;
+pub use refusal::StepRefusal;
+use refusal::{explain_unknown_members, member, names, refuse, refuse_key};
 
 use crate::api::{HttpService, ReadRuntimeIdentity, ReadinessProbe, ServiceFuture};
 use crate::api::{VerifiedClaimValue, VerifiedRequestClaims};
@@ -175,43 +178,6 @@ impl fmt::Display for SchemaTestRuntimeSetupError {
     }
 }
 
-/// Value-free classes of refused fixture logical reference.
-///
-/// One refusal sentence stood for every logical lookup, so a reader could not
-/// tell an undeclared field from one the grant cannot write. These are the
-/// classes that can be named without echoing an authored value; the remaining
-/// lookups keep [`FixtureError::LogicalReferenceRefused`].
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum LogicalReferenceRefusal {
-    UnknownField,
-    FieldNotWritable,
-    EmptyRequestBody,
-    StepIdentifier,
-    EntityOrAction,
-    CaptureSource,
-    RetiredRecordMarker,
-}
-
-impl fmt::Display for LogicalReferenceRefusal {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("the fixture logical reference was refused: ")?;
-        formatter.write_str(match self {
-            Self::UnknownField => "the request names a field the entity does not declare",
-            Self::FieldNotWritable => {
-                "the request writes a field the access profile grant does not make writable"
-            }
-            Self::EmptyRequestBody => "the request body declares no field",
-            Self::StepIdentifier => "the step identifier is not a stable identifier",
-            Self::EntityOrAction => "the step names both an entity and an action, or neither",
-            Self::CaptureSource => "the request names a capture no earlier step declares",
-            Self::RetiredRecordMarker => {
-                "the request data writes the retired `{recordRef: ...}` marker; write a captured \
-                 record as `{recordCapture: <capture>}`"
-            }
-        })
-    }
-}
-
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum FixtureError {
     /// A value-free authoring rule with a stable machine class and the source
@@ -225,22 +191,15 @@ pub enum FixtureError {
     JourneyTooLarge,
     JourneyShapeRefused,
     JourneyBoundsRefused,
-    DuplicateIdentifier,
+    /// A reference the compiled Registry cannot resolve although the checks
+    /// before it proved it can. No authored journey reaches it: an authored
+    /// mistake is a [`FixtureError::StepRefused`].
     LogicalReferenceRefused,
-    LogicalReference(LogicalReferenceRefusal),
-    ExpectedFieldNotReadable {
-        step_id: String,
-        field: String,
-        access_profile: String,
-    },
-    RequiredActionInputMissing {
-        step_id: String,
-        input: String,
-        action: String,
-    },
-    /// A create names a row boundary field the profile cannot write. The INSERT
-    /// policy pins that field to the caller's claim, so it has to stay writable.
-    CreateRowBoundaryNotWritable,
+    /// One authored mistake in a journey step, with its class, the member to
+    /// edit, the cause and the fix.
+    StepRefused(Box<StepRefusal>),
+    /// An authority fact the checks before it proved. No authored journey
+    /// reaches it, as for [`FixtureError::LogicalReferenceRefused`].
     AuthorityWideningRefused,
     RequestConstructionRefused,
     AuthenticationActorKindMissing,
@@ -306,8 +265,8 @@ impl fmt::Display for FixtureError {
                 "journeys[{journey_index}].steps[{step_index}]: {error}"
             );
         }
-        if let Self::LogicalReference(refusal) = self {
-            return write!(formatter, "{refusal}");
+        if let Self::StepRefused(refusal) = self {
+            return formatter.write_str(&refusal.message);
         }
         if let Self::ResponseStatusMismatch {
             expected,
@@ -358,37 +317,13 @@ impl fmt::Display for FixtureError {
                 "fixture.proposal.wait-timed-out: the Proposal step did not complete with a matching response within waitSeconds ({wait_seconds}). Check that the Action applies automatically and that the expected fields are the applied ones"
             );
         }
-        if let Self::ExpectedFieldNotReadable {
-            step_id,
-            field,
-            access_profile,
-        } = self
-        {
-            return write!(
-                formatter,
-                "step `{step_id}` expects field `{field}`, which access profile `{access_profile}` cannot read"
-            );
-        }
-        if let Self::RequiredActionInputMissing {
-            step_id,
-            input,
-            action,
-        } = self
-        {
-            return write!(
-                formatter,
-                "step `{step_id}` does not send required input `{input}` for Action `{action}`"
-            );
-        }
         formatter.write_str(match self {
             Self::JourneyTooLarge => "the fixture journey exceeded a fixed bound",
             Self::JourneyShapeRefused => "the fixture journey shape was refused",
-            Self::JourneyBoundsRefused => "the fixture journey inventory was refused",
-            Self::DuplicateIdentifier => "the fixture journey contains a duplicate identifier",
-            Self::LogicalReferenceRefused => "the fixture logical reference was refused",
-            Self::CreateRowBoundaryNotWritable => {
-                "a create names a row boundary field this profile cannot write; the row policy pins that field to the caller's claim on insert, so keep it in writableFields"
+            Self::JourneyBoundsRefused => {
+                "a journeys document declares from 1 to 128 journeys"
             }
+            Self::LogicalReferenceRefused => "the fixture logical reference was refused",
             Self::AuthorityWideningRefused => "the fixture authority reference was refused",
             Self::RequestConstructionRefused => "the fixture request could not be constructed",
             Self::AuthenticationActorKindMissing => {
@@ -405,15 +340,13 @@ impl fmt::Display for FixtureError {
             Self::ReceiptShapeRefused => "the schema test receipt shape was refused",
             Self::ReceiptBindingRefused => "the schema test receipt binding was refused",
             Self::RuntimeSetup(_)
-            | Self::LogicalReference(_)
+            | Self::StepRefused(_)
             | Self::ResponseStatusMismatch { .. }
             | Self::StepFailed { .. }
             | Self::JourneyDocument(_)
             | Self::ReceiptDocument(_)
             | Self::JourneyRefused { .. }
-            | Self::ExpectedFieldNotReadable { .. }
-            | Self::ProposalWaitTimedOut { .. }
-            | Self::RequiredActionInputMissing { .. } => {
+            | Self::ProposalWaitTimedOut { .. } => {
                 unreachable!("handled above")
             }
             Self::AuthoringRule { .. } => unreachable!("handled above"),
@@ -1205,7 +1138,7 @@ fn read_journey_document(bytes: &[u8]) -> Result<JourneyDocument, FixtureError> 
             remedy: WRITE_THE_VALUE,
         })
         .decode::<JourneyDocument>(bytes, &Expect::one(&JOURNEYS_FORMAT))
-        .map_err(FixtureError::JourneyDocument)?;
+        .map_err(|report| FixtureError::JourneyDocument(explain_unknown_members(report)))?;
     let root = decoded.document.root();
     let mut document = decoded.value;
     for (journey_index, journey) in document.journeys.iter_mut().enumerate() {
@@ -1272,7 +1205,10 @@ fn read_journey_document(bytes: &[u8]) -> Result<JourneyDocument, FixtureError> 
 /// name the caller read it by. The references are resolved by
 /// [`validate_fixture_journeys`].
 pub fn check_journeys_document(document: &registry_platform_yaml::Document) -> Result<(), Report> {
-    document.decode::<JourneyDocument>().map(|_| ())
+    document
+        .decode::<JourneyDocument>()
+        .map(|_| ())
+        .map_err(explain_unknown_members)
 }
 
 /// One journey step's identity, the access profile it runs under, and the
@@ -1302,7 +1238,7 @@ pub fn journey_step_profiles(bytes: &[u8]) -> Result<Vec<JourneyStepProfile>, Fi
             remedy: WRITE_THE_VALUE,
         })
         .decode::<JourneyDocument>(bytes, &Expect::one(&JOURNEYS_FORMAT))
-        .map_err(FixtureError::JourneyDocument)?;
+        .map_err(|report| FixtureError::JourneyDocument(explain_unknown_members(report)))?;
     let root = decoded.document.root();
     let mut profiles = Vec::new();
     for (journey_index, journey) in decoded.value.journeys.into_iter().enumerate() {
@@ -1392,12 +1328,21 @@ pub fn validate_fixture_journeys(
                 error: Box::new(error),
             };
             let validated_step = (|| -> Result<ValidatedStep, FixtureError> {
-                if !valid_stable_id(&step.id) || !step_ids.insert(step.id.clone()) {
-                    return Err(if valid_stable_id(&step.id) {
-                        FixtureError::DuplicateIdentifier
-                    } else {
-                        FixtureError::LogicalReference(LogicalReferenceRefusal::StepIdentifier)
-                    });
+                if !valid_stable_id(&step.id) {
+                    return Err(refuse(
+                        "breg.journeys.step-id-invalid",
+                        "/id",
+                        "the step id is not a stable identifier: it starts with a lower-case letter and holds only lower-case letters, digits, and hyphens",
+                        "Rename the step with lower-case letters, digits, and hyphens.",
+                    ));
+                }
+                if !step_ids.insert(step.id.clone()) {
+                    return Err(refuse(
+                        "breg.journeys.step-id-duplicate",
+                        "/id",
+                        "an earlier step of this journey already declares this id",
+                        "Give each step of the journey its own id.",
+                    ));
                 }
                 if let ActionSource::Proposal { .. } = &step.request {
                     validate_proposal_expectation_rule(&step)?;
@@ -1411,29 +1356,27 @@ pub fn validate_fixture_journeys(
                 let step_entity = (!step.entity.is_empty()).then_some(step.entity.as_str());
                 let step_action = step.action.as_deref();
                 if step_entity.is_some() == step_action.is_some() {
-                    return Err(FixtureError::LogicalReference(
-                        LogicalReferenceRefusal::EntityOrAction,
+                    return Err(refuse(
+                        "breg.journeys.step-target",
+                        "",
+                        "the step names both a Record type and an Action, or neither",
+                        "Keep `recordType` for a request on Records, or `action` for an `invoke`, `target-conditions` or `proposal` request.",
                     ));
+                }
+                if step_entity.is_some_and(|entity| !registry.entities().contains_key(entity)) {
+                    return Err(unknown_record_type(registry));
                 }
                 validate_action_references(&step.request, &capture_sources, step_entity)?;
                 let capture = step.capture.clone();
                 if let Some(identifier) = capture.as_deref() {
-                    if !valid_stable_id(identifier) || !capture_ids.insert(identifier.to_owned()) {
-                        return Err(if valid_stable_id(identifier) {
-                            FixtureError::DuplicateIdentifier
-                        } else {
-                            FixtureError::LogicalReferenceRefused
-                        });
-                    }
+                    declare_capture(identifier, "/capture".to_owned(), &mut capture_ids)?;
                 }
-                for identifier in step.capture_results.values() {
-                    if !valid_stable_id(identifier) || !capture_ids.insert(identifier.to_owned()) {
-                        return Err(if valid_stable_id(identifier) {
-                            FixtureError::DuplicateIdentifier
-                        } else {
-                            FixtureError::LogicalReferenceRefused
-                        });
-                    }
+                for (result, identifier) in &step.capture_results {
+                    declare_capture(
+                        identifier,
+                        member("/captureResults", result),
+                        &mut capture_ids,
+                    )?;
                 }
                 let operation = step.request.operation();
                 let (
@@ -1451,21 +1394,14 @@ pub fn validate_fixture_journeys(
                         .actions
                         .iter()
                         .find(|action| action.id == action_id)
-                        .ok_or(FixtureError::LogicalReferenceRefused)?;
+                        .ok_or_else(|| unknown_action(registry))?;
                     let route_kind = immediate_action_route_kind(&step.request)?;
-                    let route = registry
-                        .actions()
-                        .routes
-                        .iter()
-                        .find(|route| {
-                            route.action_id == action.id
-                                && route.kind == route_kind
-                                && route.operation == Operation::Invoke
-                                && route.method == HttpMethod::Post
-                                && route.access_profiles.contains(&step.access_profile)
-                        })
-                        .cloned()
-                        .ok_or(FixtureError::LogicalReferenceRefused)?;
+                    let route = immediate_action_route(
+                        registry,
+                        action,
+                        route_kind,
+                        &step.access_profile,
+                    )?;
                     let grant = action
                         .permissions
                         .iter()
@@ -1477,7 +1413,6 @@ pub fn validate_fixture_journeys(
                         &step.request,
                         action,
                         &capture_sources,
-                        &step.id,
                         step.expect.outcome == ExpectedOutcome::Refusal
                             && step.expect.status == 400
                             && step.expect.problem_code.as_deref() == Some("request.invalid"),
@@ -1485,9 +1420,6 @@ pub fn validate_fixture_journeys(
                     validate_expectation(
                         &step.expect,
                         operation,
-                        &profile.readable_fields,
-                        &step.id,
-                        &step.access_profile,
                         capture.is_some(),
                         !step.capture_results.is_empty(),
                     )?;
@@ -1512,16 +1444,49 @@ pub fn validate_fixture_journeys(
                     let entity = registry
                         .entities()
                         .get(&entity_id)
-                        .ok_or(FixtureError::LogicalReferenceRefused)?;
+.ok_or_else(|| unknown_record_type(registry))?;
                     let request = internalize_entity_action(&step.request, registry, entity)?;
                     let profile = entity
                         .access_profiles
                         .get(&step.access_profile)
-                        .ok_or(FixtureError::LogicalReferenceRefused)?;
-                    if !matches!(request, ActionSource::ReadPath { .. })
-                        && !profile.operations.contains(&operation)
-                    {
-                        return Err(FixtureError::LogicalReferenceRefused);
+                        .ok_or_else(|| {
+                            refused_access_profile(
+                                registry,
+                                &step.access_profile,
+                                &format!("Record type `{entity_id}`"),
+                                entity.access_profiles.keys(),
+                            )
+                        })?;
+                    if let ActionSource::ReadPath { path, .. } = &request {
+                        if !profile.read_paths.iter().any(|grant| grant.path == *path) {
+                            return Err(refuse(
+                                "breg.journeys.read-path-not-granted",
+                                "/request/path",
+                                format!(
+                                    "access profile `{}` does not grant this read path on Record type `{entity_id}`; it grants: {}",
+                                    profile.id,
+                                    names(profile.read_paths.iter().map(|grant| &grant.path))
+                                ),
+                                "Name a granted read path, or grant this one to the access profile.",
+                            ));
+                        }
+                    } else if !profile.operations.contains(&operation) {
+                        return Err(refuse(
+                            "breg.journeys.operation-not-granted",
+                            "/request/type",
+                            format!(
+                                "access profile `{}` does not grant `{}` on Record type `{entity_id}`; it grants: {}",
+                                profile.id,
+                                crate::compiler::operation_id(operation),
+                                names(
+                                    profile
+                                        .operations
+                                        .iter()
+                                        .map(|operation| crate::compiler::operation_id(*operation))
+                                )
+                            ),
+                            "Use an access profile that grants the operation, or add the operation to this profile's permission on the Record type.",
+                        ));
                     }
                     let expected_route_id = request.route_id(&entity_id);
                     let route = registry
@@ -1540,6 +1505,7 @@ pub fn validate_fixture_journeys(
                     validate_claims(&step.claims, profile, step.expect.outcome)?;
                     validate_action_fields(
                         &request,
+                        &step.request,
                         registry,
                         entity,
                         profile,
@@ -1581,15 +1547,16 @@ pub fn validate_fixture_journeys(
                     validate_expectation(
                         &expect,
                         operation,
-                        &expected_response_fields,
-                        &step.id,
-                        &step.access_profile,
                         capture.is_some(),
                         !step.capture_results.is_empty(),
                     )?;
-                    if !step.capture_results.is_empty() {
-                        return Err(FixtureError::JourneyShapeRefused);
-                    }
+                    validate_expected_fields(
+                        &step.expect,
+                        response_entity,
+                        &expected_response_fields,
+                        &step.id,
+                        &step.access_profile,
+                    )?;
                     let capture_result_entities = BTreeMap::new();
                     let response_readable_fields =
                         externalize_field_set(response_entity, &expected_response_fields)?;
@@ -1677,14 +1644,15 @@ fn validate_action_references(
     captures: &BTreeMap<String, CaptureSource>,
     step_entity: Option<&str>,
 ) -> Result<(), FixtureError> {
-    let references: &[&str] = match action {
-        ActionSource::Get { record_capture } => &[record_capture],
-        ActionSource::ReadPath { record_capture, .. } => &[record_capture],
+    let (record, etag) = match action {
+        ActionSource::Get { record_capture } | ActionSource::ReadPath { record_capture, .. } => {
+            (Some(record_capture), None)
+        }
         ActionSource::Patch {
             record_capture,
             etag_capture,
             ..
-        } => &[record_capture, etag_capture],
+        } => (Some(record_capture), Some(etag_capture)),
         ActionSource::Import { .. }
         | ActionSource::Create { .. }
         | ActionSource::List { .. }
@@ -1693,93 +1661,250 @@ fn validate_action_references(
         | ActionSource::Batch { .. }
         | ActionSource::TargetConditions { .. }
         | ActionSource::Invoke { .. }
-        | ActionSource::Proposal { .. } => &[],
+        | ActionSource::Proposal { .. } => (None, None),
     };
-    for identifier in references {
-        let Some(source) = captures
-            .get(*identifier)
-            .filter(|_| valid_stable_id(identifier))
-        else {
-            return Err(FixtureError::LogicalReference(
-                LogicalReferenceRefusal::CaptureSource,
-            ));
+    for (pointer, identifier) in [
+        ("/request/recordCapture", record),
+        ("/request/etagCapture", etag),
+    ] {
+        let Some(identifier) = identifier else {
+            continue;
         };
-        if source.entity.as_deref() != step_entity {
-            return Err(FixtureError::LogicalReferenceRefused);
+        let step_entity = step_entity.ok_or_else(refused_record_request)?;
+        let source = captures
+            .get(identifier)
+            .ok_or_else(|| unknown_capture(pointer, captures))?;
+        if source.entity.as_deref() != Some(step_entity) {
+            return Err(refused_record_capture(pointer, step_entity, captures));
         }
     }
-    for reference in etag_references(action) {
-        let Some(source) = captures.get(reference) else {
-            return Err(FixtureError::LogicalReferenceRefused);
-        };
+    if let Some(source) = etag.and_then(|identifier| captures.get(identifier)) {
         if !source.has_etag {
-            return Err(FixtureError::LogicalReferenceRefused);
+            return Err(refuse(
+                "breg.journeys.capture-without-etag",
+                "/request/etagCapture",
+                "this capture holds no ETag: a result captured by `captureResults` holds only the Record's identifier",
+                "Add a `get` step on the Record with its own `capture`, and name that capture in `etagCapture`.",
+            ));
         }
     }
     let mut value_record_refs = Vec::new();
     collect_action_value_record_refs(action, &mut value_record_refs)?;
-    if value_record_refs
-        .iter()
-        .any(|identifier| !valid_stable_id(identifier) || !captures.contains_key(*identifier))
-    {
-        return Err(FixtureError::LogicalReferenceRefused);
+    for (pointer, identifier) in value_record_refs {
+        if !captures.contains_key(identifier) {
+            return Err(unknown_capture(
+                &format!("{pointer}/recordCapture"),
+                captures,
+            ));
+        }
     }
     if let ActionSource::Invoke { preconditions, .. } = action {
-        for condition in preconditions.values() {
+        for (name, condition) in preconditions {
             let Some(reference) = condition.condition_capture.as_deref() else {
                 continue;
             };
-            let Some(source) = captures.get(reference) else {
-                return Err(FixtureError::LogicalReferenceRefused);
-            };
-            if !valid_stable_id(reference) || !source.condition_map {
-                return Err(FixtureError::LogicalReferenceRefused);
+            if !captures
+                .get(reference)
+                .is_some_and(|source| source.condition_map)
+            {
+                return Err(refuse(
+                    "breg.journeys.condition-capture",
+                    format!(
+                        "{}/conditionCapture",
+                        member("/request/preconditions", name)
+                    ),
+                    format!(
+                        "this is not the capture of an earlier `target-conditions` step of this journey; those captures are: {}",
+                        names(
+                            captures
+                                .iter()
+                                .filter(|(_, source)| source.condition_map)
+                                .map(|(capture, _)| capture)
+                        )
+                    ),
+                    "Add a `target-conditions` step with a `capture` before this step, and name that capture in `conditionCapture`.",
+                ));
             }
         }
     }
     Ok(())
 }
 
-fn etag_references(action: &ActionSource) -> Vec<&str> {
-    match action {
-        ActionSource::Patch { etag_capture, .. } => vec![etag_capture],
-        _ => Vec::new(),
+/// Register the capture a step declares. Capture aliases share one namespace
+/// in a journey.
+fn declare_capture(
+    identifier: &str,
+    pointer: String,
+    capture_ids: &mut BTreeSet<String>,
+) -> Result<(), FixtureError> {
+    if !valid_stable_id(identifier) {
+        return Err(refuse(
+            "breg.journeys.capture-id-invalid",
+            pointer,
+            "the capture name is not a stable identifier: it starts with a lower-case letter and holds only lower-case letters, digits, and hyphens",
+            "Rename the capture with lower-case letters, digits, and hyphens.",
+        ));
+    }
+    if !capture_ids.insert(identifier.to_owned()) {
+        return Err(refuse(
+            "breg.journeys.capture-duplicate",
+            pointer,
+            "this journey already declares a capture with this name, in `capture` or `captureResults`",
+            "Give each capture of the journey its own name.",
+        ));
+    }
+    Ok(())
+}
+
+fn unknown_capture(pointer: &str, captures: &BTreeMap<String, CaptureSource>) -> FixtureError {
+    refuse(
+        "breg.journeys.capture-unknown",
+        pointer,
+        format!(
+            "no earlier step of this journey declares this capture; the earlier captures are: {}",
+            names(captures.keys())
+        ),
+        "Name an earlier capture, or add `capture` to the earlier step whose result this step uses.",
+    )
+}
+
+fn refused_record_capture(
+    pointer: &str,
+    record_type: &str,
+    captures: &BTreeMap<String, CaptureSource>,
+) -> FixtureError {
+    refuse(
+        "breg.journeys.capture-record-type",
+        pointer,
+        format!(
+            "this capture does not hold a `{record_type}` Record; the earlier captures that do are: {}",
+            names(
+                captures
+                    .iter()
+                    .filter(|(_, source)| source.entity.as_deref() == Some(record_type))
+                    .map(|(capture, _)| capture)
+            )
+        ),
+        format!("Name the capture of a `{record_type}` Record."),
+    )
+}
+
+fn unknown_record_type(registry: &CompiledRegistry) -> FixtureError {
+    refuse(
+        "breg.journeys.record-type-unknown",
+        "/recordType",
+        format!(
+            "the project declares no Record type with this id; it declares: {}",
+            names(registry.entities().keys())
+        ),
+        "Name one of the declared Record types in `recordType`.",
+    )
+}
+
+fn unknown_action(registry: &CompiledRegistry) -> FixtureError {
+    refuse(
+        "breg.journeys.action-unknown",
+        "/action",
+        format!(
+            "the project declares no Action with this id; it declares: {}",
+            names(registry.actions().actions.iter().map(|action| &action.id))
+        ),
+        "Name one of the declared Actions in `action`.",
+    )
+}
+
+/// Refuse an access profile that holds no permission on `target`, and say
+/// whether the project declares the profile at all.
+fn refused_access_profile<'a>(
+    registry: &CompiledRegistry,
+    access_profile: &str,
+    target: &str,
+    granted: impl IntoIterator<Item = &'a String>,
+) -> FixtureError {
+    let declared = registry
+        .entities()
+        .values()
+        .any(|entity| entity.access_profiles.contains_key(access_profile))
+        || registry.actions().actions.iter().any(|action| {
+            action
+                .permissions
+                .iter()
+                .any(|grant| grant.profile_id == access_profile)
+                || matches!(
+                    &action.execution,
+                    crate::model::CompiledActionExecution::Proposal { proposal }
+                        if proposal
+                            .permissions
+                            .iter()
+                            .any(|grant| grant.profile_id == access_profile)
+                )
+        });
+    let granted = names(granted.into_iter().collect::<BTreeSet<_>>());
+    if declared {
+        refuse(
+            "breg.journeys.access-profile-not-granted",
+            "/accessProfile",
+            format!("access profile `{access_profile}` has no permission for this request on {target}; these access profiles have one: {granted}"),
+            "Name an access profile that has the permission, or add the permission to this one.",
+        )
+    } else {
+        refuse(
+            "breg.journeys.access-profile-unknown",
+            "/accessProfile",
+            format!("no access profile with this id has a permission in the project; these access profiles have one for this request on {target}: {granted}"),
+            "Name one of these access profiles in `accessProfile`.",
+        )
     }
 }
 
+/// Collect each `{recordCapture: ...}` marker of a request body with the
+/// pointer of the value that holds it.
 fn collect_action_value_record_refs<'a>(
     action: &'a ActionSource,
-    references: &mut Vec<&'a str>,
+    references: &mut Vec<(String, &'a str)>,
 ) -> Result<(), FixtureError> {
     match action {
-        ActionSource::Proposal { input, .. } => collect_map_value_record_refs(input, references),
+        ActionSource::Proposal { input, .. }
+        | ActionSource::TargetConditions { input }
+        | ActionSource::Invoke { input, .. } => {
+            collect_map_value_record_refs("/request/input", input, references)
+        }
         ActionSource::Import { items } => {
-            for item in items {
-                collect_map_value_record_refs(item, references)?;
+            for (index, item) in items.iter().enumerate() {
+                collect_map_value_record_refs(
+                    &format!("/request/items/{index}"),
+                    item,
+                    references,
+                )?;
             }
             Ok(())
         }
-        ActionSource::Create { data } | ActionSource::Lookup { values: data, .. } => {
-            collect_map_value_record_refs(data, references)
+        ActionSource::Create { data } => {
+            collect_map_value_record_refs("/request/data", data, references)
+        }
+        ActionSource::Lookup { values, .. } => {
+            collect_map_value_record_refs("/request/values", values, references)
         }
         ActionSource::Patch { changes, .. } => {
-            for change in changes {
-                collect_value_record_refs(&change.value, references)?;
+            for (index, change) in changes.iter().enumerate() {
+                collect_value_record_refs(
+                    &format!("/request/changes/{index}/value"),
+                    &change.value,
+                    references,
+                )?;
             }
             Ok(())
         }
         ActionSource::Batch { items } => {
-            for item in items {
-                match item {
-                    BatchItemSource::Create { data } => {
-                        collect_map_value_record_refs(data, references)?;
-                    }
-                }
+            for (index, item) in items.iter().enumerate() {
+                let BatchItemSource::Create { data } = item;
+                collect_map_value_record_refs(
+                    &format!("/request/items/{index}/data"),
+                    data,
+                    references,
+                )?;
             }
             Ok(())
-        }
-        ActionSource::TargetConditions { input } | ActionSource::Invoke { input, .. } => {
-            collect_map_value_record_refs(input, references)
         }
         ActionSource::Get { .. }
         | ActionSource::List { .. }
@@ -1789,46 +1914,51 @@ fn collect_action_value_record_refs<'a>(
 }
 
 fn collect_map_value_record_refs<'a>(
+    pointer: &str,
     values: &'a Map<String, Value>,
-    references: &mut Vec<&'a str>,
+    references: &mut Vec<(String, &'a str)>,
 ) -> Result<(), FixtureError> {
-    for value in values.values() {
-        collect_value_record_refs(value, references)?;
+    for (key, value) in values {
+        collect_value_record_refs(&member(pointer, key), value, references)?;
     }
     Ok(())
 }
 
 fn collect_value_record_refs<'a>(
+    pointer: &str,
     value: &'a Value,
-    references: &mut Vec<&'a str>,
+    references: &mut Vec<(String, &'a str)>,
 ) -> Result<(), FixtureError> {
+    const WRITE_THE_MARKER: &str =
+        "Write a captured Record as `{recordCapture: <capture>}`, with no other member.";
     match value {
         Value::Object(object) => {
             if object.len() == 1 && object.contains_key("recordRef") {
-                return Err(FixtureError::LogicalReference(
-                    LogicalReferenceRefusal::RetiredRecordMarker,
+                return Err(refuse(
+                    "breg.journeys.record-ref-retired",
+                    pointer,
+                    "the request data writes the retired `{recordRef: ...}` marker; write a captured record as `{recordCapture: <capture>}`",
+                    WRITE_THE_MARKER,
                 ));
             }
             if let Some(record_capture) = object.get("recordCapture") {
-                if object.len() != 1 {
-                    return Err(FixtureError::LogicalReferenceRefused);
-                }
-                references.push(
-                    record_capture
-                        .as_str()
-                        .ok_or(FixtureError::LogicalReferenceRefused)?,
-                );
+                let (1, Some(record_capture)) = (object.len(), record_capture.as_str()) else {
+                    return Err(refuse(
+                        "breg.journeys.record-capture-marker",
+                        pointer,
+                        "a value that holds `recordCapture` names one capture as text and holds no other member",
+                        WRITE_THE_MARKER,
+                    ));
+                };
+                references.push((pointer.to_owned(), record_capture));
                 Ok(())
             } else {
-                for nested in object.values() {
-                    collect_value_record_refs(nested, references)?;
-                }
-                Ok(())
+                collect_map_value_record_refs(pointer, object, references)
             }
         }
         Value::Array(items) => {
-            for item in items {
-                collect_value_record_refs(item, references)?;
+            for (index, item) in items.iter().enumerate() {
+                collect_value_record_refs(&format!("{pointer}/{index}"), item, references)?;
             }
             Ok(())
         }
@@ -1841,41 +1971,100 @@ fn validate_claims(
     profile: &AccessProfileSource,
     outcome: ExpectedOutcome,
 ) -> Result<(), FixtureError> {
-    // Exact bearer binding includes every authored scope. For the profile
-    // comparison, set aside only OIDC scopes the profile does not require.
-    let profile_scopes = claims
-        .scopes
-        .iter()
-        .filter(|scope| {
-            profile.required_scopes.contains(*scope)
-                || !registry_platform_oidc::OPENID_CONNECT_SCOPES.contains(&scope.as_str())
-        })
-        .cloned()
-        .collect::<BTreeSet<_>>();
+    let profile_id = profile.id.as_str();
     if claims
         .principal
         .as_deref()
         .is_none_or(|value| value.is_empty() || value.len() > MAX_BINDING_BYTES)
-        || !profile_scopes
-            .iter()
-            .all(|scope| profile.required_scopes.contains(scope))
     {
-        return Err(FixtureError::AuthorityWideningRefused);
+        return Err(refuse(
+            "breg.journeys.claims-principal",
+            "/claims/principal",
+            format!("the claims name no principal, or one over {MAX_BINDING_BYTES} bytes"),
+            "Set `claims.principal` to the caller's value of the token claim the access profile names in `principalClaim`.",
+        ));
     }
-    if claims.actor_kind != profile.actor_kind
-        || claims
-            .requester_client
-            .as_ref()
-            .is_some_and(|client| !profile.requester_clients.contains(client))
-        || profile.actor_kind == Some(crate::contract::ActorKindSource::Agent)
-            && (claims.requester_client.is_none() || claims.actor_subject.is_none())
-        // A delegated token acts for its principal; like
-        // `authorize_profile_claims`, only a profile written for agents admits
-        // one.
-        || claims.actor_subject.is_some()
-            && profile.actor_kind != Some(crate::contract::ActorKindSource::Agent)
+    // Exact bearer binding includes every authored scope. For the profile
+    // comparison, set aside only OIDC scopes the profile does not require.
+    if let Some(index) = claims.scopes.iter().position(|scope| {
+        !profile.required_scopes.contains(scope)
+            && !registry_platform_oidc::OPENID_CONNECT_SCOPES.contains(&scope.as_str())
+    }) {
+        return Err(refuse(
+            "breg.journeys.claims-scope-unexpected",
+            format!("/claims/scopes/{index}"),
+            format!(
+                "access profile `{profile_id}` does not require this scope; its requiredScopes are: {}",
+                names(profile.required_scopes.iter())
+            ),
+            "Remove the scope from `claims.scopes`, or name the access profile that requires it.",
+        ));
+    }
+    if claims.actor_kind != profile.actor_kind {
+        let (message, action) = match profile.actor_kind {
+            Some(kind) => (
+                format!(
+                    "access profile `{profile_id}` requires actorKind `{}`",
+                    actor_kind_name(kind)
+                ),
+                format!("Set `claims.actorKind` to `{}`.", actor_kind_name(kind)),
+            ),
+            None => (
+                format!(
+                    "access profile `{profile_id}` declares no actorKind, so the claims name none"
+                ),
+                "Remove `claims.actorKind`.".to_owned(),
+            ),
+        };
+        return Err(refuse(
+            "breg.journeys.claims-actor-kind",
+            "/claims/actorKind",
+            message,
+            action,
+        ));
+    }
+    let is_agent = profile.actor_kind == Some(crate::contract::ActorKindSource::Agent);
+    if claims
+        .requester_client
+        .as_ref()
+        .is_some_and(|client| !profile.requester_clients.contains(client))
+        || is_agent && claims.requester_client.is_none()
     {
-        return Err(FixtureError::AuthorityWideningRefused);
+        return Err(refuse(
+            "breg.journeys.claims-requester-client",
+            "/claims/requesterClient",
+            format!(
+                "the claims name no client that access profile `{profile_id}` admits; its requesterClients are: {}",
+                names(profile.requester_clients.iter())
+            ),
+            if profile.requester_clients.is_empty() {
+                "Remove `claims.requesterClient`."
+            } else {
+                "Set `claims.requesterClient` to one of these clients."
+            },
+        ));
+    }
+    // A delegated token acts for its principal; like
+    // `authorize_profile_claims`, only a profile written for agents admits
+    // one.
+    if claims.actor_subject.is_some() != is_agent {
+        let (message, action) = if is_agent {
+            (
+                format!("access profile `{profile_id}` admits agents, so the claims name the agent that acts for the principal"),
+                "Set `claims.actorSubject` to the agent's subject.",
+            )
+        } else {
+            (
+                format!("access profile `{profile_id}` does not admit agents, so the claims name no acting agent"),
+                "Remove `claims.actorSubject`, or name an access profile with `actorKind: agent`.",
+            )
+        };
+        return Err(refuse(
+            "breg.journeys.claims-actor-subject",
+            "/claims/actorSubject",
+            message,
+            action,
+        ));
     }
     // The reserved consent claims come from the verified client's recipient
     // set, never from a token, so a journey neither supplies nor needs them.
@@ -1885,42 +2074,177 @@ fn validate_claims(
         .filter_map(crate::contract::RowBoundarySource::claim)
         .filter(|name| !crate::consent::is_reserved_claim(name))
         .collect::<BTreeSet<_>>();
-    let invalid_direct_claim = claims.direct_claims.iter().any(|(name, value)| {
-        !boundary_claims.contains(name.as_str()) || value.verified_value().is_err()
-    });
-    let missing_direct_claim = outcome == ExpectedOutcome::Success
-        && boundary_claims
-            .iter()
-            .any(|name| !claims.direct_claims.contains_key(*name));
-    if invalid_direct_claim || missing_direct_claim {
-        return Err(FixtureError::AuthoringRule {
-            code: "fixture.claims.direct-claims-invalid",
-            key: "claims.directClaims",
-            message: "successful steps require exactly the selected access profile's non-reserved row-boundary claims, with bounded string or string-set values",
-        });
+    // An undeclared claim name is the author's own text, so the refusal
+    // points at the mapping and lists what the profile reads.
+    if claims
+        .direct_claims
+        .keys()
+        .any(|name| !boundary_claims.contains(name.as_str()))
+    {
+        return Err(refuse(
+            "breg.journeys.claims-direct-unexpected",
+            "/claims/directClaims",
+            format!(
+                "the claims hold a direct claim that no row boundary of access profile `{profile_id}` reads; its row boundaries read: {}",
+                names(&boundary_claims)
+            ),
+            "Remove each other claim from `claims.directClaims`.",
+        ));
     }
-    if let Some(purpose) = claims.purpose.as_deref() {
-        if purpose.len() > MAX_BINDING_BYTES || !profile.required_purposes.contains(purpose) {
-            return Err(FixtureError::AuthorityWideningRefused);
+    if let Some((name, _)) = claims
+        .direct_claims
+        .iter()
+        .find(|(_, value)| value.verified_value().is_err())
+    {
+        return Err(refuse(
+            "breg.journeys.claims-direct-value",
+            member("/claims/directClaims", name),
+            format!("a direct claim is one text value or a list of 1 to 64 distinct text values, each without control characters and of 1 to {MAX_BINDING_BYTES} bytes"),
+            "Write the claim as one short text value, or as a list of distinct ones.",
+        ));
+    }
+    if claims.purpose.as_deref().is_some_and(|purpose| {
+        purpose.len() > MAX_BINDING_BYTES || !profile.required_purposes.contains(purpose)
+    }) {
+        return Err(refuse(
+            "breg.journeys.claims-purpose",
+            "/claims/purpose",
+            format!(
+                "access profile `{profile_id}` does not accept this purpose; its requiredPurposes are: {}",
+                names(profile.required_purposes.iter())
+            ),
+            if profile.required_purposes.is_empty() {
+                "Remove `claims.purpose`."
+            } else {
+                "Set `claims.purpose` to one of these purposes."
+            },
+        ));
+    }
+    if outcome == ExpectedOutcome::Success {
+        let missing_scopes = profile
+            .required_scopes
+            .iter()
+            .filter(|scope| !claims.scopes.contains(scope))
+            .collect::<Vec<_>>();
+        if !missing_scopes.is_empty() {
+            return Err(refuse(
+                "breg.journeys.claims-scope-missing",
+                "/claims/scopes",
+                format!(
+                    "a step that expects success holds every scope access profile `{profile_id}` requires; missing: {}",
+                    names(missing_scopes)
+                ),
+                "Add the missing scopes to `claims.scopes`.",
+            ));
+        }
+        if !profile.required_purposes.is_empty() && claims.purpose.is_none() {
+            return Err(refuse(
+                "breg.journeys.claims-purpose",
+                "/claims/purpose",
+                format!(
+                    "a step that expects success names a purpose access profile `{profile_id}` requires; its requiredPurposes are: {}",
+                    names(profile.required_purposes.iter())
+                ),
+                "Set `claims.purpose` to one of these purposes.",
+            ));
+        }
+        let missing_claims = boundary_claims
+            .iter()
+            .filter(|name| !claims.direct_claims.contains_key(**name))
+            .collect::<Vec<_>>();
+        if !missing_claims.is_empty() {
+            return Err(refuse(
+                "breg.journeys.claims-direct-missing",
+                "/claims/directClaims",
+                format!(
+                    "a step that expects success holds every claim the row boundaries of access profile `{profile_id}` read; missing: {}",
+                    names(missing_claims)
+                ),
+                "Add each missing claim to `claims.directClaims`, with the value the caller's token carries.",
+            ));
         }
     }
-    if outcome == ExpectedOutcome::Success
-        && (claims.principal.is_none()
-            || profile_scopes != *profile.required_scopes
-            || (!profile.required_purposes.is_empty() && claims.purpose.is_none())
-            || missing_direct_claim)
-    {
-        return Err(FixtureError::AuthorityWideningRefused);
-    }
     Ok(())
+}
+
+fn actor_kind_name(kind: crate::contract::ActorKindSource) -> &'static str {
+    match kind {
+        crate::contract::ActorKindSource::Human => "human",
+        crate::contract::ActorKindSource::Agent => "agent",
+        crate::contract::ActorKindSource::Service => "service",
+    }
 }
 
 fn immediate_action_route_kind(action: &ActionSource) -> Result<ActionRouteKind, FixtureError> {
     match action {
         ActionSource::Invoke { .. } => Ok(ActionRouteKind::Invoke),
         ActionSource::TargetConditions { .. } => Ok(ActionRouteKind::TargetConditions),
-        _ => Err(FixtureError::LogicalReferenceRefused),
+        _ => Err(refused_record_request()),
     }
+}
+
+fn refused_record_request() -> FixtureError {
+    refuse(
+        "breg.journeys.request-target",
+        "/request/type",
+        "the step names an Action, and this request type works on the Records of a Record type",
+        "Replace `action` with `recordType`, or use request type `invoke`, `target-conditions` or `proposal`.",
+    )
+}
+
+/// The route an `invoke` or `target-conditions` request takes, for a profile
+/// that may take it.
+fn immediate_action_route(
+    registry: &CompiledRegistry,
+    action: &CompiledAction,
+    kind: ActionRouteKind,
+    access_profile: &str,
+) -> Result<CompiledActionRoute, FixtureError> {
+    if action.execution.is_proposal() {
+        return Err(refuse(
+            "breg.journeys.action-execution",
+            "/request/type",
+            format!(
+                "Action `{}` runs as a Proposal, so it is not invoked",
+                action.id
+            ),
+            "Use request type `proposal`, starting with `transition: start`.",
+        ));
+    }
+    let route = registry
+        .actions()
+        .routes
+        .iter()
+        .find(|route| {
+            route.action_id == action.id
+                && route.kind == kind
+                && route.operation == Operation::Invoke
+                && route.method == HttpMethod::Post
+        })
+        .ok_or_else(|| {
+            refuse(
+                "breg.journeys.target-conditions-unused",
+                "/request/type",
+                format!(
+                    "Action `{}` requires no precondition, so it answers no `target-conditions` request",
+                    action.id
+                ),
+                "Remove this step, and send the `invoke` request without `preconditions`.",
+            )
+        })?;
+    if !route
+        .access_profiles
+        .iter()
+        .any(|profile| profile == access_profile)
+    {
+        return Err(refused_access_profile(
+            registry,
+            access_profile,
+            &format!("Action `{}`", action.id),
+            &route.access_profiles,
+        ));
+    }
+    Ok(route.clone())
 }
 
 /// A compiled action permission that names no principal claim is refused: a
@@ -1973,20 +2297,12 @@ fn validate_immediate_action_fields(
     request: &ActionSource,
     action: &CompiledAction,
     captures: &BTreeMap<String, CaptureSource>,
-    step_id: &str,
     expects_invalid_request: bool,
 ) -> Result<(), FixtureError> {
     match request {
         ActionSource::TargetConditions { input } => {
             let required = condition_input_api_names(action);
-            validate_action_input_map(
-                input,
-                action,
-                captures,
-                Some(&required),
-                Some(step_id),
-                false,
-            )?;
+            validate_action_input_map(input, action, captures, Some(&required), false)?;
             if input.keys().collect::<BTreeSet<_>>() != required.iter().collect::<BTreeSet<_>>() {
                 return Err(FixtureError::LogicalReferenceRefused);
             }
@@ -1996,37 +2312,47 @@ fn validate_immediate_action_fields(
             preconditions,
             idempotency_key,
         } => {
-            validate_action_input_map(
-                input,
-                action,
-                captures,
-                None,
-                Some(step_id),
-                expects_invalid_request,
-            )?;
+            validate_action_input_map(input, action, captures, None, expects_invalid_request)?;
             let condition_inputs = condition_input_api_names(action);
             for (name, condition) in preconditions {
+                let pointer = member("/request/preconditions", name);
                 if !condition_inputs.contains(name) {
-                    return Err(FixtureError::LogicalReferenceRefused);
+                    return Err(refuse_key(
+                        "breg.journeys.precondition-unknown",
+                        pointer,
+                        format!(
+                            "Action `{}` takes no precondition with this name; it takes one for each of these inputs: {}",
+                            action.id,
+                            names(&condition_inputs)
+                        ),
+                        "Name one of these inputs, or remove the precondition.",
+                    ));
                 }
                 if condition.if_match.is_some() == condition.condition_capture.is_some() {
-                    return Err(FixtureError::LogicalReferenceRefused);
+                    return Err(refuse(
+                        "breg.journeys.precondition-form",
+                        pointer,
+                        "a precondition holds either `conditionCapture` or `ifMatch`, and this one holds both or neither",
+                        "Keep `conditionCapture`, naming the capture of an earlier `target-conditions` step.",
+                    ));
                 }
                 if let Some(tag) = condition.if_match.as_deref() {
-                    validate_action_if_match(tag)?;
-                }
-                if let Some(reference) = condition.condition_capture.as_deref() {
-                    if !valid_stable_id(reference) {
-                        return Err(FixtureError::LogicalReferenceRefused);
-                    }
+                    validate_action_if_match(&format!("{pointer}/ifMatch"), tag)?;
                 }
             }
-            if !expects_invalid_request
-                && condition_inputs
-                    .iter()
-                    .any(|name| !preconditions.contains_key(name.as_str()))
+            if let Some(name) = condition_inputs
+                .iter()
+                .find(|name| !expects_invalid_request && !preconditions.contains_key(name.as_str()))
             {
-                return Err(FixtureError::LogicalReferenceRefused);
+                return Err(refuse(
+                    "breg.journeys.precondition-missing",
+                    member("/request/preconditions", name),
+                    format!(
+                        "Action `{}` requires a precondition for input `{name}`, and the request holds none",
+                        action.id
+                    ),
+                    format!("Add a `target-conditions` step with a `capture` before this step, and name that capture in `preconditions.{name}.conditionCapture`."),
+                ));
             }
             if let Some(key) = idempotency_key {
                 validate_idempotency_key_source(key)?;
@@ -2042,7 +2368,6 @@ fn validate_action_input_map(
     action: &CompiledAction,
     captures: &BTreeMap<String, CaptureSource>,
     accepted_names: Option<&BTreeSet<String>>,
-    step_id: Option<&str>,
     expects_invalid_request: bool,
 ) -> Result<(), FixtureError> {
     let inputs_by_api_name = action
@@ -2052,15 +2377,31 @@ fn validate_action_input_map(
         .collect::<BTreeMap<_, _>>();
     let condition_inputs = condition_input_api_names(action);
     for (name, value) in input {
-        if name.len() > MAX_IDENTIFIER_BYTES {
-            return Err(FixtureError::LogicalReferenceRefused);
+        let pointer = member("/request/input", name);
+        let declared = inputs_by_api_name.get(name.as_str()).ok_or_else(|| {
+            refuse_key(
+                "breg.journeys.input-unknown",
+                pointer.as_str(),
+                format!(
+                    "Action `{}` declares no input with this name; its inputs are: {}",
+                    action.id,
+                    names(inputs_by_api_name.keys())
+                ),
+                "Name one of the declared inputs, or remove this one.",
+            )
+        })?;
+        if let Some(accepted) = accepted_names.filter(|accepted| !accepted.contains(name)) {
+            return Err(refuse_key(
+                "breg.journeys.input-not-condition",
+                pointer,
+                format!(
+                    "a `target-conditions` request on Action `{}` takes only the inputs its preconditions name: {}",
+                    action.id,
+                    names(accepted)
+                ),
+                "Remove this input here, and send it with the `invoke` request.",
+            ));
         }
-        if accepted_names.is_some_and(|accepted| !accepted.contains(name)) {
-            return Err(FixtureError::LogicalReferenceRefused);
-        }
-        let declared = inputs_by_api_name
-            .get(name.as_str())
-            .ok_or(FixtureError::LogicalReferenceRefused)?;
         let admitted_invalid_scalar = expects_invalid_request
             && !value.is_object()
             && !value.is_array()
@@ -2074,7 +2415,7 @@ fn validate_action_input_map(
             fixture_action_input_value_is_valid(value, declared, captures, action.handler.is_some())
         };
         if !admitted_invalid_scalar && !valid {
-            return Err(FixtureError::LogicalReferenceRefused);
+            return Err(refused_input_value(pointer, value, declared, captures));
         }
     }
     for declared in &action.inputs {
@@ -2084,20 +2425,77 @@ fn validate_action_input_map(
             && accepted_names.is_none_or(|accepted| accepted.contains(&declared.api_name))
             && !input.contains_key(&declared.api_name)
         {
-            return Err(match step_id {
-                Some(step_id) => FixtureError::RequiredActionInputMissing {
-                    step_id: step_id.to_owned(),
-                    input: declared.api_name.clone(),
-                    action: action.id.clone(),
-                },
-                None => FixtureError::LogicalReferenceRefused,
-            });
+            return Err(refuse(
+                "breg.journeys.input-missing",
+                member("/request/input", &declared.api_name),
+                format!(
+                    "the request does not send required input `{}` for Action `{}`",
+                    declared.api_name, action.id
+                ),
+                "Add the input to the step's request, or make the Action input optional.",
+            ));
         }
     }
     if canonical_size(&Value::Object(input.clone()))? > MAX_BODY_BYTES {
-        return Err(FixtureError::JourneyTooLarge);
+        return Err(request_too_large(MAX_BODY_BYTES));
     }
     Ok(())
+}
+
+fn refused_input_value(
+    pointer: String,
+    value: &Value,
+    declared: &crate::model::CompiledActionInput,
+    captures: &BTreeMap<String, CaptureSource>,
+) -> FixtureError {
+    const CODE: &str = "breg.journeys.input-value";
+    if value.is_null() {
+        return refuse(
+            CODE,
+            pointer,
+            "this input does not accept null",
+            "Write a value, or remove the input when the Action does not require it.",
+        );
+    }
+    if let crate::contract::FieldTypeSource::Reference { target, .. } = &declared.field_type {
+        return refused_input_reference(pointer, target, captures);
+    }
+    refuse(
+        CODE,
+        pointer,
+        "the value does not fit the type and bounds the Action declares for this input",
+        "Write a value the input's declaration accepts, or expect the refusal with `status: 400` and `problemCode: request.invalid`.",
+    )
+}
+
+fn refused_input_reference(
+    pointer: String,
+    target: &str,
+    captures: &BTreeMap<String, CaptureSource>,
+) -> FixtureError {
+    refuse(
+        "breg.journeys.input-value",
+        pointer,
+        format!(
+            "this input takes a reference to a `{target}` Record; the earlier captures that hold one are: {}",
+            names(
+                captures
+                    .iter()
+                    .filter(|(_, source)| source.entity.as_deref() == Some(target))
+                    .map(|(capture, _)| capture)
+            )
+        ),
+        format!("Write `{{recordCapture: <capture>}}` with the capture of a `{target}` Record."),
+    )
+}
+
+fn request_too_large(maximum: usize) -> FixtureError {
+    refuse(
+        "breg.journeys.request-too-large",
+        "/request",
+        format!("the request body is larger than {maximum} bytes"),
+        "Send less in this step.",
+    )
 }
 
 fn fixture_action_input_value_is_valid(
@@ -2149,11 +2547,21 @@ fn validate_capture_results(
         return Ok(captures);
     }
     if !matches!(request, ActionSource::Invoke { .. }) {
-        return Err(FixtureError::JourneyShapeRefused);
+        return Err(refused_capture_results());
     }
     for (effect, capture) in capture_results {
         if !grant.results.contains(effect) {
-            return Err(FixtureError::LogicalReferenceRefused);
+            return Err(refuse_key(
+                "breg.journeys.result-not-granted",
+                member("/captureResults", effect),
+                format!(
+                    "access profile `{}` receives no result with this name from Action `{}`; it receives: {}",
+                    grant.profile_id,
+                    action.id,
+                    names(&grant.results)
+                ),
+                "Capture one of these results, or add this one to `results` in the access profile's permission.",
+            ));
         }
         let target_entity_id = action
             .effects
@@ -2166,7 +2574,16 @@ fn validate_capture_results(
     Ok(captures)
 }
 
-fn validate_action_if_match(value: &str) -> Result<(), FixtureError> {
+fn refused_capture_results() -> FixtureError {
+    refuse(
+        "breg.journeys.capture-results",
+        "/captureResults",
+        "only a successful `invoke` request, or a successful `get` or `apply` transition of a Proposal, returns results to capture",
+        "Remove `captureResults`, or move it to the step that returns the results.",
+    )
+}
+
+fn validate_action_if_match(pointer: &str, value: &str) -> Result<(), FixtureError> {
     if value.len() > 7
         && value.len() <= MAX_BINDING_BYTES
         && value.starts_with("\"breg-")
@@ -2174,7 +2591,12 @@ fn validate_action_if_match(value: &str) -> Result<(), FixtureError> {
     {
         Ok(())
     } else {
-        Err(FixtureError::LogicalReferenceRefused)
+        Err(refuse(
+            "breg.journeys.precondition-if-match",
+            pointer,
+            "`ifMatch` is not a BReg ETag, which starts with `\"breg-` and ends with `\"`, quotation marks included",
+            "Replace `ifMatch` with `conditionCapture`, naming the capture of an earlier `target-conditions` step.",
+        ))
     }
 }
 
@@ -2182,112 +2604,64 @@ fn validate_idempotency_key_source(value: &str) -> Result<(), FixtureError> {
     if valid_stable_id(value) {
         Ok(())
     } else {
-        Err(FixtureError::LogicalReferenceRefused)
+        Err(refuse(
+            "breg.journeys.idempotency-key-invalid",
+            "/request/idempotencyKey",
+            format!("the idempotency key starts with a lower-case letter and holds only lower-case letters, digits, and hyphens, in at most {MAX_IDENTIFIER_BYTES} bytes"),
+            "Write the key in that form, or remove it: the test then derives one from the step.",
+        ))
     }
 }
 
 fn validate_action_fields(
     action: &ActionSource,
+    authored: &ActionSource,
     registry: &CompiledRegistry,
     entity: &crate::model::CompiledEntity,
     profile: &AccessProfileSource,
     outcome: ExpectedOutcome,
 ) -> Result<(), FixtureError> {
-    let validate_data = |data: &Map<String, Value>| {
-        // Name the row boundary before the general refusal: dropping a boundary
-        // field from writableFields is the one way a create becomes impossible
-        // rather than merely undeclared.
-        if data.keys().any(|field| {
-            entity.fields.contains_key(field)
-                && !profile.writable_fields.contains(field)
-                && profile
-                    .row_boundaries
-                    .iter()
-                    .any(|boundary| &boundary.field == field)
-        }) {
-            return Err(FixtureError::CreateRowBoundaryNotWritable);
-        }
-        if data.is_empty() {
-            return Err(FixtureError::LogicalReference(
-                LogicalReferenceRefusal::EmptyRequestBody,
-            ));
-        }
-        for field in data.keys() {
-            if !entity.fields.contains_key(field) {
-                return Err(FixtureError::LogicalReference(
-                    LogicalReferenceRefusal::UnknownField,
-                ));
-            }
-            if !profile.writable_fields.contains(field) {
-                return Err(FixtureError::LogicalReference(
-                    LogicalReferenceRefusal::FieldNotWritable,
-                ));
-            }
-        }
-        if canonical_size(&Value::Object(data.clone()))? > MAX_BODY_BYTES {
-            return Err(FixtureError::LogicalReferenceRefused);
-        }
-        Ok(())
-    };
-    match action {
-        ActionSource::Import { items } => {
+    match (action, authored) {
+        (ActionSource::Import { .. }, ActionSource::Import { items }) => {
             if items.is_empty() || items.len() > MAX_TOTAL_STEPS {
-                return Err(FixtureError::JourneyBoundsRefused);
+                return Err(refused_item_count(items.len(), MAX_TOTAL_STEPS));
             }
-            for item in items {
-                validate_data(item)?;
-            }
-            Ok(())
-        }
-        ActionSource::Create { data } => validate_data(data),
-        ActionSource::Get { .. } | ActionSource::List { .. } => Ok(()),
-        ActionSource::Query { .. } | ActionSource::ReadPath { .. } => {
-            validate_structured_query(registry, entity, profile, action, outcome)
-        }
-        ActionSource::Lookup { selector, values } => {
-            let selector_profile = entity
-                .selector_profiles
-                .get(selector)
-                .ok_or(FixtureError::LogicalReferenceRefused)?;
-            let lookup = profile
-                .lookups
-                .iter()
-                .find(|lookup| lookup.selector == *selector)
-                .ok_or(FixtureError::LogicalReferenceRefused)?;
-            let exact_fields = selector_profile.fields.iter().collect::<BTreeSet<_>>();
-            let supplied_fields = values.keys().collect::<BTreeSet<_>>();
-            let origin_shape_is_valid = match lookup.value_origin {
-                LookupValueOrigin::Request => supplied_fields == exact_fields,
-                LookupValueOrigin::VerifiedClaim => values.is_empty(),
-            };
-            if selector.is_empty()
-                || selector.len() > MAX_IDENTIFIER_BYTES
-                || !origin_shape_is_valid
-                || canonical_size(&Value::Object(values.clone()))? > MAX_BODY_BYTES
-            {
-                return Err(FixtureError::LogicalReferenceRefused);
+            for (index, item) in items.iter().enumerate() {
+                validate_written_data(&format!("/request/items/{index}"), item, entity, profile)?;
             }
             Ok(())
         }
-        ActionSource::Patch { changes, .. } => {
-            if changes.is_empty() || changes.len() > entity.fields.len() {
-                return Err(FixtureError::JourneyBoundsRefused);
+        (ActionSource::Create { .. }, ActionSource::Create { data }) => {
+            validate_written_data("/request/data", data, entity, profile)
+        }
+        (ActionSource::Get { .. } | ActionSource::List { .. }, _) => Ok(()),
+        (ActionSource::Query { .. } | ActionSource::ReadPath { .. }, _) => {
+            validate_structured_query(registry, entity, profile, authored, outcome)
+        }
+        (ActionSource::Lookup { selector, values }, _) => {
+            validate_lookup(selector, values, entity, profile)
+        }
+        (
+            ActionSource::Patch { changes, .. },
+            ActionSource::Patch {
+                changes: written, ..
+            },
+        ) => {
+            if changes.is_empty() {
+                return Err(refuse(
+                    "breg.journeys.request-empty",
+                    "/request/changes",
+                    "the request changes no field",
+                    "Add at least one change, each with `field` and `value`.",
+                ));
             }
             let mut fields = BTreeSet::new();
-            for change in changes {
+            for (index, (change, written)) in changes.iter().zip(written).enumerate() {
+                let pointer = format!("/request/changes/{index}/field");
                 if !fields.insert(change.field.as_str()) {
-                    return Err(FixtureError::LogicalReferenceRefused);
+                    return Err(duplicate_field(pointer));
                 }
-                if !entity.fields.contains_key(&change.field) {
-                    return Err(FixtureError::LogicalReference(
-                        LogicalReferenceRefusal::UnknownField,
-                    ));
-                }
-                if !profile.writable_fields.contains(&change.field) {
-                    return Err(FixtureError::LogicalReference(
-                        LogicalReferenceRefusal::FieldNotWritable,
-                    ));
-                }
+                validate_written_field(pointer, &written.field, &change.field, entity, profile)?;
             }
             let document = Value::Array(
                 changes
@@ -2298,52 +2672,207 @@ fn validate_action_fields(
                     .collect(),
             );
             if canonical_size(&document)? > MAX_BODY_BYTES {
-                return Err(FixtureError::JourneyTooLarge);
+                return Err(request_too_large(MAX_BODY_BYTES));
             }
             Ok(())
         }
-        ActionSource::Batch { items } => {
-            let maximum_items = entity
+        (ActionSource::Batch { items }, ActionSource::Batch { items: written }) => {
+            let batch = entity
                 .batch
                 .as_ref()
-                .map(|batch| usize::from(batch.maximum_items))
                 .ok_or(FixtureError::LogicalReferenceRefused)?;
+            let maximum_items = usize::from(batch.maximum_items);
             if items.is_empty() || items.len() > maximum_items {
-                return Err(FixtureError::JourneyBoundsRefused);
+                return Err(refused_item_count(items.len(), maximum_items));
             }
-            for item in items {
-                match item {
-                    BatchItemSource::Create { data } => validate_data(data)?,
-                }
+            for (index, item) in written.iter().enumerate() {
+                let BatchItemSource::Create { data } = item;
+                validate_written_data(
+                    &format!("/request/items/{index}/data"),
+                    data,
+                    entity,
+                    profile,
+                )?;
             }
-            let body_bytes = canonical_size(&batch_body(items))?;
-            let compiled_maximum = usize::try_from(
-                entity
-                    .batch
-                    .as_ref()
-                    .expect("batch inventory was checked")
-                    .maximum_bytes,
-            )
-            .map_err(|_| FixtureError::JourneyBoundsRefused)?;
-            if body_bytes > MAX_BODY_BYTES || body_bytes > compiled_maximum {
-                return Err(FixtureError::JourneyTooLarge);
+            let maximum_bytes = usize::try_from(batch.maximum_bytes)
+                .map_or(MAX_BODY_BYTES, |bytes| bytes.min(MAX_BODY_BYTES));
+            if canonical_size(&batch_body(items))? > maximum_bytes {
+                return Err(request_too_large(maximum_bytes));
             }
             Ok(())
         }
-        ActionSource::TargetConditions { .. }
-        | ActionSource::Invoke { .. }
-        | ActionSource::Proposal { .. } => Err(FixtureError::LogicalReferenceRefused),
+        _ => Err(FixtureError::LogicalReferenceRefused),
     }
 }
 
+fn refused_item_count(items: usize, maximum: usize) -> FixtureError {
+    refuse(
+        "breg.journeys.item-count",
+        "/request/items",
+        format!("the request holds {items} items; this one takes from 1 to {maximum}"),
+        "Split the items over several steps, or write at least one.",
+    )
+}
+
+/// Validate the body of a request that creates a Record. `internalize_data`
+/// has resolved every name in it.
+fn validate_written_data(
+    pointer: &str,
+    data: &Map<String, Value>,
+    entity: &crate::model::CompiledEntity,
+    profile: &AccessProfileSource,
+) -> Result<(), FixtureError> {
+    if data.is_empty() {
+        return Err(refuse(
+            "breg.journeys.request-empty",
+            pointer,
+            "the request body declares no field",
+            "Write the fields of the Record to create.",
+        ));
+    }
+    for name in data.keys() {
+        let field = source_field_id(entity, name).ok_or(FixtureError::LogicalReferenceRefused)?;
+        let pointer = member(pointer, name);
+        // Name the row boundary before the general refusal: dropping a boundary
+        // field from writableFields is the one way a create becomes impossible
+        // rather than merely undeclared.
+        if entity.fields.contains_key(&field)
+            && !profile.writable_fields.contains(&field)
+            && profile
+                .row_boundaries
+                .iter()
+                .any(|boundary| boundary.field == field)
+        {
+            return Err(refuse_key(
+                "breg.journeys.boundary-field-not-writable",
+                pointer,
+                "a create names a row boundary field this profile cannot write; the row policy pins that field to the caller's claim on insert, so keep it in writableFields",
+                format!(
+                    "Add the field to `writableFields` in the permission of access profile `{}`.",
+                    profile.id
+                ),
+            ));
+        }
+        validate_written_field(pointer, name, &field, entity, profile)?;
+    }
+    if canonical_size(&Value::Object(data.clone()))? > MAX_BODY_BYTES {
+        return Err(request_too_large(MAX_BODY_BYTES));
+    }
+    Ok(())
+}
+
+fn validate_written_field(
+    pointer: String,
+    name: &str,
+    field: &str,
+    entity: &crate::model::CompiledEntity,
+    profile: &AccessProfileSource,
+) -> Result<(), FixtureError> {
+    const CODE: &str = "breg.journeys.field-not-writable";
+    if !entity.fields.contains_key(field) {
+        return Err(refuse(
+            CODE,
+            pointer,
+            format!("BReg sets field `{name}` itself, so no request writes it"),
+            "Remove the field from the request.",
+        ));
+    }
+    if !profile.writable_fields.contains(field) {
+        return Err(refuse(
+            CODE,
+            pointer,
+            format!(
+                "access profile `{}` cannot write field `{name}`; its writableFields on Record type `{}` are: {}",
+                profile.id,
+                entity.id,
+                names(profile.writable_fields.iter())
+            ),
+            "Remove the field from the request, or add it to the access profile's writableFields.",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_lookup(
+    selector: &str,
+    values: &Map<String, Value>,
+    entity: &crate::model::CompiledEntity,
+    profile: &AccessProfileSource,
+) -> Result<(), FixtureError> {
+    let selector_profile = entity.selector_profiles.get(selector).ok_or_else(|| {
+        refuse(
+            "breg.journeys.lookup-unknown",
+            "/request/selector",
+            format!(
+                "Record type `{}` declares no lookup with this id; its lookups are: {}",
+                entity.id,
+                names(entity.selector_profiles.keys())
+            ),
+            "Name one of the declared lookups in `selector`.",
+        )
+    })?;
+    let lookup = profile
+        .lookups
+        .iter()
+        .find(|lookup| lookup.selector == *selector)
+        .ok_or_else(|| {
+            refuse(
+                "breg.journeys.lookup-not-granted",
+                "/request/selector",
+                format!(
+                    "access profile `{}` does not grant lookup `{selector}`; it grants: {}",
+                    profile.id,
+                    names(profile.lookups.iter().map(|lookup| &lookup.selector))
+                ),
+                "Name a granted lookup, or add this one to `lookups` in the access profile's permission.",
+            )
+        })?;
+    match lookup.value_origin {
+        LookupValueOrigin::Request => {
+            let exact = selector_profile.fields.iter().collect::<BTreeSet<_>>();
+            if values.keys().collect::<BTreeSet<_>>() != exact {
+                return Err(refuse(
+                    "breg.journeys.lookup-values",
+                    "/request/values",
+                    format!(
+                        "lookup `{selector}` takes exactly one value for each of its fields: {}",
+                        names(exact)
+                    ),
+                    "Write a value for each of these fields, and no other.",
+                ));
+            }
+        }
+        LookupValueOrigin::VerifiedClaim => {
+            if !values.is_empty() {
+                return Err(refuse(
+                    "breg.journeys.lookup-values",
+                    "/request/values",
+                    format!(
+                        "access profile `{}` takes the values of lookup `{selector}` from the caller's token, so the request holds none",
+                        profile.id
+                    ),
+                    "Remove `values` from the request.",
+                ));
+            }
+        }
+    }
+    if canonical_size(&Value::Object(values.clone()))? > MAX_BODY_BYTES {
+        return Err(request_too_large(MAX_BODY_BYTES));
+    }
+    Ok(())
+}
+
+/// Validate the members of a `query` or `read-path` request as the author
+/// wrote them. `internalize_entity_action` has resolved the read path and
+/// every selected name.
 fn validate_structured_query(
     registry: &CompiledRegistry,
     entity: &crate::model::CompiledEntity,
     profile: &AccessProfileSource,
-    action: &ActionSource,
+    authored: &ActionSource,
     outcome: ExpectedOutcome,
 ) -> Result<(), FixtureError> {
-    let (read_path, select, top, count, bbox) = match action {
+    let (path, select, top, count, bbox) = match authored {
         ActionSource::Query {
             select,
             top,
@@ -2360,47 +2889,53 @@ fn validate_structured_query(
         _ => return Err(FixtureError::LogicalReferenceRefused),
     };
     if top.is_some_and(|top| top == 0 || top > 100) {
-        return Err(FixtureError::JourneyBoundsRefused);
+        // The reader bounds `top` before this.
+        return Err(FixtureError::LogicalReferenceRefused);
     }
     let parsed_bbox = bbox.map(parse_fixture_bbox).transpose()?;
-    if let Some(path) = read_path {
-        if bbox.is_some() {
-            return Err(FixtureError::LogicalReferenceRefused);
-        }
-        let compiled_path = entity
-            .read_paths
-            .get(path)
-            .ok_or(FixtureError::LogicalReferenceRefused)?;
-        let grant = profile
-            .read_paths
-            .iter()
-            .find(|grant| grant.path == path)
-            .ok_or(FixtureError::LogicalReferenceRefused)?;
-        let target = registry
-            .entities()
-            .get(&compiled_path.to)
-            .ok_or(FixtureError::LogicalReferenceRefused)?;
-        if path.is_empty()
-            || path.len() > MAX_IDENTIFIER_BYTES
-            || (count && !grant.allow_count)
-            || !select
+    let (source, readable, allow_count) = match path {
+        Some(path) => {
+            let grant = profile
+                .read_paths
                 .iter()
-                .all(|field| grant.readable_fields.contains(field))
-            || select
-                .iter()
-                .any(|field| !compiled_field_exists(target, field))
-        {
-            return Err(FixtureError::LogicalReferenceRefused);
+                .find(|grant| grant.path == path)
+                .ok_or(FixtureError::LogicalReferenceRefused)?;
+            let target = entity
+                .read_paths
+                .get(path)
+                .and_then(|read_path| registry.entities().get(&read_path.to))
+                .ok_or(FixtureError::LogicalReferenceRefused)?;
+            (target, &grant.readable_fields, grant.allow_count)
         }
-    } else if (count && !profile.allow_count)
-        || select.iter().any(|field| {
-            field != "id"
-                && field != "revision"
-                && (!profile.readable_fields.contains(field)
-                    || !compiled_field_exists(entity, field))
-        })
-    {
-        return Err(FixtureError::LogicalReferenceRefused);
+        None => (entity, &profile.readable_fields, profile.allow_count),
+    };
+    if count && !allow_count {
+        return Err(refuse(
+            "breg.journeys.count-not-granted",
+            "/request/count",
+            format!(
+                "access profile `{}` does not allow a count on this request",
+                profile.id
+            ),
+            "Remove `count`, or set `allowCount: true` in the access profile's permission.",
+        ));
+    }
+    for (index, name) in select.iter().enumerate() {
+        let field = source_field_id(source, name).ok_or(FixtureError::LogicalReferenceRefused)?;
+        let always_readable = path.is_none() && matches!(field.as_str(), "id" | "revision");
+        let granted = readable.contains(&field) && compiled_field_exists(source, &field);
+        if !always_readable && !granted {
+            return Err(refuse(
+                "breg.journeys.field-not-readable",
+                format!("/request/select/{index}"),
+                format!(
+                    "access profile `{}` cannot read field `{name}` here; the fields it reads are: {}",
+                    profile.id,
+                    names(readable.iter())
+                ),
+                "Remove the field from `select`, or add it to the access profile's readableFields.",
+            ));
+        }
     }
     if let Some(bbox) = parsed_bbox.as_ref() {
         validate_query_bbox(registry, entity, profile, bbox, outcome)?;
@@ -2410,8 +2945,14 @@ fn validate_structured_query(
 
 fn parse_fixture_bbox(source: &BboxSource) -> Result<crate::query::BboxClause, FixtureError> {
     let value = source.query_value();
-    let parsed = crate::query::parse_read_query([("bbox", value.as_str())])
-        .map_err(|_| FixtureError::LogicalReferenceRefused)?;
+    let parsed = crate::query::parse_read_query([("bbox", value.as_str())]).map_err(|_| {
+        refuse(
+            "breg.journeys.bbox-invalid",
+            "/request/bbox",
+            "the bounding box is not four decimal coordinates, with longitudes from -180 to 180, latitudes from -90 to 90, west no greater than east and south no greater than north",
+            "Write each member as quoted decimal degrees within these ranges.",
+        )
+    })?;
     let crate::query::ParsedReadQueryMode::Query(options) = parsed.mode else {
         return Err(FixtureError::LogicalReferenceRefused);
     };
@@ -2434,7 +2975,15 @@ fn validate_query_bbox(
         return if outcome == ExpectedOutcome::Refusal {
             Ok(())
         } else {
-            Err(FixtureError::LogicalReferenceRefused)
+            Err(refuse(
+                "breg.journeys.bbox-not-granted",
+                "/request/bbox",
+                format!(
+                    "access profile `{}` grants no bounding box query on Record type `{}`",
+                    profile.id, entity.id
+                ),
+                "Remove `bbox`, or name an access profile whose permission declares `spatialQueries.bbox`.",
+            ))
         };
     };
     if operation.kind != CompiledQueryKind::List
@@ -2469,7 +3018,15 @@ fn validate_query_bbox(
         return if outcome == ExpectedOutcome::Refusal {
             Ok(())
         } else {
-            Err(FixtureError::LogicalReferenceRefused)
+            Err(refuse(
+                "breg.journeys.bbox-too-wide",
+                "/request/bbox",
+                format!(
+                    "the bounding box is wider than access profile `{}` allows: longitude spans at most {maximum_longitude_span} and latitude at most {maximum_latitude_span}, in degrees",
+                    profile.id
+                ),
+                "Narrow the bounding box, or expect the refusal.",
+            ))
         };
     }
     Ok(())
@@ -2497,12 +3054,11 @@ fn compiled_field_exists(entity: &crate::model::CompiledEntity, field: &str) -> 
     entity.fields.contains_key(field) || entity.derived_fields.contains_key(field)
 }
 
-fn source_field_id(
-    entity: &crate::model::CompiledEntity,
-    field_name: &str,
-) -> Result<String, FixtureError> {
+/// The field id a name in a journeys document stands for: the id itself or
+/// the field's API name.
+fn source_field_id(entity: &crate::model::CompiledEntity, field_name: &str) -> Option<String> {
     if field_name == "id" || field_name == "revision" || compiled_field_exists(entity, field_name) {
-        return Ok(field_name.to_owned());
+        return Some(field_name.to_owned());
     }
     entity
         .stored_fields
@@ -2511,33 +3067,68 @@ fn source_field_id(
         .chain(entity.derived_fields.values().map(|field| &field.logical))
         .find(|field| field.api_name == field_name)
         .map(|field| field.id.clone())
-        .ok_or(FixtureError::LogicalReference(
-            LogicalReferenceRefusal::UnknownField,
-        ))
+}
+
+fn unknown_field(pointer: String, entity: &crate::model::CompiledEntity) -> FixtureError {
+    refuse_key(
+        "breg.journeys.field-unknown",
+        pointer,
+        format!(
+            "Record type `{}` declares no field with this name; its fields are: {}",
+            entity.id,
+            names(
+                entity
+                    .stored_fields
+                    .iter()
+                    .map(|field| &field.logical)
+                    .chain(entity.derived_fields.values().map(|field| &field.logical))
+                    .map(|field| &field.api_name)
+            )
+        ),
+        "Name one of the declared fields, or remove this one.",
+    )
+}
+
+fn duplicate_field(pointer: String) -> FixtureError {
+    refuse(
+        "breg.journeys.field-duplicate",
+        pointer,
+        "this names a field the same list or mapping already names; a field's id and its API name are the same field",
+        "Name each field once.",
+    )
 }
 
 fn internalize_field_set(
+    pointer: &str,
     entity: &crate::model::CompiledEntity,
     fields: &[String],
 ) -> Result<UniqueList<String>, FixtureError> {
     let mut normalized = BTreeSet::new();
-    for field in fields {
-        if !normalized.insert(source_field_id(entity, field)?) {
-            return Err(FixtureError::LogicalReferenceRefused);
+    for (index, field) in fields.iter().enumerate() {
+        let pointer = format!("{pointer}/{index}");
+        let Some(field) = source_field_id(entity, field) else {
+            return Err(unknown_field(pointer, entity));
+        };
+        if !normalized.insert(field) {
+            return Err(duplicate_field(pointer));
         }
     }
     selected_fields(normalized)
 }
 
 fn internalize_data(
+    pointer: &str,
     entity: &crate::model::CompiledEntity,
     data: &Map<String, Value>,
 ) -> Result<Map<String, Value>, FixtureError> {
     let mut normalized = Map::new();
-    for (field, value) in data {
-        let field = source_field_id(entity, field)?;
+    for (name, value) in data {
+        let pointer = member(pointer, name);
+        let Some(field) = source_field_id(entity, name) else {
+            return Err(unknown_field(pointer, entity));
+        };
         if normalized.insert(field, value.clone()).is_some() {
-            return Err(FixtureError::LogicalReferenceRefused);
+            return Err(duplicate_field(pointer));
         }
     }
     Ok(normalized)
@@ -2552,11 +3143,14 @@ fn internalize_entity_action(
         ActionSource::Import { items } => ActionSource::Import {
             items: items
                 .iter()
-                .map(|data| internalize_data(entity, data))
+                .enumerate()
+                .map(|(index, data)| {
+                    internalize_data(&format!("/request/items/{index}"), entity, data)
+                })
                 .collect::<Result<Vec<_>, FixtureError>>()?,
         },
         ActionSource::Create { data } => ActionSource::Create {
-            data: internalize_data(entity, data)?,
+            data: internalize_data("/request/data", entity, data)?,
         },
         ActionSource::Get { record_capture } => ActionSource::Get {
             record_capture: record_capture.clone(),
@@ -2568,14 +3162,14 @@ fn internalize_entity_action(
             count,
             bbox,
         } => ActionSource::Query {
-            select: internalize_field_set(entity, select)?,
+            select: internalize_field_set("/request/select", entity, select)?,
             top: *top,
             count: *count,
             bbox: bbox.clone(),
         },
         ActionSource::Lookup { selector, values } => ActionSource::Lookup {
             selector: selector.clone(),
-            values: internalize_data(entity, values)?,
+            values: internalize_data("/request/values", entity, values)?,
         },
         ActionSource::ReadPath {
             path,
@@ -2588,11 +3182,22 @@ fn internalize_entity_action(
                 .read_paths
                 .get(path)
                 .and_then(|read_path| registry.entities().get(&read_path.to))
-                .ok_or(FixtureError::LogicalReferenceRefused)?;
+                .ok_or_else(|| {
+                    refuse(
+                        "breg.journeys.read-path-unknown",
+                        "/request/path",
+                        format!(
+                            "Record type `{}` declares no read path with this id; its read paths are: {}",
+                            entity.id,
+                            names(entity.read_paths.keys())
+                        ),
+                        "Name one of the declared read paths in `path`; it is not an HTTP path.",
+                    )
+                })?;
             ActionSource::ReadPath {
                 path: path.clone(),
                 record_capture: record_capture.clone(),
-                select: internalize_field_set(target, select)?,
+                select: internalize_field_set("/request/select", target, select)?,
                 top: *top,
                 count: *count,
             }
@@ -2606,28 +3211,38 @@ fn internalize_entity_action(
             etag_capture: etag_capture.clone(),
             changes: changes
                 .iter()
-                .map(|change| {
-                    source_field_id(entity, &change.field).map(|field| FieldChangeSource {
-                        field,
-                        value: change.value.clone(),
-                    })
+                .enumerate()
+                .map(|(index, change)| {
+                    source_field_id(entity, &change.field)
+                        .map(|field| FieldChangeSource {
+                            field,
+                            value: change.value.clone(),
+                        })
+                        .ok_or_else(|| {
+                            unknown_field(format!("/request/changes/{index}/field"), entity)
+                        })
                 })
                 .collect::<Result<Vec<_>, FixtureError>>()?,
         },
         ActionSource::Batch { items } => ActionSource::Batch {
             items: items
                 .iter()
-                .map(|item| match item {
-                    BatchItemSource::Create { data } => {
-                        internalize_data(entity, data).map(|data| BatchItemSource::Create { data })
-                    }
+                .enumerate()
+                .map(|(index, BatchItemSource::Create { data })| {
+                    internalize_data(&format!("/request/items/{index}/data"), entity, data)
+                        .map(|data| BatchItemSource::Create { data })
                 })
                 .collect::<Result<Vec<_>, FixtureError>>()?,
         },
         ActionSource::TargetConditions { .. }
         | ActionSource::Invoke { .. }
         | ActionSource::Proposal { .. } => {
-            return Err(FixtureError::LogicalReferenceRefused);
+            return Err(refuse(
+                "breg.journeys.request-target",
+                "/request/type",
+                "the step names a Record type, and this request type runs an Action",
+                "Replace `recordType` with `action`, or use a request type for Records, such as `create`, `get` or `list`.",
+            ));
         }
     })
 }
@@ -2639,7 +3254,7 @@ fn internalize_expectation(
     Ok(ExpectationSource {
         outcome: expectation.outcome,
         status: expectation.status,
-        fields: internalize_data(response_entity, &expectation.fields)?,
+        fields: internalize_data("/expect/fields", response_entity, &expectation.fields)?,
         count: expectation.count,
         members: expectation
             .members
@@ -2647,11 +3262,15 @@ fn internalize_expectation(
             .map(|members| {
                 members
                     .iter()
-                    .map(|(capture, member)| {
+                    .map(|(capture, expected)| {
                         Ok((
                             capture.clone(),
                             CollectionMemberExpectationSource {
-                                fields: internalize_data(response_entity, &member.fields)?,
+                                fields: internalize_data(
+                                    &format!("{}/fields", member("/expect/members", capture)),
+                                    response_entity,
+                                    &expected.fields,
+                                )?,
                             },
                         ))
                     })
@@ -2845,137 +3464,304 @@ fn externalize_expectation(
     })
 }
 
+/// Every status and problem code a refusal may expect, for the refusal that
+/// lists them.
+const REFUSAL_PAIRS: [(u16, &str); 18] = [
+    (400, "access-profile.ambiguous"),
+    (400, "query.invalid"),
+    (400, "request.invalid"),
+    (403, ProblemCode::WriteOutsideBoundary.code()),
+    (403, "profile.not-authorized"),
+    (404, "lookup.unresolved"),
+    (404, "resource.not-found"),
+    (409, "idempotency.key-reused"),
+    (409, "mutation.conflict"),
+    (412, "action.guard-failed"),
+    (412, "precondition.failed"),
+    (415, "unsupported.media-type"),
+    (422, "action.refused"),
+    (428, "precondition.required"),
+    (500, "action.handler-failed"),
+    (503, "action.evidence-failed"),
+    (503, "service.unavailable"),
+    (503, "source.unavailable"),
+];
+
+/// Refuse an expectation member that this request or outcome does not take.
+fn refused_expectation_member(pointer: &'static str, reason: &str) -> FixtureError {
+    refuse_key(
+        "breg.journeys.expectation-member",
+        pointer,
+        reason,
+        format!("Remove `{}`.", pointer[1..].replace('/', ".")),
+    )
+}
+
 fn validate_expectation(
     expectation: &ExpectationSource,
     operation: Operation,
-    readable_fields: &BTreeSet<String>,
-    step_id: &str,
-    access_profile: &str,
     captures: bool,
     captures_results: bool,
 ) -> Result<(), FixtureError> {
+    if captures_results && operation != Operation::Invoke {
+        return Err(refused_capture_results());
+    }
     let declared_refusal = expectation.problem_code.as_deref() == Some("action.refused");
-    if declared_refusal != expectation.refusal_code.is_some()
-        || (declared_refusal && (operation != Operation::Invoke || captures_results))
-    {
+    if declared_refusal != expectation.refusal_code.is_some() {
+        // `validate_refusal_pair` read the pair before this.
         return Err(FixtureError::JourneyShapeRefused);
+    }
+    if declared_refusal && operation != Operation::Invoke {
+        return Err(refuse(
+            "breg.journeys.expectation-problem",
+            "/expect/problemCode",
+            "only an Action answers `action.refused`, and this request works on the Records of a Record type",
+            "Expect the problem code BReg answers to this request.",
+        ));
     }
     if expectation.entity_id.is_some() != expectation.field_id.is_some()
         || (expectation.entity_id.is_some()
             && (expectation.status != 409
                 || expectation.problem_code.as_deref() != Some("mutation.conflict")))
     {
-        return Err(FixtureError::JourneyShapeRefused);
-    }
-    if captures_results && operation != Operation::Invoke {
-        return Err(FixtureError::JourneyShapeRefused);
+        return Err(refuse(
+            "breg.journeys.expectation-conflict-field",
+            if expectation.entity_id.is_some() {
+                "/expect/recordType"
+            } else {
+                "/expect/fieldId"
+            },
+            "`expect.recordType` and `expect.fieldId` together name the field of a storage pattern conflict, and only with `status: 409` and `problemCode: mutation.conflict`",
+            "Write both beside that status and problem code, or remove both.",
+        ));
     }
     if operation == Operation::Invoke {
-        if !expectation.fields.is_empty()
-            || expectation.count.is_some()
-            || expectation.members.is_some()
-        {
-            return Err(FixtureError::JourneyShapeRefused);
+        const REASON: &str = "a response to an Action holds no Record data to compare; capture a Record it wrote with `captureResults`, and read it in a later `get` step";
+        if !expectation.fields.is_empty() {
+            return Err(refused_expectation_member("/expect/fields", REASON));
         }
-    } else if let Some(field) = expectation
-        .fields
-        .keys()
-        .find(|field| !readable_fields.contains(*field))
-    {
-        return Err(FixtureError::ExpectedFieldNotReadable {
-            step_id: step_id.to_owned(),
-            field: field.clone(),
-            access_profile: access_profile.to_owned(),
-        });
-    } else if expectation
-        .fields
-        .keys()
-        .any(|field| field.len() > MAX_IDENTIFIER_BYTES)
-        || expectation.members.as_ref().is_some_and(|members| {
-            members.values().any(|member| {
-                member.fields.keys().any(|field| {
-                    !readable_fields.contains(field) || field.len() > MAX_IDENTIFIER_BYTES
-                }) || canonical_size(&Value::Object(member.fields.clone()))
-                    .map_or(true, |size| size > MAX_RESPONSE_BYTES)
-            })
-        })
-        || canonical_size(&Value::Object(expectation.fields.clone()))? > MAX_RESPONSE_BYTES
-    {
-        return Err(FixtureError::LogicalReferenceRefused);
+        if expectation.count.is_some() {
+            return Err(refused_expectation_member("/expect/count", REASON));
+        }
+        if expectation.members.is_some() {
+            return Err(refused_expectation_member("/expect/members", REASON));
+        }
+    }
+    let mut bodies = expectation
+        .members
+        .iter()
+        .flat_map(BTreeMap::values)
+        .map(|member| &member.fields)
+        .chain([&expectation.fields]);
+    if bodies.any(|fields| {
+        canonical_size(&Value::Object(fields.clone()))
+            .map_or(true, |size| size > MAX_RESPONSE_BYTES)
+    }) {
+        return Err(refuse(
+            "breg.journeys.expectation-too-large",
+            "/expect",
+            format!("the expected fields are larger than {MAX_RESPONSE_BYTES} bytes"),
+            "Expect fewer fields.",
+        ));
     }
     match expectation.outcome {
-        ExpectedOutcome::Success => {
-            let expected = match operation {
-                Operation::Create => 201,
-                Operation::Get
-                | Operation::List
-                | Operation::Lookup
-                | Operation::Patch
-                | Operation::Batch
-                | Operation::Invoke
-                | Operation::Import
-                | Operation::Snapshot => 200,
-                _ => return Err(FixtureError::LogicalReferenceRefused),
-            };
-            if expectation.status != expected || expectation.problem_code.is_some() {
-                return Err(FixtureError::JourneyShapeRefused);
+        ExpectedOutcome::Success => validate_success_expectation(expectation, operation, captures),
+        ExpectedOutcome::Refusal => {
+            validate_refusal_expectation(expectation, captures, captures_results)
+        }
+    }
+}
+
+fn validate_success_expectation(
+    expectation: &ExpectationSource,
+    operation: Operation,
+    captures: bool,
+) -> Result<(), FixtureError> {
+    let expected = match operation {
+        Operation::Create => 201,
+        Operation::Get
+        | Operation::List
+        | Operation::Lookup
+        | Operation::Patch
+        | Operation::Batch
+        | Operation::Invoke
+        | Operation::Import
+        | Operation::Snapshot => 200,
+        _ => return Err(FixtureError::LogicalReferenceRefused),
+    };
+    if expectation.status != expected {
+        return Err(refuse(
+            "breg.journeys.expectation-status",
+            "/expect/status",
+            format!("BReg answers {expected} when this request succeeds"),
+            format!("Set `expect.status` to {expected}, or `expect.outcome` to `refusal` when the step expects one."),
+        ));
+    }
+    if expectation.problem_code.is_some() {
+        return Err(refused_expectation_member(
+            "/expect/problemCode",
+            "a step that expects success receives no problem",
+        ));
+    }
+    let many = matches!(
+        operation,
+        Operation::Import | Operation::List | Operation::Batch
+    );
+    if many && !expectation.fields.is_empty() {
+        return Err(refused_expectation_member(
+            "/expect/fields",
+            "this request answers no single Record to compare; for a list, `expect.members` compares the fields of each Record an earlier step captured",
+        ));
+    }
+    if many && captures {
+        return Err(refuse(
+            "breg.journeys.capture-unavailable",
+            "/capture",
+            "this request answers no single Record to capture",
+            "Remove `capture`, and capture the Record in the step that creates or reads it.",
+        ));
+    }
+    match operation {
+        Operation::List => {
+            if expectation.count.is_none() && expectation.members.is_none() {
+                return Err(refuse(
+                    "breg.journeys.expectation-count",
+                    "/expect",
+                    "a step that lists Records states the number of Records it expects, or the Records",
+                    "Add `expect.count`, or `expect.members` keyed by the captures of the Records it lists.",
+                ));
             }
-            if operation == Operation::Import {
-                if expectation.count.is_some()
-                    || expectation.members.is_some()
-                    || !expectation.fields.is_empty()
-                    || captures
-                {
-                    return Err(FixtureError::JourneyShapeRefused);
+            if let (Some(count), Some(members)) = (expectation.count, &expectation.members) {
+                if count != members.len() {
+                    return Err(refuse(
+                        "breg.journeys.expectation-count",
+                        "/expect/count",
+                        format!(
+                            "`expect.count` differs from the number of Records `expect.members` names, {}",
+                            members.len()
+                        ),
+                        "Make the two agree, or remove `expect.count`.",
+                    ));
                 }
-            } else if operation == Operation::List {
-                if expectation.count.is_none() && expectation.members.is_none()
-                    || !expectation.fields.is_empty()
-                    || captures
-                    || expectation.members.as_ref().is_some_and(|members| {
-                        expectation
-                            .count
-                            .is_some_and(|count| count != members.len())
-                    })
-                {
-                    return Err(FixtureError::JourneyShapeRefused);
-                }
-            } else if operation == Operation::Batch {
-                if expectation.count.is_none()
-                    || expectation.members.is_some()
-                    || !expectation.fields.is_empty()
-                    || captures
-                {
-                    return Err(FixtureError::JourneyShapeRefused);
-                }
-            } else if operation == Operation::Invoke {
-                if expectation.count.is_some() {
-                    return Err(FixtureError::JourneyShapeRefused);
-                }
-            } else if expectation.count.is_some() {
-                return Err(FixtureError::JourneyShapeRefused);
             }
         }
-        ExpectedOutcome::Refusal => {
-            if expectation.status < 400
-                || expectation.problem_code.as_deref().is_none_or(|code| {
-                    code.is_empty()
-                        || code.len() > MAX_IDENTIFIER_BYTES
-                        || !code.bytes().all(|byte| {
-                            byte.is_ascii_lowercase()
-                                || byte.is_ascii_digit()
-                                || matches!(byte, b'.' | b'_' | b'-')
-                        })
-                })
-                || !expectation.fields.is_empty()
-                || expectation.count.is_some()
-                || expectation.members.is_some()
-                || captures
-                || captures_results
-                || problem_contract(expectation.status, expectation.problem_code.as_deref())
-                    .is_none()
-            {
-                return Err(FixtureError::JourneyShapeRefused);
+        Operation::Batch => {
+            if expectation.count.is_none() {
+                return Err(refuse(
+                    "breg.journeys.expectation-count",
+                    "/expect",
+                    "a batch step states the number of results it expects",
+                    "Add `expect.count` with the number of items in the request.",
+                ));
+            }
+        }
+        _ => {
+            if expectation.count.is_some() {
+                return Err(refused_expectation_member(
+                    "/expect/count",
+                    "only a request that lists Records or writes a batch answers several",
+                ));
+            }
+        }
+    }
+    if operation != Operation::List && expectation.members.is_some() {
+        return Err(refused_expectation_member(
+            "/expect/members",
+            "only a request that lists Records answers members",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_refusal_expectation(
+    expectation: &ExpectationSource,
+    captures: bool,
+    captures_results: bool,
+) -> Result<(), FixtureError> {
+    const REASON: &str = "a refused request answers a problem and no data";
+    if !expectation.fields.is_empty() {
+        return Err(refused_expectation_member("/expect/fields", REASON));
+    }
+    if expectation.count.is_some() {
+        return Err(refused_expectation_member("/expect/count", REASON));
+    }
+    if expectation.members.is_some() {
+        return Err(refused_expectation_member("/expect/members", REASON));
+    }
+    if captures {
+        return Err(refused_expectation_member("/capture", REASON));
+    }
+    if captures_results {
+        return Err(refused_expectation_member("/captureResults", REASON));
+    }
+    if problem_contract(expectation.status, expectation.problem_code.as_deref()).is_some() {
+        return Ok(());
+    }
+    let with_status = REFUSAL_PAIRS
+        .iter()
+        .filter(|(status, _)| *status == expectation.status)
+        .map(|(_, code)| *code)
+        .collect::<Vec<_>>();
+    Err(if with_status.is_empty() {
+        refuse(
+            "breg.journeys.expectation-problem",
+            "/expect/status",
+            format!(
+                "BReg answers no refusal a journey can expect with this status; the statuses are: {}",
+                names(
+                    REFUSAL_PAIRS
+                        .iter()
+                        .map(|(status, _)| status.to_string())
+                        .collect::<BTreeSet<_>>()
+                )
+            ),
+            "Set `expect.status` to the status BReg answers, and `expect.problemCode` to its problem code.",
+        )
+    } else {
+        refuse(
+            "breg.journeys.expectation-problem",
+            "/expect/problemCode",
+            format!(
+                "a refusal with this status names one of these problem codes: {}",
+                names(with_status)
+            ),
+            "Set `expect.problemCode` to one of them, or correct `expect.status`.",
+        )
+    })
+}
+
+/// Hold the fields a step expects to those its response may carry.
+/// `internalize_expectation` has resolved every name.
+fn validate_expected_fields(
+    authored: &ExpectationSource,
+    entity: &crate::model::CompiledEntity,
+    readable_fields: &BTreeSet<String>,
+    step_id: &str,
+    access_profile: &str,
+) -> Result<(), FixtureError> {
+    let bodies = std::iter::once(("/expect/fields".to_owned(), &authored.fields)).chain(
+        authored
+            .members
+            .iter()
+            .flatten()
+            .map(|(capture, expected)| {
+                (
+                    format!("{}/fields", member("/expect/members", capture)),
+                    &expected.fields,
+                )
+            }),
+    );
+    for (pointer, fields) in bodies {
+        for name in fields.keys() {
+            let field =
+                source_field_id(entity, name).ok_or(FixtureError::LogicalReferenceRefused)?;
+            if !readable_fields.contains(&field) {
+                return Err(refuse_key(
+                    "breg.journeys.expected-field-not-readable",
+                    member(&pointer, name),
+                    format!("step `{step_id}` expects field `{name}`, which the response under access profile `{access_profile}` does not carry; it carries: {}", names(readable_fields)),
+                    "Remove the field from the step's expected fields, or add it to the access profile's readableFields and to the request's `select` when it has one.",
+                ));
             }
         }
     }
@@ -3034,17 +3820,27 @@ fn validate_collection_member_references(
     let Some(members) = &expectation.members else {
         return Ok(());
     };
-    if operation != Operation::List || members.len() > 100 {
-        return Err(FixtureError::JourneyShapeRefused);
+    if operation != Operation::List {
+        return Err(refused_expectation_member(
+            "/expect/members",
+            "only a request that lists Records answers members",
+        ));
+    }
+    if members.len() > 100 {
+        return Err(refuse(
+            "breg.journeys.expectation-count",
+            "/expect/members",
+            "a step expects at most 100 members",
+            "Expect fewer members, and make the request list fewer Records.",
+        ));
     }
     for record_capture in members.keys() {
+        let pointer = member("/expect/members", record_capture);
         let source = captures
             .get(record_capture)
-            .ok_or(FixtureError::LogicalReference(
-                LogicalReferenceRefusal::CaptureSource,
-            ))?;
+            .ok_or_else(|| unknown_capture(&pointer, captures))?;
         if source.entity.as_deref() != Some(response_entity) {
-            return Err(FixtureError::LogicalReferenceRefused);
+            return Err(refused_record_capture(&pointer, response_entity, captures));
         }
     }
     Ok(())
@@ -3174,14 +3970,40 @@ fn compile_problem_bindings(
             }
         }
         if !target_entities.contains(expected_entity.as_str()) {
-            return Err(FixtureError::LogicalReferenceRefused);
+            return Err(refuse(
+                "breg.journeys.expectation-conflict-field",
+                "/expect/recordType",
+                format!(
+                    "this request writes no Record type with this id; it writes: {}",
+                    names(target_entities)
+                ),
+                "Name the Record type whose write conflicts, or remove `expect.recordType` and `expect.fieldId`.",
+            ));
         }
         let field = registry
             .entities()
             .get(expected_entity)
             .and_then(|entity| entity.fields.get(expected_field))
             .filter(|field| field.pattern.is_some())
-            .ok_or(FixtureError::LogicalReferenceRefused)?;
+            .ok_or_else(|| {
+                refuse(
+                    "breg.journeys.expectation-conflict-field",
+                    "/expect/fieldId",
+                    format!(
+                        "Record type `{expected_entity}` declares no field with this id and a `pattern`; the fields with a pattern are: {}",
+                        names(
+                            registry
+                                .entities()
+                                .get(expected_entity)
+                                .into_iter()
+                                .flat_map(|entity| &entity.fields)
+                                .filter(|(_, field)| field.pattern.is_some())
+                                .map(|(id, _)| id)
+                        )
+                    ),
+                    "Name a field with a pattern, or remove `expect.recordType` and `expect.fieldId`.",
+                )
+            })?;
         bindings.pattern_field = Some((expected_entity.clone(), field.id.clone()));
     }
     if expectation.problem_code.as_deref() == Some("mutation.conflict")
@@ -4356,18 +5178,30 @@ fn assert_exact_claims(
     mapped: &VerifiedRequestClaims,
     scopes: &BTreeSet<String>,
 ) -> Result<(), FixtureError> {
-    if scopes != &claims.scope_set()
-        || mapped.principal_claim() != Some(profile.principal_claim.as_str())
+    let differs = |member: &str| {
+        refuse(
+            "breg.journeys.credential-claims",
+            format!("/claims/{member}"),
+            format!("the bearer token of this step does not carry what `claims.{member}` states, and the test runs a step only when the two match exactly; correct `claims.{member}`, or the person or credential the step uses"),
+            "Correct the claims in the journeys, or the person or credential the step uses.",
+        )
+    };
+    if scopes != &claims.scope_set() {
+        return Err(differs("scopes"));
+    }
+    if mapped.principal_claim() != Some(profile.principal_claim.as_str())
         || mapped.principal() != claims.principal.as_deref()
-        || mapped.purpose() != claims.purpose.as_deref()
     {
-        return Err(FixtureError::AuthorityWideningRefused);
+        return Err(differs("principal"));
+    }
+    if mapped.purpose() != claims.purpose.as_deref() {
+        return Err(differs("purpose"));
     }
     for (name, expected) in &claims.direct_claims {
         if mapped.direct_claim(name).map(VerifiedClaimValue::values)
             != Some(expected.verified_value()?.values())
         {
-            return Err(FixtureError::AuthorityWideningRefused);
+            return Err(differs("directClaims"));
         }
     }
     let actual_names = profile
@@ -4379,7 +5213,7 @@ fn assert_exact_claims(
         .map(str::to_owned)
         .collect::<BTreeSet<_>>();
     if actual_names != claims.direct_claims.keys().cloned().collect() {
-        return Err(FixtureError::AuthorityWideningRefused);
+        return Err(differs("directClaims"));
     }
     Ok(())
 }
@@ -4761,7 +5595,13 @@ fn immediate_action_preconditions_body(
                 condition.condition_capture.as_deref(),
             ) {
                 (Some(value), None) => {
-                    validate_action_if_match(value)?;
+                    validate_action_if_match(
+                        &format!(
+                            "{}/ifMatch",
+                            member("/request/preconditions", input_api_name)
+                        ),
+                        value,
+                    )?;
                     value.to_owned()
                 }
                 (None, Some(reference)) => {
@@ -5269,7 +6109,7 @@ fn parse_target_conditions(value: &Value) -> Result<BTreeMap<String, String>, Fi
             .get("ifMatch")
             .and_then(Value::as_str)
             .ok_or(FixtureError::ResponseShapeRefused)?;
-        validate_action_if_match(if_match).map_err(|_| FixtureError::ResponseShapeRefused)?;
+        validate_action_if_match("", if_match).map_err(|_| FixtureError::ResponseShapeRefused)?;
         result.insert(input.clone(), if_match.to_owned());
     }
     Ok(result)
@@ -6905,14 +7745,6 @@ mod tests {
         assert!(matches!(&action, ActionSource::Import { items } if items[1]["code"] == "BB"));
         assert_eq!(action.operation(), Operation::Import);
         assert_eq!(action.route_id("country"), "records.country.import");
-        let profile: AccessProfileSource = serde_json::from_value(json!({
-            "id": "loader",
-            "principalClaim": "registry_principal",
-            "operations": ["import"],
-            "writableFields": ["code"],
-            "rowBoundaries": []
-        }))
-        .unwrap();
         let expectation = ExpectationSource {
             outcome: ExpectedOutcome::Success,
             status: 200,
@@ -6925,17 +7757,39 @@ mod tests {
             field_id: None,
         };
         assert_eq!(
-            validate_expectation(
-                &expectation,
-                Operation::Import,
-                &profile.readable_fields,
-                "import-records",
-                "loader",
-                false,
-                false,
-            ),
+            validate_expectation(&expectation, Operation::Import, false, false,),
             Ok(())
         );
+    }
+
+    #[test]
+    fn a_listed_refusal_pair_is_one_the_problem_contract_admits() {
+        let codes = REFUSAL_PAIRS
+            .iter()
+            .map(|(_, code)| *code)
+            .chain(ProblemCode::ALL.iter().map(|code| code.code()))
+            .collect::<BTreeSet<_>>();
+        for status in 400..600 {
+            for code in &codes {
+                assert_eq!(
+                    REFUSAL_PAIRS.contains(&(status, *code)),
+                    problem_contract(status, Some(code)).is_some(),
+                    "{status} {code}"
+                );
+            }
+        }
+    }
+
+    /// The code and pointer of a step refusal, wherever it was raised.
+    fn refusal<T: std::fmt::Debug>(result: Result<T, FixtureError>) -> (&'static str, String) {
+        let mut error = result.expect_err("the journeys are refused");
+        while let FixtureError::StepFailed { error: cause, .. } = error {
+            error = *cause;
+        }
+        let FixtureError::StepRefused(refusal) = error else {
+            panic!("the refusal names its cause: {error:?}");
+        };
+        (refusal.code, refusal.pointer)
     }
 
     #[test]
@@ -6968,21 +7822,26 @@ mod tests {
             compile_project_with_assets(&project, &[], &[], CompileProfile::Authoring).unwrap();
         let action = &registry.actions().actions[0];
         let input = Map::from_iter([("displayLabel".to_owned(), json!("A label"))]);
-        assert!(
-            validate_action_input_map(&input, action, &BTreeMap::new(), None, None, false).is_ok()
-        );
+        assert!(validate_action_input_map(&input, action, &BTreeMap::new(), None, false).is_ok());
         let null = Map::from_iter([("displayLabel".to_owned(), Value::Null)]);
         assert_eq!(
-            validate_action_input_map(&null, action, &BTreeMap::new(), None, None, false),
-            Err(FixtureError::LogicalReferenceRefused)
+            refusal(validate_action_input_map(
+                &null,
+                action,
+                &BTreeMap::new(),
+                None,
+                false
+            )),
+            (
+                "breg.journeys.input-value",
+                "/request/input/displayLabel".to_owned()
+            )
         );
-        assert!(
-            validate_action_input_map(&null, action, &BTreeMap::new(), None, None, true).is_ok()
-        );
+        assert!(validate_action_input_map(&null, action, &BTreeMap::new(), None, true).is_ok());
     }
 
     #[test]
-    fn journey_refusal_names_the_step_action_and_missing_required_input() {
+    fn journey_refusal_names_the_action_and_missing_required_input() {
         let project = parse_project_yaml(include_bytes!(
             "../tests/fixtures/fixed-optional-action-input.yaml"
         ))
@@ -6993,51 +7852,13 @@ mod tests {
         action.inputs[0].required = true;
 
         assert_eq!(
-            validate_action_input_map(
-                &Map::new(),
-                &action,
-                &BTreeMap::new(),
-                None,
-                Some("register"),
-                false,
-            ),
-            Err(FixtureError::RequiredActionInputMissing {
-                step_id: "register".to_owned(),
-                input: "displayLabel".to_owned(),
-                action: "create-entry".to_owned(),
-            })
-        );
-    }
-
-    #[test]
-    fn journey_refusal_names_the_step_profile_and_unreadable_expected_field() {
-        let expectation = ExpectationSource {
-            outcome: ExpectedOutcome::Success,
-            status: 200,
-            fields: Map::from_iter([("status".to_owned(), json!("active"))]),
-            count: None,
-            members: None,
-            problem_code: None,
-            refusal_code: None,
-            entity_id: None,
-            field_id: None,
-        };
-
-        assert_eq!(
-            validate_expectation(
-                &expectation,
-                Operation::Get,
-                &BTreeSet::new(),
-                "read-facility",
-                "facility-reader",
-                false,
-                false,
-            ),
-            Err(FixtureError::ExpectedFieldNotReadable {
-                step_id: "read-facility".to_owned(),
-                field: "status".to_owned(),
-                access_profile: "facility-reader".to_owned(),
-            })
+            validate_action_input_map(&Map::new(), &action, &BTreeMap::new(), None, false),
+            Err(refuse(
+                "breg.journeys.input-missing",
+                "/request/input/displayLabel",
+                "the request does not send required input `displayLabel` for Action `create-entry`",
+                "Add the input to the step's request, or make the Action input optional.",
+            ))
         );
     }
 
@@ -7091,22 +7912,46 @@ mod tests {
             mapped(&["owner-a", "owner-b"], false),
         ] {
             assert_eq!(
-                assert_exact_claims(&claims, &profile, &mismatched, &claims.scope_set()),
-                Err(FixtureError::AuthorityWideningRefused)
+                refusal(assert_exact_claims(
+                    &claims,
+                    &profile,
+                    &mismatched,
+                    &claims.scope_set()
+                )),
+                (
+                    "breg.journeys.credential-claims",
+                    "/claims/directClaims".to_owned()
+                )
             );
         }
         let mut undeclared = claims.clone();
         undeclared.direct_claims.remove("district");
         assert_eq!(
-            assert_exact_claims(&undeclared, &profile, &exact, &claims.scope_set()),
-            Err(FixtureError::AuthorityWideningRefused)
+            refusal(assert_exact_claims(
+                &undeclared,
+                &profile,
+                &exact,
+                &claims.scope_set()
+            )),
+            (
+                "breg.journeys.credential-claims",
+                "/claims/directClaims".to_owned()
+            )
         );
         for scope in ["registry:write", "openid"] {
             let mut widened_scopes = claims.scope_set();
             widened_scopes.insert(scope.to_owned());
             assert_eq!(
-                assert_exact_claims(&claims, &profile, &exact, &widened_scopes),
-                Err(FixtureError::AuthorityWideningRefused)
+                refusal(assert_exact_claims(
+                    &claims,
+                    &profile,
+                    &exact,
+                    &widened_scopes
+                )),
+                (
+                    "breg.journeys.credential-claims",
+                    "/claims/scopes".to_owned()
+                )
             );
         }
     }
@@ -7150,8 +7995,15 @@ mod tests {
         for kind in [Value::Null, json!("human"), json!("service")] {
             for outcome in [ExpectedOutcome::Success, ExpectedOutcome::Refusal] {
                 assert_eq!(
-                    validate_claims(&delegated(kind.clone()), &profile(kind.clone()), outcome),
-                    Err(FixtureError::AuthorityWideningRefused),
+                    refusal(validate_claims(
+                        &delegated(kind.clone()),
+                        &profile(kind.clone()),
+                        outcome
+                    )),
+                    (
+                        "breg.journeys.claims-actor-subject",
+                        "/claims/actorSubject".to_owned()
+                    ),
                     "a delegated actor on a {kind} profile was admitted"
                 );
             }
@@ -7170,7 +8022,10 @@ mod tests {
             (
                 json!(["fixture:write", "openid"]),
                 json!(["profile", "fixture:write"]),
-                Err(FixtureError::AuthorityWideningRefused),
+                Err((
+                    "breg.journeys.claims-scope-missing",
+                    "/claims/scopes".to_owned(),
+                )),
             ),
             (
                 json!(["fixture:write"]),
@@ -7180,12 +8035,18 @@ mod tests {
             (
                 json!(["fixture:write"]),
                 json!(["openid", "fixture:write", "fixture:extra"]),
-                Err(FixtureError::AuthorityWideningRefused),
+                Err((
+                    "breg.journeys.claims-scope-unexpected",
+                    "/claims/scopes/2".to_owned(),
+                )),
             ),
             (
                 json!(["fixture:write"]),
                 json!(["openid"]),
-                Err(FixtureError::AuthorityWideningRefused),
+                Err((
+                    "breg.journeys.claims-scope-missing",
+                    "/claims/scopes".to_owned(),
+                )),
             ),
         ] {
             let profile = serde_json::from_value(json!({
@@ -7203,10 +8064,11 @@ mod tests {
                 "scopes": scopes
             }))
             .unwrap();
-            assert_eq!(
-                validate_claims(&claims, &profile, ExpectedOutcome::Success),
-                expected
-            );
+            let result = validate_claims(&claims, &profile, ExpectedOutcome::Success);
+            match expected {
+                Ok(()) => assert_eq!(result, Ok(())),
+                Err(expected) => assert_eq!(refusal(result), expected),
+            }
         }
     }
 
@@ -7246,12 +8108,15 @@ mod tests {
                 serde_json::from_value(json!(["wfp"])).unwrap(),
             );
             assert_eq!(
-                validate_claims(&supplied, &profile, ExpectedOutcome::Success),
-                Err(FixtureError::AuthoringRule {
-                    code: "fixture.claims.direct-claims-invalid",
-                    key: "claims.directClaims",
-                    message: "successful steps require exactly the selected access profile's non-reserved row-boundary claims, with bounded string or string-set values",
-                })
+                refusal(validate_claims(
+                    &supplied,
+                    &profile,
+                    ExpectedOutcome::Success
+                )),
+                (
+                    "breg.journeys.claims-direct-unexpected",
+                    "/claims/directClaims".to_owned()
+                )
             );
         }
         let mapped = VerifiedRequestClaims::authenticated(
@@ -7382,22 +8247,32 @@ journeys:
             "members:\n            first-widget:",
             "members:\n            missing-widget:",
         );
-        assert!(matches!(
-            validate_fixture_journeys(missing.as_bytes(), fixture.package.registry()),
-            Err(FixtureError::StepFailed { error, .. })
-                if *error == FixtureError::LogicalReference(LogicalReferenceRefusal::CaptureSource)
-        ));
+        assert_eq!(
+            refusal(validate_fixture_journeys(
+                missing.as_bytes(),
+                fixture.package.registry()
+            )),
+            (
+                "breg.journeys.capture-unknown",
+                "/expect/members/missing-widget".to_owned()
+            )
+        );
 
         let wrong_operation = source.replacen(
             "fields: {jurisdiction: zone-a, label: first, note: initial, quantity: 1}",
             "fields: {jurisdiction: zone-a, label: first, note: initial, quantity: 1}\n          members: {}",
             1,
         );
-        assert!(matches!(
-            validate_fixture_journeys(wrong_operation.as_bytes(), fixture.package.registry()),
-            Err(FixtureError::StepFailed { error, .. })
-                if *error == FixtureError::JourneyShapeRefused
-        ));
+        assert_eq!(
+            refusal(validate_fixture_journeys(
+                wrong_operation.as_bytes(),
+                fixture.package.registry()
+            )),
+            (
+                "breg.journeys.expectation-member",
+                "/expect/members".to_owned()
+            )
+        );
 
         let selected_label = source
             .replace(
@@ -7470,11 +8345,16 @@ journeys:
             "request: {type: list}",
             "request: {type: query, select: [label]}",
         );
-        assert!(matches!(
-            validate_fixture_journeys(unselected_quantity.as_bytes(), fixture.package.registry()),
-            Err(FixtureError::StepFailed { error, .. })
-                if *error == FixtureError::LogicalReferenceRefused
-        ));
+        assert_eq!(
+            refusal(validate_fixture_journeys(
+                unselected_quantity.as_bytes(),
+                fixture.package.registry()
+            )),
+            (
+                "breg.journeys.expected-field-not-readable",
+                "/expect/members/first-widget/fields/quantity".to_owned()
+            )
+        );
     }
 
     #[test]
@@ -8790,11 +9670,14 @@ journeys:
                 &format!("        request: {{type: invoke}}\n        {capture_results}"),
                 1,
             );
-            assert!(matches!(
-                validate_fixture_journeys(changed.as_bytes(), fixture.package.registry()),
-                Err(FixtureError::StepFailed { error, .. })
-                    if *error == FixtureError::DuplicateIdentifier
-            ));
+            assert_eq!(
+                refusal(validate_fixture_journeys(
+                    changed.as_bytes(),
+                    fixture.package.registry()
+                ))
+                .0,
+                "breg.journeys.capture-duplicate"
+            );
         }
     }
 

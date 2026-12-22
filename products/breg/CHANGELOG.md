@@ -8,6 +8,18 @@
   alphabetical order. `readableFields`, `createWritableFields` and
   `patchWritableFields` are sets and stay sorted by id. The MCP gateway's
   `get_my_details` tool follows the same order.
+- `bregctl check`, `bregctl test` and `bregctl package` now state the cause of
+  each refused step in `tests/journeys.yaml`, point at the member to edit and
+  say how to correct it. They answered `the fixture logical reference was
+  refused` or `the fixture authority reference was refused` before. The
+  diagnostic code names the mistake, such as
+  `breg.journeys.operation-not-granted` or `breg.journeys.input-unknown`, and
+  the message lists the names the project declares. A member that belongs to
+  the `dev-journeys.yaml` format of `rstack dev` gets a sentence saying where
+  this format holds it. `bregctl test` and `bregctl package` report these
+  mistakes under the same codes as `bregctl check`, where they answered
+  `test.journeys.refused` and `package.test-receipt.refused`. The accepted
+  journeys do not change.
 
 - A Proposal resubmitted for review now names, in its review request, the
   inputs whose values changed since the latest version the same review
