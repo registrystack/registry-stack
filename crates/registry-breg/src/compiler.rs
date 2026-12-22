@@ -450,7 +450,7 @@ fn compile_with_source_rules(
     findings.extend(statistics::disclosure_findings(project));
     let minimum_count_floor = match source_rules {
         SourceRules::Current => statistics::AUTHORED_MINIMUM_COUNT_FLOOR,
-        #[cfg(feature = "tooling")]
+        #[cfg(all(feature = "tooling", feature = "runtime"))]
         SourceRules::VerifiedPredecessor => statistics::SEALED_MINIMUM_COUNT_FLOOR,
     };
     let statistical_datasets = statistics::compile(project, &entities, minimum_count_floor)
