@@ -165,12 +165,13 @@ async fn activation_plan(
             package_digest: &format!("sha256:{}", "a".repeat(64)),
             project: &project,
             providers: &providers,
+            completion_destinations: &[],
         })
         .await
         .unwrap()
 }
 
-async fn assert_activation_refused(
+async fn assert_activation_blocks(
     f: &Fixture,
     value: &Value,
     provider: &dyn ReviewContextProvider,
@@ -183,15 +184,11 @@ async fn assert_activation_refused(
         package_digest: &format!("sha256:{}", "a".repeat(64)),
         project: &project,
         providers: &providers,
+        completion_destinations: &[],
     };
     let plan = f.store.plan_activation(&candidate).await.unwrap();
-    assert!(
-        plan.refusals
-            .iter()
-            .any(|r| r.code == "casework.activation.stranded-work"),
-        "{:?}",
-        plan.refusals
-    );
+    assert!(plan.refusals.is_empty(), "{:?}", plan.refusals);
+    assert_eq!(plan.effects.unwrap().open_work.reviews.blocked, 1);
     let runtime_user: String =
         f.db.query_one("SELECT current_user::text", &[])
             .await
@@ -204,7 +201,7 @@ async fn assert_activation_refused(
             .get(0);
     assert!(matches!(
         f.store.apply_activation(&runtime_user, &candidate, &ApplyRequest::default()).await,
-        Err(ActivationError::Refused(refusals)) if refusals.iter().any(|r| r.code == "casework.activation.stranded-work")
+        Err(ActivationError::OpenWorkBlocked { open_work, accepted: 0 }) if open_work.blocked() == 1
     ));
     let after: i64 =
         f.db.query_one("SELECT count(*) FROM casework_activations", &[])
@@ -228,10 +225,9 @@ async fn activation_preserves_pinned_provider_namespace_profiles_binding_and_cap
     presentation["queues"]["reviews"]["label"] = json!("Review notices");
     presentation["reviewPolicies"]["notice-review"]["outcomes"]["approved"]["label"] =
         json!("Accept notice");
-    assert!(activation_plan(&f, &presentation, &provider)
-        .await
-        .refusals
-        .is_empty());
+    let plan = activation_plan(&f, &presentation, &provider).await;
+    assert!(plan.refusals.is_empty());
+    assert_eq!(plan.effects.unwrap().open_work.blocked(), 0);
 
     let mut candidates = Vec::new();
     let mut namespace = value.clone();
@@ -260,14 +256,14 @@ async fn activation_preserves_pinned_provider_namespace_profiles_binding_and_cap
         .remove("routing-context");
     candidates.push(capabilities);
     for candidate in candidates {
-        assert_activation_refused(&f, &candidate, &provider).await;
+        assert_activation_blocks(&f, &candidate, &provider).await;
     }
     // A provider can also lose a capability without changing its declaration.
     let narrowed = CapabilitiesProvider(vec![
         ReviewContextCapability::HumanDisplay,
         ReviewContextCapability::ServiceStatus,
     ]);
-    assert_activation_refused(&f, &value, &narrowed).await;
+    assert_activation_blocks(&f, &value, &narrowed).await;
 }
 
 #[tokio::test]
@@ -283,5 +279,5 @@ async fn activation_preserves_pinned_clock_step_destination_queues() {
     changed["reviewPolicies"]["notice-review"]["clocks"] = json!([]);
     changed["clocks"] = json!({});
     let provider = CapabilitiesProvider(Vec::new());
-    assert_activation_refused(&f, &changed, &provider).await;
+    assert_activation_blocks(&f, &changed, &provider).await;
 }

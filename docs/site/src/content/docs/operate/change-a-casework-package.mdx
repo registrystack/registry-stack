@@ -17,7 +17,7 @@ tutorial_test:
 ---
 
 Use the running project from [Author a Casework policy](../../configure/casework/) to see
-whether a changed queue would strand open reviews.
+whether a changed queue would block open reviews.
 For a deployment, [stop every process serving the old package](../casework/#change-the-active-package)
 before you apply its replacement.
 
@@ -103,14 +103,15 @@ rstack casework plan --runtime-config "$next" --posture development
 {"changesPending": true, "planKind": "successor", "refusals": [], "appliesUnattended": false}
 ```
 
-A successor with no refusals strands no open review. It still needs a person:
+A successor with no refusals and no blocked open work lets every open review continue. It still needs a person:
 `unattendedReasons` names `casework.unattended.package-changed`, because Casework does not
-classify a change inside a package. A candidate that removed the `decisions`
-queue while a request still waited in it would be refused here with
-`casework.activation.stranded-work`.
+classify a change inside a package. If a candidate removed the `decisions`
+queue while a request still waited in it, `plan` would count that review as blocked,
+say why, and print the `apply` command that accepts it.
+See [Resolve blocked open work](../casework/#resolve-blocked-open-work).
 
 {/* Evidence: crates/registry-casework/src/activation.rs, plan_activation();
-    crates/registry-casework/src/pinned_work.rs, compare_pinned_work(). */}
+    crates/registry-casework/src/open_work.rs, blocked_groups(). */}
 
 ## Apply it
 
@@ -170,7 +171,7 @@ deployment stops the predecessor before apply and starts the successor straight 
 {/* Evidence: crates/registry-caseworkctl/src/project.rs, status();
     crates/registry-platform-activation/src/lib.rs, Activation;
     crates/registry-casework/src/service.rs, ready();
-    crates/registry-casework/src/runtime.rs, serve_from_path() and check_pinned_work(). */}
+    crates/registry-casework/src/runtime.rs, serve_from_path() and report_open_work(). */}
 
 ## Stop the run
 

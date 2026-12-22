@@ -716,6 +716,7 @@ fn published_audit_record(
         "redeliveryGeneration",
         "schemaVersionsApplied",
         "readerPolicyId",
+        "blockedBy",
     ] {
         if let Some(value) = raw.get(field) {
             published.insert(field.to_owned(), value.clone());

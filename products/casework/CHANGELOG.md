@@ -41,6 +41,41 @@
   effect at once. An approval is not carried to a request its own approver
   initiated on a stage that excludes the initiator: that review starts at
   the first stage.
+- Open reviews survive an upgrade, and work that cannot continue is blocked
+  one item at a time instead of refusing the deployment. `plan` replaces
+  `effects.pinnedWork` with `effects.openWork`: how much continues, and what is
+  blocked for each policy version, why, since when and what resolves it.
+  `doctor`, `apply` and startup warn about the same, and startup serves
+  everything else. A review blocked only because the runtime configuration in
+  use has no `contextProviders` entry for its provider has a warning of its
+  own, `casework.open-work.context-provider-unbound`.
+- BREAKING: `caseworkctl apply` replaces the `casework.activation.stranded-work`
+  refusal with `casework.activation.open-work-blocked`, given only when it
+  finds more blocked items than `--accept-blocked COUNT` allows (default `0`).
+  `plan` and the refusal print the full command.
+- `caseworkctl review-recovery cancel-review` cancels one blocked review with
+  the migration credential and a required `--operator-reference`. It refuses
+  a review that can continue, and one that only a missing `contextProviders`
+  entry blocks. The producer reads `cancelled`, also when it did not ask for
+  it. A producer whose issuer or subject changed cannot read it until its old
+  identity is back.
+- Claiming, deciding or asking on a blocked review answers
+  `409 review.blocked`. Update clients that list problem codes.
+- BREAKING: a policy digest covers only what the policy uses, so adding an
+  unrelated queue, team, access profile or `inbox` limit no longer changes it.
+  Every policy digest changes once with this release: update producers that
+  pin a policy version and digest. A review returned for changes before the
+  upgrade restarts at the first stage when it is resubmitted.
+- BREAKING: `policyClosure` is absent from the review task context of a settled
+  review whose stored policy this release cannot run.
+- Whether a person may act now is read from the active package. Which profiles
+  decide a stage and how many approvals it needs stay as accepted.
+- Changing the human principal claim blocks only open reviews. Settled reviews
+  no longer hold it back. After the change nobody reads the history of an
+  earlier review as its initiator, because a value of the new claim may name
+  another person: the read answers not found.
+- A completion for a destination that is no longer configured is held and
+  reported, and startup goes on.
 - Casework reads a BReg of another build when the review contract is the same.
   `source.version-mismatch` and `source.version-unavailable` now mean that
   Casework cannot read the BReg's metadata.

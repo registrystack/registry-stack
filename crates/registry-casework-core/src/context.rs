@@ -150,5 +150,8 @@ pub struct ReviewPolicyDependencies {
     pub context_provider: Option<ReviewContextProviderPolicy>,
     pub task_templates: Vec<crate::TaskTemplate>,
     pub trusted_producers: Vec<crate::ReviewProducerPolicy>,
-    pub inbox: crate::InboxPolicy,
+    /// Written only by the first stored form. Work list settings are current
+    /// configuration, so no reader takes them from here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inbox: Option<crate::InboxPolicy>,
 }

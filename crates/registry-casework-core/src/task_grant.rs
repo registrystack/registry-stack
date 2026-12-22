@@ -397,6 +397,15 @@ fn list_findings(findings: &mut Findings, pointer: &str, values: &[String], maxi
 }
 
 impl TaskTemplate {
+    /// This template as one review policy uses it. Naming the template for
+    /// another policy too does not change what this one reviewed.
+    #[must_use]
+    pub fn for_policy(&self, policy_id: &str) -> Self {
+        let mut template = self.clone();
+        template.review_policies.retain(|id| id == policy_id);
+        template
+    }
+
     pub fn check(&self, project: &CaseworkProject) -> Result<(), TaskGrantError> {
         if self.findings(project).is_empty() {
             Ok(())

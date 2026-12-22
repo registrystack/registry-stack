@@ -99,6 +99,7 @@ pub(crate) const MAXIMUM_BOUNDED_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 pub struct PostgresStore {
     pool: Pool,
     audit: Option<crate::CaseworkAudit>,
+    pub(crate) project: Option<std::sync::Arc<registry_casework_core::CaseworkProject>>,
     pub(crate) providers: std::sync::Arc<
         std::collections::BTreeMap<
             String,
@@ -318,6 +319,7 @@ impl PostgresStore {
         Ok(Self {
             pool,
             audit: None,
+            project: None,
             providers: Default::default(),
         })
     }
@@ -859,95 +861,14 @@ pub enum StoreError {
     Postgres(#[from] tokio_postgres::Error),
     #[error("Casework serialization failed")]
     Json(#[from] serde_json::Error),
-    /// A retained review policy still holds a member this release removed.
-    /// Releases up to 0.45.0 stored it; this one reads no such state.
-    #[error(
-        "a review stored by an earlier release holds `{member}`, which this release does not read; reviews stored by 0.45.0 or earlier are not readable after the upgrade, so start Casework on a new database"
-    )]
-    StoredByEarlierRelease { member: &'static str },
-}
-
-/// Read a retained review policy snapshot, naming the removed member when an
-/// earlier release stored it. Other malformed snapshots stay serialization
-/// failures.
-pub(crate) fn stored_policy(
-    snapshot: Value,
-) -> Result<registry_casework_core::ReviewPolicyClosure, StoreError> {
-    let holds_removed_member = snapshot
-        .pointer("/dependencies/accessProfiles")
-        .and_then(Value::as_array)
-        .is_some_and(|profiles| profiles.iter().any(|profile| profile.get("role").is_some()));
-    match serde_json::from_value(snapshot) {
-        Ok(policy) => Ok(policy),
-        Err(_) if holds_removed_member => Err(StoreError::StoredByEarlierRelease {
-            member: "accessProfiles[*].role",
-        }),
-        Err(error) => Err(StoreError::Json(error)),
-    }
-}
-
-/// Refuse a database that still holds a review stored by 0.45.0 or earlier in
-/// any lifecycle: decided reviews inside their result window and history read
-/// the same snapshots, so the upgrade needs a new database, not a drain.
-async fn refuse_reviews_stored_by_an_earlier_release(
-    tx: &tokio_postgres::Transaction<'_>,
-) -> Result<(), StoreError> {
-    let held: bool = tx
-        .query_one(
-            "SELECT EXISTS (SELECT 1 FROM casework_review_requests r,
-                jsonb_array_elements(CASE WHEN jsonb_typeof(r.policy_snapshot #> '{dependencies,accessProfiles}') = 'array'
-                    THEN r.policy_snapshot #> '{dependencies,accessProfiles}' ELSE '[]'::jsonb END) p
-              WHERE p ? 'role')",
-            &[],
-        )
-        .await?
-        .get(0);
-    if held {
-        return Err(StoreError::StoredByEarlierRelease {
-            member: "accessProfiles[*].role",
-        });
-    }
-    Ok(())
-}
-
-pub(crate) async fn pinned_work_inventory_in(
-    tx: &tokio_postgres::Transaction<'_>,
-) -> Result<crate::pinned_work::PinnedWorkInventory, StoreError> {
-    refuse_reviews_stored_by_an_earlier_release(tx).await?;
-    let rows=tx.query("SELECT policy_snapshot,producer_id,source_namespace,active_stage_index,count(*) FROM casework_review_requests WHERE lifecycle='reviewing' GROUP BY policy_snapshot,producer_id,source_namespace,active_stage_index",&[]).await?;
-    let retained_initiators=tx.query("SELECT policy_snapshot,producer_id,count(*) FROM casework_review_requests WHERE initiator_issuer IS NOT NULL AND initiator_subject IS NOT NULL GROUP BY policy_snapshot,producer_id",&[]).await?;
-    Ok(crate::pinned_work::PinnedWorkInventory {
-        reviews: rows
-            .into_iter()
-            .map(|row| {
-                Ok(crate::pinned_work::PinnedReviewGroup {
-                    policy: stored_policy(row.get(0))?,
-                    producer_id: row.get(1),
-                    source_namespace: row.get(2),
-                    active_stage_index: usize::try_from(row.get::<_, i32>(3))
-                        .map_err(|_| StoreError::Corrupt)?,
-                    reviews: u64::try_from(row.get::<_, i64>(4))
-                        .map_err(|_| StoreError::Corrupt)?,
-                })
-            })
-            .collect::<Result<Vec<_>, StoreError>>()?,
-        retained_initiators: retained_initiators
-            .into_iter()
-            .map(|row| {
-                Ok(crate::pinned_work::RetainedInitiatorGroup {
-                    policy: stored_policy(row.get(0))?,
-                    producer_id: row.get(1),
-                    reviews: u64::try_from(row.get::<_, i64>(2))
-                        .map_err(|_| StoreError::Corrupt)?,
-                })
-            })
-            .collect::<Result<Vec<_>, StoreError>>()?,
-    })
 }
 
 impl PostgresStore {
-    pub(crate) fn with_context_providers(
+    /// Bind the configuration this process serves. Every review action asks it
+    /// whether the review can continue.
+    pub(crate) fn with_current_configuration(
         mut self,
+        project: std::sync::Arc<registry_casework_core::CaseworkProject>,
         providers: std::sync::Arc<
             std::collections::BTreeMap<
                 String,
@@ -955,8 +876,19 @@ impl PostgresStore {
             >,
         >,
     ) -> Self {
+        self.project = Some(project);
         self.providers = providers;
         self
+    }
+
+    /// The configuration this process serves.
+    pub(crate) fn current_configuration(
+        &self,
+    ) -> Result<crate::open_work::CurrentConfiguration<'_>, StoreError> {
+        Ok(crate::open_work::CurrentConfiguration {
+            project: self.project.as_deref().ok_or(StoreError::Configuration)?,
+            providers: self.providers.values().map(AsRef::as_ref).collect(),
+        })
     }
 }
 

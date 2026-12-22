@@ -3,12 +3,14 @@ mod asks;
 mod inbox;
 mod maintenance;
 pub(crate) mod operator;
+mod recovery;
 mod source_answers;
 mod staffing;
 use asks::close_open_asks;
 use chrono::{DateTime, TimeDelta, Utc};
 use deadpool_postgres::GenericClient;
 use deadpool_postgres::Transaction;
+pub use recovery::{CancelBlockedReviewError, CancelledReview, REVIEW_RECOVERY_AUDIT_SCHEMA};
 use registry_casework_core::*;
 use registry_platform_authcommon::FailedCheck;
 use serde::{Deserialize, Serialize};
@@ -19,11 +21,19 @@ use thiserror::Error;
 use tokio_postgres::Row;
 use uuid::Uuid;
 
+use crate::open_work::{
+    describe_reasons, BlockReason, CurrentConfiguration, OpenReview, PolicyDocument, StoredPolicy,
+};
 use crate::{CaseworkService, PostgresStore, StoreError};
 
 const MAXIMUM_REVIEW_FEED_PAGE: usize = 100;
 const MAXIMUM_REVIEW_DRAFT_BYTES: usize = 16 * 1024;
 const REVIEW_RETENTION_BATCH_SIZE: i64 = 100;
+/// When a due clock is looked at again after its source did not answer.
+const SOURCE_CLOCK_RETRY: Duration = Duration::from_secs(30);
+/// When a due clock of a blocked review is looked at again. Only an operator
+/// ends a block, and each look is audited.
+const BLOCKED_CLOCK_RETRY: Duration = Duration::from_secs(300);
 
 /// Check between maintenance items so an admitted transaction and its audit
 /// can settle together. A manual pass has no host stop signal.
@@ -161,6 +171,11 @@ pub enum ReviewRuntimeError {
     SourceConcealed,
     #[error("the review resource was not found")]
     NotHeldByReader,
+    /// An open review that cannot continue under the current configuration,
+    /// with why. The caller learns that it is blocked and the operator's plan
+    /// says why.
+    #[error("the review is blocked: {0}")]
+    Blocked(String),
     #[error("the caller is not authorized for this review operation")]
     Forbidden(FailedCheck),
     #[error("the retained submission has different canonical content")]
@@ -307,10 +322,13 @@ struct ReviewRequestRecord {
     producer_id: String,
     producer_issuer: String,
     producer_subject: String,
+    source_namespace: String,
     subject: SubjectBinding,
     requester_reference: String,
     title: Option<String>,
-    policy: ReviewPolicyClosure,
+    policy: StoredPolicy,
+    /// Whether the producer submitted the context, so no source is read.
+    submitted: bool,
     submission_digest: ContentDigest,
     lifecycle: ReviewRequestLifecycle,
     active_stage: Option<u16>,
@@ -321,6 +339,64 @@ struct ReviewRequestRecord {
     initiator: Option<IssuerPrincipal>,
     result_constraints: Option<Value>,
     context: Option<registry_casework_core::ReviewContext>,
+}
+
+static SUBMITTED_CONTEXT: ReviewContextPolicy = ReviewContextPolicy::Submitted;
+
+impl ReviewRequestRecord {
+    /// The context policy to run. A submitted context needs no source, so it
+    /// stays readable when the rest of the stored policy is not.
+    fn context_policy(&self) -> Result<&ReviewContextPolicy, ReviewRuntimeError> {
+        match self.policy.closure() {
+            Ok(policy) => Ok(&policy.context),
+            Err(_) if self.submitted => Ok(&SUBMITTED_CONTEXT),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// The provider a source-backed review reads.
+    fn context_provider(&self) -> Option<&str> {
+        if self.submitted {
+            None
+        } else {
+            self.policy.document.context_provider()
+        }
+    }
+
+    /// Why this open review cannot continue under `configuration`. A settled
+    /// review has nothing left to continue.
+    fn block_reasons(
+        &self,
+        configuration: &CurrentConfiguration<'_>,
+    ) -> std::collections::BTreeSet<BlockReason> {
+        let Some(active_stage) = self
+            .active_stage
+            .filter(|_| self.lifecycle == ReviewRequestLifecycle::Reviewing)
+        else {
+            return std::collections::BTreeSet::new();
+        };
+        configuration.block_reasons(&OpenReview {
+            policy: &self.policy,
+            producer_id: &self.producer_id,
+            source_namespace: &self.source_namespace,
+            active_stage: usize::from(active_stage),
+            names_initiator: self.initiator.is_some(),
+        })
+    }
+
+    /// Refuse to move a blocked review. Call it once the caller may know the
+    /// review exists, and inside the transaction that moves it.
+    fn ensure_continues(
+        &self,
+        configuration: &CurrentConfiguration<'_>,
+    ) -> Result<(), ReviewRuntimeError> {
+        let reasons = self.block_reasons(configuration);
+        if reasons.is_empty() {
+            Ok(())
+        } else {
+            Err(ReviewRuntimeError::Blocked(describe_reasons(&reasons)))
+        }
+    }
 }
 
 /// What a current source must answer before Casework lists review work.
@@ -411,22 +487,53 @@ impl CaseworkService {
 
     fn review_display_profile<'a>(
         &'a self,
-        context: &ReviewContextPolicy,
+        record: &ReviewRequestRecord,
         selected: Option<&'a str>,
         delegated: bool,
     ) -> Option<&'a str> {
         if delegated {
             selected
         } else {
-            self.session_source_profile_for(context).or(selected)
+            record
+                .context_provider()
+                .and_then(|provider| self.session_source_profile(provider))
+                .or(selected)
         }
+    }
+
+    /// How long one source read may take.
+    fn page_deadline(&self) -> Duration {
+        Duration::from_millis(self.project.inbox.page_deadline_milliseconds)
+    }
+
+    /// The source contract a review's display fields can be read under now.
+    /// None when the review is not source-backed, when this release cannot
+    /// read its policy, or when its provider is no longer the one it was
+    /// accepted with. Lists leave such a review out rather than fail.
+    fn readable_source<'r>(
+        &self,
+        record: &'r ReviewRequestRecord,
+    ) -> Option<(&'r str, &'r registry_casework_core::ReviewContextContract)> {
+        let policy = record.policy.readable()?;
+        let ReviewContextPolicy::CurrentSource { provider, contract } = &policy.context else {
+            return None;
+        };
+        self.store
+            .current_configuration()
+            .ok()?
+            .context_provider_unchanged(policy, provider)
+            .then_some((provider.as_str(), contract))
     }
 
     fn refuse_pair_on_session_source(
         &self,
-        context: &ReviewContextPolicy,
+        record: &ReviewRequestRecord,
     ) -> Result<(), ReviewRuntimeError> {
-        if self.pending_source.is_some() && self.session_source_profile_for(context).is_some() {
+        if self.pending_source.is_some()
+            && record
+                .context_provider()
+                .is_some_and(|provider| self.session_source_profile(provider).is_some())
+        {
             return Err(ReviewRuntimeError::SourceHeaderNotAllowed);
         }
         Ok(())
@@ -887,10 +994,7 @@ impl CaseworkService {
                     .get(&task.request_id)
                     .ok_or(ReviewRuntimeError::Corrupt)?
                     .clone();
-                let source_backed = matches!(
-                    record.policy.context,
-                    registry_casework_core::ReviewContextPolicy::CurrentSource { .. }
-                );
+                let source_backed = !record.submitted;
                 if source_backed
                     && !source_reads.contains(&task.request_id)
                     && source_reads.len() == policy.maximum_source_reads
@@ -951,8 +1055,7 @@ impl CaseworkService {
                     Ok(observations
                         .display(
                             &record,
-                            self.session_source_profile_for(&record.policy.context)
-                                .or(source_profile_id),
+                            self.review_display_profile(&record, source_profile_id, false),
                             task.state != ReviewTaskState::Decided,
                             true,
                         )
@@ -1223,6 +1326,13 @@ impl CaseworkService {
         require_human_reviewer(actor)?;
         let initial_task = self.store.review_task(actor, task_id).await?;
         let record = self.store.review_request_for_task(task_id).await?;
+        let policy_closure = match record.policy.closure() {
+            Ok(policy) => Some(policy.clone()),
+            // A settled review is only shown, which needs no policy this
+            // release can run.
+            Err(_) if record.lifecycle != ReviewRequestLifecycle::Reviewing => None,
+            Err(error) => return Err(error),
+        };
         // Once the request has left review, a source that no longer calls the
         // subject reviewable still discloses it to the reviewer who recorded
         // this task's retained decision. An earlier stage's decision on a
@@ -1241,8 +1351,13 @@ impl CaseworkService {
                 snapshot: snapshot.clone(),
             },
             ReviewContext::CurrentSource { binding } => {
-                let ReviewContextPolicy::CurrentSource { provider, contract } =
-                    &record.policy.context
+                // Casework keeps no copy of a source's fields, and without the
+                // policy it cannot ask the source whether this reader may
+                // still see them.
+                let Some(policy) = &policy_closure else {
+                    return Err(ReviewRuntimeError::SourceConcealed);
+                };
+                let ReviewContextPolicy::CurrentSource { provider, contract } = &policy.context
                 else {
                     return Err(ReviewRuntimeError::Corrupt);
                 };
@@ -1255,45 +1370,36 @@ impl CaseworkService {
                     self.resolve_human_source_provider(provider, token).await?
                 };
                 let profile = self
-                    .review_display_profile(
-                        &record.policy.context,
-                        source_profile_id,
-                        delegated.is_some(),
-                    )
+                    .review_display_profile(&record, source_profile_id, delegated.is_some())
                     .ok_or(ReviewRuntimeError::SourceProfileRequired)?;
                 let identity = ReviewContextIdentity {
                     subject: record.subject.clone(),
                     contract: contract.clone(),
                 };
-                let view = tokio::time::timeout(
-                    Duration::from_millis(
-                        record.policy.dependencies.inbox.page_deadline_milliseconds,
-                    ),
-                    async {
-                        match delegated {
-                            Some(context) => {
-                                provider
-                                    .delegated_display(DelegatedDisplayRequest {
-                                        identity: &identity,
-                                        source_profile_id: profile,
-                                        credential: EphemeralCredential::new(token),
-                                        credential_context: context,
-                                    })
-                                    .await
-                            }
-                            None => {
-                                provider
-                                    .human_display(HumanDisplayRequest {
-                                        include_answers: true,
-                                        identity: &identity,
-                                        source_profile_id: profile,
-                                        credential: EphemeralCredential::new(token),
-                                    })
-                                    .await
-                            }
+                let view = tokio::time::timeout(self.page_deadline(), async {
+                    match delegated {
+                        Some(context) => {
+                            provider
+                                .delegated_display(DelegatedDisplayRequest {
+                                    identity: &identity,
+                                    source_profile_id: profile,
+                                    credential: EphemeralCredential::new(token),
+                                    credential_context: context,
+                                })
+                                .await
                         }
-                    },
-                )
+                        None => {
+                            provider
+                                .human_display(HumanDisplayRequest {
+                                    include_answers: true,
+                                    identity: &identity,
+                                    source_profile_id: profile,
+                                    credential: EphemeralCredential::new(token),
+                                })
+                                .await
+                        }
+                    }
+                })
                 .await
                 .map_err(|_| ReviewRuntimeError::SourceUnavailable)?
                 .map_err(map_review_context_source_error)?;
@@ -1303,10 +1409,9 @@ impl CaseworkService {
                 {
                     return Err(ReviewRuntimeError::NotFound);
                 }
-                record
-                    .policy
+                policy
                     .validate_display(&serde_json::to_value(&view.fields)?)
-                    .map_err(|error| invalid_provider_display(&record.policy, error))?;
+                    .map_err(|error| invalid_provider_display(policy, error))?;
                 if delegated.is_none() {
                     live_answers = view.answers;
                     additional_forms = view.additional_forms;
@@ -1347,8 +1452,8 @@ impl CaseworkService {
             subject: record.subject,
             requester_reference: record.requester_reference,
             title: record.title,
-            policy: policy_binding(&record.policy),
-            policy_closure: record.policy,
+            policy: record.policy.binding,
+            policy_closure,
             result_constraints: record.result_constraints,
             context,
             additional_forms,
@@ -1735,13 +1840,14 @@ impl CaseworkService {
         token: &str,
     ) -> Result<(), ReviewRuntimeError> {
         let record = self.store.review_request_for_task(task_id).await?;
-        if matches!(
-            record.policy.context,
-            ReviewContextPolicy::CurrentSource { .. }
-        ) {
+        if !record.submitted {
             self.store
                 .review_task_by_activity(actor, task_id, supervisory_assign, supervisory_assign)
                 .await?;
+            // The source of a blocked review may be gone, so the block is
+            // told before the source is asked. The action's own transaction
+            // asks again.
+            record.ensure_continues(&self.store.current_configuration()?)?;
         }
         ensure_review_result_retained(&record)?;
         self.preflight_review_record_source(&record, source_profile_id, token)
@@ -1760,14 +1866,14 @@ impl CaseworkService {
         let task = self.store.review_task(actor, task_id).await?;
         let record = self.store.review_request_for_task(task_id).await?;
         ensure_review_result_retained(&record)?;
-        if record.policy.context == ReviewContextPolicy::Submitted {
+        if record.submitted {
             return if source_profile_id.is_some() && self.pending_source.is_none() {
                 Err(ReviewRuntimeError::SourceProfileNotApplicable)
             } else {
                 Ok(())
             };
         }
-        self.refuse_pair_on_session_source(&record.policy.context)?;
+        self.refuse_pair_on_session_source(&record)?;
         if task.state == ReviewTaskState::Decided {
             Ok(())
         } else {
@@ -1802,14 +1908,14 @@ impl CaseworkService {
     ) -> Result<(), ReviewRuntimeError> {
         let record = self.store.review_request_record(request_id).await?;
         ensure_review_result_retained(&record)?;
-        if record.policy.context == ReviewContextPolicy::Submitted {
+        if record.submitted {
             return if source_profile_id.is_some() && self.pending_source.is_none() {
                 Err(ReviewRuntimeError::SourceProfileNotApplicable)
             } else {
                 Ok(())
             };
         }
-        self.refuse_pair_on_session_source(&record.policy.context)?;
+        self.refuse_pair_on_session_source(&record)?;
         if record.lifecycle != ReviewRequestLifecycle::Reviewing {
             Ok(())
         } else {
@@ -1887,7 +1993,7 @@ impl CaseworkService {
         requested_forms: &[&str],
     ) -> Result<(), ReviewRuntimeError> {
         let require_reviewable = disclosure == SourceDisclosure::Reviewable;
-        match &record.policy.context {
+        match record.context_policy()? {
             ReviewContextPolicy::Submitted => {
                 if source_profile_id.is_some() && self.pending_source.is_none() {
                     Err(ReviewRuntimeError::SourceProfileNotApplicable)
@@ -1905,10 +2011,7 @@ impl CaseworkService {
                     subject: record.subject.clone(),
                     contract: contract.clone(),
                 };
-                let deadline = tokio::time::Instant::now()
-                    + Duration::from_millis(
-                        record.policy.dependencies.inbox.page_deadline_milliseconds,
-                    );
+                let deadline = tokio::time::Instant::now() + self.page_deadline();
                 let view = tokio::time::timeout_at(
                     deadline,
                     provider.human_display(HumanDisplayRequest {
@@ -1924,10 +2027,10 @@ impl CaseworkService {
                 if view.identity != identity || (require_reviewable && !view.reviewable) {
                     return Err(ReviewRuntimeError::NotFound);
                 }
-                record
-                    .policy
+                let policy = record.policy.closure()?;
+                policy
                     .validate_display(&serde_json::to_value(&view.fields)?)
-                    .map_err(|error| invalid_provider_display(&record.policy, error))?;
+                    .map_err(|error| invalid_provider_display(policy, error))?;
                 let status = tokio::time::timeout_at(deadline, provider.service_status(&identity))
                     .await
                     .map_err(|_| ReviewRuntimeError::SourceUnavailable)?
@@ -1959,10 +2062,7 @@ impl CaseworkService {
         // source-backed ones. The exact single-task routes keep refusing a
         // source profile sent alone; the HTTP boundary removes a separate
         // source pair before a submitted-context route reads it.
-        if matches!(
-            record.policy.context,
-            registry_casework_core::ReviewContextPolicy::Submitted
-        ) {
+        if record.submitted {
             return Ok(());
         }
         self.preflight_review_disclosure(record, disclosure, source_profile_id, token)
@@ -2287,7 +2387,7 @@ impl PostgresStore {
         let mut items = rows
             .into_iter()
             .map(|row| {
-                let policy = crate::store::stored_policy(row.get(9))?;
+                let policy = PolicyDocument::new(row.get(9));
                 reviewer_task_from_row(&row, &policy, &actor.principal)
             })
             .collect::<Result<Vec<_>, _>>()?;
@@ -2359,7 +2459,7 @@ impl PostgresStore {
         let mut items = rows
             .into_iter()
             .map(|row| {
-                let policy = crate::store::stored_policy(row.get(9))?;
+                let policy = PolicyDocument::new(row.get(9));
                 reviewer_task_from_row(&row, &policy, &actor.principal)
             })
             .collect::<Result<Vec<_>, ReviewRuntimeError>>()?;
@@ -2413,7 +2513,7 @@ impl PostgresStore {
             .await?
             .into_iter()
             .map(|row| {
-                let policy = crate::store::stored_policy(row.get(7))?;
+                let policy = PolicyDocument::new(row.get(7));
                 Ok(OwnReviewDecision {
                     task_id: row.get(0),
                     request_id: row.get(1),
@@ -2464,7 +2564,9 @@ impl PostgresStore {
                 ],
             )
             .await?;
-        let shortfalls = review_task_staffing_shortfalls(&client, task_ids).await?;
+        let shortfalls =
+            review_task_staffing_shortfalls(&client, &self.current_configuration()?, task_ids)
+                .await?;
         rows.into_iter()
             .map(|row| {
                 Ok(SupervisoryReviewTask {
@@ -2550,14 +2652,13 @@ impl PostgresStore {
             )
             .await?
             .ok_or(ReviewRuntimeError::NotFound)?;
-        let policy = crate::store::stored_policy(row.get(9))?;
+        let policy = PolicyDocument::new(row.get(9));
         let stage_index =
             u16::try_from(row.get::<_, i32>(2)).map_err(|_| ReviewRuntimeError::Corrupt)?;
         if !supervisory
-            && policy
-                .stages
-                .get(usize::from(stage_index))
-                .is_none_or(|stage| !stage.deciding_profiles.contains(&actor.profile_id))
+            && !policy
+                .deciding_profiles(stage_index)
+                .contains(&actor.profile_id)
         {
             return Err(ReviewRuntimeError::NotFound);
         }
@@ -2585,7 +2686,9 @@ impl PostgresStore {
                 )?);
             }
         }
-        let shortfalls = review_task_staffing_shortfalls(&client, &[task_id]).await?;
+        let shortfalls =
+            review_task_staffing_shortfalls(&client, &self.current_configuration()?, &[task_id])
+                .await?;
         current_staffing_diagnostic(
             &mut task,
             shortfalls.get(&task_id).copied().unwrap_or(false),
@@ -2668,8 +2771,23 @@ impl PostgresStore {
         let absences = active_review_absences(&transaction, &owner, now).await?;
         let cover = resolve_absence_cover(&owner, now, &absences)
             .map_err(|_| ReviewRuntimeError::Corrupt)?;
+        // Nobody can act on a blocked review, so its assignment waits with it.
+        if !record
+            .block_reasons(&self.current_configuration()?)
+            .is_empty()
+        {
+            transaction
+                .execute(
+                    "UPDATE casework_review_tasks SET updated_at=$2 WHERE task_id=$1",
+                    &[&task_id, &now],
+                )
+                .await?;
+            audit.commit(transaction).await?.settle(client).await?;
+            return Ok(0);
+        }
         let stage = record
             .policy
+            .closure()?
             .stages
             .get(usize::from(stage_index))
             .ok_or(ReviewRuntimeError::Corrupt)?;
@@ -2830,6 +2948,29 @@ impl PostgresStore {
         load_request_by_id(&client, request_id, false).await
     }
 
+    /// The frozen policy of an open review that can continue, or none when the
+    /// review is blocked.
+    pub(crate) async fn continuing_review_policy(
+        &self,
+        transaction: &Transaction<'_>,
+        request_id: Uuid,
+    ) -> Result<Option<ReviewPolicyClosure>, StoreError> {
+        let record = load_request_by_id(transaction, request_id, false)
+            .await
+            .map_err(|error| match error {
+                ReviewRuntimeError::Store(error) => error,
+                _ => StoreError::Corrupt,
+            })?;
+        if record
+            .block_reasons(&self.current_configuration()?)
+            .is_empty()
+        {
+            Ok(record.policy.readable().cloned())
+        } else {
+            Ok(None)
+        }
+    }
+
     async fn review_task_membership_kinds(
         &self,
         task_id: Uuid,
@@ -2847,31 +2988,12 @@ impl PostgresStore {
             .ok_or(ReviewRuntimeError::NotFound)?;
         let stage_index =
             usize::try_from(row.get::<_, i32>(0)).map_err(|_| ReviewRuntimeError::Corrupt)?;
-        let policy = crate::store::stored_policy(row.get(1))?;
-        let stage = policy
-            .stages
-            .get(stage_index)
-            .ok_or(ReviewRuntimeError::Corrupt)?;
-        let kinds = policy
-            .dependencies
-            .access_profiles
-            .iter()
-            .filter(|profile| stage.deciding_profiles.contains(&profile.id))
-            .filter_map(|profile| match profile.acts_as {
-                CaseworkActsAs::Staff => Some("staff".to_owned()),
-                CaseworkActsAs::Supervisor => Some("supervisor".to_owned()),
-                CaseworkActsAs::Administrator
-                | CaseworkActsAs::Requester
-                | CaseworkActsAs::Operator
-                | CaseworkActsAs::Recovery => None,
-            })
-            .collect::<std::collections::BTreeSet<_>>()
-            .into_iter()
-            .collect::<Vec<_>>();
-        if kinds.is_empty() {
-            return Err(ReviewRuntimeError::Corrupt);
-        }
-        Ok(kinds)
+        let stage_index = u16::try_from(stage_index).map_err(|_| ReviewRuntimeError::Corrupt)?;
+        // Which profiles may decide is frozen. What such a profile acts as is
+        // read from the current configuration, as at sign-in.
+        Ok(self
+            .current_configuration()?
+            .membership_kinds(&PolicyDocument::new(row.get(1)).deciding_profiles(stage_index)))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3401,7 +3523,7 @@ impl PostgresStore {
                     active_stage_index,revision,created_at,updated_at,terminal_at,
                     result_available_until,accountability_retained_until,title)
                  VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,
-                        $19,$20,$21,$22,$23,'reviewing',$25,1,$24,$24,NULL,NULL,NULL,$26)",
+                        $19,$20,$21,$22,$23,'reviewing',$25,1,$24,$24,NULL,NULL,NULL,$26,$27)",
                 &[
                     &request_id,
                     &producer.id,
@@ -3442,6 +3564,7 @@ impl PostgresStore {
         let tasks = insert_stage_tasks(
             &transaction,
             &self.providers,
+            self.current_configuration()?.page_deadline(),
             request_id,
             &policy,
             initial_stage,
@@ -3892,8 +4015,10 @@ impl PostgresStore {
         if record.active_stage != Some(stage_index) {
             return Err(ReviewRuntimeError::NotFound);
         }
+        record.ensure_continues(&self.current_configuration()?)?;
         let stage = record
             .policy
+            .closure()?
             .stages
             .get(usize::from(stage_index))
             .ok_or(ReviewRuntimeError::Corrupt)?;
@@ -3938,12 +4063,16 @@ impl PostgresStore {
         let held_by_caller = state == "claimed"
             && row.get::<_, Option<String>>(4).as_deref() == Some(actor.principal.issuer.as_str())
             && row.get::<_, Option<String>>(5).as_deref() == Some(actor.principal.subject.as_str());
-        let staffing_diagnostic = review_task_staffing_shortfalls(&transaction, &[task_id])
-            .await?
-            .get(&task_id)
-            .copied()
-            .ok_or(ReviewRuntimeError::Corrupt)?
-            .then_some("insufficient-distinct-approvers");
+        let staffing_diagnostic = review_task_staffing_shortfalls(
+            &transaction,
+            &self.current_configuration()?,
+            &[task_id],
+        )
+        .await?
+        .get(&task_id)
+        .copied()
+        .ok_or(ReviewRuntimeError::Corrupt)?
+        .then_some("insufficient-distinct-approvers");
         if state == "open" || held_by_caller {
             // A retried claim by the current holder under a fresh idempotency
             // key (a client that lost its first response) is still a real
@@ -4168,8 +4297,10 @@ impl PostgresStore {
         {
             return Err(ReviewRuntimeError::RevisionConflict);
         }
+        record.ensure_continues(&self.current_configuration()?)?;
         let stage = record
             .policy
+            .closure()?
             .stages
             .get(usize::from(stage_index))
             .ok_or(ReviewRuntimeError::Corrupt)?;
@@ -4243,12 +4374,16 @@ impl PostgresStore {
         let staffing_diagnostic = if !eligible {
             Some("no-cover-available")
         } else {
-            review_task_staffing_shortfalls(&transaction, &[task_id])
-                .await?
-                .get(&task_id)
-                .copied()
-                .ok_or(ReviewRuntimeError::Corrupt)?
-                .then_some("insufficient-distinct-approvers")
+            review_task_staffing_shortfalls(
+                &transaction,
+                &self.current_configuration()?,
+                &[task_id],
+            )
+            .await?
+            .get(&task_id)
+            .copied()
+            .ok_or(ReviewRuntimeError::Corrupt)?
+            .then_some("insufficient-distinct-approvers")
         };
         let next_revision = expected_revision + 1;
         transaction
@@ -4643,6 +4778,12 @@ impl PostgresStore {
             }
             Some(RequesterReader::Initiator(producers)) => {
                 ensure_review_initiator_access(&record, producers, actor)?;
+                if !self
+                    .current_configuration()?
+                    .initiator_claim_unchanged(&record.policy, &record.producer_id)
+                {
+                    return Err(ReviewRuntimeError::NotFound);
+                }
             }
             None => ensure_review_reviewer_access(&client, &record, actor, None, false).await?,
         }
@@ -4752,8 +4893,12 @@ impl PostgresStore {
         if record.lifecycle != ReviewRequestLifecycle::Reviewing || active_stage_index == 0 {
             return Ok(());
         }
-        let active_stage = record
-            .policy
+        // The earlier reasons help someone decide, which nobody can do under a
+        // policy this release cannot run.
+        let Some(policy) = record.policy.readable() else {
+            return Ok(());
+        };
+        let active_stage = policy
             .stages
             .get(usize::from(active_stage_index))
             .ok_or(ReviewRuntimeError::Corrupt)?;
@@ -4936,7 +5081,7 @@ impl PostgresStore {
             .ok_or(ReviewRuntimeError::NotFound)?;
         let decision: String = row.get(7);
         let outcome: Option<String> = row.get(12);
-        let policy = crate::store::stored_policy(row.get(13))?;
+        let policy = PolicyDocument::new(row.get(13));
         let decision_receipt = if decision == "approve" || outcome.is_some() {
             Some(review_decision_receipt(
                 &policy,
@@ -5115,7 +5260,7 @@ impl PostgresStore {
         let row = transaction
             .query_opt(
                 "SELECT t.request_id,t.stage_index,t.stage_id,t.queue_id,t.state,
-                        t.holder_issuer,t.holder_subject,t.revision,r.lifecycle,r.policy_snapshot
+                        t.holder_issuer,t.holder_subject,t.revision,r.lifecycle
                  FROM casework_review_tasks t
                  JOIN casework_review_requests r ON r.request_id=t.request_id
                  WHERE t.task_id=$1 FOR UPDATE OF r,t",
@@ -5151,13 +5296,8 @@ impl PostgresStore {
         {
             return Err(ReviewRuntimeError::TaskNotHeld);
         }
-        let policy = crate::store::stored_policy(row.get(9))?;
         let stage_index =
             u16::try_from(row.get::<_, i32>(1)).map_err(|_| ReviewRuntimeError::Corrupt)?;
-        let stage = policy
-            .stages
-            .get(usize::from(stage_index))
-            .ok_or(ReviewRuntimeError::Corrupt)?;
         transaction
             .execute(
                 "UPDATE casework_review_tasks
@@ -5188,7 +5328,7 @@ impl PostgresStore {
             stage_id: row.get(2),
             queue: row.get(3),
             revision: expected_revision + 1,
-            eligible_profiles: stage.deciding_profiles.clone(),
+            eligible_profiles: record.policy.document.deciding_profiles(stage_index),
             held_by_caller: false,
             state: ReviewTaskState::Open,
             staffing_diagnostic: staffing_diagnostic_from_row(&metadata)?,
@@ -5310,8 +5450,10 @@ impl PostgresStore {
         }
         let stage_index =
             u16::try_from(task_row.get::<_, i32>(0)).map_err(|_| ReviewRuntimeError::Corrupt)?;
-        let stage = record
-            .policy
+        let configuration = self.current_configuration()?;
+        record.ensure_continues(&configuration)?;
+        let policy = record.policy.closure()?;
+        let stage = policy
             .stages
             .get(usize::from(stage_index))
             .ok_or(ReviewRuntimeError::Corrupt)?;
@@ -5366,7 +5508,7 @@ impl PostgresStore {
             request_id,
             record.initiator.clone(),
             record.result_constraints.clone(),
-            &record.policy,
+            policy,
         )
         .map_err(|_| ReviewRuntimeError::Corrupt)?;
         progress.active_stage = record.active_stage.ok_or(ReviewRuntimeError::Corrupt)?;
@@ -5381,9 +5523,8 @@ impl PostgresStore {
             profile_id: actor.profile_id.clone(),
             decision: decision_kind,
         };
-        let transition =
-            record_review_decision(&record.policy, &mut progress, &task, decision.clone())
-                .map_err(map_review_decision_error)?;
+        let transition = record_review_decision(policy, &mut progress, &task, decision.clone())
+            .map_err(map_review_decision_error)?;
         let (decision_name, outcome, result, reason, public_reason) =
             decision_columns(&decision.decision);
         let decision_id = Uuid::new_v4();
@@ -5427,10 +5568,8 @@ impl PostgresStore {
             .transpose()
             .map_err(|_| ReviewRuntimeError::Invalid)?
             .map(|bytes| ContentDigest::for_bytes(&bytes).to_string());
-        let accountability_until = now
-            + TimeDelta::days(i64::from(
-                record.policy.retention.accountability_retention_days,
-            ));
+        let accountability_until =
+            now + TimeDelta::days(i64::from(policy.retention.accountability_retention_days));
         let accountability_event_id = Uuid::new_v4();
         transaction
             .execute(
@@ -5491,8 +5630,9 @@ impl PostgresStore {
                 let tasks = insert_stage_tasks(
                     &transaction,
                     &self.providers,
+                    configuration.page_deadline(),
                     request_id,
-                    &record.policy,
+                    policy,
                     next_stage,
                     now,
                 )
@@ -5501,7 +5641,7 @@ impl PostgresStore {
                     &transaction,
                     request_id,
                     &record.subject,
-                    &record.policy.clocks,
+                    &policy.clocks,
                     &tasks,
                     now,
                 )
@@ -5610,6 +5750,7 @@ impl PostgresStore {
 async fn insert_stage_tasks(
     tx: &Transaction<'_>,
     providers: &std::collections::BTreeMap<String, std::sync::Arc<dyn ReviewContextProvider>>,
+    page_deadline: Duration,
     request_id: Uuid,
     policy: &ReviewPolicyClosure,
     stage_index: u16,
@@ -5669,13 +5810,11 @@ async fn insert_stage_tasks(
                         purpose: "review-task-routing".to_owned(),
                         fields: fields.clone(),
                     };
-                    let observed = tokio::time::timeout(
-                        Duration::from_millis(policy.dependencies.inbox.page_deadline_milliseconds),
-                        provider.routing_context(&expected),
-                    )
-                    .await
-                    .map_err(|_| ReviewRuntimeError::SourceUnavailable)?
-                    .map_err(map_review_source_error)?;
+                    let observed =
+                        tokio::time::timeout(page_deadline, provider.routing_context(&expected))
+                            .await
+                            .map_err(|_| ReviewRuntimeError::SourceUnavailable)?
+                            .map_err(map_review_source_error)?;
                     observed.check(&expected).map_err(map_review_source_error)?;
                     if !observed.reviewable {
                         return Err(ReviewRuntimeError::Forbidden(FailedCheck::SourceAuthority));
@@ -6032,12 +6171,15 @@ async fn settle_review(
         .await?;
     let result_id = Uuid::new_v4();
     let event_id = Uuid::new_v4();
-    let available_until =
-        now + TimeDelta::days(i64::from(record.policy.retention.terminal_retention_days));
-    let accountability_until = now
-        + TimeDelta::days(i64::from(
-            record.policy.retention.accountability_retention_days,
-        ));
+    // Read from the stored document, so a review whose policy this release
+    // cannot run still settles when it is cancelled.
+    let (terminal_days, accountability_days) = record
+        .policy
+        .document
+        .retention_days()
+        .ok_or(ReviewRuntimeError::Corrupt)?;
+    let available_until = now + TimeDelta::days(i64::from(terminal_days));
+    let accountability_until = now + TimeDelta::days(i64::from(accountability_days));
     let retained_until = available_until;
     let status_name = result_status_name(status);
     transaction
@@ -6169,7 +6311,7 @@ async fn settle_review(
         result_id,
         request_id: record.request_id,
         subject: record.subject.clone(),
-        policy: policy_binding(&record.policy),
+        policy: record.policy.binding.clone(),
         submission_digest: record.submission_digest.clone(),
         status,
         outcome,
@@ -6247,8 +6389,15 @@ fn request_query(predicate: &str) -> String {
 
 fn request_from_row(row: &Row) -> Result<ReviewRequestRecord, ReviewRuntimeError> {
     let lifecycle = parse_lifecycle(&row.get::<_, String>(10))?;
-    let policy = crate::store::stored_policy(row.get(8))?;
-    policy.verify().map_err(|_| ReviewRuntimeError::Corrupt)?;
+    let policy = StoredPolicy::read(
+        PolicyBinding {
+            id: row.get("policy_id"),
+            version: row.get("policy_version"),
+            digest: ContentDigest::parse(&row.get::<_, String>("policy_digest"))
+                .map_err(|_| ReviewRuntimeError::Corrupt)?,
+        },
+        row.get(8),
+    );
     let result_available_until = row.get::<_, Option<DateTime<Utc>>>(14);
     let result_erased_at = row.get::<_, Option<DateTime<Utc>>>(20);
     let context_strategy = row.get::<_, String>(18);
@@ -6277,6 +6426,8 @@ fn request_from_row(row: &Row) -> Result<ReviewRequestRecord, ReviewRuntimeError
         producer_id: row.get(1),
         producer_issuer: row.get(21),
         producer_subject: row.get(22),
+        source_namespace: row.get("source_namespace"),
+        submitted: context_strategy == "submitted",
         subject: SubjectBinding {
             source: row.get(2),
             subject_type: row.get(3),
@@ -6445,15 +6596,11 @@ fn task_marker(
 
 fn reviewer_task_from_row(
     row: &Row,
-    policy: &ReviewPolicyClosure,
+    policy: &PolicyDocument,
     caller: &IssuerPrincipal,
 ) -> Result<ReviewTask, ReviewRuntimeError> {
     let stage_index =
         u16::try_from(row.get::<_, i32>(2)).map_err(|_| ReviewRuntimeError::Corrupt)?;
-    let stage = policy
-        .stages
-        .get(usize::from(stage_index))
-        .ok_or(ReviewRuntimeError::Corrupt)?;
     let state = review_task_state(&row.get::<_, String>(5), row.get(6), row.get(7))?;
     Ok(ReviewTask {
         subject: SubjectBinding {
@@ -6475,7 +6622,7 @@ fn reviewer_task_from_row(
         stage_id: row.get(3),
         queue: row.get(4),
         revision: row.get(8),
-        eligible_profiles: stage.deciding_profiles.clone(),
+        eligible_profiles: policy.deciding_profiles(stage_index),
         held_by_caller: review_task_held_by(&state, caller),
         state,
         staffing_diagnostic: staffing_diagnostic_from_row(row)?,
@@ -6509,7 +6656,7 @@ fn result_from_row(
         result_id: row.get(0),
         request_id: record.request_id,
         subject: record.subject.clone(),
-        policy: policy_binding(&record.policy),
+        policy: record.policy.binding.clone(),
         submission_digest: record.submission_digest.clone(),
         status: parse_result_status(&row.get::<_, String>(1))?,
         outcome: row.get(2),
@@ -6755,33 +6902,35 @@ fn accepted(record: &ReviewRequestRecord) -> ReviewRequestAccepted {
     ReviewRequestAccepted {
         request_id: record.request_id,
         subject: record.subject.clone(),
-        policy: policy_binding(&record.policy),
+        policy: record.policy.binding.clone(),
         submission_digest: record.submission_digest.clone(),
     }
 }
 
 fn request_view(record: &ReviewRequestRecord, include_progress: bool) -> ReviewRequestView {
-    let active_stage = record
-        .active_stage
-        .and_then(|index| record.policy.stages.get(usize::from(index)));
+    let document = &record.policy.document;
     ReviewRequestView {
         request_id: record.request_id,
         subject: record.subject.clone(),
-        policy: policy_binding(&record.policy),
+        policy: record.policy.binding.clone(),
         submission_digest: record.submission_digest.clone(),
         requester_reference: record.requester_reference.clone(),
         lifecycle: record.lifecycle,
-        active_stage: active_stage.map(|stage| stage.id.clone()),
-        progress_code: (include_progress && record.lifecycle == ReviewRequestLifecycle::Reviewing)
-            .then(|| active_stage.and_then(|stage| stage.public_progress_code.clone()))
-            .flatten(),
+        active_stage: record
+            .active_stage
+            .and_then(|index| document.stage_id(index))
+            .map(str::to_owned),
+        progress_code: record
+            .active_stage
+            .filter(|_| include_progress && record.lifecycle == ReviewRequestLifecycle::Reviewing)
+            .and_then(|index| document.progress_code(index)),
         created_at: record.created_at,
         updated_at: record.updated_at,
     }
 }
 
 fn review_decision_receipt(
-    policy: &ReviewPolicyClosure,
+    policy: &PolicyDocument,
     decision: &str,
     outcome: Option<String>,
     decided_at: DateTime<Utc>,
@@ -6795,13 +6944,11 @@ fn review_decision_receipt(
     };
     let outcome = outcome.ok_or(ReviewRuntimeError::Corrupt)?;
     let outcome_label = policy
-        .outcomes
-        .iter()
-        .find(|configured| configured.id == outcome)
-        .map(|configured| configured.label.clone())
+        .outcome_label(&outcome)
+        .map(str::to_owned)
         .ok_or(ReviewRuntimeError::Corrupt)?;
     Ok(ReviewDecisionReceipt {
-        policy: policy_binding(policy),
+        policy: policy.binding().ok_or(ReviewRuntimeError::Corrupt)?,
         decision,
         outcome,
         outcome_label: Some(outcome_label),
@@ -7072,14 +7219,7 @@ async fn ensure_review_reviewer_access(
     task_id: Option<Uuid>,
     lock_membership: bool,
 ) -> Result<(), ReviewRuntimeError> {
-    let eligible_stages = record
-        .policy
-        .stages
-        .iter()
-        .enumerate()
-        .filter(|(_, stage)| stage.deciding_profiles.contains(&actor.profile_id))
-        .map(|(index, _)| i32::try_from(index).map_err(|_| ReviewRuntimeError::Corrupt))
-        .collect::<Result<Vec<_>, _>>()?;
+    let eligible_stages = record.policy.document.stages_decided_by(&actor.profile_id);
     ensure_review_stage_queue_access(
         client,
         record.request_id,
@@ -7363,7 +7503,8 @@ impl CaseworkService {
             .review_request_for_task(task_id)
             .await
             .map_err(review_service_error)?;
-        match (&record.policy.context, record.context.as_ref()) {
+        let context = record.context_policy().map_err(review_service_error)?;
+        match (context, record.context.as_ref()) {
             (ReviewContextPolicy::Submitted, Some(ReviewContext::Submitted { snapshot })) => fields
                 .iter()
                 .map(|field| {
@@ -7390,9 +7531,7 @@ impl CaseworkService {
                         contract: contract.clone(),
                     };
                     let observed = tokio::time::timeout(
-                        Duration::from_millis(
-                            record.policy.dependencies.inbox.page_deadline_milliseconds,
-                        ),
+                        self.page_deadline(),
                         provider.service_status(&expected),
                     )
                     .await
@@ -7413,14 +7552,12 @@ impl CaseworkService {
                     request_id: record.request_id,
                     task_id,
                     task_revision: revision,
-                    policy: policy_binding(&record.policy),
+                    policy: record.policy.binding.clone(),
                     purpose: "task-grant-recheck".to_owned(),
                     fields: fields.to_vec(),
                 };
                 let observed = tokio::time::timeout(
-                    Duration::from_millis(
-                        record.policy.dependencies.inbox.page_deadline_milliseconds,
-                    ),
+                    self.page_deadline(),
                     provider.task_grant_context(&expected),
                 )
                 .await
@@ -7489,21 +7626,23 @@ fn invalid_provider_display(
     ReviewRuntimeError::SourceInvalid
 }
 
-// Derive the notice from current Directory and pinned stage authority. This
-// set query returns only booleans, never the people used to calculate them.
+// Derive the notice from the current Directory, what each access profile acts
+// as today, and the frozen stage rules. This set query returns only booleans, never the people used to calculate them.
 async fn review_task_staffing_shortfalls(
     client: &impl GenericClient,
+    configuration: &CurrentConfiguration<'_>,
     task_ids: &[Uuid],
 ) -> Result<std::collections::BTreeMap<Uuid, bool>, ReviewRuntimeError> {
+    let (profiles, kinds) = configuration.reviewer_profiles();
     let rows = client.query(
         "SELECT t.task_id, t.state IN ('open','claimed') AND (
             SELECT count(*) FROM (
                 SELECT m.issuer,m.subject FROM casework_queue_service q
                 JOIN casework_memberships m ON m.team_id=q.team_id
                 WHERE q.queue_id=t.queue_id
-                  AND EXISTS(SELECT 1 FROM jsonb_array_elements(r.policy_snapshot->'dependencies'->'accessProfiles') p
-                    WHERE (s.stage->'decidingProfiles') ? (p->>'id')
-                      AND p->>'actsAs'=m.membership_kind)
+                  AND EXISTS(SELECT 1 FROM unnest($2::text[],$3::text[]) AS p(id,membership_kind)
+                    WHERE (s.stage->'decidingProfiles') ? p.id
+                      AND p.membership_kind=m.membership_kind)
                   AND (NOT COALESCE((s.stage->>'excludeInitiator')::boolean,false)
                     OR r.initiator_issuer IS NULL
                     OR (m.issuer,m.subject)<>(r.initiator_issuer,r.initiator_subject))
@@ -7525,7 +7664,7 @@ async fn review_task_staffing_shortfalls(
         FROM casework_review_tasks t JOIN casework_review_requests r ON r.request_id=t.request_id
         CROSS JOIN LATERAL (SELECT r.policy_snapshot->'stages'->t.stage_index AS stage) s
         WHERE t.task_id=ANY($1)",
-        &[&task_ids]).await?;
+        &[&task_ids,&profiles,&kinds]).await?;
     Ok(rows
         .into_iter()
         .map(|row| (row.get(0), row.get(1)))

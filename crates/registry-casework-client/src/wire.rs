@@ -1188,8 +1188,9 @@ struct GovernedTemplateShape {
 
 #[derive(Deserialize)]
 struct GovernedDependenciesShape {
-    #[serde(rename = "inbox")]
-    _inbox: ResponseObject<GovernedInboxShape>,
+    // Policies frozen since the second closure form do not carry it.
+    #[serde(rename = "inbox", default)]
+    _inbox: Option<ResponseObject<GovernedInboxShape>>,
     #[serde(rename = "contextProvider", deserialize_with = "required_nullable")]
     _context_provider: Option<ResponseObject<registry_casework_core::ReviewContextProviderPolicy>>,
     #[serde(rename = "clocks")]
@@ -1305,7 +1306,8 @@ pub(crate) struct ReviewTaskContextWire {
     #[serde(default)]
     title: Option<String>,
     policy: ResponseObject<PolicyBindingWire>,
-    policy_closure: GovernedClosure,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    policy_closure: Option<GovernedClosure>,
     #[serde(default)]
     result_constraints: Option<Value>,
     context: ReviewTaskContextDataWire,

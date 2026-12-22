@@ -11,9 +11,11 @@
 //! the row's `retained_until` as its expiry. A lapsed lease and a failed
 //! attempt are retried alike, because every wake-up carries the terminal
 //! event's id as its idempotency key and holds no review content. A row the
-//! claim cannot take, such as one whose destination this runtime no longer
-//! configures, is set aside without a send so it never stalls the rows
-//! behind it.
+//! claim cannot take is set aside without a send so it never stalls the rows
+//! behind it. A row whose destination this runtime does not configure is
+//! blocked: neither the claim nor the lease sweep selects it, so it stays as
+//! it is until the destination is configured again or review retention
+//! erases it.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -120,6 +122,16 @@ const DELIVERY_FAILED: &str = "delivery_failed";
 /// The failure class of a row whose destination this runtime does not
 /// configure.
 const DESTINATION_UNCONFIGURED: &str = "destination_unconfigured";
+
+/// Set, for one transaction, to the destinations this runtime configures as a
+/// JSON array of their ids.
+const CONFIGURED_DESTINATIONS_SETTING: &str = "casework.completion_destinations";
+
+/// Selects the rows whose destination this runtime configures. A transaction
+/// that did not name its destinations selects none.
+const DESTINATION_CONFIGURED: &str =
+    "NULLIF(current_setting('casework.completion_destinations', true), '')::jsonb \
+     ? state.destination_id";
 
 /// The failure class of a row the claim could not read as a delivery.
 const DELIVERY_UNREADABLE: &str = "delivery_unreadable";
@@ -231,12 +243,12 @@ fn dispatch_sql() -> DispatchSql {
                       terminal.request_id, terminal.result_id, terminal.completed_at",
             joins: "JOIN {schema}.casework_review_terminal_events AS terminal \
                     ON terminal.event_id = state.event_id",
-            predicate: "TRUE",
+            predicate: DESTINATION_CONFIGURED,
         },
         lapsed: SelectSql {
             columns: "state.destination_id, state.retained_until",
             joins: "",
-            predicate: "TRUE",
+            predicate: DESTINATION_CONFIGURED,
         },
         expiry: None,
         // Casework commits a redelivery with its review idempotency receipt.
@@ -305,11 +317,18 @@ impl DispatchStore for CompletionStore {
             .query_one("SELECT current_schema()", &[])
             .await?
             .try_get(0)?;
-        if schema.as_deref() == Some(self.schema.as_str()) {
-            Ok(())
-        } else {
-            Err(DispatchError::Unavailable)
+        if schema.as_deref() != Some(self.schema.as_str()) {
+            return Err(DispatchError::Unavailable);
         }
+        let configured = serde_json::to_string(&self.targets.keys().collect::<Vec<_>>())
+            .map_err(|_| DispatchError::Unavailable)?;
+        transaction
+            .execute(
+                "SELECT set_config($1,$2,true)",
+                &[&CONFIGURED_DESTINATIONS_SETTING, &configured],
+            )
+            .await?;
+        Ok(())
     }
 
     fn decode_claim(

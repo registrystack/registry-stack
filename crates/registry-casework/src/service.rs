@@ -151,10 +151,12 @@ impl CaseworkService {
                 }
             }
         }
+        let project = Arc::new(project);
         Ok(Self {
-            store: store.with_context_providers(Arc::new(registered.clone())),
+            store: store
+                .with_current_configuration(Arc::clone(&project), Arc::new(registered.clone())),
             providers: Arc::new(registered),
-            project: Arc::new(project),
+            project,
             task_authority: None,
             completion_destinations: Arc::default(),
             source_admitted: false,

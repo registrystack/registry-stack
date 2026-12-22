@@ -8,7 +8,7 @@ mod clocks;
 mod config;
 mod http;
 mod metrics;
-mod pinned_work;
+mod open_work;
 pub mod problem;
 mod review;
 mod runtime;
@@ -28,7 +28,7 @@ pub use http::*;
 #[cfg(feature = "postgres-test")]
 #[doc(hidden)]
 pub use metrics::scrape_for_test;
-pub use pinned_work::*;
+pub use open_work::*;
 pub use review::*;
 pub use runtime::*;
 pub use service::*;

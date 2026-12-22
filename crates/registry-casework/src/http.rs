@@ -2321,6 +2321,7 @@ pub enum HttpError {
     ReviewAskNotOpen,
     ReviewAskProducerUnsupported,
     ReviewAskTaskInactive,
+    ReviewBlocked,
     ReviewDistinctApproverRequired,
     ReviewInitiatorExcluded,
     ReviewInitiatorRequired,
@@ -2413,6 +2414,10 @@ impl From<ReviewRuntimeError> for HttpError {
             ReviewRuntimeError::ReviewAskNotOpen => Self::ReviewAskNotOpen,
             ReviewRuntimeError::ReviewAskProducerUnsupported => Self::ReviewAskProducerUnsupported,
             ReviewRuntimeError::ReviewAskTaskInactive => Self::ReviewAskTaskInactive,
+            ReviewRuntimeError::Blocked(reason) => {
+                tracing::info!(reason, "refused an action on a blocked Casework review");
+                Self::ReviewBlocked
+            }
             ReviewRuntimeError::DistinctApproverRequired => Self::ReviewDistinctApproverRequired,
             ReviewRuntimeError::InitiatorExcluded => Self::ReviewInitiatorExcluded,
             ReviewRuntimeError::InitiatorRequired => Self::ReviewInitiatorRequired,
@@ -2531,6 +2536,7 @@ impl HttpError {
             | Self::ReviewAskNotOpen
             | Self::ReviewAskProducerUnsupported
             | Self::ReviewAskTaskInactive
+            | Self::ReviewBlocked
             | Self::ReviewResultExpired
             | Self::ReviewSubmissionConflict
             | Self::ReviewTaskNotHeld
@@ -2618,6 +2624,7 @@ impl HttpError {
             Self::ReviewAskNotOpen => ProblemCode::ReviewAskNotOpen,
             Self::ReviewAskProducerUnsupported => ProblemCode::ReviewAskProducerUnsupported,
             Self::ReviewAskTaskInactive => ProblemCode::ReviewAskTaskInactive,
+            Self::ReviewBlocked => ProblemCode::ReviewBlocked,
             Self::ReviewDistinctApproverRequired => ProblemCode::ReviewDistinctApproverRequired,
             Self::ReviewInitiatorExcluded => ProblemCode::ReviewInitiatorExcluded,
             Self::ReviewInitiatorRequired => ProblemCode::ReviewInitiatorRequired,
@@ -3964,6 +3971,7 @@ mod tests {
             HttpError::ReviewAskNotOpen,
             HttpError::ReviewAskProducerUnsupported,
             HttpError::ReviewAskTaskInactive,
+            HttpError::ReviewBlocked,
             HttpError::ReviewDistinctApproverRequired,
             HttpError::ReviewInitiatorExcluded,
             HttpError::ReviewInitiatorRequired,
