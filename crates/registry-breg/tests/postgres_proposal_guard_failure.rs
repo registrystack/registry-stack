@@ -3299,6 +3299,112 @@ async fn an_operator_cancels_a_blocked_v060_submission() {
     fixture.finish().await;
 }
 
+/// The owner of a stored v0.60.0 submission that activation blocked goes on
+/// with Rebase: it opens a draft under the current rules, which Submit freezes
+/// in a form this release evaluates. The old submission stays as it was.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_owner_rebases_a_blocked_v060_submission_and_submits_it_again() {
+    let fixture = client_http::ClientFixture::start(
+        registry(&["name", "status", "capacity", "jurisdiction"]),
+        claims(),
+    )
+    .await;
+    let base = fixture.http.base_url.trim_end_matches('/').to_owned();
+    let (own, _) = draft(&fixture, "open", 10, "rebase-owner").await;
+    let owner = owner_reference(&fixture, own.id()).await;
+    restore_v060(&fixture, V060_SUBMISSIONS[0], &owner).await;
+    let id: String = fixture
+        .database
+        .admin
+        .query_one(
+            "UPDATE registry_internal.registry_proposal_state
+                SET blocked_reason='package-changed',
+                    blocked_detail='evaluation-contract-retired'
+              WHERE state='submitted' RETURNING proposal_id::text",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let submissions = || async {
+        fixture
+            .database
+            .admin
+            .query(
+                "SELECT to_jsonb(s) FROM registry_internal.registry_proposal_submissions s
+                  WHERE s.proposal_id=$1::text::uuid ORDER BY s.submission_version",
+                &[&id],
+            )
+            .await
+            .unwrap()
+            .iter()
+            .map(|row| row.get::<_, Value>(0))
+            .collect::<Vec<_>>()
+    };
+    let before = submissions().await;
+    assert_eq!(before.len(), 1);
+    assert!(before[0]["snapshot"].get("evaluationContract").is_none());
+
+    let path = format!("/v1/proposals/{id}");
+    let (status, blocked) = get_json(&base, &path).await;
+    assert_eq!(status, 200, "{blocked}");
+    assert_eq!(blocked["blockedReason"], "package-changed", "{blocked}");
+    assert_eq!(blocked["applicationStatus"]["recovery"], "rebase");
+    assert_eq!(
+        blocked["links"]["rebase"]["availability"]["available"],
+        json!(true),
+        "{blocked}"
+    );
+
+    let (status, rebased) = raw_command(
+        &fixture,
+        &blocked,
+        "rebase",
+        &json!({"input": blocked["input"]}),
+        "v060-rebase",
+    )
+    .await;
+    assert_eq!(status, 200, "{rebased}");
+    assert_eq!(rebased["state"], "draft", "{rebased}");
+    assert_eq!(rebased["submissionVersion"], 2, "{rebased}");
+    assert_eq!(rebased["input"], blocked["input"], "{rebased}");
+    assert_eq!(
+        rebased["actionRevision"],
+        json!(fixture.registry.actions().actions[0].definition_revision)
+    );
+    assert!(rebased.get("blockedReason").is_none(), "{rebased}");
+    for name in ["edit", "submit"] {
+        assert_eq!(
+            rebased["links"][name]["availability"]["available"],
+            json!(true),
+            "{name}: {rebased}"
+        );
+    }
+
+    let (status, submitted) =
+        raw_command(&fixture, &rebased, "submit", &json!({}), "v060-resubmit").await;
+    assert_eq!(status, 200, "{submitted}");
+    assert_eq!(submitted["state"], "submitted", "{submitted}");
+    assert_eq!(submitted["submissionVersion"], 2, "{submitted}");
+    assert_eq!(
+        submitted["links"]["apply"]["availability"]["available"],
+        json!(true),
+        "this release can evaluate the new submission: {submitted}"
+    );
+    let after = submissions().await;
+    assert_eq!(after.len(), 2);
+    assert_eq!(after[0], before[0], "the old submission is unchanged");
+    assert_eq!(
+        after[1]["snapshot"]["evaluationContract"],
+        json!(registry_breg::proposal_workflow::CURRENT_EVALUATION_CONTRACT)
+    );
+    let (status, old) = get_json(&base, &format!("{path}/submissions/1")).await;
+    assert_eq!(status, 200, "the old submission stays readable: {old}");
+    assert_eq!(old["current"], json!(false), "{old}");
+    assert_eq!(old["effectDigest"], blocked["effectDigest"], "{old}");
+    fixture.finish().await;
+}
+
 /// Reading a retired submission needs the same authority over its target as
 /// reading any other.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
