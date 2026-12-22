@@ -214,7 +214,35 @@ const BREG_REFERENCES: &[N] = &[
     N {
         scope: Scope::BregAction,
         ..N::global(
-            "actions/*/commitGuards/evidence/*/requires/*/equalsFromInput",
+            "actions/*/commitGuards/evidence/*/when/**/equals/input",
+            "BReg action input",
+        )
+    },
+    N {
+        scope: Scope::BregAction,
+        ..N::global(
+            "actions/*/commitGuards/evidence/*/when/**/atLeast/input",
+            "BReg action input",
+        )
+    },
+    N {
+        scope: Scope::BregAction,
+        ..N::global(
+            "actions/*/commitGuards/evidence/*/when/**/atMost/input",
+            "BReg action input",
+        )
+    },
+    N {
+        scope: Scope::BregAction,
+        ..N::global(
+            "actions/*/commitGuards/evidence/*/when/**/lessThan/input",
+            "BReg action input",
+        )
+    },
+    N {
+        scope: Scope::BregAction,
+        ..N::global(
+            "actions/*/commitGuards/evidence/*/when/**/greaterThan/input",
             "BReg action input",
         )
     },
