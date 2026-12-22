@@ -280,6 +280,7 @@ impl MutationTransaction {
                 claims,
                 &target_authority,
                 &normalized_input,
+                None,
                 &BTreeMap::new(),
                 &binding,
                 &reserved_creates,
@@ -605,11 +606,12 @@ impl MutationTransaction {
         )?;
         validate_action_claims(action, claims, Operation::Invoke)?;
         let trusted_now = input.correlation.request_instant();
-        let normalized_input = validate_action_input_with_constraints(
+        let normalized_input = validate_action_input(action, input.input)?;
+        let input_refusal = check_action_input_rules(
             &***client,
             registry,
             action,
-            input.input,
+            &normalized_input,
             trusted_now,
             super::action_profile_discloses_derived_rules(
                 registry,
@@ -617,7 +619,8 @@ impl MutationTransaction {
                 claims.access_profile(),
             ),
         )
-        .await?;
+        .await
+        .err();
         validate_precondition_set(action, &input.preconditions)?;
         let attachments = input.attachments;
         validate_action_attachments(action, &attachments)?;
@@ -655,8 +658,11 @@ impl MutationTransaction {
         let staging_pool = if claims.locks_membership() {
             Some(pool)
         } else {
-            self.stage_action_attachments(client, claims, &attachments, deadline)
-                .await?;
+            // A refused input writes no file, and a replay needs none.
+            if input_refusal.is_none() {
+                self.stage_action_attachments(client, claims, &attachments, deadline)
+                    .await?;
+            }
             None
         };
         let mut candidate = None;
@@ -671,6 +677,7 @@ impl MutationTransaction {
                     claims,
                     target_authority,
                     &normalized_input,
+                    input_refusal.as_ref(),
                     &input.preconditions,
                     &binding,
                     &reserved_creates,
@@ -1494,6 +1501,7 @@ impl MutationTransaction {
                     &claims,
                     &target_authority,
                     &normalized_input,
+                    None,
                     &preconditions,
                     &binding,
                     &reserved_creates,
@@ -1711,6 +1719,7 @@ impl MutationTransaction {
         claims: &ActionClaimContext,
         target_authority: &BTreeMap<String, Vec<RowBoundaryContext>>,
         input_values: &ActionInputs,
+        input_refusal: Option<&MutationError>,
         preconditions: &BTreeMap<String, String>,
         binding: &crate::idempotency::ResolvedIdempotencyBinding,
         reserved_creates: &BTreeMap<String, Uuid>,
@@ -1819,6 +1828,9 @@ impl MutationTransaction {
                 .map_err(|_| MutationError::CommitUnresolved)?;
             check_current_action_grant(claims)?;
             return Ok(ImmediateActionExecutionOutcome::Applied(outcome));
+        }
+        if let Some(refusal) = input_refusal {
+            return Err(refusal.clone());
         }
         let mut locked_timer_targets = if let Some(timer) = timer_authority {
             let mut locked = self
@@ -3555,15 +3567,37 @@ async fn validate_action_input_with_constraints(
     disclose_derived_rules: bool,
 ) -> Result<ActionInputs, MutationError> {
     let input = validate_action_input(action, input)?;
-    super::check_action_input_constraints(client, action, &input).await?;
-    super::check_action_input_field_rules(
-        action,
+    check_action_input_rules(
+        client,
         registry,
+        action,
         &input,
         trusted_now,
         disclose_derived_rules,
-    )?;
+    )
+    .await?;
     Ok(input)
+}
+
+/// The checks that depend on the database or on today's date. An exact retry
+/// can fail one its first request passed, so a caller's request answers with
+/// this refusal only once its receipt was looked up and is absent.
+async fn check_action_input_rules(
+    client: &(impl tokio_postgres::GenericClient + Sync),
+    registry: &CompiledRegistry,
+    action: &CompiledAction,
+    input: &ActionInputs,
+    trusted_now: time::OffsetDateTime,
+    disclose_derived_rules: bool,
+) -> Result<(), MutationError> {
+    super::check_action_input_constraints(client, action, input).await?;
+    super::check_action_input_field_rules(
+        action,
+        registry,
+        input,
+        trusted_now,
+        disclose_derived_rules,
+    )
 }
 
 fn validate_action_input(
@@ -4648,28 +4682,21 @@ impl MutationTransaction {
         )?;
         validate_action_claims(action, claims, Operation::Invoke)?;
         let trusted_now = input.correlation.request_instant();
-        let normalized = if intent == ActionIntent::LookupReceipt {
-            // The key and digest bind the inputs of the first call, which met
-            // the field rules then. A rule on today's date may no longer hold,
-            // and must not hide an effect that happened.
-            let normalized = validate_action_input(action, input.input)?;
-            super::check_action_input_constraints(&***client, action, &normalized).await?;
-            normalized
-        } else {
-            validate_action_input_with_constraints(
-                &***client,
+        let normalized = validate_action_input(action, input.input)?;
+        let input_refusal = check_action_input_rules(
+            &***client,
+            registry,
+            action,
+            &normalized,
+            trusted_now,
+            super::action_profile_discloses_derived_rules(
                 registry,
                 action,
-                input.input,
-                trusted_now,
-                super::action_profile_discloses_derived_rules(
-                    registry,
-                    action,
-                    claims.access_profile(),
-                ),
-            )
-            .await?
-        };
+                claims.access_profile(),
+            ),
+        )
+        .await
+        .err();
         validate_precondition_set(action, &input.preconditions)?;
         // Both Evidence Actions and prepared receipt lookups exclude files.
         if !input.attachments.is_empty() || !action.attachments.is_empty() {
@@ -4755,6 +4782,9 @@ impl MutationTransaction {
         if intent == ActionIntent::LookupReceipt {
             // Absence at this instant never authorizes a first execution.
             return Err(MutationError::Conflict);
+        }
+        if let Some(refusal) = input_refusal {
+            return Err(refusal);
         }
         let reserved_creates = reserve_action_create_ids(action)?;
         // Commit Evidence governs the write. Only Evidence available to the
@@ -4897,6 +4927,7 @@ impl MutationTransaction {
                     claims,
                     target_authority,
                     &prepared.inputs,
+                    None,
                     &prepared.preconditions,
                     &prepared.binding,
                     &prepared.reserved_creates,
