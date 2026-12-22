@@ -4324,3 +4324,38 @@ async fn a_move_and_a_write_naming_the_unit_finish_whichever_locks_it_first() {
 
     fixture.finish().await;
 }
+
+#[tokio::test]
+async fn a_boundary_over_one_field_names_its_refusal_when_a_move_overtakes_the_write() {
+    let registry = compile_value(org_within_project());
+    let admin = claims_for("admin-user", "org:admin");
+    let fixture =
+        client_http::ClientFixture::start_with_pool(registry, admin.clone(), 4, |m| m).await;
+    let mut router = registry_breg::api::router(fixture.service());
+    let units = seed_units(&mut router, &admin).await;
+    let case = create_case(&mut router, &admin, "overtaken", &units.a).await;
+    let write = prepare_patch(
+        &mut router,
+        &claims_for("alice", "case:write"),
+        "case-editor",
+        &format!("cases/{case}"),
+        "caseUnit",
+        json!(units.a1),
+    )
+    .await;
+    let before = stored(&fixture, "case-record", &case).await;
+
+    let held = Held::open(&fixture).await;
+    lock_record(&held.client, &fixture, "case-record", &case).await;
+    set_parent(&held.client, &fixture, &units.a1, &units.b).await;
+    let write = write.send(&router);
+    wait_for_waiter(&fixture, held.pid).await;
+    held.end("COMMIT").await;
+
+    let refused = answer(write).await;
+    assert_eq!(stored(&fixture, "case-record", &case).await, before);
+    assert_eq!(refused.status, StatusCode::FORBIDDEN, "{}", refused.body);
+    assert_eq!(refused.body["code"], "write.outside-boundary");
+
+    fixture.finish().await;
+}
