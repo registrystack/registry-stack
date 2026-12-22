@@ -66,6 +66,27 @@ enum Setup {
     Cancelled,
 }
 
+/// The reason Get serves in this state: every block names one, and nothing
+/// else does.
+fn blocked_reason(setup: Setup) -> Option<&'static str> {
+    match setup {
+        Setup::BlockedDraft | Setup::Activated("resubmit") => Some("package-changed"),
+        Setup::Decided("cancelled" | "superseded") => Some("review-ended"),
+        Setup::Refused(reason) => Some(reason),
+        Setup::AutomaticStopped(error, stored) => stored.or(Some(error)),
+        Setup::Draft
+        | Setup::Unreviewed
+        | Setup::Pending
+        | Setup::Retrying
+        | Setup::Failed
+        | Setup::Decided(_)
+        | Setup::Expired
+        | Setup::Activated(_)
+        | Setup::Applied
+        | Setup::Cancelled => None,
+    }
+}
+
 #[rustfmt::skip]
 const TABLE: [(&str, Setup, &str, [Cell; 11]); 26] = [
     // row, setup, served status
@@ -295,7 +316,9 @@ async fn reach(
         Setup::Pending | Setup::Activated(_) => {}
         Setup::Retrying => set(fixture, "UPDATE registry_internal.registry_proposal_review_submissions SET last_error_code='token-unavailable' WHERE proposal_id=$1", id).await,
         Setup::Failed => set(fixture, "UPDATE registry_internal.registry_proposal_review_submissions SET state='failed' WHERE proposal_id=$1", id).await,
-        Setup::Decided(outcome @ ("approved" | "rejected" | "changes-requested")) => {
+        Setup::Decided(
+            outcome @ ("approved" | "rejected" | "changes-requested" | "cancelled" | "superseded"),
+        ) => {
             record_review_decision(fixture, &review, &accepted, outcome).await;
         }
         Setup::Decided(outcome) => {
@@ -419,7 +442,7 @@ fn request(
 async fn check_cell(
     base_url: &str,
     id: uuid::Uuid,
-    (row, status, cells): (&str, &str, &[Cell; 11]),
+    (row, setup, status, cells): (&str, Setup, &str, &[Cell; 11]),
     column: usize,
     differences: &mut Vec<String>,
 ) {
@@ -429,6 +452,9 @@ async fn check_cell(
     let mut differ = |what: String| differences.push(format!("{row} x {command}: {what}"));
     if document["status"] != status {
         differ(format!("status {} instead of {status}", document["status"]));
+    }
+    if document["blockedReason"].as_str() != blocked_reason(setup) {
+        differ(format!("blockedReason {}", document["blockedReason"]));
     }
     let availability = &link(&document, command)["availability"];
     let advertised = match availability["available"].as_bool() {
@@ -500,14 +526,14 @@ async fn prepare(
 }
 
 async fn walk(base_url: &str, row: usize, proposals: &[uuid::Uuid]) -> Vec<String> {
-    let (name, _, status, cells) = &TABLE[row];
+    let (name, setup, status, cells) = &TABLE[row];
     let mut differences = Vec::new();
     let base_url = base_url.trim_end_matches('/');
     for (column, id) in proposals.iter().enumerate() {
         check_cell(
             base_url,
             *id,
-            (name, status, cells),
+            (name, *setup, status, cells),
             column,
             &mut differences,
         )

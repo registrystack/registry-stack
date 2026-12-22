@@ -117,19 +117,19 @@
           "outgoingTransitions": 6,
           "statuses": [
             {
-              "condition": "The submission package is blocked; Review is pending or retrying with an open ask; Review ended without a usable approval; or, after approval or when Review is not required, application is not manual and is blocked without recovery retry.",
+              "condition": "The submission is blocked; Review is pending or retrying with an open ask; Review ended without a usable approval; or, after approval or when Review is not required, application is not manual and is blocked without recovery retry.",
               "status": "awaiting-party"
             },
             {
-              "condition": "The submission package is not blocked, Review is pending or retrying, and no ask is open.",
+              "condition": "The submission is not blocked, Review is pending or retrying, and no ask is open.",
               "status": "in-review"
             },
             {
-              "condition": "Review is approved and neither the submission package nor application needs action by the party.",
+              "condition": "Review is approved and neither the submission nor the application needs action by the party.",
               "status": "approved"
             },
             {
-              "condition": "Review is not required and neither the submission package nor application needs action by the party.",
+              "condition": "Review is not required and neither the submission nor the application needs action by the party.",
               "status": "processing"
             }
           ],
@@ -140,15 +140,15 @@
               "turn": "party"
             },
             {
-              "condition": "The submission package is blocked; Review is pending or retrying with an open ask; Review ended without a usable approval; or, after approval or when Review is not required, application is not manual and is blocked without recovery retry.",
+              "condition": "The submission is blocked; Review is pending or retrying with an open ask; Review ended without a usable approval; or, after approval or when Review is not required, application is not manual and is blocked without recovery retry.",
               "turn": "party"
             },
             {
-              "condition": "The submission package is not blocked, no office message is unread by the party, and either Review is pending or being retried without an open ask, or, after approval or when Review is not required, application is manual or is blocked with recovery retry.",
+              "condition": "The submission is not blocked, no office message is unread by the party, and either Review is pending or being retried without an open ask, or, after approval or when Review is not required, application is manual or is blocked with recovery retry.",
               "turn": "official"
             },
             {
-              "condition": "The submission package is not blocked, no office message is unread by the party, Review is approved or not required, and application is neither manual nor blocked, including queued, running, or unreported application status.",
+              "condition": "The submission is not blocked, no office message is unread by the party, Review is approved or not required, and application is neither manual nor blocked, including queued, running, or unreported application status.",
               "turn": "nobody"
             }
           ],

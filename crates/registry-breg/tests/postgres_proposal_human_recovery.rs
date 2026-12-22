@@ -362,6 +362,16 @@ async fn automatic_retry_requires_human_and_preserves_the_exact_job_and_budget()
             assert_eq!(observed["applicationStatus"]["recovery"], "correct-input");
             assert_eq!(observed["turn"], "party");
         }
+        // A queued job is not blocked, even while it names its last outage.
+        assert_eq!(
+            observed["blockedReason"],
+            match label {
+                "already-queued" => Value::Null,
+                "exhausted-refusal" => json!("attempts-exhausted"),
+                _ => json!("application-refused"),
+            },
+            "{label}"
+        );
         assert_eq!(
             observed["links"]["retry"]["availability"]["available"], false,
             "{label} became retryable"
@@ -463,6 +473,7 @@ async fn assert_human_retry(
         send(&fixture.http, Method::GET, &path, Value::Null, None, None).await;
     assert_eq!(status, StatusCode::OK, "{observed}");
     assert_eq!(observed["turn"], "official", "{code}");
+    assert_eq!(observed["blockedReason"], "dependency-outage", "{code}");
     assert_eq!(
         observed["applicationStatus"],
         json!({
@@ -651,6 +662,7 @@ async fn assert_blocked_for_good(
     let (status, observed, current) =
         send(&fixture.http, Method::GET, &path, Value::Null, None, None).await;
     assert_eq!(status, StatusCode::OK, "{observed}");
+    assert_eq!(observed["blockedReason"], code, "{observed}");
     assert_eq!(
         observed["applicationStatus"]["recovery"], recovery,
         "{observed}"

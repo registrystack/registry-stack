@@ -199,6 +199,29 @@ At runtime, follow promoted links and refetch after every transition:
 - Unique conflicts on manual Apply return `409 mutation.conflict` (`recovery: revise`). Stale target revisions, failed commit guards (`412 action.guard-failed` when the caller can read the guard field, otherwise `412 precondition.failed`), and changed Evidence selectors block with `recovery: rebase`.
 - Read historical submission versions at `GET /v1/proposals/{id}/submissions/{version}` (`410 proposal.submission-expired` once neither result nor receipt remains). Settle followed Proposals from BReg submission reads, never from Casework directly.
 
+### Blocked Proposals
+
+An open Proposal that cannot go on by itself stays open and names why in `blockedReason`.
+`turn` says who acts next, whatever the reason.
+BReg may add reasons, so treat one you do not know as blocked, never as a decision.
+
+| `blockedReason` | Who acts next | What they do |
+| --- | --- | --- |
+| `package-changed` | Requester | Rebase and Submit again, or Cancel. See [below](#package-activation-blocks-and-apply-authority) |
+| `review-ended` | Requester | Revise and Submit again to open a new Review, or Cancel. The review authority closed the Review without a decision, and BReg had not asked it to |
+| `application-rebase` | Requester | Rebase and Submit again. A target Record moved, or a commit guard or Evidence rule failed |
+| `application-refused`, `attempts-exhausted` | Requester | Correct the input with Revise, then Submit again |
+| `target-outside-party`, `transfer-refused` | Requester | Cancel. The change leaves the party it acts for |
+| `dependency-outage`, `evidence-not-accepted`, `identifier-exhausted`, `lease-expired` | Staff | Fix the cause, then run `retry` with a grant for it. The approval stands |
+
+The requester is told by a `proposal.blocked` event when an activation or an ended Review blocks the Proposal.
+`applicationStatus` still describes the application alone, so it reads `awaiting-review` after `review-ended`.
+An attempt that BReg will repeat by itself is not blocked and has no `blockedReason`.
+
+{/* Evidence: crates/registry-breg/src/mutation/proposal.rs public_blocked_reason, automatic_application_recovery, blocked_application_status, record_review_change;
+    crates/registry-breg/tests/support/proposal_walk.rs every_command_answers_what_its_link_says_in_every_state;
+    crates/registry-breg/tests/support/review_go_live.rs a_review_its_authority_ended_unasked_blocks_the_proposal_until_a_new_submission. */}
+
 ### When the review authority refuses the hand-off
 
 When the provider permanently refuses a submission, Proposal Get, List (while `submitted`), and per-version submission reads include `handoffRefusal.code` from a closed four-value allowlist: `review.initiator-required`, `review.initiator-excluded`, `review.policy-mismatch`, or `review.refused`.
