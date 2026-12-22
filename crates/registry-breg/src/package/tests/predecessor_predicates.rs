@@ -55,11 +55,6 @@ fn a_v060_seal_reads_every_retired_condition_as_the_successor_compiles_it() {
     let expected = &current.entities()["permit"];
     assert_eq!(permit.constraints, expected.constraints);
     assert_eq!(permit.disclosure_conditions, expected.disclosure_conditions);
-    assert_eq!(permit.hooks, expected.hooks);
-    assert_eq!(
-        permit.timers["activate"].when,
-        expected.timers["activate"].when
-    );
     assert_eq!(
         archived.entities["inspection"].constraints,
         current.entities()["inspection"].constraints
@@ -76,19 +71,83 @@ fn a_v060_seal_reads_every_retired_condition_as_the_successor_compiles_it() {
             .iter()
             .find(|candidate| candidate.id == action.id)
             .unwrap();
-        for guard in &action.requires {
-            assert!(
-                expected.requires.contains(guard),
-                "{}: {guard:?} is not among {:?}",
-                action.id,
-                expected.requires
-            );
+        assert_eq!(action.requires, expected.requires, "{}", action.id);
+        assert_eq!(
+            action.commit_evidence, expected.commit_evidence,
+            "{}",
+            action.id
+        );
+        for (archived, expected) in serde_json::to_value(action)
+            .unwrap()
+            .as_object()
+            .unwrap()
+            .iter()
+            .zip(serde_json::to_value(expected).unwrap().as_object().unwrap())
+        {
+            if archived.0 != "definitionRevision" {
+                assert_eq!(archived, expected, "{}", action.id);
+            }
         }
-        assert_eq!(action.requires.len(), expected.requires.len());
-        assert_eq!(action.commit_evidence, expected.commit_evidence);
         guards += action.requires.len();
     }
     assert_eq!(guards, 12);
+}
+
+/// The upgraded database keeps the constraints and indexes v0.60.0 created, and
+/// the schema fingerprint covers their names and text.
+#[test]
+fn the_successor_declares_each_v060_constraint_and_index_word_for_word() {
+    let sealed = fs::read_to_string(fixture("package/database/ddl.sql")).unwrap();
+    let current = successor();
+    let kept = sealed
+        .lines()
+        .filter(|line| {
+            line.starts_with("CREATE INDEX")
+                || line.starts_with("CREATE UNIQUE INDEX")
+                || (line.starts_with("ALTER TABLE registry_data.")
+                    && line.contains(" ADD CONSTRAINT "))
+        })
+        .map(|line| line.trim_end_matches(';'))
+        .collect::<Vec<_>>();
+    assert!(kept.iter().filter(|line| line.contains(" WHERE ")).count() >= 4);
+    for statement in kept {
+        assert!(
+            current
+                .ddl()
+                .statements
+                .iter()
+                .any(|declared| declared.sql.trim_end_matches(';') == statement),
+            "the successor no longer declares: {statement}"
+        );
+    }
+}
+
+/// Spelling a condition in the current grammar is not a change of the registry,
+/// whatever the order in which the author lists the tests of a former map.
+#[test]
+fn the_rewritten_project_changes_no_constraint_guard_hook_or_timer() {
+    let predecessor = load_predecessor_package(&fixture("package"), &PRODUCTION)
+        .expect("the v0.60.0 package loads as a predecessor");
+    let changes = compiled_registry_change_set_from_baseline(
+        predecessor.migration_baseline(),
+        &successor(),
+        predecessor.package_digest(),
+    );
+    let reported = changes
+        .changes
+        .iter()
+        .map(|change| format!("{:?} {:?}", change.code, change.target))
+        .collect::<Vec<_>>();
+    // A definition digest covers the population, and a population is written
+    // as a predicate from v0.61.0, so every dataset's digest changes once.
+    assert!(
+        changes.changes.iter().all(|change| matches!(
+            change.code,
+            CompiledRegistryChangeCode::IndexAdded
+                | CompiledRegistryChangeCode::StatisticalDatasetChanged
+        )),
+        "{reported:#?}"
+    );
 }
 
 #[test]
@@ -121,5 +180,5 @@ fn a_project_that_writes_the_retired_conditions_is_still_refused() {
     assert!(failure
         .diagnostics()
         .iter()
-        .any(|diagnostic| diagnostic.code == "config.removed-key"));
+        .any(|diagnostic| diagnostic.code == "config.invalid-type"));
 }

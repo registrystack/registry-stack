@@ -12,12 +12,16 @@
 //! Every function leaves a value it does not recognize as it is, and the typed
 //! decode that follows refuses it.
 
-use std::collections::{BTreeMap, BTreeSet};
+#[cfg(feature = "runtime")]
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 
 use registry_platform_predicate::PredicateExpr;
 use serde_json::{json, Map, Value};
 
+#[cfg(feature = "runtime")]
 use crate::contract::{RegistryModule, RegistryProject};
+#[cfg(feature = "runtime")]
 use crate::logical_names::default_api_name;
 
 type Members = Map<String, Value>;
@@ -51,8 +55,111 @@ pub(crate) fn rewrite_sources(document: &mut Value) -> bool {
     rewritten
 }
 
+/// The members of each condition in one sealed module document as v0.60.x
+/// serialized them, by the pointer of the object that holds them. A module lock
+/// covers that serialization, its unset members included, so this reads the
+/// document before [`rewrite_sources`] does.
+#[cfg(feature = "tooling")]
+pub(crate) fn sealed_conditions(document: &Value) -> BTreeMap<String, Value> {
+    let mut sealed = BTreeMap::new();
+    for collection in ["recordTypes", "extendRecordTypes"] {
+        for (record_type, pointer) in entries(document, "", collection) {
+            for member in ["constraints", "disclosureConditions", "timers"] {
+                for (holder, pointer) in entries(record_type, &pointer, member) {
+                    if let Some(when) = holder.get("when") {
+                        sealed.insert(pointer, json!({ "when": when }));
+                    }
+                }
+            }
+            for (hook, pointer) in entries(record_type, &pointer, "hooks") {
+                if let Some(when) = hook.get("when") {
+                    sealed.insert(pointer, json!({ "when": sealed_hook_condition(when) }));
+                }
+            }
+        }
+    }
+    for (action, pointer) in entries(document, "", "actions") {
+        let Some(guards) = action.get("commitGuards") else {
+            continue;
+        };
+        let pointer = format!("{pointer}/commitGuards");
+        for (guard, pointer) in entries(guards, &pointer, "targets") {
+            sealed.insert(pointer, sealed_guard(guard));
+        }
+        for (guard, pointer) in entries(guards, &pointer, "evidence") {
+            let requires = guard.get("requires").cloned().unwrap_or_else(|| json!([]));
+            sealed.insert(pointer, json!({ "requires": requires }));
+        }
+    }
+    sealed
+}
+
+/// Put the conditions of [`sealed_conditions`] back into the serialization of
+/// the rewritten module. `None` when the module no longer holds one of them.
+#[cfg(feature = "tooling")]
+pub(crate) fn restore_sealed_conditions(
+    module: &mut Value,
+    sealed: &BTreeMap<String, Value>,
+) -> Option<()> {
+    for (pointer, members) in sealed {
+        let holder = module.pointer_mut(pointer)?.as_object_mut()?;
+        for current in ["when", "activeOnly"] {
+            holder.remove(current);
+        }
+        for (member, value) in members.as_object()? {
+            holder.insert(member.clone(), value.clone());
+        }
+    }
+    Some(())
+}
+
+#[cfg(feature = "tooling")]
+fn sealed_hook_condition(when: &Value) -> Value {
+    let sorted = |member: &str| {
+        when.get(member)
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect::<BTreeSet<_>>()
+    };
+    let equals = |member: &str| when.get(member).cloned().unwrap_or_else(|| json!({}));
+    let mut sealed = json!({
+        "type": "fields",
+        "changed": sorted("changed"),
+        "beforeEquals": equals("beforeEquals"),
+        "afterEquals": equals("afterEquals"),
+    });
+    for member in ["changedAny", "beforeIsNull", "afterIsNull"] {
+        let fields = sorted(member);
+        if !fields.is_empty() {
+            sealed[member] = json!(fields);
+        }
+    }
+    sealed
+}
+
+#[cfg(feature = "tooling")]
+fn sealed_guard(guard: &Value) -> Value {
+    let mut sealed = json!({
+        "field": "", "revision": null, "atLeast": null, "atMost": null, "currentDate": null,
+    });
+    for (member, value) in guard.as_object().into_iter().flatten() {
+        let unset = match member.as_str() {
+            "currentDateOffsetDays" | "currentDateOffsetMonths" => value.as_i64() == Some(0),
+            "isNull" => value.as_bool() == Some(false),
+            _ => false,
+        };
+        if !unset {
+            sealed[member] = value.clone();
+        }
+    }
+    sealed
+}
+
 /// Name the fields of the rewritten `datasets` by ID. The API name a field
 /// answers to is declared wherever the field is, in the project or a module.
+#[cfg(feature = "runtime")]
 pub(crate) fn resolve_population_fields(
     project: &mut RegistryProject,
     modules: &[RegistryModule],
@@ -116,6 +223,7 @@ pub(crate) fn rewrite_populations(document: &mut Value) -> BTreeSet<String> {
 /// Rewrite the conditions of a compiled governed model, before its typed
 /// decode. `actions` is the compiled Action inventory, which a package also
 /// seals as a file of its own.
+#[cfg(feature = "runtime")]
 pub(crate) fn rewrite_compiled_model(
     record_types: Option<&mut Value>,
     statistical_datasets: Option<&mut Value>,
@@ -157,13 +265,23 @@ pub(crate) fn rewrite_compiled_model(
     }
 }
 
+/// Rewrite the hook conditions a compiled delivery inventory repeats.
+#[cfg(feature = "runtime")]
+pub(crate) fn rewrite_compiled_deliveries(inventory: &mut Value) {
+    for delivery in values_mut(inventory, "deliveries") {
+        rewrite_member(delivery, "when", hook_condition);
+    }
+}
+
 /// The field facts of a compiled model that a rewritten condition carries.
+#[cfg(feature = "runtime")]
 #[derive(Default)]
 pub(crate) struct CompiledFields {
     types: BTreeMap<String, BTreeMap<String, Value>>,
     api_names: BTreeMap<String, BTreeMap<String, String>>,
 }
 
+#[cfg(feature = "runtime")]
 impl CompiledFields {
     pub(crate) fn of_record_types(record_types: &Value) -> Self {
         let mut fields = Self::default();
@@ -207,6 +325,7 @@ impl CompiledFields {
 }
 
 /// Rewrite the guards and Evidence rules of a compiled Action inventory.
+#[cfg(feature = "runtime")]
 pub(crate) fn rewrite_compiled_actions(actions: &mut Value, fields: &CompiledFields) {
     for action in values_mut(actions, "actions") {
         for guard in values_mut(action, "requires") {
@@ -260,6 +379,7 @@ pub(crate) fn rewrite_compiled_actions(actions: &mut Value, fields: &CompiledFie
 }
 
 /// The predicate type of a scalar output of the reviewed Evidence contract.
+#[cfg(feature = "runtime")]
 fn evidence_output_form(guard: &Members, output: &str) -> Option<Value> {
     let form = guard
         .get("capability")?
@@ -379,6 +499,7 @@ fn timer_equalities(when: &Value) -> Option<Value> {
     conjunction(equalities(when.get("equals")))
 }
 
+#[cfg(feature = "runtime")]
 fn rewrite_compiled_timer(timer: &mut Value, types: Option<&BTreeMap<String, Value>>) {
     rewrite_member(timer, "when", |when| {
         let equals = when.get("equals")?;
@@ -502,6 +623,7 @@ fn evidence_test(requirement: &Value) -> Option<Value> {
     Some(json!({ "output": output, "equals": { "input": input } }))
 }
 
+#[cfg(feature = "runtime")]
 fn compiled_evidence_test(requirement: &Value) -> Option<Value> {
     let output = requirement.get("output")?;
     let expected = requirement.get("expected")?;
@@ -519,6 +641,7 @@ fn population_predicate(filter: &str) -> Option<PredicateExpr> {
     registry_platform_predicate::parse_filter(filter).ok()
 }
 
+#[cfg(feature = "runtime")]
 fn rename_subjects(expr: &mut PredicateExpr, names: &BTreeMap<String, String>) {
     match expr {
         PredicateExpr::AllOf(items) | PredicateExpr::AnyOf(items) => {
@@ -570,6 +693,31 @@ fn rewrite_member(
     };
     *target = rewritten;
     true
+}
+
+/// The entries of a map or list member with their JSON pointers.
+#[cfg(feature = "tooling")]
+fn entries<'a>(
+    parent: &'a Value,
+    pointer: &str,
+    member: &str,
+) -> impl Iterator<Item = (&'a Value, String)> {
+    let base = format!("{pointer}/{member}");
+    let collection = parent.get(member);
+    let mapped = collection
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+        .map(|(key, value)| (value, key.clone()));
+    let listed = collection
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .enumerate()
+        .map(|(index, value)| (value, index.to_string()));
+    mapped
+        .chain(listed)
+        .map(move |(value, key)| (value, format!("{base}/{key}")))
 }
 
 /// The entries of a collection written as a list or as a mapping by ID.

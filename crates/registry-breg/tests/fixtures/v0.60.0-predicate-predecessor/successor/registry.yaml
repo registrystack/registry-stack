@@ -101,7 +101,7 @@ timerGrants:
 modules:
   inspections:
     version: 0.1.0
-    digest: "sha256:bd5ffd0e1cd6b0e54034b9046d0bf58fa07cd4b6451d259a29225d92e7acb349"
+    digest: "sha256:2f2077302cb95458eed09b25640d1029dff74a376162f69871fc9c10cd5dc1c8"
 
 statisticalDatasets:
   active-permits:
@@ -112,7 +112,7 @@ statisticalDatasets:
         - {field: capacity, atLeast: 1}
     period: {type: flow, field: issued-on, granularity: month, firstPeriod: 2025-01}
     dimensions: [sealed]
-    disclosure: {type: minimum-count-and-rounding, minimumCount: 5, roundingBase: 5}
+    disclosure: {type: minimum-count-and-rounding, minimumCount: 5, roundingBase: 5, contributor: {type: each-record}}
 
 evidenceProviders:
   farmer-registry:

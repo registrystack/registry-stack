@@ -299,6 +299,12 @@ pub struct CompiledRegistryMigrationBaseline {
     /// when the baseline states none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub generated_ddl_sha256: Option<String>,
+    /// Whether the baseline package held condition forms that an earlier
+    /// release sealed and this model states in the current form. The sealed
+    /// revisions still cover the earlier form, so a plan compares what they
+    /// stand for.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub translated_conditions: bool,
 }
 
 /// A compiler-owned uniqueness constraint names a generated field and uses
@@ -365,6 +371,7 @@ impl CompiledRegistryMigrationBaseline {
             actions: compiled.actions().clone(),
             recipients: compiled.recipients().clone(),
             generated_ddl_sha256: Some(digest(compiled.ddl().script().as_bytes())),
+            translated_conditions: false,
         }
     }
 }
@@ -1485,6 +1492,34 @@ fn compare_statistical_datasets(
     }
 }
 
+/// The timers as a plan compares them. A map of equalities had no order, and
+/// the sealed revisions cover the form the conditions were written in, so
+/// after a translation the timer's own members and the behavior of its Action
+/// decide instead.
+fn comparable_timers(
+    entity: &CompiledEntity,
+    actions: &CompiledActionInventory,
+    translated_conditions: bool,
+) -> BTreeMap<String, crate::model::CompiledTimer> {
+    let mut timers = entity.timers.clone();
+    for timer in timers.values_mut().filter(|_| translated_conditions) {
+        if let Some(when) = &mut timer.when {
+            when.expr = when.expr.canonicalized();
+        }
+        timer.definition_revision.clear();
+        timer.system_grant.revision.clear();
+        timer.system_grant.action_revision.clear();
+        if let Some(action) = actions
+            .actions
+            .iter()
+            .find(|action| action.id == timer.invoke)
+        {
+            timer.action_revision = crate::immediate_actions::migration_review_revision(action);
+        }
+    }
+    timers
+}
+
 pub(crate) fn statistical_dataset_behavior_eq(
     mut before: CompiledStatisticalDataset,
     mut after: CompiledStatisticalDataset,
@@ -1781,30 +1816,28 @@ fn compare_entities(
             CompiledRegistryChangeClass::AccessOrDisclosureChange,
             changes,
         );
-        let previous_hooks = previous_entity
-            .hooks
-            .iter()
-            .map(|(id, hook)| {
-                let mut hook = hook.clone();
-                hook.label = None;
-                hook.description = None;
-                (id.clone(), hook)
-            })
-            .collect();
-        let candidate_hooks = candidate_entity
-            .hooks
-            .iter()
-            .map(|(id, hook)| {
-                let mut hook = hook.clone();
-                hook.label = None;
-                hook.description = None;
-                (id.clone(), hook)
-            })
-            .collect();
+        let translated = previous.translated_conditions;
+        let hooks = |entity: &CompiledEntity| -> BTreeMap<String, crate::contract::HookSource> {
+            entity
+                .hooks
+                .iter()
+                .map(|(id, hook)| {
+                    let mut hook = hook.clone();
+                    hook.label = None;
+                    hook.description = None;
+                    if let Some(when) = hook.when.as_mut().filter(|_| translated) {
+                        for side in [&mut when.before, &mut when.after].into_iter().flatten() {
+                            *side = side.canonicalized();
+                        }
+                    }
+                    (id.clone(), hook)
+                })
+                .collect()
+        };
         compare_map(
             entity_id,
-            &previous_hooks,
-            &candidate_hooks,
+            &hooks(previous_entity),
+            &hooks(candidate_entity),
             CompiledRegistryChangeTargetKind::Event,
             CompiledRegistryChangeCode::EventAdded,
             CompiledRegistryChangeCode::EventRemoved,
@@ -1816,8 +1849,8 @@ fn compare_entities(
         );
         compare_map(
             entity_id,
-            &previous_entity.timers,
-            &candidate_entity.timers,
+            &comparable_timers(previous_entity, &previous.actions, translated),
+            &comparable_timers(candidate_entity, &candidate.actions, translated),
             CompiledRegistryChangeTargetKind::Timer,
             CompiledRegistryChangeCode::TimerAdded,
             CompiledRegistryChangeCode::TimerRemoved,
@@ -5103,8 +5136,13 @@ fn validate_predecessor_body(
         .map_err(predecessor_model_refusal)?;
     validate_captured_bindings(&manifest, &sources.project, &sources.modules)
         .map_err(predecessor_model_refusal)?;
-    let governed =
+    let mut governed =
         package_predecessor_governed_model(&manifest, loaded).map_err(predecessor_model_refusal)?;
+    if governed.translated_conditions {
+        let assets =
+            captured_compiler_assets(&manifest, loaded).map_err(predecessor_model_refusal)?;
+        restate_commit_evidence(&mut governed.actions, &sources, &assets);
+    }
     validate_predecessor_registry_bindings(&manifest, &governed)
         .map_err(predecessor_model_refusal)?;
     let package_digest = package_digest.to_owned();
@@ -5141,6 +5179,41 @@ fn validate_predecessor_body(
         history_schema_descriptor,
         legacy_display: sources.has_legacy_display(),
     })
+}
+
+/// The contract fingerprint of a commit Evidence rule covers the form its
+/// condition was written in. State the fingerprint this release gives the
+/// translated source, so that only a changed contract compares as changed. A
+/// rule this release cannot compile keeps the sealed one and compares as changed.
+fn restate_commit_evidence(
+    inventory: &mut CompiledActionInventory,
+    sources: &ParsedPackageSources,
+    assets: &[ModuleAssetSource],
+) {
+    let modules = sources.modules.iter().flat_map(|module| &module.actions);
+    for source in sources.project.actions.iter().chain(modules) {
+        let Some(action) = inventory
+            .actions
+            .iter_mut()
+            .find(|action| action.id == source.id)
+        else {
+            continue;
+        };
+        for rule in &source.commit_guards.evidence {
+            let compiled = crate::action_evidence_contracts::compile_commit_evidence(
+                &sources.project,
+                assets,
+                rule,
+            );
+            let sealed = action
+                .commit_evidence
+                .iter_mut()
+                .find(|sealed| sealed.capability.id == rule.id);
+            if let (Ok(compiled), Some(sealed)) = (compiled, sealed) {
+                sealed.capability.contract_fingerprint = compiled.contract_fingerprint;
+            }
+        }
+    }
 }
 
 fn predecessor_model_refusal(error: PackageError) -> PackageError {
@@ -5502,6 +5575,7 @@ struct PredecessorGovernedModel {
     queries: CompiledQueryInventory,
     actions: CompiledActionInventory,
     recipients: CompiledRecipients,
+    translated_conditions: bool,
 }
 
 impl PredecessorGovernedModel {
@@ -5527,6 +5601,7 @@ impl PredecessorGovernedModel {
             actions: self.actions.clone(),
             recipients: self.recipients.clone(),
             generated_ddl_sha256,
+            translated_conditions: self.translated_conditions,
         }
     }
 
@@ -5569,6 +5644,9 @@ fn rewrite_archived_predicates(
     for (member, value) in members.into_iter().flatten() {
         model.insert(member.to_owned(), value);
     }
+    if let Some(inventory) = model.get_mut("eventDeliveryInventory") {
+        crate::sealed_predicates::rewrite_compiled_deliveries(inventory);
+    }
 }
 
 /// The governed model document a verified closure holds.
@@ -5592,6 +5670,7 @@ fn package_predecessor_governed_model(
     if let Some(members) = value.as_object_mut() {
         rewrite_archived_predicates(members, "recordTypes", "actionInventory");
     }
+    let translated_conditions = value != archived;
 
     let registry_id = required_str(&value, "registryId")?.to_owned();
     let version = required_str(&value, "version")?.to_owned();
@@ -5692,6 +5771,7 @@ fn package_predecessor_governed_model(
         queries,
         actions,
         recipients,
+        translated_conditions,
     })
 }
 
@@ -6068,6 +6148,9 @@ fn project_rehearsal_baseline(
 
     validate_predecessor_module_locks(&sources, &assets, release)?;
     let mut model = packaged_manifest_value(manifest, loaded, PackageFileRole::GovernedModel)?;
+    if let Some(members) = model.as_object_mut() {
+        rewrite_archived_predicates(members, "recordTypes", "actionInventory");
+    }
     for collection in ["datasets", "reviewAuthorities"] {
         if let Some(items) = model.get_mut(collection).and_then(Value::as_array_mut) {
             for item in items {
@@ -6413,6 +6496,17 @@ fn predecessor_module_digest(
                 return Err(PackageError::Derivation);
             }
         }
+    }
+    // Releases before v0.61 hashed the condition forms the source holds.
+    if release
+        .and_then(parse_compiler_release)
+        .is_none_or(|version| version < [0, 61, 0])
+    {
+        crate::sealed_predicates::restore_sealed_conditions(
+            &mut value,
+            &memberships.sealed_conditions,
+        )
+        .ok_or(PackageError::Derivation)?;
     }
     for (site, boundaries) in &memberships.historical {
         if boundaries.is_empty() {

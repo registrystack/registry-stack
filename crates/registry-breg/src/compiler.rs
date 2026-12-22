@@ -9994,7 +9994,21 @@ pub(crate) fn derived_constraint_id(constraint: &ConstraintSource) -> String {
         return id.to_owned();
     }
     let normalized = normalized_constraint(constraint);
-    let value = serde_json::to_value(&normalized).expect("constraint serializes");
+    let mut value = serde_json::to_value(&normalized).expect("constraint serializes");
+    if let ConstraintSource::Unique {
+        active_only, when, ..
+    } = &normalized
+    {
+        // The id names a constraint in databases earlier releases created, so
+        // a condition those releases could write keeps the spelling it was
+        // hashed under.
+        if let Some(tests) = closed_unique_tests(*active_only, when.as_ref()) {
+            let spellings = tests.into_iter().map(|test| test.spelling).collect();
+            let members = value.as_object_mut().expect("a constraint is an object");
+            members.remove("activeOnly");
+            members.insert("when".to_owned(), Value::Array(spellings));
+        }
+    }
     let bytes = canonicalize_json(&value).expect("constraint canonicalizes");
     let digest = Sha256::digest(bytes);
     let kind = match constraint {
@@ -10005,6 +10019,73 @@ pub(crate) fn derived_constraint_id(constraint: &ConstraintSource) -> String {
         ConstraintSource::TemporalNonOverlap { .. } => "temporal-non-overlap",
     };
     format!("{kind}-{}", hex_prefix(&digest, 8))
+}
+
+/// One test of a partial unique condition that only joins equalities and null
+/// tests, with the closed spelling releases before the shared grammar gave it.
+pub(crate) struct ClosedUniqueTest<'a> {
+    order: String,
+    spelling: Value,
+    /// `None` is the active lifecycle.
+    pub(crate) expr: Option<&'a registry_platform_predicate::PredicateExpr>,
+}
+
+/// The tests of a partial unique condition in the order its derived id and its
+/// index predicate keep: by field and test, then the active lifecycle. `None`
+/// when there is no condition, or when it uses more than equalities and null
+/// tests.
+pub(crate) fn closed_unique_tests(
+    active_only: bool,
+    when: Option<&registry_platform_predicate::PredicateExpr>,
+) -> Option<Vec<ClosedUniqueTest<'_>>> {
+    use registry_platform_predicate::{FieldOperator, Operand, PredicateExpr};
+
+    let exprs = match when {
+        Some(PredicateExpr::AllOf(items)) => items.iter().collect(),
+        Some(expr) => vec![expr],
+        None => Vec::new(),
+    };
+    let mut tests = exprs
+        .into_iter()
+        .map(|expr| {
+            let PredicateExpr::Test(test) = expr else {
+                return None;
+            };
+            let field = &test.subject;
+            let (order, spelling) = match &test.operator {
+                FieldOperator::Equals(Operand::Literal(scalar)) => {
+                    let value = scalar.to_json();
+                    (
+                        format!("field:{field}:equals:{value}"),
+                        serde_json::json!({"type": "field-equals", "field": field, "value": value}),
+                    )
+                }
+                FieldOperator::IsNull(true) => (
+                    format!("field:{field}:is-null"),
+                    serde_json::json!({"type": "field-is-null", "field": field}),
+                ),
+                FieldOperator::IsNull(false) => (
+                    format!("field:{field}:is-not-null"),
+                    serde_json::json!({"type": "field-is-not-null", "field": field}),
+                ),
+                _ => return None,
+            };
+            Some(ClosedUniqueTest {
+                order,
+                spelling,
+                expr: Some(expr),
+            })
+        })
+        .collect::<Option<Vec<_>>>()?;
+    tests.sort_by(|left, right| left.order.cmp(&right.order));
+    if active_only {
+        tests.push(ClosedUniqueTest {
+            order: "lifecycle:active".to_owned(),
+            spelling: serde_json::json!({"type": "active-lifecycle"}),
+            expr: None,
+        });
+    }
+    (!tests.is_empty()).then_some(tests)
 }
 
 fn validate_unique_when(

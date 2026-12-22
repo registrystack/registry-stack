@@ -1280,17 +1280,12 @@ fn compile_requirements(
             compiled.push(candidate);
         }
     }
+    // The order decides which refusal is named first. A revision guard reads no
+    // field and comes first. Guards on the same field keep their authored order.
     compiled.sort_by(|left, right| {
-        (
-            &left.input,
-            !left.revision_unchanged,
-            left.reason.as_deref().unwrap_or(""),
-        )
-            .cmp(&(
-                &right.input,
-                !right.revision_unchanged,
-                right.reason.as_deref().unwrap_or(""),
-            ))
+        left.input
+            .cmp(&right.input)
+            .then_with(|| left.field_types.keys().cmp(right.field_types.keys()))
     });
     compiled
 }

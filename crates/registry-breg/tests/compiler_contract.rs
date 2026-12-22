@@ -6836,7 +6836,7 @@ fn partial_unique_ddl_is_quoted_and_deterministic_across_predicate_order() {
         .sql
         .contains("'O''Hare''); DROP TABLE registry_data.x; --'"));
     assert!(statement.sql.contains(" IS NULL"));
-    assert!(statement.sql.contains("record_lifecycle = 'active'"));
+    assert!(statement.sql.ends_with("record_lifecycle = 'active'"));
 }
 
 #[test]
