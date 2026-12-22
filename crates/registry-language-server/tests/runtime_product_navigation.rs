@@ -194,6 +194,42 @@ actions:
         .any(|candidate| candidate.label == "secret"));
 }
 
+#[test]
+fn commit_evidence_predicates_navigate_their_input_operands() {
+    let project = Project::new(&[file(
+        "registry.yaml",
+        r#"
+apiVersion: id.registrystack.org/formats/breg/project/v1
+kind: BRegProject
+project: {id: directory}
+recordTypes:
+  person:
+    fields: [{id: name, type: string}]
+actions:
+  register:
+    inputs: [{id: <|input-definition|>expected, type: string}]
+    commitGuards:
+      evidence:
+        - when:
+            allOf:
+              - {output: status, equals: {input: <|equals-use|>expected}}
+              - {output: floor, atLeast: {input: <|at-least-use|>expected}}
+              - {output: ceiling, atMost: {input: <|at-most-use|>expected}}
+"#,
+    )]);
+    let index = ProjectIndex::load_product(project.root(), ProductKind::Breg).unwrap();
+    let path = project.path("registry.yaml");
+    for reference in ["equals-use", "at-least-use", "at-most-use"] {
+        let definitions = index.definitions_at(&path, project.cursor("registry.yaml", reference));
+        assert_eq!(definitions.len(), 1, "{reference}");
+        assert_eq!(
+            definitions[0].range.start,
+            project.cursor("registry.yaml", "input-definition"),
+            "{reference}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn every_runtime_product_reports_unsaved_refs_through_the_real_protocol() {
     for (kind, document, project, name) in projects() {
