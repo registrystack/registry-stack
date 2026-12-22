@@ -392,15 +392,20 @@ impl PostgresRecordMutationService {
             let (retry, code) = match evidence {
                 None if exhausted => (false, "identifier-exhausted"),
                 Some(EvidenceRecoveryClass::Outage) => (true, "dependency-outage"),
-                // Evidence signs its current configuration revision, so a
-                // frozen guard under an earlier one fails on every retry. The
-                // Apply transaction blocked the Proposal for it.
-                Some(EvidenceRecoveryClass::NotAccepted)
-                    if frozen_evidence_revision_changed(&self.registry, &action_id, &frozen) =>
-                {
-                    (false, "evidence-revision-changed")
+                // Evidence may have moved to a configuration revision this
+                // package does not name yet. The approval stands, and the job
+                // waits for the activation that adopts it, or for a retry.
+                Some(EvidenceRecoveryClass::NotAccepted) => {
+                    self.hold_unaccepted_evidence(
+                        &action_id,
+                        id,
+                        i64::from(frozen.version().get()),
+                        job_id,
+                        claim_token,
+                    )
+                    .await?;
+                    return Ok(true);
                 }
-                Some(EvidenceRecoveryClass::NotAccepted) => (false, "evidence-not-accepted"),
                 Some(EvidenceRecoveryClass::NotSatisfied) => (false, "application-refused"),
                 None if matches!(
                     error,
@@ -441,6 +446,56 @@ impl PostgresRecordMutationService {
                 .await.map_err(|_|MutationError::Unavailable)?;
         }
         Ok(true)
+    }
+
+    /// Block a leased application whose Evidence answer BReg did not accept,
+    /// and tell the Action's hooks once, in one transaction. A replaced lease
+    /// or a closed job changes nothing.
+    async fn hold_unaccepted_evidence(
+        &self,
+        action_id: &str,
+        proposal_id: Uuid,
+        version: i64,
+        job_id: Uuid,
+        claim_token: Uuid,
+    ) -> Result<(), MutationError> {
+        let mut client = self
+            .pool
+            .get()
+            .await
+            .map_err(|_| MutationError::Unavailable)?;
+        let guarded = crate::postgres::context::begin_registry_transaction(
+            &mut client,
+            self.lock_key,
+            self.lock_timeout,
+            &self.expected,
+        )
+        .await
+        .map_err(|_| MutationError::Unavailable)?;
+        let tx = guarded.transaction();
+        // Every writer locks the Proposal before its application job.
+        proposal_store::load_document(tx, proposal_id, proposal_store::DocumentLock::Update)
+            .await?;
+        let held = tx
+            .execute(
+                "UPDATE registry_internal.registry_proposal_application_jobs
+                    SET state='blocked',claim_token=NULL,last_error_code='evidence-not-accepted',
+                        updated_at=transaction_timestamp()
+                  WHERE action_id=$1 AND proposal_id=$2 AND submission_version=$3
+                    AND job_id=$4 AND claim_token=$5 AND state='applying'",
+                &[&action_id, &proposal_id, &version, &job_id, &claim_token],
+            )
+            .await
+            .map_err(|_| MutationError::Unavailable)?;
+        if held == 1 {
+            self.coordinator
+                .record_held_application(tx, &self.registry, action_id, proposal_id)
+                .await?;
+        }
+        guarded
+            .commit()
+            .await
+            .map_err(|_| MutationError::Unavailable)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1185,18 +1240,18 @@ impl PostgresRecordMutationService {
             }
             Err(error) => Err(error),
         };
-        // The leased automatic Apply takes an answer that a retry might not
-        // change into its transaction, which decides whether it is a refusal
-        // to record. An outage ends the Apply here, as before.
+        // The transaction records what a refused answer leaves behind: a hold
+        // when BReg did not accept it, and for the leased automatic Apply the
+        // refusal no retry can change. An outage ends the Apply here.
         let leased = input.executor_lease.is_some() && input.authority.is_system();
         let (commit_evidence, evidence_failure) = match acquired {
             Ok(acquired) => (acquired, None),
             Err(error @ MutationError::ActionEvidenceFailure { failure, .. })
-                if leased
-                    && matches!(
-                        failure.recovery_class(),
-                        EvidenceRecoveryClass::NotSatisfied | EvidenceRecoveryClass::NotAccepted
-                    ) =>
+                if match failure.recovery_class() {
+                    EvidenceRecoveryClass::NotAccepted => true,
+                    EvidenceRecoveryClass::NotSatisfied => leased,
+                    EvidenceRecoveryClass::Outage => false,
+                } =>
             {
                 (Vec::new(), Some(error))
             }
@@ -2313,30 +2368,6 @@ fn mutation_error_class(error: &MutationError) -> String {
         .next()
         .unwrap_or_default()
         .to_owned()
-}
-
-/// Whether the frozen Evidence guards name a capability that the active
-/// Action declares under another configuration revision. An Action the
-/// active package no longer declares compares as unchanged.
-fn frozen_evidence_revision_changed(
-    registry: &crate::model::CompiledRegistry,
-    action_id: &str,
-    frozen: &crate::proposal_workflow::ProposalSnapshot,
-) -> bool {
-    let Ok(Some(guards)) = frozen.application_preconditions() else {
-        return false;
-    };
-    registry
-        .actions()
-        .actions
-        .iter()
-        .find(|action| action.id == action_id)
-        .is_some_and(|action| {
-            crate::commit_evidence::configuration_revision_changed(
-                &guards.evidence,
-                &action.commit_evidence,
-            )
-        })
 }
 
 fn proposal_page_items_budget(query: &ProposalListQuery) -> usize {

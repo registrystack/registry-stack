@@ -23,6 +23,9 @@ mod proposal_activation;
 #[path = "support/proposal_commit_evidence.rs"]
 #[allow(dead_code)]
 mod proposal_commit_evidence;
+#[path = "support/proposal_review_authority.rs"]
+#[allow(dead_code)]
+mod proposal_review_authority;
 use carry_fixture::*;
 
 use registry_breg as breg;
@@ -664,6 +667,286 @@ async fn a_frozen_evidence_rule_without_timestamp_inputs_blocks_when_its_input_c
     harness.fixture.finish().await;
 }
 
+/// An approved Proposal whose Evidence moved to a configuration revision this
+/// package does not name is held for staff: nothing is written, the approval
+/// stands, the hooks hear once, and a retry asks again to the same end. The
+/// activation that adopts the revision lifts the hold, and it applies.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_evidence_change_holds_an_approved_proposal_until_a_package_adopts_it() {
+    evidence_change(true, true).await;
+}
+
+/// The same for a Proposal an official applies: the block, its reason and its
+/// event are recorded, and the official applies it after the adoption.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_evidence_change_holds_a_manual_apply_until_a_package_adopts_it() {
+    evidence_change(false, true).await;
+}
+
+/// A held Proposal never waits for a retry that cannot succeed: when the next
+/// package no longer asks what was approved, activation closes its application
+/// work and blocks it for a new submission, and nothing applies.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_package_that_no_longer_fits_closes_the_held_application() {
+    evidence_change(true, false).await;
+    evidence_change(false, false).await;
+}
+
+/// Approve a Proposal, let Evidence move to revision 2 while the package names
+/// revision 1, and activate a successor that names revision 2 or, when it does
+/// not fit, no longer asks for the Evidence at all.
+async fn evidence_change(automatic: bool, fits: bool) {
+    use proposal_commit_evidence::{ProposalCommitEvidenceHarness, FARMER_NUMBER};
+    use registry_breg_client::BRegProposalState;
+    let policy =
+        json!({"id":"name-correction","version":"1","digest":format!("sha256:{}","b".repeat(64))});
+    let mut source = proposal_commit_evidence::project_source(automatic);
+    source["reviewAuthorities"] =
+        json!({"local-review":{"protocol":"id.registrystack.org/protocols/review/v1"}});
+    source["actions"]["correct-name"]["execution"]["proposal"]["review"] = json!({
+        "type":"required","authority":"local-review","source":"proposal-test","policy":policy
+    });
+    let authority =
+        proposal_review_authority::LocalAuthority::start(serde_json::from_value(policy).unwrap())
+            .await;
+    let provider = action_evidence_provider::EvidenceProvider::start().await;
+    let evidence = provider.client();
+    let configured = |mutations: registry_breg::postgres::PostgresRecordMutationService| {
+        mutations
+            .with_review_result_source(authority.registry.clone())
+            .with_evidence_evaluator(std::sync::Arc::new(
+                registry_breg::action_evidence::ActionEvidenceEvaluator::new(evidence.clone()),
+            ))
+    };
+    let packaged = |revision: char| {
+        let contracts = proposal_commit_evidence::farmer_contracts_asset();
+        let text = String::from_utf8(contracts.bytes)
+            .unwrap()
+            .replace(&"1".repeat(64), &revision.to_string().repeat(64));
+        let mut source = source.clone();
+        source["x-fixture-assets"] = json!({contracts.path: text});
+        source
+    };
+    let (fixture, published) = proposal_activation::start_over_published_package(
+        &packaged('1'),
+        claims(),
+        configured,
+        None,
+    )
+    .await;
+    let mut harness = ProposalCommitEvidenceHarness {
+        fixture,
+        provider,
+        expected_outage_status: registry_breg_client::BRegProposalStatus::Approved,
+    };
+    let (draft, target) = harness.create_and_start(FARMER_NUMBER, "adopted").await;
+    let submitted = harness.submit(&draft, "adopted-submit").await.unwrap();
+    for _ in 0..2 {
+        assert!(
+            registry_breg::review_store::run_review_authority_once_for_test(
+                &harness.fixture.pool,
+                &authority.registry,
+                &harness.fixture.mutations,
+            )
+            .await
+            .unwrap()
+        );
+    }
+
+    // Evidence signs revision 2 while the package names revision 1.
+    harness.provider.mode("revision");
+    let before = harness.proposal_state(submitted.id()).await;
+    if automatic {
+        assert!(harness.run_automatic_once().await);
+        harness
+            .assert_blocked_evidence_not_accepted(&submitted, &target, 1, 1)
+            .await;
+    } else {
+        let approved = harness.read_proposal(&submitted).await;
+        assert_eq!(approved.blocked_reason(), None);
+        assert_eq!(
+            harness.apply_over_http(&approved, "adopted-apply").await.0,
+            503
+        );
+        let held = harness
+            .assert_manual_held_for_retry(&submitted, &target, &before)
+            .await;
+        // Applying again asks again, to the same end and with no second event.
+        assert_eq!(harness.apply_over_http(&held, "adopted-again").await.0, 503);
+        harness
+            .assert_manual_held_for_retry(&submitted, &target, &before)
+            .await;
+    }
+    let asked = harness.provider.calls();
+    assert_eq!(asked, if automatic { 1 } else { 2 });
+    let held = harness.proposal_state(submitted.id()).await;
+    assert_eq!(held.blocked_reason, None, "the submission stays approved");
+    assert_eq!(held.workflow_revision, before.workflow_revision + 1);
+    let events = blocked_events(&harness.fixture, submitted.id()).await;
+    assert_eq!(events.len(), 1, "{events:?}");
+    let data = &events[0]["data"];
+    assert_eq!(data["authorityKind"], "system", "{data}");
+    assert_eq!(data["turn"], "official", "{data}");
+    assert_eq!(data["revision"], held.workflow_revision, "{data}");
+
+    let mut successor = packaged('2');
+    if !fits {
+        successor["actions"]["correct-name"]
+            .as_object_mut()
+            .unwrap()
+            .remove("commitGuards");
+    }
+    let successor = proposal_activation::stating(&successor, "correct-name", "continue");
+    let predecessor = published.predecessor();
+    let (package, active) = proposal_activation::activate_successor_over_verified_predecessor(
+        &harness.fixture,
+        &harness.fixture.registry,
+        &harness.fixture.identity,
+        &predecessor,
+        &successor,
+    )
+    .await;
+    harness.fixture = client_http::ClientFixture::from_activated_with_mutations(
+        harness.fixture.database,
+        package.registry().clone(),
+        active,
+        claims(),
+        configured,
+    )
+    .await;
+    // A link from before the activation names the contract it replaced.
+    let client = &harness.fixture.http.client;
+    let contract = client.registry_contract(Some("clerk")).await.unwrap().value;
+    let get = contract.select_proposal_get("clerk").unwrap();
+    let after = client
+        .get_proposal(&get, submitted.id())
+        .await
+        .unwrap()
+        .value;
+    assert_eq!(after.submission_version(), submitted.submission_version());
+    if !fits {
+        assert_eq!(after.blocked_reason(), Some("package-changed"));
+        assert!(
+            after
+                .link("rebase")
+                .unwrap()
+                .availability()
+                .unwrap()
+                .available
+        );
+        if automatic {
+            assert_eq!(harness.application_job(&submitted).await.state, "cancelled");
+        } else {
+            let (status, problem) = harness.apply_over_http(&after, "adopted-late").await;
+            assert!((400..500).contains(&status), "{problem}");
+        }
+        assert!(!harness.run_automatic_once().await);
+        assert_eq!(harness.provider.calls(), asked, "nothing asks Evidence");
+        assert_eq!(harness.application_count(submitted.id()).await, 0);
+        assert_eq!(
+            blocked_events(&harness.fixture, submitted.id()).await.len(),
+            2,
+            "the activation tells the hooks what the block is now"
+        );
+        harness.fixture.finish().await;
+        return;
+    }
+    assert_eq!(after.blocked_reason(), None);
+    assert_eq!(after.effect_digest(), submitted.effect_digest());
+    if automatic {
+        let job = harness.application_job(&submitted).await;
+        assert_eq!(
+            job.state, "queued",
+            "the activation adopts what it waited for"
+        );
+        assert_eq!(job.last_error_code, None);
+        assert!(harness.run_automatic_once().await);
+    } else {
+        harness.apply_once(&after, "adopted-late").await.unwrap();
+    }
+    assert_eq!(
+        harness.read_proposal(&after).await.state(),
+        BRegProposalState::Applied
+    );
+    assert_eq!(harness.application_count(submitted.id()).await, 1);
+    assert_eq!(harness.total_evidence_use_count().await, 1);
+    assert!(!harness.run_automatic_once().await);
+    assert_eq!(harness.provider.calls(), asked + 1);
+    assert_eq!(
+        blocked_events(&harness.fixture, submitted.id()).await.len(),
+        1
+    );
+    harness.fixture.finish().await;
+}
+
+/// The `proposal.blocked` envelopes the outbox holds for one Proposal.
+async fn blocked_events(fixture: &client_http::ClientFixture, id: &str) -> Vec<Value> {
+    fixture
+        .database
+        .admin
+        .query(
+            "SELECT payload FROM registry_internal.registry_outbox
+              WHERE event_type='proposal.blocked' ORDER BY record_revision",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| serde_json::from_slice::<Value>(&row.get::<_, Vec<u8>>(0)).unwrap())
+        .filter(|event| event["data"]["proposalId"] == id)
+        .collect()
+}
+
+/// A submission frozen under a guard evaluation this release does not run
+/// blocks at activation, whether its Action changed or not: no release can
+/// decide it as it was decided at Submit.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_submission_under_an_unlisted_evaluation_contract_blocks() {
+    let source = registry_source(false);
+    let (fixture, published) = proposal_activation::start_over_published_package(
+        &source,
+        claims(),
+        |mutations| mutations,
+        None,
+    )
+    .await;
+    let (_, listed) = submitted(&fixture.http, "correct-name", "listed").await;
+    let predecessor = published.predecessor();
+    let candidates = [compile(&source), compile(&guarded(&source))];
+    let continued = || stated(OpenWorkMode::Continue, None);
+    for candidate in &candidates {
+        let (reason, detail, _) =
+            classify(&fixture, &predecessor, candidate, continued(), listed.id()).await;
+        assert_eq!(
+            (reason, detail),
+            (None, None),
+            "a listed contract continues"
+        );
+    }
+    for contract in [None, Some(json!(2)), Some(json!("1"))] {
+        fixture
+            .database
+            .admin
+            .execute(
+                "UPDATE registry_internal.registry_proposal_submissions
+                    SET snapshot=(snapshot-'evaluationContract')
+                        || jsonb_strip_nulls(jsonb_build_object('evaluationContract',$2::jsonb))
+                  WHERE proposal_id=$1",
+                &[&uuid::Uuid::parse_str(listed.id()).unwrap(), &contract],
+            )
+            .await
+            .unwrap();
+        for candidate in &candidates {
+            assert_eq!(
+                classify(&fixture, &predecessor, candidate, continued(), listed.id()).await,
+                blocked("evaluation-contract-retired"),
+                "{contract:?}"
+            );
+        }
+    }
+    fixture.finish().await;
+}
+
 /// `bregctl plan` reads what activation would block, by Action and detail,
 /// with the predicate activation applies; a moved record is decided at
 /// activation only.
@@ -779,7 +1062,6 @@ async fn the_open_proposal_report_counts_carried_and_blocked_submissions() {
             .iter()
             .map(|(detail, count)| ((*detail).to_owned(), *count))
             .collect(),
-        evidence_revision_changed: 0,
         review_requests_unsettled: 0,
         dropped_recovery_targets: Vec::new(),
     };

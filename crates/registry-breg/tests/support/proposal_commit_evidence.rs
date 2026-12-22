@@ -1016,6 +1016,55 @@ impl ProposalCommitEvidenceHarness {
         Self::assert_manual_submitted_unblocked(&current);
     }
 
+    /// Assert a manual Apply whose Evidence answer BReg did not accept wrote
+    /// nothing and left the submission waiting for staff, who apply again.
+    /// The submission itself carries no block, and `before` is its stored
+    /// state from before the Apply.
+    pub async fn assert_manual_held_for_retry(
+        &self,
+        submitted: &BRegProposal,
+        target_id: &str,
+        before: &ProposalStateRow,
+    ) -> BRegProposal {
+        self.assert_refusal_left_no_effects_or_retained_use(submitted, target_id, FARMER_NUMBER)
+            .await;
+        assert_eq!(
+            self.proposal_state(submitted.id()).await,
+            ProposalStateRow {
+                state: before.state.clone(),
+                submission_version: before.submission_version,
+                workflow_revision: before.workflow_revision + 1,
+                blocked_reason: None,
+            }
+        );
+        let current = self.read_proposal(submitted).await;
+        assert_eq!(current.state(), BRegProposalState::Submitted);
+        assert_eq!(current.blocked_reason(), Some("evidence-not-accepted"));
+        assert_eq!(current.effect_digest(), submitted.effect_digest());
+        assert_eq!(current.status(), Some(self.expected_outage_status));
+        assert_eq!(current.turn(), Some(BRegProposalTurn::Official));
+        assert_eq!(
+            current.application_status(),
+            Some(&BRegProposalApplicationStatus {
+                state: BRegProposalApplicationState::Blocked,
+                mode: BRegProposalApplicationMode::Manual,
+                reason: Some(BRegProposalApplicationReason::EvidenceNotAccepted),
+                recovery: Some(BRegApplicationRecoveryHint::Retry),
+                automatic_retry: None,
+            })
+        );
+        assert!(
+            current
+                .link("apply")
+                .expect("a held manual Proposal keeps its apply link")
+                .availability()
+                .expect("the apply link reports availability")
+                .available,
+            "applying again is the way on"
+        );
+        current
+    }
+
     /// Assert a refused manual Apply left no effects or retained Evidence use
     /// and blocked the Proposal for Rebase.
     pub async fn assert_manual_blocked_for_rebase(

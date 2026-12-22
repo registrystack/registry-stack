@@ -88,7 +88,7 @@ fn blocked_reason(setup: Setup) -> Option<&'static str> {
 }
 
 #[rustfmt::skip]
-const TABLE: [(&str, Setup, &str, [Cell; 11]); 26] = [
+const TABLE: [(&str, Setup, &str, [Cell; 11]); 25] = [
     // row, setup, served status
     //   edit     submit   revise   rebase   cancel   apply    retry    answer   form     message  file
     ("draft", Setup::Draft, "draft",
@@ -118,8 +118,6 @@ const TABLE: [(&str, Setup, &str, [Cell; 11]); 26] = [
     ("blocked, target changed", Setup::Refused("application-rebase"), "awaiting-party",
         [STATE,   STATE,   Open,    Open,    Open,    TARGET,  TARGET,  TARGET,  TARGET,  Open,    TARGET]),
     ("blocked, input refused", Setup::Refused("application-refused"), "awaiting-party",
-        [STATE,   STATE,   Open,    Open,    Open,    INPUT,   INPUT,   INPUT,   INPUT,   Open,    INPUT]),
-    ("blocked, Evidence changed", Setup::Refused("evidence-revision-changed"), "awaiting-party",
         [STATE,   STATE,   Open,    Open,    Open,    INPUT,   INPUT,   INPUT,   INPUT,   Open,    INPUT]),
     ("blocked, outside the party", Setup::Refused("target-outside-party"), "awaiting-party",
         [STATE,   STATE,   PARTY,   Open,    Open,    PARTY,   PARTY,   PARTY,   PARTY,   Open,    PARTY]),

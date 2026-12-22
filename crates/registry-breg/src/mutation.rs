@@ -2750,20 +2750,10 @@ pub(crate) enum ApplicationRefusal {
     Transfer,
     Rebase,
     Revise,
-    /// The frozen Evidence guards name a configuration revision Evidence no
-    /// longer signs, so no retry can be accepted; only a revised submission
-    /// under the active guards can.
-    EvidenceRevisionChanged,
 }
 
 impl ApplicationRefusal {
-    pub(crate) const ALL: [Self; 5] = [
-        Self::Outside,
-        Self::Transfer,
-        Self::Rebase,
-        Self::Revise,
-        Self::EvidenceRevisionChanged,
-    ];
+    pub(crate) const ALL: [Self; 4] = [Self::Outside, Self::Transfer, Self::Rebase, Self::Revise];
 
     /// The refusals Retry cannot cure. Apply, manual or automatic, blocks the
     /// Proposal with the matching code; an outage, an expired lease and every
@@ -2787,7 +2777,6 @@ impl ApplicationRefusal {
             "application-refused" => Some(Self::Revise),
             "target-outside-party" => Some(Self::Outside),
             "transfer-refused" => Some(Self::Transfer),
-            "evidence-revision-changed" => Some(Self::EvidenceRevisionChanged),
             _ => None,
         }
     }
@@ -2796,7 +2785,6 @@ impl ApplicationRefusal {
         match self {
             Self::Rebase => ("application-refused", "rebase"),
             Self::Revise => ("application-refused", "revise"),
-            Self::EvidenceRevisionChanged => ("evidence-not-accepted", "revise"),
             Self::Outside | Self::Transfer => (self.storage_code(), "cancel"),
         }
     }
@@ -2805,7 +2793,7 @@ impl ApplicationRefusal {
         match self {
             Self::Outside => Some(MutationError::ActingForTargetOutsideParty),
             Self::Transfer => Some(MutationError::ActingForTransferRefused),
-            Self::Rebase | Self::Revise | Self::EvidenceRevisionChanged => None,
+            Self::Rebase | Self::Revise => None,
         }
     }
 
@@ -2815,7 +2803,6 @@ impl ApplicationRefusal {
             Self::Transfer => "transfer-refused",
             Self::Rebase => "application-rebase",
             Self::Revise => "application-refused",
-            Self::EvidenceRevisionChanged => "evidence-revision-changed",
         }
     }
 }

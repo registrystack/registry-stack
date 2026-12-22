@@ -90,6 +90,13 @@ pub enum BlockDetail {
     /// inputs are timestamps, and an input a frozen Evidence requirement
     /// reads changed type or was removed.
     EvidenceInputChanged,
+    /// The candidate names the capability of a frozen Evidence rule under a
+    /// contract that asks something else, or no longer answers an output the
+    /// rule reads as it did.
+    EvidenceChanged,
+    /// The submission was frozen under a guard and Evidence evaluation this
+    /// release no longer runs.
+    EvaluationContractRetired,
     /// A field a frozen effect writes was removed or changed its contract.
     FieldChanged,
     /// The submission holds a file in a Proposal slot whose promotions into
@@ -104,7 +111,7 @@ pub enum BlockDetail {
 }
 
 impl BlockDetail {
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 17] = [
         Self::PredecessorUnverified,
         Self::ApplicationModeChanged,
         Self::IdentifierAllocationChanged,
@@ -115,6 +122,8 @@ impl BlockDetail {
         Self::ReviewPinChanged,
         Self::ReviewContextChanged,
         Self::EvidenceInputChanged,
+        Self::EvidenceChanged,
+        Self::EvaluationContractRetired,
         Self::FieldChanged,
         Self::PromotionChanged,
         Self::ShapeChanged,
@@ -134,6 +143,8 @@ impl BlockDetail {
             Self::ReviewPinChanged => "review-pin-changed",
             Self::ReviewContextChanged => "review-context-changed",
             Self::EvidenceInputChanged => "evidence-input-changed",
+            Self::EvidenceChanged => "evidence-changed",
+            Self::EvaluationContractRetired => "evaluation-contract-retired",
             Self::FieldChanged => "field-changed",
             Self::PromotionChanged => "promotion-changed",
             Self::ShapeChanged => "shape-changed",
@@ -266,6 +277,8 @@ pub(crate) struct SubmissionChecks {
     /// Inputs of the predecessor's Action whose type changed or that the
     /// candidate's Action no longer declares.
     changed_inputs: Vec<String>,
+    /// What the candidate Action's Evidence rules ask, by capability.
+    evidence_terms: Value,
     /// `{type:[field]}`: fields removed or changed in contract since the
     /// predecessor baseline.
     changed_fields: Value,
@@ -412,6 +425,7 @@ impl<'a> ActivationCarry<'a> {
             authorities: self.authorities.clone(),
             review_pin: exact_review_pin(action),
             changed_inputs: changed_inputs(before, action),
+            evidence_terms: crate::commit_evidence::evidence_terms(&action.commit_evidence),
             changed_fields: self.changed_fields.clone(),
             changed_promotions: changed_promotions(before, action),
             stored_tables,
@@ -571,15 +585,57 @@ fn operation_name(operation: Operation) -> &'static str {
     }
 }
 
+/// The SQL condition that frozen row `p` was evaluated under a contract this
+/// release does not run.
+fn evaluation_retired_sql() -> String {
+    format!(
+        "p.erased_at IS NULL AND NOT COALESCE(p.snapshot->'evaluationContract' IN ({}),false)",
+        crate::proposal_workflow::ACCEPTED_EVALUATION_CONTRACTS
+            .iter()
+            .map(|contract| format!("'{contract}'::jsonb"))
+            .collect::<Vec<_>>()
+            .join(",")
+    )
+}
+
+/// The SQL condition that a frozen Evidence rule of row `p` cannot be asked
+/// through the contract the candidate names for its capability. `terms` is
+/// [`crate::commit_evidence::evidence_terms`] of the candidate's Action, and
+/// the frozen side leaves out the same members. A capability the candidate no
+/// longer names differs too: nothing would keep its frozen contract current,
+/// so an approved submission could wait on it with no retry that succeeds.
+fn evidence_differs_sql(terms: &str) -> String {
+    let members = |names: &[&str]| format!("'{{{}}}'::text[]", names.join(","));
+    format!(
+        "EXISTS (
+              SELECT 1 FROM jsonb_array_elements(
+                  COALESCE(p.snapshot#>'{{applicationPreconditions,evidence}}','[]'::jsonb)) ev
+              CROSS JOIN LATERAL (
+                  SELECT {terms}::jsonb->(ev#>>'{{capability,id}}') AS terms) named
+               WHERE (ev->'capability')-{capability} IS DISTINCT FROM named.terms->'capability'
+                 OR (ev#>'{{capability,definition}}')-{definition}
+                    IS DISTINCT FROM named.terms->'definition'
+                 OR EXISTS (
+                   SELECT 1 FROM jsonb_array_elements_text(ev#>'{{capability,outputs}}') handle
+                    WHERE NOT EXISTS (
+                      SELECT 1 FROM jsonb_array_elements(ev#>'{{capability,definition,concepts}}') held
+                       WHERE held->>'handle'=handle
+                         AND held-'label'=named.terms->'outputs'->handle)))",
+        capability = members(&crate::commit_evidence::CAPABILITY_MEMBERS_OUTSIDE_TERMS),
+        definition = members(&crate::commit_evidence::DEFINITION_MEMBERS_OUTSIDE_TERMS),
+    )
+}
+
 /// The number of parameters `submission_block_detail_sql` binds.
-pub(crate) const SUBMISSION_CHECK_PARAMETERS: usize = 13;
+pub(crate) const SUBMISSION_CHECK_PARAMETERS: usize = 14;
 
 /// The SQL expression that answers, for one open submission `s` (the
 /// Proposal state row) and `p` (its frozen submission row), the detail code
 /// that blocks it, or NULL when it carries. `$2` is the candidate Action's
 /// revision, as every caller binds it. A submission already frozen under that
-/// revision is checked for its review context alone: an additional form's
-/// inputs are part of that schema and not of the Action revision. The other
+/// revision is checked only for its review context, since an additional form's
+/// inputs are part of that schema and not of the Action revision, and for its
+/// evaluation contract, which belongs to the release. The other
 /// parameters, numbered from
 /// `first`, in `SubmissionChecks::params` order: the Action-level block (text, NULL to go
 /// on), the frozen revisions to resubmit (text[]), the archived revision,
@@ -587,8 +643,9 @@ pub(crate) const SUBMISSION_CHECK_PARAMETERS: usize = 13;
 /// (text[]), the ceiling (jsonb), the declared review authorities (text[]),
 /// the changed inputs (text[]), the changed fields (jsonb), the exact
 /// review pin (jsonb, NULL when the Action names none), the review context
-/// schema revision (text, NULL when the Action publishes none) and the
-/// Proposal slots whose promotions changed (text[]).
+/// schema revision (text, NULL when the Action publishes none), the
+/// Proposal slots whose promotions changed (text[]) and what the candidate's
+/// Evidence rules ask (jsonb).
 ///
 /// A changed review pin blocks only a submission whose review request was
 /// certainly never sent: no hand-off row, or one still pending with no
@@ -624,7 +681,7 @@ fn submission_block_detail_sql(
     stored_tables: &BTreeMap<String, String>,
     rewritten_types: &[String],
 ) -> String {
-    let [block, resubmit, archived, replaced_digest, replaced_activation, shapes, ceiling, authorities, inputs, fields, review_pin, context, promotions]: [String; SUBMISSION_CHECK_PARAMETERS] =
+    let [block, resubmit, archived, replaced_digest, replaced_activation, shapes, ceiling, authorities, inputs, fields, review_pin, context, promotions, evidence]: [String; SUBMISSION_CHECK_PARAMETERS] =
         std::array::from_fn(|index| format!("${}", first + index));
     let ledger_row = crate::generated_ddl::ledger_row_sql("p", "s.action_revision");
     let moved_targets = stored_tables
@@ -664,6 +721,8 @@ fn submission_block_detail_sql(
     };
     let review_pin_differs = review_pin_differs_sql(&review_pin);
     let review_context_differs = review_context_differs_sql(&context);
+    let evaluation_retired = evaluation_retired_sql();
+    let evidence_differs = evidence_differs_sql(&evidence);
     let readable = |entity: &str, field: &str| {
         format!(
             "COALESCE({ceiling}::jsonb->'read'->({entity})='true'::jsonb
@@ -674,7 +733,8 @@ fn submission_block_detail_sql(
     format!(
         "CASE
           WHEN s.action_revision=$2::text
-            THEN CASE WHEN {review_context_differs} THEN 'review-context-changed' END
+            THEN CASE WHEN {evaluation_retired} THEN 'evaluation-contract-retired'
+                      WHEN {review_context_differs} THEN 'review-context-changed' END
           WHEN {block}::text IS NOT NULL THEN {block}::text
           WHEN s.action_revision=ANY({resubmit}::text[]) THEN 'statement-resubmit'
           WHEN p.erased_at IS NOT NULL OR NOT (s.action_revision={archived}::text OR EXISTS (
@@ -683,6 +743,7 @@ fn submission_block_detail_sql(
                  AND c.candidate_package_digest={replaced_digest}::text
                  AND c.activation_id={replaced_activation}::uuid))
             THEN 'not-carried-forward'
+          WHEN {evaluation_retired} THEN 'evaluation-contract-retired'
           WHEN p.snapshot->'reviewRequirement'->>'type'='required'
                AND NOT COALESCE(p.snapshot->'reviewRequirement'->>'authority'=ANY({authorities}::text[]),false)
             THEN 'review-authority-absent'
@@ -703,6 +764,7 @@ fn submission_block_detail_sql(
                      WHERE r->'expected'->>'kind'='from-input'
                        AND r->'expected'->>'input'=ANY({inputs}::text[])))
             THEN 'evidence-input-changed'
+          WHEN {evidence_differs} THEN 'evidence-changed'
           WHEN EXISTS (
               SELECT 1 FROM jsonb_array_elements(COALESCE(p.snapshot->'effects','[]'::jsonb)) e
               CROSS JOIN LATERAL jsonb_array_elements(COALESCE(e->'fieldChanges','[]'::jsonb)) f
@@ -810,6 +872,7 @@ impl SubmissionChecks {
             &self.review_pin,
             &self.context_schema_revision,
             &self.changed_promotions,
+            &self.evidence_terms,
         ]
     }
 }
