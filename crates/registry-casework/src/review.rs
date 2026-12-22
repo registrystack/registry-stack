@@ -3175,31 +3175,33 @@ impl PostgresStore {
         // correctable inputs, which another revision may have tightened. It
         // also keeps a later round deleted under a shorter retention from
         // leaving an older round looking like the latest one.
-        let returning = if policy.resubmission == ReviewResubmissionPolicy::ResumeAtReturningStage
-            && correctable_change
-        {
-            let row = transaction
+        // The producer's names say only what changed since the submission it
+        // compared with. A later round this database lost, or holds under
+        // another producer identity, leaves an older round here that the names
+        // do not reach back to, so the round's submission digest must equal
+        // the one the producer names. A request that names none starts at the
+        // first stage.
+        // Lock the round before reading what it settled. Erasure takes the
+        // same row lock and skips a locked row, so the round keeps its
+        // approvals and reviewers until this request has copied them. The
+        // second statement then sees what an erasure that locked first has
+        // committed. A submission waits here holding only its subject lock,
+        // and the latest round is the only live one it could supersede, so it
+        // never holds one request row while waiting for another.
+        let compared = request.compared_submission_digest.as_ref().filter(|_| {
+            policy.resubmission == ReviewResubmissionPolicy::ResumeAtReturningStage
+                && correctable_change
+        });
+        let latest = match compared {
+            Some(compared) => transaction
                 .query_opt(
-                    "SELECT settling.stage_id,r.request_id,settling.stage_index
-                 FROM casework_review_requests r
-                 LEFT JOIN LATERAL (
-                     SELECT t.stage_id,d.stage_index FROM casework_review_decisions d
-                     JOIN casework_review_tasks t ON t.task_id=d.task_id
-                     WHERE d.request_id=r.request_id AND d.decision='changes-requested'
-                       AND r.lifecycle='changes-requested'
-                       AND r.result_erased_at IS NULL AND r.result_available_until>$8
-                       AND NOT EXISTS(SELECT 1 FROM casework_review_requests later
-                         WHERE later.producer_id=r.producer_id AND later.policy_id=r.policy_id
-                           AND later.result_erased_at IS NOT NULL
-                           AND (later.created_at,later.request_id)>(r.created_at,r.request_id))
-                       AND r.policy_digest=$9
-                     ORDER BY d.stage_index DESC,d.decided_at DESC,d.decision_id DESC LIMIT 1
-                 ) settling ON true
-                 WHERE r.producer_id=$1 AND r.producer_issuer=$2 AND r.producer_subject=$3
-                   AND r.source_namespace=$4
-                   AND r.subject_source=$4 AND r.subject_type=$5 AND r.subject_id=$6
-                   AND r.policy_id=$7
-                 ORDER BY r.created_at DESC,r.request_id DESC LIMIT 1",
+                    "SELECT request_id FROM casework_review_requests
+                     WHERE producer_id=$1 AND producer_issuer=$2 AND producer_subject=$3
+                       AND source_namespace=$4
+                       AND subject_source=$4 AND subject_type=$5 AND subject_id=$6
+                       AND policy_id=$7
+                     ORDER BY created_at DESC,request_id DESC LIMIT 1
+                     FOR UPDATE",
                     &[
                         &producer.id,
                         &producer.issuer,
@@ -3208,30 +3210,48 @@ impl PostgresStore {
                         &request.subject.subject_type,
                         &request.subject.id,
                         &request.policy.id,
-                        &now,
-                        &policy.identity.digest.as_str(),
                     ],
                 )
-                .await?;
-            match row {
-                Some(row) => match (
-                    row.get::<_, Option<String>>(0),
-                    row.get::<_, Option<i32>>(2),
-                ) {
-                    (Some(stage_id), Some(settling_index)) => {
-                        let index = usize::try_from(settling_index)
-                            .map_err(|_| ReviewRuntimeError::Corrupt)?;
-                        if policy.stages.get(index).map(|stage| &stage.id) != Some(&stage_id) {
-                            return Err(ReviewRuntimeError::Corrupt);
-                        }
-                        Some((index, stage_id, (row.get::<_, Uuid>(1), settling_index)))
+                .await?
+                .map(|row| (row.get::<_, Uuid>(0), compared)),
+            None => None,
+        };
+        let returning = match latest {
+            Some((earlier_request_id, compared)) => transaction
+                .query_opt(
+                    "SELECT t.stage_id,d.stage_index
+                     FROM casework_review_requests r
+                     JOIN casework_review_decisions d ON d.request_id=r.request_id
+                     JOIN casework_review_tasks t ON t.task_id=d.task_id
+                     WHERE r.request_id=$1 AND d.decision='changes-requested'
+                       AND r.lifecycle='changes-requested'
+                       AND r.result_erased_at IS NULL AND r.result_available_until>$2
+                       AND NOT EXISTS(SELECT 1 FROM casework_review_requests later
+                         WHERE later.producer_id=r.producer_id AND later.policy_id=r.policy_id
+                           AND later.result_erased_at IS NOT NULL
+                           AND (later.created_at,later.request_id)>(r.created_at,r.request_id))
+                       AND r.policy_digest=$3 AND r.submission_digest=$4
+                     ORDER BY d.stage_index DESC,d.decided_at DESC,d.decision_id DESC LIMIT 1",
+                    &[
+                        &earlier_request_id,
+                        &now,
+                        &policy.identity.digest.as_str(),
+                        &compared.as_str(),
+                    ],
+                )
+                .await?
+                .map(|row| {
+                    let stage_id: String = row.get(0);
+                    let settling_index: i32 = row.get(1);
+                    let index =
+                        usize::try_from(settling_index).map_err(|_| ReviewRuntimeError::Corrupt)?;
+                    if policy.stages.get(index).map(|stage| &stage.id) != Some(&stage_id) {
+                        return Err(ReviewRuntimeError::Corrupt);
                     }
-                    _ => None,
-                },
-                None => None,
-            }
-        } else {
-            None
+                    Ok((index, stage_id, (earlier_request_id, settling_index)))
+                })
+                .transpose()?,
+            None => None,
         };
         // A carried approval stands for this request's content. One given by
         // this request's initiator on a stage that excludes the initiator

@@ -180,12 +180,16 @@ still-open round starts at the first stage. Casework reads the stage of the sett
 within the earlier request's result retention, and starts later resubmissions
 at the first stage. Any revision of the policy also starts at the first stage. Casework resumes
 only when every input the producer names in `changedInputs` is in the policy's
-`correctable` list. The earlier stages' approvals then carry to the corrected
+`correctable` list and its `comparedSubmissionDigest` equals the submission
+digest of that latest round. The digest shows that the names were compared with
+the round Casework holds, which a database restore or a change of producer
+identity can otherwise break. The earlier stages' approvals then carry to the corrected
 version, each recorded with the request it was given on, the digest approved and
 the digest carried to. A change to any other input, a request without
-`changedInputs`, or a policy without `correctable` starts at the first stage. An
-approval is not carried to a request its own approver initiated on a stage that
-excludes the initiator. The subject clock starts fresh.
+`changedInputs` or `comparedSubmissionDigest`, another digest, or a policy
+without `correctable` starts at the first stage. A digest without
+`changedInputs` is refused as invalid. An approval is not carried to a request
+its own approver initiated on a stage that excludes the initiator. The subject clock starts fresh.
 
 The same producer reads `GET /v1/review-requests/{requestId}/result` or its
 resumable result feed. A `ReviewResult` repeats the subject, policy, and

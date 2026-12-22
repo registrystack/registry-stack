@@ -84,6 +84,13 @@ profile must grant review status. The response shows the handoff and result
 status and, after acceptance, the provider's request ID. Review context and
 initiator details stay private.
 
+Upgrade Casework before or with the producers that submit reviews to it. From
+v0.61.0, BReg names the inputs a resubmission changed and the submission it
+compared them with. An earlier Casework refuses that request, and BReg ends
+the review as refused, so its requester must revise and submit again after
+Casework is upgraded. A producer on an earlier release still works with a
+later Casework: its resubmissions start at the first stage.
+
 Update the Casework producer pin and any authored initiator mapping, then
 recheck and package with the target release. Follow the Casework release notes
 for its retained-state requirements before restarting the paired runtimes and
@@ -97,6 +104,10 @@ clients on the same release.
     crates/registry-breg/src/migration.rs, activate;
     crates/registry-coordinator/src/operations.rs, submit_review;
     crates/registry-coordinator/src/store/recovery.rs, check_runtime_bindings;
+    crates/registry-review-protocol/src/lib.rs, ReviewCreateRequest, deny_unknown_fields;
+    crates/registry-breg/src/review_store.rs, terminal_submission_problem_status;
+    crates/registry-casework/tests/review_postgres.rs,
+    c2_a_resubmission_without_changed_inputs_from_an_older_sender_restarts;
     products/casework/CHANGELOG.md. */}
 
 ## Upgrade in this order

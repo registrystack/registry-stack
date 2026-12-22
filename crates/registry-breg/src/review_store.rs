@@ -2288,12 +2288,14 @@ fn inputs_changed_across(
 /// On a resubmission, the names of the inputs whose frozen values changed since
 /// the latest earlier version the same review authority, producer and policy
 /// accepted, never the values, so the review provider can decide whether that
-/// review's approvals still hold. Every version since then is compared in turn,
-/// because one that never reached the provider leaves the accepted review as
-/// the provider's latest. No accepted version, an erased or unreadable
-/// snapshot, more than [`MAXIMUM_COMPARED_VERSIONS`] versions, and every case
-/// [`inputs_changed_across`] refuses name none, which the provider treats as a
-/// change it cannot narrow.
+/// review's approvals still hold. The submission digest that review was accepted
+/// under goes with them, so the provider can tell whether the round it holds is
+/// the one these names were compared with. Every version since then is compared
+/// in turn, because one that never reached the provider leaves the accepted
+/// review as the provider's latest. No accepted version, an erased or
+/// unreadable acceptance or snapshot, more than [`MAXIMUM_COMPARED_VERSIONS`]
+/// versions, and every case [`inputs_changed_across`] refuses name none, which
+/// the provider treats as a change it cannot narrow.
 async fn changed_inputs_since_accepted_review(
     transaction: &Transaction<'_>,
     registry: &CompiledRegistry,
@@ -2301,15 +2303,16 @@ async fn changed_inputs_since_accepted_review(
     proposal_id: Uuid,
     proposal: &ProposalSnapshot,
     (authority, producer_id, policy_id): (&str, &str, &str),
-) -> Result<Option<Vec<String>>, MutationError> {
+) -> Result<Option<(Vec<String>, SubmissionDigest)>, MutationError> {
     let version = i64::from(proposal.version().get());
-    let Some(accepted) = transaction
-        .query_one(
-            "SELECT max(submission_version)
+    let Some(row) = transaction
+        .query_opt(
+            "SELECT submission_version,accepted_binding->>'submissionDigest'
                FROM registry_internal.registry_proposal_review_submissions
               WHERE action_id=$1 AND proposal_id=$2 AND submission_version<$3
                 AND accepted_binding IS NOT NULL
-                AND authority=$4 AND producer_id=$5 AND policy_id=$6",
+                AND authority=$4 AND producer_id=$5 AND policy_id=$6
+              ORDER BY submission_version DESC LIMIT 1",
             &[
                 &action_id,
                 &proposal_id,
@@ -2321,7 +2324,13 @@ async fn changed_inputs_since_accepted_review(
         )
         .await
         .map_err(|_| MutationError::Unavailable)?
-        .get::<_, Option<i64>>(0)
+    else {
+        return Ok(None);
+    };
+    let accepted: i64 = row.get(0);
+    let Some(compared) = row
+        .get::<_, Option<String>>(1)
+        .and_then(|digest| SubmissionDigest::parse(&digest).ok())
     else {
         return Ok(None);
     };
@@ -2362,7 +2371,7 @@ async fn changed_inputs_since_accepted_review(
                 .any(|generated| generated.id == field)
         })
     };
-    Ok(inputs_changed_across(&versions, &generated))
+    Ok(inputs_changed_across(&versions, &generated).map(|changed| (changed, compared)))
 }
 
 #[allow(clippy::too_many_arguments)] // Preserve each source and authority binding explicitly.
@@ -2393,6 +2402,16 @@ pub(crate) async fn enqueue_submission(
         "breg:{registry_id}:{action_id}:{proposal_id}:{}",
         proposal.version().get()
     );
+    let (changed_inputs, compared_submission_digest) = changed_inputs_since_accepted_review(
+        transaction,
+        registry,
+        action_id,
+        proposal_id,
+        proposal,
+        (authority, producer_id, &policy.id),
+    )
+    .await?
+    .unzip();
     let create = ReviewCreateRequest {
         policy: policy.clone(),
         subject: SubjectBinding {
@@ -2406,15 +2425,8 @@ pub(crate) async fn enqueue_submission(
         requester_reference: requester_reference.to_owned(),
         title: title.filter(|title| !title.is_empty()).map(str::to_owned),
         initiator: initiator.cloned(),
-        changed_inputs: changed_inputs_since_accepted_review(
-            transaction,
-            registry,
-            action_id,
-            proposal_id,
-            proposal,
-            (authority, producer_id, &policy.id),
-        )
-        .await?,
+        changed_inputs,
+        compared_submission_digest,
         context: registry_review_client::ReviewContext::CurrentSource {
             binding: SourceContextBinding {
                 reference: source_reference,
@@ -4043,6 +4055,7 @@ mod tests {
             title: None,
             initiator: None,
             changed_inputs: None,
+            compared_submission_digest: None,
             context: registry_review_client::ReviewContext::CurrentSource {
                 binding: SourceContextBinding {
                     reference: format!("breg:registry-id:correct-name:{proposal_id}:1"),
