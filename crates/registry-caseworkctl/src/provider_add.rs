@@ -1011,10 +1011,7 @@ fn service_profile_is_status_only(
         })
 }
 
-fn proposed_context(
-    action: &Value,
-    writes: &[WriteShape],
-) -> Result<(Value, Vec<String>, Value)> {
+fn proposed_context(action: &Value, writes: &[WriteShape]) -> Result<(Value, Vec<String>, Value)> {
     let mut fields = Map::new();
     let mut used_names = BTreeSet::new();
     for input in used_inputs(action)? {
