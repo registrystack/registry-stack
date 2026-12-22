@@ -34,6 +34,9 @@ policy author sets two of them per `ReviewPolicy`, in `casework.yaml`:
   who decided and the private reason. It is at least as long as the terminal window and at most
   3,650 days.
 
+Result values are deleted with the review. If you need a finding for longer, save it in your own
+system before `terminalRetentionDays` ends.
+
 Both run from the request's terminal settlement; a request still under review has no expiry. Each
 trusted [producer](../../reference/glossary/#producer) also sets how long its admission
 [receipt](../../reference/glossary/#receipt) can be recovered:

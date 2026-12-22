@@ -4317,6 +4317,90 @@ mod tests {
     }
 
     #[test]
+    fn the_laboratory_example_returns_complete_results_and_names_the_field_at_fault() {
+        let project = crate::CaseworkProject::load(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../products/casework/examples/laboratory-results/casework.yaml"),
+        )
+        .unwrap();
+        let snapshot = project.compile_policy("seed-tests").unwrap();
+        let request_id = Uuid::from_u128(100);
+        let mut task = task(request_id, 0, "test", 1, "technician");
+        task.queue = "laboratory".to_owned();
+        task.eligible_profiles = vec!["laboratory-staff".to_owned()];
+        let decide = |outcome: &str, public_reason: Option<&str>, result: Option<Value>| {
+            let mut progress = ReviewProgress::new(request_id, None, None, &snapshot).unwrap();
+            record_review_decision(
+                &snapshot,
+                &mut progress,
+                &task,
+                Decision {
+                    task_id: task.task_id,
+                    request_id,
+                    stage_id: "test".to_owned(),
+                    reviewer: person("technician"),
+                    profile_id: "laboratory-staff".to_owned(),
+                    decision: DecisionKind::Answer {
+                        outcome: outcome.to_owned(),
+                        reason: None,
+                        public_reason: public_reason.map(str::to_owned),
+                        result,
+                    },
+                },
+            )
+        };
+        let complete = json!({
+            "cleaning": "passed",
+            "germination": "failed",
+            "moisturePercent": 11.4,
+            "testedOn": "2026-12-21",
+            "reportNumber": "L-2041"
+        });
+
+        decide("tested", None, Some(complete.clone())).expect("a complete result settles");
+        decide("could-not-test", Some("The sample arrived wet."), None)
+            .expect("a laboratory that could not test gives a reason instead of values");
+
+        for (field, value, path) in [
+            ("testedOn", json!("21/12/2026"), "$.result/testedOn"),
+            ("moisturePercent", json!(101), "$.result/moisturePercent"),
+            ("germination", json!("maybe"), "$.result/germination"),
+            ("reportNumber", Value::Null, "$.result/reportNumber"),
+        ] {
+            let mut result = complete.clone();
+            result[field] = value;
+            let error =
+                decide("tested", None, Some(result)).expect_err("the declared field is refused");
+            let ReviewDecisionError::Validation(ReviewDecisionValidationError::Structured(error)) =
+                error
+            else {
+                panic!("expected a structured refusal for {field}");
+            };
+            assert_eq!(error.path, path);
+            assert_eq!(error.reason, ReviewValidationReason::SchemaMismatch);
+        }
+
+        let mut incomplete = complete;
+        incomplete
+            .as_object_mut()
+            .expect("the result is an object")
+            .remove("reportNumber");
+        for (result, reason) in [
+            (Some(incomplete), ReviewValidationReason::SchemaMismatch),
+            (None, ReviewValidationReason::ResultRequired),
+        ] {
+            let error = decide("tested", None, result).expect_err("every value is required");
+            let ReviewDecisionError::Validation(ReviewDecisionValidationError::Structured(error)) =
+                error
+            else {
+                panic!("expected a structured refusal of an incomplete result");
+            };
+            assert_eq!(error.path, "$.result");
+            assert_eq!(error.reason, reason);
+        }
+    }
+
+    #[test]
     fn review_schemas_are_closed_and_display_errors_are_bounded() {
         let mut policy = answer_policy();
         policy.display_schema = json!({
