@@ -13627,11 +13627,15 @@ async fn c2_returning_stage_round(
     request_id
 }
 
-fn c2_resumption_service(fixture: &Fixture) -> CaseworkService {
+fn c2_resumption_project() -> CaseworkProject {
     let mut project = asks_project(true, true);
     project.review_policies[0].resubmission = ReviewResubmissionPolicy::ResumeAtReturningStage;
     project.review_policies[0].correctable = vec!["name".into()];
-    CaseworkService::new(fixture.store.clone(), project, Vec::new()).unwrap()
+    project
+}
+
+fn c2_resumption_service(fixture: &Fixture) -> CaseworkService {
+    CaseworkService::new(fixture.store.clone(), c2_resumption_project(), Vec::new()).unwrap()
 }
 
 async fn c2_next_round_stage(fixture: &Fixture, service: &CaseworkService, label: &str) -> i32 {
