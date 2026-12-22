@@ -247,6 +247,21 @@ def exercise(base, identities, reject_membership_insert, check_live_claim):
             **kwargs,
         )
 
+    def availability(business, proof):
+        status, body, headers = request(
+            base,
+            service,
+            ACTIONS + "claim-business/availability",
+            200,
+            "claim availability",
+            {
+                "targetInput": "businessId",
+                "input": {"businessId": business, "proof": proof, "principal": "alice"},
+            },
+        )
+        fresh = {"date", "traceparent"}
+        return status, body, {k.lower(): v for k, v in headers.items() if k.lower() not in fresh}
+
     first = register("BR-CLAIM-1")
     second = register("BR-CLAIM-2")
     found = lookup(service, "BR-CLAIM-1")
@@ -279,17 +294,34 @@ def exercise(base, identities, reject_membership_insert, check_live_claim):
             "claim guard disclosed its cause",
         )
     issue(first, PROOFS[3], "open-claim-reissue", 412)
-    _, observation, _ = request(
-        base,
-        service,
-        ACTIONS + "claim-business/availability",
-        200,
-        "claim availability",
-        {"targetInput": "businessId", "input": {"businessId": first, "proof": PROOFS[0]}},
-    )
+    # The service may not read the facts the guards compare, so one constant
+    # answer covers every proof and every claim state.
+    undisclosed = availability(first, PROOFS[0])
+    for business, proof in (
+        (first, PROOFS[2]),
+        (first, PROOFS[1]),
+        (second, PROOFS[0]),
+        ("00000000-0000-4000-8000-000000000999", PROOFS[0]),
+    ):
+        require(
+            availability(business, proof) == undisclosed,
+            "advisory availability tells proofs or businesses apart",
+        )
     require(
-        observation["availability"]
-        == dict(available=None, observedRevision=None, reason="not-disclosed", recovery="none"),
+        undisclosed[1]
+        == {
+            "availability": {
+                "available": None,
+                "observedRevision": None,
+                "reason": "not-disclosed",
+                "checked": ["authority"],
+                "notChecked": {
+                    "guards": "not-disclosed",
+                    "plan": "not-disclosed",
+                    "uniqueness": "dry-run",
+                },
+            }
+        },
         "advisory availability disclosed claim state",
     )
     read(alice, first, 404)
@@ -313,6 +345,11 @@ def exercise(base, identities, reject_membership_insert, check_live_claim):
         results = list(pool.map(compete, ("alice", "bob")))
     require(sorted(result[0] for result in results) == [200, 412], "one claim must commit")
     check_live_claim(first, claimed=True, has_proof=False)
+    for proof in (PROOFS[0], PROOFS[2]):
+        require(
+            availability(first, proof) == undisclosed,
+            "advisory availability tells a claimed business apart",
+        )
     winner, other = (alice, bob) if results[0][0] == 200 else (bob, alice)
     read(winner, first)
     read(other, first, 404)
