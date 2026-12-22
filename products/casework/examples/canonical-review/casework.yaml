@@ -44,6 +44,7 @@ reviewPolicies:
       - id: answer
         queue: decisions
         decidingProfiles: [staff]
+        excludeInitiator: false
         requiredApprovals: 1
     retention:
       terminalRetentionDays: 90

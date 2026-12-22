@@ -874,7 +874,7 @@ fn run(command: Command, posture: Option<DeclaredPosture>) -> Result<Value> {
                     &runtime,
                     args.environment,
                     args.deny_warnings,
-                    project::check(&args.project, require_package_closure, false),
+                    project::check_authored(&args.project, require_package_closure),
                     posture(),
                 )?
             } else {
@@ -1194,6 +1194,15 @@ fn render_human(value: &Value, out: &mut (impl Write + ?Sized)) -> io::Result<()
     )
 }
 
+/// What each file in a project that `provider add` creates is for.
+const CREATED_FILES: &str = "\
+- casework.yaml: the review policy, who decides at each stage, and the producer Casework trusts.
+- schemas, context-providers: the review context this policy is bound to, copied from the BReg project.
+- runtime.example.yaml: a template for the deployment's runtime file. Its paths, URLs and client IDs are placeholders.
+- service.yaml, dev.yaml, dev-journeys.yaml: used only when rstack dev runs this review project alone.
+When a Base Registry Engine (BReg) project's own service.yaml or dev.yaml lists this review project, that run does not read those last three files and you can delete them. In that run, give the person who submits reviews the subject that casework.yaml trusts under trustedProducers.
+";
+
 fn render_provider_add(data: &Value, out: &mut (impl Write + ?Sized)) -> io::Result<()> {
     for field in ["changes", "deployment"] {
         if let Some(changes) = data[field].as_array() {
@@ -1229,6 +1238,14 @@ fn render_provider_add(data: &Value, out: &mut (impl Write + ?Sized)) -> io::Res
             )?;
             write_yaml(&bypass["mutationPolicy"], out)?;
         }
+    }
+    if data["outcome"] == "created" {
+        writeln!(
+            out,
+            "Created in {}:",
+            data["project"].as_str().unwrap_or_default()
+        )?;
+        out.write_all(CREATED_FILES.as_bytes())?;
     }
     writeln!(
         out,
