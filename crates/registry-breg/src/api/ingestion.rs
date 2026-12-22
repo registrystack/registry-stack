@@ -888,8 +888,7 @@ pub(super) fn batch_refusal_problem(refusal: crate::mutation::IngestionRefusal) 
         crate::mutation::IngestionRefusal::ChunkMismatch => {
             fixed_problem(ProblemCode::IngestionChunkMismatch)
         }
-        crate::mutation::IngestionRefusal::BindingChanged
-        | crate::mutation::IngestionRefusal::AuthorityClosed => {
+        crate::mutation::IngestionRefusal::AuthorityClosed => {
             fixed_problem(ProblemCode::IngestionRunBlocked)
         }
         crate::mutation::IngestionRefusal::ReceiptErased => {

@@ -6946,7 +6946,7 @@ fn data_lifecycle_failure(
         )) => (
             format!("{prefix}.ingestion-run.blocked"),
             "ingestionRun",
-            "the ingestion run is blocked because the active package changed; the run stays inspectable, and a new import under the active package needs a fresh checkpoint path",
+            "the ingestion run is blocked because an activation changed a rule of its Record type or access profile; the committed chunks stay, and the remaining items need a new import under the active package with a fresh checkpoint path",
             DiagnosticArtifact::DataOperation,
             SuggestedAction::VerifyDataCheckpoint,
         ),
@@ -19764,7 +19764,7 @@ mod tests {
                     BRegIngestionBlockedReason::ActivePackageChanged,
                 )),
                 "data.import.ingestion-run.blocked",
-                "active package changed",
+                "an activation changed a rule of its Record type or access profile",
             ),
             (
                 DataLifecycleError::ImportRunBlocked(Some(

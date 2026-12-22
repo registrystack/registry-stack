@@ -33,6 +33,7 @@ use registry_platform_testing::{
     access_token_test_key, assert_json_absent_strings, oidc_verifier_config, MockIdp,
 };
 use serde_json::{json, Value};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
@@ -3526,7 +3527,8 @@ async fn real_postgres_acting_for_ingestion_runs_bind_party_and_refuse_revoked_a
         assert_run(&entries, transition, "refused");
     }
 
-    // Membership in org2 is still active. A package change blocks its open run.
+    // Membership in org2 is still active. An activation that changes a rule of
+    // the Record type blocks its open run, and the earlier open run of org1.
     let (mut run_body, chunk) = plan(&org2, "Ingested Clinic C");
     let open_id = create(&org2, &run_body, None).await;
     let mut successor = fixture.expected;
@@ -3545,10 +3547,31 @@ async fn real_postgres_acting_for_ingestion_runs_bind_party_and_refuse_revoked_a
             .unwrap(),
         1
     );
+    let limit = &mut project["recordTypes"]["facility"]["batch"]["maximumBytes"];
+    *limit = json!(limit.as_u64().unwrap() - 1);
+    let changed = ActingForFixture::compile(&project);
+    let (mut client, task) = fixture.database.connect_migration().await;
+    let entries =
+        registry_breg::postgres::settle_import_work_for_test(&mut client, &changed, &successor)
+            .await
+            .unwrap();
+    let blocked: BTreeSet<String> = client
+        .query(
+            "SELECT run_id::text FROM registry_internal.registry_ingestion_runs WHERE status = 'blocked'",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    assert_eq!(blocked, BTreeSet::from([legacy_id, open_id.clone()]));
+    assert_eq!(entries.len(), 2, "the activation records each block");
+    task.abort();
     let fixture = ActingForFixture::serve(
         fixture.database,
         successor,
-        ActingForFixture::compile(&project),
+        changed,
         fixture.idp,
         Some(verifier),
         Some(MutationFaultPoint::AfterCommitBeforeResponseRelease),
@@ -3566,7 +3589,8 @@ async fn real_postgres_acting_for_ingestion_runs_bind_party_and_refuse_revoked_a
     .await;
     assert_eq!(s, StatusCode::CONFLICT);
     assert_eq!(blocked["code"], "ingestion.run-blocked");
-    assert_run(&entries, "submitChunk", "blocked");
+    // The activation recorded the block, so the chunk leaves its refusal alone.
+    assert_refusal(&entries);
 
     // Losing the response after commit must retain the basis on the unfinished entry.
     run_body["packageRevision"] = json!(fixture.expected.package_digest);
