@@ -2927,7 +2927,10 @@ fn additive_migration_plan(
         .collect::<BTreeMap<_, _>>();
     for (id, statement) in &candidate_probe_functions {
         if previous_probe_functions.get(id) != Some(statement)
-            || (refresh_compiler_owned_ddl && id.starts_with("registry_context.membership_"))
+            || (refresh_compiler_owned_ddl
+                && ["registry_context.membership_", "registry_context.within_"]
+                    .iter()
+                    .any(|prefix| id.starts_with(prefix)))
         {
             new_statement_ids.insert((*id).to_owned());
             if previous_probe_functions.contains_key(id) {
@@ -2951,7 +2954,7 @@ fn additive_migration_plan(
         }
     }
     // A reviewed table replacement or removal runs later, but any policy that
-    // depends on a retiring membership or consent helper must be removed
+    // depends on a retiring membership, hierarchy or consent helper must be removed
     // first so PostgreSQL can drop the helper function. The complete same-table
     // delta above already owns these drops; deduplicate that shared case.
     for table in &previous_ddl.tables {
@@ -3846,9 +3849,10 @@ fn is_active_reference_support_statement(id: &str) -> bool {
         || id.ends_with(".active-reference")
 }
 
-/// Name prefixes of the generated per-row probe helpers, membership and
-/// consent, which migrations replace and drop together with their policies.
-const ROW_PROBE_PREFIXES: [&str; 2] = ["membership_", "consent_"];
+/// Name prefixes of the generated row probe helpers, membership, hierarchy
+/// (`within`) and consent, which migrations replace and drop together with
+/// their policies.
+const ROW_PROBE_PREFIXES: [&str; 3] = ["membership_", "within_", "consent_"];
 
 fn is_row_probe_function_statement(id: &str) -> bool {
     id.strip_prefix("registry_context.").is_some_and(|name| {

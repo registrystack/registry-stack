@@ -148,6 +148,10 @@ pub enum MigrationRehearsalError {
         "the rehearsed migration does not reach the candidate schema fingerprint; activation would refuse it"
     )]
     FinalSchemaMismatch,
+    #[error(
+        "the candidate's row policies and grants could not be installed over the migrated schema"
+    )]
+    AccessReconciliation,
 }
 
 type RehearsalResult<T> = std::result::Result<T, MigrationRehearsalError>;
@@ -335,7 +339,7 @@ async fn rehearse_in_transaction(
     // activation reinstalls, such as the timer policies that name revisions.
     reconcile_runtime_acl_in(transaction, candidate, runtime_role)
         .await
-        .map_err(|_| MigrationRehearsalError::Database)?;
+        .map_err(|_| MigrationRehearsalError::AccessReconciliation)?;
     let measured = managed_schema_fingerprint(
         transaction,
         runtime_role,
