@@ -31,6 +31,32 @@ Author `taskGrant: { sourceIssuer: "https://..." }` only in project `accessProfi
     crates/registry-breg/tests/http_auth.rs task_grant_request_purpose_is_the_verified_grant_purpose. */}
 {/* TODO[evidence]: no named test asserts that a flat token claim is ignored in favor of the signed identity object, or that a grant naming more bounds than the profile is admitted. */}
 
+### Admit the exchanged token
+
+An agent exchanges Casework's grant assertion for its BReg access token.
+That token names Casework in `registry_assertion_issuer`, so BReg refuses it with `401` until its runtime file lists both the client and the authority:
+
+```yaml
+authentication:
+  oidc:
+    issuers:
+      primary:
+        # Keep the entry's other members and the clients already listed.
+        allowedClients: [permit-task-agent]
+        assertionIssuers:
+          permit-task-agent: [https://casework.example.gov]
+```
+
+- **Client**: the agent's token-exchange client, as written in the task profile's `requesterClients`. It is not the status client `breg-task-status`.
+- **Authority**: Casework's `taskAuthority.issuer`, which the task profile names as `sourceIssuer`. It is not the identity provider's issuer.
+
+A refusal logs `failed_check` as `token-assertion-issuer` with the setting to correct.
+Once `assertionIssuers` is set, add every other client whose exchanged tokens carry the claim. Tokens without the claim need no entry.
+
+{/* Evidence: crates/registry-platform-oidc/src/lib.rs with_assertion_issuers;
+    crates/registry-thunderid-tooling/src/render.rs ExchangeMapping::InstitutionalGrant;
+    crates/registry-breg/src/token_characterisation.rs a_runtime_file_without_assertion_issuers_refuses_an_exchanged_token_and_logs_the_remedy. */}
+
 ## Standing native agents
 
 Standing native citizen agents use `actorKind: agent` and exact `requesterClients` without a `taskGrant`. Pin each client's actor identity under `authentication.authorityClaims.trustedActors`:

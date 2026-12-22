@@ -210,6 +210,8 @@ void recover
 
 const known: SchedulingProblemCode = 'capacity.exhausted'
 void known
+const requestRefusals: ReadonlyArray<SchedulingProblemCode> = ['idempotency.key-invalid', 'request.limit-out-of-range']
+void requestRefusals
 
 // @ts-expect-error the closed catalogue names no rate limit
 const unknown: SchedulingProblemCode = 'rate-limit.exceeded'

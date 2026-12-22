@@ -57,7 +57,7 @@
           "type": "string"
         },
         "retentionDays": {
-          "description": "Delete rotated files older than this many days. Only allowed with\n`file`; omitted, rotated files are kept 90 days.",
+          "description": "Delete rotated files older than this many days. Required for, and only\nallowed with, `file`.",
           "format": "uint32",
           "maximum": 36500,
           "minimum": 1,

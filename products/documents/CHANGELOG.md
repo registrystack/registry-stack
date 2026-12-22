@@ -20,7 +20,8 @@
 
 - BREAKING: `Idempotency-Key` now accepts 1 to 256 visible ASCII bytes
   (`0x21..=0x7e`), rejects duplicate headers, and answers `400
-  idempotency.key-invalid`.
+  idempotency.key-invalid`. `documentsctl` accepts the same length for
+  `--idempotency-key`, up from 128 characters.
 
 - `documentsctl generate identity-facts` now accepts runtime files that declare
   `assertionIssuers`.

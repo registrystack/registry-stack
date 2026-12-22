@@ -782,8 +782,8 @@ pub struct AuditConfig {
         schemars(range(min = MIN_AUDIT_ROTATE_BYTES, max = MAXIMUM_AUDIT_ROTATE_BYTES))
     )]
     pub rotate_bytes: Option<u64>,
-    /// Delete rotated files older than this many days. Only allowed with
-    /// `file`; omitted, rotated files are kept 90 days.
+    /// Delete rotated files older than this many days. Required for, and only
+    /// allowed with, `file`.
     #[serde(
         default,
         deserialize_with = "registry_casework_core::typed::optional_bounded_u32::<_, 1, MAX_AUDIT_RETAIN_DAYS>"

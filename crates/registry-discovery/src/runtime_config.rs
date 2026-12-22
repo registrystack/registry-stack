@@ -522,10 +522,15 @@ logLevel: info
             &RUNTIME.replace("tlsTermination: loopback-plaintext, ", ""),
             true,
         );
+        let [missing] = missing_tls.diagnostics.as_slice() else {
+            panic!("one refusal: {:?}", missing_tls.diagnostics);
+        };
+        assert_eq!(missing.code, "config.missing-key");
         assert!(
-            !missing_tls.diagnostics.is_empty(),
-            "omitting listener.tlsTermination must be refused"
+            format!("{} {}", missing.path, missing.message).contains("tlsTermination"),
+            "{missing:?}"
         );
+        assert!(missing.path.starts_with("/listener"), "{missing:?}");
     }
 
     #[cfg(unix)]

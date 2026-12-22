@@ -4823,6 +4823,75 @@ pub(crate) mod tests {
         );
     }
 
+    /// A runtime file on disk that omits `assertionIssuers` refuses a token
+    /// an exchange issued, and the operator's log line names the setting to
+    /// add. The same file with the client and authority listed admits it.
+    #[tokio::test]
+    async fn a_runtime_file_without_assertion_issuers_refuses_an_exchanged_token_and_logs_the_remedy(
+    ) {
+        use crate::auth::tests::{Deployment, RECORDS_ISSUER};
+        use tracing::instrument::WithSubscriber as _;
+
+        const AUTHORITY: &str = "https://authority.example.test";
+        let deployment = Deployment::new(&["records"]);
+        let token = deployment.token(
+            "records",
+            "at+jwt",
+            serde_json::json!({
+                "iss": RECORDS_ISSUER,
+                "client_id": "records-service",
+                "registry_assertion_issuer": AUTHORITY,
+            }),
+        );
+        let clients = "        allowedClients: [records-service]\n";
+        let listed = format!(
+            "{clients}        assertionIssuers:\n          records-service: [{AUTHORITY}]\n"
+        );
+        for (members, admitted) in [(clients, false), (listed.as_str(), true)] {
+            let callers = deployment
+                .callers(&deployment.entry("records", RECORDS_ISSUER, members), "")
+                .await
+                .expect("the callers build")
+                .expect("the runtime declares oidc authentication");
+            let mut service = refusal_service(Mode::Oidc).await;
+            Arc::get_mut(&mut service)
+                .expect("fixture owns service")
+                .oidc = Some(callers);
+            let logs = registry_platform_testing::CapturedDiagnosticLogs::default();
+            let (status, body) = answer_service(
+                service,
+                registry_platform_config::Posture::Production,
+                Method::GET,
+                "/v1/document-types",
+                Some(format!("Bearer {token}")),
+            )
+            .with_subscriber(logs.subscriber())
+            .await;
+            if admitted {
+                assert_eq!(status, StatusCode::OK, "{body}");
+                continue;
+            }
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+            assert!(!body.to_string().contains("ssertion"), "{body}");
+            let written = logs.text();
+            let line: serde_json::Value = written
+                .lines()
+                .map(|line| serde_json::from_str::<serde_json::Value>(line).expect("JSON log line"))
+                .find(|line| line["fields"]["message"] == "request refused")
+                .expect("a refusal line");
+            assert_eq!(line["fields"]["failed_check"], "token-assertion-issuer");
+            assert!(
+                line["fields"]["remedy"]
+                    .as_str()
+                    .is_some_and(|remedy| remedy.contains("assertionIssuers")),
+                "{line}"
+            );
+            for value in [token.as_str(), AUTHORITY, "records-service"] {
+                assert!(!written.contains(value), "{written}");
+            }
+        }
+    }
+
     #[test]
     #[cfg(debug_assertions)]
     #[should_panic(expected = "a refusal was built without its failed check")]

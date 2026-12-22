@@ -340,6 +340,7 @@ export type SchedulingProblemCode =
   | 'receipt.unresolved'
   | 'request.body-too-large'
   | 'request.invalid'
+  | 'request.limit-out-of-range'
   | 'request.method-not-allowed'
   | 'request.not-found'
   | 'request.unprocessable'
