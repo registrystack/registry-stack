@@ -4316,7 +4316,7 @@ pub struct EvidenceCallerIssuer {
     /// Emergency denylist applied before JWKS cache selection.
     pub revoked_key_ids: UniqueList<String>,
     /// Assertion authorities allowed per client for tokens carrying
-    /// `registry_assertion_issuer`. A missing map applies no assertion gate.
+    /// `registry_assertion_issuer`. Omitting the map refuses those tokens.
     #[serde(
         default,
         deserialize_with = "registry_platform_config::non_empty_assertion_issuers",
