@@ -2268,7 +2268,7 @@ impl MutationTransaction {
                 .map(|result| (result.entity_id.clone(), result.record_id.clone())),
             route_id,
             &self.expected,
-            &correlation,
+            correlation,
             &self.audit,
         )
         .await

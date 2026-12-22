@@ -39,7 +39,8 @@ fn unconditioned_action_schema_accepts_only_empty_optional_preconditions() {
 fn prospective_row_boundary_refusal_is_documented_only_where_it_can_apply() {
     for operation in [Operation::Create, Operation::Patch, Operation::Batch] {
         for may_refuse_write in [false, true] {
-            let responses = super::problem_responses(operation, may_refuse_write, false, false);
+            let responses =
+                super::problem_responses(operation, may_refuse_write, false, false, false);
             assert_eq!(
                 responses["403"]
                     .iter()
@@ -48,9 +49,15 @@ fn prospective_row_boundary_refusal_is_documented_only_where_it_can_apply() {
             );
         }
     }
-    assert!(!super::problem_responses(Operation::Create, true, false, false).contains_key("412"));
-    assert!(super::problem_responses(Operation::Batch, true, false, false).contains_key("412"));
-    assert!(super::problem_responses(Operation::Patch, false, false, false).contains_key("412"));
+    assert!(
+        !super::problem_responses(Operation::Create, true, false, false, false).contains_key("412")
+    );
+    assert!(
+        super::problem_responses(Operation::Batch, true, false, false, false).contains_key("412")
+    );
+    assert!(
+        super::problem_responses(Operation::Patch, false, false, false, false).contains_key("412")
+    );
     let example = super::problem_example(
         "403",
         "write.outside-boundary",
