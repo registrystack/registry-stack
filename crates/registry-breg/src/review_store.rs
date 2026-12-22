@@ -3792,7 +3792,7 @@ mod tests {
     fn patch_version(value: &str) -> Value {
         serde_json::json!({
             "applicationPolicy":{"mode":"manual"},
-            "applicationPreconditions":{"contract":[{"atLeast":null,"atMost":null,"currentDate":null,"field":"","input":"target","recordType":"target","revisionUnchanged":true}],
+            "applicationPreconditions":{"contract":[{"input":"target","recordType":"target","revisionUnchanged":true}],
                 "evidenceTimestampInputs":[],"inputValues":{"target":"091ea4d7-961b-42ec-841f-75c5fd3b331e","value":value},
                 "targets":[{"entityId":"target","expectedRevision":1,"id":"target","recordId":"091ea4d7-961b-42ec-841f-75c5fd3b331e","values":{}}]},
             "combinedSnapshotBytes":801,
@@ -3802,6 +3802,7 @@ mod tests {
             "effects":[{"fieldChanges":[{"after":{"kind":"present","value":value},"before":{"kind":"present","value":"Before"},"field":"name"}],
                 "id":"name","operation":"patch",
                 "target":{"base_revision":1,"entity_id":"target","kind":"existing","record_id":"091ea4d7-961b-42ec-841f-75c5fd3b331e"}}],
+            "evaluationContract":crate::proposal_workflow::CURRENT_EVALUATION_CONTRACT,
             "inputRevision":1,
             "inputTargets":[{"recordId":"091ea4d7-961b-42ec-841f-75c5fd3b331e","recordType":"target"}],
             "inputs":{"target":"091ea4d7-961b-42ec-841f-75c5fd3b331e","value":value},
@@ -3859,6 +3860,41 @@ mod tests {
         assert_eq!(
             changed(&[patch_version("After"), patch_version("After")]),
             Some(Vec::new())
+        );
+    }
+
+    #[test]
+    fn a_guard_comparing_with_an_input_names_it_and_keeps_its_value_out() {
+        let guarded = |value: &str| {
+            let mut version = patch_version(value);
+            version["applicationPreconditions"]["contract"] = serde_json::json!([{
+                "input":"target","recordType":"target","revisionUnchanged":false,
+                "when":{"field":"name","atMost":{"input":"value"}},
+                "fieldTypes":{"name":{"type":"string","maximumLength":80}}}]);
+            version["applicationPreconditions"]["targets"][0]["values"] =
+                serde_json::json!({"name":"Before"});
+            version
+        };
+        assert_eq!(
+            changed(&[guarded("After"), guarded("Corrected")]),
+            Some(vec!["value".to_owned()])
+        );
+        let compared = frozen_beyond_inputs(&frozen(guarded("Corrected")), &|_, _| false)
+            .expect("a readable version")
+            .to_string();
+        assert!(
+            compared.contains(r#""atMost":{"input":"value"}"#),
+            "the guard is compared by the input it names: {compared}"
+        );
+        assert!(!compared.contains("Corrected"), "{compared}");
+
+        let mut moved = guarded("Corrected");
+        moved["applicationPreconditions"]["contract"][0]["when"] =
+            serde_json::json!({"field":"name","atLeast":{"input":"value"}});
+        assert_eq!(
+            changed(&[guarded("After"), moved]),
+            None,
+            "a changed guard names no inputs"
         );
     }
 

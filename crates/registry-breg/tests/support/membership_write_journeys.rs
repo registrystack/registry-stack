@@ -3875,7 +3875,7 @@ async fn proposal_guard_reason_requires_current_target_disclosure() {
         .as_array_mut()
         .unwrap()
         .push(json!({
-            "input":"facility","field":"label","equals":"open","reason":"facility-not-open"
+            "input":"facility","when":{"field":"label","equals":"open"},"reason":"facility-not-open"
         }));
     let fixture = Fixture::configured(Duration::from_secs(10), project, Vec::new(), |service| {
         service
