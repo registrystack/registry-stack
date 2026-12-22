@@ -37,7 +37,7 @@ pub const MAX_NON_ADDITIVE_DIMENSIONS: usize = 4;
 pub const AUTHORED_MINIMUM_COUNT_FLOOR: u64 = 3;
 /// The least `minimumCount` a sealed predecessor package carries. Packages
 /// sealed before the authored floor rose to three still verify and plan.
-#[cfg(feature = "tooling")]
+#[cfg(all(feature = "tooling", feature = "runtime"))]
 pub const SEALED_MINIMUM_COUNT_FLOOR: u64 = 2;
 
 pub(super) fn compile(
