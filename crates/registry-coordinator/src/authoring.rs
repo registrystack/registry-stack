@@ -18,7 +18,7 @@ use crate::{
     definition::{
         self, ActingFor, Call, CallAs, CompletionDefinition, CompletionKind, CompletionReference,
         FunctionDefinition, FunctionLimits, Mapping, Meaning, Presentation, ResolvedOperation,
-        Step, Workflow,
+        RunLimit, Step, Workflow,
     },
     functions::{
         MAXIMUM_FUNCTION_ARRAY_ITEMS, MAXIMUM_FUNCTION_CALL_LEVELS,
@@ -343,8 +343,15 @@ struct AuthoredWorkflow {
     event_triggers: BTreeMap<LocalId, AuthoredEventTrigger>,
     /// The typed Workflow start input, or a mapping supplying the called Operation input.
     input: Schema,
-    /// Maximum seconds from Run admission to expiry, from 1 to 31536000.
-    deadline_seconds: BoundedU32<1, 31_536_000>,
+    /// Maximum seconds from Run admission to expiry, from 1 to 31536000. Use exactly one of deadlineSeconds and limit.
+    #[serde(default)]
+    deadline_seconds: Option<BoundedU32<1, 31_536_000>>,
+    /// Calendar days, months or years for the whole case, to the end of the last day. Use exactly one of deadlineSeconds and limit.
+    #[serde(default)]
+    limit: Option<RunLimit>,
+    /// Named IANA time zone of the institution. Every limit in calendar days, months or years ends at midnight there.
+    #[serde(default)]
+    timezone: Option<String>,
     /// Elapsed seconds from Run admission before a waiting Run takes onDeadline.
     #[serde(default)]
     service_deadline_seconds: Option<BoundedU32<1, 31_535_999>>,
@@ -633,7 +640,9 @@ enum AuthoredStep {
         /// A preceding accepted call Step and one named Operation completion.
         completion: AuthoredCompletionReference,
         /// Maximum seconds to wait; it must be shorter than the Workflow deadline.
-        timeout_seconds: BoundedU32<1, 31_536_000>,
+        #[serde(rename = "timeoutSeconds")]
+        #[cfg_attr(feature = "schema", schemars(with = "procedure::Timeout"))]
+        time: procedure::WaitTime,
         /// The next Step on the successful completion route.
         next: LocalId,
         /// An optional Step taken when this wait expires; no completion value is available there.
@@ -1081,6 +1090,10 @@ fn parse_source(
                     finding.message = "The actor cannot come from Workflow input.".into();
                     finding.suggested_action = "Remove actor. The verified starter or Session context supplies it.".into();
                 }
+                (path, "config.unknown-key") if misplaced_limit(path) => {
+                    finding.message = "Only a wait for an office's decision, drawn in procedure.bpmn, can end on a calendar date.".into();
+                    finding.suggested_action = "Remove limit and give this step a time in seconds, or in days of 24 hours such as P14D in procedure.bpmn. For a calendar date, draw the wait in procedure.bpmn and bind it with type: wait-for and cutoff: completedAt.".into();
+                }
                 _ => {}
             }
         }
@@ -1199,6 +1212,15 @@ fn parse_source(
         document.push_warning(warning);
     }
     Ok((workflow, document))
+}
+
+/// A limit written on a step that cannot take one: the shared reader only
+/// says that the key is unknown.
+fn misplaced_limit(path: &str) -> bool {
+    path.strip_prefix("/workflow/steps/")
+        .or_else(|| path.strip_prefix("/workflow/bindings/"))
+        .and_then(|path| path.split_once('/'))
+        .is_some_and(|(_, member)| member == "limit")
 }
 
 pub(crate) fn step_path(document: &Document) -> &'static str {
@@ -1995,7 +2017,7 @@ fn compile(
             ),
             AuthoredStep::WaitFor {
                 completion,
-                timeout_seconds,
+                time,
                 next,
                 on_timeout,
                 on_cancel,
@@ -2008,7 +2030,14 @@ fn compile(
                         step: completion.step.into_string(),
                         name: completion.name.into_string(),
                     },
-                    timeout_seconds: timeout_seconds.get(),
+                    timeout_seconds: match time {
+                        procedure::WaitTime::Seconds(seconds) => Some(seconds.get()),
+                        procedure::WaitTime::Calendar(_) => None,
+                    },
+                    limit: match time {
+                        procedure::WaitTime::Seconds(_) => None,
+                        procedure::WaitTime::Calendar(limit) => Some(limit),
+                    },
                     next: next.into_string(),
                     on_timeout: on_timeout.map(LocalId::into_string),
                     on_cancel: on_cancel.map(LocalId::into_string),
@@ -2145,6 +2174,25 @@ fn compile(
             .at("workflow.yaml", "onDeadline"))
         }
     };
+    let deadline = match (project.workflow.deadline_seconds, &project.workflow.limit) {
+        (Some(seconds), None) => Some(format!("{}s", seconds.get())),
+        (None, Some(_)) => None,
+        (seconds, _) => {
+            return Err(CoordinatorError::new(
+                "definition.deadline",
+                if seconds.is_some() {
+                    "The whole case has two limits, deadlineSeconds and limit."
+                } else {
+                    "The whole case needs a limit."
+                },
+            )
+            .at(
+                "workflow.yaml",
+                if seconds.is_some() { "/workflow/limit" } else { "/workflow" },
+            )
+            .suggest("Set exactly one of deadlineSeconds, such as deadlineSeconds: 2592000, and limit, such as limit: {after: {months: 6}, anchor: {type: case-started}}."))
+        }
+    };
     let mut flow = Workflow {
         api_version: definition::API_VERSION.into(),
         kind: "Workflow".into(),
@@ -2166,7 +2214,9 @@ fn compile(
         contracts: imported,
         presentation,
         references: BTreeMap::new(),
-        deadline: format!("{}s", project.workflow.deadline_seconds.get()),
+        deadline,
+        limit: project.workflow.limit,
+        timezone: project.workflow.timezone,
         service_deadline,
         start: graph.start.into_string(),
         correction_routes: graph.corrections,

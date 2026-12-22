@@ -33,7 +33,7 @@ pub(crate) fn warnings(workflow: &Workflow, document: &Document) -> Vec<Diagnost
         let base = crate::authoring::step_path(document);
         let bpmn = base == "/workflow/bindings";
         let pointer = format!("{base}/{}", escape_pointer_segment(name));
-        if *timeout_seconds > LONG_FOLLOW_SECONDS {
+        if timeout_seconds.is_some_and(|seconds| seconds > LONG_FOLLOW_SECONDS) {
             let timer = if bpmn {
                 pointer.clone()
             } else {

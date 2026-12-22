@@ -88,7 +88,15 @@ pub struct Workflow {
     pub contracts: BTreeMap<String, Value>,
     pub presentation: Presentation,
     pub references: BTreeMap<String, SourceReference>,
-    pub deadline: String,
+    /// The time for the whole case in elapsed seconds, or `limit`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deadline: Option<String>,
+    /// The time for the whole case in calendar dates, or `deadline`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<RunLimit>,
+    /// The time zone of every calendar limit, approved with the workflow.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timezone: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub service_deadline: Option<ServiceDeadline>,
     pub start: String,
@@ -654,8 +662,16 @@ pub enum Step {
     WaitFor {
         #[serde(rename = "completion")]
         wait_for: CompletionReference,
-        #[serde(rename = "timeoutSeconds")]
-        timeout_seconds: u32,
+        /// The time for this wait in elapsed seconds, or `limit`.
+        #[serde(
+            rename = "timeoutSeconds",
+            default,
+            skip_serializing_if = "Option::is_none"
+        )]
+        timeout_seconds: Option<u32>,
+        /// The time for this wait in calendar dates, or `timeout_seconds`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<WaitLimit>,
         next: String,
         #[serde(rename = "onTimeout", default, skip_serializing_if = "Option::is_none")]
         on_timeout: Option<String>,
@@ -1145,6 +1161,7 @@ impl Definition {
         }
         acting_for_warnings(&definition.workflow, &mut document);
         unowned_stop_warning(&definition.workflow, &mut document);
+        long_route_warning(&definition.workflow, &mut document);
         Ok((definition, document))
     }
 
@@ -1483,13 +1500,19 @@ impl Definition {
                     Step::WaitFor {
                         wait_for,
                         timeout_seconds,
+                        limit,
                         on_timeout,
                         on_cancel,
                         result_of,
-                        ..
+                        next: _,
                     } => {
                         item["completion"] = serde_json::json!(wait_for);
-                        item["timeoutSeconds"] = serde_json::json!(timeout_seconds);
+                        if let Some(seconds) = timeout_seconds {
+                            item["timeoutSeconds"] = serde_json::json!(seconds);
+                        }
+                        if let Some(limit) = limit {
+                            item["limit"] = serde_json::json!(limit);
+                        }
                         item["onTimeout"] = serde_json::json!(on_timeout);
                         item["onCancel"] = serde_json::json!(on_cancel);
                         if let Some(wait) = result_of {
@@ -1529,11 +1552,20 @@ impl Definition {
             event_triggers[id]["input"] = trigger.input.explain();
         }
         let mut report = serde_json::json!({"workflow":self.workflow.id,"workflowVersion":self.workflow.version,"workflowRevision":self.digest,
-            "start":self.workflow.start,"deadlineSeconds":parse_duration(&self.workflow.deadline)?.num_seconds(),
+            "start":self.workflow.start,
             "contracts":contracts,"operations":self.workflow.operations,"operationContracts":operation_contracts,"calendarTriggers":self.workflow.calendar_triggers,"eventTriggers":event_triggers,"transforms":self.workflow.functions,"types":self.workflow.types,"references":self.workflow.references,"presentation":self.workflow.presentation,"connections":self.workflow.connections,"outcomes":self.workflow.outcomes.keys().collect::<Vec<_>>(),"steps":steps,
             "limits":crate::functions::limits(),"valueLimits":crate::functions::value_limits(),"interpreterAbi":self.frozen.interpreter_abi,"schemaAbi":self.frozen.schema_abi,"adapterAbi":self.frozen.adapter_abi,
 
             "recovery":"A run restores this exact snapshot. retry-same preserves a frozen command and cannot adopt edited mappings or repeat an uncertain hold-after-dispatch evaluation."});
+        if let TimeLimit::Seconds(seconds) = self.workflow.run_limit()? {
+            report["deadlineSeconds"] = serde_json::json!(seconds);
+        }
+        if let Some(limit) = &self.workflow.limit {
+            report["limit"] = serde_json::json!(limit);
+        }
+        if let Some(timezone) = &self.workflow.timezone {
+            report["timezone"] = serde_json::json!(timezone);
+        }
         report["procedureProfile"] =
             serde_json::json!("https://id.registrystack.org/formats/coordinator/procedure/v1");
         if !self.workflow.correction_routes.is_empty() {
@@ -1844,9 +1876,25 @@ impl Definition {
 
     pub fn deadline_at(&self, admitted_at: DateTime<Utc>) -> Result<DateTime<Utc>> {
         self.check_integrity()?;
-        admitted_at
-            .checked_add_signed(parse_duration(&self.workflow.deadline)?)
-            .ok_or_else(|| fail("definition.deadline"))
+        self.workflow
+            .end_of(self.workflow.run_limit()?, admitted_at)
+    }
+
+    /// The end of the wait `step` when it opens at `opened_at`, before the
+    /// deadlines of the run shorten it.
+    pub(crate) fn wait_ends_at(
+        &self,
+        step: &str,
+        opened_at: DateTime<Utc>,
+    ) -> Result<DateTime<Utc>> {
+        self.check_integrity()?;
+        let limit = self
+            .workflow
+            .steps
+            .get(step)
+            .and_then(Step::wait_limit)
+            .ok_or_else(|| fail("definition.wait"))?;
+        self.workflow.end_of(limit, opened_at)
     }
 
     pub(crate) fn service_deadline_at(
@@ -2339,8 +2387,9 @@ impl Workflow {
             && valid_name(&window.step)
             && !self.steps.contains_key(&window.step)
             && (1..=MAXIMUM_WAIT_SECONDS).contains(&window.timeout_seconds)
-            && parse_duration(&self.deadline)
-                .is_ok_and(|limit| limit.num_seconds() > i64::from(window.timeout_seconds))
+            && self
+                .run_limit()
+                .is_ok_and(|limit| TimeLimit::Seconds(window.timeout_seconds).fits_in(limit))
             && !steps.contains(window.expired.as_str())
             && match self.steps.get(&window.expired) {
                 Some(Step::Finish { .. }) => self.follow_up.contains_key(&window.expired),
@@ -3014,9 +3063,20 @@ fn semantic_revision(snapshot: &Snapshot) -> Result<String> {
                 .ok_or_else(|| fail("definition.abi"))
         })
         .collect::<Result<BTreeMap<_, _>>>()?;
-    let mut semantic = serde_json::json!({"id":flow.id,"input":semantic_schema(&flow.input),"deadline":flow.deadline,"start":flow.start,
+    let mut semantic = serde_json::json!({"id":flow.id,"input":semantic_schema(&flow.input),"start":flow.start,
         "steps":flow.steps,"outcomes":flow.outcomes.iter().map(|(name,schema)| (name,semantic_schema(schema))).collect::<BTreeMap<_,_>>(),"operations":operations,"functions":functions,
         "adapterAbi":snapshot.adapter_abi,"interpreterAbi":snapshot.interpreter_abi,"schemaAbi":snapshot.schema_abi,"valueLimits":crate::functions::value_limits()});
+    // Only the form in use is a member, so a workflow in seconds keeps the
+    // revision it had before calendar limits existed.
+    if let Some(deadline) = &flow.deadline {
+        semantic["deadline"] = serde_json::json!(deadline);
+    }
+    if let Some(limit) = &flow.limit {
+        semantic["limit"] = serde_json::json!(limit);
+    }
+    if let Some(timezone) = &flow.timezone {
+        semantic["timezone"] = serde_json::json!(timezone);
+    }
     if let Some(source) = &flow.acting_for {
         semantic["actingFor"] = serde_json::json!(source);
     }
@@ -3249,22 +3309,23 @@ fn workflow_findings(flow: &Workflow, functions: Option<&Transforms>) -> Vec<Coo
             "Change project.id to a valid local identifier, rerun coordinatorctl check, repackage the workflow, and pin the new digest.",
         ));
     }
-    match parse_duration(&flow.deadline) {
+    match flow.run_limit() {
         Err(error) => findings.push(error.at("workflow.yaml", "deadline")),
         Ok(hard)
             if flow.service_deadline.as_ref().is_some_and(|deadline| {
-                deadline.seconds == 0 || i64::from(deadline.seconds) >= hard.num_seconds()
+                deadline.seconds == 0 || !TimeLimit::Seconds(deadline.seconds).fits_in(hard)
             }) =>
         {
             findings.push(authored(
                 "definition.deadline",
                 "serviceDeadlineSeconds",
                 "The service deadline must come before the run deadline.",
-                "Use a positive serviceDeadlineSeconds shorter than deadlineSeconds.",
+                "Use a positive serviceDeadlineSeconds shorter than the time for the whole case.",
             ));
         }
         Ok(_) => {}
     }
+    findings.extend(timezone_finding(flow));
     if let Some(deadline) = &flow.service_deadline {
         if !flow.steps.contains_key(&deadline.next) {
             broken = true;
@@ -3426,8 +3487,12 @@ fn workflow_findings(flow: &Workflow, functions: Option<&Transforms>) -> Vec<Coo
     for (wait, reminder) in &flow.reminders {
         let call = &reminder.call;
         if !flow.completion_cutoffs.contains(wait)
-            || !matches!(flow.steps.get(wait), Some(Step::WaitFor {timeout_seconds,..})
-                if reminder.after_seconds > 0 && reminder.after_seconds < *timeout_seconds)
+            || reminder.after_seconds == 0
+            || !flow
+                .steps
+                .get(wait)
+                .and_then(Step::wait_limit)
+                .is_some_and(|limit| TimeLimit::Seconds(reminder.after_seconds).fits_in(limit))
             || call.operation != Operation::SubmitMessage
             || call.call_as != CallAs::Service
             || !flow
@@ -3501,11 +3566,9 @@ fn workflow_findings(flow: &Workflow, functions: Option<&Transforms>) -> Vec<Coo
             }
         }
         match step {
-            Step::WaitFor {
-                wait_for,
-                timeout_seconds,
-                ..
-            } => findings.extend(wait_findings(flow, name, wait_for, *timeout_seconds)),
+            Step::WaitFor { wait_for, .. } => {
+                findings.extend(wait_findings(flow, name, wait_for, step.wait_limit()));
+            }
             Step::Call {
                 call,
                 on_failure,
@@ -3679,7 +3742,7 @@ fn wait_findings(
     flow: &Workflow,
     name: &str,
     completion: &CompletionReference,
-    timeout: u32,
+    limit: Option<TimeLimit>,
 ) -> Vec<CoordinatorError> {
     let mut findings = Vec::new();
     if !correlates(flow, completion) {
@@ -3698,11 +3761,36 @@ fn wait_findings(
             "Place the wait directly after its read. For another check, add another read.",
         ));
     }
-    let deadline = parse_duration(&flow.deadline)
-        .ok()
-        .map(|deadline| deadline.num_seconds());
+    let case = flow.run_limit().ok();
+    // An answer in time is only sure to be read when the decision has a
+    // cutoff, which also makes the last read mandatory. A person who counts
+    // dates relies on the last day, so no other wait ends on a date.
+    if limit.is_some_and(TimeLimit::is_calendar) && !flow.completion_cutoffs.contains(name) {
+        findings.push(authored(
+            "definition.wait",
+            &format!("steps.{name}.limit"),
+            "Only a wait for an office's decision with a cutoff can end on a calendar date. Any other wait can miss an answer that came on the last day.",
+            "Wait for the result of a Casework review and set cutoff to completedAt. For any other wait, write a length such as P14D in the timer of procedure.bpmn and remove limit.",
+        ));
+    }
+    if let (Some(limit), Some(case)) = (limit, case) {
+        if (limit.is_calendar() || case.is_calendar()) && !limit.fits_in(case) {
+            findings.push(authored(
+                "definition.wait",
+                &format!("steps.{name}.limit"),
+                &format!("This wait takes {limit} and the whole case takes {case}. On some dates the case ends first or on the same day, and an answer on the last day is then lost."),
+                "Give the whole case more time, or shorten this wait.",
+            ));
+            return findings;
+        }
+    }
+    let timeout = match limit {
+        Some(TimeLimit::Calendar(_)) => return findings,
+        Some(TimeLimit::Seconds(seconds)) => seconds,
+        None => 0,
+    };
     if !(1..=MAXIMUM_WAIT_SECONDS).contains(&timeout)
-        || deadline.is_some_and(|deadline| i64::from(timeout) >= deadline)
+        || case.is_some_and(|case| !TimeLimit::Seconds(timeout).fits_in(case))
     {
         findings.push(authored(
             "definition.wait",
@@ -3716,6 +3804,41 @@ fn wait_findings(
         ));
     }
     findings
+}
+
+/// A calendar limit has no end without a time zone, and a time zone that no
+/// limit uses would suggest that the times in seconds follow it.
+fn timezone_finding(flow: &Workflow) -> Option<CoordinatorError> {
+    let used = flow.limit.is_some()
+        || flow
+            .steps
+            .values()
+            .any(|step| step.wait_limit().is_some_and(TimeLimit::is_calendar));
+    let (message, suggestion) = match flow.timezone.as_deref() {
+        None if used => (
+            "A limit in calendar days, months or years needs the time zone of the institution.",
+            "Add timezone under workflow, such as timezone: Africa/Dakar.",
+        ),
+        Some(_) if !used => (
+            "No limit of this workflow counts calendar dates, so nothing uses the time zone.",
+            "Remove timezone, or write a limit in calendarDays, months or years.",
+        ),
+        Some(name)
+            if registry_platform_calendar::local_date(DateTime::UNIX_EPOCH, name).is_err() =>
+        {
+            (
+                "The time zone is not an IANA time zone name.",
+                "Write a name such as Africa/Dakar, Asia/Colombo or UTC.",
+            )
+        }
+        _ => return None,
+    };
+    Some(authored(
+        "definition.timezone",
+        "/workflow/timezone",
+        message,
+        suggestion,
+    ))
 }
 
 /// Reachability, finiteness and reference dominance over a graph whose
@@ -3817,6 +3940,52 @@ fn check_mappings(flow: &Workflow) -> Vec<CoordinatorError> {
 /// A call that changes something, or a wait on another service, can stop with
 /// work outstanding. A stopped read leaves nothing to take over. An open review
 /// already requires an office, so only other work reaches this warning.
+/// Each wait is checked alone against the case. Waits that follow each other
+/// can still take longer together, and the case then cuts the last one short.
+/// Time for a corrected record is not counted: it opens only when an office
+/// asks for a correction.
+fn long_route_warning(flow: &Workflow, document: &mut Document) {
+    fn longest<'a>(
+        flow: &'a Workflow,
+        name: &'a str,
+        known: &mut BTreeMap<&'a str, (u64, Vec<&'a str>)>,
+    ) -> (u64, Vec<&'a str>) {
+        if let Some(found) = known.get(name) {
+            return found.clone();
+        }
+        let (mut seconds, mut waits) = flow
+            .forward_targets(name)
+            .map(|next| longest(flow, next, known))
+            .max_by_key(|(seconds, _)| *seconds)
+            .unwrap_or_default();
+        if let Some(limit) = flow.steps.get(name).and_then(Step::wait_limit) {
+            seconds += u64::from(limit.most_seconds());
+            waits.insert(0, name);
+        }
+        known.insert(name, (seconds, waits.clone()));
+        (seconds, waits)
+    }
+    let Ok(case) = flow.run_limit() else {
+        return;
+    };
+    let (seconds, waits) = longest(flow, &flow.start, &mut BTreeMap::new());
+    if seconds < u64::from(case.least_seconds()) {
+        return;
+    }
+    let warning = document.diagnostic_at_value(
+        Severity::Warning,
+        "coordinator.wait.longer-than-case",
+        if case.is_calendar() {
+            "/workflow/limit"
+        } else {
+            "/workflow/deadlineSeconds"
+        },
+        &format!("The waits on one route can together take longer than the whole case ({case}): {}. The case then ends before the last wait does.", waits.join(", ")),
+        "Give the whole case more time, or shorten one of these waits.",
+    );
+    document.push_warning(warning);
+}
+
 fn unowned_stop_warning(flow: &Workflow, document: &mut Document) {
     let can_stop = |step: &Step| match step {
         Step::Call { call, .. } => call.operation.is_mutating(),
@@ -4644,6 +4813,11 @@ pub(crate) fn authored(
 
 #[cfg(test)]
 mod draft_projection;
+mod time_limit;
+pub(crate) use time_limit::TimeLimit;
+pub use time_limit::{
+    CalendarAmount, RunAnchor, RunAnchorType, RunLimit, WaitAnchor, WaitAnchorType, WaitLimit,
+};
 
 #[cfg(test)]
 mod correction_tests {

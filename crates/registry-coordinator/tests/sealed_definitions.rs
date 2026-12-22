@@ -78,86 +78,19 @@ fn a_project_with_seconds_seals_as_it_did_before_calendar_limits() {
 }
 
 #[cfg(feature = "postgres-test")]
+#[path = "support/review_office.rs"]
+mod review_office;
+
+#[cfg(feature = "postgres-test")]
 mod postgres {
-    use super::*;
-    use async_trait::async_trait;
-    use chrono::{DateTime, Duration, Utc};
-    use registry_coordinator::{
-        definition::CompletionDefinition,
-        protocol::{AdapterSet, CallOutcome, CallRequest, CompletionObservation, Operation},
-        store::Store,
-        worker::Worker,
+    use super::{
+        review_office::{approval, input, work, Office, BINDING},
+        *,
     };
-    use serde_json::{json, Value};
+    use chrono::{DateTime, Duration, Utc};
+    use registry_coordinator::store::Store;
     use std::sync::Arc;
     use uuid::Uuid;
-
-    const REQUEST: &str = "6f1d4c1e-2b7a-4c55-9a3e-1d2c3b4a5f60";
-
-    fn digest(digit: &str) -> String {
-        format!("sha256:{}", digit.repeat(64))
-    }
-
-    fn input() -> Value {
-        json!({"policy":{"id":"notice-review","version":"1","digest":digest("b")},
-            "subject":{"source":"notices","type":"notice","id":"notice-7","version":"3","digest":digest("a")},
-            "requesterReference":"notice-request-7",
-            "context":{"mode":"submitted","snapshot":{"summary":"A notice"}}})
-    }
-
-    fn accepted() -> Value {
-        json!({"requestId":REQUEST,"subject":input()["subject"],"policy":input()["policy"],
-            "submissionDigest":digest("c")})
-    }
-
-    fn approval() -> Value {
-        let mut result = accepted();
-        result["resultId"] = json!("0b9e8d7c-6a5f-4e3d-8c2b-1a0f9e8d7c6b");
-        result["status"] = json!("approved");
-        result["outcome"] = json!("approved");
-        result["completedAt"] = json!("2026-10-11T10:00:00Z");
-        result["availableUntil"] = json!("2126-10-11T10:00:00Z");
-        result
-    }
-
-    /// The office answers when a wait reads the result, or only when the
-    /// request is withdrawn.
-    struct Office {
-        answers_the_wait: bool,
-    }
-
-    #[async_trait]
-    impl AdapterSet for Office {
-        fn binding_digest(&self) -> &str {
-            "review-binding"
-        }
-        async fn call(&self, request: &CallRequest) -> CallOutcome {
-            match request.operation {
-                Operation::SubmitReviewRequest => CallOutcome::Success(accepted()),
-                Operation::CancelReviewRequest => {
-                    CallOutcome::Success(json!({"outcome":"already-terminal","result":approval()}))
-                }
-                operation => panic!("unexpected operation {}", operation.as_str()),
-            }
-        }
-        async fn observe_completion(
-            &self,
-            _: &CallRequest,
-            _: &Value,
-            _: &CompletionDefinition,
-        ) -> CompletionObservation {
-            if self.answers_the_wait {
-                CompletionObservation::Settled(approval())
-            } else {
-                CompletionObservation::Pending { retry_after: None }
-            }
-        }
-    }
-
-    async fn drain(store: &Arc<Store>, answers_the_wait: bool) {
-        let worker = Worker::new(store.clone(), Arc::new(Office { answers_the_wait }));
-        while worker.tick().await.unwrap() {}
-    }
 
     /// The case is admitted from the stored bytes, so the database holds what
     /// the earlier version wrote. Another process then restores and ends it.
@@ -169,22 +102,25 @@ mod postgres {
             .await
             .unwrap();
         tokio::spawn(connection);
-        for (name, answers_the_wait) in [("review", true), ("result-of", false)] {
+        let answer = approval("2026-10-11T10:00:00Z");
+        let read = Office {
+            answer: Some(answer.clone()),
+            ..Office::default()
+        };
+        let withdrawn = Office {
+            before_withdrawal: Some(answer.clone()),
+            ..Office::default()
+        };
+        for (name, office) in [("review", read), ("result-of", withdrawn)] {
             let definition = Definition::from_snapshot(&snapshot(name)).unwrap();
             let namespace = format!("coordinator_sealed_{}", Uuid::new_v4().simple());
             let store = Arc::new(Store::connect(&url, &namespace).await.unwrap());
             store.migrate().await.unwrap();
             let run = store
-                .admit(
-                    &definition,
-                    input(),
-                    "producer",
-                    "one-case",
-                    "review-binding",
-                )
+                .admit(&definition, input(), "producer", "one-case", BINDING)
                 .await
                 .unwrap();
-            drain(&store, false).await;
+            work(&store, Office::default()).await;
             let row = client
                 .query_one(
                     &format!("SELECT r.admitted_at,r.deadline_at,w.started_at,w.timeout_at FROM {namespace}.runs r JOIN {namespace}.completion_waits w USING (run_id)"),
@@ -207,11 +143,11 @@ mod postgres {
                 .await
                 .unwrap();
             let restarted = Arc::new(Store::connect(&url, &namespace).await.unwrap());
-            drain(&restarted, answers_the_wait).await;
+            work(&restarted, office).await;
             let ended = restarted.status(run).await.unwrap();
             assert_eq!(ended.state, "finished", "{name}: {ended:?}");
             assert_eq!(ended.outcome.as_deref(), Some("review-result"), "{name}");
-            assert_eq!(ended.output, Some(approval()), "{name}");
+            assert_eq!(ended.output, Some(answer.clone()), "{name}");
             client
                 .batch_execute(&format!("DROP SCHEMA {namespace} CASCADE"))
                 .await

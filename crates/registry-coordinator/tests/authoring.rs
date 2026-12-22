@@ -603,7 +603,7 @@ fn snapshots_refuse_unsupported_abi_duplicate_fields_and_mutation() {
         "{\"source\":\"\",",
         1,
     )));
-    definition.workflow.deadline = "1d".into();
+    definition.workflow.deadline = Some("1d".into());
     assert_eq!(
         definition.snapshot().unwrap_err().code,
         "definition.changed"

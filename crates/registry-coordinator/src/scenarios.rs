@@ -434,7 +434,7 @@ struct AuthoredExpectation {
     /// The virtual seconds from admission to where the run stops. Omit it to
     /// leave the time unchecked.
     #[serde(default)]
-    workflow_elapsed_seconds: Option<BoundedU32<0, 31_536_000>>,
+    workflow_elapsed_seconds: Option<BoundedU32<0, 315_792_000>>,
     /// Conditional submissions in order. An empty list checks that none
     /// occurred. Omit to leave reminder submissions unchecked.
     #[serde(default)]
@@ -2034,7 +2034,7 @@ mod procedure_tests {
         assert!(flow.observation_checks.contains_key("read-assessment"));
         assert!(matches!(
             &flow.steps["await-assessment"],
-            Step::WaitFor { timeout_seconds: 86_400, on_timeout: Some(next), .. }
+            Step::WaitFor { timeout_seconds: Some(86_400), on_timeout: Some(next), .. }
             if next == "outstanding"
         ));
         let fixture =
@@ -3138,13 +3138,12 @@ fn play(
             }
             Step::WaitFor {
                 wait_for,
-                timeout_seconds,
                 next,
                 on_timeout,
                 on_cancel,
                 ..
             } => {
-                let step_timeout = now + chrono::Duration::seconds(i64::from(*timeout_seconds));
+                let step_timeout = definition.wait_ends_at(&step, now)?;
                 let service_timeout = service_deadline.filter(|at| *at <= step_timeout);
                 let timeout_at = service_timeout.unwrap_or(step_timeout).max(now);
                 let timeout_route = on_service_deadline

@@ -3302,11 +3302,7 @@ impl Store {
                         }
                     }
                 }
-                Some(Some(Step::WaitFor {
-                    wait_for,
-                    timeout_seconds,
-                    ..
-                })) => {
+                Some(Some(Step::WaitFor { wait_for, .. })) => {
                     let follows = definition.completion(wait_for).is_ok_and(|contract| {
                         matches!(
                             contract.kind,
@@ -3314,7 +3310,7 @@ impl Store {
                         )
                     });
                     match self.completion_wait_key(&definition, wait_for, &outputs) {
-                        Some(key) => wait = Some((key, *timeout_seconds, follows)),
+                        Some(key) => wait = Some((key, follows)),
                         None => failure = Some("protected-state-invalid"),
                     }
                     None
@@ -3465,27 +3461,45 @@ impl Store {
                     )
                     .await?;
                 }
-                let mut started_at = None;
+                let mut correction = None;
                 if definition.workflow.correction_routes.get(step) == Some(next) {
                     // Persist the decision instant even if the result was read
                     // late. A restart or a pending read never opens a new window.
-                    let mut seconds = crate::definition::MAXIMUM_WAIT_SECONDS;
-                    if let Some(window) = definition.workflow.correction_windows.get(next) {
-                        started_at = correction_start;
-                        seconds = window.timeout_seconds;
-                    }
-                    wait = Some(("revision".into(), seconds, false));
+                    correction = Some(
+                        definition
+                            .workflow
+                            .correction_windows
+                            .get(next)
+                            .map_or(crate::definition::MAXIMUM_WAIT_SECONDS, |window| {
+                                window.timeout_seconds
+                            }),
+                    );
+                    wait = Some(("revision".into(), false));
                 }
-                if let Some((key, timeout_seconds, follows)) = &wait {
-                    let timeout_seconds =
-                        i32::try_from(*timeout_seconds).map_err(|_| DispatchError::Unavailable)?;
+                if let Some((key, follows)) = &wait {
+                    // Rust counts the dates: the zone data of the server may
+                    // differ from the data that checked this workflow.
+                    let started_at: DateTime<Utc> = match correction_start {
+                        Some(decided_at) => decided_at,
+                        None => tx
+                            .query_one("SELECT transaction_timestamp()", &[])
+                            .await?
+                            .get(0),
+                    };
+                    let ends_at = match correction {
+                        Some(seconds) => definition
+                            .workflow
+                            .end_of(crate::definition::TimeLimit::Seconds(seconds), started_at),
+                        None => definition.wait_ends_at(next, started_at),
+                    }
+                    .map_err(|_| DispatchError::Unavailable)?;
                     tx.execute(
                         &format!(
                             "INSERT INTO {0}.completion_waits(run_id,step,wait_key,timeout_at,follows_proposal,started_at)
-                             SELECT $1,$2,$3,LEAST(r.deadline_at,r.service_deadline_at,COALESCE($6::timestamptz,transaction_timestamp())+$4::integer*interval '1 second'),$5,COALESCE($6::timestamptz,transaction_timestamp()) FROM {0}.runs r WHERE r.run_id=$1",
+                             SELECT $1,$2,$3,LEAST(r.deadline_at,r.service_deadline_at,$4::timestamptz),$5,$6::timestamptz FROM {0}.runs r WHERE r.run_id=$1",
                             self.namespace
                         ),
-                        &[&id, next, key, &timeout_seconds, follows, &started_at],
+                        &[&id, next, key, &ends_at, follows, &started_at],
                     )
                     .await?;
                 }
