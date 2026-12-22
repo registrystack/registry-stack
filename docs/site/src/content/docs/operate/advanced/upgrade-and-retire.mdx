@@ -84,8 +84,9 @@ status and, after acceptance, the provider's request ID. Review context and
 initiator details stay private.
 
 Upgrade Casework before or with the producers that submit reviews to it. From
-v0.61.0, BReg names the inputs a resubmission changed and the submission it
-compared them with. An earlier Casework refuses that request, and BReg ends
+v0.61.0, BReg says when each application was first submitted, which inputs a
+resubmission changed, and which submission it compared them with. An earlier
+Casework refuses every such request, and BReg ends
 the review as refused, so its requester must revise and submit again after
 Casework is upgraded. A producer on an earlier release still works with a
 later Casework: its resubmissions start at the first stage.
@@ -263,7 +264,7 @@ Then use the v0.61.0 tools for each service you run.
    [Resolve each migration decision](../../breg-changes/#write-a-reviewed-migration-descriptor) in `openWork`, even with no open Proposals.
    Where an Action needs a statement, use `openWork: resubmit`.
    Plan to apply or cancel every Proposal submitted under v0.60.x before the upgrade. You [check that none is left](#stop-services-and-activate-the-successor) after you pause callers.
-   BReg v0.61.0 cannot apply one that is left, whatever `openWork` says. Apply answers `410 proposal.evaluation-contract-retired`, and its owner can only read or cancel it.
+   BReg v0.61.0 blocks each one that is left (`evaluation-contract-retired`), whatever `openWork` says. Its owner can then rebase and submit it again, or cancel it.
    Finish or cancel work on Actions leaving Proposal mode or being removed, and drafts that reference a removed Record type.
    Settle reviews that need the old context. A v0.60.x submission has no stored context revision.
 4. For existing and possible new blocks, grant Get on the Action and grant Cancel with Get or List.
@@ -321,7 +322,7 @@ bregctl --format json proposal-retention list --limit 100 --runtime-config /etc/
 Look for entries with `"current": true` and `"proposalState": "submitted"`.
 If `nextCursor` is not null, repeat the command with `--after-cursor` and that value until it is.
 Apply or cancel each Proposal you find, then run the check again.
-Do not rely on `GET /v1/proposals`, which shows only what its caller may read, or on `bregctl plan`, which leaves out Actions the upgrade does not change.
+Do not rely on `GET /v1/proposals`, which shows only what its caller may read.
 Refresh your backups when none is left.
 
 Stop the old Session process. The first v0.61.0 start signs everyone out and ends pending sign-ins.
@@ -342,7 +343,8 @@ If a client or test expects 400 `request.invalid` when a direct write needs a Pr
 
 1. Keep the BReg runtime file on the original package through [plan and apply](../../breg-changes/#activate-the-successor).
    Pass the successor **package digest** from `bregctl package` as `--expected-digest` to both commands.
-   Look for **Open submitted Proposals by Action** in `bregctl plan`. The command omits this section when nothing is affected, even if submitted Proposals remain on an unchanged Action.
+   Look for **Open submitted Proposals by Action** in `bregctl plan`. The command omits this section when nothing is affected.
+   `bregctl apply` refuses to block open work until you accept the count. `plan` prints the command, which ends in `--accept-blocked <count>`.
    Only `bregctl apply` checks live targets, so it can find more blocks.
    If `apply` fails with `apply.migration.failed`, fix the cause and run the same `apply` again. Do this even when `bregctl migration reconcile` answers `unresolvable` and suggests another reconcile.
    If you cannot fix the cause, [restore the backup](../../breg-changes/#recover-a-failed-activation).
@@ -353,7 +355,7 @@ If a client or test expects 400 `request.invalid` when a direct write needs a Pr
    Republish the periods you still need under the new definition.
 3. If BReg submits reviews to Casework, keep callers paused until Casework also runs v0.61.0.
    [Apply its database changes](#apply-the-database-changes-before-restarting) before you restart it.
-   A v0.60.x Casework refuses a correction from BReg v0.61.0 with `422`, and BReg ends that review as refused.
+   A v0.60.x Casework refuses every review request from BReg v0.61.0 with a `4xx`, and BReg ends that review as refused.
    The requester must then revise and submit it again.
 
 {/* Evidence: crates/registry-breg/src/consent.rs, crates/registry-breg/src/access.rs,
