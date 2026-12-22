@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- A hook delivery captured for a destination this deployment no longer has is
+  blocked instead of spending its attempts and becoming a dead letter. It stays
+  pending and is sent nowhere. Startup and activation still refuse while such a
+  delivery is retained.
+
 - A Proposal resubmitted for review now names, in its review request, the
   inputs whose values changed since the latest version the same review
   authority accepted for the same policy (`changedInputs`, names only).
