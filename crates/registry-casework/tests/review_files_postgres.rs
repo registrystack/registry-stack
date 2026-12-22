@@ -988,6 +988,25 @@ async fn pass(seconds: u64) {
     tokio::task::yield_now().await;
 }
 
+/// Twelve openings of a file of ten MiB, each after its first bytes. They
+/// leave no room for a thirteenth.
+async fn twelve_readers(f: &Fixture, path: &str) -> Vec<axum::body::BodyDataStream> {
+    let mut readers = Vec::new();
+    for _ in 0..12 {
+        let response = f
+            .respond("requester", "GET", path, &[], Body::empty())
+            .await;
+        assert_eq!(response.status(), 200);
+        let mut body = response.into_body().into_data_stream();
+        assert!(!body.next().await.unwrap().unwrap().is_empty());
+        readers.push(body);
+    }
+    f.get("requester", path)
+        .await
+        .refused(503, "review.file-store-unavailable");
+    readers
+}
+
 #[tokio::test]
 async fn readers_who_stop_reading_leave_room_for_another_reader() {
     let f = Fixture::new().await;
@@ -998,22 +1017,13 @@ async fn readers_who_stop_reading_leave_room_for_another_reader() {
     f.settle("analyst", task, &file).await.ok();
     let path = result_path(request);
 
-    // Twelve openings of ten MiB leave no room for the thirteenth.
-    let mut stalled = Vec::new();
-    for _ in 0..12 {
-        let response = f
-            .respond("requester", "GET", &path, &[], Body::empty())
-            .await;
-        assert_eq!(response.status(), 200);
-        let mut body = response.into_body().into_data_stream();
-        assert!(!body.next().await.unwrap().unwrap().is_empty());
-        stalled.push(body);
-    }
-    f.get("requester", &path)
-        .await
-        .refused(503, "review.file-store-unavailable");
+    // A reader who closes the connection makes room before any deadline.
+    drop(twelve_readers(&f, &path).await);
+    assert_eq!(f.get("requester", &path).await.ok().body, report);
 
-    // A file of ten MiB has 140 seconds to leave.
+    // One who keeps it open makes room at the deadline: a file of ten MiB has
+    // 140 seconds to leave.
+    let stalled = twelve_readers(&f, &path).await;
     pass(141).await;
     assert_eq!(f.get("requester", &path).await.ok().body, report);
     for mut body in stalled {

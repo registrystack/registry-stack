@@ -952,8 +952,7 @@ async fn file_deletion(
         if let Err(error) = service.erase_released_review_files_until(stop).await {
             tracing::warn!(error = %error, "Casework file deletion pass did not complete");
         }
-        // The pass may have ended because of the stop, which the wait above
-        // would no longer see as a change.
+        // Return at once when the pass ended because of the stop.
         if stop.requested() {
             return;
         }
