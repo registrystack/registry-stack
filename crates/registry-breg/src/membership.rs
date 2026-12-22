@@ -2010,8 +2010,10 @@ fn within_action_branches(entity: &CompiledEntity, action: &CompiledAction) -> V
 /// The row policies test a multi-field boundary as "at least one field is in
 /// reach", so they cannot see which field a write changes. They are also
 /// permissive: a wider direct grant of the same profile admits an Action's or a
-/// Proposal's write, so those are checked here whatever the number of listed
-/// fields. A write runs under exactly one authority, and the target context the
+/// Proposal's write. A direct write under one listed field is checked here too:
+/// its row policies refuse the same rows, but without a constraint name, so a
+/// move that overtakes the write could not be told from an unavailable
+/// database. A write runs under exactly one authority, and the target context the
 /// runtime installs names it: an immediate Action, an Apply of a Proposal, or a
 /// direct Record grant.
 pub(crate) fn within_update_trigger_function_sql(
@@ -2035,10 +2037,6 @@ pub(crate) fn within_update_trigger_function_sql(
             let checks = boundaries(entity, profile)
                 .iter()
                 .enumerate()
-                // A direct write under one listed field needs no check here.
-                // Its own row policies test that field before and after, and
-                // no other grant admits it.
-                .filter(|(_, boundary)| boundary.target_fields().len() > 1)
                 .flat_map(|(index, boundary)| {
                     within_changed_field_checks(
                         entity,
