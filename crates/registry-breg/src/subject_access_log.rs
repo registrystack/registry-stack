@@ -2,6 +2,8 @@
 
 //! Registry-local, expiring access history, separate from the operational audit.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use axum::http::HeaderMap;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use registry_platform_audit::AuditEntry;
@@ -12,9 +14,9 @@ use crate::api::{AuthorizedRequestContext, ReadServiceError};
 use crate::audit::RegistryAudit;
 use crate::contract::AccessLogSource;
 use crate::correlation::RequestCorrelation;
-use crate::model::CompiledEntity;
+use crate::model::{CompiledEntity, CompiledRegistry};
 use crate::postgres::{
-    ClaimContext, ExpectedRegistryIdentity, RuntimePool, RuntimeRevoke, SqlIdentifier,
+    ActionClaimContext, ExpectedRegistryIdentity, RuntimePool, RuntimeRevoke, SqlIdentifier,
 };
 
 pub(crate) const REQUESTER_HEADER: &str = "registry-access-requester";
@@ -56,8 +58,9 @@ impl AccessKind {
     }
 }
 
-/// What a direct write under a profile that requires an access reason
-/// records in the subject access log. Provenance only, like the forwarded
+/// What a write under a profile that requires an access reason records in the
+/// subject access log, whether it is a direct write, an immediate Action or a
+/// change to a Proposal. Provenance only, like the forwarded
 /// attribution: it never enters a row policy, setting, or idempotency binding.
 #[derive(Clone, Eq, PartialEq)]
 pub(crate) struct WriteAttribution {
@@ -90,6 +93,26 @@ impl WriteAttribution {
             purpose: context.purpose().map(str::to_owned),
             access_reason: access_reason.to_owned(),
         }))
+    }
+
+    /// The attribution of an Action or Proposal request whose profile requires
+    /// a reason. It names the caller the way [`Self::of`] does.
+    pub(crate) fn of_action(
+        claims: &crate::api::VerifiedRequestClaims,
+        principal: &str,
+        purpose: Option<&str>,
+        headers: &HeaderMap,
+    ) -> Result<Self, ()> {
+        let access_reason = access_reason(headers)?;
+        let requester = claims.requester_client().unwrap_or(principal);
+        if !valid_value(requester) {
+            return Err(());
+        }
+        Ok(Self {
+            requester: requester.to_owned(),
+            purpose: purpose.map(str::to_owned),
+            access_reason,
+        })
     }
 }
 
@@ -318,14 +341,15 @@ pub(crate) async fn record_reads(
 pub(crate) async fn record_writes(
     transaction: &tokio_postgres::Transaction<'_>,
     entity: &CompiledEntity,
-    claims: &ClaimContext,
+    profile: &str,
+    attribution: Option<&WriteAttribution>,
     record_ids: &[String],
     operation_id: &str,
     identity: &ExpectedRegistryIdentity,
     correlation: &RequestCorrelation,
     audit: &RegistryAudit,
 ) -> Result<(), ()> {
-    let (Some(policy), Some(attribution)) = (&entity.access_log, claims.write_attribution()) else {
+    let (Some(policy), Some(attribution)) = (&entity.access_log, attribution) else {
         return Ok(());
     };
     if record_ids.is_empty() {
@@ -338,7 +362,7 @@ pub(crate) async fn record_writes(
         &entity.id,
         &EntryAttribution {
             kind: AccessKind::Write,
-            profile: claims.access_profile(),
+            profile,
             requester: &attribution.requester,
             service_client: None,
             purpose: attribution.purpose.as_deref(),
@@ -352,6 +376,44 @@ pub(crate) async fn record_writes(
     )
     .await
     .map(|_| ())
+}
+
+/// [`record_writes`] for a request that writes Records of several types under
+/// the grant of one Action. Each Record gets one entry, however many effects
+/// wrote it.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn record_action_writes(
+    transaction: &tokio_postgres::Transaction<'_>,
+    registry: &CompiledRegistry,
+    claims: &ActionClaimContext,
+    written: impl IntoIterator<Item = (String, String)>,
+    operation_id: &str,
+    identity: &ExpectedRegistryIdentity,
+    correlation: &RequestCorrelation,
+    audit: &RegistryAudit,
+) -> Result<(), ()> {
+    if claims.write_attribution().is_none() {
+        return Ok(());
+    }
+    let mut by_type = BTreeMap::<String, BTreeSet<String>>::new();
+    for (record_type, record_id) in written {
+        by_type.entry(record_type).or_default().insert(record_id);
+    }
+    for (record_type, record_ids) in by_type {
+        record_writes(
+            transaction,
+            registry.entities().get(&record_type).ok_or(())?,
+            claims.access_profile(),
+            claims.write_attribution(),
+            &record_ids.into_iter().collect::<Vec<_>>(),
+            operation_id,
+            identity,
+            correlation,
+            audit,
+        )
+        .await?;
+    }
+    Ok(())
 }
 
 /// Inserts one entry for each of `record_ids` and answers their event ids in

@@ -229,6 +229,7 @@ fn read_filter_operator_name(operator: ReadFilterOperator) -> &'static str {
         ReadFilterOperator::IsNotNull => "is-not-null",
         ReadFilterOperator::StartsWith => "startswith",
         ReadFilterOperator::Contains => "contains",
+        ReadFilterOperator::Within => "within",
     }
 }
 

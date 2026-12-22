@@ -2728,6 +2728,7 @@ fn strict_action_context(
             .with_target_memberships(context.target_memberships().clone())
             .with_audit_context(context.audit_context().cloned())
             .with_party_binding(context.party_binding().cloned())
+            .with_write_attribution(context.write_attribution().cloned())
     })
     .and_then(|claims| claims.with_verified_issuer(context.caller_issuer()))
     .and_then(|claims| match context.task_grant() {

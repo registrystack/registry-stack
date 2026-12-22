@@ -307,6 +307,29 @@ fn proposal_requires_access_reason(action: &CompiledAction, profile_id: &str) ->
         .any(|p| p.profile_id == profile_id && p.require_access_reason)
 }
 
+/// Read the reason a profile requires and keep it with the authority, so a
+/// change to a Proposal can record it. `false` refuses the request.
+fn bind_proposal_access_reason(
+    action: &CompiledAction,
+    authority: &mut ProposalAuthority,
+    claims: &VerifiedRequestClaims,
+    headers: &HeaderMap,
+) -> bool {
+    if !proposal_requires_access_reason(action, authority.common.access_profile()) {
+        return true;
+    }
+    let Ok(attribution) = crate::subject_access_log::WriteAttribution::of_action(
+        claims,
+        authority.common.principal(),
+        authority.common.purpose(),
+        headers,
+    ) else {
+        return false;
+    };
+    authority.common.bind_write_attribution(attribution);
+    true
+}
+
 pub(crate) fn authorize(
     registry: &CompiledRegistry,
     action: &CompiledAction,
@@ -1596,7 +1619,7 @@ pub(super) async fn authorize_target<'a>(
         .map(|(authority, _)| authority)
         .find(|authority| authority.common.action_id() == action.id);
     let parties = mutations.party_selection(claims, route_authority, &owner, subject.as_deref());
-    let authority = match resolve_proposal_grant(
+    let mut authority = match resolve_proposal_grant(
         &service.registry,
         action,
         claims,
@@ -1657,9 +1680,7 @@ pub(super) async fn authorize_target<'a>(
     if let Some(binding) = authority.common.party_binding() {
         acting_for::mark_acting_for_binding(binding.party, binding.stated_actor());
     }
-    if proposal_requires_access_reason(action, authority.common.access_profile())
-        && crate::subject_access_log::access_reason(headers).is_err()
-    {
+    if !bind_proposal_access_reason(action, &mut authority, claims, headers) {
         return Err(admitted_http_refusal(
             mutations,
             &authority,
@@ -1740,10 +1761,8 @@ pub(super) async fn start(
         )
         .await;
     }
-    let authority = candidate.authority;
-    if proposal_requires_access_reason(action, authority.common.access_profile())
-        && crate::subject_access_log::access_reason(&headers).is_err()
-    {
+    let mut authority = candidate.authority;
+    if !bind_proposal_access_reason(action, &mut authority, &claims, &headers) {
         return admitted_http_refusal(
             mutations,
             &authority,

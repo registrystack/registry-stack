@@ -103,8 +103,10 @@ pub(crate) fn parse_acting_for_party(
     Ok(Some(parsed))
 }
 
+/// A `within` boundary reaches everything below each assigned node, so naming
+/// one party would not narrow the rows to that party.
 fn target_admits_acting_for(boundaries: &[CompiledMembershipBoundary]) -> bool {
-    !boundaries.is_empty()
+    !boundaries.is_empty() && !boundaries.iter().any(CompiledMembershipBoundary::is_within)
 }
 
 pub(crate) fn record_target<'a>(

@@ -7,6 +7,7 @@ use sha2::{Digest, Sha256};
 
 #[path = "proposal_ddl.rs"]
 mod proposal;
+pub(crate) use proposal::party_qualifier;
 #[cfg(feature = "runtime")]
 pub(crate) use proposal::{
     caller_write_fields, carried_submission_sql, ledger_row_sql, ACTIVE_LEDGER_ROW_SQL,
@@ -1149,9 +1150,10 @@ pub(crate) fn generate_ddl_with_locks(
         }
     }
 
-    // Multi-field `within` write guard triggers (BEFORE UPDATE row triggers).
+    // `within` write guard triggers (BEFORE UPDATE row triggers).
     for entity in entities.values() {
-        let Some(fn_sql) = crate::membership::within_update_trigger_function_sql(entity) else {
+        let Some(fn_sql) = crate::membership::within_update_trigger_function_sql(entity, actions)
+        else {
             continue;
         };
         let fn_name = crate::membership::within_update_trigger_function_name(&entity.id);

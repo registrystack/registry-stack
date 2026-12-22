@@ -2539,6 +2539,7 @@ fn cursor_filter_expr_from_read(filter: &ReadFilterExpr) -> CursorFilterExpr {
                     ReadFilterOperator::IsNotNull => CursorFilterOperator::IsNotNull,
                     ReadFilterOperator::StartsWith => CursorFilterOperator::StartsWith,
                     ReadFilterOperator::Contains => CursorFilterOperator::Contains,
+                    ReadFilterOperator::Within => CursorFilterOperator::Within,
                 },
                 values: predicate.values.clone(),
             },
@@ -3207,7 +3208,8 @@ fn validate_filter_predicate(
         | ReadFilterOperator::Lt
         | ReadFilterOperator::Le
         | ReadFilterOperator::Gt
-        | ReadFilterOperator::Ge => {
+        | ReadFilterOperator::Ge
+        | ReadFilterOperator::Within => {
             if predicate.values.len() != 1
                 || validate_field_value(&predicate.values[0], &field_type).is_err()
             {
@@ -3756,6 +3758,11 @@ fn predicate_sql(
                 "{} ILIKE ${parameter}::text ESCAPE '\\'",
                 field.sql
             ))
+        }
+        ReadFilterOperator::Within => {
+            let parameter = push_value(values, &predicate.values[0]);
+            crate::hierarchy::within_filter_sql(&field.field_type, &field.sql, parameter)
+                .ok_or(ReadServiceError::Unavailable)
         }
     }
 }

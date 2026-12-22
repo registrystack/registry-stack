@@ -5,8 +5,8 @@ use crate::action_outcome::{decode_slot_mutations, ProposedValue};
 use crate::membership::{target_function_name, within_target_function_name};
 use crate::model::{CompiledMembershipBoundary, CompiledPlanWrite};
 use crate::mutation::membership::{
-    json_key, keys_for_row, probe, probe_action_membership, probe_action_memberships,
-    probe_within_keys, LockKey, MembershipLocks,
+    action_write_stays_in_reach, boundary_keys, json_key, keys_for_row, probe,
+    probe_action_membership, probe_action_memberships, probe_within_keys, LockKey, MembershipLocks,
 };
 use crate::postgres::snapshot_matches_boundaries;
 
@@ -102,10 +102,15 @@ impl ActionMembership {
         Ok(())
     }
 
+    /// Admit the proposed row, then hold every changed field of a `within`
+    /// boundary to the caller's reach on both sides of the change. One listed
+    /// field in reach admits the row, so without the second check a caller
+    /// could redirect a field they do not hold.
     pub(super) fn authorize_effect(
         &mut self,
         profile: &str,
         boundaries: &[CompiledMembershipBoundary],
+        base: Option<&Map<String, Value>>,
         proposed: &Map<String, Value>,
     ) -> Result<(), MutationError> {
         for (boundary, field_keys) in boundaries
@@ -120,6 +125,30 @@ impl ActionMembership {
                 boundary,
                 &field_keys,
             )?;
+        }
+        let Some(base) = base else {
+            return Ok(());
+        };
+        for boundary in boundaries.iter().filter(|boundary| boundary.is_within()) {
+            let before = boundary_keys(boundary, None, base);
+            let after = boundary_keys(boundary, None, proposed);
+            for (before, after) in before.into_iter().zip(after) {
+                if before == after {
+                    continue;
+                }
+                let after = after.ok_or(MutationError::MembershipWriteOutsideBoundary)?;
+                for key in before.into_iter().chain([after]) {
+                    record_admission(
+                        &self.locks,
+                        &mut self.used,
+                        &mut self.audited,
+                        profile,
+                        boundary,
+                        &[Some(key)],
+                    )
+                    .map_err(|_| MutationError::MembershipWriteOutsideBoundary)?;
+                }
+            }
         }
         Ok(())
     }
@@ -232,10 +261,8 @@ pub(super) async fn preflight_evidence(
             .entities()
             .get(&effect.target.entity_id)
             .ok_or(MutationError::InvalidRequest)?;
-        let mut preview = patch_bases
-            .get(&effect.id)
-            .map(|base| base.data.clone())
-            .unwrap_or_default();
+        let base = patch_bases.get(&effect.id).map(|base| &base.data);
+        let mut preview = base.cloned().unwrap_or_default();
         preview.extend(action_effect_group_document(
             action, entity, &group, inputs, reserved,
         )?);
@@ -247,6 +274,20 @@ pub(super) async fn preflight_evidence(
             &preview,
         )
         .await?;
+        // The write refuses a changed area field the caller does not hold, so
+        // no request may leave for it.
+        if !action_write_stays_in_reach(
+            transaction,
+            profile,
+            claims.target_membership(&entity.id),
+            None,
+            base,
+            &preview,
+        )
+        .await?
+        {
+            return Err(MutationError::MembershipWriteOutsideBoundary);
+        }
     }
     Ok(())
 }
@@ -299,31 +340,64 @@ where
     let mut has_mutation = !patch;
     let mut by_field = BTreeMap::<&str, Vec<&CompiledMembershipBoundary>>::new();
     for boundary in boundaries {
-        by_field.entry(&boundary.field).or_default().push(boundary);
+        for field in boundary.target_fields() {
+            by_field.entry(field).or_default().push(boundary);
+        }
     }
+    // A boundary over several fields admits the row through any one of them.
+    // These are the ones a field has admitted so far, by position.
+    let any_of = |boundary: &CompiledMembershipBoundary| boundary.target_fields().len() > 1;
+    let mut admitted = Vec::<&CompiledMembershipBoundary>::new();
     for (&field, boundaries) in &by_field {
+        let retained = base.and_then(|base| json_key(base.get(field)));
+        // A Patch may change a field of an any-of boundary only when the
+        // value it replaces is in reach too.
+        let mut replaceable = true;
+        if let Some(existing) = retained {
+            for &boundary in boundaries.iter().filter(|boundary| any_of(boundary)) {
+                if probe_membership(boundary, existing).await? {
+                    admitted.push(boundary);
+                } else {
+                    replaceable = false;
+                }
+            }
+        }
         // A covered field can be set from a declared input or retained by
         // omission. A fresh create ID cannot supply current membership.
         let mut candidates = reference_input_values(ceiling, field, inputs)
             .filter(|value| !patch || permits_value(field, value))
             .filter_map(|value| json_key(Some(value)).map(|key| (key, true)))
             .collect::<BTreeMap<_, _>>();
-        if let Some(existing) = base.and_then(|base| json_key(base.get(field))) {
+        if let Some(existing) = retained {
             candidates.entry(existing).or_insert(false);
         }
-        let mut authorized = false;
+        let mut authorized = boundaries.iter().all(|boundary| any_of(boundary));
         for (key, emits_mutation) in candidates {
+            let changes = emits_mutation && Some(key) != retained;
+            if patch && changes && !replaceable {
+                continue;
+            }
             let mut permitted = true;
+            let mut admits = Vec::new();
             for &boundary in boundaries {
-                if !probe_membership(boundary, key).await? {
-                    permitted = false;
+                let holds = probe_membership(boundary, key).await?;
+                if any_of(boundary) {
+                    if holds {
+                        admits.push(boundary);
+                    }
+                    permitted &= holds || !patch || !changes;
+                } else {
+                    permitted &= holds;
+                }
+                if !permitted {
                     break;
                 }
             }
             if permitted {
                 authorized = true;
+                admitted.extend(admits);
                 has_mutation |= emits_mutation;
-                if has_mutation {
+                if has_mutation && !boundaries.iter().any(|boundary| any_of(boundary)) {
                     break;
                 }
             }
@@ -331,6 +405,13 @@ where
         if !authorized {
             return Ok(false);
         }
+    }
+    if !boundaries
+        .iter()
+        .filter(|boundary| any_of(boundary))
+        .all(|boundary| admitted.contains(&boundary))
+    {
+        return Ok(false);
     }
     // Every membership constraint is satisfiable. A Patch still needs a
     // permitted set or clear somewhere in its authored ceiling.
@@ -495,10 +576,19 @@ mod tests {
         base: &Map<String, Value>,
         inputs: &ActionInputs,
     ) -> bool {
+        admits_from(ceiling, boundaries, Some(base), inputs).await
+    }
+
+    async fn admits_from(
+        ceiling: &CompiledPlanWrite,
+        boundaries: &[CompiledMembershipBoundary],
+        base: Option<&Map<String, Value>>,
+        inputs: &ActionInputs,
+    ) -> bool {
         function_slot_can_write(
             ceiling,
             boundaries,
-            Some(base),
+            base,
             inputs,
             |_| false,
             |_, _| true,
@@ -544,6 +634,49 @@ mod tests {
         let inputs = references(&[("first-input", ALLOWED), ("second-input", REFUSED)]);
 
         assert!(!admits(&ceiling, &boundaries, &base, &inputs).await);
+    }
+
+    #[tokio::test]
+    async fn a_boundary_over_several_fields_holds_each_field_a_patch_changes() {
+        let ceiling = ceiling(&["first", "second"]);
+        let mut within = boundary("first", "source");
+        within.within_hierarchy = Some("key".to_owned());
+        within.fields = vec!["first".to_owned(), "second".to_owned()];
+        let boundaries = [within];
+        let both = references(&[("first", RETAINED), ("second", RETAINED)]);
+        let one = references(&[("first", RETAINED), ("second", REFUSED)]);
+        let neither = references(&[("first", REFUSED), ("second", REFUSED)]);
+        let second = |key| references(&[("second-input", key)]);
+
+        assert!(admits(&ceiling, &boundaries, &both, &second(ALLOWED)).await);
+        assert!(!admits(&ceiling, &boundaries, &both, &second(REFUSED)).await);
+        // The value a Patch replaces must be in reach as well as the new one.
+        assert!(!admits(&ceiling, &boundaries, &one, &second(ALLOWED)).await);
+        assert!(!admits(&ceiling, &boundaries, &neither, &second(ALLOWED)).await);
+        // A field left as it is needs no reach of its own.
+        let first = references(&[("first-input", ALLOWED)]);
+        assert!(admits(&ceiling, &boundaries, &one, &first).await);
+    }
+
+    #[tokio::test]
+    async fn a_create_needs_one_field_of_a_boundary_in_reach() {
+        let mut ceiling = ceiling(&["first", "second"]);
+        ceiling.operation = Operation::Create;
+        let mut within = boundary("first", "source");
+        within.within_hierarchy = Some("key".to_owned());
+        within.fields = vec!["first".to_owned(), "second".to_owned()];
+        let boundaries = [within];
+        for (first, second, expected) in [
+            (ALLOWED, REFUSED, true),
+            (REFUSED, ALLOWED, true),
+            (REFUSED, REFUSED, false),
+        ] {
+            let inputs = references(&[("first-input", first), ("second-input", second)]);
+            assert_eq!(
+                admits_from(&ceiling, &boundaries, None, &inputs).await,
+                expected
+            );
+        }
     }
 
     #[tokio::test]

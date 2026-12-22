@@ -1645,6 +1645,11 @@ fn predicate_sql(
             let parameter = builder.push_string(format!("%{}%", escape_like(&predicate.values[0])));
             Ok(format!("{typed} ILIKE ${parameter}::text ESCAPE '\\'"))
         }
+        ReadFilterOperator::Within => {
+            let parameter = builder.push_string(predicate.values[0].clone());
+            crate::hierarchy::within_filter_sql(&field.field_type, &typed, parameter)
+                .ok_or(ReadServiceError::Unavailable)
+        }
     }
 }
 
@@ -2047,7 +2052,8 @@ fn validate_filter_predicate(
         | ReadFilterOperator::Lt
         | ReadFilterOperator::Le
         | ReadFilterOperator::Gt
-        | ReadFilterOperator::Ge => {
+        | ReadFilterOperator::Ge
+        | ReadFilterOperator::Within => {
             if predicate.values.len() != 1
                 || validate_field_value(&predicate.values[0], field_type).is_err()
             {
@@ -2267,6 +2273,7 @@ fn cursor_filter_expr_from_read(filter: &ReadFilterExpr) -> CursorFilterExpr {
                     ReadFilterOperator::IsNotNull => CursorFilterOperator::IsNotNull,
                     ReadFilterOperator::StartsWith => CursorFilterOperator::StartsWith,
                     ReadFilterOperator::Contains => CursorFilterOperator::Contains,
+                    ReadFilterOperator::Within => CursorFilterOperator::Within,
                 },
                 values: predicate.values.clone(),
             },

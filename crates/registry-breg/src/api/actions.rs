@@ -95,7 +95,11 @@ pub(super) fn append_openapi(
                     openapi_action_input_schema(action),
                 );
                 let response_schema = if surface.admitted_profiles.len() <= 1 {
-                    openapi_action_response_schema(action, Some(surface.context.result_effects()))
+                    openapi_action_response_schema(
+                        action,
+                        entities,
+                        Some(surface.context.result_effects()),
+                    )
                 } else {
                     let results = action
                         .permissions
@@ -109,7 +113,7 @@ pub(super) fn append_openapi(
                         })
                         .flat_map(|grant| grant.results.iter().cloned())
                         .collect::<BTreeSet<_>>();
-                    openapi_action_response_schema(action, Some(&results))
+                    openapi_action_response_schema(action, entities, Some(&results))
                 };
                 schemas.insert(
                     openapi_action_response_schema_id(&action.id),
@@ -600,6 +604,19 @@ pub(super) async fn dispatch(
         )
         .await;
     }
+    let reason_missing = surface.grant.require_access_reason
+        && match crate::subject_access_log::WriteAttribution::of_action(
+            &claims,
+            surface.context.principal(),
+            surface.context.purpose(),
+            &headers,
+        ) {
+            Ok(attribution) => {
+                surface.context.bind_write_attribution(attribution);
+                false
+            }
+            Err(()) => true,
+        };
     let refusal = |response| {
         refusal(
             Some(&surface.context),
@@ -610,9 +627,7 @@ pub(super) async fn dispatch(
     if !single_content_type(&headers, "application/json") {
         return refusal(unsupported_media_type()).await;
     }
-    if surface.grant.require_access_reason
-        && crate::subject_access_log::access_reason(&headers).is_err()
-    {
+    if reason_missing {
         return refusal(fixed_problem(ProblemCode::RequestAccessReasonRequired)).await;
     }
     let idempotency_key = if route.kind == ActionRouteKind::Invoke {

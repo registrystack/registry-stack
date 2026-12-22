@@ -59,7 +59,7 @@ interface QueryProfile {
   requiredFilters?: RequiredFilterAlternative[]
 }
 const maxRequiredFilterMinimumLength = 1024
-const filterOperators = new Set(['equals', 'in', 'range', 'is-null', 'is-not-null', 'prefix', 'contains'])
+const filterOperators = new Set(['equals', 'in', 'range', 'is-null', 'is-not-null', 'prefix', 'contains', 'within'])
 // A property name goes into a $filter, $orderby or $select value as written, so it must be a
 // plain identifier.
 const queryProperty = /^[A-Za-z_][A-Za-z0-9_.-]*$/u

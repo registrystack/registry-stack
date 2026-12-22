@@ -856,7 +856,7 @@ pub async fn find_runtime_write_authority(
                 AND NOT t.tgisinternal
                 AND NOT (
                     n.nspname = 'registry_data'
-                    AND t.tgname ~ '^breg_(h_(ins|upd)|within_upd|self_grant)_[0-9a-f]{16}$'
+                    AND t.tgname ~ '^breg_(h_(ins|upd)|within_upd)_[0-9a-f]{16}$'
                     AND pn.nspname = 'registry_internal'
                     AND pr.rolname = $2
                     AND p.proconfig = ARRAY['search_path=pg_catalog']

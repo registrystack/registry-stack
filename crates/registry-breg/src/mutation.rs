@@ -1497,7 +1497,8 @@ impl MutationTransaction {
         crate::subject_access_log::record_writes(
             transaction.transaction(),
             &request.plan.entity,
-            request.claims,
+            request.claims.access_profile(),
+            request.claims.write_attribution(),
             std::slice::from_ref(&current.record_id),
             &request.plan.route.id,
             &self.expected,
@@ -1567,39 +1568,26 @@ impl MutationTransaction {
             },
         )
         .await?;
-        let hierarchy_move = if request.plan.route.operation == Operation::Patch
+        let mut hierarchy_moves = crate::hierarchy::HierarchyMoves::default();
+        if request.plan.route.operation == Operation::Patch
             && crate::hierarchy::parent_changed(
                 &request.plan.entity,
                 current.before_data.as_ref(),
                 &current.data,
-            ) {
-            let ref_ids: Vec<String> = request
-                .plan
-                .hierarchy_ref_entities
-                .iter()
-                .map(|(id, _)| id.clone())
-                .collect();
-            Some(
-                crate::hierarchy::measure_hierarchy_move_by_refs(
+            )
+        {
+            hierarchy_moves
+                .measure(
                     transaction.transaction(),
                     &request.plan.entity.id,
-                    &ref_ids,
+                    &request.plan.hierarchy_ref_entities,
                     current.record_uuid,
+                    request.claims.access_profile(),
                 )
                 .await
-                .map_err(map_database_error)?,
-            )
-        } else {
-            None
-        };
-        let response_move = hierarchy_move.as_ref().map(|summary| {
-            crate::hierarchy::filter_move_summary(
-                summary,
-                &request.plan.hierarchy_ref_entities,
-                request.claims.access_profile(),
-            )
-        });
-        let held = self.held_response(request, &current, response_move.as_ref())?;
+                .map_err(map_database_error)?;
+        }
+        let held = self.held_response(request, &current, hierarchy_moves.visible.as_ref())?;
         fault.fail_at(MutationFaultPoint::BeforeTerminalAudit)?;
         let entry = terminal_entry(
             self.audit.profile(),
@@ -1622,7 +1610,7 @@ impl MutationTransaction {
                 memberships: membership
                     .as_ref()
                     .map_or_else(Vec::new, RecordMembership::audited_memberships),
-                hierarchy_move,
+                hierarchy_move: hierarchy_moves.audited,
                 correlation: request.correlation.clone(),
             },
         )?;
@@ -2143,6 +2131,7 @@ impl MutationTransaction {
         )
         .await?;
         let mut held_items = Vec::with_capacity(request.items.len());
+        let mut hierarchy_moves = crate::hierarchy::HierarchyMoves::default();
         let mut commit_members = Vec::with_capacity(request.items.len());
         let mut timer_rows = Vec::with_capacity(request.items.len());
         for (item_index, item) in request.items.iter().enumerate() {
@@ -2249,7 +2238,28 @@ impl MutationTransaction {
                 },
             )
             .await?;
-            held_items.push(self.batch_item_response(request, item, &current)?);
+            let mut held_item = self.batch_item_response(request, item, &current)?;
+            if item_plan.route.operation == Operation::Patch
+                && crate::hierarchy::parent_changed(
+                    &request.plan.entity,
+                    current.before_data.as_ref(),
+                    &current.data,
+                )
+            {
+                let visible = hierarchy_moves
+                    .measure(
+                        transaction.transaction(),
+                        &request.plan.entity.id,
+                        &item_plan.hierarchy_ref_entities,
+                        current.record_uuid,
+                        request.claims.access_profile(),
+                    )
+                    .await
+                    .map_err(map_database_error)?;
+                held_item["hierarchyMove"] =
+                    serde_json::to_value(visible).map_err(|_| MutationError::Unavailable)?;
+            }
+            held_items.push(held_item);
             commit_members.push(RevisionCommitMember {
                 entity_id: &request.plan.entity.id,
                 record_id: current.record_uuid,
@@ -2271,7 +2281,8 @@ impl MutationTransaction {
         crate::subject_access_log::record_writes(
             transaction.transaction(),
             &request.plan.entity,
-            request.claims,
+            request.claims.access_profile(),
+            request.claims.write_attribution(),
             &written,
             &request.plan.route.id,
             &self.expected,
@@ -2356,7 +2367,7 @@ impl MutationTransaction {
                 memberships: membership
                     .as_ref()
                     .map_or_else(Vec::new, RecordMembership::audited_memberships),
-                hierarchy_move: None,
+                hierarchy_move: hierarchy_moves.audited,
                 correlation: request.correlation.clone(),
             },
         )?;

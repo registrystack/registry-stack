@@ -5482,6 +5482,7 @@ fn read_filter_predicate(
             let operator = match function {
                 strict_query::StringFunction::StartsWith => ReadFilterOperator::StartsWith,
                 strict_query::StringFunction::Contains => ReadFilterOperator::Contains,
+                strict_query::StringFunction::Within => ReadFilterOperator::Within,
             };
             (field.as_str(), operator, vec![literal])
         }
@@ -5725,7 +5726,8 @@ fn validate_filter_shape(
                 | ReadFilterOperator::Lt
                 | ReadFilterOperator::Le
                 | ReadFilterOperator::Gt
-                | ReadFilterOperator::Ge => {
+                | ReadFilterOperator::Ge
+                | ReadFilterOperator::Within => {
                     if predicate.values.len() != 1 {
                         return Err(ReadQueryError::Invalid);
                     }
@@ -6080,6 +6082,7 @@ fn cursor_operator_from_read(operator: ReadFilterOperator) -> CursorFilterOperat
         ReadFilterOperator::IsNotNull => CursorFilterOperator::IsNotNull,
         ReadFilterOperator::StartsWith => CursorFilterOperator::StartsWith,
         ReadFilterOperator::Contains => CursorFilterOperator::Contains,
+        ReadFilterOperator::Within => CursorFilterOperator::Within,
     }
 }
 
@@ -6096,6 +6099,7 @@ fn read_operator_from_cursor(operator: CursorFilterOperator) -> ReadFilterOperat
         CursorFilterOperator::IsNotNull => ReadFilterOperator::IsNotNull,
         CursorFilterOperator::StartsWith => ReadFilterOperator::StartsWith,
         CursorFilterOperator::Contains => ReadFilterOperator::Contains,
+        CursorFilterOperator::Within => ReadFilterOperator::Within,
     }
 }
 

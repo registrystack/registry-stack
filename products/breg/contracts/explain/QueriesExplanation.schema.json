@@ -67,14 +67,14 @@
                   "type": "array",
                   "uniqueItems": true,
                   "items": {
-                    "enum": ["equals", "in", "range", "is-null", "is-not-null", "prefix", "contains"]
+                    "enum": ["equals", "in", "range", "is-null", "is-not-null", "prefix", "contains", "within"]
                   }
                 },
                 "wireOperators": {
                   "type": "array",
                   "uniqueItems": true,
                   "items": {
-                    "enum": ["eq", "ne", "in", "ge", "gt", "le", "lt", "eq null", "ne null", "startswith", "contains"]
+                    "enum": ["eq", "ne", "in", "ge", "gt", "le", "lt", "eq null", "ne null", "startswith", "contains", "within"]
                   }
                 },
                 "examples": { "type": "array", "items": { "type": "string" } }

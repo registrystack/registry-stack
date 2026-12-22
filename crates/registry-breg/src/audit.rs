@@ -1193,6 +1193,7 @@ pub(crate) fn availability_terminal_record(
             field_set_reference: None,
             acting_for: event.acting_for,
             memberships: Vec::new(),
+            hierarchy_move: None,
             correlation: event.correlation,
         },
         profile,

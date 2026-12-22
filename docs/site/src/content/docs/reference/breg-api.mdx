@@ -148,10 +148,13 @@ Production and development return the same fields even in the largest permitted 
 ```text
 $filter=status eq 'active' and (region in ('north','east') or startswith(label,'Depot'))
 $filter=not contains(label,'closed') and validFrom ge 2026-01-01
+$filter=within(caseUnit,'2f1c0f4e-6c0e-4a53-9f39-0d8d1a2b7c11')
 bbox=30.0,-2.1,30.9,-1.8
 ```
 
 Strings use single quotes, numbers and dates are bare, and `null` compares with `eq` and `ne`.
+`within(<field>,'<id>')` matches Records whose filterable reference names the given Record or one below it, on fields that reference a type with [`hierarchy`](../../configure/breg-access/#grant-an-area-and-everything-below-it).
+It narrows the Records the caller can already read. An unknown id, or one with no such Records, answers an ordinary empty page.
 
 {/* Evidence: crates/registry-record/src/lib.rs, RegistryRecordCollectionResponse and RegistryRecord;
     crates/registry-breg/src/query.rs, ParsedReadQueryMode, parse_filter(), MAX_SELECTED_FIELDS, MAX_IN_VALUES, MAX_FILTER_PREDICATES, MAX_FILTER_DEPTH, MAX_FILTER_NODES, MAX_LITERAL_BYTES, MAX_OPAQUE_VALUE_BYTES, MAX_QUERY_PAYLOAD_BYTES, MAX_BBOX_PARAMETER_BYTES, MAX_TOP;
@@ -206,6 +209,7 @@ Send `Content-Type: application/json` for Create and Batch, `Content-Type: appli
 - **Patch (`PATCH /v1/records/{route}/{record_id}`):** send RFC 6902 JSON Patch targeting `/data/<apiName>` with `If-Match: "<etag>"` (`428 precondition.required` if missing, `412 precondition.failed` if stale).
 - **Tombstone (`DELETE /v1/records/{route}/{record_id}`):** requires `If-Match` and `tombstone: true` on the Record type. Writes a final tombstoned revision (leaving live lists while retaining permitted history). Any active incoming reference blocks tombstone with `409 mutation.conflict`, even if the referencing Record is hidden from you.
 - **Batch (`POST /v1/records/{route}:batch`):** atomic transaction of `create` and `patch` items within `batch.maximumItems` and `batch.maximumBytes`. Each patch item carries its own `ifMatch` (do not send an `If-Match` header). Optional top-level `changeContext` (`kind: "change"` or `"correction"` with required `reasonCode` of at most 64 bytes, optional `reasonText` of at most 4 KiB, and up to 16 `sourceReferences` of at most 256 bytes each) applies to the whole batch. Temporal non-overlap is checked on final state. Response carries `snapshot` and ordered `results` (`operation`, `record`, `etag`).
+- **Hierarchy moves:** a write that changes the parent of a Record in a [hierarchy](../../configure/breg-access/#grant-an-area-and-everything-below-it) also returns `hierarchyMove` (`movedNodes`, `closureRows`, and `records`, a count per Record type under the moved nodes). `records` names only types on which the caller holds `allowCount` without row boundaries, required filters, or a withholding condition. The audit entry holds every count. Refusals: `409 hierarchy.cycle`, `409 hierarchy.too-deep` (more than 12 levels below the root), and `409 hierarchy.move-too-large` (more than 100,000 ancestor and descendant pairs, so move the units below it first, in smaller groups).
 
 ### Idempotency
 

@@ -46,7 +46,7 @@ accessProfiles:
 
 Profile admission failures return `403 profile.not-authorized` and are audited.
 After admission, a missing Record and one outside the caller's read boundary both return `404 resource.not-found`.
-BReg has no built-in jurisdiction concept: `jurisdiction` in the facility example is an ordinary token claim matched against the Record's `jurisdiction` field (in production, your trusted issuer supplies it).
+BReg gives the name `jurisdiction` no meaning: `jurisdiction` in the facility example is an ordinary token claim matched against the Record's `jurisdiction` field (in production, your trusted issuer supplies it).
 
 {/* Evidence: crates/registry-breg/src/api/mod.rs authorize_direct_route_mode(), authorize_profile_claims(), concealed(), select_surface_by_fit();
     crates/registry-breg/src/runtime_config.rs authenticator_issuer(), allowed_clients;
@@ -62,6 +62,7 @@ Every [row boundary](../../reference/glossary/#row-boundary) on a permission mus
 
 - Claim predicate: `equals` (scalar claim) or `in` (JSON array claim, missing or scalar fails closed).
 - Fixed literal: `operator: equals` with `value` (one scalar in the field's JSON wire type).
+- Hierarchy node: `within` admits Records at or below a node the caller holds (see [Grant an area and everything below it](#grant-an-area-and-everything-below-it)).
 - Shared sets: declare reusable lists under `rowBoundarySets` and reference them via `rowBoundaries: { rowBoundarySet: <name> }`. Sets are local to their file and cannot be empty or `unrestricted`.
 - Registry-wide access: write `rowBoundaries: unrestricted` explicitly.
 
@@ -218,7 +219,7 @@ Bind grants by adding `{ field: <ref-or-id>, membership: <source-record-type> }`
 
 - Supported on Record reads, direct writes, Batch, immediate Action targets, and Proposal Start and lifecycle targets (bound both Start and lifecycle grants). Refused on Import, spatial queries, hooks, timers, and read paths into membership-filtered types.
 - `field: id` binds reads and non-written Action/Proposal targets to the party Record itself (`breg.access.membership-key-type` refuses writes bounded by `id`).
-- Separate roles or services (for example read-only vs acting delegate, or tax vs licensing agent) require separate membership sources, because every holder of a source can use every profile listed on it. See the shipped examples (`guardian-for-child`, `household-head`, `service-agent`, `delegated-access`, `single-record-delegation`, `organisation-stewardship` under `products/breg/examples/`). To let a person name their own delegate with a one-use code, see [Let a person name a delegate with an invitation code](../breg-delegate-invitation/).
+- Separate roles or services (for example read-only vs acting delegate, or tax vs licensing agent) require separate membership sources, because every holder of a source who also has a listed profile's `requiredScopes` can use that profile. Profiles that share the same scopes, or require none, are open to every holder. See the shipped examples (`guardian-for-child`, `household-head`, `service-agent`, `delegated-access`, `single-record-delegation`, `organisation-stewardship` under `products/breg/examples/`). To let a person name their own delegate with a one-use code, see [Let a person name a delegate with an invitation code](../breg-delegate-invitation/).
 - Self-escalation is blocked, whether or not the profile requires scopes. A profile bounded through a source cannot create that source's rows, or set or clear the key, principal, active, or `validity` fields the probe reads, unless that write is itself bounded on the key over a different source (`breg.access.membership-source-write`). A grant bounded on a source's own rows by claims, or by a membership entry on a field other than its key, cannot set the key or principal, and on an existing row cannot reactivate it or set or clear a `validity` field, across Create, Batch, Import, Patch, and Action, Proposal, and scripted plans (`breg.access.membership-source-key-write`). Writes that cannot grant authority stay admitted: a fixed `active: false`, a tombstone, or a field the probe does not read. Put membership writes in a separate administrator profile, or in bounded Actions.
 - A profile that admits tokens without scopes cannot make direct Record writes to a membership source, and can write it only through a bounded Action or Proposal plan that cannot grant authority (see [Write a membership source without scopes](#write-a-membership-source-without-scopes)).
 - Chains deeper than one level over a different leaf source are refused (`breg.access.membership-source-recursive`). For multi-issuer deployments, ensure at most one issuer reaches each listed profile (`breg.runtime.principal-across-issuers`).
@@ -230,6 +231,56 @@ Bind grants by adding `{ field: <ref-or-id>, membership: <source-record-type> }`
     crates/registry-breg/tests/http_auth.rs a_membership_profile_reachable_from_two_issuers_refuses_at_startup;
     crates/registry-breg/tests/steward_authoring.rs acting_for_worked_examples_validate_for_production_and_enforce_documented_limits;
     crates/registry-breg/tests/support/postgres_membership_validity.rs. */}
+
+### Grant an area and everything below it
+
+Use a `within` boundary when a person assigned to one unit works on the Records of every unit below it: a district and its villages, a ministry and its offices, a cooperative and its member groups.
+Declare `hierarchy` on the unit Record type, naming a nullable reference to the same type.
+Then anchor the boundary on a membership source whose `key` references that type:
+
+```yaml
+recordTypes:
+  org-unit:
+    hierarchy:
+      parent: parent-unit
+accessProfiles:
+  case-editor:
+    requiredScopes: [case:write]
+    permissions:
+      records:
+        - recordType: case-record
+          operations: [get, list, patch]
+          rowBoundaries:
+            - within: org-unit
+              fields: [origin-unit, assigned-unit]
+              membership: unit-assignment
+```
+
+- Reads admit a Record when at least one listed field names a unit at or below one the caller holds. List `id` to bound the units themselves.
+- Create needs at least one listed field in the caller's reach. The other listed fields may name any unit the profile can reference, so an officer can open a case for another office.
+- Patch, immediate Actions, and Proposals test each listed field they change, before and after. PostgreSQL enforces it on every write path. A wider direct grant on the same profile does not widen its Actions or Proposals.
+- To move a Record out of the caller's reach, use an Action with `execution.proposal.application: {mode: manual}`. The submitter needs reach over the Record as it stands. The person applying it needs reach over both the old and the new unit.
+- Every profile listed on the membership source must declare `requiredScopes` (`breg.access.within-source-profile-scopeless`), so an assignment to a unit never grants a role by itself.
+- A caller cannot narrow a `within` grant with `Registry-Acting-For`.
+- Reach follows the tree as it is now. Moving a unit changes who reads its Records at once. Each past revision is tested by its own field values against the current tree, so after a Record moves, staff of the old unit still read the revisions from their period.
+
+A profile that can change the parent field must set `requireAccessReason: true` (`breg.hierarchy.parent-write-reason-required`), and `bregctl explain access` lists each one.
+The reason for a move is kept only when the unit type declares [`accessLog`](../../operate/breg-access-log/), which also logs reads of units. Without it, `bregctl check` warns with `breg.hierarchy.move-reason-not-kept`.
+A tree has at most 12 levels below its root, and one write can change at most 100,000 ancestor and descendant pairs (see [hierarchy refusals](../../reference/breg-api/#mutations)).
+That limit does not apply when an activation first builds the tree for existing Records: `bregctl plan` reports its size and refuses cycles and trees that are too deep.
+One package can add the parent field and the hierarchy to existing Records. If it also adds that field to the `readableFields` of a profile that lists the type, it needs a [reviewed migration](../../operate/breg-changes/#write-a-reviewed-migration-descriptor).
+To let callers list the Records under one unit, make the reference field filterable and use [`$filter=within(...)`](../../reference/breg-api/#query-options).
+
+{/* Evidence: crates/registry-breg/src/hierarchy.rs update_trigger_function_name, MAX_HIERARCHY_DEPTH, MAX_CLOSURE_REWRITE_ROWS;
+    crates/registry-breg/src/membership.rs validate_entries, validate_within_source_profiles, within_update_trigger_function_sql;
+    crates/registry-breg/src/compiler.rs validate_hierarchies;
+    crates/registry-breg/tests/postgres_within.rs immediate_action_checks_each_changed_field_before_and_after,
+    database_alone_refuses_a_changed_field_outside_reach_for_every_write_path,
+    a_wider_direct_grant_does_not_widen_an_action_or_a_proposal_in_the_database, create_needs_one_listed_unit_in_reach,
+    manual_apply_move_proposal_requires_applier_above_both_ends, every_profile_on_a_source_that_anchors_within_requires_a_scope;
+    crates/registry-breg/tests/postgres_hierarchy.rs first_fill_of_a_large_tree_is_reported_by_plan_and_applied,
+    one_package_adds_the_parent_field_and_the_hierarchy_to_existing_records;
+    crates/registry-breg/src/package.rs automatic_query_inventory_change. */}
 
 ### Write a membership source without scopes
 
@@ -536,9 +587,9 @@ recordTypes:
 
 ## Require a reason for each read
 
-Set `requireAccessReason: true` on a profile to require a `Registry-Access-Reason` header (unpadded base64url UTF-8, 1 to 512 bytes, no control characters, missing/invalid answers `400 request.access-reason-required`) on Record reads, direct writes, and Batch ingestion.
+Set `requireAccessReason: true` on a profile to require a `Registry-Access-Reason` header (unpadded base64url UTF-8, 1 to 512 bytes, no control characters, missing/invalid answers `400 request.access-reason-required`) on Record reads, direct writes, Batch ingestion, immediate Actions, and Proposal requests.
 On Record types with `accessLog`, BReg stores the reason in the [subject access log](../../operate/breg-access-log/#record-why-a-record-was-read-or-written) and read alerts.
-`bregctl check` refuses `requireAccessReason` on profiles holding import, export, Action, Proposal, dataset, external-view, or projection-refresh grants (`breg.access-profile.access-reason-operation-unsupported`).
+`bregctl check` refuses `requireAccessReason` on profiles holding import, export, dataset, external-view, mandate-check, or projection-refresh grants (`breg.access-profile.access-reason-operation-unsupported`).
 
 For statistical dataset permissions (`permissions.datasets`: `read-live`, `publish`, `read-releases`, `read-exact`, standing agents cannot hold `publish` or `read-exact`), see [Publish a statistical series](../breg-statistics/).
 

@@ -651,6 +651,7 @@ pub(crate) fn ingestion_chunk_receipt_schema() -> Value {
                 crate::compiler::MAX_BATCH_ITEMS,
                 true,
                 true,
+                true,
             )
         }
     })

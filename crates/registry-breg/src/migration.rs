@@ -258,9 +258,6 @@ pub enum MigrationError {
     /// Existing rows of a hierarchy exceed the maximum depth. Authored identifiers only.
     #[error("existing rows of hierarchy `{entity_id}` exceed maximum depth")]
     HierarchyTooDeep { entity_id: String },
-    /// Existing rows of a hierarchy exceed the closure row limit. Authored identifiers only.
-    #[error("existing rows of hierarchy `{entity_id}` exceed the closure row limit")]
-    HierarchyMoveTooLarge { entity_id: String },
     #[error("existing active rows of membership source `{entity_id}` repeat a key and principal")]
     MembershipDuplicateLiveRows { entity_id: String },
     /// Existing active rows of a membership source have `from >= until`, so its
@@ -1059,9 +1056,6 @@ fn named_refusal(error: crate::postgres::PostgresKernelError) -> Option<Migratio
         }
         crate::postgres::PostgresKernelError::HierarchyTooDeep { entity_id } => {
             Some(MigrationError::HierarchyTooDeep { entity_id })
-        }
-        crate::postgres::PostgresKernelError::HierarchyMoveTooLarge { entity_id } => {
-            Some(MigrationError::HierarchyMoveTooLarge { entity_id })
         }
         _ => None,
     }
@@ -3341,9 +3335,6 @@ async fn fail_with_error_and_release<T>(
         }
         crate::postgres::PostgresKernelError::HierarchyTooDeep { entity_id } => {
             MigrationError::HierarchyTooDeep { entity_id }
-        }
-        crate::postgres::PostgresKernelError::HierarchyMoveTooLarge { entity_id } => {
-            MigrationError::HierarchyMoveTooLarge { entity_id }
         }
         crate::postgres::PostgresKernelError::FieldEncryptionBlindCollision {
             entity_id,

@@ -1384,6 +1384,12 @@ fn membership_behavior(
         .iter()
         .enumerate()
         .map(|(index, boundary)| {
+            if boundary.is_within() {
+                return Err(refusal(
+                    "access",
+                    "the selected access profile bounds its rows with within, which an exported source cannot reproduce; select a profile bounded by claims or by a membership entry on one field",
+                ));
+            }
             let root_field = entity
                 .fields
                 .get(&boundary.field)

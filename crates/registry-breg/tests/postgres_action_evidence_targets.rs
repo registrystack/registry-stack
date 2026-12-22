@@ -86,6 +86,19 @@ async fn setup_with_options(
     Arc<registry_breg::CompiledRegistry>,
     ExpectedRegistryIdentity,
 ) {
+    setup_edited(source, maximum_age, local_get, |_| {}).await
+}
+
+async fn setup_edited(
+    source: Option<&str>,
+    maximum_age: u64,
+    local_get: bool,
+    edit: impl FnOnce(&mut Value),
+) -> (
+    TestDatabase,
+    Arc<registry_breg::CompiledRegistry>,
+    ExpectedRegistryIdentity,
+) {
     let database = TestDatabase::create(1).await;
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../products/breg/acceptance/farmer-landholding-evidence");
@@ -122,6 +135,7 @@ async fn setup_with_options(
             "rowBoundaries":[{"field":"zone","claim":"zone","operator":"equals"}]
         }]);
     }
+    edit(&mut document);
     project = parse_project_yaml(&serde_json::to_vec(&document).unwrap()).unwrap();
     for action in &mut project.actions {
         for capability in &mut action.evidence {
@@ -444,4 +458,154 @@ async fn final_local_target_checks_refuse_changes_during_external_wait_even_for_
         database.assert_every_audit_request_answered_once();
         database.cleanup().await;
     }
+}
+
+/// Add areas, the registrar's assignments to them, and visits that name two
+/// areas. `redirect-visit` sets both areas of a visit under a boundary over
+/// both, once the farmer is confirmed active by commit Evidence.
+fn add_visits(document: &mut Value) {
+    document["recordTypes"]["area"] = json!({
+        "route":"areas", "primaryDataset":"farmer-landholding-evidence", "mutationMode":"mutable",
+        "classification":"internal", "hierarchy":{"parent":"parent"},
+        "fields":[
+            {"id":"name", "type":"string", "maximumLength":32,"required":true,"classification":"internal"},
+            {"id":"parent", "type":"reference", "target":"area", "required":false,"classification":"internal"}
+        ]
+    });
+    document["recordTypes"]["area-assignment"] = json!({
+        "route":"area-assignments", "primaryDataset":"farmer-landholding-evidence", "mutationMode":"mutable",
+        "classification":"internal",
+        "membership":{"key":"area", "principal":"officer", "active":"active", "profiles":["landholding-registrar"]},
+        "fields":[
+            {"id":"area", "type":"reference", "target":"area", "required":true,"classification":"internal"},
+            {"id":"officer", "type":"string", "maximumLength":64,"required":true,"classification":"internal"},
+            {"id":"active", "type":"boolean", "required":true,"classification":"internal"}
+        ]
+    });
+    document["recordTypes"]["visit"] = json!({
+        "route":"visits", "primaryDataset":"farmer-landholding-evidence", "mutationMode":"mutable",
+        "classification":"internal",
+        "fields":[
+            {"id":"home-area", "type":"reference", "target":"area", "required":true,"classification":"internal"},
+            {"id":"host-area", "type":"reference", "target":"area", "required":true,"classification":"internal"}
+        ]
+    });
+    document["actions"]["redirect-visit"] = json!({
+        "execution":{"mode":"immediate"},
+        "inputs":[
+            {"id":"visit", "apiName":"visit", "type":"reference", "target":"visit", "required":true,"classification":"internal"},
+            {"id":"home-area", "apiName":"homeArea", "type":"reference", "target":"area", "required":true,"classification":"internal"},
+            {"id":"host-area", "apiName":"hostArea", "type":"reference", "target":"area", "required":true,"classification":"internal"},
+            {"id":"farmer-number", "apiName":"farmerNumber", "type":"string", "maximumLength":64,"required":true,"classification":"restricted"}
+        ],
+        "commitGuards":{"evidence":[{
+            "id":"farmer-status", "provider":"farmer-registry", "requirement":"urn:example:farmer:status-v1",
+            "subjects":{"farmer":{"profile":"farmer-number-v1", "selectors":{"farmer-number":{"type":"input", "input":"farmer-number"}}}},
+            "when":{"output":"active", "equals":true}, "maximumObservationAgeSeconds":60
+        }]},
+        "plan":{"type":"fixed", "effects":[{
+            "id":"patch-visit", "target":{"fromInput":"visit"}, "operation":"patch",
+            "set":{"home-area":{"fromInput":"home-area"}, "host-area":{"fromInput":"host-area"}}
+        }]}
+    });
+    document["accessProfiles"]["landholding-registrar"]["permissions"]["actions"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "action":"redirect-visit", "operations":["invoke"],
+            "targets":[
+                {"recordType":"visit", "rowBoundaries":[
+                    {"within":"area", "fields":["home-area","host-area"], "membership":"area-assignment"}
+                ]},
+                {"recordType":"area", "rowBoundaries":"unrestricted"}
+            ],
+            "results":["patch-visit"]
+        }));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_second_field_that_would_leave_the_area_refuses_before_external_evidence() {
+    const VISIT_ACTION: &str = "/v1/actions/redirect-visit";
+    let provider = EvidenceProvider::start().await;
+    let (database, registry, identity) = setup_edited(None, 60, false, add_visits).await;
+    let [held, inner, other, assignment, visit] = std::array::from_fn(|_| uuid::Uuid::new_v4());
+    let entity = |id: &str| &registry.entities()[id];
+    let column = |id: &str, field: &str| q(&entity(id).fields[field].physical_name);
+    for (id, fields, values) in [
+        (
+            "area",
+            vec!["name", "parent"],
+            format!(
+                "('{held}', $1, 'Held', NULL), ('{inner}', $1, 'Inner', '{held}'), ('{other}', $1, 'Other', NULL)"
+            ),
+        ),
+        (
+            "area-assignment",
+            vec!["area", "officer", "active"],
+            format!("('{assignment}', $1, '{held}', 'synthetic-registrar', true)"),
+        ),
+        (
+            "visit",
+            vec!["home-area", "host-area"],
+            format!("('{visit}', $1, '{held}', '{held}')"),
+        ),
+    ] {
+        let columns = fields
+            .iter()
+            .map(|field| format!(", {}", column(id, field)))
+            .collect::<String>();
+        database
+            .admin
+            .execute(
+                &format!(
+                    "INSERT INTO registry_data.{} (record_id, active_package_revision{columns}) VALUES {values}",
+                    q(&entity(id).physical_table)
+                ),
+                &[&identity.activation_id],
+            )
+            .await
+            .unwrap();
+    }
+    let (app, _pool) = app(&database, registry.clone(), identity, &provider, None);
+    let condition = send(
+        app.clone(),
+        &format!("{VISIT_ACTION}/target-conditions"),
+        "visit-condition",
+        json!({"input":{"visit":visit}}),
+        true,
+    )
+    .await;
+    assert_eq!(condition.0, StatusCode::OK, "{}", condition.1);
+    let request = |host: uuid::Uuid| {
+        json!({
+            "input":{"visit":visit, "homeArea":held, "hostArea":host, "farmerNumber":"12345"},
+            "preconditions":condition.1["preconditions"]
+        })
+    };
+
+    // The home area stays in reach and admits the visit. The host area is the
+    // one that leaves.
+    let before = counts(&database, &registry).await;
+    let refused = send(
+        app.clone(),
+        VISIT_ACTION,
+        "visit-leaves",
+        request(other),
+        true,
+    )
+    .await;
+    assert_eq!(refused.0, StatusCode::FORBIDDEN, "{}", refused.1);
+    assert_eq!(refused.1["code"], "write.outside-boundary");
+    assert_eq!(
+        provider.calls(),
+        0,
+        "a write the caller may not make must not request Evidence"
+    );
+    assert_eq!(counts(&database, &registry).await, before);
+
+    let applied = send(app, VISIT_ACTION, "visit-stays", request(inner), true).await;
+    assert_eq!(applied.0, StatusCode::OK, "{}", applied.1);
+    assert_eq!(provider.calls(), 1);
+    database.assert_every_audit_request_answered_once();
+    database.cleanup().await;
 }

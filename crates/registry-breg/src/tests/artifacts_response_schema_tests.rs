@@ -350,6 +350,7 @@ fn immediate_action_response_schema_filters_results_by_selected_profile() {
     let selected = BTreeSet::from(["household".to_owned()]);
     let schema = inline_validator(&super::openapi_action_response_schema(
         action,
+        registry.entities(),
         Some(&selected),
     ));
 
@@ -392,7 +393,7 @@ fn immediate_action_all_profile_response_schema_preserves_grant_result_shapes() 
         .iter()
         .find(|action| action.id == "register-household-contact")
         .expect("compiled action exists");
-    let schema_value = super::openapi_action_response_schema(action, None);
+    let schema_value = super::openapi_action_response_schema(action, registry.entities(), None);
     let result_shapes = schema_value["properties"]["results"]["oneOf"]
         .as_array()
         .expect("different grant result sets are represented as oneOf");
@@ -467,7 +468,7 @@ fn immediate_action_all_profile_response_schema_allows_exact_sole_grant_results(
         .iter()
         .find(|action| action.id == "register-asset")
         .expect("compiled action exists");
-    let schema_value = super::openapi_action_response_schema(action, None);
+    let schema_value = super::openapi_action_response_schema(action, registry.entities(), None);
     assert!(schema_value["properties"]["results"].get("oneOf").is_none());
     let schema = inline_validator(&schema_value);
 
@@ -781,7 +782,7 @@ fn compiled_registry() -> CompiledRegistry {
 #[test]
 fn action_contracts_export_the_subject_and_guards_of_a_guarded_action() {
     let unguarded = compiled_registry();
-    let unguarded_contracts = super::action_contracts(unguarded.actions());
+    let unguarded_contracts = super::action_contracts(unguarded.actions(), unguarded.entities());
     let unguarded_action = unguarded_contracts["actions"]
         .as_array()
         .unwrap()
@@ -820,7 +821,7 @@ fn action_contracts_export_the_subject_and_guards_of_a_guarded_action() {
     );
 
     let guarded = compiled_subject_registry(true);
-    let contracts = super::action_contracts(guarded.actions());
+    let contracts = super::action_contracts(guarded.actions(), guarded.entities());
     let action_index = contracts["actions"]
         .as_array()
         .unwrap()
@@ -965,7 +966,7 @@ fn compiled_subject_registry(guarded: bool) -> CompiledRegistry {
 #[test]
 fn action_contracts_export_a_declared_subject_without_a_guard() {
     let registry = compiled_subject_registry(false);
-    let contracts = super::action_contracts(registry.actions());
+    let contracts = super::action_contracts(registry.actions(), registry.entities());
     let action = contracts["actions"]
         .as_array()
         .unwrap()

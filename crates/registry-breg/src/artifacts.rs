@@ -176,7 +176,7 @@ pub(crate) fn generate_artifacts(
         insert_json_value(
             &mut artifacts,
             "generated/action-contracts.json",
-            &action_contracts(actions),
+            &action_contracts(actions, entities),
         )?;
         insert_json_value(
             &mut artifacts,
@@ -267,7 +267,7 @@ pub(crate) fn generate_artifacts(
                 "generated/action-schemas/{}.invoke.response.schema.json",
                 action.id
             ),
-            &openapi_action_response_schema(action, None),
+            &openapi_action_response_schema(action, entities, None),
         )?;
         if action.condition_route.is_some() {
             insert_json_value(
@@ -1596,8 +1596,12 @@ pub(crate) fn openapi_action_availability_response_schema(action: &CompiledActio
 
 pub(crate) fn openapi_action_response_schema(
     action: &CompiledAction,
+    entities: &BTreeMap<String, CompiledEntity>,
     selected_result_effects: Option<&BTreeSet<String>>,
 ) -> Value {
+    let moves_nodes = entities
+        .values()
+        .any(|entity| crate::hierarchy::action_changes_parent(action, entity));
     if let crate::model::CompiledActionExecution::Proposal { proposal } = &action.execution {
         let mut schema = proposal_schema_for(ProposalSchemaOptions::for_policy(proposal));
         if !proposal.additional_forms.is_empty() {
@@ -1605,6 +1609,9 @@ pub(crate) fn openapi_action_response_schema(
         }
         if proposal.messages.is_some() {
             schema["properties"]["messages"] = proposal_artifacts::proposal_messages_schema(false);
+        }
+        if moves_nodes {
+            schema["properties"]["hierarchyMove"] = hierarchy_move_schema();
         }
         return schema;
     }
@@ -1643,6 +1650,9 @@ pub(crate) fn openapi_action_response_schema(
             "actingFor".to_owned(),
             json!({"type": "string", "format": "uuid"}),
         );
+    }
+    if moves_nodes {
+        properties.insert("hierarchyMove".to_owned(), hierarchy_move_schema());
     }
     json!({
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -1826,7 +1836,10 @@ pub(crate) fn public_action_metadata(actions: &CompiledActionInventory) -> Value
 
 /// Portable interaction contracts derived from the same definitions and schemas
 /// as the receiving API. They describe policy without exporting its grants.
-fn action_contracts(actions: &CompiledActionInventory) -> Value {
+fn action_contracts(
+    actions: &CompiledActionInventory,
+    entities: &BTreeMap<String, CompiledEntity>,
+) -> Value {
     let entries = actions
         .public_actions()
         .map(|action| {
@@ -1836,7 +1849,7 @@ fn action_contracts(actions: &CompiledActionInventory) -> Value {
                 "display": action.display,
                 "mode": if action.execution.is_proposal() { "proposal" } else { "immediate" },
                 "input": openapi_action_input_schema(action),
-                "output": openapi_action_response_schema(action, None),
+                "output": openapi_action_response_schema(action, entities, None),
             });
             if let crate::model::CompiledActionExecution::Proposal { proposal } = &action.execution
             {
@@ -2961,8 +2974,8 @@ fn profile_has_observable_action_target(
                     target_lock
                         .membership_boundaries
                         .iter()
-                        .filter(|boundary| boundary.field != entity.canonical_id.id)
-                        .map(|boundary| boundary.field.as_str()),
+                        .flat_map(crate::model::CompiledMembershipBoundary::target_fields)
+                        .filter(|field| *field != entity.canonical_id.id),
                 )
                 .all(|field| get_profile.readable_fields.contains(field));
         observable && predicate(input, entity, get_profile)
@@ -3709,7 +3722,7 @@ fn openapi_document(input: OpenApiDocumentInput<'_>) -> Result<Value, Diagnostic
         }
         input_schemas.insert(
             openapi_action_response_schema_id(&action.id),
-            openapi_action_response_schema(action, None),
+            openapi_action_response_schema(action, entities, None),
         );
     }
     for route in &actions.routes {
@@ -7678,8 +7691,8 @@ fn operation_responses(spec: OpenApiOperationSpec<'_>) -> Value {
             spec,
             "Record patched",
             StatusResponseHeaders::Mutation,
-            single_response_schema(spec, mutation_record_member_schema(spec.schema_ref), false),
-            single_response_schema(spec, mutation_record_member_schema(spec.schema_ref), true),
+            patch_response_schema(spec, false),
+            patch_response_schema(spec, true),
         ),
         Operation::Tombstone => registry_record_success_response(
             spec,
@@ -7703,6 +7716,7 @@ fn operation_responses(spec: OpenApiOperationSpec<'_>) -> Value {
                     batch.maximum_items,
                     allow_create,
                     allow_patch,
+                    allow_patch && spec.entity.hierarchy.is_some(),
                 ),
             )
         }
@@ -8006,6 +8020,38 @@ fn single_response_schema(
     })
 }
 
+/// A Patch answer. One that changes a hierarchy node's parent also states what
+/// moved.
+fn patch_response_schema(spec: OpenApiOperationSpec<'_>, json_ld: bool) -> Value {
+    let mut schema = single_response_schema(
+        spec,
+        mutation_record_member_schema(spec.schema_ref),
+        json_ld,
+    );
+    if spec.entity.hierarchy.is_some() {
+        schema["properties"]["hierarchyMove"] = hierarchy_move_schema();
+    }
+    schema
+}
+
+/// What a change of parent moved: the nodes, the ancestor and descendant pairs
+/// rewritten, and the referencing Records of each type the caller may count.
+fn hierarchy_move_schema() -> Value {
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["movedNodes", "closureRows", "records"],
+        "properties": {
+            "movedNodes": {"type": "integer", "minimum": 0},
+            "closureRows": {"type": "integer", "minimum": 0},
+            "records": {
+                "type": "object",
+                "additionalProperties": {"type": "integer", "minimum": 0}
+            }
+        }
+    })
+}
+
 fn page_info_schema() -> Value {
     json!({
         "type": "object",
@@ -8258,6 +8304,7 @@ pub(crate) fn batch_response_schema(
     maximum_items: u16,
     allow_create: bool,
     allow_patch: bool,
+    moves_nodes: bool,
 ) -> Value {
     let operations = [
         allow_create.then_some("create"),
@@ -8266,7 +8313,7 @@ pub(crate) fn batch_response_schema(
     .into_iter()
     .flatten()
     .collect::<Vec<_>>();
-    json!({
+    let mut schema = json!({
         "type": "object",
         "additionalProperties": false,
         "required": ["snapshot", "results"],
@@ -8297,7 +8344,12 @@ pub(crate) fn batch_response_schema(
                 }
             }
         }
-    })
+    });
+    if moves_nodes {
+        schema["properties"]["results"]["items"]["properties"]["hierarchyMove"] =
+            hierarchy_move_schema();
+    }
+    schema
 }
 
 fn revision_response_schema(spec: OpenApiOperationSpec<'_>, json_ld: bool) -> Value {
@@ -9189,6 +9241,7 @@ fn query_filter_operator_name(operator: crate::model::CompiledQueryFilterOperato
         crate::model::CompiledQueryFilterOperator::IsNotNull => "is-not-null",
         crate::model::CompiledQueryFilterOperator::Prefix => "prefix",
         crate::model::CompiledQueryFilterOperator::Contains => "contains",
+        crate::model::CompiledQueryFilterOperator::Within => "within",
     }
 }
 

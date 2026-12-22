@@ -136,6 +136,8 @@ pub enum ComparisonOp {
 pub enum StringFunction {
     StartsWith,
     Contains,
+    /// The one string is the identifier of a hierarchy node.
+    Within,
 }
 
 #[derive(Clone, Eq, PartialEq)]
@@ -577,6 +579,7 @@ impl FilterPredicate {
                 output.push_str(match function {
                     StringFunction::StartsWith => "startswith(",
                     StringFunction::Contains => "contains(",
+                    StringFunction::Within => "within(",
                 });
                 field.push_canonical(output);
                 output.push(',');
@@ -1695,6 +1698,7 @@ impl FilterParser {
         let function = match name.as_str() {
             "startswith" => StringFunction::StartsWith,
             "contains" => StringFunction::Contains,
+            "within" => StringFunction::Within,
             _ => return Err(QueryParseError::InvalidFilterSyntax),
         };
         self.expect_lparen()?;
@@ -2176,6 +2180,14 @@ mod tests {
         assert_eq!(
             parsed_canonical(&filter("contains(note,'review')")),
             "contains(id(4:note),str(6:review))"
+        );
+        assert_eq!(
+            parsed_canonical(&filter("within(unit,'8a0b')")),
+            "within(id(4:unit),str(4:8a0b))"
+        );
+        assert_eq!(
+            parse_filter("within(unit,null)"),
+            Err(QueryParseError::InvalidFilterSyntax)
         );
         assert_eq!(
             parse_filter("endswith(name,'n')"),

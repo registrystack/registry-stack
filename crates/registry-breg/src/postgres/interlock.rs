@@ -4930,11 +4930,6 @@ pub(crate) async fn check_existing_hierarchies_in(
                 entity_id: entity.id.clone(),
             });
         }
-        if check.closure_rows > crate::hierarchy::MAX_CLOSURE_REWRITE_ROWS {
-            return Err(PostgresKernelError::HierarchyMoveTooLarge {
-                entity_id: entity.id.clone(),
-            });
-        }
         results.push((
             entity.id.clone(),
             u64::try_from(check.closure_rows.max(0)).unwrap_or(0),

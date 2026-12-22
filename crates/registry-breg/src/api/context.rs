@@ -858,6 +858,7 @@ pub struct AuthorizedActionContext {
     task_grant: Option<TaskGrantBinding>,
     caller_issuer: Option<String>,
     acting_for: Option<PartyBinding>,
+    write_attribution: Option<crate::subject_access_log::WriteAttribution>,
 }
 
 impl AuthorizedActionContext {
@@ -881,7 +882,19 @@ impl AuthorizedActionContext {
             task_grant: None,
             caller_issuer: None,
             acting_for: None,
+            write_attribution: None,
         }
+    }
+
+    pub(crate) fn bind_write_attribution(
+        &mut self,
+        attribution: crate::subject_access_log::WriteAttribution,
+    ) {
+        self.write_attribution = Some(attribution);
+    }
+
+    pub(crate) fn write_attribution(&self) -> Option<&crate::subject_access_log::WriteAttribution> {
+        self.write_attribution.as_ref()
     }
 
     pub(crate) fn bind_action_party(

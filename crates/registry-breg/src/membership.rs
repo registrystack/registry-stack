@@ -11,7 +11,8 @@ use crate::contract::{
 use crate::diagnostics::Diagnostic;
 use crate::generated_ddl::{quote_identifier, quote_literal, DdlStatementKind};
 use crate::model::{
-    CompiledActionExecution, CompiledActionInventory, CompiledEntity, CompiledMembershipBoundary,
+    CompiledAction, CompiledActionExecution, CompiledActionInventory, CompiledEntity,
+    CompiledMembershipBoundary,
 };
 use crate::physical_names::hex_prefix;
 use sha2::{Digest, Sha256};
@@ -138,6 +139,82 @@ pub(crate) fn validate(
     validate_source_writes(project, actions, entities, errors);
     validate_source_key_writes(project, actions, entities, errors);
     validate_within_action_moves(project, actions, entities, errors);
+    validate_within_source_profiles(project, entities, errors);
+}
+
+/// A membership source that anchors `within` assigns people to places in a
+/// hierarchy, and one assignment opens every profile the source lists. Each of
+/// those profiles must also require a scope, so an assignment alone never
+/// grants a role.
+fn validate_within_source_profiles(
+    project: &RegistryProject,
+    entities: &BTreeMap<String, EntitySource>,
+    errors: &mut Vec<Diagnostic>,
+) {
+    let records = entities
+        .values()
+        .flat_map(|entity| &entity.access_profiles)
+        .flat_map(|grant| &grant.membership_boundaries)
+        .map(MembershipBoundarySource::entry);
+    let targets = project
+        .access_profiles
+        .iter()
+        .flat_map(|profile| {
+            let permissions = &profile.permissions;
+            permissions
+                .actions
+                .iter()
+                .flat_map(|grant| &grant.targets)
+                .flat_map(|target| &target.membership_row_boundaries)
+                .chain(
+                    permissions
+                        .proposals
+                        .iter()
+                        .flat_map(|grant| &grant.targets)
+                        .flat_map(|target| &target.membership_row_boundaries),
+                )
+        })
+        .cloned();
+    let anchors = records
+        .chain(targets)
+        .filter(|entry| entry.within.is_some())
+        .map(|entry| entry.membership)
+        .collect::<BTreeSet<_>>();
+    // A module can declare a profile on its Record types alone.
+    let scopeless = project
+        .access_profiles
+        .iter()
+        .filter(|profile| profile.required_scopes.is_empty())
+        .map(|profile| profile.id.as_str())
+        .chain(
+            entities
+                .values()
+                .flat_map(|entity| &entity.access_profiles)
+                .filter(|grant| grant.required_scopes.is_empty())
+                .map(|grant| grant.id.as_str()),
+        )
+        .collect::<BTreeSet<_>>();
+    for source in &anchors {
+        let Some(declaration) = entities
+            .get(source)
+            .and_then(|source| source.membership.as_ref())
+        else {
+            continue;
+        };
+        for profile in declaration
+            .profiles
+            .iter()
+            .filter(|profile| scopeless.contains(profile.as_str()))
+        {
+            errors.push(Diagnostic::error(
+                "breg.access.within-source-profile-scopeless",
+                format!("recordTypes[id={source}].membership.profiles[profile={profile}]"),
+                &format!(
+                    "access profile {profile} is listed on a membership source that anchors within, so an assignment alone would grant it; give the profile at least one entry in requiredScopes, or remove it from membership.profiles"
+                ),
+            ));
+        }
+    }
 }
 
 fn validate_within_action_moves(
@@ -194,17 +271,9 @@ fn validate_within_action_moves(
                 if entry.within.is_none() {
                     continue;
                 }
-                let fields: &[String] = if !entry.fields.is_empty() {
-                    &entry.fields
-                } else {
-                    std::slice::from_ref(&entry.field)
-                };
-                for field in fields {
+                for field in entry.target_fields() {
                     if field != CANONICAL_ID {
-                        within_fields
-                            .entry(entity_id)
-                            .or_default()
-                            .insert(field.as_str());
+                        within_fields.entry(entity_id).or_default().insert(field);
                     }
                 }
             }
@@ -391,13 +460,13 @@ fn plan_sets_key_unchecked(
 /// Whether a grant is bounded, yet not on the source's key: by claims, or by
 /// a membership entry on another field. Neither checks which key it writes.
 /// A grant with no boundary at all is unrestricted by the author's choice.
+/// `entries` holds the listed fields of each membership entry.
 fn bounded_off_key(
     rows: &[RowBoundarySource],
-    membership_fields: &[String],
+    entries: &[Vec<&str>],
     declaration: &MembershipDeclarationSource,
 ) -> bool {
-    (!rows.is_empty() || !membership_fields.is_empty())
-        && !bounds_key(membership_fields.iter().cloned(), declaration)
+    (!rows.is_empty() || !entries.is_empty()) && !bounds_key(entries, declaration)
 }
 
 /// A grant bounded only by claims on a membership source's own row cannot
@@ -417,7 +486,7 @@ fn validate_source_key_writes(
             let entries = grant
                 .membership_boundaries
                 .iter()
-                .flat_map(|boundary| boundary.target_fields().into_iter().map(str::to_owned))
+                .map(MembershipBoundarySource::target_fields)
                 .collect::<Vec<_>>();
             if !bounded_off_key(&grant.row_boundaries, &entries, declaration) {
                 continue;
@@ -445,17 +514,11 @@ fn validate_source_key_writes(
         }
         let target_bounded_off_key =
             |rows: &[RowBoundarySource], entries: &[MembershipRowBoundarySource]| {
-                let fields = entries
+                let entries = entries
                     .iter()
-                    .flat_map(|entry| {
-                        if !entry.fields.is_empty() {
-                            entry.fields.clone()
-                        } else {
-                            vec![entry.field.clone()]
-                        }
-                    })
+                    .map(MembershipRowBoundarySource::target_fields)
                     .collect::<Vec<_>>();
-                bounded_off_key(rows, &fields, declaration)
+                bounded_off_key(rows, &entries, declaration)
             };
         for profile in &project.access_profiles {
             let action_grants = profile.permissions.actions.iter().map(|grant| {
@@ -667,13 +730,12 @@ fn validate_source_writes(
             if let Some(grant) = source.access_profiles.iter().find(|grant| {
                 grant.id == profile_id
                     && !bounds_key(
-                        grant
+                        &grant
                             .membership_boundaries
                             .iter()
                             .filter(|boundary| boundary.record_type() != source.id)
-                            .flat_map(|boundary| {
-                                boundary.target_fields().into_iter().map(str::to_owned)
-                            }),
+                            .map(MembershipBoundarySource::target_fields)
+                            .collect::<Vec<_>>(),
                         declaration,
                     )
             }) {
@@ -703,16 +765,11 @@ fn validate_source_writes(
             };
             let key_bounded = |entries: &[MembershipRowBoundarySource]| {
                 bounds_key(
-                    entries
+                    &entries
                         .iter()
                         .filter(|entry| entry.membership != source.id)
-                        .flat_map(|entry| {
-                            if !entry.fields.is_empty() {
-                                entry.fields.clone()
-                            } else {
-                                vec![entry.field.clone()]
-                            }
-                        }),
+                        .map(MembershipRowBoundarySource::target_fields)
+                        .collect::<Vec<_>>(),
                     declaration,
                 )
             };
@@ -765,14 +822,14 @@ fn validate_source_writes(
     }
 }
 
-/// Whether a membership entry among `fields` sits on the source's key. Only
-/// such an entry checks which key a write sets; an entry on another field
-/// bounds that field alone.
-fn bounds_key(
-    mut fields: impl Iterator<Item = String>,
-    declaration: &MembershipDeclarationSource,
-) -> bool {
-    fields.any(|field| field == declaration.key)
+/// Whether one of the membership entries, each given by its listed fields,
+/// sits on the source's key alone. Only such an entry checks which key a write
+/// sets. An entry on another field bounds that field alone, and an entry over
+/// several fields admits a row through any one of them.
+fn bounds_key(entries: &[Vec<&str>], declaration: &MembershipDeclarationSource) -> bool {
+    entries
+        .iter()
+        .any(|fields| *fields == [declaration.key.as_str()])
 }
 
 fn validate_declaration(
@@ -1841,58 +1898,191 @@ pub(crate) fn is_within_update_constraint(name: &str) -> bool {
     name.starts_with("breg_within_write_")
 }
 
-/// Build the `BEFORE UPDATE` row trigger body enforcing that for any multi-field
-/// `within` write grant, each changed listed field is inside the caller's reach
-/// before (when non-null) and after (never cleared to null).
-pub(crate) fn within_update_trigger_function_sql(entity: &CompiledEntity) -> Option<String> {
-    let mut branches = Vec::new();
-    for (profile_id, grant) in &entity.access_profiles {
-        if !grant.operations.contains(&Operation::Patch) {
-            continue;
-        }
-        let Some(boundaries) = entity.membership_boundaries.get(profile_id) else {
-            continue;
-        };
-        let mut checks = Vec::new();
-        for (index, boundary) in boundaries.iter().enumerate() {
-            if !boundary.is_within() || boundary.target_fields().len() < 2 {
-                continue;
-            }
-            let reach_fn = quote_identifier(&within_function_name(&entity.id, profile_id, index));
-            let constraint = quote_literal(&within_update_constraint_name(&entity.id));
-            for field_id in boundary.target_fields() {
-                if field_id == CANONICAL_ID {
-                    continue;
-                }
-                let Some(field) = entity.fields.get(field_id) else {
-                    continue;
-                };
-                let col = quote_identifier(&field.physical_name);
-                checks.push(format!(
-                    "IF NEW.{col} IS DISTINCT FROM OLD.{col} THEN \
-                       IF (OLD.{col} IS NOT NULL AND NOT (OLD.{col} IN (SELECT r.node FROM registry_context.{reach_fn}() AS r(node)))) \
-                          OR NEW.{col} IS NULL \
-                          OR NOT (NEW.{col} IN (SELECT r.node FROM registry_context.{reach_fn}() AS r(node))) THEN \
-                         RAISE EXCEPTION USING ERRCODE = '42501', CONSTRAINT = {constraint}, \
-                           MESSAGE = 'changed within boundary field is outside caller reach'; \
-                       END IF; \
-                     END IF;"
-                ));
-            }
-        }
-        if !checks.is_empty() {
-            branches.push(format!(
-                "IF NULLIF(current_setting('registry.access_profile', true), '') = {} THEN {} END IF;",
-                quote_literal(profile_id),
+/// Check every changed field of a `within` boundary against one reach
+/// function.
+fn within_changed_field_checks(
+    entity: &CompiledEntity,
+    boundary: &CompiledMembershipBoundary,
+    reach_function: &str,
+) -> Vec<String> {
+    if !boundary.is_within() {
+        return Vec::new();
+    }
+    let reach = format!(
+        "(SELECT r.node FROM registry_context.{}() AS r(node))",
+        quote_identifier(reach_function)
+    );
+    let constraint = quote_literal(&within_update_constraint_name(&entity.id));
+    boundary
+        .target_fields()
+        .into_iter()
+        .filter_map(|field| entity.fields.get(field))
+        .map(|field| {
+            let column = quote_identifier(&field.physical_name);
+            format!(
+                "IF NEW.{column} IS DISTINCT FROM OLD.{column} THEN \
+                   IF (OLD.{column} IS NOT NULL AND NOT (OLD.{column} IN {reach})) \
+                      OR NEW.{column} IS NULL \
+                      OR NOT (NEW.{column} IN {reach}) THEN \
+                     RAISE EXCEPTION USING ERRCODE = '42501', CONSTRAINT = {constraint}, \
+                       MESSAGE = 'changed within boundary field is outside caller reach'; \
+                   END IF; \
+                 END IF;"
+            )
+        })
+        .collect()
+}
+
+/// One guarded block per grant of an Action that patches this record type
+/// under a `within` boundary.
+fn within_action_branches(entity: &CompiledEntity, action: &CompiledAction) -> Vec<String> {
+    let block = |context: &str,
+                 profile: &str,
+                 boundaries: &[CompiledMembershipBoundary],
+                 party: Option<&str>| {
+        let checks = boundaries
+            .iter()
+            .flat_map(|boundary| {
+                within_changed_field_checks(
+                    entity,
+                    boundary,
+                    &within_target_function_name(profile, &boundary.membership_entity),
+                )
+            })
+            .collect::<Vec<_>>();
+        (!checks.is_empty()).then(|| {
+            format!(
+                "IF {context} ->> 'actionId' = {} AND {context} ->> 'selectedAccessProfile' = {}{} THEN {} END IF;",
+                quote_literal(&action.id),
+                quote_literal(profile),
+                party.map_or_else(String::new, |party| format!(
+                    " AND {context} ->> 'party' = {}",
+                    quote_literal(party)
+                )),
                 checks.join(" ")
-            ));
+            )
+        })
+    };
+    match &action.execution {
+        CompiledActionExecution::Immediate => action
+            .permissions
+            .iter()
+            .filter(|grant| grant.operations.contains(&Operation::Invoke))
+            .flat_map(|grant| {
+                grant
+                    .entity_target_locks()
+                    .filter(|target| target.entity_id == entity.id)
+                    .filter_map(|target| {
+                        block(
+                            "action_context",
+                            &grant.profile_id,
+                            &target.membership_boundaries,
+                            None,
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect(),
+        CompiledActionExecution::Proposal { proposal } => proposal
+            .permissions
+            .iter()
+            .filter(|grant| grant.operations.contains(&ProposalOperation::Apply))
+            .filter_map(|grant| {
+                let target = grant
+                    .targets
+                    .iter()
+                    .find(|target| target.entity_id == entity.id)?;
+                block(
+                    "proposal_context",
+                    &grant.profile_id,
+                    &target.membership_boundaries,
+                    crate::generated_ddl::party_qualifier(grant, &proposal.permissions),
+                )
+            })
+            .collect(),
+    }
+}
+
+/// Build the `BEFORE UPDATE` row trigger body enforcing that under a `within`
+/// write grant each changed listed field is inside the caller's reach before
+/// (when non-null) and after (never cleared to null).
+///
+/// The row policies test a multi-field boundary as "at least one field is in
+/// reach", so they cannot see which field a write changes. They are also
+/// permissive: a wider direct grant of the same profile admits an Action's or a
+/// Proposal's write, so those are checked here whatever the number of listed
+/// fields. A write runs under exactly one authority, and the target context the
+/// runtime installs names it: an immediate Action, an Apply of a Proposal, or a
+/// direct Record grant.
+pub(crate) fn within_update_trigger_function_sql(
+    entity: &CompiledEntity,
+    actions: &CompiledActionInventory,
+) -> Option<String> {
+    let mut action_branches = Vec::new();
+    let mut proposal_branches = Vec::new();
+    for action in &actions.actions {
+        let branches = within_action_branches(entity, action);
+        match &action.execution {
+            CompiledActionExecution::Immediate => action_branches.extend(branches),
+            CompiledActionExecution::Proposal { .. } => proposal_branches.extend(branches),
         }
     }
-    if branches.is_empty() {
+    let direct_branches = entity
+        .access_profiles
+        .iter()
+        .filter(|(_, grant)| grant.operations.contains(&Operation::Patch))
+        .filter_map(|(profile, _)| {
+            let checks = boundaries(entity, profile)
+                .iter()
+                .enumerate()
+                // A direct write under one listed field needs no check here.
+                // Its own row policies test that field before and after, and
+                // no other grant admits it.
+                .filter(|(_, boundary)| boundary.target_fields().len() > 1)
+                .flat_map(|(index, boundary)| {
+                    within_changed_field_checks(
+                        entity,
+                        boundary,
+                        &within_function_name(&entity.id, profile, index),
+                    )
+                })
+                .collect::<Vec<_>>();
+            (!checks.is_empty()).then(|| {
+                format!(
+                    "IF NULLIF(current_setting('registry.access_profile', true), '') = {} THEN {} END IF;",
+                    quote_literal(profile),
+                    checks.join(" ")
+                )
+            })
+        })
+        .collect::<Vec<_>>();
+    if action_branches.is_empty() && proposal_branches.is_empty() && direct_branches.is_empty() {
         return None;
     }
+    let block = |branches: Vec<String>| {
+        if branches.is_empty() {
+            "NULL;".to_owned()
+        } else {
+            branches.join(" ")
+        }
+    };
+    let entity_id = quote_literal(&entity.id);
+    let body = format!(
+        "DECLARE \
+           action_context jsonb := NULLIF(current_setting('registry.immediate_action_target_context', true), '')::jsonb; \
+           proposal_context jsonb := NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb; \
+         BEGIN \
+           IF action_context ->> 'targetEntityId' = {entity_id} AND action_context ->> 'operation' = 'patch' THEN {} \
+           ELSIF proposal_context ->> 'targetEntityId' = {entity_id} AND proposal_context ->> 'operation' = 'patch' \
+             AND proposal_context ->> 'phase' = 'application' THEN {} \
+           ELSE {} END IF; \
+           RETURN NEW; \
+         END",
+        block(action_branches),
+        block(proposal_branches),
+        block(direct_branches),
+    );
     let fn_name = quote_identifier(&within_update_trigger_function_name(&entity.id));
-    let body = format!("BEGIN {} RETURN NEW; END", branches.join(" "));
     Some(format!(
         "CREATE FUNCTION registry_internal.{fn_name}() RETURNS trigger \
          LANGUAGE plpgsql VOLATILE SECURITY INVOKER SET search_path = pg_catalog AS {}",

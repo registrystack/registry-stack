@@ -69,7 +69,6 @@ impl From<PostgresKernelError> for HistoryMaintenanceError {
             | PostgresKernelError::MembershipInvalidValidityWindow { .. }
             | PostgresKernelError::HierarchyCycle { .. }
             | PostgresKernelError::HierarchyTooDeep { .. }
-            | PostgresKernelError::HierarchyMoveTooLarge { .. }
             | PostgresKernelError::FieldEncryptionBlindCollision { .. }
             | PostgresKernelError::FieldEncryptionRetainedProposalSnapshots { .. }
             | PostgresKernelError::BlindIndexReindexRowLimit { .. } => Self::InvalidInput,
