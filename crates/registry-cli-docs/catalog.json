@@ -6170,6 +6170,17 @@
               "environment": null
             },
             {
+              "display": "--accept-blocked <COUNT>",
+              "description": "How many items of open work this package may block. Take it from `plan`. Apply is refused, and changes nothing, when it finds more",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [
+                "0"
+              ],
+              "possible_values": [],
+              "environment": null
+            },
+            {
               "display": "--format <FORMAT>",
               "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
               "always_required": false,
@@ -9623,8 +9634,8 @@
             {
               "name": "cancel-proposal",
               "invocation": "bregctl review-recovery cancel-proposal",
-              "about": "Cancel a blocked Proposal its requester cannot reach",
-              "long_about": "Cancel a blocked Proposal its requester cannot reach. Use the migration role, matching posture and a writable audit journal. The Proposal must be submitted and blocked, for example package-changed after an activation changed or removed its Action. Any other Proposal is refused and nothing changes. The command works from stored state only: it reads no target Record and uses no caller authority, so it works when the Action or a target Record type is gone from the active package. One transaction cancels the Proposal, withdraws its open Review, closes its application jobs and records a cancelled lifecycle event with authority kind operator.",
+              "about": "Cancel an open Proposal its requester cannot or will not end",
+              "long_about": "Cancel an open Proposal its requester cannot or will not end. Use the migration role, matching posture and a writable audit journal. The Proposal must be submitted and blocked, for example package-changed after an activation changed its Action. Once no access profile can start the Action, its drafts and unblocked submissions qualify too. Any other Proposal is refused and nothing changes. The command works from stored state only: it reads no target Record and uses no caller authority, so it works when the Action or a target Record type is gone from the active package. One transaction cancels the Proposal, withdraws its open Review, closes its application jobs and records a cancelled lifecycle event with authority kind operator.",
               "usage": "bregctl review-recovery cancel-proposal [OPTIONS] --runtime-config <ABSOLUTE_FILE> --action-id <ACTION> --proposal-id <UUID> --operator-reference <REFERENCE>",
               "arguments": [],
               "options": [
@@ -12171,8 +12182,8 @@
             {
               "name": "cancel-review",
               "invocation": "caseworkctl review-recovery cancel-review",
-              "about": "Cancel one blocked review. Its producer reads the result `cancelled`",
-              "long_about": "Cancel one blocked review. Its producer reads the result `cancelled`. Use the migration role, the posture and package that are active, and a writable audit journal. The review must be open and blocked. A review that can continue is refused and nothing changes. An operator cannot give a review any other outcome. The audit journal records the operator reference given here as a keyed hash. It does not verify who ran the command.",
+              "about": "Cancel one blocked review, so its producer can read `cancelled`",
+              "long_about": "Cancel one blocked review, so its producer can read `cancelled`. Use the migration role, the posture and package that are active, and a writable audit journal. The review must be open and blocked. A review that can continue is refused and nothing changes, also when it looks blocked only because this runtime configuration has no `contextProviders` entry for its provider. An operator cannot give a review any other outcome. A producer the package no longer has under the same issuer and subject cannot read the result. Put the old identity back until it has read it, or the applicant files again there. The audit journal records the operator reference given here as a keyed hash. It does not verify who ran the command.",
               "usage": "caseworkctl review-recovery cancel-review [OPTIONS] --runtime-config <FILE> --request-id <UUID> --operator-reference <REFERENCE>",
               "arguments": [],
               "options": [
