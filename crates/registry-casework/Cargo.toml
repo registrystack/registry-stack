@@ -83,6 +83,7 @@ registry-breg-client.workspace = true
 registry-review-client.workspace = true
 registry-platform-testing = { workspace = true, features = ["test-utils", "migration-pins", "token-fixtures"] }
 tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
 tower.workspace = true
 wiremock.workspace = true
 

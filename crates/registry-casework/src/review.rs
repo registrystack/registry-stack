@@ -37,6 +37,15 @@ impl<'a> MaintenanceStop<'a> {
         self.0.is_some_and(|stop| *stop.borrow())
     }
 
+    /// Wait for the stop, for a call that may never answer.
+    async fn wait(self) {
+        match self.0 {
+            // A host that is gone has stopped as well.
+            Some(stop) => drop(stop.clone().wait_for(|stopped| *stopped).await),
+            None => std::future::pending().await,
+        }
+    }
+
     fn pending<T>(self, items: Vec<T>) -> impl Iterator<Item = T> + 'a
     where
         T: 'a,

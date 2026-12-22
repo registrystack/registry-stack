@@ -177,7 +177,8 @@ If Document Store names another custodian, Casework sends no bytes.
 A proxy in front of Casework must allow bodies as large as your files and pass `Registry-Content-Digest` through.
 The gateway of `rstack dev` does neither, so call Casework directly when you try uploads in development.
 
-Casework starts without Document Store, and starts while it is down. Other cases are served.
+Casework starts without Document Store, and starts while it is down. Other cases are served, and their due dates, questions and retention run on time.
+A file must reach Casework from Document Store, and then its reader, within 60 seconds plus 8 seconds for every MiB. After that the download is cut off and the person opens the file again.
 A case that needs the file answers `503` with `review.file-store-not-configured` or `review.file-store-unavailable` and keeps its draft and its file.
 `caseworkctl plan` and `apply` refuse a runtime file without `documentStore` while cases or deletions still need it, and state how many.
 
@@ -187,6 +188,9 @@ A case that needs the file answers `503` with `review.file-store-not-configured`
     crates/registry-casework/tests/review_files_postgres.rs,
     casework_sends_no_byte_to_a_store_that_names_another_custodian,
     a_start_without_the_store_serves_every_case_that_needs_no_file,
+    readers_who_stop_reading_leave_room_for_another_reader;
+    crates/registry-casework/tests/support/stalled_document_store.rs;
+    crates/registry-casework/tests/review_files_postgres.rs,
     plan_and_apply_refuse_to_drop_the_store_while_a_case_needs_it;
     products/casework/examples/laboratory-report/{runtime.example.yaml,document-store/documents.yaml}. */}
 
@@ -270,6 +274,7 @@ Find them in `backupReferences`.
     crates/registry-platform-activation/src/lib.rs, Activation. */}
 
 Run `apply` for pending schema versions even when the package digest is unchanged.
+Stop the old Casework process before `apply`, because it does not know the new tables. Start the new version afterwards.
 For v0.61.0, allow time for index builds and confirm `schemaVersion` is `204` in `status` before restarting.
 
 {/* Evidence: crates/registry-casework/src/store.rs, MIGRATIONS, crates/registry-casework/src/activation.rs, ActivationStatus. */}

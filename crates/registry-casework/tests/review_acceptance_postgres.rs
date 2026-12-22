@@ -1813,6 +1813,8 @@ mod maintenance_audit_regressions;
 
 #[path = "support/clock_progress_regressions.rs"]
 mod clock_progress_regressions;
+#[path = "support/stalled_document_store.rs"]
+mod stalled_document_store;
 
 #[path = "support/authority_closure_regressions.rs"]
 mod authority_closure_regressions;

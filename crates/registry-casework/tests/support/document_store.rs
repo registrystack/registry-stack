@@ -40,6 +40,8 @@ pub struct StoredDocument {
 pub struct Controls {
     /// Every call answers 503.
     pub down: bool,
+    /// Every call is accepted and never answered.
+    pub silent: bool,
     /// The content is stored and the reply is lost.
     pub lose_upload_reply: bool,
     /// Verification does not finish on its own.
@@ -96,6 +98,7 @@ impl FakeDocuments {
                 get(content),
             )
             .layer(axum::extract::DefaultBodyLimit::disable())
+            .layer(axum::middleware::from_fn_with_state(self.clone(), silence))
             .with_state(self.clone());
         tokio::spawn(async move { axum::serve(listener, app).await.expect("the fake store") });
         DocumentStore::new(
@@ -122,6 +125,23 @@ impl FakeDocuments {
             }
         })
     }
+}
+
+async fn silence(
+    State(store): State<FakeDocuments>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let silent = store.with(|inner| {
+        if inner.controls.silent {
+            inner.calls.push("unanswered");
+        }
+        inner.controls.silent
+    });
+    if silent {
+        std::future::pending::<()>().await;
+    }
+    next.run(request).await
 }
 
 fn problem(code: ProblemCode) -> Response {

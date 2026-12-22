@@ -9,10 +9,12 @@
 mod document_store;
 
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
 use document_store::{digest, FakeDocuments};
+use futures::StreamExt as _;
 use registry_casework::{
     router, ActivationCandidate, ActivationError, ApplyRequest, AuditCapture, CaseworkAudit,
     CaseworkAuthenticator, CaseworkIssuerVerifier, CaseworkService, DatabaseConfig, HttpState,
@@ -247,6 +249,28 @@ impl Fixture {
         }))
     }
 
+    async fn respond(
+        &self,
+        who: &str,
+        method: &str,
+        path: &str,
+        extra: &[(&str, String)],
+        body: Body,
+    ) -> axum::response::Response {
+        let mut request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header("authorization", format!("Bearer {}", self.token(who)));
+        for (name, value) in extra {
+            request = request.header(*name, value);
+        }
+        self.app
+            .clone()
+            .oneshot(request.body(body).unwrap())
+            .await
+            .unwrap()
+    }
+
     async fn call(
         &self,
         who: &str,
@@ -255,19 +279,7 @@ impl Fixture {
         extra: &[(&str, String)],
         body: Body,
     ) -> Answer {
-        let mut request = Request::builder()
-            .method(method)
-            .uri(path)
-            .header("authorization", format!("Bearer {}", self.token(who)));
-        for (name, value) in extra {
-            request = request.header(*name, value);
-        }
-        let response = self
-            .app
-            .clone()
-            .oneshot(request.body(body).unwrap())
-            .await
-            .unwrap();
+        let response = self.respond(who, method, path, extra, body).await;
         Answer {
             status: response.status(),
             headers: response.headers().clone(),
@@ -967,6 +979,82 @@ async fn a_file_the_policy_or_the_store_does_not_accept_changes_nothing() {
     .refused(413, "request.body-too-large");
 }
 
+/// Move the clock without waiting, and let what fell due run. Poll it to its
+/// end: dropped halfway, it leaves the clock stopped.
+async fn pass(seconds: u64) {
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(seconds)).await;
+    tokio::time::resume();
+    tokio::task::yield_now().await;
+}
+
+#[tokio::test]
+async fn readers_who_stop_reading_leave_room_for_another_reader() {
+    let f = Fixture::new().await;
+    let (request, task) = f.held("lot-stalled").await;
+    let mut report = b"%PDF-1.7 synthetic long report".to_vec();
+    report.resize(10 * 1024 * 1024, 7);
+    let file = f.attach("analyst", task, &report).await.ok().json()["file"].clone();
+    f.settle("analyst", task, &file).await.ok();
+    let path = result_path(request);
+
+    // Twelve openings of ten MiB leave no room for the thirteenth.
+    let mut stalled = Vec::new();
+    for _ in 0..12 {
+        let response = f
+            .respond("requester", "GET", &path, &[], Body::empty())
+            .await;
+        assert_eq!(response.status(), 200);
+        let mut body = response.into_body().into_data_stream();
+        assert!(!body.next().await.unwrap().unwrap().is_empty());
+        stalled.push(body);
+    }
+    f.get("requester", &path)
+        .await
+        .refused(503, "review.file-store-unavailable");
+
+    // A file of ten MiB has 140 seconds to leave.
+    pass(141).await;
+    assert_eq!(f.get("requester", &path).await.ok().body, report);
+    for mut body in stalled {
+        // The answer is cut off, never completed short.
+        let mut end = body.next().await;
+        while let Some(Ok(_)) = end {
+            end = body.next().await;
+        }
+        assert!(end.expect("the answer does not end as complete").is_err());
+    }
+}
+
+#[tokio::test]
+async fn a_store_that_never_answers_holds_an_opening_for_the_length_of_its_file() {
+    let f = Fixture::new().await;
+    let (request, task) = f.held("lot-silent").await;
+    let file = f.attach("analyst", task, REPORT).await.ok().json()["file"].clone();
+    f.settle("analyst", task, &file).await.ok();
+    f.documents.with(|inner| inner.controls.silent = true);
+    let path = result_path(request);
+    let opening = f.get("requester", &path);
+    let time_passes = async {
+        while f
+            .documents
+            .with(|inner| inner.calls.last() != Some(&"unanswered"))
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        // A file below one MiB has 68 seconds to arrive.
+        pass(69).await;
+    };
+    let (answer, ()) = tokio::time::timeout(Duration::from_secs(80), async {
+        tokio::join!(opening, time_passes)
+    })
+    .await
+    .expect("the opening ends at the deadline of its file");
+    answer.refused(503, "review.file-store-unavailable");
+    f.documents.with(|inner| inner.controls.silent = false);
+    assert_eq!(f.get("requester", &path).await.ok().body, REPORT);
+}
+
 #[tokio::test]
 async fn a_lost_reply_or_an_outage_leaves_a_case_the_person_continues() {
     let f = Fixture::new().await;
@@ -1141,10 +1229,15 @@ async fn a_file_no_result_names_is_removed_however_the_case_ends() {
         .await
         .refused(404, "request.not-found");
 
-    // A store that is down keeps every removal listed and counted.
-    f.documents.with(|inner| inner.controls.down = true);
+    // A store that is down is asked once in a pass, and every removal stays
+    // listed and counted.
+    f.documents.with(|inner| {
+        inner.controls.down = true;
+        inner.calls.clear();
+    });
     assert_eq!(f.service.erase_released_review_files().await.unwrap(), 0);
     assert_eq!(f.files().await, (0, 3));
+    f.documents.with(|inner| assert_eq!(inner.calls, ["erase"]));
     let metrics = registry_casework::scrape_for_test(
         f.store.clone(),
         registry_platform_metrics::ScrapeDeadline::from(std::time::Instant::now()),
@@ -1154,12 +1247,25 @@ async fn a_file_no_result_names_is_removed_however_the_case_ends() {
         metrics.contains("\ncasework_pending_file_deletions 3\n"),
         "{metrics}"
     );
-    // Not due again yet, then due.
+    // A removal that is not due yet is not asked for.
     f.documents.with(|inner| inner.controls.down = false);
+    f.db.execute(
+        "UPDATE casework_review_file_erasures SET next_attempt_at=now()+interval '1 hour'",
+        &[],
+    )
+    .await
+    .unwrap();
     assert_eq!(f.service.erase_released_review_files().await.unwrap(), 0);
-    f.retry_removals_now().await;
     // A store that does not know a document has not removed it: Casework may
-    // be calling it under another account.
+    // be calling it under another account. The pass goes on to the others.
+    f.retry_removals_now().await;
+    f.db.execute(
+        "UPDATE casework_review_file_erasures
+            SET next_attempt_at=now()-interval '1 minute' WHERE document_id=$1",
+        &[&document_id(&one)],
+    )
+    .await
+    .unwrap();
     let hidden = f
         .documents
         .with(|inner| inner.documents.remove(&document_id(&one)).unwrap());

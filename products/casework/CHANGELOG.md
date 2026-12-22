@@ -25,9 +25,11 @@
   TypeScript clients cover them. See
   `products/casework/examples/laboratory-report`.
 - BREAKING: Apply schema version 206 even with an unchanged package.
-  Migration `0206_review_files.sql` adds two empty tables. Run
-  `caseworkctl apply --runtime-config FILE`, and confirm schema version `206`
-  with `caseworkctl status --runtime-config FILE` before restarting.
+  Migration `0206_review_files.sql` adds two empty tables. Stop the old
+  Casework process first: it does not know the new tables, so it cannot erase
+  a case that has a file. Then run `caseworkctl apply --runtime-config FILE`,
+  confirm schema version `206` with `caseworkctl status --runtime-config FILE`,
+  and start the new version.
 - BREAKING: `resubmission: resume-at-returning-stage` now resumes at the
   returning stage, and carries the earlier stages' approvals, only when every
   input the producer names as changed is in the policy's new `correctable`

@@ -123,7 +123,7 @@ Restore both services to the same point where you can. Otherwise compare them af
 document that is in neither `casework_review_files` nor `casework_review_file_erasures` with
 `POST /v1/documents/{documentId}/erasure`.
 
-{/* Evidence: crates/registry-casework/src/review/files.rs, release_files, claim_file_erasures, erase_released_review_files;
+{/* Evidence: crates/registry-casework/src/review/files.rs, release_files, claim_file_erasure, erase_released_review_files;
     crates/registry-casework/migrations/0206_review_files.sql;
     crates/registry-casework/src/metrics.rs, casework_pending_file_deletions;
     crates/registry-casework/tests/review_files_postgres.rs, a_file_no_result_names_is_removed_however_the_case_ends,

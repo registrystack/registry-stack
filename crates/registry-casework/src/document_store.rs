@@ -4,7 +4,7 @@
 //! service account, as their custodian; no caller credential is ever sent.
 
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -37,6 +37,11 @@ const DOWNLOAD_WAIT: Duration = Duration::from_secs(10);
 const DOWNLOAD_MEMORY_MEBIBYTES: u32 = 128;
 const MEBIBYTE: u64 = 1024 * 1024;
 const CHUNK_BYTES: usize = 64 * 1024;
+/// How long one file may take to arrive from the document store, and again to
+/// leave to its reader: a floor, plus an allowance for every mebibyte. These
+/// are the document store's own defaults.
+const TRANSFER_FLOOR: Duration = Duration::from_secs(60);
+const TRANSFER_PER_MEBIBYTE: Duration = Duration::from_secs(8);
 
 /// The Document Store that keeps the files review results name.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -387,25 +392,34 @@ impl DocumentStore {
             DocumentStoreError::Unavailable
         })?
         .map_err(|_| DocumentStoreError::Unavailable)?;
-        let content = self
-            .client()
-            .download_content(
-                &self.token().await?,
-                &file.document_id.to_string(),
-                &file.version_id.to_string(),
-                &stored_digest(&file.digest)?,
-            )
-            .await
-            .map_err(|error| refused("open", &error))?
-            .value;
+        let deadline = transfer_deadline(file.length);
+        let expected = stored_digest(&file.digest)?;
+        let content = tokio::time::timeout(deadline, async {
+            self.client()
+                .download_content(
+                    &self.token().await?,
+                    &file.document_id.to_string(),
+                    &file.version_id.to_string(),
+                    &expected,
+                )
+                .await
+                .map_err(|error| refused("open", &error))
+        })
+        .await
+        .map_err(|_| {
+            tracing::warn!("a file did not arrive from the document store in time");
+            DocumentStoreError::Unavailable
+        })??
+        .value;
         if content.bytes.len() as u64 != file.length {
             tracing::error!("the document store returned a file of another length");
             return Err(DocumentStoreError::Unavailable);
         }
         Ok(OpenedFile {
             media_type: file.media_type.clone(),
-            bytes: content.bytes.into(),
+            bytes: content.bytes,
             memory,
+            deadline,
         })
     }
 
@@ -422,12 +436,14 @@ impl DocumentStore {
 }
 
 /// A checked file on its way to one reader. Its share of the memory limit is
-/// returned when the last byte is handed over.
+/// returned when the last byte is handed over or the deadline of its length
+/// passes, whichever is first.
 #[derive(Debug)]
 pub struct OpenedFile {
     pub media_type: String,
-    bytes: Bytes,
+    bytes: Vec<u8>,
     memory: OwnedSemaphorePermit,
+    deadline: Duration,
 }
 
 impl OpenedFile {
@@ -436,19 +452,82 @@ impl OpenedFile {
         self.bytes.len()
     }
 
+    /// Must be called within a Tokio runtime: the deadline runs as its own
+    /// task, so it passes even while the reader takes nothing.
     pub fn into_body(self) -> Body {
-        let Self { bytes, memory, .. } = self;
-        Body::from_stream(futures::stream::unfold(
-            (bytes, memory),
-            |(mut bytes, memory)| async move {
-                if bytes.is_empty() {
-                    return None;
-                }
-                let chunk = bytes.split_to(bytes.len().min(CHUNK_BYTES));
-                Some((Ok::<_, std::convert::Infallible>(chunk), (bytes, memory)))
-            },
-        ))
+        let state = Arc::new(Mutex::new(Release::Sending {
+            bytes: self.bytes,
+            sent: 0,
+            _memory: self.memory,
+        }));
+        let expiring = Arc::clone(&state);
+        let timer = tokio::spawn(async move {
+            tokio::time::sleep(self.deadline).await;
+            let mut release = expiring.lock().unwrap_or_else(PoisonError::into_inner);
+            if matches!(*release, Release::Sending { .. }) {
+                tracing::warn!("a reader did not take a file in time; the answer was cut off");
+                *release = Release::Expired;
+            }
+        });
+        Body::from_stream(ReleaseBody { state, timer })
     }
+}
+
+enum Release {
+    Sending {
+        bytes: Vec<u8>,
+        sent: usize,
+        _memory: OwnedSemaphorePermit,
+    },
+    Expired,
+    Done,
+}
+
+/// The bytes of one opened file, handed out in copied chunks so that a chunk
+/// the connection still holds never keeps the whole file in memory. After the
+/// deadline it ends with an error, so the answer is cut off and never looks
+/// complete.
+struct ReleaseBody {
+    state: Arc<Mutex<Release>>,
+    timer: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for ReleaseBody {
+    fn drop(&mut self) {
+        self.timer.abort();
+    }
+}
+
+impl futures::Stream for ReleaseBody {
+    type Item = Result<Bytes, std::io::Error>;
+
+    fn poll_next(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        let mut release = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        Poll::Ready(match &mut *release {
+            Release::Sending { bytes, sent, .. } => {
+                let end = bytes.len().min(*sent + CHUNK_BYTES);
+                let chunk = Bytes::copy_from_slice(&bytes[*sent..end]);
+                *sent = end;
+                if end == bytes.len() {
+                    *release = Release::Done;
+                }
+                Some(Ok(chunk))
+            }
+            Release::Expired => {
+                *release = Release::Done;
+                Some(Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "the deadline of the file passed",
+                )))
+            }
+            Release::Done => None,
+        })
+    }
+}
+
+fn transfer_deadline(length: u64) -> Duration {
+    let mebibytes = u32::try_from(length.div_ceil(MEBIBYTE)).unwrap_or(u32::MAX);
+    TRANSFER_FLOOR.saturating_add(TRANSFER_PER_MEBIBYTE.saturating_mul(mebibytes))
 }
 
 /// An incoming request body sent on as it arrives. The lock is never waited
@@ -467,7 +546,7 @@ impl HttpBody for RelayedBody {
             .get_mut()
             .0
             .get_mut()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+            .unwrap_or_else(PoisonError::into_inner);
         Pin::new(body).poll_frame(context)
     }
 }

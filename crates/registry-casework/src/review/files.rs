@@ -10,7 +10,8 @@ use axum::body::Body;
 use super::*;
 use crate::document_store::{DocumentStore, DocumentStoreError, OpenedFile, Reservation};
 
-const FILE_ERASURE_BATCH: i64 = 100;
+/// How many accepted removals are recorded together.
+const FILE_ERASURE_BATCH: usize = 100;
 const FILE_ERASURE_FIRST_RETRY_SECONDS: i32 = 30;
 const FILE_ERASURE_LAST_RETRY_SECONDS: i32 = 3600;
 
@@ -339,27 +340,55 @@ impl CaseworkService {
     /// does not accept stays listed and is asked for again, at growing
     /// intervals of up to an hour. Returns how many were accepted.
     pub async fn erase_released_review_files(&self) -> Result<u64, ReviewRuntimeError> {
-        let due = self.store.claim_file_erasures().await?;
-        if due.is_empty() {
-            return Ok(0);
-        }
-        let mut accepted = Vec::with_capacity(due.len());
-        if let Some(documents) = &self.document_store {
-            for document_id in &due {
-                if documents.erase(*document_id).await.is_ok() {
-                    accepted.push(*document_id);
+        self.erase_released_review_files_until(MaintenanceStop::default())
+            .await
+    }
+
+    /// The same, until nothing is due, `stop` is requested or the document
+    /// store gives no usable answer. A document the store does not know does
+    /// not end the pass.
+    pub(crate) async fn erase_released_review_files_until(
+        &self,
+        stop: MaintenanceStop<'_>,
+    ) -> Result<u64, ReviewRuntimeError> {
+        let mut erased = 0;
+        let mut usable = true;
+        while usable && !stop.requested() {
+            let mut accepted = Vec::new();
+            let mut waiting = 0_usize;
+            while usable && accepted.len() < FILE_ERASURE_BATCH && !stop.requested() {
+                let Some(document_id) = self.store.claim_file_erasure().await? else {
+                    break;
+                };
+                let answer = match &self.document_store {
+                    Some(documents) => tokio::select! {
+                        biased;
+                        () = stop.wait() => break,
+                        answer = documents.erase(document_id) => answer,
+                    },
+                    None => Err(DocumentStoreError::Unavailable),
+                };
+                match answer {
+                    Ok(()) => accepted.push(document_id),
+                    Err(error) => {
+                        waiting += 1;
+                        usable = error != DocumentStoreError::Unavailable;
+                    }
                 }
             }
+            if waiting > 0 {
+                tracing::warn!(
+                    waiting,
+                    configured = self.document_store.is_some(),
+                    "the document store did not accept every file deletion; Casework will ask again"
+                );
+            }
+            if accepted.is_empty() {
+                break;
+            }
+            erased += self.store.finish_file_erasures(&accepted).await?;
         }
-        let waiting = due.len() - accepted.len();
-        if waiting > 0 {
-            tracing::warn!(
-                waiting,
-                configured = self.document_store.is_some(),
-                "the document store did not accept every file deletion; Casework will ask again"
-            );
-        }
-        self.store.finish_file_erasures(&accepted).await
+        Ok(erased)
     }
 }
 
@@ -492,33 +521,30 @@ impl PostgresStore {
         Ok(found)
     }
 
-    /// The removals due now. Each is put off before it is asked for, so a
-    /// second replica does not ask at the same time and a failure needs no
-    /// further write.
-    async fn claim_file_erasures(&self) -> Result<Vec<Uuid>, ReviewRuntimeError> {
+    /// The removal that has been due the longest. It is put off before it is
+    /// asked for, so a second replica does not ask at the same time and a
+    /// failure needs no further write.
+    async fn claim_file_erasure(&self) -> Result<Option<Uuid>, ReviewRuntimeError> {
         let client = self.client().await?;
         Ok(client
-            .query(
+            .query_opt(
                 "UPDATE casework_review_file_erasures e
                     SET attempts=e.attempts+1,
                         next_attempt_at=transaction_timestamp()
-                          + LEAST($2::int4 * (2 ^ LEAST(e.attempts,10))::int4,$3::int4)
+                          + LEAST($1::int4 * (2 ^ LEAST(e.attempts,10))::int4,$2::int4)
                             * interval '1 second'
-                  WHERE e.document_id IN (
+                  WHERE e.document_id=(
                       SELECT document_id FROM casework_review_file_erasures
                        WHERE next_attempt_at<=transaction_timestamp()
-                       ORDER BY next_attempt_at LIMIT $1 FOR UPDATE SKIP LOCKED)
+                       ORDER BY next_attempt_at LIMIT 1 FOR UPDATE SKIP LOCKED)
                   RETURNING e.document_id",
                 &[
-                    &FILE_ERASURE_BATCH,
                     &FILE_ERASURE_FIRST_RETRY_SECONDS,
                     &FILE_ERASURE_LAST_RETRY_SECONDS,
                 ],
             )
             .await?
-            .iter()
-            .map(|row| row.get(0))
-            .collect())
+            .map(|row| row.get(0)))
     }
 
     async fn finish_file_erasures(&self, accepted: &[Uuid]) -> Result<u64, ReviewRuntimeError> {

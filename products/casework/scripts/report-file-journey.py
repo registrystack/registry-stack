@@ -15,6 +15,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import http.server
+import http.client
 import json
 import os
 import secrets
@@ -39,6 +40,7 @@ OBJECT_STORE = "chrislusf/seaweedfs@sha256:ce9e796f1fe6f06968f4c04bdaf8f678dad9c
 CASEWORK_AUDIENCE = "urn:example:casework"
 DOCUMENTS_AUDIENCE = "urn:example:documents"
 SERVICE = "laboratory-casework"
+CUSTODY_BYTES = 10485760
 REPORT = b"%PDF-1.7\n" + b"synthetic seed test report \x00\xff\n" * 9000
 CORRECTED = b"%PDF-1.7\n" + b"synthetic corrected report\n" * 40
 REFUSED = b"%PDF-1.7\nsynthetic report the verifier refuses\n"
@@ -408,7 +410,14 @@ cleanup: {{erasure: active}}
     def install(self, binaries: dict[str, Path]) -> None:
         run(binaries["caseworkctl"], "package", self.work / "casework/project",
             "--output", self.work / "casework/package")
-        run(binaries["documentsctl"], "package", EXAMPLE / "document-store",
+        # The least the policy may allow: a file, its replacement and the reports,
+        # but no third announced upload.
+        custody = self.work / "documents/project"
+        shutil.copytree(EXAMPLE / "document-store", custody)
+        policy = custody / "documents.yaml"
+        policy.write_text(replaced(policy.read_text(), {
+            "maximumCustodianBytes: 107374182400": f"maximumCustodianBytes: {CUSTODY_BYTES}"}))
+        run(binaries["documentsctl"], "package", custody,
             "--output", self.work / "documents/package")
         for product, config in (("casework", self.casework_config), ("documents", self.documents_config)):
             ctl = binaries[f"{product}ctl"]
@@ -472,6 +481,31 @@ cleanup: {{erasure: active}}
         return self.as_(who, "PUT", f"/v1/review-tasks/{task}/file", content, headers={
             "content-type": "application/pdf", "registry-content-digest": sha256(content),
         })
+
+    def announce(self, task: str, digest: str, length: int) -> None:
+        """Start an upload, send none of its content, and hang up once the case lists it."""
+        scope, kind = PEOPLE["analyst"]
+
+        def listed() -> bool:
+            caller = http.client.HTTPConnection(self.casework_origin.removeprefix("http://"), timeout=10)
+            try:
+                caller.putrequest("PUT", f"/v1/review-tasks/{task}/file")
+                for name, value in {
+                    "authorization": "Bearer " + mint(self.key, self.issuer, "analyst", CASEWORK_AUDIENCE, scope, kind),
+                    "content-type": "application/pdf", "content-length": str(length),
+                    "registry-content-digest": digest, "idempotency-key": str(uuid.uuid4()),
+                }.items():
+                    caller.putheader(name, value)
+                caller.endheaders()
+                for _ in range(10):
+                    current = self.as_("analyst", "GET", f"/v1/review-tasks/{task}/file")
+                    if current.status == 200 and current.json()["file"]["digest"] == digest:
+                        return True
+                    time.sleep(0.1)
+                return False
+            finally:
+                caller.close()
+        eventually("room for the next upload", listed)
 
     def file_when(self, task: str, status: str) -> dict:
         def check() -> dict | None:
@@ -550,6 +584,16 @@ cleanup: {{erasure: active}}
         self.documents.start()
         self.settle(task, corrected).expect(204)
         assert self.as_("requester", "GET", f"/v1/review-requests/{request}/result/file").expect(200).body == CORRECTED
+
+        step("uploads that never start leave room for the file of another case")
+        request, task = self.held_case("LOT-4")
+        for number in range(6):
+            self.announce(task, sha256(f"never sent {number}".encode()), CUSTODY_BYTES * 2 // 5)
+        _, other = self.held_case("LOT-5")
+        eventually("room for the file of another case", lambda: self.attach(other, REPORT).status == 200)
+        self.file_when(other, "ready")
+        for reference, held in (("LOT-4", task), ("LOT-5", other)):
+            self.as_("analyst", "DELETE", f"/v1/review-tasks/{held}/file").expect(204)
 
         step("a cancelled case leaves no file behind")
         request, task = self.held_case("LOT-3")
