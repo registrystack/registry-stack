@@ -1483,7 +1483,7 @@ impl<'a> ProductRunner<'a> {
             if !format!("{error:#}").contains(KEPT_HOOKS_REFUSAL) {
                 return error;
             }
-            error.context(format!("BReg did not start. It keeps events for a hook destination that has since lost its Coordinator trigger, gained one or been removed. Restore the trigger and the hook as they were, start the project, and let BReg deliver the events. Replay or discard those it gave up on with bregctl hook. Then make the change again. {CLEAN_START_HINT}"))
+            error.context(format!("BReg did not start. It keeps events for a hook destination that has since lost its Coordinator trigger, gained one or been removed. Editing the hook's projection or the trigger's dataSchema also disconnects them, without removing either. Restore the trigger and the hook as they were and start the project, so that BReg delivers the events. While it runs, list those BReg gave up on with bregctl hook list --posture development --runtime-config FILE, where FILE is runtimeConfigs.breg in the start report, and settle each with bregctl hook replay or bregctl hook discard and the same two options. Then make the change again. {CLEAN_START_HINT}"))
         })
     }
 
@@ -13619,13 +13619,13 @@ fi
             ("removed", json!({}), Value::Null),
         ] {
             let (kept, report, kept_key) = bindings(run, &triggers, true);
-            let (address, first) = (&kept["licence-events"], &first["licence-events"]);
-            assert_eq!(address["origin"], first["origin"], "{run}");
-            assert_eq!(
-                address["path"] == first["path"],
-                delivered.is_string(),
-                "{run}: {address}"
-            );
+            if delivered.is_string() {
+                assert_eq!(kept, first, "{run}");
+            } else {
+                let mut captured = first.clone();
+                captured["licence-events"]["path"] = json!("/captured/licence-events");
+                assert_eq!(kept, captured, "{run}");
+            }
             assert_eq!(kept_key, key, "{run}");
             assert_eq!(
                 report.unwrap_or_default()["destinations"]["licence-events"]["trigger"],
@@ -13702,7 +13702,14 @@ fi
         assert_eq!(refuse(), "not ready");
         let kept: Result<()> = Err(anyhow::anyhow!("not ready: 1 {KEPT_HOOKS_REFUSAL}"));
         let refusal = format!("{:#}", runner.explain_kept_hooks(kept).unwrap_err());
-        for part in ["Restore the trigger", CLEAN_START_HINT, "not ready"] {
+        for part in [
+            "dataSchema",
+            "Restore the trigger",
+            "--posture development --runtime-config",
+            "runtimeConfigs.breg",
+            CLEAN_START_HINT,
+            "not ready",
+        ] {
             assert!(refusal.contains(part), "{refusal}");
         }
         fs::write(state.join("coordinator-event-port"), "31006").unwrap();
