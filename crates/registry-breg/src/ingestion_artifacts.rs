@@ -101,12 +101,19 @@ pub(crate) fn append_openapi<'a>(
             }
             parameters
         };
+        // An `import` grant creates past the mutation policy.
+        let chunk_may_require_proposal = through_batch
+            && crate::artifacts::batch_item_may_require_proposal(
+                entry.entity,
+                profile_ids.iter().copied(),
+            );
         let responses = |status, schema, operation: IngestionApiOperation| {
             ingestion_responses(
                 status,
                 schema,
                 operation.problem_codes(),
                 any_requires_reason,
+                operation == IngestionApiOperation::SubmitChunk && chunk_may_require_proposal,
             )
         };
         let input_schema_id =
@@ -436,6 +443,7 @@ pub(crate) fn ingestion_responses(
     success_schema: Value,
     problems: &[ProblemCode],
     requires_reason: bool,
+    may_require_proposal: bool,
 ) -> Value {
     let mut responses = Map::from_iter([(
         success_status.to_owned(),
@@ -459,6 +467,7 @@ pub(crate) fn ingestion_responses(
             .iter()
             .copied()
             .chain(requires_reason.then_some(ProblemCode::RequestAccessReasonRequired))
+            .chain(may_require_proposal.then_some(ProblemCode::MutationProposalRequired))
             .filter(|code| code.status() == status)
             .collect::<Vec<_>>();
         if codes.is_empty() {
@@ -469,14 +478,11 @@ pub(crate) fn ingestion_responses(
             .map(|code| {
                 (
                     code.code().to_owned(),
-                    json!({"value": {
-                        "type": crate::problem::type_uri(code.code()),
-                        "title": code.title(),
-                        "status": code.status(),
-                        "detail": code.description(),
-                        "code": code.code(),
-                        "traceId": "11111111111111111111111111111111"
-                    }}),
+                    json!({"value": crate::artifacts::problem_example(
+                        &status.to_string(),
+                        code.code(),
+                        code.description(),
+                    )}),
                 )
             })
             .collect::<Map<_, _>>();
@@ -692,6 +698,17 @@ pub(crate) mod test_support {
         fields: &[(&str, bool)],
         profiles: impl IntoIterator<Item = (&'static str, Value)>,
     ) -> CompiledRegistry {
+        compile_governed_entry_project(batch, fields, &[], profiles)
+    }
+
+    /// The entry project whose mutation policy sends `governed` operations to
+    /// a Proposal.
+    pub(crate) fn compile_governed_entry_project(
+        batch: Option<(u16, u32)>,
+        fields: &[(&str, bool)],
+        governed: &[&str],
+        profiles: impl IntoIterator<Item = (&'static str, Value)>,
+    ) -> CompiledRegistry {
         let mut entity = json!({
             "primaryDataset": "entries", "route": "entries",
             "mutationMode": "mutable", "classification": "internal",
@@ -702,6 +719,13 @@ pub(crate) mod test_support {
         });
         if let Some((maximum_items, maximum_bytes)) = batch {
             entity["batch"] = json!({"maximumItems": maximum_items, "maximumBytes": maximum_bytes});
+        }
+        if !governed.is_empty() {
+            entity["mutationPolicy"] = governed
+                .iter()
+                .map(|operation| ((*operation).to_owned(), json!("proposal-required")))
+                .collect::<Map<_, _>>()
+                .into();
         }
         let access_profiles: Map<String, Value> = profiles
             .into_iter()
@@ -930,8 +954,9 @@ pub(crate) mod test_support {
 #[cfg(test)]
 mod tests {
     use super::test_support::{
-        assert_ingestion_routes, chunk_item_one_of, compile_entry_project, has_reason_problem,
-        ingestion_operations, profile_spec, reason_header,
+        assert_ingestion_routes, chunk_item_one_of, compile_entry_project,
+        compile_governed_entry_project, has_reason_problem, ingestion_operations, profile_spec,
+        reason_header,
     };
     use super::*;
     use crate::model::CompiledRegistry;
@@ -980,6 +1005,52 @@ mod tests {
                 "ingestion operation must not advertise {name}"
             );
         }
+    }
+
+    #[test]
+    fn a_chunk_documents_the_proposal_refusal_only_for_governed_items_its_profile_may_send() {
+        let governed = |profiles: Vec<(&'static str, Value)>| {
+            compile_governed_entry_project(
+                Some((4, 8192)),
+                &[("label", true)],
+                &["create"],
+                profiles,
+            )
+        };
+        let profile = |default: bool, operations: &[&str]| {
+            profile_spec(default, operations, &["label"], &["label"], false)
+        };
+        let batches = governed(vec![
+            ("creator", profile(true, &["create", "get", "batch"])),
+            ("patcher", profile(false, &["patch", "get", "batch"])),
+        ]);
+        let imports = governed(vec![("importer", profile(true, &["get", "import"]))]);
+        let documents = |registry: &CompiledRegistry, operation: Operation, profile: &str| {
+            let admitted = owned(&[profile]);
+            let document = emit_entry(
+                registry,
+                operation,
+                OpenApiAccessProfiles::Admitted(&admitted),
+            );
+            ingestion_operations(&document)
+                .into_iter()
+                .filter_map(|(_, _, op)| {
+                    let example = &op["responses"]["409"]["content"]["application/problem+json"]
+                        ["examples"]["mutation.proposal-required"]["value"];
+                    (!example.is_null()).then(|| {
+                        assert_eq!(example["actions"], json!(["action-a"]));
+                        op["x-registry-operation"].as_str().unwrap().to_owned()
+                    })
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            documents(&batches, Operation::Batch, "creator"),
+            ["ingestionSubmitChunk"]
+        );
+        assert!(documents(&batches, Operation::Batch, "patcher").is_empty());
+        // An import grant creates past the policy.
+        assert!(documents(&imports, Operation::Import, "importer").is_empty());
     }
 
     #[test]

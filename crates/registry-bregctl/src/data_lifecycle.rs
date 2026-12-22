@@ -88,6 +88,9 @@ pub(crate) enum DataLifecycleError {
     ImportRunBlocked(Option<BRegIngestionBlockedReason>),
     /// The ingestion run was cancelled and refuses new chunks.
     ImportRunCancelled,
+    /// The Record type's mutation policy sends the imported operation to a
+    /// Proposal.
+    ImportProposalRequired,
     /// No ingestion run visible to this caller has the requested identifier.
     IngestionRunNotFound,
     /// The selected access profile does not match the retained run.
@@ -1030,6 +1033,10 @@ fn map_ingestion_client_error(error: BaseRegistryClientError) -> DataLifecycleEr
             ..
         } => DataLifecycleError::ImportRunBlocked(None),
         BaseRegistryClientError::Problem {
+            code: BRegProblemCode::MutationProposalRequired,
+            ..
+        } => DataLifecycleError::ImportProposalRequired,
+        BaseRegistryClientError::Problem {
             code: BRegProblemCode::AuthenticationRefused,
             ..
         } => DataLifecycleError::Token,
@@ -1903,6 +1910,21 @@ mod tests {
         assert!(matches!(
             map_ingestion_client_error(BaseRegistryClientError::DevelopmentPeer),
             DataLifecycleError::DevelopmentPeer
+        ));
+    }
+
+    #[test]
+    fn a_chunk_policy_refusal_says_that_the_import_needs_a_proposal() {
+        assert!(matches!(
+            map_ingestion_client_error(BaseRegistryClientError::Problem {
+                status: 409,
+                code: BRegProblemCode::MutationProposalRequired,
+                trace_id: registry_platform_httpsec::TraceId::parse(INGESTION_TRACE_ID).unwrap(),
+                field_path: None,
+                constraint: None,
+                refusal_code: None,
+            }),
+            DataLifecycleError::ImportProposalRequired
         ));
     }
 

@@ -1026,11 +1026,25 @@ async fn a_batch_grant_cannot_bypass_proposal_required_create_policy() {
         }}]}),
     )
     .await;
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let direct = send_json(
+        &app,
+        "/v1/records/widgets?accessProfile=batch-creator",
+        Some(claims(PRINCIPAL, "case-management", "zone-a")),
+        "controlled-create-key",
+        json!({"data":{"jurisdiction":"zone-a","label":"proposal-required","quantity":1}}),
+    )
+    .await;
+    for (route, response) in [("batch", response), ("create", direct)] {
+        assert_eq!(response.status(), StatusCode::CONFLICT, "{route}");
+        let problem = body_json(response).await;
+        assert_eq!(problem["code"], "mutation.proposal-required", "{route}");
+        // This project declares no Action, so there is none to name.
+        assert_eq!(problem["actions"], json!([]), "{route}");
+    }
     assert_eq!(
         effect_counts(&database, table).await.without_audit(),
         before.without_audit(),
-        "a batch grant creates no Record, revision, event, commit or receipt when policy requires a Proposal"
+        "neither grant creates a Record, revision, event, commit or receipt when policy requires a Proposal"
     );
     database.cleanup().await;
 }

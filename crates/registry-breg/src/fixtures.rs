@@ -5000,6 +5000,22 @@ fn assert_response_with_observations_for_posture(
             } else {
                 None
             };
+            if code == ProblemCode::MutationProposalRequired.code() {
+                keys.push("actions");
+                if !document
+                    .get("actions")
+                    .and_then(Value::as_array)
+                    .is_some_and(|actions| {
+                        actions.iter().all(|action| {
+                            action.as_str().is_some_and(|action| {
+                                registry_platform_yaml::LocalId::new(action).is_ok()
+                            })
+                        })
+                    })
+                {
+                    return Err(FixtureError::ResponseShapeRefused);
+                }
+            }
             if code == "request.invalid" && document.get("fieldPath").is_some() {
                 keys.push("fieldPath");
                 if !document
@@ -5432,6 +5448,12 @@ fn problem_contract(
         WRITE_OUTSIDE_BOUNDARY.code(),
     );
     const WRITE_OUTSIDE_BOUNDARY_DETAILS: &[&str] = &[WRITE_OUTSIDE_BOUNDARY.description()];
+    const MUTATION_PROPOSAL_REQUIRED: ProblemCode = ProblemCode::MutationProposalRequired;
+    const MUTATION_PROPOSAL_REQUIRED_RESPONSE: (u16, &str) = (
+        MUTATION_PROPOSAL_REQUIRED.status(),
+        MUTATION_PROPOSAL_REQUIRED.code(),
+    );
+    const MUTATION_PROPOSAL_REQUIRED_DETAILS: &[&str] = &[MUTATION_PROPOSAL_REQUIRED.description()];
 
     match (status, code?) {
         (400, "query.invalid") => Some(("Bad Request", &["The query request is invalid."])),
@@ -5468,6 +5490,10 @@ fn problem_contract(
         (409, "mutation.conflict") => {
             Some(("Conflict", &["The mutation conflicts with current state."]))
         }
+        MUTATION_PROPOSAL_REQUIRED_RESPONSE => Some((
+            MUTATION_PROPOSAL_REQUIRED.title(),
+            MUTATION_PROPOSAL_REQUIRED_DETAILS,
+        )),
         (409, "idempotency.key-reused") => Some((
             "Conflict",
             &["The idempotency key is bound to another request."],
@@ -8782,6 +8808,7 @@ journeys:
             (404, "resource.not-found"),
             (404, "lookup.unresolved"),
             (409, "mutation.conflict"),
+            (409, "mutation.proposal-required"),
             (409, "idempotency.key-reused"),
             (412, "action.guard-failed"),
             (412, "precondition.failed"),
@@ -9061,6 +9088,54 @@ journeys:
                 "a detail that is no bound label for its reason is refused"
             );
         }
+    }
+
+    #[test]
+    fn proposal_required_problem_must_list_action_ids() {
+        let suite = row_local_constraint_suite(
+            "jurisdiction, label, note, quantity, valid-from, valid-to",
+            "validFrom: 2, validTo: 1",
+        );
+        let mut step = suite.journeys[0].steps[0].clone();
+        step.expect.status = 409;
+        step.expect.problem_code = Some("mutation.proposal-required".to_owned());
+        let code = crate::problem::ProblemCode::MutationProposalRequired;
+        let problem = json!({
+            "type": code.type_uri(),
+            "title": "Conflict",
+            "status": 409,
+            "detail": code.description(),
+            "code": "mutation.proposal-required",
+            "traceId": "11111111111111111111111111111111",
+            "actions": ["correct-label"]
+        });
+        assert_response(&step, StatusCode::CONFLICT, &problem).unwrap();
+        let mut none_startable = problem.clone();
+        none_startable["actions"] = json!([]);
+        assert_response(&step, StatusCode::CONFLICT, &none_startable).unwrap();
+        let mut absent = problem.clone();
+        absent.as_object_mut().unwrap().remove("actions");
+        assert!(assert_response(&step, StatusCode::CONFLICT, &absent).is_err());
+        for actions in [json!("correct-label"), json!([1]), json!(["Not An Action"])] {
+            let mut changed = problem.clone();
+            changed["actions"] = actions;
+            assert!(assert_response(&step, StatusCode::CONFLICT, &changed).is_err());
+        }
+        // The reviewed conflict carries no Action list.
+        let mut conflict = suite.journeys[0].steps[0].clone();
+        conflict.problem_bindings = FixtureProblemBindings::default();
+        let generic = json!({
+            "type": crate::problem::type_uri("mutation.conflict"),
+            "title": "Conflict",
+            "status": 409,
+            "detail": "The mutation conflicts with current state.",
+            "code": "mutation.conflict",
+            "traceId": "11111111111111111111111111111111"
+        });
+        assert_response(&conflict, StatusCode::CONFLICT, &generic).unwrap();
+        let mut listed = generic;
+        listed["actions"] = json!(["correct-label"]);
+        assert!(assert_response(&conflict, StatusCode::CONFLICT, &listed).is_err());
     }
 
     #[test]

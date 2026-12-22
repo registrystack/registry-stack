@@ -256,7 +256,11 @@ struct Harness {
 
 impl Harness {
     async fn create() -> Self {
-        let registry = Arc::new(compiled_registry());
+        Self::create_with(compiled_registry()).await
+    }
+
+    async fn create_with(registry: CompiledRegistry) -> Self {
+        let registry = Arc::new(registry);
         let database = TestDatabase::create(8).await;
         let (migration, migration_task) = database.connect_migration().await;
         install_compiled_schema(&migration, &registry, &database.runtime_role)
@@ -710,7 +714,11 @@ impl Harness {
     }
 
     async fn widget_count(&self) -> i64 {
-        let table = &self.registry.entities()["widget"].physical_table;
+        self.record_count("widget").await
+    }
+
+    async fn record_count(&self, record_type: &str) -> i64 {
+        let table = &self.registry.entities()[record_type].physical_table;
         self.database
             .admin
             .query_one(
@@ -718,7 +726,7 @@ impl Harness {
                 &[],
             )
             .await
-            .expect("administrator counts widgets")
+            .expect("administrator counts records")
             .get(0)
     }
 
@@ -1428,6 +1436,43 @@ async fn an_open_authority_opens_no_direct_write_route() {
         0,
         "no route but the ingestion run writes a widget"
     );
+}
+
+/// A `batch` grant can open a run on a Record type whose creates need a
+/// Proposal. Only `import` may load it, so each chunk answers as the direct
+/// write routes do.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_batch_grant_chunk_says_that_a_governed_create_needs_a_proposal() {
+    let mut source: Value = serde_json::from_str(FIXTURE).expect("fixture JSON parses");
+    source["recordTypes"]["ledger"]["mutationPolicy"] = json!({"create":"proposal-required"});
+    let project = parse_project_json(&serde_json::to_vec(&source).expect("fixture serializes"))
+        .expect("governed batch fixture parses");
+    let harness = Harness::create_with(
+        compile_project(&project, &[], CompileProfile::Authoring)
+            .expect("governed batch fixture compiles"),
+    )
+    .await;
+    let load = plan("governed", 3);
+    let run_id = harness.created_run("ledgers", "loader", &load).await;
+    let response = harness.submit("ledgers", "loader", &run_id, &load, 0).await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    let problem = body_json(response).await;
+    assert_eq!(problem["code"], "mutation.proposal-required");
+    assert_eq!(problem["actions"], json!([]));
+    assert_eq!(harness.record_count("ledger").await, 0);
+    let run = body_json(
+        send(
+            &harness.app,
+            Method::GET,
+            &format!("/v1/records/ledgers/ingestion-runs/{run_id}?accessProfile=loader"),
+            Value::Null,
+        )
+        .await,
+    )
+    .await;
+    let run = run.get("run").unwrap_or(&run);
+    assert_eq!(run["status"], "open", "{run}");
+    assert_eq!(run["lastAttempt"]["outcome"], "refused", "{run}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

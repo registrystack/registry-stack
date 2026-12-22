@@ -168,6 +168,7 @@ pub enum BRegProblemCode {
     LookupUnresolved,
     MembershipValidityOverlap,
     MutationConflict,
+    MutationProposalRequired,
     DevelopmentTaskAssertion,
     PreconditionFailed,
     PreconditionRequired,
@@ -206,7 +207,7 @@ pub enum BRegProblemCode {
 }
 
 impl BRegProblemCode {
-    pub const ALL: [Self; 65] = [
+    pub const ALL: [Self; 66] = [
         Self::AccessProfileAmbiguous,
         Self::ActingForNotHeld,
         Self::ActingForTargetOutsideParty,
@@ -237,6 +238,7 @@ impl BRegProblemCode {
         Self::LookupUnresolved,
         Self::MembershipValidityOverlap,
         Self::MutationConflict,
+        Self::MutationProposalRequired,
         Self::DevelopmentTaskAssertion,
         Self::PreconditionFailed,
         Self::PreconditionRequired,
@@ -307,6 +309,7 @@ impl BRegProblemCode {
             Self::LookupUnresolved => "lookup.unresolved",
             Self::MembershipValidityOverlap => "membership.validity-overlap",
             Self::MutationConflict => "mutation.conflict",
+            Self::MutationProposalRequired => "mutation.proposal-required",
             Self::DevelopmentTaskAssertion => "platform.task-grant.development-assertion",
             Self::PreconditionFailed => "precondition.failed",
             Self::PreconditionRequired => "precondition.required",
@@ -383,6 +386,7 @@ impl BRegProblemCode {
             | Self::IngestionRunNotOpen
             | Self::MembershipValidityOverlap
             | Self::MutationConflict
+            | Self::MutationProposalRequired
             | Self::ProposalFormLimitReached
             | Self::ProposalMessageLimitReached
             | Self::ActingForTransferRefused
@@ -512,6 +516,7 @@ impl BRegProblemCode {
             Self::LookupUnresolved => "The lookup did not resolve exactly one record.",
             Self::MembershipValidityOverlap => "Another active membership row for this key and principal overlaps this validity window. Give the new row a from timestamp after the earlier row ends, or end or deactivate the earlier row first.",
             Self::MutationConflict => "The mutation conflicts with current state.",
+            Self::MutationProposalRequired => "This change needs a Proposal. The Record type does not accept it as a direct write. The actions member lists the Actions you may start instead.",
             Self::DevelopmentTaskAssertion => {
                 "A production registry refuses task assertions issued in development."
             }

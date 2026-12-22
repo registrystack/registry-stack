@@ -39,7 +39,7 @@ fn unconditioned_action_schema_accepts_only_empty_optional_preconditions() {
 fn prospective_row_boundary_refusal_is_documented_only_where_it_can_apply() {
     for operation in [Operation::Create, Operation::Patch, Operation::Batch] {
         for may_refuse_write in [false, true] {
-            let responses = super::problem_responses(operation, may_refuse_write, false);
+            let responses = super::problem_responses(operation, may_refuse_write, false, false);
             assert_eq!(
                 responses["403"]
                     .iter()
@@ -48,15 +48,100 @@ fn prospective_row_boundary_refusal_is_documented_only_where_it_can_apply() {
             );
         }
     }
-    assert!(!super::problem_responses(Operation::Create, true, false).contains_key("412"));
-    assert!(super::problem_responses(Operation::Batch, true, false).contains_key("412"));
-    assert!(super::problem_responses(Operation::Patch, false, false).contains_key("412"));
+    assert!(!super::problem_responses(Operation::Create, true, false, false).contains_key("412"));
+    assert!(super::problem_responses(Operation::Batch, true, false, false).contains_key("412"));
+    assert!(super::problem_responses(Operation::Patch, false, false, false).contains_key("412"));
     let example = super::problem_example(
         "403",
         "write.outside-boundary",
         "The write falls outside what the selected access profile may write: its row boundary or a disclosure condition.",
     );
     assert_eq!(example["title"], "Forbidden");
+}
+
+#[test]
+fn only_a_governed_write_documents_the_proposal_refusal() {
+    use crate::ingestion_artifacts::test_support::{compile_governed_entry_project, profile_spec};
+
+    let documented = |governed: &[&str]| {
+        let registry = compile_governed_entry_project(
+            Some((4, 8192)),
+            &[("label", true)],
+            governed,
+            [(
+                "editor",
+                profile_spec(
+                    true,
+                    &["create", "get", "list", "patch", "batch"],
+                    &["label"],
+                    &["label"],
+                    false,
+                ),
+            )],
+        );
+        let openapi = generated_openapi(&registry);
+        let validator = inline_validator(&openapi["components"]["schemas"]["Problem"]);
+        let mut operations = Vec::new();
+        for (path, methods) in openapi["paths"].as_object().unwrap() {
+            for (method, operation) in methods.as_object().unwrap() {
+                let example = &operation["responses"]["409"]["content"]["application/problem+json"]
+                    ["examples"]["mutation.proposal-required"]["value"];
+                if example.is_null() {
+                    continue;
+                }
+                assert_valid(&validator, example);
+                operations.push(format!("{method} {path}"));
+            }
+        }
+        operations.sort_unstable();
+        operations
+    };
+
+    assert!(documented(&[]).is_empty());
+    let chunks = "post /v1/records/entries/ingestion-runs/{run_id}/chunks";
+    assert_eq!(
+        documented(&["patch"]),
+        [
+            "patch /v1/records/entries/{record_id}",
+            chunks,
+            "post /v1/records/entries:batch",
+        ]
+    );
+    assert_eq!(
+        documented(&["create"]),
+        [
+            "post /v1/records/entries",
+            chunks,
+            "post /v1/records/entries:batch",
+        ]
+    );
+}
+
+#[test]
+fn the_problem_schema_carries_actions_with_the_proposal_refusal_alone() {
+    let openapi = generated_openapi(&compiled_facility_registry());
+    let validator = inline_validator(&openapi["components"]["schemas"]["Problem"]);
+    let code = crate::problem::ProblemCode::MutationProposalRequired;
+    let example = super::problem_example("409", code.code(), code.description());
+    assert_valid(&validator, &example);
+
+    let mut none_startable = example.clone();
+    none_startable["actions"] = json!([]);
+    assert_valid(&validator, &none_startable);
+
+    let mut missing = example.clone();
+    missing.as_object_mut().unwrap().remove("actions");
+    assert_invalid(&validator, &missing);
+
+    let mut other_status = example.clone();
+    other_status["status"] = json!(400);
+    assert_invalid(&validator, &other_status);
+
+    let conflict = crate::problem::ProblemCode::MutationConflict;
+    let mut other_code = super::problem_example("409", conflict.code(), conflict.description());
+    assert_valid(&validator, &other_code);
+    other_code["actions"] = json!(["action-a"]);
+    assert_invalid(&validator, &other_code);
 }
 
 #[test]
