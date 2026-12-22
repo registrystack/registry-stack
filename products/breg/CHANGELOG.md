@@ -75,6 +75,36 @@
   blocked instead of spending its attempts and becoming a dead letter. It stays
   pending and is sent nowhere. Startup and activation still refuse while such a
   delivery is retained.
+- BREAKING: `blockedReason` names every block of an open Proposal, not only
+  `package-changed`, and its schema accepts any kebab-case code of at most 64
+  characters. Treat a reason you do not know as blocked, never as a decision.
+  `turn` still says who acts next. Upgrade the BReg clients and Coordinator
+  before BReg, or together with it: earlier ones refuse a Proposal whose
+  reason they do not know, and the new ones read the earlier BReg.
+- A review authority that closes a Review BReg did not withdraw, as
+  `cancelled` or `superseded`, now blocks the Proposal with `review-ended` and
+  sends one `proposal.blocked` event with authority kind `review`. The
+  requester Revises and Submits again, or Cancels. Before, the Proposal kept
+  waiting and nobody was told.
+- An activation that changes no rule leaves open work alone:
+  - An exact retry returns the held answer. BReg compares the contract of the
+    Record type or Action, not the package. Today's grants, fields,
+    memberships and party still decide whether the caller may see it. A
+    changed contract still answers `409 idempotency.key-reused`. A receipt
+    from an earlier release is refused once, after the upgrade.
+  - An import run and an import authority go on when no rule they use changed.
+    When one did, the activation blocks the run and records it in the audit
+    trail at once, and `ingestion.run-blocked` names the reason. Runs and
+    authorities opened with an earlier release stop at the first activation of
+    another package. A restored copy still admits no import until an operator
+    opens one.
+  - An unfinished `local` hook delivery goes on when the new package keeps its
+    program and principal, and gives that principal no new or changed
+    permission or Action. Otherwise activation waits for it, as before.
+- `bregctl review-recovery cancel-proposal` also cancels a draft or an
+  unblocked submission once no access profile can start its Action, so an
+  abandoned draft no longer keeps you from removing the Action. It needs an
+  operator reference, is audited, and never applies or approves anything.
 
 - BREAKING: configuration conditions share one predicate grammar. Rewrite each
   old form, then run `bregctl check <project>` and `bregctl test <project>

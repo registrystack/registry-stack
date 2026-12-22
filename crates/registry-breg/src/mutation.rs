@@ -2734,6 +2734,11 @@ pub(crate) fn application_budget_matches(
             || matches!(state, "queued" | "cancelled") && maximum == attempts + 1)
 }
 
+/// The stored block of a submission whose review authority ended the review
+/// without a decision and without BReg asking for it. The party revises and
+/// submits again, which opens a new review.
+pub(crate) const REVIEW_ENDED_BLOCK: &str = "review-ended";
+
 /// Party recovery for a refusal after admission of an exact frozen application.
 /// Only facts about the frozen data block the Proposal. A write outside the
 /// applying caller's row boundary is a fact about that caller: it refuses the
@@ -5904,11 +5909,15 @@ mod tests {
 
     /// Activation refuses to record a replaced block its event cannot name.
     #[test]
-    fn a_blocked_event_names_every_stored_application_refusal() {
+    fn a_blocked_event_names_every_block_an_activation_can_replace() {
         use std::collections::BTreeSet;
         assert_eq!(
             BTreeSet::from(crate::proposal_hooks::PROPOSAL_EVENT_REPLACED_BLOCK_REASONS),
-            BTreeSet::from(ApplicationRefusal::ALL.map(ApplicationRefusal::storage_code))
+            ApplicationRefusal::ALL
+                .map(ApplicationRefusal::storage_code)
+                .into_iter()
+                .chain([REVIEW_ENDED_BLOCK])
+                .collect()
         );
     }
 

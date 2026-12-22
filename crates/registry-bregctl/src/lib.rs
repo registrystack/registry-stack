@@ -5088,6 +5088,10 @@ fn review_recovery_failure(command: &'static str, error: ReviewRecoveryCliError)
             "review-recovery.submission.ineligible",
             "the current request is blocked by a refused Apply (application-refused); its requester must Rebase and submit for fresh Review, or Cancel it".to_owned(),
         ),
+        ReviewRecoveryCliError::Ineligible { reason: "review-ended", .. } => (
+            "review-recovery.submission.ineligible",
+            "the current request is blocked because its review authority ended the review without a decision (review-ended); its requester must Revise and submit for fresh Review, or Cancel it".to_owned(),
+        ),
         ReviewRecoveryCliError::OperatorReference => (
             "review-recovery.request.invalid",
             OPERATOR_REFERENCE_GRAMMAR_MESSAGE.to_owned(),

@@ -2147,7 +2147,7 @@ async fn manual_apply_unique_conflict_and_stale_revision_offer_party_recovery() 
     );
     let blocked_json = serde_json::to_value(&blocked).unwrap();
     assert_eq!(blocked.state(), BRegProposalState::Submitted);
-    assert_eq!(blocked.blocked_reason(), None);
+    assert_eq!(blocked.blocked_reason(), Some("application-refused"));
     assert_eq!(blocked_json["applicationStatus"]["state"], "blocked");
     assert_eq!(
         blocked_json["applicationStatus"]["reason"],
@@ -2365,7 +2365,7 @@ async fn manual_apply_unique_conflict_and_stale_revision_offer_party_recovery() 
         Some(BRegProblemCode::PreconditionFailed)
     );
     let stale_current = client.read_proposal(&stale_submitted).await.unwrap().value;
-    assert!(stale_current.blocked_reason().is_none());
+    assert_eq!(stale_current.blocked_reason(), Some("application-rebase"));
     assert_eq!(
         stale_current.status(),
         Some(registry_breg_client::BRegProposalStatus::AwaitingParty)
@@ -5939,8 +5939,10 @@ async fn record_review_decision(
 ) {
     let mut result = review.result(accepted);
     result.status = serde_json::from_value(json!(outcome)).unwrap();
-    result.outcome = Some(outcome.to_owned());
-    result.public_reason = Some("Public reason canary".to_owned());
+    // A closed review was never decided, so it carries no decision text.
+    let decided = !matches!(outcome, "cancelled" | "superseded");
+    result.outcome = decided.then(|| outcome.to_owned());
+    result.public_reason = decided.then(|| "Public reason canary".to_owned());
     let (mut migration, task) = fixture.database.connect_migration().await;
     let tx = migration.transaction().await.unwrap();
     registry_breg::review_store::reconcile_result(

@@ -2712,7 +2712,7 @@ async fn automatic_apply_on_a_concealed_target_reads_the_same_as_an_unmet_predic
     let current = harness.read_proposal(&submitted).await;
     assert_eq!(current.state(), BRegProposalState::Submitted);
     assert_eq!(current.status(), Some(BRegProposalStatus::AwaitingParty));
-    assert_eq!(current.blocked_reason(), None);
+    assert_eq!(current.blocked_reason(), Some("application-refused"));
     assert!(current.application().is_none());
     assert_eq!(current.application_status(), Some(&control_status));
     assert_eq!(

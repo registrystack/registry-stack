@@ -334,7 +334,7 @@ pub(crate) async fn install(
 /// Why an activation blocked a submitted Proposal, beside `blocked_reason`,
 /// which stays `package-changed` for every activation block. The allowed
 /// codes follow `BlockDetail`, and the allowed `blocked_reason` values follow
-/// `ApplicationRefusal`: a constraint that lacks one is dropped and added
+/// `ApplicationRefusal` beside the package and review blocks: a constraint that lacks one is dropped and added
 /// again by name.
 async fn install_block_detail(client: &impl GenericClient) -> Result<(), MutationError> {
     let quoted = |codes: Vec<&str>| {
@@ -356,7 +356,8 @@ async fn install_block_detail(client: &impl GenericClient) -> Result<(), Mutatio
             .collect(),
     );
     let (reasons, missing_reason) = quoted(
-        std::iter::once("package-changed")
+        ["package-changed", crate::mutation::REVIEW_ENDED_BLOCK]
+            .into_iter()
             .chain(
                 crate::mutation::ApplicationRefusal::ALL
                     .iter()
@@ -757,6 +758,44 @@ pub(crate) async fn block_application_refusal(
     refusal: crate::mutation::ApplicationRefusal,
     party_refusal_binding: Option<String>,
 ) -> Result<(), MutationError> {
+    block_submission(
+        transaction,
+        action_id,
+        proposal_id,
+        previous_revision,
+        refusal.storage_code(),
+        party_refusal_binding,
+    )
+    .await
+}
+
+/// Block the current submission because its review ended without a decision.
+/// The caller holds the Proposal state lock and records the event.
+pub(crate) async fn block_ended_review(
+    transaction: &Transaction<'_>,
+    action_id: &str,
+    proposal_id: Uuid,
+    previous_revision: i64,
+) -> Result<(), MutationError> {
+    block_submission(
+        transaction,
+        action_id,
+        proposal_id,
+        previous_revision,
+        crate::mutation::REVIEW_ENDED_BLOCK,
+        None,
+    )
+    .await
+}
+
+async fn block_submission(
+    transaction: &Transaction<'_>,
+    action_id: &str,
+    proposal_id: Uuid,
+    previous_revision: i64,
+    reason: &str,
+    party_refusal_binding: Option<String>,
+) -> Result<(), MutationError> {
     let changed = transaction
         .execute(
             "UPDATE registry_internal.registry_proposal_state
@@ -770,7 +809,7 @@ pub(crate) async fn block_application_refusal(
                 &action_id,
                 &proposal_id,
                 &previous_revision,
-                &refusal.storage_code(),
+                &reason,
                 &party_refusal_binding,
             ],
         )
