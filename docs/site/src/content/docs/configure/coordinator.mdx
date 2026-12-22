@@ -521,7 +521,8 @@ withdraw:
 | The withdrawal | `next` of `withdraw` | The reply, as the result of `withdraw`. `await-review` has no result |
 
 The answer passes the same checks as one read at the wait.
-It counts even if the office gave it after `timeoutSeconds`, as long as it came before the withdrawal.
+It counts even if the office gave it after `timeoutSeconds` and after the `cutoff` of the wait, as long as it came before the withdrawal.
+If a time limit must be strict, for example a legal one, leave `resultOf` out.
 Without `resultOf`, both replies continue at `next` of the withdrawal. Read `/outcome` and `/result/status` there to tell them apart: `already-terminal` with a `cancelled` result is a request that was withdrawn before, not a late decision.
 
 A second `wait-for` for the same request can also carry `resultOf`.
@@ -536,7 +537,7 @@ Its answer is stored under the first wait, and the run continues at the second w
 - A correction asks for that review again. A withdrawal in such a procedure cannot use `resultOf` yet.
 
 The path of `onDeadline` cannot use the answer either, because it never joins the ordinary path (`coordinator.definition.deadline`).
-At the service deadline, the wait still reads the result once more before the run takes that path.
+At the service deadline, a wait with `cutoff: completedAt` still reads the result once more before the run takes that path.
 
 An [`ask-for-decision` activity](../../reference/coordinator-configuration/#activities) accepts the answer of a withdrawal or a second wait that is reached only through its own wait.
 
@@ -545,6 +546,7 @@ An [`ask-for-decision` activity](../../reference/coordinator-configuration/#acti
     result_of_is_refused_where_the_request_can_already_be_answered,
     result_of_is_refused_after_a_step_that_settles_the_request_under_its_own_name,
     the_path_of_a_service_deadline_cannot_use_an_answer_to_a_withdrawal, an_operator_cancel_cannot_reach_a_withdrawal_that_may_continue_the_case;
+    crates/registry-coordinator/tests/review_wait_postgres.rs a_decision_after_the_cutoff_counts_if_it_came_before_the_withdrawal;
     crates/registry-coordinator/tests/withdrawal_native.rs an_approval_and_a_withdrawal_at_once_have_one_outcome_on_both_sides;
     crates/registry-coordinator/tests/result_of_procedures.rs a_decision_activity_takes_an_answer_that_came_before_the_withdrawal,
     a_decision_activity_refuses_a_withdrawal_reached_without_the_wait;

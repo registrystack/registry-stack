@@ -4627,6 +4627,56 @@ async fn a_withdrawal_that_came_first_leaves_the_wait_without_a_result() {
     }
 }
 
+/// Casework ignores the cutoff of the wait when it answers a withdrawal, so
+/// `resultOf` also uses a decision that the wait itself refuses as too late.
+#[tokio::test]
+async fn a_decision_after_the_cutoff_counts_if_it_came_before_the_withdrawal() {
+    for (door, outcome) in [
+        ("withdrawal", "notice-sent"),
+        ("second wait", "notice-sent"),
+        ("withdrawal without resultOf", "withdrawn"),
+    ] {
+        let h = answerable_withdrawal(true).await.edited(|flow| match door {
+            "second wait" => {
+                let mut again = flow["steps"]["await-review"].clone();
+                again["resultOf"] = json!("await-review");
+                flow["steps"]["wait-again"] = again;
+                flow["steps"]["await-review"]["onTimeout"] = json!("wait-again");
+            }
+            "withdrawal" => {}
+            _ => {
+                let withdraw = flow["steps"]["withdraw"].as_object_mut().unwrap();
+                withdraw.remove("resultOf");
+            }
+        });
+        let fake = Fake::new(vec![CompletionObservation::Pending { retry_after: None }]);
+        let worker = Worker::new(h.store.clone(), fake.clone());
+        let run = h.admit().await;
+        h.drain(&worker).await;
+        // The cutoff has passed by a second when the office approves.
+        h.time_out(run).await;
+        let mut late = result("approved");
+        late["completedAt"] = json!(Utc::now().to_rfc3339());
+        {
+            let mut reads = fake.reads.lock().unwrap();
+            reads.push_back(CompletionObservation::Settled(late.clone()));
+            if door == "second wait" {
+                reads.push_back(CompletionObservation::Settled(late.clone()));
+            }
+        }
+        let withdrawal = too_late(late.clone());
+        fake.cancel_results.lock().unwrap().push_back(withdrawal);
+        h.drain(&worker).await;
+        let finished = h.store.status(run).await.unwrap();
+        assert_eq!(finished.outcome.as_deref(), Some(outcome), "{door}");
+        assert!(fake.reads.lock().unwrap().is_empty(), "{door}: read again");
+        if outcome == "notice-sent" {
+            let output = finished.output.unwrap();
+            assert_eq!(output["recordedAt"], late["completedAt"], "{door}");
+        }
+    }
+}
+
 #[tokio::test]
 async fn both_doors_refuse_an_answer_that_is_not_about_the_accepted_request() {
     let other = |digit: &str| json!(format!("sha256:{}", digit.repeat(64)));

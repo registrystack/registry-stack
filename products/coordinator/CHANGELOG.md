@@ -7,7 +7,9 @@
   If the office answered before the withdrawal, its answer becomes the result
   of that wait and the run continues there. A later `wait-for` for the same
   request can carry `resultOf` too, and an `ask-for-decision` activity accepts
-  both. A workflow without it keeps its digest.
+  both. A workflow without it keeps its digest. With `resultOf`, a decision
+  after the time limit or the `cutoff` of the wait still counts if it came
+  before the withdrawal. Leave it out where the limit must be strict.
 - A lost reply to a review withdrawal no longer holds the run. This also
   applies to existing workflows. Coordinator sends the same withdrawal again
   with the same key, at most 15 minutes apart, until Casework confirms or the
