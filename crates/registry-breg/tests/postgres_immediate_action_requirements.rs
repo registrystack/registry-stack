@@ -241,6 +241,60 @@ async fn availability(app: axum::Router, input: Value) -> (StatusCode, Value) {
     .await
 }
 
+/// The answer when every stage the Action has was checked and passed.
+fn every_stage_passed(revision: u64) -> Value {
+    json!({"availability":{
+        "available":true,
+        "observedRevision":revision,
+        "checked":["authority","guards","plan","write-boundary"],
+        "notChecked":{}
+    }})
+}
+
+/// The answer for a failed guard the caller may read, without an authored
+/// reason or label.
+fn guard_refused(revision: u64) -> Value {
+    json!({"availability":{
+        "available":false,
+        "reason":"guard-not-satisfied",
+        "observedRevision":revision,
+        "checked":["authority","guards"],
+        "notChecked":{"plan":"earlier-refusal","write-boundary":"earlier-refusal"}
+    }})
+}
+
+/// The answer when a guard compares with an input the caller left out.
+fn guard_input_required(missing: &[&str]) -> Value {
+    json!({"availability":{
+        "available":null,
+        "reason":"input-required",
+        "observedRevision":1,
+        "checked":["authority"],
+        "notChecked":{
+            "guards":"input-required",
+            "plan":"input-required",
+            "write-boundary":"input-required"
+        },
+        "missingInputs":missing
+    }})
+}
+
+/// The whole answer for a caller who cannot read every fact the Action checks:
+/// no revision, code, label, or missing input.
+fn not_disclosed() -> Value {
+    json!({"availability":{
+        "available":null,
+        "reason":"not-disclosed",
+        "observedRevision":null,
+        "checked":["authority"],
+        "notChecked":{
+            "guards":"not-disclosed",
+            "plan":"not-disclosed",
+            "write-boundary":"not-disclosed"
+        }
+    }})
+}
+
 async fn get_parent(mut app: axum::Router, id: &str) -> (StatusCode, Value) {
     let mut request = Request::builder()
         .method(Method::GET)
@@ -505,31 +559,24 @@ async fn ordered_input_guards_compare_dates_and_instants_against_stored_fields()
 
     let available = availability(
         app.clone(),
-        json!({"parentId": ID, "assignedOn": "2026-10-30", "assignedAt": "2026-10-30T10:00:00+00:00"}),
+        json!({"parentId": ID, "label": "synthetic", "assignedOn": "2026-10-30", "assignedAt": "2026-10-30T10:00:00+00:00"}),
     )
     .await;
-    assert_eq!(
-        available.1,
-        json!({"availability":{"available":true,"observedRevision":1}})
-    );
+    assert_eq!(available.1, every_stage_passed(1));
     let unavailable = availability(
         app.clone(),
         json!({"parentId": ID, "assignedOn": "2026-10-30", "assignedAt": "2026-10-30T09:00:00Z"}),
     )
     .await;
     assert_eq!(unavailable.0, StatusCode::OK, "{}", unavailable.1);
-    assert_eq!(unavailable.1["availability"]["available"], false);
-    let missing = availability(app, json!({"parentId": ID, "assignedOn": "2026-10-30"})).await;
+    assert_eq!(unavailable.1, guard_refused(1));
+    let missing = availability(
+        app,
+        json!({"parentId": ID, "label": "synthetic", "assignedOn": "2026-10-30"}),
+    )
+    .await;
     assert_eq!(missing.0, StatusCode::OK, "{}", missing.1);
-    assert_eq!(
-        missing.1["availability"]["reason"], "input-required",
-        "{}",
-        missing.1
-    );
-    assert_eq!(
-        missing.1["availability"]["missingInputs"],
-        json!(["assignedAt"])
-    );
+    assert_eq!(missing.1, guard_input_required(&["assignedAt"]));
     database.cleanup().await;
 }
 
@@ -609,12 +656,26 @@ async fn immediate_action_availability_preserves_disclosure_and_commit_boundarie
     let visible_app = app(&database, registry.clone(), identity, None);
     let before = counts(&database, &registry).await;
 
-    let available = availability(visible_app.clone(), json!({"parentId":ID})).await;
+    let available = availability(
+        visible_app.clone(),
+        json!({"parentId":ID, "label":"synthetic"}),
+    )
+    .await;
     assert_eq!(available.0, StatusCode::OK, "{}", available.1);
+    assert_eq!(available.1, every_stage_passed(1));
+    let unfilled = availability(visible_app.clone(), json!({"parentId":ID})).await;
+    assert_eq!(unfilled.0, StatusCode::OK, "{}", unfilled.1);
     assert_eq!(
-        available.1,
-        json!({"availability":{"available":true,"observedRevision":1}}),
-        "an unrelated required form input may remain unfilled"
+        unfilled.1,
+        json!({"availability":{
+            "available":null,
+            "reason":"input-required",
+            "observedRevision":1,
+            "checked":["authority","guards"],
+            "notChecked":{"plan":"input-required","write-boundary":"input-required"},
+            "missingInputs":["label"]
+        }}),
+        "the guard answer stands while an unrelated required form input is unfilled"
     );
     assert_eq!(before, counts(&database, &registry).await);
 
@@ -643,15 +704,7 @@ async fn immediate_action_availability_preserves_disclosure_and_commit_boundarie
         .unwrap();
     let unavailable = availability(visible_app.clone(), json!({"parentId":ID})).await;
     assert_eq!(unavailable.0, StatusCode::OK, "{}", unavailable.1);
-    assert_eq!(
-        unavailable.1,
-        json!({"availability":{
-            "available":false,
-            "observedRevision":2,
-            "reason":"guard-not-satisfied",
-            "recovery":"none"
-        }})
-    );
+    assert_eq!(unavailable.1, guard_refused(2));
     let visible_guard_failure = invoke(visible_app, "visible-guard", ID).await;
     assert_eq!(
         visible_guard_failure.0,
@@ -702,15 +755,7 @@ async fn immediate_action_availability_preserves_disclosure_and_commit_boundarie
         let app = app(&database, registry.clone(), identity, None);
         let concealed = availability(app.clone(), json!({"parentId":ID})).await;
         assert_eq!(concealed.0, StatusCode::OK, "{}", concealed.1);
-        assert_eq!(
-            concealed.1,
-            json!({"availability":{
-                "available":null,
-                "observedRevision":null,
-                "reason":"not-disclosed",
-                "recovery":"none"
-            }})
-        );
+        assert_eq!(concealed.1, not_disclosed());
         database
             .admin
             .execute(
@@ -719,6 +764,16 @@ async fn immediate_action_availability_preserves_disclosure_and_commit_boundarie
             )
             .await
             .unwrap();
+        assert_eq!(
+            availability(app.clone(), json!({"parentId":ID})).await,
+            concealed,
+            "the answer never tells a caller who cannot read the guard that it now fails"
+        );
+        assert_eq!(
+            availability(app.clone(), json!({"parentId":ID, "label":"synthetic"})).await,
+            concealed,
+            "nor does a complete input"
+        );
         let hidden_guard_failure = invoke(app, "hidden-guard", ID).await;
         assert_eq!(
             hidden_guard_failure.0,
@@ -749,34 +804,26 @@ async fn immediate_action_availability_preserves_disclosure_and_commit_boundarie
     });
     let (database, registry, identity) = setup_with_project(source).await;
     let equality_app = app(&database, registry.clone(), identity, None);
-    let missing_input = availability(equality_app.clone(), json!({"parentId":ID})).await;
-    assert_eq!(missing_input.0, StatusCode::OK, "{}", missing_input.1);
-    assert_eq!(
-        missing_input.1,
-        json!({"availability":{
-            "available":null,
-            "observedRevision":1,
-            "reason":"input-required",
-            "recovery":"correct-input",
-            "missingInputs":["expectedStatus"]
-        }})
-    );
-    let matching = availability(
+    let missing_input = availability(
         equality_app.clone(),
-        json!({"parentId":ID, "expectedStatus":"active"}),
+        json!({"parentId":ID, "label":"synthetic"}),
     )
     .await;
-    assert_eq!(
-        matching.1,
-        json!({"availability":{"available":true,"observedRevision":1}})
-    );
+    assert_eq!(missing_input.0, StatusCode::OK, "{}", missing_input.1);
+    assert_eq!(missing_input.1, guard_input_required(&["expectedStatus"]));
+    let matching = availability(
+        equality_app.clone(),
+        json!({"parentId":ID, "label":"synthetic", "expectedStatus":"active"}),
+    )
+    .await;
+    assert_eq!(matching.1, every_stage_passed(1));
     let mismatching = availability(
         equality_app.clone(),
         json!({"parentId":ID, "expectedStatus":"inactive"}),
     )
     .await;
     assert_eq!(mismatching.0, StatusCode::OK, "{}", mismatching.1);
-    assert_eq!(mismatching.1["availability"]["available"], false);
+    assert_eq!(mismatching.1, guard_refused(1));
     let input_guard_failure = invoke_with_input(
         equality_app,
         "input-guard",
@@ -801,10 +848,19 @@ async fn immediate_action_availability_preserves_disclosure_and_commit_boundarie
         json!([{"input":"parent", "revision":"unchanged"}]);
     let (database, registry, identity) = setup_with_project(source).await;
     let revision_app = app(&database, registry.clone(), identity, None);
-    let revision_availability = availability(revision_app.clone(), json!({"parentId":ID})).await;
+    let revision_availability = availability(
+        revision_app.clone(),
+        json!({"parentId":ID, "label":"synthetic"}),
+    )
+    .await;
     assert_eq!(
         revision_availability.1,
-        json!({"availability":{"available":true,"observedRevision":1}}),
+        json!({"availability":{
+            "available":true,
+            "observedRevision":1,
+            "checked":["authority","plan","write-boundary"],
+            "notChecked":{}
+        }}),
         "revision guards are checked by the condition exchange, not as failed field guards"
     );
     let conditions = post_action(
@@ -1001,10 +1057,13 @@ async fn authored_guard_reason_requires_all_guard_and_boundary_facts_to_be_reada
             .await
             .unwrap();
         let app = app(&database, registry.clone(), identity, None);
-        let observed = availability(app.clone(), json!({"parentId":ID})).await;
+        let input = json!({"parentId":ID, "label":"synthetic"});
+        let observed = availability(app.clone(), input.clone()).await;
         let disclosed = readable.contains(&"status") && readable.contains(&"secondary");
         if disclosed {
-            assert_eq!(observed.1["availability"]["available"], true);
+            assert_eq!(observed.1, every_stage_passed(1));
+        } else {
+            assert_eq!(observed.1, not_disclosed());
         }
         database
             .admin
@@ -1015,21 +1074,33 @@ async fn authored_guard_reason_requires_all_guard_and_boundary_facts_to_be_reada
             .await
             .unwrap();
         let before = counts(&database, &registry).await;
-        let current = availability(app.clone(), json!({"parentId":ID})).await;
+        let current = availability(app.clone(), input).await;
         let hidden = availability(app.clone(), json!({"parentId":FOREIGN_ID})).await;
-        assert!(hidden.1["availability"].get("guardReason").is_none());
+        if disclosed {
+            assert_eq!(hidden.0, StatusCode::NOT_FOUND, "{}", hidden.1);
+            assert!(!hidden.1.to_string().contains("parent-inactive"));
+        } else {
+            assert_eq!(
+                hidden, observed,
+                "a caller who cannot read every fact cannot tell whether the Record exists"
+            );
+        }
         let refused_hidden = invoke(app.clone(), "authored-hidden-reason", FOREIGN_ID).await;
         assert_eq!(refused_hidden.1["code"], "precondition.failed");
         assert!(refused_hidden.1.get("guardReason").is_none());
         let refused = invoke(app, "authored-reason", ID).await;
         assert_eq!(refused.0, StatusCode::PRECONDITION_FAILED);
         if disclosed {
-            assert_eq!(current.1["availability"]["guardReason"], "parent-inactive");
+            let mut expected = guard_refused(2);
+            expected["availability"]["code"] = json!("parent-inactive");
+            assert_eq!(current.1, expected);
             assert_eq!(refused.1["code"], "action.guard-failed");
             assert_eq!(refused.1["guardReason"], "parent-inactive");
         } else {
-            assert_eq!(current.1["availability"]["reason"], "not-disclosed");
-            assert!(current.1["availability"].get("guardReason").is_none());
+            assert_eq!(
+                current, observed,
+                "a failing guard changes nothing for a caller who cannot read every fact"
+            );
             assert_eq!(refused.1["code"], "precondition.failed");
             assert!(refused.1.get("guardReason").is_none());
         }
@@ -1173,17 +1244,10 @@ async fn a_guard_label_rides_only_the_readable_guard_refusal_and_availability() 
 
     let unavailable = availability(app.clone(), json!({"parentId":ID})).await;
     assert_eq!(unavailable.0, StatusCode::OK, "{}", unavailable.1);
-    assert_eq!(
-        unavailable.1,
-        json!({"availability":{
-            "available":false,
-            "observedRevision":2,
-            "reason":"guard-not-satisfied",
-            "guardReason":"parent-inactive",
-            "guardLabel":GUARD_LABEL,
-            "recovery":"none"
-        }})
-    );
+    let mut expected = guard_refused(2);
+    expected["availability"]["code"] = json!("parent-inactive");
+    expected["availability"]["label"] = json!(GUARD_LABEL);
+    assert_eq!(unavailable.1, expected);
     assert_eq!(before, counts(&database, &registry).await);
     database.cleanup().await;
 }
@@ -1243,11 +1307,7 @@ async fn an_unreadable_guard_field_never_discloses_the_guard_label() {
         .iter()
         .all(|(_, value)| !String::from_utf8_lossy(value.as_bytes()).contains(GUARD_LABEL)));
     let hidden_availability = availability(app, json!({"parentId":ID})).await;
-    assert!(
-        !hidden_availability.1.to_string().contains(GUARD_LABEL),
-        "{}",
-        hidden_availability.1
-    );
+    assert_eq!(hidden_availability.1, not_disclosed());
     database.cleanup().await;
 }
 
