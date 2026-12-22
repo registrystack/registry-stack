@@ -207,7 +207,8 @@ invariants:
     state: enforced
     threat: >-
       Recipient contacts, message bodies, template data, or credentials reach
-      the operational log, the audit journal, or the metrics; or the runtime
+      the operational log, the audit journal, or the metrics; or audit files
+      are deleted after a period the operator never chose; or the runtime
       credential changes schema or activation history and serves an
       unreviewed package or another deployment's database.
     enforcementPoint: >-
@@ -224,6 +225,8 @@ invariants:
       These diagnostics never contain credentials,
       claim or scope values, issuer URLs, or underlying error text, and do not
       change public refusal/outage status or audit acceptance.
+      An audit file states its own audit.retentionDays, from 1 to 36500, and
+      the runtime configuration has no default for it; stdout takes none.
       The audit writer opens before serving and its
       sticky health participates in readiness. Request records precede effects;
       response records describe only established outcomes. Package activation
@@ -235,7 +238,9 @@ invariants:
       boundary. Journal lines record the process posture.
       Activation and startup require PostgreSQL 17 or newer.
     refusal: >-
-      Nothing to refuse at the caller for minimized telemetry. Refuse apply
+      Nothing to refuse at the caller for minimized telemetry. Refuse a
+      runtime file that writes audit to a file without audit.retentionDays,
+      naming the setting. Refuse apply
       before commit when identity or role authority is wrong, and refuse
       startup before binding when schema, activation, posture, or role grants differ.
       Audit records are minimized JSON envelopes, not a keyed hash chain.

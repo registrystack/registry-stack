@@ -3445,6 +3445,31 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn an_audit_file_without_retention_is_refused_and_stdout_needs_none() {
+        let mut value = base();
+        value["audit"]
+            .as_object_mut()
+            .unwrap()
+            .remove("retentionDays");
+        let error = load(value.clone()).unwrap_err();
+        assert!(
+            matches!(
+                error,
+                RuntimeConfigError::InvalidAuditDestination(
+                    AuditDestinationError::MissingRetainDays
+                )
+            ),
+            "{error}"
+        );
+        assert_eq!(error.code(), "messaging.runtime.invalid-audit");
+        assert_eq!(error.pointer(), "/audit/retentionDays");
+
+        value["audit"].as_object_mut().unwrap().remove("path");
+        value["audit"]["destination"] = json!("stdout");
+        load(value).unwrap();
+    }
+
+    #[test]
     fn retention_bounds_are_enforced() {
         for (retention, pointer) in [
             (
