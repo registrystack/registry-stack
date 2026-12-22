@@ -4216,6 +4216,35 @@ async fn real_postgres_acting_for_narrows_the_actions_beside_a_record() {
     let read = party_of("records.facility.get");
     assert!(read.is_string(), "the read names its party");
     assert_eq!(party_of("actions.close-facility.availability"), read);
+
+    // A List answers as the Record does. Without a party nothing is narrowed.
+    let refused = json!({"available": false, "reason": "outside-boundary"});
+    let open = json!({"available": true});
+    for (headers, tidy) in [(&party[..], &refused), (&party[..0], &open)] {
+        let (status, _, page) = fixture
+            .send(
+                Method::GET,
+                "/v1/records/facilities?accessProfile=member&include=actions&actions=close-facility,tidy-facility",
+                &member,
+                headers,
+                None,
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        let items = page["items"].as_array().unwrap();
+        assert_eq!(items.len(), 1, "{page}");
+        let listed = |action: &str| {
+            items[0]["actions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|item| item["action"] == action)
+                .unwrap_or_else(|| panic!("{action} is listed: {page}"))["availability"]
+                .clone()
+        };
+        assert_eq!(listed("close-facility"), open, "{page}");
+        assert_eq!(&listed("tidy-facility"), tidy, "{page}");
+    }
     fixture.database.cleanup().await;
 }
 
