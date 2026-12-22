@@ -12,8 +12,12 @@ pub(in crate::authoring) struct PendingReminder {
     input: AuthoredMapping,
 }
 
-fn offset(iso: &str, timeout: Timeout) -> Option<Timeout> {
-    seconds(iso).filter(|offset| offset.get() < timeout.get())
+/// A calendar limit is in the binding. The definition check compares it.
+fn offset(iso: &str, timer: StopTimer) -> Option<Timeout> {
+    seconds(iso).filter(|offset| match timer {
+        StopTimer::Length(timeout) => offset.get() < timeout.get(),
+        StopTimer::Limit => true,
+    })
 }
 
 /// The gateway tests the authoritative observation of this wait. Neither
@@ -21,13 +25,13 @@ fn offset(iso: &str, timeout: Timeout) -> Option<Timeout> {
 pub(super) fn read<'a>(
     boundary: Node<'a, '_>,
     scope: &Scope<'a, '_>,
-    timeout: Timeout,
+    timer_of_wait: StopTimer,
     bindings: &mut BTreeMap<LocalId, Binding>,
     isolated: &mut BTreeSet<&'a str>,
 ) -> Result<PendingReminder> {
     attributes(boundary, &["name", "attachedToRef", "cancelActivity"], &[])?;
     children(boundary, &["outgoing", "timerEventDefinition"])?;
-    let after = offset(timer(boundary, "timeDuration")?, timeout).ok_or_else(|| {
+    let after = offset(timer(boundary, "timeDuration")?, timer_of_wait).ok_or_else(|| {
         bad(
             boundary,
             "Choose a positive reminder duration shorter than the review wait.",
@@ -159,7 +163,11 @@ mod tests {
             ("PT10080M", false),
             ("PT604801S", false),
         ] {
-            assert_eq!(offset(duration, timeout).is_some(), valid, "{duration}");
+            assert_eq!(
+                offset(duration, StopTimer::Length(timeout)).is_some(),
+                valid,
+                "{duration}"
+            );
         }
     }
 }

@@ -128,7 +128,7 @@ fn check_proposal_withdrawals_and_rejections(definition: &Definition) -> Vec<Sce
         };
         assert_eq!(wait_for.step, start, "{phase}");
         assert_eq!(wait_for.name, "proposal", "{phase}");
-        assert_eq!(*timeout_seconds, 90 * 86400, "{phase}");
+        assert_eq!(*timeout_seconds, Some(90 * 86400), "{phase}");
         for (event, suffix, end, outcome, elapsed) in [
             (
                 Wait::Timeout,
@@ -215,7 +215,7 @@ fn complete_production_graph_and_decision_evidence() {
     let definition = Definition::load(&project()).unwrap();
     let workflow = &definition.workflow;
     assert_eq!(workflow.start, "find-grower");
-    assert_eq!(workflow.deadline, "31536000s");
+    assert_eq!(workflow.deadline.as_deref(), Some("31536000s"));
     assert_eq!(workflow.steps.len(), 63);
     let mut edges = BTreeSet::new();
     let mut endings = BTreeSet::new();

@@ -68,7 +68,7 @@ fn the_same_release_uses_distinct_sources_and_wait_limits() {
             panic!("missing wait")
         };
         assert_eq!(wait_for.step, read);
-        assert_eq!(i64::from(*timeout_seconds), days * 86400);
+        assert_eq!(timeout_seconds.map(i64::from), Some(days * 86400));
         let case = fixture(provider);
         let outputs = BTreeMap::from([(
             "await-assignment".into(),

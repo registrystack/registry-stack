@@ -14,7 +14,7 @@ use super::{
 use crate::{
     definition::{
         conventional_submitted, Confirmation, CorrectionWindow, FollowUp, Meaning,
-        RevisionStatuses, WorkResolution,
+        RevisionStatuses, WaitLimit, WorkResolution,
     },
     CoordinatorError, Result,
 };
@@ -190,6 +190,9 @@ pub(super) enum Binding {
         /// Inclusive completion time for a Casework decision.
         #[serde(default)]
         cutoff: Option<Cutoff>,
+        /// Calendar days, months or years for this decision, to the end of the last day. It needs a cutoff, and `limit` as the timeDate of the timer.
+        #[serde(default)]
+        limit: Option<WaitLimit>,
         /// The earlier wait for the same review request that stores this answer.
         #[serde(default)]
         result_of: Option<LocalId>,
@@ -855,6 +858,7 @@ impl Graph {
                 Binding::WaitFor {
                     completion,
                     cutoff,
+                    limit,
                     result_of,
                 },
             ) => {
@@ -889,12 +893,13 @@ impl Graph {
                     messages,
                     &format!("{}.{}", completion.step.as_str(), completion.name.as_str()),
                 )?;
-                let Some((timeout_seconds, on_timeout)) = routes.timeout else {
+                let Some((timer, on_timeout)) = routes.timeout else {
                     return Err(bad(
                         node,
                         "Attach an interrupting timer boundary to this completion wait.",
                     ));
                 };
+                let time = wait_time(node, timer, limit)?;
                 if let Some(reminder) = self.reminders.get(id) {
                     if cutoff.is_none() {
                         return Err(bad(node, "Set cutoff to completedAt in the review binding before adding a reminder."));
@@ -903,7 +908,7 @@ impl Graph {
                 }
                 AuthoredStep::WaitFor {
                     completion,
-                    timeout_seconds,
+                    time,
                     on_timeout,
                     on_cancel: routes.cancel,
                     result_of,
@@ -945,10 +950,16 @@ impl Graph {
                     .suggest("Choose the field that records when this revision was submitted."));
                 }
                 graph::wait(node, messages, &format!("{}.revision", read.as_str()))?;
-                let Some((timeout, Some(expired))) = routes.timeout else {
+                let Some((timer, Some(expired))) = routes.timeout else {
                     return Err(bad(
                         node,
                         "Attach an interrupting timer that leads to a finish with followUp (an office that takes over) or to steps that end without returning to the checks.",
+                    ));
+                };
+                let StopTimer::Length(timeout) = timer else {
+                    return Err(bad(
+                        node,
+                        "Use a timeDuration such as P14D. A wait for a corrected record cannot end on a calendar date.",
                     ));
                 };
                 if workflow.process_id.is_none()
@@ -1148,6 +1159,67 @@ fn annotations(node: Node<'_, '_>) -> Result<Value> {
 
 pub(super) type Timeout = BoundedU32<1, 31_536_000>;
 
+/// What an interrupting timer says: a length of its own, or that the binding
+/// of the wait holds a calendar limit.
+#[derive(Clone, Copy)]
+enum StopTimer {
+    Length(Timeout),
+    Limit,
+}
+
+/// How long a wait may take. An inline step always writes seconds.
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(from = "Timeout")]
+pub(super) enum WaitTime {
+    Seconds(Timeout),
+    Calendar(WaitLimit),
+}
+
+impl From<Timeout> for WaitTime {
+    fn from(seconds: Timeout) -> Self {
+        Self::Seconds(seconds)
+    }
+}
+
+/// The timer and the binding must agree on who holds the time, so the drawing
+/// never shows a length that the case does not follow.
+fn wait_time(node: Node<'_, '_>, timer: StopTimer, limit: Option<WaitLimit>) -> Result<WaitTime> {
+    match (timer, limit) {
+        (StopTimer::Length(seconds), None) => Ok(WaitTime::Seconds(seconds)),
+        (StopTimer::Limit, Some(limit)) => Ok(WaitTime::Calendar(limit)),
+        (StopTimer::Length(_), Some(_)) => Err(bad(
+            node,
+            "Write <timeDate>limit</timeDate> in the timer to use the limit of the binding, or remove limit from the binding.",
+        )),
+        (StopTimer::Limit, None) => Err(bad(
+            node,
+            "Add a limit to the binding of this wait, such as limit: {after: {months: 1}, anchor: {type: wait-opened}}.",
+        )),
+    }
+}
+
+fn stop_timer(node: Node<'_, '_>) -> Result<StopTimer> {
+    let event = one(node, "timerEventDefinition")?;
+    if elements(event).any(|child| child.has_tag_name((MODEL, "timeDate"))) {
+        return if timer(node, "timeDate")? == "limit" {
+            Ok(StopTimer::Limit)
+        } else {
+            Err(bad(
+                node,
+                "Set timeDate to limit and write the calendar limit in the binding, or use a timeDuration such as P14D.",
+            ))
+        };
+    }
+    seconds(timer(node, "timeDuration")?)
+        .map(StopTimer::Length)
+        .ok_or_else(|| {
+            bad(
+                node,
+                "Use whole days, hours, minutes or seconds up to one year, such as P14D. For a calendar limit set timeDate to limit and write the limit in the binding.",
+            )
+        })
+}
+
 fn timer<'a>(node: Node<'a, '_>, kind: &str) -> Result<&'a str> {
     let event = one(node, "timerEventDefinition")?;
     attributes(event, &[], &[])?;
@@ -1177,7 +1249,7 @@ pub(super) fn seconds(iso: &str) -> Option<Timeout> {
 
 #[derive(Default)]
 struct Exceptions {
-    timeout: Option<(Timeout, Option<LocalId>)>,
+    timeout: Option<(StopTimer, Option<LocalId>)>,
     cancel: Option<LocalId>,
     failure: Option<LocalId>,
     refusal: Option<LocalId>,
@@ -1220,12 +1292,7 @@ impl Exceptions {
         };
         match (activity.tag_name().name(), event.tag_name().name()) {
             ("subProcess", "timerEventDefinition") if self.timeout.is_none() => {
-                let timeout = seconds(timer(node, "timeDuration")?).ok_or_else(|| {
-                    bad(
-                        node,
-                        "Use whole days, hours, minutes or seconds up to one year, such as P14D.",
-                    )
-                })?;
+                let timeout = stop_timer(node)?;
                 let terminal = scope.nodes[target].has_attribute((RS, "terminal"));
                 self.timeout = Some((
                     timeout,

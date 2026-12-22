@@ -1,0 +1,211 @@
+// SPDX-License-Identifier: Apache-2.0
+//! How long a run or a wait may take: elapsed seconds, or calendar dates in
+//! the workflow's time zone.
+
+use std::fmt;
+
+use chrono::{DateTime, Duration, Utc};
+use registry_platform_calendar::{
+    CalendarLimit, MAXIMUM_LIMIT_CALENDAR_DAYS, MAXIMUM_LIMIT_MONTHS, MAXIMUM_LIMIT_YEARS,
+};
+use registry_platform_yaml::BoundedU32;
+use serde::{Deserialize, Serialize};
+
+use super::{fail, parse_duration, Step, Workflow};
+use crate::{CoordinatorError, Result};
+
+/// The time for the whole case in calendar dates, such as
+/// `{after: {months: 6}, anchor: {type: case-started}}`. It ends with its last
+/// day in workflow.timezone.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct RunLimit {
+    /// The amount, in exactly one unit. The day of the anchor is not counted.
+    pub after: CalendarAmount,
+    /// The moment the limit counts from.
+    pub anchor: RunAnchor,
+}
+
+/// The time for an office's decision in calendar dates, such as
+/// `{after: {months: 1}, anchor: {type: wait-opened}}`. It ends with its last
+/// day in workflow.timezone.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct WaitLimit {
+    /// The amount, in exactly one unit. The day of the anchor is not counted.
+    pub after: CalendarAmount,
+    /// The moment the limit counts from.
+    pub anchor: WaitAnchor,
+}
+
+/// The moment the time for the whole case counts from.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct RunAnchor {
+    /// The day on which Coordinator accepts the start of the case.
+    #[serde(rename = "type")]
+    pub kind: RunAnchorType,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum RunAnchorType {
+    CaseStarted,
+}
+
+/// The moment the time for a decision counts from.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct WaitAnchor {
+    /// The day on which the case starts to wait.
+    #[serde(rename = "type")]
+    pub kind: WaitAnchorType,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum WaitAnchorType {
+    WaitOpened,
+}
+
+/// An amount of calendar time in exactly one unit, the one its author wrote.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum CalendarAmount {
+    /// Calendar days. Each is a local date, whether it lasts 23, 24 or 25 hours.
+    CalendarDays(BoundedU32<1, MAXIMUM_LIMIT_CALENDAR_DAYS>),
+    /// Calendar months. A month too short for the first day ends on its last day.
+    Months(BoundedU32<1, MAXIMUM_LIMIT_MONTHS>),
+    /// Calendar years, each of twelve calendar months.
+    Years(BoundedU32<1, MAXIMUM_LIMIT_YEARS>),
+}
+
+impl CalendarAmount {
+    fn rule(self) -> CalendarLimit {
+        match self {
+            Self::CalendarDays(days) => CalendarLimit::calendar_days(days.get()),
+            Self::Months(months) => CalendarLimit::months(months.get()),
+            Self::Years(years) => CalendarLimit::years(years.get()),
+        }
+        .expect("the bounds of each unit are those of the calendar")
+    }
+}
+
+impl fmt::Display for CalendarAmount {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (amount, unit) = match self {
+            Self::CalendarDays(days) => (days.get(), "calendar day"),
+            Self::Months(months) => (months.get(), "month"),
+            Self::Years(years) => (years.get(), "year"),
+        };
+        let plural = if amount == 1 { "" } else { "s" };
+        write!(formatter, "{amount} {unit}{plural}")
+    }
+}
+
+/// The limit of a run or a wait in the form it was written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TimeLimit {
+    Seconds(u32),
+    Calendar(CalendarAmount),
+}
+
+impl TimeLimit {
+    /// The fewest seconds this limit can take, whatever its start.
+    pub(crate) fn least_seconds(self) -> u32 {
+        match self {
+            Self::Seconds(seconds) => seconds,
+            Self::Calendar(amount) => amount.rule().least_seconds(),
+        }
+    }
+
+    /// The most seconds this limit can take, whatever its start.
+    pub(crate) fn most_seconds(self) -> u32 {
+        match self {
+            Self::Seconds(seconds) => seconds,
+            Self::Calendar(amount) => amount.rule().most_seconds(),
+        }
+    }
+
+    /// Whether this limit always ends before `outer`, also when it starts some
+    /// time after it. Two limits in seconds are exact, so any difference is
+    /// enough. A calendar limit keeps the range of dates and clock changes
+    /// free, so it never ends at the same midnight as `outer`.
+    pub(crate) fn fits_in(self, outer: Self) -> bool {
+        self.most_seconds() < outer.least_seconds()
+    }
+
+    pub(crate) fn is_calendar(self) -> bool {
+        matches!(self, Self::Calendar(_))
+    }
+}
+
+impl fmt::Display for TimeLimit {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Seconds(seconds) => write!(formatter, "{seconds} seconds"),
+            Self::Calendar(amount) => amount.fmt(formatter),
+        }
+    }
+}
+
+impl Workflow {
+    /// The time for the whole case, written in exactly one form.
+    pub(crate) fn run_limit(&self) -> Result<TimeLimit> {
+        match (&self.deadline, self.limit) {
+            (Some(deadline), None) => u32::try_from(parse_duration(deadline)?.num_seconds())
+                .map(TimeLimit::Seconds)
+                .map_err(|_| fail("definition.deadline")),
+            (None, Some(limit)) => Ok(TimeLimit::Calendar(limit.after)),
+            _ => Err(fail("definition.deadline")),
+        }
+    }
+
+    /// The end of `limit` when it starts at `start`. The store and the offline
+    /// scenarios both ask here, so a rehearsed end is the real one.
+    pub(crate) fn end_of(&self, limit: TimeLimit, start: DateTime<Utc>) -> Result<DateTime<Utc>> {
+        match limit {
+            TimeLimit::Seconds(seconds) => {
+                start.checked_add_signed(Duration::seconds(i64::from(seconds)))
+            }
+            TimeLimit::Calendar(amount) => self
+                .timezone
+                .as_deref()
+                .and_then(|timezone| amount.rule().end(start, timezone).ok())
+                .map(|end| end.ends_at),
+        }
+        .ok_or_else(|| {
+            CoordinatorError::new(
+                "definition.deadline",
+                "The end of this limit cannot be written as a date.",
+            )
+            .suggest("Shorten the limit, then rerun check.")
+        })
+    }
+}
+
+impl Step {
+    /// The time this wait may take, when it is written in exactly one form.
+    pub(crate) fn wait_limit(&self) -> Option<TimeLimit> {
+        match self {
+            Self::WaitFor {
+                timeout_seconds: Some(seconds),
+                limit: None,
+                ..
+            } => Some(TimeLimit::Seconds(*seconds)),
+            Self::WaitFor {
+                timeout_seconds: None,
+                limit: Some(limit),
+                ..
+            } => Some(TimeLimit::Calendar(limit.after)),
+            _ => None,
+        }
+    }
+}

@@ -90,7 +90,7 @@ fn a_reminder_survives_packaging_without_entering_the_main_path() {
     let flow = &restored.workflow;
     assert_eq!(flow.steps.len(), 4);
     assert!(
-        matches!(&flow.steps["wait"], Step::WaitFor { timeout_seconds: 1209600, next, on_timeout: Some(late), .. } if next == "done" && late == "late")
+        matches!(&flow.steps["wait"], Step::WaitFor { timeout_seconds: Some(1209600), next, on_timeout: Some(late), .. } if next == "done" && late == "late")
     );
     assert_eq!(flow.reminders["wait"].after_seconds, 604800);
     assert_eq!(flow.reminders["wait"].call.alias, "notify");
@@ -244,7 +244,7 @@ fn shortening_the_stop_to_the_reminder_instant_requires_removing_the_notice() {
     assert!(matches!(
         definition.workflow.steps["wait"],
         Step::WaitFor {
-            timeout_seconds: 604800,
+            timeout_seconds: Some(604800),
             ..
         }
     ));
