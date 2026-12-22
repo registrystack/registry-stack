@@ -146,6 +146,62 @@ fn supervised_validation_listing_does_not_fail_deny_warnings() {
 }
 
 #[test]
+fn audit_retention_and_rotation_are_refused_at_their_own_member() {
+    let retention = "  retentionDays: 90\n";
+    assert_eq!(example().matches(retention).count(), 1);
+    for (members, code, pointer) in [
+        ("", "evidence.oid4vci.invalid-audit", "/audit/retentionDays"),
+        (
+            "  retentionDays: 0\n",
+            "config.out-of-range",
+            "/audit/retentionDays",
+        ),
+        (
+            "  retentionDays: 36501\n",
+            "config.out-of-range",
+            "/audit/retentionDays",
+        ),
+        (
+            "  retentionDays: 90\n  rotateBytes: 1048575\n",
+            "config.out-of-range",
+            "/audit/rotateBytes",
+        ),
+        (
+            "  retentionDays: 90\n  rotateBytes: 4294967296\n",
+            "config.out-of-range",
+            "/audit/rotateBytes",
+        ),
+    ] {
+        let (_root, path) = write(&example().replace(retention, members));
+        let output = check(&path, &["--format", "json"]);
+        assert_eq!(output.status.code(), Some(1), "{members}");
+        let report = json(&output);
+        let findings = report["diagnostics"].as_array().unwrap();
+        let finding = findings
+            .iter()
+            .find(|finding| finding["severity"] == "error")
+            .expect("audit refusal");
+        assert_eq!(finding["code"], code, "{members}");
+        assert_eq!(finding["path"], pointer, "{members}");
+        if members.is_empty() {
+            assert!(finding["suggestedAction"]
+                .as_str()
+                .unwrap()
+                .contains("Add audit.retentionDays"));
+        }
+    }
+    for members in [
+        "  retentionDays: 1\n",
+        "  retentionDays: 36500\n  rotateBytes: 1048576\n",
+        "  retentionDays: 90\n  rotateBytes: 4294967295\n",
+    ] {
+        let (_root, path) = write(&example().replace(retention, members));
+        let output = check(&path, &["--format", "json"]);
+        assert!(output.status.success(), "{members}");
+    }
+}
+
+#[test]
 fn a_refused_file_exits_one_with_positioned_diagnostics_that_repeat_no_value() {
     let text = example()
         .replace(
@@ -176,7 +232,7 @@ fn a_refused_file_exits_one_with_positioned_diagnostics_that_repeat_no_value() {
         .find(|diagnostic| diagnostic["code"] == "config.removed-key")
         .unwrap();
     assert_eq!(removed["path"], "/tokenClient/privateKeyFile");
-    assert_eq!(removed["source"]["line"], 24);
+    assert_eq!(removed["source"]["line"], 25);
     assert_eq!(removed["source"]["column"], 3);
     assert!(removed["suggestedAction"]
         .as_str()
