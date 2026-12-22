@@ -62,8 +62,9 @@ const SOURCE_REVISION: &str = "rehearsal-source-revision";
 // include the per-submission `evidence-input-changed`, `field-changed`,
 // `promotion-changed`, `target-changed`, `review-pin-changed` and
 // `review-context-changed`, and none for an Action the candidate drops (such
-// an activation is refused), and the `evidence-revision-changed` blocked
-// reason. The blocked-detail constraint admits identifier-allocation-changed
+// an activation is refused), `evidence-changed`,
+// `evaluation-contract-retired`, and the `review-ended` blocked reason. The
+// blocked-detail constraint admits identifier-allocation-changed
 // even in registries that do not generate identifiers.
 // Even without configured hooks, the fingerprint includes the definition of
 // prune_terminal_hook_deliveries and its owner's EXECUTE privilege.

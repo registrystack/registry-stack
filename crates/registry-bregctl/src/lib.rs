@@ -7725,10 +7725,8 @@ fn apply(posture: DeclaredPosture, args: &ApplyArgs) -> Result<ApplySuccessRepor
         },
     )
     .map_err(|error| lifecycle_refusal("apply", error))?;
-    let mut diagnostics = runtime_posture_findings(outcome.diagnostics);
-    diagnostics.extend(evidence_revision_findings(&outcome.open_proposals));
     Ok(ApplySuccessReport {
-        diagnostics,
+        diagnostics: runtime_posture_findings(outcome.diagnostics),
         ok: true,
         command: "apply",
         activation: match outcome.activation {
@@ -7774,10 +7772,8 @@ fn plan(posture: DeclaredPosture, args: &PlanArgs) -> Result<PlanSuccessReport, 
         },
     )
     .map_err(|error| lifecycle_refusal("plan", error))?;
-    let mut diagnostics = runtime_posture_findings(outcome.diagnostics);
-    diagnostics.extend(evidence_revision_findings(&outcome.plan.open_proposals));
     Ok(PlanSuccessReport {
-        diagnostics,
+        diagnostics: runtime_posture_findings(outcome.diagnostics),
         ok: true,
         command: "plan",
         pending: outcome.plan.activation.is_pending(),
@@ -7807,29 +7803,6 @@ fn plan(posture: DeclaredPosture, args: &PlanArgs) -> Result<PlanSuccessReport, 
         prepared_indexes: outcome.plan.prepared_indexes,
         hierarchy_fills: outcome.plan.hierarchy_fills,
     })
-}
-
-/// One finding per Action whose carried submissions froze an Evidence rule
-/// under another configuration revision than the candidate's. It refuses
-/// nothing: the submissions stay open, and their Apply cannot succeed.
-fn evidence_revision_findings(impacts: &[OpenProposalImpact]) -> Vec<ToolDiagnostic> {
-    impacts
-        .iter()
-        .filter(|impact| impact.evidence_revision_changed > 0)
-        .map(|impact| ToolDiagnostic {
-            severity: DiagnosticSeverity::Finding,
-            code: "apply.proposals.evidence-revision-changed".to_owned(),
-            artifact: DiagnosticArtifact::PackageActivation,
-            path: format!("/actions/{}", impact.action_id),
-            message: format!(
-                "{} carried submission(s) of the Action `{}` froze an Evidence rule under another configuration revision than this package names, so they cannot continue under this change. `openWork: resubmit` in the reviewed migration tells their applicants now",
-                impact.evidence_revision_changed, impact.action_id
-            ),
-            suggested_action: SuggestedAction::ReviewCompiledDiff,
-            source: None,
-            related: Vec::new(),
-        })
-        .collect()
 }
 
 /// The open Proposals of each reported Action: one line of submission counts,
@@ -25191,7 +25164,7 @@ fn lookup_note_render_failure_precedes_output_and_is_distinct_from_write_failure
 }
 
 #[test]
-fn open_proposals_are_reported_by_action_with_one_evidence_finding() {
+fn open_proposals_are_reported_by_action() {
     let impacts = [
         OpenProposalImpact {
             action_id: "correct-name".to_owned(),
@@ -25202,7 +25175,6 @@ fn open_proposals_are_reported_by_action_with_one_evidence_finding() {
                 ("shape-changed".to_owned(), 2),
             ]
             .into(),
-            evidence_revision_changed: 2,
             review_requests_unsettled: 1,
             dropped_recovery_targets: vec![registry_breg::open_work_report::DroppedTarget {
                 profile_id: "clerk".to_owned(),
@@ -25215,7 +25187,6 @@ fn open_proposals_are_reported_by_action_with_one_evidence_finding() {
             carried: 1,
             blocked: 0,
             blocked_by_detail: Default::default(),
-            evidence_revision_changed: 0,
             review_requests_unsettled: 0,
             dropped_recovery_targets: Vec::new(),
         },
@@ -25245,20 +25216,8 @@ fn open_proposals_are_reported_by_action_with_one_evidence_finding() {
             "carried": 3,
             "blocked": 3,
             "blockedByDetail": {"outside-ceiling": 1, "shape-changed": 2},
-            "evidenceRevisionChanged": 2,
             "reviewRequestsUnsettled": 1,
             "droppedRecoveryTargets": [{"profileId": "clerk", "recordType": "target", "open": 4}],
         })
     );
-
-    let findings = evidence_revision_findings(&impacts);
-    assert_eq!(findings.len(), 1);
-    assert_eq!(
-        findings[0].code,
-        "apply.proposals.evidence-revision-changed"
-    );
-    assert_eq!(findings[0].severity, DiagnosticSeverity::Finding);
-    assert_eq!(findings[0].path, "/actions/correct-name");
-    assert!(findings[0].message.contains("2 carried submission(s)"));
-    assert!(findings[0].message.contains("`openWork: resubmit`"));
 }

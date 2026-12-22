@@ -421,6 +421,7 @@ async fn install_party_storage(client: &impl GenericClient) -> Result<(), Mutati
                  CHECK (official_read_position >= 0),
              ADD COLUMN IF NOT EXISTS acting_for_party uuid,
              ADD COLUMN IF NOT EXISTS party_refusal_binding text,
+             ADD COLUMN IF NOT EXISTS evidence_held_version bigint,
              ADD COLUMN IF NOT EXISTS party_scope jsonb
                  CHECK ((acting_for_party IS NULL) = (party_scope IS NULL));
          CREATE TABLE IF NOT EXISTS registry_internal.registry_proposal_messages (
@@ -788,6 +789,73 @@ pub(crate) async fn block_ended_review(
     .await
 }
 
+/// Advance the revision of a submission whose application now waits for
+/// staff, so its `blocked` event has a revision of its own. No reason is
+/// stored: the application job names it, and a retry clears it. The caller
+/// holds the Proposal state lock and records the event.
+pub(crate) async fn advance_held_submission(
+    transaction: &Transaction<'_>,
+    action_id: &str,
+    proposal_id: Uuid,
+) -> Result<bool, MutationError> {
+    let changed = transaction
+        .execute(
+            "UPDATE registry_internal.registry_proposal_state
+                SET workflow_revision=workflow_revision+1,updated_at=transaction_timestamp()
+              WHERE action_id=$1 AND proposal_id=$2 AND state='submitted'
+                AND blocked_reason IS NULL AND detail_erased_at IS NULL",
+            &[&action_id, &proposal_id],
+        )
+        .await
+        .map_err(map_store_error)?;
+    Ok(changed == 1)
+}
+
+/// Record that a manual Apply of a submission met Evidence BReg did not
+/// accept, and advance the revision so its `blocked` event has one of its own.
+/// The hold names its submission version, so a later version starts without
+/// it, and it refuses nothing: Apply lifts it as soon as Evidence fits.
+/// Answers `false` when the submission is held already.
+pub(crate) async fn hold_manual_application(
+    transaction: &Transaction<'_>,
+    action_id: &str,
+    proposal_id: Uuid,
+    previous_revision: i64,
+) -> Result<bool, MutationError> {
+    let changed = transaction
+        .execute(
+            "UPDATE registry_internal.registry_proposal_state
+                SET evidence_held_version=submission_version,
+                    workflow_revision=workflow_revision+1,updated_at=transaction_timestamp()
+              WHERE action_id=$1 AND proposal_id=$2 AND state='submitted'
+                AND blocked_reason IS NULL AND detail_erased_at IS NULL
+                AND workflow_revision=$3
+                AND evidence_held_version IS DISTINCT FROM submission_version",
+            &[&action_id, &proposal_id, &previous_revision],
+        )
+        .await
+        .map_err(map_store_error)?;
+    Ok(changed == 1)
+}
+
+/// Lift the holds of `proposals` whose manual Apply waited for the Evidence
+/// configuration revision the calling activation adopts.
+pub(crate) async fn release_manual_applications(
+    transaction: &Transaction<'_>,
+    action_id: &str,
+    proposals: &[Uuid],
+) -> Result<u64, tokio_postgres::Error> {
+    transaction
+        .execute(
+            "UPDATE registry_internal.registry_proposal_state
+                SET evidence_held_version=NULL,updated_at=transaction_timestamp()
+              WHERE action_id=$1 AND proposal_id=ANY($2) AND state='submitted'
+                AND evidence_held_version IS NOT NULL",
+            &[&action_id, &proposals],
+        )
+        .await
+}
+
 async fn block_submission(
     transaction: &Transaction<'_>,
     action_id: &str,
@@ -850,6 +918,9 @@ pub(crate) struct ProposalDocument {
     pub input_targets: Vec<(String, Uuid)>,
     pub blocked_reason: Option<String>,
     pub party_refusal_binding: Option<String>,
+    /// Whether the last manual Apply of the current submission met Evidence
+    /// BReg did not accept.
+    pub evidence_held: bool,
     pub ask_open: bool,
     /// An office message on the thread the party has not read.
     pub party_message_unread: bool,
@@ -909,7 +980,8 @@ pub(crate) async fn load_document_with_ask(
                    JOIN registry_internal.registry_state active ON active.singleton
                   WHERE f.action_id=p.action_id AND f.proposal_id=p.proposal_id
                     AND f.submission_version=p.submission_version
-                    AND {ledger_row} AND {ACTIVE_LEDGER_ROW_SQL})
+                    AND {ledger_row} AND {ACTIVE_LEDGER_ROW_SQL}),
+                COALESCE(p.evidence_held_version=p.submission_version,false)
            FROM registry_internal.registry_proposal_state p WHERE proposal_id=$1{lock}",
         PARTY_UNREAD_SQL = crate::proposal_messages::PARTY_UNREAD_SQL,
         ACTIVE_LEDGER_ROW_SQL = crate::generated_ddl::ACTIVE_LEDGER_ROW_SQL,
@@ -948,6 +1020,7 @@ pub(crate) async fn load_document_with_ask(
         blocked_reason: row.get(4),
         party_refusal_binding: row.get(9),
         created_at: row.get(6),
+        evidence_held: row.get(11),
         ask_open: row.get(7),
         party_message_unread: row.get(8),
         header,
@@ -1779,9 +1852,9 @@ mod tests {
             &[&proposal_id],
         ).await.expect("the named constraint upgrades without losing the submitted Proposal");
         migration.execute(
-            "UPDATE registry_internal.registry_proposal_state SET blocked_reason='evidence-revision-changed' WHERE proposal_id=$1",
+            "UPDATE registry_internal.registry_proposal_state SET blocked_reason='review-ended' WHERE proposal_id=$1",
             &[&proposal_id],
-        ).await.expect("the named constraint admits a changed Evidence revision");
+        ).await.expect("the named constraint admits a review that ended unasked");
         install_mutation_schema(&migration, &database.runtime_role)
             .await
             .unwrap();

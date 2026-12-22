@@ -2640,8 +2640,13 @@ pub(crate) async fn submission_work_is_retryable(
         .map_err(|_| MutationError::Unavailable)
 }
 
-/// Human and operator Retry release the same blocked job. The state change
-/// and single extra attempt at exhaustion are atomic, so retries cannot stack.
+/// How a blocked job `j` goes back to the queue. The state change and the
+/// single extra attempt at exhaustion are atomic, so retries cannot stack.
+const REQUEUED_APPLICATION_JOB: &str = "state='queued',claim_token=NULL,last_error_code=NULL,
+    maximum_attempts=GREATEST(j.maximum_attempts,j.attempt_count+1),
+    next_attempt_at=transaction_timestamp(),updated_at=transaction_timestamp()";
+
+/// Human and operator Retry release the same blocked job.
 pub(crate) async fn requeue_application(
     transaction: &Transaction<'_>,
     action_id: &str,
@@ -2652,13 +2657,37 @@ pub(crate) async fn requeue_application(
         .execute(
             &format!(
                 "UPDATE registry_internal.registry_proposal_application_jobs j
-                    SET state='queued',claim_token=NULL,last_error_code=NULL,
-                        maximum_attempts=GREATEST(j.maximum_attempts,j.attempt_count+1),
-                        next_attempt_at=transaction_timestamp(),updated_at=transaction_timestamp()
+                    SET {REQUEUED_APPLICATION_JOB}
                   WHERE action_id=$1 AND proposal_id=$2 AND submission_version=$3
                     AND {RETRYABLE_APPLICATION_JOB}"
             ),
             &[&action_id, &proposal_id, &version],
+        )
+        .await
+}
+
+/// Release the jobs of `proposals` that wait because BReg did not accept
+/// Evidence's answer. The activation that calls this adopted another Evidence
+/// configuration revision, which is what those jobs wait for, so nobody has
+/// to retry them one by one.
+pub(crate) async fn requeue_unaccepted_evidence(
+    transaction: &Transaction<'_>,
+    action_id: &str,
+    proposals: &[Uuid],
+) -> Result<u64, tokio_postgres::Error> {
+    transaction
+        .execute(
+            &format!(
+                "UPDATE registry_internal.registry_proposal_application_jobs j
+                    SET {REQUEUED_APPLICATION_JOB}
+                   FROM registry_internal.registry_proposal_state s
+                  WHERE j.action_id=$1 AND j.proposal_id=ANY($2)
+                    AND s.action_id=j.action_id AND s.proposal_id=j.proposal_id
+                    AND s.submission_version=j.submission_version
+                    AND j.last_error_code='evidence-not-accepted'
+                    AND {RETRYABLE_APPLICATION_JOB}"
+            ),
+            &[&action_id, &proposals],
         )
         .await
 }

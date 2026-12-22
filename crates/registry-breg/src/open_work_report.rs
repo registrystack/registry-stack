@@ -10,11 +10,10 @@
 use std::collections::BTreeMap;
 
 use serde::Serialize;
-use serde_json::Value;
 use tokio_postgres::GenericClient;
 use uuid::Uuid;
 
-use crate::model::{CompiledAction, CompiledCommitEvidence, CompiledRegistry};
+use crate::model::{CompiledAction, CompiledRegistry};
 use crate::package::CompiledRegistryMigrationBaseline;
 use crate::postgres::ExpectedRegistryIdentity;
 use crate::proposal_retention::{
@@ -35,9 +34,6 @@ pub struct OpenProposalImpact {
     pub blocked: u64,
     /// The blocked submissions by detail code.
     pub blocked_by_detail: BTreeMap<String, u64>,
-    /// Carried submissions whose frozen Evidence rule names another
-    /// configuration revision than the candidate's for the same capability.
-    pub evidence_revision_changed: u64,
     /// Carried submissions under an exact review pin the candidate replaces,
     /// whose review request may have been sent with no outcome known yet.
     pub review_requests_unsettled: u64,
@@ -130,24 +126,13 @@ pub(crate) async fn open_proposal_impacts_reading(
         if !action.execution.is_proposal() {
             continue;
         }
-        let carried =
-            carried_evidence(client, &carries, action, statements, replaced, reads).await?;
+        let carried = count_carried(client, &carries, action, statements, replaced, reads).await?;
         let blocked_by_detail = blocks.remove(&action.id).unwrap_or_default();
         let impact = OpenProposalImpact {
             action_id: action.id.clone(),
-            carried: carried.iter().map(|(count, _)| count).sum(),
+            carried,
             blocked: blocked_by_detail.values().sum(),
             blocked_by_detail,
-            evidence_revision_changed: carried
-                .iter()
-                .filter(|(_, frozen)| {
-                    crate::commit_evidence::configuration_revision_changed(
-                        frozen,
-                        &action.commit_evidence,
-                    )
-                })
-                .map(|(count, _)| count)
-                .sum(),
             review_requests_unsettled: unsettled.remove(&action.id).unwrap_or_default(),
             dropped_recovery_targets: dropped.remove(&action.id).unwrap_or_default(),
         };
@@ -167,34 +152,32 @@ pub(crate) async fn open_proposal_impacts_reading(
     Ok(impacts)
 }
 
-/// The submissions of `action` the activation carries, counted by the
-/// Evidence rules they froze.
-async fn carried_evidence(
+/// The submissions of `action` the activation carries.
+async fn count_carried(
     client: &impl GenericClient,
     carries: &ActivationCarry<'_>,
     action: &CompiledAction,
     statements: &OpenWorkStatements,
     replaced: &ExpectedRegistryIdentity,
     reads: RecordReads,
-) -> Result<Vec<(u64, Vec<CompiledCommitEvidence>)>> {
+) -> Result<u64> {
     let replaced_activation = Uuid::parse_str(&replaced.activation_id)
         .map_err(|_| ProposalRetentionError::Unavailable)?;
     let checks = carries
         .checks(action, statements.get(&action.id))?
         .reading(reads);
-    client
-        .query(
+    let row = client
+        .query_one(
             &format!(
-                "SELECT count(*)::bigint,evidence FROM (
-                   SELECT p.snapshot#>'{{applicationPreconditions,evidence}}' AS evidence,
-                          ({}) AS detail
+                "SELECT count(*)::bigint FROM (
+                   SELECT ({}) AS detail
                      FROM registry_internal.registry_proposal_state s
                      JOIN registry_internal.registry_proposal_submissions p
                        USING(action_id,proposal_id,submission_version)
                     WHERE s.action_id=$1 AND s.state='submitted'
                       AND s.action_revision<>$2
                       AND s.blocked_reason IS DISTINCT FROM 'package-changed') d
-                 WHERE detail IS NULL GROUP BY evidence",
+                 WHERE detail IS NULL",
                 checks.detail_sql(3)
             ),
             &[
@@ -206,18 +189,6 @@ async fn carried_evidence(
             .collect::<Vec<_>>(),
         )
         .await
-        .map_err(|_| ProposalRetentionError::Unavailable)?
-        .into_iter()
-        .map(|row| {
-            let count = u64::try_from(row.get::<_, i64>(0))
-                .map_err(|_| ProposalRetentionError::Unavailable)?;
-            let frozen = row
-                .get::<_, Option<Value>>(1)
-                .map(serde_json::from_value)
-                .transpose()
-                .map_err(|_| ProposalRetentionError::Unavailable)?
-                .unwrap_or_default();
-            Ok((count, frozen))
-        })
-        .collect()
+        .map_err(|_| ProposalRetentionError::Unavailable)?;
+    u64::try_from(row.get::<_, i64>(0)).map_err(|_| ProposalRetentionError::Unavailable)
 }

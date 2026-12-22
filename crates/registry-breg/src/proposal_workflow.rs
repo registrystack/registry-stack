@@ -1125,14 +1125,24 @@ impl From<FrozenApplicationPreconditions> for StoredPreconditions {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct RetiredEvaluationContract;
 
+/// The evaluation contracts whose frozen guards and Evidence rules this
+/// release still decides as they were decided at Submit. Activation blocks
+/// open submissions under any other. Add an earlier contract here only with a
+/// fixture of frozen guards and outcomes from it that passes on this engine.
+pub const ACCEPTED_EVALUATION_CONTRACTS: &[u32] = &[CURRENT_EVALUATION_CONTRACT];
+
 impl ProposalSnapshot {
-    /// Read a stored submission. Commit rules frozen under another evaluation
-    /// contract are kept unread, so the submission can be shown and cancelled
-    /// while [`Self::application_preconditions`] refuses to evaluate it.
+    /// Read a stored submission. Commit rules frozen under an evaluation
+    /// contract outside [`ACCEPTED_EVALUATION_CONTRACTS`] are kept unread, so
+    /// the submission can be shown and cancelled while
+    /// [`Self::application_preconditions`] refuses to evaluate it.
     pub fn from_stored(mut stored: Value) -> Result<Self, WorkflowError> {
-        let current = stored.get("evaluationContract").and_then(Value::as_u64)
-            == Some(u64::from(CURRENT_EVALUATION_CONTRACT));
-        let retired = if current {
+        let accepted = stored
+            .get("evaluationContract")
+            .and_then(Value::as_u64)
+            .and_then(|contract| u32::try_from(contract).ok())
+            .is_some_and(|contract| ACCEPTED_EVALUATION_CONTRACTS.contains(&contract));
+        let retired = if accepted {
             None
         } else {
             stored
@@ -1152,11 +1162,13 @@ impl ProposalSnapshot {
     }
 
     /// Whether this release may evaluate the submission: it was frozen under
-    /// the current evaluation contract and its commit rules are readable.
+    /// an accepted evaluation contract and its commit rules are readable.
     /// Everything that applies a submission, or offers or schedules that, asks
     /// here, directly or through [`Self::application_preconditions`].
     pub fn evaluable(&self) -> Result<(), RetiredEvaluationContract> {
-        if self.evaluation_contract != Some(CURRENT_EVALUATION_CONTRACT)
+        if !self
+            .evaluation_contract
+            .is_some_and(|contract| ACCEPTED_EVALUATION_CONTRACTS.contains(&contract))
             || matches!(
                 self.application_preconditions,
                 Some(StoredPreconditions::Retired(_))
