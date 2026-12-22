@@ -156,16 +156,63 @@ fn assert_json_lines(log: &str) {
     }
 }
 
-async fn wait_until_healthy(harness: &Harness) {
-    for _ in 0..200 {
-        if let Ok(response) = harness.http.get(harness.url("/health")).send().await {
-            if response.status() == StatusCode::OK {
-                return;
+/// Start the page and wait until it answers.
+async fn start() -> (Harness, Running) {
+    start_from(free_address().await).await
+}
+
+/// Start the page on `address`. Nothing holds a free port between choosing it
+/// and the page binding it, so a page that finds it taken starts again on
+/// another one. Any other early exit fails with the page's own output.
+async fn start_from(mut address: std::net::SocketAddr) -> (Harness, Running) {
+    for _ in 0..5 {
+        let environment = Environment::prepare(address, &Options::default()).await;
+        let mut running = spawn(&environment);
+        let harness = Harness {
+            environment,
+            http: browser(),
+        };
+        let Some(status) = exit_before_healthy(&harness, &mut running).await else {
+            return (harness, running);
+        };
+        let errors = running.read_errors();
+        assert!(
+            errors.contains("could not listen on") && errors.contains("Address already in use"),
+            "breg-review exited with {status} before it became healthy\nstderr: {errors}\nlog: {}",
+            running.read_log()
+        );
+        address = free_address().await;
+    }
+    panic!("breg-review found every port it was given already taken");
+}
+
+/// Wait for the page to answer: `None` once it does, or its status if it exits
+/// first. Its log has to say it is listening, because another server may hold
+/// the port and answer in its place.
+async fn exit_before_healthy(
+    harness: &Harness,
+    running: &mut Running,
+) -> Option<std::process::ExitStatus> {
+    for _ in 0..600 {
+        if let Some(status) = running.child.try_wait().expect("poll the review page") {
+            return Some(status);
+        }
+        if running.read_log().contains("the review page is listening") {
+            if let Ok(response) = harness.http.get(harness.url("/health")).send().await {
+                if response.status() == StatusCode::OK {
+                    return None;
+                }
             }
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    panic!("breg-review never became healthy");
+    running.child.kill().expect("stop the review page");
+    running.child.wait().expect("reap the review page");
+    panic!(
+        "breg-review never became healthy\nstderr: {}\nlog: {}",
+        running.read_errors(),
+        running.read_log()
+    );
 }
 
 fn parameter(url: &str, name: &str) -> String {
@@ -179,13 +226,7 @@ fn parameter(url: &str, name: &str) -> String {
 
 #[tokio::test]
 async fn a_full_journey_leaves_no_credential_in_the_log_or_the_journal() {
-    let environment = Environment::prepare(free_address().await, &Options::default()).await;
-    let running = spawn(&environment);
-    let harness = Harness {
-        environment,
-        http: browser(),
-    };
-    wait_until_healthy(&harness).await;
+    let (harness, running) = start().await;
 
     let start = harness
         .get(&format!("/signin?return=%2Fproposals%2F{REQUEST_ID}"), None)
@@ -556,15 +597,20 @@ async fn an_unknown_log_level_stops_startup() {
 }
 
 #[tokio::test]
+async fn a_page_that_finds_its_port_taken_starts_on_another_one() {
+    let taken = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = taken.local_addr().unwrap();
+
+    let (harness, running) = start_from(address).await;
+
+    assert_ne!(harness.environment.address, address);
+    running.stop();
+}
+
+#[tokio::test]
 async fn sigterm_and_sigint_stop_the_page_cleanly() {
     for signal in ["TERM", "INT"] {
-        let environment = Environment::prepare(free_address().await, &Options::default()).await;
-        let running = spawn(&environment);
-        let harness = Harness {
-            environment,
-            http: browser(),
-        };
-        wait_until_healthy(&harness).await;
+        let (_harness, running) = start().await;
 
         let (status, running) = running.signal(signal).await;
 
