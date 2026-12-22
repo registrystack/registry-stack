@@ -121,9 +121,10 @@ impl GatewayServer {
 
     /// The receiver of a BReg's hook deliveries on `listener`. It passes the
     /// deliveries of each destination in `forwards` on to the Coordinator
-    /// trigger URL given there, and captures every other destination's. Those
-    /// it passes on wait until [`Self::open`]. A project that keeps its
-    /// deliveries names in `kept` the record of the triggers they went to.
+    /// trigger URL given there, and captures those sent to a captured address.
+    /// See [`hook_path`]. Those it passes on wait until [`Self::open`]. A
+    /// project that keeps its deliveries names in `kept` the record of the
+    /// triggers they went to.
     pub(super) fn start_hooks(
         listener: TcpListener,
         forwards: BTreeMap<String, String>,
@@ -138,6 +139,7 @@ impl GatewayServer {
             .build()?;
         let router = Router::new()
             .route("/events/{destination}", post(receive_hook))
+            .route("/captured/{destination}", post(capture_hook))
             .route("/received", get(list_hooks))
             .layer(DefaultBodyLimit::max(FORWARDED_BODY_LIMIT))
             .with_state(Arc::new(Hooks {
@@ -309,20 +311,36 @@ async fn list_signed_hooks(State(sink): State<Arc<SignedHooks>>) -> Json<Value> 
         .expect("signed hook sink lock")))
 }
 
+/// The receiver's path for a destination. BReg refuses to start while it keeps
+/// an event for a path the run no longer writes, so an event kept for a trigger
+/// is not captured when the destination has lost that trigger.
+pub(super) fn hook_path(destination: &str, feeds_trigger: bool) -> String {
+    let route = if feeds_trigger { "events" } else { "captured" };
+    format!("/{route}/{destination}")
+}
+
 async fn receive_hook(
     State(hooks): State<Arc<Hooks>>,
     Path(destination): Path<String>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    if let Some(url) = hooks.forwards.get(&destination) {
-        return forward_hook(&hooks, &destination, url, headers, body).await;
+    match hooks.forwards.get(&destination) {
+        Some(url) => forward_hook(&hooks, &destination, url, headers, body).await,
+        None => StatusCode::NOT_FOUND.into_response(),
     }
+}
+
+async fn capture_hook(
+    State(hooks): State<Arc<Hooks>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> StatusCode {
     if body.len() > HOOK_BODY_LIMIT {
-        return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+        return StatusCode::PAYLOAD_TOO_LARGE;
     }
     record_hook(&hooks.deliveries, headers, body);
-    StatusCode::NO_CONTENT.into_response()
+    StatusCode::NO_CONTENT
 }
 
 /// Passes a delivery on with its bytes and signature headers unchanged, so
@@ -771,7 +789,7 @@ mod tests {
         });
         // A captured delivery passes meanwhile, and nothing reaches the
         // Coordinator before it is ready.
-        let (status, _) = deliver(format!("{}/events/audit", receiver.origin), "other");
+        let (status, _) = deliver(format!("{}/captured/audit", receiver.origin), "other");
         assert_eq!(status, 204);
         thread::sleep(Duration::from_millis(200));
         assert!(!held.is_finished());
@@ -887,12 +905,40 @@ mod tests {
         }
     }
 
+    /// BReg counts an answered event as delivered, so one that was kept for a
+    /// trigger is never captured once that trigger is gone.
+    #[test]
+    fn an_event_kept_for_a_trigger_is_never_captured() {
+        const EVENT: &str = "00000000-0000-4000-8000-000000000001";
+        for state in [None, Some("sent"), Some("accepted")] {
+            let kept = tempfile::tempdir().unwrap();
+            let kept = kept.path().join("breg-hook-deliveries.jsonl");
+            if let Some(state) = state {
+                let entry = json!({"destination": "applications", "event": EVENT, "state": state,
+                    "trigger": "/v1/events/notices/submitted", "at": 4_000_000_000_u64});
+                std::fs::write(&kept, format!("{entry}\n")).unwrap();
+            }
+            let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+            let sink = GatewayServer::start_hooks(listener, BTreeMap::new(), Some(&kept)).unwrap();
+            sink.open();
+            let (status, _) = call(|client| {
+                client
+                    .post(format!("{}/events/applications", sink.origin))
+                    .header("webhook-id", EVENT)
+                    .body("{}")
+            });
+            assert_eq!(status, 404, "{state:?}");
+            let (_, received) = call(|client| client.get(format!("{}/received", sink.origin)));
+            assert_eq!(received, json!([]), "{state:?}");
+        }
+    }
+
     #[test]
     fn hook_sink_refuses_oversized_deliveries() {
         let sink = hook_receiver(BTreeMap::new());
         let (status, _) = call(|client| {
             client
-                .post(format!("{}/events/audit", sink.origin))
+                .post(format!("{}/captured/audit", sink.origin))
                 .body(vec![b'a'; 65_537])
         });
         assert_eq!(status, 413);
@@ -915,7 +961,7 @@ mod tests {
                 .unwrap();
             for index in 0..=1000 {
                 let response = client
-                    .post(format!("{}/events/audit", sink.origin))
+                    .post(format!("{}/captured/audit", sink.origin))
                     .header("x-delivery-number", index.to_string())
                     .body(format!("body {index}"))
                     .send()

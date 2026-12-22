@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- A signed-in Session page can set `hashedAssetPrefix`, such as
+  `/apply/assets/`, so browsers keep files whose names carry a content hash.
+  Under the prefix, a `200` answer that is not HTML gets
+  `private, max-age=31536000, immutable`, and a `304` names no cache header.
+  Every other answer of a signed-in page stays `no-cache`, and so does a page
+  that does not set the key. Before you set it, make sure that every file
+  under the prefix gets a new name when its content changes, and that the
+  page host answers a missing file with `404`. Browsers keep these files for
+  up to a year, also after you remove the key.
+- `rstack dev` starts Coordinator workflows from the BReg hooks of the same
+  project, and keeps undelivered events over a restart. It refuses to start
+  while BReg keeps an event for a trigger the project no longer has.
 - Set `directBrowserAccess: false` on a Registry Session module to keep
   product calls behind a declared `asCaller` function. The module's sign-in
   restrictions and the product's permissions still apply. Existing
