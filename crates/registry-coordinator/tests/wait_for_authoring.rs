@@ -1096,3 +1096,279 @@ fn waits_name_only_the_wait_steps_of_the_workflow() {
         &[],
     );
 }
+
+/// The withdrawal of the fixture, which hands an earlier answer to the wait.
+const RESULT_OF: (&str, &str) = (
+    "      next: confirm-withdrawal\n",
+    "      next: confirm-withdrawal\n      resultOf: await-review\n",
+);
+
+/// A second wait for the same request between the timeout and the withdrawal.
+fn second_wait(result_of: &str) -> (&'static str, String) {
+    (
+        "    decide:\n      type: choose\n",
+        format!("    wait-again:\n      type: wait-for\n      completion: {{step: submit-review, name: result}}\n      timeoutSeconds: 86400\n      next: decide\n      onTimeout: withdraw\n{result_of}    decide:\n      type: choose\n"),
+    )
+}
+
+#[test]
+fn a_withdrawal_and_a_second_wait_name_the_wait_that_takes_the_answer() {
+    let root = tempfile::tempdir().unwrap();
+    let again = second_wait("      resultOf: await-review\n");
+    project(
+        root.path(),
+        &[
+            RESULT_OF,
+            (
+                "      onTimeout: withdraw\n",
+                "      onTimeout: wait-again\n",
+            ),
+            (again.0, &again.1),
+        ],
+    );
+    let directory = root.path().to_str().unwrap();
+    let output = cli(&["--format", "json", "check", directory]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let output = cli(&["--format", "json", "explain", directory]);
+    let explained: Value = serde_json::from_slice(&output.stdout).unwrap();
+    for step in explained["steps"].as_array().unwrap() {
+        let expected = ["withdraw", "wait-again"]
+            .contains(&step["id"].as_str().unwrap())
+            .then_some("await-review");
+        assert_eq!(step.get("resultOf").and_then(Value::as_str), expected);
+    }
+    let definition = Definition::load(root.path()).unwrap();
+    let snapshot = definition.snapshot().unwrap();
+    assert_eq!(snapshot.matches("\"resultOf\":\"await-review\"").count(), 2);
+    let restored = Definition::from_snapshot(&snapshot).unwrap();
+    assert_eq!(restored.workflow, definition.workflow);
+    assert_eq!(restored.digest, definition.digest);
+}
+
+#[test]
+fn result_of_names_the_first_wait_for_the_same_request() {
+    let named = |target: &str| {
+        (
+            RESULT_OF.0,
+            format!("      next: confirm-withdrawal\n      resultOf: {target}\n"),
+        )
+    };
+    for target in ["decide", "withdraw", "submit-review"] {
+        let replacement = named(target);
+        finding(
+            &checked(&[(replacement.0, &replacement.1)]),
+            "/workflow/steps/withdraw/resultOf",
+            "coordinator.definition.result-of",
+            &[target, "not an earlier wait"],
+        );
+    }
+    // A chain would hide which wait owns the answer.
+    let again = second_wait("      resultOf: await-review\n");
+    let chained = named("wait-again");
+    finding(
+        &checked(&[
+            (chained.0, &chained.1),
+            (
+                "      onTimeout: withdraw\n",
+                "      onTimeout: wait-again\n",
+            ),
+            (again.0, &again.1),
+        ]),
+        "/workflow/steps/withdraw/resultOf",
+        "coordinator.definition.result-of",
+        &["wait-again", "not an earlier wait"],
+    );
+}
+
+#[test]
+fn only_a_withdrawal_or_a_second_wait_takes_result_of() {
+    finding(
+        &checked(&[(
+            "      next: notice-sent\n",
+            "      next: notice-sent\n      resultOf: await-review\n",
+        )]),
+        "/workflow/steps/notify/resultOf",
+        "coordinator.definition.result-of",
+        &["Only a withdrawal"],
+    );
+}
+
+#[test]
+fn result_of_is_refused_for_another_request() {
+    finding(
+        &checked(&[
+            RESULT_OF,
+            ("start: submit-review", "start: submit-other"),
+            (
+                "steps:\n    submit-review:\n",
+                "steps:\n    submit-other:\n      type: call\n      operation: submit-review-request\n      input: {type: transform, transform: review-request, inputs: {input: {type: input}}}\n      next: submit-review\n    submit-review:\n",
+            ),
+            (OWNED_REQUEST, "request: {type: step, step: submit-other}"),
+        ]),
+        "/workflow/steps/withdraw/resultOf",
+        "coordinator.definition.result-of",
+        &["another review request"],
+    );
+}
+
+#[test]
+fn result_of_is_refused_where_the_request_can_already_be_answered() {
+    finding(
+        &checked(&[
+            RESULT_OF,
+            (
+                "        rejected: rejected\n",
+                "        rejected: withdraw\n",
+            ),
+        ]),
+        "/workflow/steps/withdraw/resultOf",
+        "coordinator.definition.result-of",
+        &["withdraw", "answered or withdrawn"],
+    );
+}
+
+#[test]
+fn an_operator_cancel_cannot_reach_a_withdrawal_that_may_continue_the_case() {
+    finding(
+        &checked(&[
+            RESULT_OF,
+            (
+                "      onTimeout: withdraw\n",
+                "      onTimeout: withdraw\n      onCancel: withdraw\n",
+            ),
+        ]),
+        "/workflow/steps/withdraw/resultOf",
+        "coordinator.definition.result-of",
+        &["operator's cancel"],
+    );
+}
+
+/// The answer of a withdrawal that came too late, as Casework replies.
+fn answered_first(result: &str) -> String {
+    format!("  withdraw:\n  - {{type: success, value: {{outcome: already-terminal, result: {result}}}}}\n")
+}
+
+#[test]
+fn an_answer_that_came_before_the_withdrawal_counts_like_one_in_time() {
+    let approved = result("approved", ", outcome: approved");
+    let own = result("cancelled", "");
+    let cases = [
+        case(
+            "answered-first",
+            "{type: timeout}",
+            &format!("{}{NOTICE}", answered_first(&approved)),
+            "  path: [submit-review, await-review, withdraw, decide, notify, notice-sent]\n  state: completed\n  outcome: {type: named, value: notice-sent}\n  output: {messageId: 00000000-0000-4000-8000-000000000020, resultId: 00000000-0000-4000-8000-000000000011}\n",
+        ),
+        case(
+            "withdrawn-first",
+            "{type: timeout}",
+            &format!("  withdraw:\n  - {{type: success, value: {{outcome: cancelled, result: {own}}}}}\n"),
+            "  path: [submit-review, await-review, withdraw, confirm-withdrawal, withdrawn]\n  state: completed\n  outcome: {type: named, value: withdrawn}\n",
+        ),
+        // Casework names our own withdrawal: no office answered.
+        case(
+            "own-withdrawal-repeated",
+            "{type: timeout}",
+            &answered_first(&own),
+            "  path: [submit-review, await-review, withdraw, confirm-withdrawal, decided-late]\n  state: completed\n  outcome: {type: named, value: decided-late}\n",
+        ),
+    ];
+    let (code, report, _) = tested(&[RESULT_OF], &cases);
+    assert_eq!(code, Some(0), "{report}");
+    assert_eq!(reached(&report).len(), 3);
+}
+
+#[test]
+fn an_answer_through_a_withdrawal_is_held_to_the_accepted_request() {
+    let approved = result("approved", ", outcome: approved");
+    let expect = "  path: [submit-review, await-review, withdraw, decide, notify, notice-sent]\n  state: completed\n  outcome: {type: named, value: notice-sent}\n";
+    for (member, from, to) in [
+        (
+            "requestId",
+            "requestId: 00000000-0000-4000-8000-000000000010".to_owned(),
+            "requestId: 00000000-0000-4000-8000-000000000099".to_owned(),
+        ),
+        (
+            "subject",
+            "version: '3'".to_owned(),
+            "version: '4'".to_owned(),
+        ),
+        (
+            "policy",
+            "version: '1'".to_owned(),
+            "version: '2'".to_owned(),
+        ),
+        ("submissionDigest", digest('c'), digest('d')),
+    ] {
+        let wrong = approved.replacen(&from, &to, 1);
+        assert_ne!(wrong, approved);
+        let (code, _, printed) = tested(
+            &[RESULT_OF],
+            &[case(
+                "wrong",
+                "{type: timeout}",
+                &format!("{}{NOTICE}", answered_first(&wrong)),
+                expect,
+            )],
+        );
+        assert_eq!(code, Some(1), "{printed}");
+        assert!(
+            printed.contains(&format!("/replies/withdraw/0/value/result/{member}")),
+            "{member}: {printed}"
+        );
+    }
+}
+
+/// The bindings of a drawn procedure take the same member.
+#[test]
+fn a_procedure_binding_names_the_wait_that_takes_the_answer() {
+    let example = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../products/coordinator/examples/standalone-review");
+    let root = tempfile::tempdir().unwrap();
+    fs::copy(
+        example.join("procedure.bpmn"),
+        root.path().join("procedure.bpmn"),
+    )
+    .unwrap();
+    let source = fs::read_to_string(example.join("workflow.yaml")).unwrap();
+    let load = |step: &str| {
+        let binding = format!("    {step}:\n      type: call\n");
+        assert_eq!(source.matches(&binding).count(), 1);
+        let edited = source.replace(
+            &binding,
+            &format!("{binding}      resultOf: await-result\n"),
+        );
+        fs::write(root.path().join("workflow.yaml"), edited).unwrap();
+        Definition::load(root.path())
+    };
+    let snapshot = load("withdraw-timeout").unwrap().snapshot().unwrap();
+    assert_eq!(snapshot.matches("\"resultOf\":\"await-result\"").count(), 1);
+    let refused = load("withdraw-operator").err().expect("refused");
+    assert!(
+        refused.to_string().contains("operator's cancel"),
+        "{refused}"
+    );
+}
+
+/// The digest is part of every admitted run, so a definition that does not
+/// use `resultOf` keeps it.
+#[test]
+fn a_definition_without_result_of_keeps_its_digest_and_snapshot() {
+    let root = tempfile::tempdir().unwrap();
+    project(root.path(), &[]);
+    let definition = Definition::load(root.path()).unwrap();
+    let snapshot = definition.snapshot().unwrap();
+    assert!(!snapshot.contains("resultOf"));
+    assert_eq!(
+        definition.digest,
+        "sha256:135db60605ae93712716b5ac868ffb0167d9b9165fc39184a2e0ccb7e1e56463"
+    );
+    assert_eq!(
+        registry_platform_config::sha256_uri(snapshot.as_bytes()),
+        "sha256:41cbf9c0ce364d8d5f3b45fa94e9b6e95e4a920ed7ff30895fdd4bfd092933eb"
+    );
+}

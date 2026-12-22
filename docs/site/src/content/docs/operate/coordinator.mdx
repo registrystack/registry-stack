@@ -374,16 +374,19 @@ Every label is closed and carries no workflow, run, or caller identifiers.
 | `coordinator_runs_restore_review_required` | gauge | none |
 | `coordinator_hold_active` | gauge | `hold`: `restore`, `admissions` |
 | `coordinator_oldest_due_age_seconds` | gauge | none |
+| `coordinator_withdrawals_unconfirmed` | gauge | none |
 
 Counters are per process and reset on restart.
-Database-backed gauges (`coordinator_dispatch_jobs`, `coordinator_runs_attention`, `coordinator_runs_restore_review_required`, `coordinator_hold_active`, `coordinator_oldest_due_age_seconds`) share a 5-second read deadline per scrape and are never capped at 100 like `doctor`.
+Database-backed gauges (`coordinator_dispatch_jobs`, `coordinator_runs_attention`, `coordinator_runs_restore_review_required`, `coordinator_hold_active`, `coordinator_oldest_due_age_seconds`, `coordinator_withdrawals_unconfirmed`) share a 5-second read deadline per scrape and are never capped at 100 like `doctor`.
 When a database query fails or times out, those gauges are omitted rather than zeroed and `coordinator_metrics_sample_failures_total` increments: alert on both high gauge values and missing gauge samples.
 `coordinator_oldest_due_age_seconds` counts only claimable steps (excluding held, cancelled, restore-review, or erased runs).
+`coordinator_withdrawals_unconfirmed` counts review withdrawals that failed ten times and are still sent again. These runs are not held, so alert when it stays above zero ([Unconfirmed withdrawals](#unconfirmed-withdrawals)).
 
 {/* Evidence: crates/registry-coordinator/src/metrics.rs coordinator_runs_admitted_total, coordinator_runs_finished_total,
     coordinator_step_attempts_total, coordinator_authentication_refusals_total, coordinator_request_refusals_total,
     coordinator_metrics_sample_failures_total, coordinator_dispatch_jobs, coordinator_runs_attention,
-    coordinator_runs_restore_review_required, coordinator_hold_active, coordinator_oldest_due_age_seconds;
+    coordinator_runs_restore_review_required, coordinator_hold_active, coordinator_oldest_due_age_seconds,
+    coordinator_withdrawals_unconfirmed;
     crates/registry-coordinator/src/store.rs run_holds. */}
 
 ## Admit, inspect, and check runs
@@ -540,6 +543,7 @@ Coordinator cannot make that decision.
 ## Recover a run
 
 Coordinator retries eligible calls automatically (up to 10 attempts with jittered 1s to 256s backoff, respecting `Retry-After` up to 5 minutes and the run deadline).
+A withdrawal of a review request is the exception: see [Unconfirmed withdrawals](#unconfirmed-withdrawals).
 For [external commands and Functions](#external-reads-and-commands), a 503 can trigger another attempt even when the first call may have written data.
 Before enabling a handler that writes to another service, make sure repeated calls with the original key cannot repeat the effect.
 Inspect the run before choosing a recovery action.
@@ -594,7 +598,7 @@ Use `reconcile` where the receiver supports it. Before using `retry-same`, check
 Never infer success or absence from an ordinary record read.
 :::
 
-- Worker lease lapse: a lapsed `read-again` call reschedules automatically within its attempt and deadline bounds (holding `unknown` if spent). Any lapsed mutation, evaluation, same-command call, wait, or local step holds `unknown` in `attention`, and late worker completions are fenced out.
+- Worker lease lapse: a lapsed `read-again` call reschedules automatically within its attempt and deadline bounds (holding `unknown` if spent). A lapsed review withdrawal is sent again. Any other lapsed mutation, evaluation, same-command call, wait, or local step holds `unknown` in `attention`, and late worker completions are fenced out.
 - Unkeyed or non-replayable steps: Scheduling hold release is unkeyed and never replayed after ambiguity. Evaluations (`hold-after-dispatch`) stay held and cannot be replayed.
 - Workflow faults: `mapping-invalid` (a call succeeded but post-call mapping failed) holds the run `failed` without allowing `retry-same` on the accepted call. It also stops a case before a second office is asked about a record that is already approved. That request was not sent. `invalid-command` fails before dispatch and reports `failurePath`. `review-record-mismatch` also fails before dispatch: a question that a correction repeats is not about the corrected record. So does `review-already-requested`: an earlier step asked under the same policy about the same version. Fix the workflow or input and check existing effects before starting a new run.
 
@@ -700,6 +704,40 @@ In the commands, `<namespace>` is the `namespace` of your runtime file.
 The run is then in `attention` with `deadline-reached` and `uncertain: true`. It shows `attempt: 1`, although the retry was never sent.
 Treat it like any other run with an unknown result. A later `reconcile` can still settle it, `retry-same` is refused, and retention keeps it until it is settled.
 Under a restore hold, the other runs wait until the hold is released. It cannot be released while such a run is open.
+
+### Unconfirmed withdrawals
+
+A run that withdraws a review request goes on only after Casework confirms.
+If the reply is lost, Casework is down, or the worker stops, Coordinator sends the same withdrawal again with the same key. Casework then repeats its first reply.
+The pauses grow from 1 second to at most 15 minutes, and the repeats continue until the run deadline, also after a restart.
+The run stays `running` and is not in `attention`.
+
+To see that a withdrawal keeps failing:
+
+- Alert on `coordinator_withdrawals_unconfirmed`. It counts withdrawals that failed ten times and still repeat.
+- In `coordinatorctl list` and `status`, the run is `running` at the withdrawal step and `failureCode` names the last cause, for example `transport-uncertain` or `transport-unavailable`.
+- In `coordinatorctl inspect`, the step shows `attempt` and `nextDueAt`. `uncertain: true` means that Casework may already have closed the request.
+
+The last attempt starts 30 seconds before the run deadline.
+If Casework has not confirmed by the deadline, the run ends as `expired` with `failureCode: withdrawal-unconfirmed`, and `effects` lists the withdrawal as `unknown`.
+Nobody knows then whether the request is closed. The `deadlineFollowUp` office gets the duty: open the request in Casework, and close it there if it is still open.
+
+Some replies are not repeated and hold the run in `attention`:
+
+- `review-result-expired`: the request had ended, and Casework no longer keeps its result. Ask the office how it ended.
+- `invalid-response`: the reply is not a valid answer to this request. Check the connection before you use `retry-same`.
+
+An operator can cancel while the withdrawal repeats:
+
+- With `deadlineFollowUp`, the cancel answers `run.cancel-refused` and the withdrawal goes on, because the request may still be open. Restore the connection to Casework: the next attempt then settles the case. You can also leave the run alone. At the run deadline, the named office gets the duty to check the request.
+- After an `onCancel` route, the withdrawal already belongs to the cancel, and a second cancel changes nothing.
+- Without either, the run is held in `attention` and nothing is sent again. At the run deadline it ends as `withdrawal-unconfirmed`. Check the request in Casework yourself, because no office is named.
+
+{/* Evidence: crates/registry-coordinator/src/store.rs withdrawal_policy, WITHDRAWAL_MAXIMUM_DELAY, WITHDRAWAL_LAST_ATTEMPT_SECONDS, WITHDRAWAL_UNCONFIRMED;
+    crates/registry-coordinator/src/review.rs withdrawal_failure;
+    crates/registry-coordinator/tests/review_wait_postgres.rs a_lost_reply_repeats_the_same_withdrawal_across_a_restart,
+    a_withdrawal_that_keeps_failing_is_counted_until_it_is_confirmed, the_run_limit_and_not_the_pause_ends_an_unconfirmed_withdrawal,
+    an_operator_cancel_while_a_withdrawal_repeats_never_hides_the_open_request. */}
 
 ### External reads and commands
 

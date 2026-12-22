@@ -142,6 +142,8 @@ struct Fake {
     unresolved_reminder: Option<&'static str>,
     pause_receipt: Option<Semaphore>,
     pause_before_message: bool,
+    /// Stop after Casework received a withdrawal and before its reply.
+    pause_before_withdrawal: bool,
     read_count: AtomicUsize,
     calls: Mutex<Vec<CallRequest>>,
     malformed_acceptance: bool,
@@ -190,6 +192,7 @@ impl Fake {
             unresolved_reminder: None,
             pause_receipt: None,
             pause_before_message: false,
+            pause_before_withdrawal: false,
             read_count: AtomicUsize::new(0),
             calls: Mutex::new(vec![]),
             malformed_acceptance,
@@ -244,6 +247,10 @@ impl AdapterSet for Fake {
             std::future::pending::<()>().await;
         }
         self.calls.lock().unwrap().push(request.clone());
+        if self.pause_before_withdrawal && request.operation == Operation::CancelReviewRequest {
+            self.call_entered.notify_one();
+            std::future::pending::<()>().await;
+        }
         match request.operation {
             Operation::SubmitReviewRequest => {
                 if let Some(release) = &self.call_release {
@@ -4458,4 +4465,514 @@ async fn reconcile_on_a_cancelled_uncertain_call_routes_directly_to_authored_cle
     assert_eq!(finished.outcome.as_deref(), Some("collection-unresolved"));
     assert_eq!(adapters.read_count.load(Ordering::SeqCst), 0);
     assert!(h.wait_row(run).await.is_none());
+}
+
+const WITHDRAWAL_WORK: &str = "Find out whether the request is closed";
+
+/// The review whose withdrawal hands an earlier answer to the wait, with an
+/// office for the run limit.
+async fn answerable_withdrawal(duty: bool) -> Harness {
+    harness(true).await.edited(|flow| {
+        flow["steps"]["withdraw"]["resultOf"] = json!("await-review");
+        // The ending shows when the answer it used was recorded.
+        flow["steps"]["notice-sent"]["output"]["fields"]["recordedAt"] =
+            json!({"type":"step","step":"await-review","path":"/completedAt"});
+        flow["outcomes"]["notice-sent"]["properties"]["recordedAt"] = json!({"type":"string"});
+        if duty {
+            flow["completionCutoffs"] = json!(["await-review"]);
+            flow["deadlineFollowUp"] = json!({"office":LIMIT_OFFICE,"work":WITHDRAWAL_WORK,"resolution":"recorded-reference"});
+        }
+    })
+}
+
+fn repeated(reply: fn() -> CallOutcome, times: usize) -> Vec<CallOutcome> {
+    std::iter::repeat_with(reply).take(times).collect()
+}
+
+fn casework_down() -> CallOutcome {
+    CallOutcome::Retryable {
+        code: "transport-unavailable".into(),
+        retry_after: None,
+    }
+}
+
+fn unclear() -> CallOutcome {
+    CallOutcome::UncertainRetryable {
+        code: "transport-uncertain".into(),
+        retry_after: None,
+    }
+}
+
+fn too_late(result: Value) -> CallOutcome {
+    CallOutcome::Success(json!({"outcome": "already-terminal", "result": result}))
+}
+
+impl Harness {
+    /// Let the wait time out and prepare the withdrawal.
+    async fn time_out(&self, run: Uuid) {
+        self.sql("UPDATE {schema}.completion_waits SET timeout_at=clock_timestamp()-interval '1 second', started_at=clock_timestamp()-interval '1209601 seconds'").await;
+        self.make_due(run).await;
+    }
+
+    /// Let the pause before the next attempt of the withdrawal pass.
+    async fn withdraw_again(&self) {
+        self.sql("UPDATE {schema}.jobs SET next_attempt_at=clock_timestamp() WHERE step='withdraw' AND state='pending'").await;
+    }
+
+    async fn withdraw_due(&self, run: Uuid) -> chrono::DateTime<Utc> {
+        self.client()
+            .await
+            .query_one(
+                &format!("SELECT next_attempt_at FROM {}.jobs WHERE run_id=$1 AND step='withdraw' AND state='pending'", self.namespace),
+                &[&run],
+            )
+            .await
+            .unwrap()
+            .get(0)
+    }
+
+    async fn unconfirmed(&self) -> i64 {
+        self.store
+            .run_holds(registry_platform_metrics::ScrapeDeadline::from(
+                std::time::Instant::now(),
+            ))
+            .await
+            .unwrap()
+            .withdrawals_unconfirmed
+    }
+}
+
+fn step<'a>(inspected: &'a Value, name: &str) -> &'a Value {
+    inspected["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|step| step["step"] == name)
+        .unwrap_or_else(|| panic!("no step {name}: {inspected}"))
+}
+
+#[tokio::test]
+async fn an_answer_before_the_withdrawal_is_the_result_of_the_wait() {
+    let h = answerable_withdrawal(true).await;
+    let fake = Fake::with_cancel(vec![], vec![too_late(result("approved"))]);
+    let worker = Worker::new(h.store.clone(), fake.clone());
+    let run = h.admit().await;
+    h.drain(&worker).await;
+    h.time_out(run).await;
+    h.drain(&worker).await;
+    let finished = h.store.status(run).await.unwrap();
+    assert_eq!(finished.outcome.as_deref(), Some("notice-sent"));
+    // The answer counts from when Casework recorded it, not from the reply.
+    assert_eq!(
+        finished.output,
+        Some(
+            json!({"messageId": MESSAGE, "resultId": RESULT, "recordedAt": "2026-10-11T10:00:00Z"})
+        )
+    );
+    assert_eq!(
+        fake.operations(),
+        [
+            Operation::SubmitReviewRequest,
+            Operation::CancelReviewRequest,
+            Operation::SubmitMessage
+        ]
+    );
+    assert!(h.wait_row(run).await.is_none());
+}
+
+#[tokio::test]
+async fn a_withdrawal_that_came_first_leaves_the_wait_without_a_result() {
+    // The second reply is Casework naming our own withdrawal as the end.
+    for reply in [
+        CallOutcome::Success(json!({"outcome": "cancelled", "result": result("cancelled")})),
+        too_late(result("cancelled")),
+    ] {
+        let h = answerable_withdrawal(true).await;
+        let fake = Fake::with_cancel(vec![], vec![reply]);
+        let worker = Worker::new(h.store.clone(), fake.clone());
+        let run = h.admit().await;
+        h.drain(&worker).await;
+        h.time_out(run).await;
+        h.drain(&worker).await;
+        assert_eq!(
+            status(&h, run).await,
+            ("finished".into(), Some("withdrawn".into()), None)
+        );
+        assert_eq!(
+            fake.operations(),
+            [
+                Operation::SubmitReviewRequest,
+                Operation::CancelReviewRequest
+            ]
+        );
+    }
+}
+
+#[tokio::test]
+async fn both_doors_refuse_an_answer_that_is_not_about_the_accepted_request() {
+    let other = |digit: &str| json!(format!("sha256:{}", digit.repeat(64)));
+    for (pointer, value) in [
+        ("/requestId", json!(Uuid::new_v4())),
+        ("/subject/id", json!(Uuid::new_v4())),
+        ("/subject/version", json!("2")),
+        ("/subject/digest", other("e")),
+        ("/policy/id", json!("another-policy")),
+        ("/policy/version", json!("2")),
+        ("/policy/digest", other("e")),
+        ("/submissionDigest", other("e")),
+        ("/status", json!("undecided")),
+    ] {
+        let mut wrong = result("approved");
+        *wrong.pointer_mut(pointer).unwrap() = value;
+        for through_withdrawal in [false, true] {
+            let h = answerable_withdrawal(true).await;
+            let fake = if through_withdrawal {
+                Fake::with_cancel(vec![], vec![too_late(wrong.clone())])
+            } else {
+                Fake::new(vec![CompletionObservation::Settled(wrong.clone())])
+            };
+            let worker = Worker::new(h.store.clone(), fake.clone());
+            let run = h.admit().await;
+            h.drain(&worker).await;
+            if through_withdrawal {
+                h.time_out(run).await;
+                h.drain(&worker).await;
+            }
+            let at = format!("{pointer}, through the withdrawal: {through_withdrawal}");
+            let held = h.store.status(run).await.unwrap();
+            assert_eq!(held.state, "attention", "{at}");
+            // The withdrawal's own reply contract refuses the status first.
+            let code = if pointer == "/status" && !through_withdrawal {
+                "completion-invalid-response"
+            } else {
+                "invalid-response"
+            };
+            assert_eq!(held.failure_code.as_deref(), Some(code), "{at}");
+            assert!(
+                !fake.operations().contains(&Operation::SubmitMessage),
+                "{at}"
+            );
+            // Nothing is sent again by itself.
+            h.withdraw_again().await;
+            h.drain(&worker).await;
+            let withdrawals = usize::from(through_withdrawal);
+            assert_eq!(fake.operations().len(), 1 + withdrawals, "{at}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_lost_reply_repeats_the_same_withdrawal_across_a_restart() {
+    let h = answerable_withdrawal(true).await;
+    let mut replies = repeated(unclear, 3);
+    replies.push(too_late(result("approved")));
+    let fake = Fake::with_cancel(vec![], replies);
+    let run = h.admit().await;
+    let worker = Worker::new(h.store.clone(), fake.clone());
+    h.drain(&worker).await;
+    h.time_out(run).await;
+    h.drain(&worker).await;
+    drop(worker);
+    for attempt in 1..=3 {
+        let waiting = h.inspected(run).await;
+        assert_eq!(waiting["run"]["state"], "running", "{waiting}");
+        assert_eq!(waiting["run"]["step"], "withdraw");
+        let withdraw = step(&waiting, "withdraw");
+        assert_eq!(withdraw["attempt"], attempt);
+        assert_eq!(withdraw["uncertain"], true);
+        assert_eq!(withdraw["failureCode"], "transport-uncertain");
+        assert_eq!(
+            fake.operations().len(),
+            1 + attempt,
+            "only withdrawals repeat"
+        );
+        h.withdraw_again().await;
+        let restarted = Arc::new(Store::connect(&h.url, &h.namespace).await.unwrap());
+        h.drain(&Worker::new(restarted, fake.clone())).await;
+    }
+    assert_eq!(status(&h, run).await.1.as_deref(), Some("notice-sent"));
+    let sent = fake
+        .requests()
+        .into_iter()
+        .filter(|call| call.operation == Operation::CancelReviewRequest)
+        .collect::<Vec<_>>();
+    assert_eq!(sent.len(), 4);
+    for call in &sent {
+        assert_eq!(call.idempotency_key, sent[0].idempotency_key);
+        assert_eq!(call.input, sent[0].input);
+    }
+}
+
+/// The repeat belongs to the operation, so a definition without `resultOf`
+/// has it on its timeout route and on its cancel route.
+#[tokio::test]
+async fn a_lost_reply_repeats_a_withdrawal_without_result_of() {
+    for operator_cancels in [false, true] {
+        let h = harness_with_cancel(true, true).await;
+        let fake = Fake::with_cancel(vec![], vec![unclear(), too_late(result("approved"))]);
+        let worker = Worker::new(h.store.clone(), fake.clone());
+        let run = h.admit().await;
+        h.drain(&worker).await;
+        if operator_cancels {
+            h.store
+                .cancel_owned(
+                    run,
+                    &operator(),
+                    &reason(CoordinatorReasonCode::RequestWithdrawn, "synthetic"),
+                )
+                .await
+                .unwrap();
+        } else {
+            h.time_out(run).await;
+        }
+        h.drain(&worker).await;
+        assert_eq!(status(&h, run).await.0, "running");
+        h.withdraw_again().await;
+        h.drain(&worker).await;
+        assert_eq!(status(&h, run).await.1.as_deref(), Some("withdrawn"));
+        let sent = fake.requests();
+        assert_eq!(sent.len(), 3);
+        assert_eq!(sent[1].idempotency_key, sent[2].idempotency_key);
+        assert_eq!(sent[1].input, sent[2].input);
+    }
+}
+
+#[tokio::test]
+async fn a_worker_that_stops_during_a_withdrawal_sends_the_same_one_again() {
+    let h = answerable_withdrawal(true).await;
+    let run = h.admit().await;
+    let fake = Fake::new(vec![]);
+    let worker = Worker::new(h.store.clone(), fake.clone());
+    h.drain(&worker).await;
+    h.time_out(run).await;
+    assert!(worker.tick().await.unwrap(), "the wait times out");
+    let stopped = Arc::new(Fake {
+        pause_before_withdrawal: true,
+        ..Fake::with(vec![], vec![], false, None)
+    });
+    let crashing = Worker::new(h.store.clone(), stopped.clone());
+    tokio::select! {
+        () = stopped.call_entered.notified() => {}
+        _ = crashing.tick() => panic!("the worker finished before the reply was lost"),
+    }
+    drop(crashing);
+    h.lapse().await;
+    h.drain(&worker).await;
+    assert_eq!(status(&h, run).await.0, "running");
+    h.withdraw_again().await;
+    h.drain(&worker).await;
+    assert_eq!(status(&h, run).await.1.as_deref(), Some("withdrawn"));
+    let first = &stopped.requests()[0];
+    let second = &fake.requests()[1];
+    assert_eq!(second.operation, Operation::CancelReviewRequest);
+    assert_eq!(first.idempotency_key, second.idempotency_key);
+    assert_eq!(first.input, second.input);
+}
+
+#[tokio::test]
+async fn a_withdrawal_that_keeps_failing_is_counted_until_it_is_confirmed() {
+    let h = answerable_withdrawal(true).await;
+    let mut replies = repeated(unclear, 6);
+    replies.extend(repeated(casework_down, 6));
+    let fake = Fake::with_cancel(vec![], replies);
+    let run = h.admit().await;
+    let worker = Worker::new(h.store.clone(), fake.clone());
+    h.drain(&worker).await;
+    h.time_out(run).await;
+    h.drain(&worker).await;
+    for attempt in 1..=12 {
+        assert_eq!(status(&h, run).await.0, "running", "{attempt}");
+        assert_eq!(h.unconfirmed().await, i64::from(attempt > 10), "{attempt}");
+        let pause = h.withdraw_due(run).await - Utc::now();
+        assert!(
+            pause <= chrono::Duration::seconds(901),
+            "{attempt}: {pause}"
+        );
+        if attempt == 12 {
+            assert!(pause >= chrono::Duration::seconds(445), "{pause}");
+        }
+        h.withdraw_again().await;
+        h.drain(&worker).await;
+    }
+    assert_eq!(status(&h, run).await.1.as_deref(), Some("withdrawn"));
+    assert_eq!(h.unconfirmed().await, 0);
+}
+
+#[tokio::test]
+async fn the_run_limit_and_not_the_pause_ends_an_unconfirmed_withdrawal() {
+    let h = answerable_withdrawal(true).await;
+    let fake = Fake::with_cancel(vec![], repeated(unclear, 12));
+    let run = h.admit().await;
+    let worker = Worker::new(h.store.clone(), fake.clone());
+    h.drain(&worker).await;
+    h.time_out(run).await;
+    h.drain(&worker).await;
+    // Ten attempts later the ordinary pause is about fifteen minutes.
+    h.sql("UPDATE {schema}.jobs SET attempt=11 WHERE step='withdraw'")
+        .await;
+    let limit = |seconds: u32| {
+        format!(
+            "UPDATE {{schema}}.runs SET deadline_at=clock_timestamp()+interval '{seconds} seconds'"
+        )
+    };
+    h.sql(&limit(240)).await;
+    h.withdraw_again().await;
+    h.drain(&worker).await;
+    let deadline = h.store.status(run).await.unwrap().deadline_at;
+    assert_eq!(status(&h, run).await.0, "running", "no early expiry");
+    assert_eq!(
+        deadline - h.withdraw_due(run).await,
+        chrono::Duration::seconds(30),
+        "the last attempt starts shortly before the limit"
+    );
+    // That attempt fails too: only the limit is left.
+    h.sql(&limit(25)).await;
+    h.withdraw_again().await;
+    h.drain(&worker).await;
+    assert_eq!(status(&h, run).await.0, "running");
+    let deadline = h.store.status(run).await.unwrap().deadline_at;
+    assert_eq!(h.withdraw_due(run).await, deadline);
+    assert_eq!(fake.operations().len(), 4);
+
+    h.sql("UPDATE {schema}.runs SET deadline_at=clock_timestamp()")
+        .await;
+    h.drain(&worker).await;
+    assert_unconfirmed(&h, run).await;
+    assert_eq!(
+        fake.operations().len(),
+        4,
+        "nothing is sent after the limit"
+    );
+    assert_eq!(h.office(run).await.as_deref(), Some(LIMIT_OFFICE));
+    assert_eq!(h.permits_list().await, [run]);
+    let ended = h.inspected(run).await;
+    assert_eq!(ended["followUp"]["work"], WITHDRAWAL_WORK);
+    assert!(ended["followUp"]["resolvedAt"].is_null());
+    assert_eq!(h.handovers(run).await, 1);
+    h.close(run, "OFFICE-1").await.unwrap();
+    assert_eq!(h.erase().await, 1, "a closed duty no longer holds the case");
+}
+
+/// The run expired, and says that nobody knows whether the request is closed.
+async fn assert_unconfirmed(h: &Harness, run: Uuid) {
+    let ended = h.inspected(run).await;
+    assert_eq!(ended["run"]["state"], "expired", "{ended}");
+    assert_eq!(ended["run"]["failureCode"], "withdrawal-unconfirmed");
+    assert_eq!(
+        step(&ended, "withdraw")["failureCode"],
+        "withdrawal-unconfirmed"
+    );
+    let effect = ended["effects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|effect| effect["step"] == "withdraw")
+        .expect("the withdrawal stays listed");
+    assert_eq!(effect["state"], "unknown");
+}
+
+#[tokio::test]
+async fn a_withdrawal_casework_never_received_ends_at_the_limit_as_well() {
+    let h = answerable_withdrawal(true).await;
+    let fake = Fake::with_cancel(vec![], repeated(casework_down, 2));
+    let run = h.admit().await;
+    let worker = Worker::new(h.store.clone(), fake.clone());
+    h.drain(&worker).await;
+    h.time_out(run).await;
+    h.drain(&worker).await;
+    h.sql("UPDATE {schema}.runs SET deadline_at=clock_timestamp()")
+        .await;
+    h.drain(&worker).await;
+    assert_unconfirmed(&h, run).await;
+    assert_eq!(h.permits_list().await, [run]);
+}
+
+#[tokio::test]
+async fn an_operator_cancel_while_a_withdrawal_repeats_never_hides_the_open_request() {
+    // An office answers for the run limit: the cancel is refused and the
+    // withdrawal goes on.
+    let h = answerable_withdrawal(true).await;
+    let fake = Fake::with_cancel(vec![], vec![unclear()]);
+    let run = h.admit().await;
+    let worker = Worker::new(h.store.clone(), fake.clone());
+    h.drain(&worker).await;
+    h.time_out(run).await;
+    h.drain(&worker).await;
+    let refusal = cancel_open_review(&h, run).await.unwrap_err();
+    assert_eq!(refusal.code, "cancel-refused", "{refusal}");
+    h.withdraw_again().await;
+    h.drain(&worker).await;
+    assert_eq!(status(&h, run).await.1.as_deref(), Some("withdrawn"));
+
+    // Without one the run is held, sends nothing again, and ends at the limit.
+    let h = answerable_withdrawal(false).await;
+    let fake = Fake::with_cancel(vec![], vec![unclear()]);
+    let run = h.admit().await;
+    let worker = Worker::new(h.store.clone(), fake.clone());
+    h.drain(&worker).await;
+    h.time_out(run).await;
+    h.drain(&worker).await;
+    assert_eq!(cancel_open_review(&h, run).await.unwrap(), "attention");
+    h.withdraw_again().await;
+    h.drain(&worker).await;
+    assert_eq!(fake.operations().len(), 2, "nothing is sent after a cancel");
+    let held = h.inspected(run).await;
+    assert_eq!(held["run"]["state"], "attention");
+    assert_eq!(step(&held, "withdraw")["uncertain"], true);
+    h.sql("UPDATE {schema}.runs SET deadline_at=clock_timestamp()")
+        .await;
+    h.drain(&worker).await;
+    assert_unconfirmed(&h, run).await;
+}
+
+#[tokio::test]
+async fn a_result_casework_no_longer_keeps_is_held_for_a_person() {
+    let h = answerable_withdrawal(true).await;
+    let fake = Fake::with_cancel(
+        vec![],
+        vec![CallOutcome::Refused {
+            code: "review-result-expired".into(),
+        }],
+    );
+    let run = h.admit().await;
+    let worker = Worker::new(h.store.clone(), fake.clone());
+    h.drain(&worker).await;
+    h.time_out(run).await;
+    h.drain(&worker).await;
+    assert_eq!(
+        status(&h, run).await,
+        (
+            "attention".into(),
+            None,
+            Some("review-result-expired".into())
+        )
+    );
+}
+
+#[tokio::test]
+async fn a_second_wait_stores_the_answer_under_the_first() {
+    let h = answerable_withdrawal(true).await.edited(|flow| {
+        let mut again = flow["steps"]["await-review"].clone();
+        again["resultOf"] = json!("await-review");
+        flow["steps"]["wait-again"] = again;
+        flow["steps"]["await-review"]["onTimeout"] = json!("wait-again");
+    });
+    let fake = Fake::new(vec![CompletionObservation::Pending { retry_after: None }]);
+    let run = h.admit().await;
+    let worker = Worker::new(h.store.clone(), fake.clone());
+    assert!(worker.tick().await.unwrap());
+    h.time_out(run).await;
+    assert!(worker.tick().await.unwrap());
+    fake.reads
+        .lock()
+        .unwrap()
+        .push_back(CompletionObservation::Settled(result("approved")));
+    h.drain(&worker).await;
+    let finished = h.store.status(run).await.unwrap();
+    assert_eq!(finished.outcome.as_deref(), Some("notice-sent"));
+    assert_eq!(finished.output.unwrap()["resultId"], RESULT);
+    assert_eq!(
+        fake.operations(),
+        [Operation::SubmitReviewRequest, Operation::SubmitMessage]
+    );
 }

@@ -190,7 +190,7 @@ impl CaseworkConnection {
                     .await
                 {
                     Ok(answer) => success(answer.value),
-                    Err(error) => failure(error),
+                    Err(error) => withdrawal_failure(error),
                 }
             }
             _ => refused("operation-unbound"),
@@ -242,6 +242,36 @@ fn read_failure(error: CaseworkClientError) -> CallOutcome {
     }
 }
 
+/// Casework repeats its first reply to a withdrawal under the same key, so an
+/// exchange whose outcome is unknown is sent again by itself. An answer that
+/// does not match the request still holds the step, and so does a request
+/// whose result Casework no longer keeps: nothing can tell who came first.
+fn withdrawal_failure(error: CaseworkClientError) -> CallOutcome {
+    match error {
+        // An intermediary answered instead of Casework.
+        CaseworkClientError::Protocol { status, .. }
+            if status == 408 || status == 429 || status >= 500 =>
+        {
+            unclear("transport-uncertain")
+        }
+        CaseworkClientError::Problem {
+            code: CaseworkProblemCode::ReviewResultExpired,
+            ..
+        } => refused("review-result-expired"),
+        error => match failure(error) {
+            CallOutcome::Uncertain { code } if code == "transport-uncertain" => unclear(&code),
+            outcome => outcome,
+        },
+    }
+}
+
+fn unclear(code: &str) -> CallOutcome {
+    CallOutcome::UncertainRetryable {
+        code: code.to_owned(),
+        retry_after: None,
+    }
+}
+
 /// Both review calls are keyed mutations: an answer that does not match the
 /// request, or an exchange whose outcome is unknown, holds the step for the
 /// same-key recovery an operator chooses.
@@ -272,9 +302,9 @@ fn failure(error: CaseworkClientError) -> CallOutcome {
 
 #[cfg(test)]
 mod tests {
-    use super::{failure, read_failure};
+    use super::{failure, read_failure, withdrawal_failure};
     use crate::protocol::CallOutcome;
-    use registry_casework_client::CaseworkClientError;
+    use registry_casework_client::{CaseworkClientError, CaseworkProtocolFailure};
 
     #[test]
     fn a_development_peer_read_is_refused_as_an_invalid_response() {
@@ -288,6 +318,33 @@ mod tests {
     fn a_development_peer_on_a_keyed_review_call_holds_the_step_as_an_invalid_response() {
         assert!(matches!(
             failure(CaseworkClientError::DevelopmentPeer),
+            CallOutcome::Uncertain { code } if code == "invalid-response"
+        ));
+    }
+
+    #[test]
+    fn only_an_unclear_reply_to_a_withdrawal_is_sent_again() {
+        let protocol = |status| CaseworkClientError::Protocol {
+            status,
+            failure: CaseworkProtocolFailure::Status,
+            trace_id: None,
+        };
+        for status in [408, 429, 500, 502, 503, 504] {
+            assert!(
+                matches!(
+                    withdrawal_failure(protocol(status)),
+                    CallOutcome::UncertainRetryable { code, .. } if code == "transport-uncertain"
+                ),
+                "{status}"
+            );
+            assert!(
+                matches!(failure(protocol(status)), CallOutcome::Uncertain { .. }),
+                "sending a request keeps its own rule: {status}"
+            );
+        }
+        // A reply about something else is not repeated.
+        assert!(matches!(
+            withdrawal_failure(protocol(200)),
             CallOutcome::Uncertain { code } if code == "invalid-response"
         ));
     }

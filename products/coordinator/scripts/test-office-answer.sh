@@ -73,3 +73,5 @@ cargo test --locked -p registry-coordinator --features postgres-test \
 	--test office_answer_native -- --ignored --nocapture
 cargo test --locked -p registry-coordinator --features postgres-test \
 	--test repeated_checks_postgres -- --ignored
+cargo test --locked -p registry-coordinator --features postgres-test \
+	--test withdrawal_native -- --ignored --nocapture

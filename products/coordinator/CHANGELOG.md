@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- Take a review request back when time is up, and still use an answer that came
+  first. Add `resultOf: <wait>` to a `casework.cancel-review-request/v1` step.
+  If the office answered before the withdrawal, its answer becomes the result
+  of that wait and the run continues there. A later `wait-for` for the same
+  request can carry `resultOf` too. A workflow without it keeps its digest.
+- A lost reply to a review withdrawal no longer holds the run. This also
+  applies to existing workflows. Coordinator sends the same withdrawal again
+  with the same key, at most 15 minutes apart, until Casework confirms or the
+  run deadline ends the run. Such a run stays `running`, so alert on the new
+  gauge `coordinator_withdrawals_unconfirmed`. At the deadline the run ends as
+  `expired` with `withdrawal-unconfirmed`, and the `deadlineFollowUp` office
+  gets the duty to check the request. If Casework no longer keeps the result
+  of a request that has ended, the run is held with `review-result-expired`.
+- A cancel is no longer refused because of a review whose withdrawal Casework
+  has confirmed.
+- `coordinatorctl check` can show a new warning for an existing workflow. The
+  search for calls that act without a check of the person's mandate now also
+  follows the route of a correction that is overdue. Check the named call: it
+  could already run without that check. The workflow and its digest are
+  unchanged.
 - A run whose time limit passes after `retry-same` and before the retry starts no
   longer stops the worker for every other run. It goes to `attention` with
   `deadline-reached`, keeps its unknown result, and the retry is not sent. The

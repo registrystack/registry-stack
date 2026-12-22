@@ -356,6 +356,58 @@ async fn review_refusals_are_value_free_and_ambiguous_submissions_are_held() {
 }
 
 #[tokio::test]
+async fn only_an_unclear_reply_to_a_withdrawal_may_be_sent_again() {
+    let mut other_request = result("approved");
+    other_request["requestId"] = json!("00000000-0000-4000-8000-0000000000ff");
+    let mut other_subject = result("approved");
+    other_subject["subject"]["version"] = json!("4");
+    let cases: Vec<(ResponseTemplate, &str)> = vec![
+        (
+            problem(503, "edge.unavailable", "Unavailable", CANARY),
+            "uncertain-retryable transport-uncertain",
+        ),
+        (
+            ResponseTemplate::new(502).set_body_raw(CANARY, "text/html"),
+            "uncertain-retryable transport-uncertain",
+        ),
+        (
+            problem(
+                410,
+                "review.result-expired",
+                "Review result expired",
+                "The retained review result is no longer available. Reconcile through the producer's retained source correlation.",
+            ),
+            "refused review-result-expired",
+        ),
+        (
+            json_answer(
+                200,
+                json!({"outcome":"already-terminal","result":other_request}),
+            ),
+            "uncertain invalid-response",
+        ),
+        (
+            json_answer(
+                200,
+                json!({"outcome":"already-terminal","result":other_subject}),
+            ),
+            "uncertain invalid-response",
+        ),
+    ];
+    for (answer, expected) in cases {
+        let fixture = fixture().await;
+        Mock::given(method("POST"))
+            .and(path(format!("/v1/review-requests/{REQUEST}/cancel")))
+            .respond_with(answer)
+            .expect(1)
+            .mount(&fixture.casework)
+            .await;
+        let outcome = fixture.adapters.call(&cancel("cancel-key")).await;
+        assert_eq!(describe(&outcome), expected);
+    }
+}
+
+#[tokio::test]
 async fn invalid_review_commands_never_reach_casework() {
     let fixture = fixture().await;
     let mut unknown_member = submit("review-key");

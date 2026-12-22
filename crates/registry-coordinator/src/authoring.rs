@@ -642,6 +642,9 @@ enum AuthoredStep {
         /// An optional Step taken after authorized cancellation while waiting; no completion value is available there.
         #[serde(default)]
         on_cancel: Option<LocalId>,
+        /// The earlier wait for the same review request that stores this answer. Later steps read it there.
+        #[serde(default)]
+        result_of: Option<LocalId>,
         /// An optional human label; it changes neither stable identity nor behavior revision.
         #[serde(default, deserialize_with = "optional_display_text")]
         #[cfg_attr(feature = "schema", schemars(with = "Option<DisplayText>"))]
@@ -671,6 +674,9 @@ enum AuthoredStep {
         /// Without it the run fails with product-refused or mandate-not-held, respectively.
         #[serde(default)]
         on_declared_refusal: Option<LocalId>,
+        /// On a review withdrawal, the wait for that request. If the office answered first, its answer is stored as the result of that wait and the run continues at the wait's next Step.
+        #[serde(default)]
+        result_of: Option<LocalId>,
         /// An optional human label; it changes neither stable identity nor behavior revision.
         #[serde(default, deserialize_with = "optional_display_text")]
         #[cfg_attr(feature = "schema", schemars(with = "Option<DisplayText>"))]
@@ -1993,6 +1999,7 @@ fn compile(
                 next,
                 on_timeout,
                 on_cancel,
+                result_of,
                 label,
                 description,
             } => (
@@ -2005,6 +2012,7 @@ fn compile(
                     next: next.into_string(),
                     on_timeout: on_timeout.map(LocalId::into_string),
                     on_cancel: on_cancel.map(LocalId::into_string),
+                    result_of: result_of.map(LocalId::into_string),
                 },
                 label,
                 description,
@@ -2016,6 +2024,7 @@ fn compile(
                 next,
                 on_failure,
                 on_declared_refusal,
+                result_of,
                 label,
                 description,
             } => {
@@ -2036,6 +2045,7 @@ fn compile(
                         next: next.into_string(),
                         on_failure: on_failure.map(LocalId::into_string),
                         on_declared_refusal: on_declared_refusal.map(LocalId::into_string),
+                        result_of: result_of.map(LocalId::into_string),
                     },
                     label,
                     description,
@@ -2260,7 +2270,8 @@ fn reference_sites(document: &Document) -> BTreeMap<String, definition::SourceRe
                             Some(format!("/transforms/{id}"))
                         }
                         (
-                            "next" | "onTimeout" | "onCancel" | "onDeclaredRefusal" | "step",
+                            "next" | "onTimeout" | "onCancel" | "onDeclaredRefusal" | "resultOf"
+                            | "step",
                             Some(id),
                         ) if in_step => Some(format!("{}/{id}", step_path(document))),
                         (_, Some(id)) if !schema && path.ends_with("/cases") => {

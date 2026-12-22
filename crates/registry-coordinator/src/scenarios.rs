@@ -3000,7 +3000,13 @@ fn play(
         // Every stated event is held to its contract, whether or not this
         // run reaches the wait.
         if let Wait::Event { value } | Wait::Timed { value, .. } = wait {
-            check_event(definition, step, wait_for, value)?;
+            check_event(
+                definition,
+                step,
+                wait_for,
+                value,
+                format!("/waits/{step}/value"),
+            )?;
         }
         if let Wait::Events { values } = wait {
             if !(1..=MAX_REPLIES_PER_STEP).contains(&values.len())
@@ -3014,7 +3020,13 @@ fn play(
                 ));
             }
             for value in values {
-                check_event(definition, step, wait_for, value)?;
+                check_event(
+                    definition,
+                    step,
+                    wait_for,
+                    value,
+                    format!("/waits/{step}/value"),
+                )?;
             }
         }
         if let Wait::RepeatedObservations { visits } = wait {
@@ -3118,6 +3130,7 @@ fn play(
                 next,
                 on_timeout,
                 on_cancel,
+                ..
             } => {
                 let step_timeout = now + chrono::Duration::seconds(i64::from(*timeout_seconds));
                 let service_timeout = service_deadline.filter(|at| *at <= step_timeout);
@@ -3236,10 +3249,11 @@ fn play(
                             // As at run time, only a result the wait uses
                             // spends its identity.
                             let mut used = review_ids.clone();
-                            if !definition
-                                .workflow
-                                .record_review_identity(&step, value, &mut used)
-                            {
+                            if !definition.workflow.record_review_identity(
+                                definition.workflow.answer_step(&step),
+                                value,
+                                &mut used,
+                            ) {
                                 return Err(error(
                                     "scenario.wait-event",
                                     format!("/waits/{step}"),
@@ -3260,7 +3274,10 @@ fn play(
                                     );
                                 }
                                 review_ids = used;
-                                outputs.insert(step.clone(), value.clone());
+                                outputs.insert(
+                                    definition.workflow.answer_step(&step).to_owned(),
+                                    value.clone(),
+                                );
                                 step = next.clone();
                                 continue;
                             }
@@ -3440,7 +3457,13 @@ fn play(
                                 ));
                             }
                         } else if let Some(value) = terminal {
-                            check_event(definition, &step, wait_for, &value)?;
+                            check_event(
+                                definition,
+                                &step,
+                                wait_for,
+                                &value,
+                                format!("/waits/{step}/value"),
+                            )?;
                             outputs.insert(step.clone(), value);
                             step = next.clone();
                             continue;
@@ -3575,6 +3598,7 @@ fn play(
                 next,
                 on_failure,
                 on_declared_refusal,
+                result_of,
                 ..
             } => {
                 // Re-entering the source read parks a revision wait. Even
@@ -3890,6 +3914,47 @@ fn play(
                                         "Check the Action, record type, record ID and resulting revision.",
                                     ));
                                 }
+                            }
+                            let answer = result_of
+                                .as_deref()
+                                .zip(crate::worker::answer_before_withdrawal(value));
+                            if let Some((wait, answer)) = answer {
+                                let Some(Step::WaitFor {
+                                    wait_for,
+                                    next: answered,
+                                    ..
+                                }) = definition.workflow.steps.get(wait)
+                                else {
+                                    return Err(replayed());
+                                };
+                                // The office answered first: the answer meets
+                                // every rule it would meet at its wait.
+                                let place = format!("{at}/value/result");
+                                check_event(definition, wait, wait_for, answer, place.clone())?;
+                                correlate_review(
+                                    definition,
+                                    wait,
+                                    &wait_for.step,
+                                    answer,
+                                    &outputs,
+                                    Some(now),
+                                    &place,
+                                )?;
+                                if !definition.workflow.record_review_identity(
+                                    wait,
+                                    answer,
+                                    &mut review_ids,
+                                ) {
+                                    return Err(error(
+                                        "scenario.wait-event",
+                                        place,
+                                        "The review result has an invalid or previously used identity.",
+                                        "Supply a fresh resultId for each review.",
+                                    ));
+                                }
+                                outputs.insert(wait.to_owned(), answer.clone());
+                                completion = Some((answered.clone(), None));
+                                break;
                             }
                             completion = Some((next.clone(), Some(value.clone())));
                             break;
@@ -4311,8 +4376,8 @@ fn check_event(
     step: &str,
     reference: &CompletionReference,
     value: &Value,
+    pointer: String,
 ) -> Result<()> {
-    let pointer = format!("/waits/{step}/value");
     let completion = definition.completion(reference)?;
     definition.completion_contract(reference)?.check(value).map_err(|violation| {
         contract_error("scenario.wait-event", format!("{pointer}{}", violation.path), &violation,
@@ -4442,6 +4507,71 @@ fn check_timing(
     ))
 }
 
+/// A review result belongs to the request accepted at `request`, wherever the
+/// case states it.
+fn correlate_review(
+    definition: &Definition,
+    step: &str,
+    request: &str,
+    value: &Value,
+    outputs: &BTreeMap<String, Value>,
+    read_at: Option<DateTime<Utc>>,
+    path: &str,
+) -> Result<()> {
+    let accepted = outputs
+        .get(request)
+        .and_then(|output| serde_json::from_value::<ReviewRequestAccepted>(output.clone()).ok());
+    let result = serde_json::from_value::<ReviewResult>(value.clone()).ok();
+    let (Some(accepted), Some(result)) = (accepted, result) else {
+        return Err(error(
+            "scenario.wait-event",
+            path,
+            format!("The review result for {step} cannot be matched to the request accepted at {request}."),
+            format!("Give step {request} a success reply that satisfies the submit-review-request output."),
+        ));
+    };
+    if !definition.workflow.review_follows_submission(
+        definition.workflow.answer_step(step),
+        value,
+        outputs,
+    ) {
+        return Err(error(
+            "scenario.wait-event",
+            format!("{path}/completedAt"),
+            "The review decision predates the corrected application.",
+            "Use a decision completed at or after the register's submission time for this revision.",
+        ));
+    }
+    if read_at.is_some_and(|at| result.available_until <= at) {
+        return Err(error(
+            "scenario.wait-event",
+            format!("{path}/availableUntil"),
+            format!("The Casework result for step {step} has expired by the time of the read."),
+            "Supply a result retained beyond the read time. An expired result requires attention.",
+        ));
+    }
+    let differs = [
+        ("requestId", result.request_id != accepted.request_id),
+        ("subject", result.subject != accepted.subject),
+        ("policy", result.policy != accepted.policy),
+        (
+            "submissionDigest",
+            result.submission_digest != accepted.submission_digest,
+        ),
+    ]
+    .into_iter()
+    .find_map(|(member, differs)| differs.then_some(member));
+    match differs {
+        Some(member) => Err(error(
+            "scenario.wait-event",
+            format!("{path}/{member}"),
+            format!("The review result for {step} has a different {member} from the one accepted at {request}."),
+            format!("Copy requestId, subject, policy and submissionDigest from the success reply to step {request}."),
+        )),
+        None => Ok(()),
+    }
+}
+
 /// A stated event belongs to the request its wait names. A review result
 /// carries the request identifier, subject, policy and submission digest
 /// the request step accepted, as the producer client requires of every
@@ -4463,57 +4593,7 @@ fn correlate(
                 Some(index) => format!("/waits/{step}/values/{index}"),
                 None => format!("/waits/{step}/value"),
             };
-            let accepted = outputs.get(request).and_then(|output| {
-                serde_json::from_value::<ReviewRequestAccepted>(output.clone()).ok()
-            });
-            let result = serde_json::from_value::<ReviewResult>(value.clone()).ok();
-            let (Some(accepted), Some(result)) = (accepted, result) else {
-                return Err(error(
-                    "scenario.wait-event",
-                    path,
-                    format!("The review result for {step} cannot be matched to the request accepted at {request}."),
-                    format!("Give step {request} a success reply that satisfies the submit-review-request output."),
-                ));
-            };
-            if !definition
-                .workflow
-                .review_follows_submission(step, value, outputs)
-            {
-                return Err(error(
-                    "scenario.wait-event",
-                    format!("{path}/completedAt"),
-                    "The review decision predates the corrected application.",
-                    "Use a decision completed at or after the register's submission time for this revision.",
-                ));
-            }
-            if read_at.is_some_and(|at| result.available_until <= at) {
-                return Err(error(
-                    "scenario.wait-event",
-                    format!("{path}/availableUntil"),
-                    format!("The Casework result for step {step} has expired by the time of the read."),
-                    "Supply a result retained beyond the read time. An expired result requires attention.",
-                ));
-            }
-            let differs = [
-                ("requestId", result.request_id != accepted.request_id),
-                ("subject", result.subject != accepted.subject),
-                ("policy", result.policy != accepted.policy),
-                (
-                    "submissionDigest",
-                    result.submission_digest != accepted.submission_digest,
-                ),
-            ]
-            .into_iter()
-            .find_map(|(member, differs)| differs.then_some(member));
-            match differs {
-                Some(member) => Err(error(
-                    "scenario.wait-event",
-                    format!("{path}/{member}"),
-                    format!("The review result for {step} has a different {member} from the one accepted at {request}."),
-                    format!("Copy requestId, subject, policy and submissionDigest from the success reply to step {request}."),
-                )),
-                None => Ok(()),
-            }
+            correlate_review(definition, step, request, value, outputs, read_at, &path)
         }
         CompletionKind::BregProposal {} => {
             let accepted = outputs
