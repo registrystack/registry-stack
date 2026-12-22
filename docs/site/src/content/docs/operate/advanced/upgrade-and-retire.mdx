@@ -194,6 +194,7 @@ Then use the v0.61.0 tools for each service you run.
    v0.61.0 refuses tokens with this claim when `assertionIssuers` is omitted. Tokens without it need no change.
    In the matching `authentication.oidc.issuers.<id>` entry, map each exchange client to the exact claim values it may present under `assertionIssuers`.
    Use the token's `azp`, or `client_id` when `azp` is absent, as the client key, and keep that client in any `allowedClients` list. Confirm each authority with the issuer's operator before listing it.
+   **This includes Casework task grants.** An agent exchanges Casework's grant assertion for its access token. List the agent's exchange client with Casework's `taskAuthority.issuer` in BReg and Evidence, and in Casework if it receives exchanged tokens. Without the entry, that service answers `401`.
    For Evidence, `assertionIssuers` belongs to the governed bundle. Add it to the deployment target, package again as in step 2 and activate the new bundle. For the others, edit the runtime file.
    v0.60.x accepts the same setting, so you can test it before switching. Once set, exchanges by unlisted clients are refused.
    On the rehearsal copy, send one request with an exchanged token from each client.
@@ -235,6 +236,7 @@ Then use the v0.61.0 tools for each service you run.
     deploy/examples/business-registration/host.mjs, crates/registry-rstack-dev/src/lib.rs,
     crates/registry-session/src/gateway/verify.rs, crates/registry-session/src/store_postgres.rs, crates/registry-cli-docs/catalog.json,
     crates/registry-platform-oidc/src/lib.rs, enforce_assertion_issuer,
+    crates/registry-casework/src/task_grants/native_exchange_tests.rs, approved_casework_tasks_reach_evidence_breg_and_scheduling_through_stock_thunderid,
     crates/registry-platform-config/src/blocks.rs, non_empty_assertion_issuers and PrivateListenerConfig,
     crates/registry-evidence-authoring/src/target_binding.rs, TargetAudit,
     crates/registry-platform-authcommon/src/refusal.rs, TokenAssertionIssuer,
