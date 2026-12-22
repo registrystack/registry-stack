@@ -1292,6 +1292,50 @@ async fn a_file_no_result_names_is_removed_however_the_case_ends() {
 }
 
 #[tokio::test]
+async fn a_case_replaced_by_its_next_version_gives_up_its_file() {
+    let f = Fixture::new().await;
+    let (request, task) = f.held("lot-replaced").await;
+    let file = f.attach("analyst", task, REPORT).await.ok().json()["file"].clone();
+    let mut next = subject("lot-replaced");
+    next["version"] = json!("2");
+    next["digest"] = json!(digest(b"lot-replaced, corrected"));
+    f.send(
+        "requester",
+        "/v1/review-requests",
+        None,
+        json!({
+            "policy": {"id": "seed-tests"},
+            "subject": next,
+            "requesterReference": "lot-replaced",
+            "context": {"mode": "submitted",
+                        "snapshot": {"lot": "lot-0008", "samplingVisit": "visit-3"}}
+        }),
+    )
+    .await
+    .ok();
+    let earlier = f
+        .get(
+            "requester",
+            &format!("/v1/review-requests/{request}/result"),
+        )
+        .await
+        .ok()
+        .json();
+    assert_eq!(earlier["status"], "superseded");
+
+    assert_eq!(f.files().await, (0, 1), "the file waits for its removal");
+    f.get("requester", &result_path(request))
+        .await
+        .refused(404, "request.not-found");
+    f.get("analyst", &content_path(task))
+        .await
+        .refused(404, "request.not-found");
+    assert_eq!(f.service.erase_released_review_files().await.unwrap(), 1);
+    assert_eq!(f.files().await, (0, 0));
+    assert_eq!(f.documents.status(document_id(&file)), "erased");
+}
+
+#[tokio::test]
 async fn an_erased_result_takes_its_file_and_a_waiting_removal_names_no_one() {
     let f = Fixture::new().await;
     let (request, task) = f.held("lot-erased").await;
