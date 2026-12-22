@@ -1090,6 +1090,179 @@ async fn concurrent_writes_cannot_create_cycle_or_exceed_depth() {
     fixture.database.cleanup().await;
 }
 
+/// The backends that wait for a lock `blocker` holds, once there are `count`.
+async fn wait_for_waiters(
+    fixture: &client_http::ClientFixture,
+    blocker: i32,
+    count: usize,
+) -> Vec<i32> {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let waiters = fixture
+            .database
+            .admin
+            .query(
+                "SELECT pid FROM pg_catalog.pg_stat_activity
+                 WHERE datname = current_database()
+                   AND $1 = ANY(pg_catalog.pg_blocking_pids(pid))",
+                &[&blocker],
+            )
+            .await
+            .unwrap();
+        if waiters.len() >= count {
+            return waiters.iter().map(|row| row.get(0)).collect();
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "{} of {count} requests waited for backend {blocker}",
+            waiters.len()
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+async fn stored_parent(router: &mut axum::Router, unit: &str) -> Value {
+    let read = send(
+        router,
+        Method::GET,
+        &format!("/v1/records/org-units/{unit}"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(read.status, StatusCode::OK, "{}", read.body);
+    read.body["data"]["domainData"]["parentUnit"].clone()
+}
+
+/// An Action locks its units before the tree. A direct move locks the tree
+/// before its unit. PostgreSQL stops one of the two when each holds what the
+/// other needs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_action_and_a_direct_move_that_deadlock_lose_no_move_and_write_none_twice() {
+    let (fixture, mut router) = start_fixture(4).await;
+    let (top, _) = create_unit(&mut router, "Top", None).await;
+
+    for action_first in [false, true] {
+        // An Action locks its units in id order, so it takes `parent` first.
+        let mut pair = [
+            create_unit(&mut router, "One", None).await.0,
+            create_unit(&mut router, "Two", None).await.0,
+        ];
+        pair.sort();
+        let [parent, child] = pair;
+        let etag = unit_etag(&mut router, &parent).await;
+        let conditions = send(
+            &mut router,
+            Method::POST,
+            "/v1/actions/move-org-unit/target-conditions",
+            None,
+            Some(json!({"input": {"target": child}})),
+        )
+        .await;
+        assert_eq!(conditions.status, StatusCode::OK, "{}", conditions.body);
+        let action = {
+            let mut router = router.clone();
+            let body = json!({
+                "input": {"target": child, "parentUnit": parent},
+                "preconditions": conditions.body["preconditions"]
+            });
+            async move {
+                send(
+                    &mut router,
+                    Method::POST,
+                    "/v1/actions/move-org-unit",
+                    None,
+                    Some(body),
+                )
+                .await
+            }
+        };
+        let direct = {
+            let mut router = router.clone();
+            let (parent, etag, top) = (parent.clone(), etag.clone(), top.clone());
+            async move { patch_parent(&mut router, &parent, &etag, Some(&top)).await }
+        };
+
+        let (held, connection) = fixture.database.connect_admin().await;
+        held.batch_execute("BEGIN").await.unwrap();
+        let pid: i32 = held
+            .query_one("SELECT pg_backend_pid()", &[])
+            .await
+            .unwrap()
+            .get(0);
+        let (action, direct) = if action_first {
+            // The Action holds `parent` and waits for `child`. The direct move
+            // holds the tree and waits for `parent`.
+            held.query_one(
+                &format!(
+                    "SELECT 1 FROM registry_data.\"{}\"
+                     WHERE record_id = $1::text::uuid FOR UPDATE",
+                    fixture.registry.entities()["org-unit"].physical_table
+                ),
+                &[&child],
+            )
+            .await
+            .unwrap();
+            let action = tokio::spawn(action);
+            let holder = wait_for_waiters(&fixture, pid, 1).await[0];
+            let direct = tokio::spawn(direct);
+            wait_for_waiters(&fixture, holder, 1).await;
+            (action, direct)
+        } else {
+            // Both wait for the tree, and the direct move is first in line.
+            held.query_one(
+                "SELECT pg_advisory_xact_lock(hashtext('breg-hierarchy'), hashtext('org-unit'))",
+                &[],
+            )
+            .await
+            .unwrap();
+            let direct = tokio::spawn(direct);
+            wait_for_waiters(&fixture, pid, 1).await;
+            let action = tokio::spawn(action);
+            wait_for_waiters(&fixture, pid, 2).await;
+            (action, direct)
+        };
+        held.batch_execute("COMMIT").await.unwrap();
+        connection.abort();
+
+        let limit = Duration::from_secs(10);
+        let action = tokio::time::timeout(limit, action).await.unwrap().unwrap();
+        let direct = tokio::time::timeout(limit, direct).await.unwrap().unwrap();
+        // The service sends a stopped Action again by itself.
+        assert_eq!(action.status, StatusCode::OK, "{}", action.body);
+        // PostgreSQL chooses which one it stops. A stopped direct move wrote
+        // nothing, and the same request succeeds when the caller repeats it.
+        if direct.status != StatusCode::OK {
+            assert_eq!(
+                direct.status,
+                StatusCode::SERVICE_UNAVAILABLE,
+                "{}",
+                direct.body
+            );
+            assert_eq!(direct.body["code"], "service.unavailable");
+            assert_eq!(unit_etag(&mut router, &parent).await, etag);
+            let repeated = patch_parent(&mut router, &parent, &etag, Some(&top)).await;
+            assert_eq!(repeated.status, StatusCode::OK, "{}", repeated.body);
+        }
+        assert_eq!(stored_parent(&mut router, &child).await, parent);
+        assert_eq!(stored_parent(&mut router, &parent).await, top);
+        let revisions: i64 = fixture
+            .database
+            .admin
+            .query_one(
+                "SELECT count(*) FROM registry_internal.registry_revisions
+                 WHERE entity_id = 'org-unit' AND record_id::text = ANY($1)",
+                &[&vec![parent, child]],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(revisions, 4, "each unit is created once and moved once");
+    }
+
+    fixture.finish().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn move_above_closure_row_limit_is_refused_and_changes_nothing() {
     let (fixture, mut router) = start_fixture(4).await;

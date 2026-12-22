@@ -15,6 +15,7 @@
 //!   non-null) and after (never cleared to null).
 //! - Generality: cooperative with member groups alongside organisational
 //!   units.
+//! - Writes in flight while an assignment ends or a unit moves.
 //! - Plan-shape checks at 1,000,000 rows for low-node, high-node, and root
 //!   callers using the repeated `uuid[]` parameter.
 
@@ -29,6 +30,7 @@ mod postgres_harness;
 mod client_http;
 
 use std::collections::BTreeSet;
+use std::time::Duration;
 
 use axum::body::{to_bytes, Body};
 use axum::http::{Method, Request, StatusCode};
@@ -42,6 +44,8 @@ use registry_breg::evidence_source::{
 };
 use registry_breg::{CompiledRegistry, DiagnosticSeverity};
 use serde_json::{json, Value};
+use tokio::task::JoinHandle;
+use tokio_postgres::Client;
 use tower::Service;
 use uuid::Uuid;
 
@@ -3685,6 +3689,637 @@ async fn list_filter_selects_records_under_a_unit_inside_the_callers_own_reach()
             "{expression}: {}",
             reply.body
         );
+    }
+
+    fixture.finish().await;
+}
+
+/// A write that only has to be sent, so nothing but the write itself meets
+/// what a test holds open.
+struct Prepared {
+    claims: VerifiedRequestClaims,
+    profile: &'static str,
+    method: Method,
+    path: String,
+    etag: String,
+    body: Value,
+}
+
+impl Prepared {
+    fn send(self, router: &axum::Router) -> JoinHandle<Reply> {
+        let mut router = router.clone();
+        tokio::spawn(async move {
+            call_api(
+                &mut router,
+                self.claims,
+                self.profile,
+                self.method,
+                &self.path,
+                Some(&self.etag),
+                Some(self.body),
+            )
+            .await
+        })
+    }
+}
+
+async fn answer(request: JoinHandle<Reply>) -> Reply {
+    tokio::time::timeout(Duration::from_secs(10), request)
+        .await
+        .expect("the request is answered in time")
+        .expect("the request task completes")
+}
+
+async fn prepare_patch(
+    router: &mut axum::Router,
+    claims: &VerifiedRequestClaims,
+    profile: &'static str,
+    record: &str,
+    field: &str,
+    value: Value,
+) -> Prepared {
+    let path = format!("/v1/records/{record}");
+    let read = call_api(
+        router,
+        claims.clone(),
+        profile,
+        Method::GET,
+        &path,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(read.status, StatusCode::OK, "{}", read.body);
+    Prepared {
+        claims: claims.clone(),
+        profile,
+        method: Method::PATCH,
+        path,
+        etag: read.etag.expect("etag"),
+        body: json!([{"op": "replace", "path": format!("/data/{field}"), "value": value}]),
+    }
+}
+
+/// The two ways alice changes the origin unit of a dual case.
+#[derive(Clone, Copy, Debug)]
+enum Via {
+    Direct,
+    Apply,
+}
+
+async fn prepare_origin_change(
+    router: &mut axum::Router,
+    via: Via,
+    dual: &str,
+    origin: &str,
+) -> Prepared {
+    if matches!(via, Via::Direct) {
+        return prepare_patch(
+            router,
+            &claims_for("alice", "dual:write"),
+            "dual-editor",
+            &format!("dual-cases/{dual}"),
+            "originUnit",
+            json!(origin),
+        )
+        .await;
+    }
+    let alice = claims_for("alice", "dual:move");
+    let started = call_api(
+        router,
+        alice.clone(),
+        "dual-mover",
+        Method::POST,
+        "/v1/actions/move-dual-case/proposals",
+        None,
+        Some(json!({"input": {"dual": dual, "targetOrigin": origin}})),
+    )
+    .await;
+    assert_eq!(started.status, StatusCode::CREATED, "{}", started.body);
+    let id = started.body["id"].as_str().expect("proposal id");
+    let submitted = call_api(
+        router,
+        alice.clone(),
+        "dual-mover",
+        Method::POST,
+        &format!("/v1/proposals/{id}/submit"),
+        started.etag.as_deref(),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(submitted.status, StatusCode::OK, "{}", submitted.body);
+    Prepared {
+        claims: alice,
+        profile: "dual-mover",
+        method: Method::POST,
+        path: format!("/v1/proposals/{id}/apply"),
+        etag: submitted.etag.expect("etag"),
+        body: json!({
+            "submissionVersion": submitted.body["submissionVersion"],
+            "effectDigest": submitted.body["effectDigest"]
+        }),
+    }
+}
+
+/// A transaction a test holds open on its own connection.
+struct Held {
+    client: Client,
+    connection: JoinHandle<()>,
+    pid: i32,
+}
+
+impl Held {
+    async fn open(fixture: &client_http::ClientFixture) -> Self {
+        let (client, connection) = fixture.database.connect_admin().await;
+        client.batch_execute("BEGIN").await.unwrap();
+        let pid = client
+            .query_one("SELECT pg_backend_pid()", &[])
+            .await
+            .unwrap()
+            .get(0);
+        Self {
+            client,
+            connection,
+            pid,
+        }
+    }
+
+    async fn end(self, statement: &str) {
+        self.client.batch_execute(statement).await.unwrap();
+        self.connection.abort();
+    }
+}
+
+/// The backend that waits for a lock `blocker` holds.
+async fn wait_for_waiter(fixture: &client_http::ClientFixture, blocker: i32) -> i32 {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let waiter = fixture
+            .database
+            .admin
+            .query_opt(
+                "SELECT pid FROM pg_catalog.pg_stat_activity
+                 WHERE datname = current_database()
+                   AND $1 = ANY(pg_catalog.pg_blocking_pids(pid))
+                 LIMIT 1",
+                &[&blocker],
+            )
+            .await
+            .unwrap();
+        if let Some(waiter) = waiter {
+            return waiter.get(0);
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "no request waited for backend {blocker}"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+fn table<'a>(fixture: &'a client_http::ClientFixture, entity: &str) -> &'a str {
+    &fixture.registry.entities()[entity].physical_table
+}
+
+fn column<'a>(fixture: &'a client_http::ClientFixture, entity: &str, field: &str) -> &'a str {
+    &fixture.registry.entities()[entity].fields[field].physical_name
+}
+
+async fn set_parent(
+    client: &Client,
+    fixture: &client_http::ClientFixture,
+    unit: &str,
+    parent: &str,
+) {
+    let moved = client
+        .execute(
+            &format!(
+                "UPDATE registry_data.\"{}\" SET \"{}\" = $2::text::uuid
+                 WHERE record_id = $1::text::uuid",
+                table(fixture, "org-unit"),
+                column(fixture, "org-unit", "parent-unit")
+            ),
+            &[&unit, &parent],
+        )
+        .await
+        .unwrap();
+    assert_eq!(moved, 1);
+}
+
+async fn set_assignment_active(
+    client: &Client,
+    fixture: &client_http::ClientFixture,
+    subject: &str,
+    active: bool,
+) {
+    let changed = client
+        .execute(
+            &format!(
+                "UPDATE registry_data.\"{}\" SET \"{}\" = $2 WHERE \"{}\" = $1",
+                table(fixture, "unit-assignment"),
+                column(fixture, "unit-assignment", "active"),
+                column(fixture, "unit-assignment", "subject")
+            ),
+            &[&subject, &active],
+        )
+        .await
+        .unwrap();
+    assert_eq!(changed, 1);
+}
+
+async fn lock_record(
+    client: &Client,
+    fixture: &client_http::ClientFixture,
+    entity: &str,
+    record: &str,
+) {
+    client
+        .query_one(
+            &format!(
+                "SELECT 1 FROM registry_data.\"{}\" WHERE record_id = $1::text::uuid FOR UPDATE",
+                table(fixture, entity)
+            ),
+            &[&record],
+        )
+        .await
+        .unwrap();
+}
+
+/// Every write takes the history head after its last Record statement. Holding
+/// the head stops a write that has all its Record locks and no commit yet.
+async fn lock_history_head(client: &Client) {
+    client
+        .query_one(
+            "SELECT 1 FROM registry_internal.registry_commit_head WHERE singleton FOR UPDATE",
+            &[],
+        )
+        .await
+        .unwrap();
+}
+
+/// The whole stored row of a Record, and how many revisions it has.
+async fn stored(fixture: &client_http::ClientFixture, entity: &str, record: &str) -> (Value, i64) {
+    let row = fixture
+        .database
+        .admin
+        .query_one(
+            &format!(
+                "SELECT to_jsonb(stored)::text,
+                        (SELECT count(*) FROM registry_internal.registry_revisions AS revision
+                          WHERE revision.entity_id = $2::text
+                            AND revision.record_id = stored.record_id)
+                 FROM registry_data.\"{}\" AS stored
+                 WHERE stored.record_id = $1::text::uuid",
+                table(fixture, entity)
+            ),
+            &[&record, &entity],
+        )
+        .await
+        .unwrap();
+    let data = serde_json::from_str(row.get(0)).expect("the row is JSON");
+    (data, row.get(1))
+}
+
+#[tokio::test]
+async fn a_write_waits_for_its_ending_assignment_and_is_refused_once_that_commits() {
+    let registry = compile_value(move_project());
+    let admin = claims_for("admin-user", "org:admin");
+    let fixture =
+        client_http::ClientFixture::start_with_pool(registry, admin.clone(), 4, |m| m).await;
+    let mut router = registry_breg::api::router(fixture.service());
+    let units = seed_units(&mut router, &admin).await;
+
+    for via in [Via::Direct, Via::Apply] {
+        for (end, status) in [
+            ("ROLLBACK", StatusCode::OK),
+            ("COMMIT", StatusCode::PRECONDITION_FAILED),
+        ] {
+            let dual = create_dual(&mut router, &admin, &units.a, &units.a).await;
+            let write = prepare_origin_change(&mut router, via, &dual, &units.a1).await;
+            let before = stored(&fixture, "dual-case", &dual).await;
+
+            let held = Held::open(&fixture).await;
+            set_assignment_active(&held.client, &fixture, "alice", false).await;
+            let write = write.send(&router);
+            wait_for_waiter(&fixture, held.pid).await;
+            held.end(end).await;
+
+            let reply = answer(write).await;
+            assert_eq!(reply.status, status, "{via:?} {end}: {}", reply.body);
+            let after = stored(&fixture, "dual-case", &dual).await;
+            if status == StatusCode::OK {
+                let origin = column(&fixture, "dual-case", "origin-unit");
+                assert_eq!(after.0[origin], units.a1, "{via:?}");
+                assert_eq!(after.1, before.1 + 1, "{via:?}");
+            } else {
+                assert_eq!(reply.body["code"], "precondition.failed", "{via:?}");
+                assert_eq!(after, before, "{via:?}");
+            }
+        }
+        set_assignment_active(&fixture.database.admin, &fixture, "alice", true).await;
+    }
+
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn an_assignment_ends_only_after_the_write_it_admitted() {
+    let registry = compile_value(move_project());
+    let admin = claims_for("admin-user", "org:admin");
+    let fixture =
+        client_http::ClientFixture::start_with_pool(registry, admin.clone(), 4, |m| m).await;
+    let mut router = registry_breg::api::router(fixture.service());
+    let units = seed_units(&mut router, &admin).await;
+    let assignment: String = fixture
+        .database
+        .admin
+        .query_one(
+            &format!(
+                "SELECT record_id::text FROM registry_data.\"{}\" WHERE \"{}\" = 'alice'",
+                table(&fixture, "unit-assignment"),
+                column(&fixture, "unit-assignment", "subject")
+            ),
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+
+    for via in [Via::Direct, Via::Apply] {
+        let dual = create_dual(&mut router, &admin, &units.a, &units.a).await;
+        let write = prepare_origin_change(&mut router, via, &dual, &units.a1).await;
+        let ending = prepare_patch(
+            &mut router,
+            &admin,
+            "org-admin",
+            &format!("unit-assignments/{assignment}"),
+            "active",
+            json!(false),
+        )
+        .await;
+
+        let held = Held::open(&fixture).await;
+        lock_history_head(&held.client).await;
+        let write = write.send(&router);
+        let writer = wait_for_waiter(&fixture, held.pid).await;
+        let ending = ending.send(&router);
+        wait_for_waiter(&fixture, writer).await;
+        held.end("COMMIT").await;
+
+        let written = answer(write).await;
+        assert_eq!(written.status, StatusCode::OK, "{via:?}: {}", written.body);
+        let ended = answer(ending).await;
+        assert_eq!(ended.status, StatusCode::OK, "{via:?}: {}", ended.body);
+        let (row, revisions) = stored(&fixture, "dual-case", &dual).await;
+        assert_eq!(
+            row[column(&fixture, "dual-case", "origin-unit")],
+            units.a1,
+            "{via:?}"
+        );
+        assert_eq!(revisions, 2, "{via:?}");
+        set_assignment_active(&fixture.database.admin, &fixture, "alice", true).await;
+    }
+
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn a_write_is_decided_before_a_concurrent_move_or_refused_after_it() {
+    let registry = compile_value(move_project());
+    let admin = claims_for("admin-user", "org:admin");
+    let fixture =
+        client_http::ClientFixture::start_with_pool(registry, admin.clone(), 4, |m| m).await;
+    let mut router = registry_breg::api::router(fixture.service());
+    let units = seed_units(&mut router, &admin).await;
+    let origin = column(&fixture, "dual-case", "origin-unit");
+
+    for via in [Via::Direct, Via::Apply] {
+        // A write that finishes while the move is open comes before it.
+        let dual = create_dual(&mut router, &admin, &units.a1, &units.a1).await;
+        let write = prepare_origin_change(&mut router, via, &dual, &units.a).await;
+        let held = Held::open(&fixture).await;
+        set_parent(&held.client, &fixture, &units.a1, &units.b).await;
+        let reply = answer(write.send(&router)).await;
+        held.end("COMMIT").await;
+        assert_eq!(reply.status, StatusCode::OK, "{via:?}: {}", reply.body);
+        let (row, revisions) = stored(&fixture, "dual-case", &dual).await;
+        assert_eq!(row[origin], units.a, "{via:?}");
+        assert_eq!(revisions, 2, "{via:?}");
+        set_parent(&fixture.database.admin, &fixture, &units.a1, &units.a).await;
+
+        // The move commits after the assignment admitted the write and before
+        // the write reaches the row. It takes away the unit of the Record
+        // itself, or only the unit the write names.
+        for (case, from, to, status, code) in [
+            (
+                "stored unit",
+                &units.a1,
+                &units.a,
+                StatusCode::PRECONDITION_FAILED,
+                "precondition.failed",
+            ),
+            (
+                "named unit",
+                &units.a,
+                &units.a1,
+                StatusCode::FORBIDDEN,
+                "write.outside-boundary",
+            ),
+        ] {
+            let dual = create_dual(&mut router, &admin, from, from).await;
+            let write = prepare_origin_change(&mut router, via, &dual, to).await;
+            let before = stored(&fixture, "dual-case", &dual).await;
+
+            let held = Held::open(&fixture).await;
+            lock_record(&held.client, &fixture, "dual-case", &dual).await;
+            set_parent(&held.client, &fixture, &units.a1, &units.b).await;
+            let write = write.send(&router);
+            wait_for_waiter(&fixture, held.pid).await;
+            held.end("COMMIT").await;
+
+            let reply = answer(write).await;
+            assert_eq!(reply.status, status, "{via:?} {case}: {}", reply.body);
+            assert_eq!(reply.body["code"], code, "{via:?} {case}");
+            assert_eq!(
+                stored(&fixture, "dual-case", &dual).await,
+                before,
+                "{via:?} {case}"
+            );
+            set_parent(&fixture.database.admin, &fixture, &units.a1, &units.a).await;
+        }
+    }
+
+    fixture.finish().await;
+}
+
+async fn create_case(
+    router: &mut axum::Router,
+    admin: &VerifiedRequestClaims,
+    code: &str,
+    unit: &str,
+) -> String {
+    create_record(
+        router,
+        admin.clone(),
+        "org-admin",
+        "cases",
+        json!({
+            "code": code, "title": code, "caseUnit": unit,
+            "recordedOn": "2026-01-15", "active": true
+        }),
+    )
+    .await
+    .0
+}
+
+#[tokio::test]
+async fn a_write_that_waited_for_a_move_is_refused_when_the_unit_it_names_left() {
+    let registry = compile_value(org_within_project());
+    let admin = claims_for("admin-user", "org:admin");
+    let fixture =
+        client_http::ClientFixture::start_with_pool(registry, admin.clone(), 4, |m| m).await;
+    let mut router = registry_breg::api::router(fixture.service());
+    let units = seed_units(&mut router, &admin).await;
+    let case = create_case(&mut router, &admin, "waiting", &units.a).await;
+    let write = prepare_patch(
+        &mut router,
+        &claims_for("alice", "case:write"),
+        "case-editor",
+        &format!("cases/{case}"),
+        "caseUnit",
+        json!(units.a1),
+    )
+    .await;
+    let moving = prepare_patch(
+        &mut router,
+        &admin,
+        "org-admin",
+        &format!("org-units/{}", units.a1),
+        "parentUnit",
+        json!(units.b),
+    )
+    .await;
+    let before = stored(&fixture, "case-record", &case).await;
+
+    let held = Held::open(&fixture).await;
+    lock_history_head(&held.client).await;
+    let moving = moving.send(&router);
+    let mover = wait_for_waiter(&fixture, held.pid).await;
+    let write = write.send(&router);
+    wait_for_waiter(&fixture, mover).await;
+    held.end("COMMIT").await;
+
+    let moved = answer(moving).await;
+    assert_eq!(moved.status, StatusCode::OK, "{}", moved.body);
+    let refused = answer(write).await;
+    assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.body);
+    assert_eq!(refused.body["code"], "mutation.conflict");
+    assert_eq!(stored(&fixture, "case-record", &case).await, before);
+
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn a_move_and_a_write_naming_the_unit_finish_whichever_locks_it_first() {
+    let registry = compile_value(org_within_project());
+    let admin = claims_for("admin-user", "org:admin");
+    let fixture =
+        client_http::ClientFixture::start_with_pool(registry, admin.clone(), 4, |m| m).await;
+    let mut router = registry_breg::api::router(fixture.service());
+    let units = seed_units(&mut router, &admin).await;
+    // Carol holds the root, so neither parent takes a unit out of her reach.
+    let carol = claims_for("carol", "case:write");
+
+    for move_first in [true, false] {
+        let case = create_case(
+            &mut router,
+            &admin,
+            &format!("move-first-{move_first}"),
+            &units.a,
+        )
+        .await;
+        let assignment = create_record(
+            &mut router,
+            admin.clone(),
+            "org-admin",
+            "unit-assignments",
+            json!({"unit": units.a, "subject": format!("clerk-{move_first}"), "active": true}),
+        )
+        .await
+        .0;
+        for (entity, field, record, claims, profile, path, api_name, parent) in [
+            (
+                "case-record",
+                "case-unit",
+                &case,
+                &carol,
+                "case-editor",
+                "cases",
+                "caseUnit",
+                &units.b,
+            ),
+            (
+                "unit-assignment",
+                "unit",
+                &assignment,
+                &admin,
+                "org-admin",
+                "unit-assignments",
+                "unit",
+                &units.a,
+            ),
+        ] {
+            let write = prepare_patch(
+                &mut router,
+                claims,
+                profile,
+                &format!("{path}/{record}"),
+                api_name,
+                json!(units.a1),
+            )
+            .await;
+            let moving = prepare_patch(
+                &mut router,
+                &admin,
+                "org-admin",
+                &format!("org-units/{}", units.a1),
+                "parentUnit",
+                json!(parent),
+            )
+            .await;
+            let (first, second) = if move_first {
+                (moving, write)
+            } else {
+                (write, moving)
+            };
+
+            let held = Held::open(&fixture).await;
+            lock_history_head(&held.client).await;
+            let first = first.send(&router);
+            let holder = wait_for_waiter(&fixture, held.pid).await;
+            let second = second.send(&router);
+            wait_for_waiter(&fixture, holder).await;
+            held.end("COMMIT").await;
+
+            for request in [first, second] {
+                let reply = answer(request).await;
+                assert_eq!(
+                    reply.status,
+                    StatusCode::OK,
+                    "{entity}, move first {move_first}: {}",
+                    reply.body
+                );
+            }
+            let (row, revisions) = stored(&fixture, entity, record).await;
+            assert_eq!(row[column(&fixture, entity, field)], units.a1, "{entity}");
+            assert_eq!(revisions, 2, "{entity}");
+            let (unit, _) = stored(&fixture, "org-unit", &units.a1).await;
+            assert_eq!(
+                unit[column(&fixture, "org-unit", "parent-unit")],
+                *parent,
+                "{entity}"
+            );
+        }
     }
 
     fixture.finish().await;
