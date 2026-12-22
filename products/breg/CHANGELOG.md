@@ -145,6 +145,7 @@
   (`blockedDetail: evidence-changed`).
 - Activation blocks a submission whose guards this release no longer checks as
   they were checked at Submit (`blockedDetail: evaluation-contract-retired`).
+  That is every submission from v0.60.x or earlier.
 - `bregctl review-recovery cancel-proposal` also cancels a draft or an
   unblocked submission once no access profile can start its Action, so an
   abandoned draft no longer keeps you from removing the Action. It needs an
@@ -226,8 +227,9 @@
   answers `410 proposal.evaluation-contract-retired`. Apply or cancel every
   submitted Proposal before you upgrade. After you pause callers, confirm
   with the v0.60.x `bregctl proposal-retention list` that no entry has
-  `current: true` and `proposalState: submitted`. One that is left stays
-  readable and can still be cancelled.
+  `current: true` and `proposalState: submitted`. Activation blocks one that
+  is left, once you accept the count. It stays readable, and its owner can
+  rebase or cancel it.
 - BREAKING: `commitGuards` in `bregctl explain actions` and `explain
   proposals` carries the condition on each target as one `when` predicate,
   with the types of its fields in `fieldTypes`. The members `field`, `equals`,

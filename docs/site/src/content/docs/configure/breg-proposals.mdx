@@ -271,12 +271,13 @@ Even when the table allows the Action to continue, BReg checks each submission.
   A change blocks a required Review that still has no result (`review-context-changed`).
   `plan` counts these blocks without an `openWork` statement.
   Once a result exists, this change stops BReg serving that review context but does not block the submission.
-  BReg cannot make this comparison for submissions from v0.60.0 or earlier because they recorded no revision.
+  Submissions from v0.60.x or earlier recorded no revision, and their retired guard evaluation blocks them anyway.
 - **Evidence inputs.** Older submissions did not record which inputs their commit Evidence rules compare as timestamps.
   Removing an input those rules read or changing its type blocks the submission regardless of `openWork` (`evidence-input-changed`).
 - **Evidence contract.** A carried submission keeps its Evidence rule and asks under the configuration revision the candidate names.
   It blocks when the candidate no longer names the capability, or when its contract asks something else or no longer answers an output the rule reads as before (`evidence-changed`).
 - **Guard evaluation.** This release must still check guards as they were checked at Submit (`evaluation-contract-retired`).
+  v0.61.0 blocks every submission from v0.60.x or earlier for this reason.
 - **Frozen changes.** A field the submission writes has disappeared or changed contract (`field-changed`), or the Record type has changed shape (`shape-changed`).
   Adding an index alone does not change the shape.
   A file in a Proposal slot also blocks the submission if the rules for promoting it to Record slots change (`promotion-changed`).
