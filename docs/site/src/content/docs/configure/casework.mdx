@@ -655,7 +655,8 @@ Configure `inbox` in `casework.yaml` to bound candidate scans and live source re
 
 Ordinary list, next-task, and holdings reads reserve at least one source read for continuation
 anchor validation and refuse budget exhaustion with `review.query-too-broad` (no partial pages,
-live-reference filtering still runs a bounded global scan). The
+live-reference filtering still runs a bounded global scan). Reviews no list can show, because their
+context provider changed, do not count toward `maximumCandidateScan`. The
 [supervisory list](../../reference/apis/registry-casework/#filter-supervisory-tasks) can return a
 short `budget-exhausted` page: pass `state=open` and follow `nextCursor` unchanged.
 

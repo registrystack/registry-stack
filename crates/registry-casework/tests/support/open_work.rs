@@ -1347,6 +1347,102 @@ async fn a_review_whose_provider_changed_is_named_to_the_operator_only() {
     );
 }
 
+/// No list can show such a review, so it must not use up what one request may
+/// examine either: the work behind it stays within reach.
+#[tokio::test]
+async fn reviews_no_list_can_show_leave_the_work_behind_them_in_reach() {
+    let fixture = fixture().await;
+    let mut before = project("1");
+    current_source(&mut before);
+    for subject in ["hidden-1", "hidden-2", "hidden-3"] {
+        open_from_registry(&fixture, &before, subject).await;
+    }
+    let mut after = before.clone();
+    after.context_providers[0].deployment_ref = "another-registry".into();
+    after.inbox.default_page_size = 2;
+    after.inbox.maximum_candidate_scan = 2;
+    after.inbox.maximum_source_reads = 2;
+    let mut healthy = Vec::new();
+    for subject in ["healthy-1", "healthy-2"] {
+        let request_id = open_from_registry(&fixture, &after, subject).await;
+        healthy.push(task_id(&fixture, request_id, 0).await);
+    }
+    let service = CaseworkService::new(
+        fixture.store.clone(),
+        after,
+        [registry(&fixture) as Arc<dyn ReviewContextProvider>],
+    )
+    .unwrap();
+    let ids = |page: &ReviewTaskPage| {
+        page.items
+            .iter()
+            .map(|task| task.task_id)
+            .collect::<Vec<_>>()
+    };
+
+    let next = service
+        .next_review_task(
+            &fixture.reviewer_a,
+            Some("staff"),
+            "token",
+            ReviewStaffingQuery::default(),
+        )
+        .await
+        .expect("the next task")
+        .expect("a task is waiting");
+    assert_eq!(next.task_id, healthy[0]);
+
+    for sort in [ReviewTaskSort::Due, ReviewTaskSort::Reference] {
+        let mut cursor = None;
+        for (position, expected) in healthy.iter().enumerate() {
+            let page = service
+                .review_staffing_tasks(
+                    &fixture.reviewer_a,
+                    Some("staff"),
+                    "token",
+                    ReviewStaffingQuery {
+                        sort,
+                        limit: Some(1),
+                        cursor,
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap_or_else(|error| panic!("{sort:?} page {position}: {error}"));
+            assert_eq!(ids(&page), [*expected], "{sort:?} page {position}");
+            cursor = page.next_cursor;
+            assert_eq!(cursor.is_some(), position == 0, "{sort:?} page {position}");
+        }
+    }
+
+    let listed = service
+        .review_tasks(&fixture.reviewer_a, Some("staff"), "token", None, None, 2)
+        .await
+        .expect("the reviewer page");
+    assert_eq!(ids(&listed), healthy);
+    let supervised = service
+        .supervisory_review_tasks(
+            &fixture.supervisor,
+            Some("staff"),
+            "token",
+            None,
+            None,
+            None,
+            2,
+        )
+        .await
+        .expect("the supervisory page");
+    assert_eq!(
+        supervised
+            .items
+            .iter()
+            .map(|task| task.task_id)
+            .collect::<Vec<_>>(),
+        healthy,
+        "{supervised:?}"
+    );
+}
+
 #[tokio::test]
 async fn an_unrelated_producers_profile_is_no_human_claim() {
     let fixture = fixture().await;

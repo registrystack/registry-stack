@@ -272,7 +272,9 @@ impl CaseworkService {
                 let record = records
                     .get(&task.request_id)
                     .ok_or(ReviewRuntimeError::Corrupt)?;
-                if pass_over_blocked && !record.block_reasons(&configuration).is_empty() {
+                if self.source_unreadable(record)
+                    || (pass_over_blocked && !record.block_reasons(&configuration).is_empty())
+                {
                     read_ahead = true;
                 } else {
                     candidates.push(task);
