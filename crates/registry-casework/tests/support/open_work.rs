@@ -873,6 +873,38 @@ async fn an_operator_cancel_decides_on_the_review_as_it_is_once_locked() {
     );
 }
 
+/// Reviews with the same reasons can come from separate groups of the count,
+/// here because they wait at different stages. The report still names the
+/// oldest of them all first.
+#[tokio::test]
+async fn blocked_reviews_are_named_oldest_first_across_stages() {
+    let fixture = fixture().await;
+    let mut expected = Vec::new();
+    for (minute, stage) in [(0_i64, 0_i32), (1, 1), (2, 0)] {
+        let subject = format!("interleaved-{minute}");
+        let request_id = open(&fixture, &fixture.service_v1, &subject).await;
+        fixture
+            .database
+            .execute(
+                "UPDATE casework_review_requests
+                    SET created_at=TIMESTAMPTZ '2026-01-01 00:00:00Z'+($2::bigint * interval '1 minute'),
+                        active_stage_index=$3
+                  WHERE request_id=$1",
+                &[&request_id, &minute, &stage],
+            )
+            .await
+            .unwrap();
+        expected.push(request_id);
+    }
+    let mut moved = project("1");
+    moved.trusted_producers[0].subject = "replacement-service".into();
+    let planned = plan(&fixture, &moved, &[]).await;
+    let [group] = open_work(&planned).reviews.blocked_by.as_slice() else {
+        panic!("one group: {planned:?}");
+    };
+    assert_eq!(group.request_ids, expected);
+}
+
 /// What a package change does to open reviews, one change at a time.
 #[tokio::test]
 async fn only_what_an_open_review_still_needs_blocks_it() {

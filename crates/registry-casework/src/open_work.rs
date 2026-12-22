@@ -758,6 +758,13 @@ fn count(value: i64) -> Result<u64, StoreError> {
     u64::try_from(value).map_err(|_| StoreError::Corrupt)
 }
 
+/// Blocked reviews with the same policy and reasons, and when the oldest of
+/// each counted row were received.
+struct GroupedReviews {
+    reviews: BlockedReviews,
+    oldest: Vec<(DateTime<Utc>, Uuid)>,
+}
+
 async fn open_reviews(
     transaction: &tokio_postgres::Transaction<'_>,
     configuration: &CurrentConfiguration<'_>,
@@ -769,7 +776,8 @@ async fn open_reviews(
                         source_namespace,active_stage_index,
                         initiator_issuer IS NOT NULL AND initiator_subject IS NOT NULL,
                         count(*),min(created_at),
-                        (array_agg(request_id ORDER BY created_at,request_id))[1:{REPORTED_IDS}]
+                        (array_agg(request_id ORDER BY created_at,request_id))[1:{REPORTED_IDS}],
+                        (array_agg(created_at ORDER BY created_at,request_id))[1:{REPORTED_IDS}]
                    FROM casework_review_requests
                   WHERE lifecycle='reviewing'
                   GROUP BY 1,2,3,4,5,6,7,8
@@ -779,7 +787,7 @@ async fn open_reviews(
         )
         .await?;
     let mut report = OpenReviews::default();
-    let mut blocked: BTreeMap<(String, String, BTreeSet<BlockReason>), BlockedReviews> =
+    let mut blocked: BTreeMap<(String, String, BTreeSet<BlockReason>), GroupedReviews> =
         BTreeMap::new();
     let mut stalled: BTreeMap<(String, String, String), u64> = BTreeMap::new();
     for row in rows {
@@ -807,6 +815,7 @@ async fn open_reviews(
         let reviews = count(row.get(8))?;
         let oldest_at: DateTime<Utc> = row.get(9);
         let request_ids: Vec<Uuid> = row.get(10);
+        let created_at: Vec<DateTime<Utc>> = row.get(11);
         let PolicyBinding { id, version, .. } = &policy.binding;
         let reasons = configuration.block_reasons(&review);
         if reasons.is_empty() {
@@ -820,25 +829,33 @@ async fn open_reviews(
         }
         report.blocked += reviews;
         report.oldest_blocked_at = report.oldest_blocked_at.or(Some(oldest_at));
-        // Rows come oldest first, so a group keeps its first row's age and
-        // its earliest ids.
+        // Rows come by their oldest review, so a group keeps its first row's
+        // age. The reviews behind it can be of any age.
         let group = blocked
             .entry((id.clone(), version.clone(), reasons.clone()))
-            .or_insert_with(|| BlockedReviews {
-                policy: id.clone(),
-                version: version.clone(),
-                reviews: 0,
-                oldest_at,
-                reasons: reasons.iter().map(BlockReason::message).collect(),
-                exit: review_exit(&reasons),
-                request_ids: Vec::new(),
-                missing_binding: missing_bindings(&reasons).is_some(),
+            .or_insert_with(|| GroupedReviews {
+                reviews: BlockedReviews {
+                    policy: id.clone(),
+                    version: version.clone(),
+                    reviews: 0,
+                    oldest_at,
+                    reasons: reasons.iter().map(BlockReason::message).collect(),
+                    exit: review_exit(&reasons),
+                    request_ids: Vec::new(),
+                    missing_binding: missing_bindings(&reasons).is_some(),
+                },
+                oldest: Vec::new(),
             });
-        group.reviews += reviews;
-        let room = REPORTED_IDS - group.request_ids.len();
-        group.request_ids.extend(request_ids.into_iter().take(room));
+        group.reviews.reviews += reviews;
+        group.oldest.extend(created_at.into_iter().zip(request_ids));
     }
-    report.blocked_by = blocked.into_values().collect();
+    report.blocked_by = blocked
+        .into_values()
+        .map(|group| BlockedReviews {
+            request_ids: oldest_ids(group.oldest),
+            ..group.reviews
+        })
+        .collect();
     report.stalled_by = stalled
         .into_iter()
         .map(
@@ -851,6 +868,16 @@ async fn open_reviews(
         )
         .collect();
     Ok(report)
+}
+
+/// The request ids of the oldest `reviews`, at most [`REPORTED_IDS`].
+fn oldest_ids(mut reviews: Vec<(DateTime<Utc>, Uuid)>) -> Vec<Uuid> {
+    reviews.sort_unstable();
+    reviews
+        .into_iter()
+        .take(REPORTED_IDS)
+        .map(|(_, request_id)| request_id)
+        .collect()
 }
 
 async fn open_deliveries(
@@ -919,5 +946,27 @@ impl PostgresStore {
         .await?;
         transaction.commit().await?;
         Ok(report)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_oldest_ids_are_picked_across_groups() {
+        let review = |minute: u32| {
+            (
+                DateTime::from_timestamp(i64::from(minute) * 60, 0).unwrap(),
+                Uuid::from_u128(u128::from(minute)),
+            )
+        };
+        // Two groups of ten, each oldest first, whose ages alternate.
+        let even = (0..20).step_by(2).map(review);
+        let odd = (1..20).step_by(2).map(review);
+        assert_eq!(
+            oldest_ids(even.chain(odd).collect()),
+            (0..10).map(Uuid::from_u128).collect::<Vec<_>>()
+        );
     }
 }
