@@ -1192,7 +1192,7 @@ Keep the v0.53.0 deployment and backup until you can [upgrade directly to v0.55.
 If your package contains generated Record identifiers, keep its original seal and follow
 [Recover retained BReg state with v0.55.1](#recover-retained-breg-state-with-v0551).
 
-Casework requires the same release as its BReg review context provider. If Casework uses the
+Casework v0.54.0 requires the same release as its BReg review context provider. If Casework uses the
 retained BReg deployment for review context, keep Casework and `@registrystack/client` on v0.53.0
 with BReg until they can move together.
 
@@ -1211,7 +1211,6 @@ Complete these steps for deployments whose BReg context providers all run v0.54.
    versions after the switch.
 
 {/* Evidence: crates/registry-bregctl/src/package_inspection.rs inspect_baseline_package();
-    crates/registry-casework-breg/src/lib.rs check_peer_version();
     crates/registry-casework/migrations/0203_review_request_title.sql;
     crates/registry-casework/src/activation.rs apply_in();
     crates/registry-caseworkctl/src/project.rs schemaVersionsApplied;

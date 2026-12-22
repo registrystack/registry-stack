@@ -493,9 +493,10 @@ A `mode: current-source` policy binds one read-only context provider and pins it
 and vendored bounded display schema offline. Casework never stores current-source business
 projections or synchronises source records. Human display, service status, routing, and optional
 `task-grant-context` (requiring a distinct Base Registry Engine (BReg) `get-task-grant-context` service profile) are
-separate capabilities with no fallback between them. Deploy Casework's BReg provider and BReg at
-the exact same Registry Stack version (`Registry-Engine-Version` mismatches fail closed with
-`source.version-mismatch` or `source.version-unavailable`).
+separate capabilities with no fallback between them. Every read is checked against the exported
+contract's id, revision and schema digest, so Casework and BReg can run different Registry Stack
+versions while that contract is the same. If Casework cannot read the BReg's metadata, it answers
+`source.version-mismatch` or `source.version-unavailable`.
 
 Declare `staff`, `supervisor`, `administrator`, and `requester` access profiles in `casework.yaml`
 before pairing.

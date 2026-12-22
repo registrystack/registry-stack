@@ -41,6 +41,9 @@
   effect at once. An approval is not carried to a request its own approver
   initiated on a stage that excludes the initiator: that review starts at
   the first stage.
+- Casework reads a BReg of another build when the review contract is the same.
+  `source.version-mismatch` and `source.version-unavailable` now mean that
+  Casework cannot read the BReg's metadata.
 - `caseworkctl explain` reports each policy's correctable inputs, what a
   change to each does, and the separation of duties it relaxes.
 - Review requests accept an optional `changedInputs` list of input names,

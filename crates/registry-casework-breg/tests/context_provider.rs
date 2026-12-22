@@ -1609,7 +1609,7 @@ async fn service_status_reuses_service_binding_and_invalidates_on_error() {
     );
 
     // An error on a cached-binding read must evict the cached binding so the
-    // next call re-checks `/v1/registry` (and observes a peer version change).
+    // next call reads `/v1/registry` again.
     Mock::given(method("GET"))
         .and(path(format!("/v1/proposals/{ID}/review-status")))
         .respond_with(

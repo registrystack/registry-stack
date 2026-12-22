@@ -24,10 +24,10 @@ use std::{
 use url::Url;
 
 /// Bounded lifetime for cached service-identity BReg metadata bindings
-/// (`service_status` and `task_grant_context`). BReg advertises
-/// `Registry-Engine-Version` on `/v1/registry`, so cached service calls re-check
-/// peer version on cache refresh (at most every 10 s) or immediately after any
-/// error or validation refusal evicts the entry. Caller-scoped human/delegated
+/// (`service_status` and `task_grant_context`). A cached binding selects what
+/// may be read and is refreshed at most every 10 s, or as soon as an error or
+/// validation refusal evicts it. Every document is still checked against the
+/// exported contract. Caller-scoped human/delegated
 /// display reads never use this cache.
 const SERVICE_BINDING_CACHE_TTL: Duration = Duration::from_secs(10);
 
@@ -252,25 +252,7 @@ impl BregContextProvider {
         profile: &str,
         display: bool,
     ) -> Result<BRegProposalReviewBinding, ReviewContextError> {
-        let (version, metadata) = client
-            .registry_contract_and_engine_version(Some(profile))
-            .await;
-        // A successful but incompatible peer may not decode at all. Name the
-        // lockstep mismatch before interpreting its document, without releasing
-        // a subject or echoing an untrusted header into diagnostics.
-        if version.is_some() || metadata.is_ok() {
-            check_peer_version(
-                version.as_deref(),
-                registry_platform_buildinfo::DISPLAY_VERSION,
-            )?;
-        } else if matches!(
-            metadata,
-            Err(BaseRegistryClientError::Protocol { status: 200, .. }
-                | BaseRegistryClientError::DevelopmentPeer)
-        ) {
-            return Err(ReviewContextError::VersionUnavailable);
-        }
-        let metadata = metadata.map_err(map_error)?.value;
+        let metadata = source_metadata(client, profile).await?;
         // Current caller-visible metadata selects only the exact purpose and action.
         // The reply binds the exported context contract, independently of unrelated
         // changes to the registry package.
@@ -646,23 +628,7 @@ impl BregContextProvider {
         &self,
         profile: &str,
     ) -> Result<BRegProposalTaskContextBinding, ReviewContextError> {
-        let (version, metadata) = self
-            .client
-            .registry_contract_and_engine_version(Some(profile))
-            .await;
-        if version.is_some() || metadata.is_ok() {
-            check_peer_version(
-                version.as_deref(),
-                registry_platform_buildinfo::DISPLAY_VERSION,
-            )?;
-        } else if matches!(
-            metadata,
-            Err(BaseRegistryClientError::Protocol { status: 200, .. }
-                | BaseRegistryClientError::DevelopmentPeer)
-        ) {
-            return Err(ReviewContextError::VersionUnavailable);
-        }
-        let metadata = metadata.map_err(map_error)?.value;
+        let metadata = source_metadata(&self.client, profile).await?;
         metadata
             .select_proposal_task_grant_context(profile, &self.export.action_id)
             .map_err(|_| ReviewContextError::Concealed)
@@ -870,16 +836,6 @@ impl ReviewContextProvider for BregContextProvider {
                 return Err(map_error(error));
             }
         };
-        if from_cache {
-            if let Some(version) = complete.metadata.engine_version() {
-                if let Err(error) =
-                    check_peer_version(Some(version), registry_platform_buildinfo::DISPLAY_VERSION)
-                {
-                    self.clear_status_binding();
-                    return Err(error);
-                }
-            }
-        }
         let document = match self.validate_bound(identity, complete.value) {
             Ok(document) => document,
             Err(error) => {
@@ -994,16 +950,6 @@ impl ReviewContextProvider for BregContextProvider {
                 return Err(map_error(error));
             }
         };
-        if from_cache {
-            if let Some(version) = complete.metadata.engine_version() {
-                if let Err(error) =
-                    check_peer_version(Some(version), registry_platform_buildinfo::DISPLAY_VERSION)
-                {
-                    self.clear_task_grant_binding();
-                    return Err(error);
-                }
-            }
-        }
         let document = match self.validate_bound(&request.identity, complete.value.proposal) {
             Ok(document) => document,
             Err(error) => {
@@ -1137,12 +1083,34 @@ fn map_error(error: BaseRegistryClientError) -> ReviewContextError {
     }
 }
 
-fn check_peer_version(actual: Option<&str>, expected: &str) -> Result<(), ReviewContextError> {
-    match actual {
-        Some(actual) if actual == expected => Ok(()),
-        Some(_) => Err(ReviewContextError::VersionMismatch),
-        None => Err(ReviewContextError::VersionUnavailable),
-    }
+/// Read the metadata `profile` may see.
+///
+/// Every document read under it is checked against the exported contract's id,
+/// revision and schema digest before a field is released, so a source of
+/// another build is read as long as its contract is the same. The build
+/// version only explains metadata this release cannot read.
+async fn source_metadata(
+    client: &BaseRegistryClient,
+    profile: &str,
+) -> Result<registry_breg_client::BRegMetadata, ReviewContextError> {
+    let (version, metadata) = client
+        .registry_contract_and_engine_version(Some(profile))
+        .await;
+    metadata
+        .map(|complete| complete.value)
+        .map_err(|error| match (&error, version.as_deref()) {
+            (
+                BaseRegistryClientError::Protocol { status: 200, .. }
+                | BaseRegistryClientError::DevelopmentPeer,
+                None,
+            ) => ReviewContextError::VersionUnavailable,
+            (BaseRegistryClientError::Protocol { status: 200, .. }, Some(version))
+                if version != registry_platform_buildinfo::DISPLAY_VERSION =>
+            {
+                ReviewContextError::VersionMismatch
+            }
+            _ => map_error(error),
+        })
 }
 
 #[cfg(test)]
@@ -1184,23 +1152,6 @@ mod version_tests {
             task_grant_binding_cache: Mutex::new(None),
             delegated_display_exchange: None,
         }
-    }
-
-    #[test]
-    fn lockstep_accepts_exact_release_and_dev_identity_without_normalization() {
-        for version in ["1.2.3", "1.2.3-dev"] {
-            assert_eq!(check_peer_version(Some(version), version), Ok(()));
-        }
-        for actual in ["1.2.2", "1.2.3-dev", "1.2.3+other"] {
-            assert_eq!(
-                check_peer_version(Some(actual), "1.2.3"),
-                Err(ReviewContextError::VersionMismatch)
-            );
-        }
-        assert_eq!(
-            check_peer_version(None, "1.2.3"),
-            Err(ReviewContextError::VersionUnavailable)
-        );
     }
 
     #[tokio::test]
