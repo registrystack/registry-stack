@@ -163,14 +163,17 @@ impl Reservation {
     /// sending its content or waiting for its check.
     pub(crate) fn can_become_ready(&self) -> bool {
         match self.status {
-            ReviewTaskFileStatus::AwaitingContent => {
-                chrono::DateTime::parse_from_rfc3339(&self.view.upload_expires_at)
-                    .is_ok_and(|expires_at| expires_at > chrono::Utc::now())
-            }
+            ReviewTaskFileStatus::AwaitingContent => upload_is_open(&self.view),
             ReviewTaskFileStatus::Pending | ReviewTaskFileStatus::Ready => true,
             ReviewTaskFileStatus::Rejected | ReviewTaskFileStatus::Unavailable => false,
         }
     }
+}
+
+/// Whether the time to upload to a reservation has not passed yet.
+fn upload_is_open(view: &ReservationView) -> bool {
+    chrono::DateTime::parse_from_rfc3339(&view.upload_expires_at)
+        .is_ok_and(|expires_at| expires_at > chrono::Utc::now())
 }
 
 /// The document store, reached under Casework's own service account.
@@ -277,8 +280,9 @@ impl DocumentStore {
 
     /// Reserve a place for one file, or find the reservation `file_id`
     /// already made. No byte is sent unless the answer lets Casework remove
-    /// the document: only the custodian can, so a wrong `custodianSubject`
-    /// is refused here instead of giving the file to someone else.
+    /// the document: only the custodian can, so a wrong custodian is refused
+    /// here instead of giving the file to someone else. A lapsed reservation
+    /// takes no byte, so it is left to the caller, who makes another one.
     pub(crate) async fn reserve(
         &self,
         file_id: Uuid,
@@ -309,10 +313,12 @@ impl DocumentStore {
             .document
             .actions
             .contains(&DocumentAction::RequestErasure);
-        if !removable && status == ReviewTaskFileStatus::AwaitingContent {
+        if !removable && status == ReviewTaskFileStatus::AwaitingContent && upload_is_open(&view) {
             tracing::error!(
                 "the document store does not name Casework as the custodian; no file was sent. \
-                 Set documentStore.custodianSubject to the subject of Casework's own service account"
+                 Set documentStore.custodianSubject to the subject of Casework's own service \
+                 account. If you corrected the document policy instead, this file is accepted \
+                 once its earlier reservation lapses"
             );
             return Err(DocumentStoreError::Unavailable);
         }

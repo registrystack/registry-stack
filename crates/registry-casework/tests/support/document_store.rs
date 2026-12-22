@@ -35,6 +35,8 @@ pub struct StoredDocument {
     pub reservation: Value,
     pub status: &'static str,
     pub content: Option<Vec<u8>>,
+    /// Someone else than Casework is its custodian, for as long as it lasts.
+    pub another_custodian: bool,
 }
 
 #[derive(Default)]
@@ -57,7 +59,7 @@ pub struct Controls {
     pub hold_verification: bool,
     /// The bytes a download returns in place of the stored ones.
     pub substitute: Option<Vec<u8>>,
-    /// Casework is not the custodian the store answers with.
+    /// The policy of the store places new documents with someone else.
     pub another_custodian: bool,
 }
 
@@ -180,14 +182,14 @@ fn answer(status: StatusCode, body: Value) -> Response {
     (status, [("traceparent", TRACEPARENT)], Json(body)).into_response()
 }
 
-fn view(id: Uuid, document: &StoredDocument, another_custodian: bool) -> Value {
+fn view(id: Uuid, document: &StoredDocument) -> Value {
     let requested = &document.reservation;
-    let custodian = if another_custodian {
+    let custodian = if document.another_custodian {
         json!({"subject": "somebody-else"})
     } else {
         requested["custodian"].clone()
     };
-    let actions = if another_custodian {
+    let actions = if document.another_custodian {
         json!([])
     } else {
         json!(["request-erasure"])
@@ -253,13 +255,14 @@ fn reservation(inner: &mut Inner, key: String, body: Value) -> Response {
         reservation: body,
         status: "awaiting-content",
         content: None,
+        another_custodian: inner.controls.another_custodian,
     });
     if inner.controls.lose_reservation_reply {
         return problem(ProblemCode::ServiceUnavailable);
     }
     answer(
         StatusCode::CREATED,
-        json!({"document": view(id, document, inner.controls.another_custodian),
+        json!({"document": view(id, document),
                "uploadPath": format!("/v1/uploads/{id}/content"),
                "uploadExpiresAt": (chrono::Utc::now() + window).to_rfc3339()}),
     )
@@ -285,7 +288,7 @@ async fn upload(
         if inner.controls.lose_upload_reply {
             return problem(ProblemCode::ServiceUnavailable);
         }
-        answer(StatusCode::OK, view(id, &inner.documents[&id], false))
+        answer(StatusCode::OK, view(id, &inner.documents[&id]))
     })
 }
 
@@ -298,7 +301,7 @@ async fn read(
         return problem(code);
     }
     store.with(|inner| match inner.documents.get(&id) {
-        Some(document) => answer(StatusCode::OK, view(id, document, false)),
+        Some(document) => answer(StatusCode::OK, view(id, document)),
         None => problem(ProblemCode::ResourceNotFound),
     })
 }
@@ -346,7 +349,7 @@ async fn erase(
         Some(document) => {
             document.status = "erased";
             document.content = None;
-            answer(StatusCode::OK, view(id, &inner.documents[&id], false))
+            answer(StatusCode::OK, view(id, &inner.documents[&id]))
         }
         None => problem(ProblemCode::ResourceNotFound),
     })

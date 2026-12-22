@@ -765,7 +765,8 @@ impl schemars::JsonSchema for RevokedKeyIds {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AuditConfig {
-    /// The secret keying the audit journal's hashes, `hashKeyRef`.
+    /// The secret keying the audit journal's hashes and the keys under which
+    /// files are reserved in the document store, `hashKeyRef`.
     #[serde(rename(deserialize = "registry-platform-yaml/shared-block/audit-key"))]
     #[cfg_attr(feature = "schema", schemars(flatten))]
     pub key: AuditKeyConfig,

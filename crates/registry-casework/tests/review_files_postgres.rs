@@ -1194,10 +1194,63 @@ async fn a_lost_reservation_that_leads_nowhere_is_not_used_again() {
             change(inner, lost);
             lost
         });
-        let attached = f.attach("analyst", task, REPORT).await.ok().json();
+        let logs = Logs::default();
+        let writer = logs.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .finish();
+        let attached = f
+            .attach("analyst", task, REPORT)
+            .with_subscriber(subscriber)
+            .await
+            .ok()
+            .json();
         assert_eq!(attached["status"], "ready", "{case}");
         assert_ne!(document_id(&attached["file"]), lost, "{case}");
+
+        // The operator sees that it happened, and nothing about the upload.
+        let text = logs.text();
+        assert_eq!(
+            text.matches("can no longer be used").count(),
+            1,
+            "{case}: {text}"
+        );
+        let key = f.documents.with(|inner| inner.documents[&lost].key.clone());
+        for private in [
+            key,
+            lost.to_string(),
+            task.to_string(),
+            digest(REPORT),
+            "analyst".to_owned(),
+        ] {
+            assert!(!text.contains(&private), "{case}: {text}");
+        }
+
+        // The fresh key is a random one, like every key made before keys were
+        // derived. The file it brought continues under it.
+        f.documents
+            .with(|inner| inner.controls = document_store::Controls::default());
+        let again = f.attach("analyst", task, REPORT).await.ok().json();
+        assert_eq!(again, attached, "{case}");
     }
+}
+
+/// A correction of the document policy reaches a file that is already on a
+/// case: sending it again places it under the corrected policy.
+#[tokio::test]
+async fn a_file_on_a_case_moves_to_the_corrected_document_policy() {
+    let f = Fixture::new().await;
+    let (_, task) = f.held("lot-corrected").await;
+    let before = f.attach("analyst", task, REPORT).await.ok().json();
+    f.documents.with(|inner| {
+        let document = inner.documents.get_mut(&document_id(&before["file"]));
+        document.unwrap().reservation["policyId"] = json!("former");
+    });
+    let after = f.attach("analyst", task, REPORT).await.ok().json();
+    assert_eq!(after["status"], "ready");
+    assert_ne!(after["file"]["documentId"], before["file"]["documentId"]);
+    assert_eq!(f.files().await, (1, 1), "the earlier one waits for removal");
 }
 
 #[tokio::test]
@@ -1253,6 +1306,17 @@ async fn two_uploads_of_one_file_at_once_name_one_document() {
     let fast = fast.ok().json();
     assert_eq!(slow.ok().json(), fast);
     assert_eq!(f.files().await, (1, 0), "one file, and no removal of it");
+    let attached = f.audit.responses("review-file-attached");
+    let changed = attached
+        .iter()
+        .filter(|record| record["eventId"].is_string());
+    assert_eq!((attached.len(), changed.count()), (2, 1), "{attached:?}");
+    assert!(
+        attached
+            .iter()
+            .any(|record| record["outcome"] == "unchanged"),
+        "{attached:?}"
+    );
     f.documents.with(|inner| {
         let documents: Vec<_> = inner.documents.keys().copied().collect();
         assert_eq!(documents, [document_id(&fast["file"])]);
@@ -1302,6 +1366,50 @@ async fn an_overtaken_upload_names_no_file_that_waits_for_removal() {
             REPORT
         );
     }
+}
+
+/// On a real connection a server that answers without reading the file closes
+/// it on a sender that still writes, and the answer is lost.
+#[tokio::test]
+async fn an_overtaken_sender_of_a_large_file_reads_the_refusal() {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    let f = Fixture::new().await;
+    let (_, task) = f.held("lot-large").await;
+    let large = vec![b'x'; 8 << 20];
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let app = f.app.clone();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let pause = Arc::new(document_store::Pause::default());
+    f.documents
+        .with(|inner| inner.controls.pause_reservation = Some(Arc::clone(&pause)));
+
+    let head = format!(
+        "PUT {} HTTP/1.1\r\nhost: {address}\r\nconnection: close\r\n\
+         authorization: Bearer {}\r\ncontent-type: application/pdf\r\n\
+         content-length: {}\r\nregistry-content-digest: {}\r\n\r\n",
+        file_path(task),
+        f.token("analyst"),
+        large.len(),
+        digest(&large),
+    );
+    let sending = async {
+        let mut connection = tokio::net::TcpStream::connect(address).await?;
+        connection.write_all(head.as_bytes()).await?;
+        connection.write_all(&large).await?;
+        let mut answer = String::new();
+        connection.read_to_string(&mut answer).await?;
+        Ok::<_, std::io::Error>(answer)
+    };
+    let (answer, ()) = tokio::join!(sending, async {
+        pause.reached.notified().await;
+        f.attach("analyst", task, OTHER_REPORT).await.ok();
+        pause.go.notify_one();
+    });
+    let answer = answer.expect("the sender writes the whole file and reads the answer");
+    assert!(answer.starts_with("HTTP/1.1 409 "), "{answer}");
+    assert!(answer.contains("review.file-not-attached"), "{answer}");
 }
 
 #[tokio::test]
@@ -1377,6 +1485,29 @@ async fn casework_sends_no_byte_to_a_store_that_names_another_custodian() {
     assert_eq!(f.files().await, (0, 0));
     f.documents
         .with(|inner| assert_eq!(inner.calls, ["reserve"]));
+
+    // The operator corrects the policy of the store. The reservation that was
+    // lost to the other custodian takes no byte while it is open, and does not
+    // stand in the way once it has lapsed.
+    f.documents
+        .with(|inner| inner.controls.another_custodian = false);
+    f.attach("analyst", task, REPORT)
+        .await
+        .refused(503, "review.file-store-unavailable");
+    f.documents.with(|inner| {
+        assert_eq!(inner.calls, ["reserve", "reserve"]);
+        inner.controls.reservations_lapsed = true;
+    });
+    let attached = f.attach("analyst", task, REPORT).await.ok().json();
+    assert_eq!(attached["status"], "ready");
+    f.documents.with(|inner| {
+        assert_eq!(inner.documents.len(), 2);
+        for (id, document) in &inner.documents {
+            let named = *id == document_id(&attached["file"]);
+            assert_eq!(document.content.is_some(), named);
+            assert_eq!(document.another_custodian, !named);
+        }
+    });
 }
 
 #[tokio::test]

@@ -542,7 +542,7 @@ impl CaseworkProblemCode {
             ),
             Self::ReviewFileNotAttached => (
                 "Review file not attached",
-                "The result names a file other than the one attached to this review task. Read the task's file and send its values unchanged, or attach the file again.",
+                "The file is not the one attached to this review task, or another change replaced it. Read the task's file and send its values unchanged, or attach the file again.",
             ),
             Self::ReviewFileNotReady => (
                 "Review file not ready",

@@ -168,17 +168,29 @@ impl CaseworkService {
                 let mut file_id = reservation_key(&identifiers, actor, task_id, changes, new)?;
                 let mut found = reserve(documents, file_id, new).await?;
                 if found.is_none() {
-                    // The key is spent on a reservation that lapsed or was
-                    // removed before the case named it.
+                    // The key is spent on a reservation that lapsed, was
+                    // removed before the case named it, or was made with
+                    // another document policy or custodian.
+                    tracing::warn!(
+                        "the earlier reservation of a file can no longer be used; \
+                         Casework makes another one"
+                    );
                     file_id = Uuid::new_v4();
                     found = reserve(documents, file_id, new).await?;
                 }
                 let reservation = found.ok_or(ReviewRuntimeError::FileStoreUnavailable)?;
                 // The case names the document before any byte is sent, so a
                 // file that arrives is never one Casework does not know of.
-                self.store
+                let named = self
+                    .store
                     .put_review_file(actor, task_id, file_id, changes, &reservation.file)
-                    .await?;
+                    .await;
+                if let Err(error) = named {
+                    if matches!(error, ReviewRuntimeError::FileNotAttached) {
+                        drain(content).await;
+                    }
+                    return Err(error);
+                }
                 reservation
             }
         };
@@ -458,9 +470,9 @@ async fn reserve(
     }
 }
 
-/// Read a body the document store already has, so the sender finishes its
-/// request and reads the answer instead of a closed connection. The route
-/// bounds its length.
+/// Read a body that is not sent on, so the sender finishes its request and
+/// reads the answer instead of a closed connection. The route bounds its
+/// length.
 async fn drain(content: Body) {
     use futures::StreamExt as _;
     let mut content = content.into_data_stream();
@@ -482,7 +494,7 @@ impl PostgresStore {
         let record = held_task(&transaction, actor, task_id).await?;
         ensure_accepted(&record, &new.media_type, new.length)?;
         let current = stored_file(&transaction, "f.task_id=$1", &task_id).await?;
-        let changes = file_changes(&transaction, task_id).await?;
+        let changes = file_changes(&transaction, record.request_id, task_id).await?;
         transaction.commit().await?;
         Ok((current, changes))
     }
@@ -516,7 +528,7 @@ impl PostgresStore {
             audit.commit(transaction).await?.settle(client).await?;
             return Ok(());
         }
-        if file_changes(&transaction, task_id).await? != changes {
+        if file_changes(&transaction, record.request_id, task_id).await? != changes {
             return Err(ReviewRuntimeError::FileNotAttached);
         }
         release_files(&transaction, "task_id=$1", &[&task_id]).await?;
@@ -959,16 +971,18 @@ async fn stored_file(
 }
 
 /// How often the task took or gave up a file. It only grows while the task is
-/// open.
+/// open. The history is indexed by request.
 async fn file_changes(
     transaction: &Transaction<'_>,
+    request_id: Uuid,
     task_id: Uuid,
 ) -> Result<i64, ReviewRuntimeError> {
     Ok(transaction
         .query_one(
             "SELECT count(*) FROM casework_review_history
-              WHERE task_id=$1 AND kind IN('task-file-attached','task-file-removed')",
-            &[&task_id],
+              WHERE request_id=$1 AND task_id=$2
+                AND kind IN('task-file-attached','task-file-removed')",
+            &[&request_id, &task_id],
         )
         .await?
         .get(0))
