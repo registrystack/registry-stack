@@ -108,13 +108,17 @@ Put the four PostgreSQL URLs in owner-only files named
 `rehearsal-migration-url`, `rehearsal-runtime-url`, `migration-url`, and
 `runtime-url`. Use the same respective role in each database. Each URL
 needs an explicit loopback host, port, database and `?sslmode=require`.
-Supply the local PostgreSQL CA PEM separately.
+Supply the local PostgreSQL CA PEM separately. Put the URL of a PostgreSQL
+administrator on the same server in a fifth owner-only file outside that
+directory. The runner passes it to `bregctl provision`, which creates the
+policy role each access profile runs under.
 
 ```sh
 python3 -B products/breg/loadtest/external-views/run_candidate.py \
   --breg-bin "$BREG_BIN" \
   --bregctl-bin "$BREGCTL_BIN" \
   --database-url-dir "$FIXTURE_DATABASE_URL_DIR" \
+  --admin-url-file "$FIXTURE_ADMIN_URL_FILE" \
   --postgres-ca-file "$BREG_TEST_TLS_CA_PEM_PATH" \
   --work-dir "$FIXTURE_NEW_WORK_DIR"
 ```

@@ -1441,6 +1441,8 @@ class Journey:
         private(secrets_dir / "audit-key", secrets.token_hex(32))
         private(secrets_dir / "cursor-key", secrets.token_hex(32))
         private(secrets_dir / "seed-token", self.token("seed-client"))
+        admin_url_file = self.root / "breg-admin-url"
+        private(admin_url_file, admin_url)
 
         def db_url(role, password, database):
             return f"postgresql://{role}:{password}@{host}:{port}/{database}?sslmode=require"
@@ -1578,12 +1580,16 @@ class Journey:
             ],
         })
         receipt = self.root / "breg-schema-receipt.json"
+        self.ctl("bregctl", "provision", project, "--runtime-config", test_runtime,
+                 "--admin-url-file", admin_url_file)
         self.ctl("bregctl", "test", project, "--runtime-config", test_runtime, "--credentials", creds, "--output", receipt)
         build_dir = self.root / "breg-build"
         self.ctl("bregctl", "package", project, "--test-receipt", receipt, "--output", build_dir, "--posture", "development")
         package = build_dir / "package"
         runtime = self.root / "breg-runtime.yaml"
         write_breg_runtime(runtime, "breg", package, breg_bind)
+        self.ctl("bregctl", "provision", "--package", package, "--runtime-config", runtime,
+                 "--admin-url-file", admin_url_file)
         self.ctl("bregctl", "apply", "--runtime-config", runtime, "--package", package, "--initial")
         self.ctl("bregctl", "verify", "--runtime-config", runtime)
         breg_url = f"http://{breg_bind}"

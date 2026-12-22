@@ -332,6 +332,8 @@ def run(options):
         "bindings": [{"journeyId": "fixture-record-custody", "stepId": "create-licence",
                       "credential": {"type": "bearer", "tokenRef": "secret:file/fixture-editor-token"}}],
     })
+    command(work, "rehearsal-provision", [*ctl, "provision", project, "--runtime-config", rehearsal,
+                                          "--admin-url-file", options.admin_url_file.resolve()])
     receipt = work / "test-receipt.json"
     command(work, "rehearsal", [*ctl, "test", project, "--runtime-config", rehearsal,
                                 "--credentials", credentials, "--output", receipt], report=True)
@@ -371,6 +373,8 @@ def run(options):
             expect(fixture.status() == before_facts, "source facts generation contacted the source")
             print("Verified all four source bindings before activation", flush=True)
             print("Activating the package with split PostgreSQL roles", flush=True)
+            command(work, "provision", [*ctl, "provision", "--package", package, "--runtime-config", runtime,
+                                        "--admin-url-file", options.admin_url_file.resolve()])
             command(work, "activation", [*ctl, "apply", "--runtime-config", runtime,
                                          "--package", package, "--initial"], report=True)
             origin = f"http://{address}"
@@ -409,6 +413,8 @@ def main():
     parser.add_argument("--breg-bin", type=Path, required=True)
     parser.add_argument("--bregctl-bin", type=Path, required=True)
     parser.add_argument("--database-url-dir", type=Path, required=True, help="directory containing four fixture URL files")
+    parser.add_argument("--admin-url-file", type=Path, required=True,
+                        help="owner-only file with an administrator URL that may create the fixture policy roles")
     parser.add_argument("--postgres-ca-file", type=Path, required=True)
     parser.add_argument("--work-dir", type=Path, required=True, help="new private directory for fixture evidence")
     parser.add_argument("--project-dir", type=Path, help="saved native project for the small fixture")
