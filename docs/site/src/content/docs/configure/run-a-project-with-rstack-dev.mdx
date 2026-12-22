@@ -369,8 +369,16 @@ A hook that starts no trigger is captured, and you can read it at `bregHookSink`
 A destination in `externalBreg.hooks` keeps the receiver you name.
 A project with several BReg or several Coordinator projects gets no connections, so name the receivers yourself.
 
+BReg keeps an event that Coordinator has not answered, also after you stop the run.
+If you rename a trigger meanwhile, the event does not go to the new name when the earlier trigger may already have started a run.
+To deliver it, restore the earlier name, start the project, then [replay the delivery](../../operate/breg-webhooks/#inspect-and-recover-deliveries) with the BReg path in `runtimeConfigs`.
+
+A project last run from a build between v0.60.0 and v0.61.0 may keep events for an address this version does not use, and BReg then refuses to start.
+Start the project unchanged with that build until they are delivered, or use `rstack dev start . --clean` to delete the project's development data.
+
 {/* Evidence: crates/registry-rstack-dev/src/bindings.rs BregEventTriggers, near_misses, check_runtime_text;
     crates/registry-rstack-dev/src/products.rs breg_fed_coordinator;
+    crates/registry-rstack-dev/src/hook_deliveries.rs HookDeliveries;
     products/platform/scripts/test-rstack-dev.py verify_hook_delivery. */}
 
 ### Use a BReg hook receiver you run

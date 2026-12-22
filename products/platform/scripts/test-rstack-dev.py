@@ -25,6 +25,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.error import HTTPError, URLError
@@ -3213,8 +3214,8 @@ def hook_delivery_project(root, bin_dir, env):
 
 def verify_hook_delivery(root, bin_dir):
     """A committed Record write and a Proposal transition each start one
-    Coordinator run, and a delivery kept over a restart still does after its
-    trigger is renamed."""
+    Coordinator run, also when BReg keeps the delivery over a restart, and a
+    renamed trigger never starts a second one."""
     state = root / "hook-delivery-runs"
     env = {key: value for key, value in os.environ.items() if key not in {
         "REGISTRY_STACK_POSTURE", "RSTACK_DEV_DATABASE_URL", "RSTACK_DEV_DATABASE_CA",
@@ -3230,7 +3231,7 @@ def verify_hook_delivery(root, bin_dir):
     operators = {}
 
     def noted(run, report):
-        """The trigger of every workflow run Coordinator holds, oldest first."""
+        """The trigger of every workflow run Coordinator holds."""
         if run not in operators:
             operators[run] = credential(bin_dir, env, checkout, run, "operator")
         status, body = get_body(report["products"]["coordinator"] + "/v1/runs?limit=100", operators[run])
@@ -3239,11 +3240,14 @@ def verify_hook_delivery(root, bin_dir):
         assert all(item["workflow"] == "notices" for item in runs), runs
         assert len({item["output"]["event"] for item in runs if item["output"]}) == sum(
             1 for item in runs if item["output"]), runs
-        return [item["output"]["trigger"] if item["output"] else item["state"] for item in reversed(runs)]
+        return sorted(item["output"]["trigger"] if item["output"] else item["state"] for item in runs)
 
-    def settles_at(run, report, expected, timeout=60):
-        eventually(lambda: noted(run, report) == expected,
-                   f"Coordinator runs did not become {expected}", timeout=timeout)
+    def settles_at(run, report, expected):
+        expected = sorted(expected)
+        try:
+            eventually(lambda: noted(run, report) == expected, "the runs did not settle", timeout=60)
+        except AssertionError as error:
+            raise AssertionError(f"Coordinator runs are {noted(run, report)}, expected {expected}") from error
         # BReg retries within a second of an answer it does not accept, so a
         # repeat would show by now.
         time.sleep(3)
@@ -3293,29 +3297,72 @@ def verify_hook_delivery(root, bin_dir):
         )
         assert status in (200, 201), (status, submitted)
         # The Proposal also creates its contact, which is a Record event.
-        eventually(lambda: len(noted(run, first)) == 3, "the Proposal did not start its runs", timeout=60)
-        time.sleep(3)
-        assert sorted(noted(run, first)) == ["contact-created", "contact-created", "registration"], noted(run, first)
+        settles_at(run, first, ["contact-created", "contact-created", "registration"])
         assert get_json(received) == [], "no bound delivery is captured"
 
-        # Coordinator stops answering, so BReg keeps the next event.
-        [frozen] = listener_pids(coordinator)
-        os.kill(int(frozen), signal.SIGSTOP)
-        create(first, editor, "Kept contact")
-        dev(bin_dir, env, checkout, "stop", run)
+        def stop_keeping(run, report, name):
+            """Ends the run while BReg holds an event it has not sent. The run
+            stops itself when a product stops answering."""
+            editor = credential(bin_dir, env, checkout, run, "editor")
+            [frozen] = listener_pids(report["products"]["coordinator"])
+            os.kill(int(frozen), signal.SIGSTOP)
+            create(report, editor, name)
+            command(bin_dir / "rstack", "dev", "stop", run, env=env, cwd=checkout)
+            eventually(lambda: not live_runs(state), "the run did not end", timeout=120)
 
-        write_triggers({"contact-issued": "contact-events", "registration": "registrations"})
+        # An rstack that sent hooks to Coordinator directly kept another
+        # address. BReg refuses to drop its deliveries, and the refusal says
+        # how to deliver them.
+        stop_keeping(run, first, "Kept contact")
+        [kept_port] = state.glob("development-project-*/breg-hook-port")
+        earlier_port = kept_port.with_name("coordinator-event-port")
+        port = kept_port.read_text()
+        kept_port.unlink()
+        earlier_port.write_text(port)
+        earlier_port.chmod(0o600)
+        refused = dev(bin_dir, env, checkout, "start", ".", expected=1)
+        assert "Start the project unchanged with that version" in refused["error"]["message"], refused
+        kept_port.write_text(port)
+
+        # The address it was kept for delivers it, once.
         second = dev(bin_dir, env, checkout, "start", ".")
         run = second["run_id"]
-        assert binding(second, "contact-events")["trigger"] == "contact-issued", second["bregHookBindings"]
-        eventually(lambda: "contact-issued" in noted(run, second),
-                   "the kept delivery did not start its run", timeout=60)
-        time.sleep(3)
-        held = noted(run, second)
-        assert held.count("contact-issued") == 1 and len(held) == 4, held
+        assert not earlier_port.exists()
+        before = ["contact-created", "contact-created", "contact-created", "registration"]
+        settles_at(run, second, before)
+
+        # A renamed trigger takes the event BReg has not sent yet. It never
+        # takes one the earlier trigger took, or may have taken when the
+        # answer was lost.
+        stop_keeping(run, second, "Held contact")
+        record = kept_port.with_name("breg-hook-deliveries.jsonl")
+        taken = next(entry["event"] for entry in map(json.loads, record.read_text().splitlines())
+                     if entry["destination"] == "contact-events" and entry["state"] == "accepted")
+        uncertain = str(uuid.uuid4())
+        with record.open("a") as lines:
+            lines.write(json.dumps({
+                "destination": "contact-events", "event": uncertain, "state": "sent",
+                "trigger": "/v1/events/notices/contact-created", "at": int(time.time()),
+            }) + "\n")
+        write_triggers({"contact-issued": "contact-events", "registration": "registrations"})
+        third = dev(bin_dir, env, checkout, "start", ".")
+        run = third["run_id"]
+        assert binding(third, "contact-events")["trigger"] == "contact-issued", third["bregHookBindings"]
+        after = [*before, "contact-issued"]
+        settles_at(run, third, after)
+        for event, answer in ((taken, 204), (uncertain, 409)):
+            retry = Request(f"http://127.0.0.1:{port}/events/contact-events", data=b"{}",
+                            headers={"webhook-id": event}, method="POST")
+            try:
+                with HTTP.open(retry, timeout=10) as response:
+                    status = response.status
+            except HTTPError as error:
+                status = error.code
+            assert status == answer, (event, status)
+        settles_at(run, third, after)
         dev(bin_dir, env, checkout, "stop", run, "--clean")
         assert not project_volumes(checkout, state)
-        print("a Record write, a Proposal transition and a delivery kept over a trigger rename each started one Coordinator run")
+        print("each Record write and Proposal transition started one Coordinator run, also across restarts and a trigger rename")
     finally:
         for run_root in live_runs(state):
             dev(bin_dir, env, checkout, "stop", run_root.name)
