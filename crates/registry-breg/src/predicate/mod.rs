@@ -17,6 +17,8 @@ pub use site::{
     check_guard_when, check_hook_side, check_record_field_rule, check_statistics_population,
     check_timer_when, check_unique_when, field_rule_constraint_name, field_rule_id, BregSite,
 };
+#[cfg(feature = "runtime")]
+pub(crate) use site::{field_rule_is_readable, profile_reads_field_rule};
 pub use sql::{
     render_check_sql, render_select_bool_sql, render_where_sql, SqlBoundValue, SqlColumnResolver,
     SqlPredicate, SqlRenderError,

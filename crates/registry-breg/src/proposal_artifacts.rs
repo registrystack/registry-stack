@@ -165,8 +165,22 @@ pub(crate) fn append_proposal_openapi(
                 if !action.evidence.is_empty() || !action.commit_evidence.is_empty() {
                     apply_problems.insert(ProblemCode::ActionEvidenceFailed);
                 }
+                if action_writes_record_type(action, entities, |entity| entity.hierarchy.is_some())
+                {
+                    apply_problems.extend([
+                        ProblemCode::HierarchyCycle,
+                        ProblemCode::HierarchyTooDeep,
+                        ProblemCode::HierarchyMoveTooLarge,
+                    ]);
+                }
+                if action_writes_record_type(action, entities, record_may_fail_field_rule) {
+                    apply_problems.insert(ProblemCode::FieldRuleFailed);
+                }
             }
             if permitted(ProposalOperation::Submit) {
+                if action_may_fail_field_rule(action, entities) {
+                    submit_problems.insert(ProblemCode::FieldRuleFailed);
+                }
                 for (slot, definition) in &proposal.attachments {
                     submit_attachment_examples
                         .entry(ProblemCode::AttachmentVerificationPending)

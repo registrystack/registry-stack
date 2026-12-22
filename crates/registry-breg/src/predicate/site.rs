@@ -488,6 +488,33 @@ fn check_entity_site(
     }
 }
 
+/// Whether a refusal may name a field rule: the reader sees the governed field
+/// and every field the rule tests.
+#[cfg(feature = "runtime")]
+pub(crate) fn field_rule_is_readable(
+    readable_fields: &std::collections::BTreeSet<String>,
+    field_id: &str,
+    expr: &registry_platform_predicate::PredicateExpr,
+) -> bool {
+    readable_fields.contains(field_id)
+        && expr
+            .subjects()
+            .iter()
+            .all(|subject| readable_fields.contains(subject))
+}
+
+/// [`field_rule_is_readable`] through the profile's own Get or List grant.
+#[cfg(feature = "runtime")]
+pub(crate) fn profile_reads_field_rule(
+    profile: &crate::contract::AccessProfileSource,
+    field_id: &str,
+    expr: &registry_platform_predicate::PredicateExpr,
+) -> bool {
+    use crate::contract::Operation;
+    (profile.operations.contains(&Operation::Get) || profile.operations.contains(&Operation::List))
+        && field_rule_is_readable(&profile.readable_fields, field_id, expr)
+}
+
 /// Canonical contract rule id (`<field>.required-when` or `<field>.allowed-when`, #3523 D12).
 pub fn field_rule_id(field: &str, kind: &str) -> String {
     format!("{field}.{kind}")

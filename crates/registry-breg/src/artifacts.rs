@@ -2697,6 +2697,49 @@ fn route_admits_any_profile(
 
 /// Whether an immediate Action invoke by a profile the document describes may
 /// be refused as outside what the profile may write.
+/// Whether the Action, by its declared effects or its handler, may create or
+/// patch a Record type that satisfies `predicate`.
+fn action_writes_record_type(
+    action: &CompiledAction,
+    entities: &BTreeMap<String, CompiledEntity>,
+    predicate: impl Fn(&CompiledEntity) -> bool,
+) -> bool {
+    action.target_uses.iter().any(|target| {
+        matches!(target.operation, Operation::Create | Operation::Patch)
+            && entities.get(&target.entity_id).is_some_and(&predicate)
+    })
+}
+
+/// Whether a written Record may break a rule that its own fields decide.
+fn record_may_fail_field_rule(entity: &CompiledEntity) -> bool {
+    entity
+        .fields
+        .values()
+        .any(|field| field.pattern.is_some() || field.field_rules().next().is_some())
+        || entity.constraints.values().any(|constraint| {
+            matches!(
+                constraint,
+                crate::contract::ConstraintSource::Compare { .. }
+                    | crate::contract::ConstraintSource::IntRange { .. }
+                    | crate::contract::ConstraintSource::Vocabulary { .. }
+            )
+        })
+}
+
+/// Whether the Action may be refused by a rule of its inputs or of a Record it
+/// writes. An input `pattern` is a request error, not a rule failure.
+fn action_may_fail_field_rule(
+    action: &CompiledAction,
+    entities: &BTreeMap<String, CompiledEntity>,
+) -> bool {
+    action.inputs.iter().any(|input| {
+        input.required_when.is_some()
+            || input.allowed_when.is_some()
+            || input.derived_required_when.is_some()
+            || input.derived_allowed_when.is_some()
+    }) || action_writes_record_type(action, entities, record_may_fail_field_rule)
+}
+
 fn invoke_may_refuse_write(
     route: &CompiledActionRoute,
     action: &CompiledAction,
@@ -2803,6 +2846,7 @@ struct ImmediateActionProblemCapabilities {
     may_transfer_acting_for: bool,
     may_overlap_membership_validity: bool,
     may_fail_hierarchy: bool,
+    may_fail_field_rule: bool,
     may_require_access_reason: bool,
     may_fail_guard: bool,
     may_fail_field_encryption: bool,
@@ -2830,12 +2874,9 @@ fn immediate_action_problem_capabilities(
             .iter()
             .any(|effect| effect.operation == Operation::Patch);
     let may_fail_hierarchy = route.kind == ActionRouteKind::Invoke
-        && action.effects.iter().any(|effect| {
-            matches!(effect.operation, Operation::Create | Operation::Patch)
-                && entities
-                    .get(&effect.target.entity_id)
-                    .is_some_and(|entity| entity.hierarchy.is_some())
-        });
+        && action_writes_record_type(action, entities, |entity| entity.hierarchy.is_some());
+    let may_fail_field_rule =
+        route.kind == ActionRouteKind::Invoke && action_may_fail_field_rule(action, entities);
     let may_overlap_membership_validity = route.kind == ActionRouteKind::Invoke
         && action.effects.iter().any(|effect| {
             matches!(effect.operation, Operation::Create | Operation::Patch)
@@ -2889,6 +2930,7 @@ fn immediate_action_problem_capabilities(
         may_transfer_acting_for,
         may_overlap_membership_validity,
         may_fail_hierarchy,
+        may_fail_field_rule,
         may_require_access_reason,
         may_fail_guard,
         may_fail_field_encryption,
@@ -3348,6 +3390,12 @@ fn action_problem_responses(
                 .insert(0, ProblemExample::from_code(ProblemCode::ActionGuardFailed));
         }
         responses.insert("412", precondition_problems);
+        if capabilities.may_fail_field_rule {
+            responses
+                .entry("422")
+                .or_default()
+                .push(ProblemExample::from_code(ProblemCode::FieldRuleFailed));
+        }
         if !action.execution.is_proposal() && !action.attachments.is_empty() {
             responses.insert(
                 "413",
@@ -7766,6 +7814,7 @@ fn operation_responses(spec: OpenApiOperationSpec<'_>) -> Value {
         required_filters.is_some(),
         operation_may_require_proposal(spec),
         spec.entity.hierarchy.is_some(),
+        record_may_fail_field_rule(spec.entity),
     ) {
         let examples = problems
             .iter()
@@ -8627,6 +8676,7 @@ fn problem_responses(
     may_require_filter: bool,
     may_require_proposal: bool,
     is_hierarchy: bool,
+    may_fail_field_rule: bool,
 ) -> BTreeMap<&'static str, Vec<ProblemExample>> {
     let mut responses = BTreeMap::from([
         (
@@ -8754,6 +8804,18 @@ fn problem_responses(
             .entry("403")
             .or_default()
             .push(WRITE_OUTSIDE_BOUNDARY);
+    }
+    if matches!(
+        operation,
+        Operation::Create | Operation::Patch | Operation::Batch
+    ) && may_fail_field_rule
+    {
+        responses.insert(
+            "422",
+            vec![ProblemExample::from_code(
+                crate::problem::ProblemCode::FieldRuleFailed,
+            )],
+        );
     }
     if may_require_proposal {
         responses
@@ -11507,6 +11569,128 @@ accessProfiles:
                 assert!(validator.is_valid(body), "{path} {status} {body}");
             }
         }
+    }
+
+    #[test]
+    fn static_openapi_lists_field_rule_and_hierarchy_refusals_on_every_write_that_can_answer_them()
+    {
+        let document = compile_yaml_openapi(
+            r#"
+apiVersion: id.registrystack.org/formats/breg/project/v1
+kind: BRegProject
+project: {id: write-refusals, version: "1", defaultLanguage: en, canonicalBaseIri: https://write-refusals.example.test, timezone: UTC}
+datasets: {ds: {}}
+recordTypes:
+  unit:
+    primaryDataset: ds
+    route: units
+    mutationMode: mutable
+    classification: internal
+    accessLog: {subjectField: name}
+    batch: {maximumItems: 5, maximumBytes: 65536}
+    hierarchy: {parent: parent-unit}
+    fields:
+      - {id: name, type: string, maximumLength: 64, required: true, classification: internal}
+      - {id: parent-unit, type: reference, target: unit, classification: internal}
+      - {id: closed-reason, type: string, maximumLength: 64, classification: internal, allowedWhen: {field: name, isNull: false}}
+  remark:
+    primaryDataset: ds
+    route: remarks
+    mutationMode: create-only
+    classification: internal
+    fields:
+      - {id: text, type: string, maximumLength: 64, classification: internal}
+actions:
+  open-unit:
+    execution: {mode: immediate}
+    inputs:
+      - {id: name, type: string, maximumLength: 64, required: true, classification: internal}
+      - {id: reason, type: string, maximumLength: 64, required: true, classification: internal}
+    plan:
+      type: fixed
+      effects:
+        - {id: opened, target: {recordType: unit}, operation: create, set: {name: {fromInput: name}, closed-reason: {fromInput: reason}}}
+  rename-unit:
+    execution:
+      mode: proposal
+      proposal:
+        review: {type: none}
+        application: {mode: manual}
+        retention: {mode: retain}
+    commitGuards: {targets: [{input: unit, revision: unchanged}]}
+    inputs:
+      - {id: unit, type: reference, target: unit, required: true, classification: internal}
+      - {id: name, type: string, maximumLength: 64, required: true, classification: internal}
+      - {id: reason, type: string, maximumLength: 64, required: true, classification: internal}
+    plan:
+      type: fixed
+      effects:
+        - {id: renamed, target: {fromInput: unit}, operation: patch, set: {name: {fromInput: name}, closed-reason: {fromInput: reason}}}
+accessProfiles:
+  officer:
+    default: true
+    principalClaim: registry_principal
+    requiredPurposes: [upkeep]
+    requiredScopes: ['units:write']
+    requireAccessReason: true
+    permissions:
+      records:
+        - recordType: unit
+          operations: [get, create, patch, batch]
+          readableFields: [name, parent-unit, closed-reason]
+          writableFields: [name, parent-unit, closed-reason]
+          rowBoundaries: unrestricted
+        - {recordType: remark, operations: [create], readableFields: [text], writableFields: [text], rowBoundaries: unrestricted}
+      actions:
+        - {action: open-unit, operations: [invoke], targets: [{recordType: unit, rowBoundaries: unrestricted}]}
+        - {action: rename-unit, operations: [start], targets: [{recordType: unit, rowBoundaries: unrestricted}]}
+      proposals:
+        - {action: rename-unit, party: owner, operations: [get, submit, apply], readableInputs: [unit, name, reason], targets: [{recordType: unit, rowBoundaries: unrestricted}]}
+"#,
+        );
+        // A Record route names its codes as examples, an Action route in its
+        // schema.
+        let codes = |path: &str, method: &str, status: &str| {
+            let content = &document["paths"][path][method]["responses"][status]["content"]
+                ["application/problem+json"];
+            let listed = content["schema"]["allOf"][1]["properties"]["code"]["enum"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|code| code.as_str().expect("code").to_owned());
+            let shown = content["examples"]
+                .as_object()
+                .into_iter()
+                .flat_map(|examples| examples.values())
+                .map(|example| example["value"]["code"].as_str().expect("code").to_owned());
+            listed.chain(shown).collect::<BTreeSet<_>>()
+        };
+        let rule = BTreeSet::from(["field.rule-failed".to_owned()]);
+        let hierarchy = [
+            "hierarchy.cycle",
+            "hierarchy.move-too-large",
+            "hierarchy.too-deep",
+        ];
+        for (path, method) in [
+            ("/v1/records/units", "post"),
+            ("/v1/records/units/{record_id}", "patch"),
+            ("/v1/records/units:batch", "post"),
+            ("/v1/actions/open-unit", "post"),
+            ("/v1/proposals/{proposal_id}/apply", "post"),
+        ] {
+            assert_eq!(codes(path, method, "422"), rule, "{method} {path}");
+            let conflicts = codes(path, method, "409");
+            for code in hierarchy {
+                assert!(conflicts.contains(code), "{method} {path} lists {code}");
+            }
+        }
+        assert_eq!(
+            codes("/v1/proposals/{proposal_id}/submit", "post", "422"),
+            rule
+        );
+        assert!(document["paths"]["/v1/records/remarks"]["post"]["responses"]["201"].is_object());
+        assert!(codes("/v1/records/remarks", "post", "422").is_empty());
+        assert!(codes("/v1/records/units/{record_id}", "get", "422").is_empty());
     }
 
     #[test]

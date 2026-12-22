@@ -153,8 +153,10 @@ Offline checks cannot verify PostgreSQL expressions.
 Generated JSON Schema and OpenAPI carry a pattern written in the portable subset: literals, `.`, sets, ranges, anchors, plain groups, alternation and quantifiers.
 They omit any other pattern, such as one using `[[:digit:]]`, and name its rule in `x-registry-serverChecked`.
 Installation checks stored patterns, but PostgreSQL first evaluates an input pattern when the Action receives a value.
-For a direct write or immediate Action that violates a stored pattern or another row-local field rule (`requiredWhen`, `allowedWhen`, `compare`, `int-range`, or `vocabulary`), expect `outcome: refusal`,
-`status: 422`, and `problemCode: field.rule-failed` with `fieldPath`, `rule`, and `constraint` (when the caller may read every field referenced by the rule).
+For a write that violates a stored pattern or another row-local field rule (`requiredWhen`, `allowedWhen`, `compare`, `int-range`, or `vocabulary`), expect `outcome: refusal`,
+`status: 422`, and `problemCode: field.rule-failed`.
+A direct write adds `fieldPath`, `rule`, and `constraint` when the caller may read every field referenced by the rule.
+An immediate Action or a Proposal Apply refused by a rule stored on the Record leaves them out, except that a pattern still names its field.
 Reserve `409 mutation.conflict` for uniqueness, temporal non-overlap, reference, and concurrency conflicts.
 
 To make a field conditionally required or restricted, add `requiredWhen` or `allowedWhen` using the unified predicate grammar (`allOf`, `anyOf`, `not`, and leaf field tests).
