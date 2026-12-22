@@ -299,6 +299,62 @@ pub(crate) fn action_targets_entity(
     })
 }
 
+/// The reference input that a Record of `entity_id` fills when a read reports
+/// `action` beside it: the first guarded one, else the first declared. `GET`
+/// and `List` both start here, so they judge the same guards.
+pub(crate) fn record_target_input<'a>(
+    action: &'a crate::model::CompiledAction,
+    entity_id: &str,
+) -> Option<&'a str> {
+    let references = |input_id: &str| {
+        action.inputs.iter().any(|input| {
+            input.id == input_id
+                && matches!(
+                    &input.field_type,
+                    crate::contract::FieldTypeSource::Reference { target, .. } if target == entity_id
+                )
+        })
+    };
+    action
+        .requires
+        .iter()
+        .find(|guard| guard.entity_id == entity_id)
+        .map(|guard| guard.input.as_str())
+        .filter(|input_id| references(input_id))
+        .or_else(|| {
+            action
+                .inputs
+                .iter()
+                .map(|input| input.id.as_str())
+                .find(|input_id| references(input_id))
+        })
+}
+
+/// The commit guards that test a value of the Record in `target_input`.
+pub(crate) fn target_value_guards<'a>(
+    action: &'a crate::model::CompiledAction,
+    target_input: &str,
+) -> Vec<&'a crate::model::CompiledCommitGuard> {
+    action
+        .requires
+        .iter()
+        .filter(|guard| guard.input == target_input && !guard.revision_unchanged)
+        .collect()
+}
+
+/// Whether a commit guard tests a value of a Record in another input. An
+/// availability answer reads the target only, so it cannot promise that the
+/// commit passes such a guard.
+pub(crate) fn has_value_guards_elsewhere(
+    action: &crate::model::CompiledAction,
+    target_input: &str,
+) -> bool {
+    action
+        .requires
+        .iter()
+        .any(|guard| guard.input != target_input && !guard.revision_unchanged)
+}
+
 impl fmt::Debug for RecordReadRequest {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter

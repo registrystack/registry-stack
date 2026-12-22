@@ -1878,6 +1878,240 @@ async fn inline_availability_get_and_list_contracts_and_validation() {
     database.cleanup().await;
 }
 
+/// Two Proposal Actions, so `GET` and `List` both answer from guards alone.
+/// `compare-items` guards two references to one Record type, and
+/// `attach-item` guards only the Record that is not an item.
+fn guards_on_two_references_project() -> Value {
+    let zone = json!([{ "field": "jurisdiction", "claim": "jurisdiction", "operator": "equals" }]);
+    let proposal = json!({
+        "mode": "proposal",
+        "proposal": {
+            "review": { "type": "none" },
+            "application": { "mode": "manual" },
+            "retention": { "mode": "operator-erase" }
+        }
+    });
+    let compared = json!([{ "recordType": "item", "rowBoundaries": zone }]);
+    let attached = json!([
+        { "recordType": "item", "rowBoundaries": zone },
+        { "recordType": "folder", "rowBoundaries": "unrestricted" }
+    ]);
+    let party = ["get", "list", "edit", "submit", "cancel", "apply"];
+    json!({
+        "apiVersion": "id.registrystack.org/formats/breg/project/v1",
+        "kind": "BRegProject",
+        "project": {
+            "id": "avail-two-references",
+            "version": "1",
+            "defaultLanguage": "en",
+            "canonicalBaseIri": "https://avail-two-references.example.test"
+        },
+        "datasets": { "items": {} },
+        "recordTypes": {
+            "item": {
+                "primaryDataset": "items",
+                "route": "items",
+                "mutationMode": "mutable",
+                "classification": "internal",
+                "fields": [
+                    { "id": "jurisdiction", "type": "string", "maximumLength": 32, "required": true, "classification": "internal" },
+                    { "id": "status", "type": "string", "maximumLength": 32, "required": true, "classification": "internal" },
+                    { "id": "note", "type": "string", "maximumLength": 80, "classification": "internal" }
+                ]
+            },
+            "folder": {
+                "primaryDataset": "items",
+                "route": "folders",
+                "mutationMode": "mutable",
+                "classification": "internal",
+                "fields": [
+                    { "id": "label", "type": "string", "maximumLength": 32, "required": true, "classification": "internal" }
+                ]
+            }
+        },
+        "actions": {
+            "compare-items": {
+                "execution": proposal,
+                "inputs": [
+                    { "id": "first", "type": "reference", "target": "item", "required": true, "classification": "internal" },
+                    { "id": "second", "type": "reference", "target": "item", "required": true, "classification": "internal" }
+                ],
+                "commitGuards": {
+                    "targets": [
+                        { "input": "first", "when": { "field": "status", "equals": "open" }, "reason": "first-not-open", "label": "The first item is not open." },
+                        { "input": "second", "when": { "field": "status", "equals": "closed" }, "reason": "second-not-closed", "label": "The second item is not closed." }
+                    ]
+                },
+                "plan": {
+                    "type": "fixed",
+                    "effects": [{
+                        "id": "compare",
+                        "target": { "fromInput": "first" },
+                        "operation": "patch",
+                        "set": { "note": { "value": "compared" } }
+                    }]
+                }
+            },
+            "attach-item": {
+                "execution": proposal,
+                "inputs": [
+                    { "id": "item", "type": "reference", "target": "item", "required": true, "classification": "internal" },
+                    { "id": "folder", "type": "reference", "target": "folder", "required": true, "classification": "internal" }
+                ],
+                "commitGuards": {
+                    "targets": [{ "input": "folder", "when": { "field": "label", "equals": "active" } }]
+                },
+                "plan": {
+                    "type": "fixed",
+                    "effects": [{
+                        "id": "attach",
+                        "target": { "fromInput": "item" },
+                        "operation": "patch",
+                        "set": { "note": { "value": "attached" } }
+                    }]
+                }
+            }
+        },
+        "accessProfiles": {
+            "clerk": {
+                "default": true,
+                "principalClaim": "registry_principal",
+                "requiredScopes": ["records:read", "records:write", "actions:invoke"],
+                "requiredPurposes": [PURPOSE],
+                "permissions": {
+                    "records": [{
+                        "recordType": "item",
+                        "operations": ["create", "get", "list"],
+                        "readableFields": ["jurisdiction", "status", "note"],
+                        "writableFields": ["jurisdiction", "status", "note"],
+                        "rowBoundaries": zone
+                    }],
+                    "actions": [
+                        { "action": "compare-items", "operations": ["start"], "targets": compared },
+                        { "action": "attach-item", "operations": ["start"], "targets": attached }
+                    ],
+                    "proposals": [
+                        { "action": "compare-items", "operations": party, "party": "owner", "readableInputs": ["first", "second"], "targets": compared },
+                        { "action": "attach-item", "operations": party, "party": "owner", "readableInputs": ["item", "folder"], "targets": attached }
+                    ]
+                }
+            }
+        }
+    })
+}
+
+/// `GET` and `List` judge the same guards, so a row never says no where the
+/// Record says otherwise, and neither says yes for a guard it did not read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn inline_get_and_list_judge_the_same_guards_when_an_action_guards_two_references() {
+    let database = TestDatabase::create(8).await;
+    let (app, _pool, _compiled, _identity) = build_app(
+        &database,
+        guards_on_two_references_project(),
+        &[],
+        "avail-two-references-pkg",
+    )
+    .await;
+    let mut ids = BTreeMap::new();
+    for status in ["open", "closed"] {
+        let (id, _) = create_record(
+            &app,
+            "items",
+            clerk_claims("zone-a"),
+            json!({ "jurisdiction": "zone-a", "status": status }),
+            status,
+        )
+        .await;
+        ids.insert(status, id);
+    }
+
+    let list = read_resp(
+        send(
+            &app,
+            Method::GET,
+            "/v1/records/items?include=actions&actions=attach-item,compare-items",
+            clerk_claims("zone-a"),
+            &[],
+            Vec::new(),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(list.status, StatusCode::OK, "{}", list.body);
+    assert_eq!(list.body["actionsChecked"], json!(["guards"]));
+
+    let unread_guards = json!({
+        "available": null,
+        "reason": "dry-run",
+        "observedRevision": 1,
+        "checked": ["authority"],
+        "notChecked": { "guards": "dry-run", "plan": "dry-run", "write-boundary": "dry-run" }
+    });
+    for (status, get_compared, list_compared) in [
+        (
+            "open",
+            unread_guards.clone(),
+            json!({ "available": null, "reason": "dry-run" }),
+        ),
+        (
+            "closed",
+            json!({
+                "available": false,
+                "reason": "guard-not-satisfied",
+                "code": "first-not-open",
+                "label": "The first item is not open.",
+                "observedRevision": 1,
+                "checked": ["authority", "guards"],
+                "notChecked": { "plan": "dry-run", "write-boundary": "dry-run" }
+            }),
+            json!({
+                "available": false,
+                "reason": "guard-not-satisfied",
+                "code": "first-not-open",
+                "label": "The first item is not open."
+            }),
+        ),
+    ] {
+        let id = &ids[status];
+        let get = read_resp(
+            send(
+                &app,
+                Method::GET,
+                &format!("/v1/records/items/{id}?include=actions"),
+                clerk_claims("zone-a"),
+                &[],
+                Vec::new(),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(get.status, StatusCode::OK, "{}", get.body);
+        assert_eq!(
+            get.body["actions"],
+            json!([
+                { "action": "attach-item", "kind": "proposal", "availability": unread_guards },
+                { "action": "compare-items", "kind": "proposal", "availability": get_compared }
+            ]),
+            "GET of the {status} item"
+        );
+        let row = list.body["items"]
+            .as_array()
+            .expect("items array")
+            .iter()
+            .find(|item| item["recordId"] == json!(id))
+            .expect("item listed");
+        assert_eq!(
+            row["actions"],
+            json!([
+                { "action": "attach-item", "kind": "proposal", "availability": { "available": null, "reason": "dry-run" } },
+                { "action": "compare-items", "kind": "proposal", "availability": list_compared }
+            ]),
+            "List row of the {status} item"
+        );
+    }
+    database.cleanup().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn inline_availability_get_refuses_more_than_32_matching_actions() {
     let mut actions = Map::new();

@@ -3585,7 +3585,11 @@ async fn proposal_guard_reads_its_own_record_wherever_it_falls_in_the_read_order
             .success(StatusCode::OK);
     }
     let dry_run = availability().await;
-    assert_eq!(dry_run["available"], true, "{dry_run}");
+    // The guard on the membership passes. The two on other Records were not read.
+    assert_eq!(dry_run["available"], Value::Null, "{dry_run}");
+    assert_eq!(dry_run["reason"], "dry-run", "{dry_run}");
+    assert_eq!(dry_run["checked"], json!(["authority"]), "{dry_run}");
+    assert_eq!(dry_run["notChecked"]["guards"], "dry-run", "{dry_run}");
 
     let mut refusals = Vec::new();
     for (path, field, failing, passing) in [

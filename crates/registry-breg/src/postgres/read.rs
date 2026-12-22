@@ -20,11 +20,11 @@ use tokio_postgres::types::Type;
 use uuid::Uuid;
 
 use crate::api::{
-    valid_text_search_term, AuthorizedRequestContext, ExactReadSelection, HeldReadResponse,
-    LookupSelectorValue, ReadFilterExpr, ReadFilterOperator, ReadFilterPredicate, ReadLogicalOp,
-    ReadOrderClause, ReadProjectionField, ReadServiceError, ReadSpatialQuery, RecordReadKind,
-    RecordReadRequest, RecordReadService, RowBoundaryOperator as ApiRowBoundaryOperator,
-    ServiceFuture,
+    has_value_guards_elsewhere, record_target_input, target_value_guards, valid_text_search_term,
+    AuthorizedRequestContext, ExactReadSelection, HeldReadResponse, LookupSelectorValue,
+    ReadFilterExpr, ReadFilterOperator, ReadFilterPredicate, ReadLogicalOp, ReadOrderClause,
+    ReadProjectionField, ReadServiceError, ReadSpatialQuery, RecordReadKind, RecordReadRequest,
+    RecordReadService, RowBoundaryOperator as ApiRowBoundaryOperator, ServiceFuture,
 };
 use crate::audit::{
     begin_pre_io_audit, profile_is_keyed, read_terminal_entry, record_pre_io_audit, PreIoAudit,
@@ -3843,29 +3843,19 @@ struct ActionAvailabilityColumn {
 enum ActionAvailabilitySource {
     StaticNotDisclosed,
     StaticInputRequired,
-    StaticAvailable,
+    StaticPassed {
+        guards_elsewhere: bool,
+    },
     Sql {
         column: String,
         guards: Vec<ActionGuardOutcome>,
+        guards_elsewhere: bool,
     },
 }
 
 struct ActionGuardOutcome {
     reason: Option<String>,
     label: Option<String>,
-}
-
-fn target_value_guards<'a>(
-    action: &'a crate::model::CompiledAction,
-    entity_id: &str,
-) -> Vec<&'a crate::model::CompiledCommitGuard> {
-    action
-        .requires
-        .iter()
-        .filter(|guard| {
-            !guard.revision_unchanged && guard.entity_id == entity_id && guard.when.is_some()
-        })
-        .collect()
 }
 
 fn guard_fields_disclosed(
@@ -3905,7 +3895,10 @@ fn collect_action_guard_fields(
         else {
             continue;
         };
-        let guards = target_value_guards(action, &entity.id);
+        let Some(target_input) = record_target_input(action, &entity.id) else {
+            continue;
+        };
+        let guards = target_value_guards(action, target_input);
         if guards.is_empty()
             || !guard_fields_disclosed(entity, selected_profile, &guards)
             || guards
@@ -3954,12 +3947,15 @@ fn append_action_availability_columns(
             crate::model::CompiledActionExecution::Immediate => "immediate",
             crate::model::CompiledActionExecution::Proposal { .. } => "proposal",
         };
-        let guards = target_value_guards(action, &entity.id);
+        let target_input =
+            record_target_input(action, &entity.id).ok_or(ReadServiceError::Unavailable)?;
+        let guards = target_value_guards(action, target_input);
+        let guards_elsewhere = has_value_guards_elsewhere(action, target_input);
         if guards.is_empty() {
             columns.push(ActionAvailabilityColumn {
                 action_id: action.id.clone(),
                 kind,
-                source: ActionAvailabilitySource::StaticAvailable,
+                source: ActionAvailabilitySource::StaticPassed { guards_elsewhere },
             });
             continue;
         }
@@ -4038,10 +4034,21 @@ fn append_action_availability_columns(
             source: ActionAvailabilitySource::Sql {
                 column,
                 guards: outcomes,
+                guards_elsewhere,
             },
         });
     }
     Ok((columns, extra_params))
+}
+
+/// The answer when every guard on the listed Record passes. A guard on another
+/// Record was not read, so the commit may still refuse.
+fn passed_guards_availability(guards_elsewhere: bool) -> Value {
+    if guards_elsewhere {
+        json!({"available": null, "reason": "dry-run"})
+    } else {
+        json!({"available": true})
+    }
 }
 
 fn decode_action_availability(
@@ -4057,15 +4064,21 @@ fn decode_action_availability(
             ActionAvailabilitySource::StaticInputRequired => {
                 json!({"available": null, "reason": "input-required"})
             }
-            ActionAvailabilitySource::StaticAvailable => json!({"available": true}),
-            ActionAvailabilitySource::Sql { column, guards } => {
+            ActionAvailabilitySource::StaticPassed { guards_elsewhere } => {
+                passed_guards_availability(*guards_elsewhere)
+            }
+            ActionAvailabilitySource::Sql {
+                column,
+                guards,
+                guards_elsewhere,
+            } => {
                 match row
                     .try_get::<_, Option<String>>(column.as_str())
                     .map_err(|_| ReadServiceError::Unavailable)?
                     .as_deref()
                 {
                     None => json!({"available": null, "reason": "not-disclosed"}),
-                    Some("+") => json!({"available": true}),
+                    Some("+") => passed_guards_availability(*guards_elsewhere),
                     Some(index) => {
                         let guard_index = index
                             .parse::<usize>()
