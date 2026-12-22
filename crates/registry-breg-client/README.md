@@ -357,13 +357,20 @@ and Proposal JSON are decoded with strict duplicate-member rejection. Storage-pa
 conflicts preserve the `MutationConflict` classification; their optional paired
 `recordType` and `fieldId` members are bounded, validated and discarded. An
 optional `fieldPath` is retained only after it matches BReg's closed grammar and
-the known problem code that permits that location. Row-local constraint conflicts
-expose `constraint()` as a `BRegConstraintViolation`: bounded `recordType` and
-`constraintId`, a closed `constraintKind`, and either `left`/`right` or `field`.
-The server omits the entire extension if any referenced field is unreadable.
-Unique and temporal non-overlap conflicts remain generic. Node.js and Python
-expose the same members in `error.constraint`; Node keeps that property
-non-enumerable, and Rust Debug and Python exception messages omit its values.
+the known problem code that permits that location. A value that breaks a field
+rule answers `422 field.rule-failed`. `rule()` names the closed rule kind
+(`pattern`, `required-when`, `allowed-when`, `compare`, `int-range` or
+`vocabulary`), and `field_rule_constraint()` returns a `BRegFieldRuleConstraint`
+with bounded `recordType` and `constraintId`, and `field` or `left`/`right`.
+The server omits `fieldPath`, `rule` and the constraint if any referenced field
+is unreadable. Unique and temporal non-overlap conflicts remain a generic
+`409 mutation.conflict`. A v0.60.x server answers `compare`, `int-range` and
+`vocabulary` violations with that `409` instead, and `constraint()` exposes them
+as a `BRegConstraintViolation` with a closed `constraintKind`. Node.js exposes
+`error.rule`, `error.fieldRuleConstraint` and `error.constraint`, and Python
+exposes `rule`, `field_rule_constraint` and `constraint`. Node keeps these
+properties non-enumerable, and Rust Debug and Python exception messages omit
+their values.
 Unknown object members are
 ignored after duplicate rejection; recognized extensions on known codes retain
 their existing validation.

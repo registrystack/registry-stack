@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Added: `registry-platform-predicate`, the shared predicate language: syntax
+  tree, strict YAML reader, `$filter` parser, type checker, evaluator and
+  `explain` wording.
 - A signed-in Session page can set `hashedAssetPrefix`, such as
   `/apply/assets/`, so browsers keep files whose names carry a content hash.
   Under the prefix, a `200` answer that is not HTML gets

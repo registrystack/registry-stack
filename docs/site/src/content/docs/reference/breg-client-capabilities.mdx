@@ -225,7 +225,9 @@ Unset attributes are absent in Node.js and `None` in Python.
 | `problemType` | `problem_type` | Validated type URI for an unfamiliar Problem |
 | `traceId` | `trace_id` | Validated trace identifier |
 | `fieldPath` | `field_path` | Fault location named by a Problem |
-| `constraint` | `constraint` | Row-local constraint violation (`recordType`, `constraintId`, `constraintKind`, and `left`/`right` or `field`) |
+| `rule` | `rule` | Rule kind for `422 field.rule-failed`: `pattern`, `required-when`, `allowed-when`, `compare`, `int-range` or `vocabulary`, when disclosed |
+| `fieldRuleConstraint` | `field_rule_constraint` | Rule location for `422 field.rule-failed` (`recordType`, `constraintId`, and `field` or `left`/`right`), when disclosed |
+| `constraint` | `constraint` | Row-local constraint violation in the `409 mutation.conflict` of a v0.60.x server (`recordType`, `constraintId`, `constraintKind`, and `left`/`right` or `field`) |
 | `refusalCode` | `refusal_code` | Declared reason for `action.refused` or `statistical-dataset.release-refused` |
 | `reasonCode` | `reason_code` | Reason for `statistical-dataset.version-withdrawn` |
 | `guardReason` | `guard_reason` | Declared reason for `action.guard-failed`, when supplied |
@@ -240,7 +242,7 @@ Unset attributes are absent in Node.js and `None` in Python.
 | `transport` | Exchange failed below HTTP | `transportKind` |
 | `development-peer` | Peer advertised development posture and policy refused it | None |
 | `not-found` | Server answered `resource.not-found` | `status`, `code`, `traceId` |
-| `problem` | Any other valid Problem | `status`, `traceId`, `code`, and optional `fieldPath`, `constraint`, `refusalCode`, `reasonCode`, `guardReason`, or `problemType` (except the historical `request.plan_refused` fallback) |
+| `problem` | Any other valid Problem | `status`, `traceId`, `code`, and optional `fieldPath`, `rule`, `fieldRuleConstraint`, `constraint`, `refusalCode`, `reasonCode`, `guardReason`, or `problemType` (except the historical `request.plan_refused` fallback) |
 | `protocol` | Response violated contract (including metadata decode errors via `metadata_error_kind()` in Rust) | `status`, optional `traceId`, and `code` (`header-bounds`, `trace-context`, `media-type`, `body`, `problem`, `entity-tag`, `profile-link`, `location`, `cache-policy`, `representation-digest`, `status`, `protocol`) |
 | `metadata-selection` | No binding matched | `code` (`not-found`, `unbound-source`, `profile-mismatch`, `unsupported-operation`, `required-capability`, `contract-mismatch`) |
 | `hook-verification` | Hook delivery refused | `code` (`missing-header`, `duplicate-header`, `invalid-content-type`, `invalid-id`, `invalid-timestamp`, `stale-delivery`, `malformed-signature`, `unsupported-version`, `signature-mismatch`, `body-too-large`, `invalid-key`, `invalid-envelope`, `id-mismatch`) |
@@ -256,6 +258,7 @@ See the [BReg API reference](../breg-api/#problem-documents) for all registered 
     hook_verification_error, token_error_value,
     crates/registry-breg-client-py/src/lib.rs, sdk_error, token_error, MappedError,
     crates/registry-breg-client/src/error.rs, BaseRegistryClientError, BRegConstraintViolation,
+    BRegFieldRuleConstraint,
     problem_code_str, problem_type, metadata_error_kind,
     crates/registry-breg-client-node/client.d.ts, BaseRegistryClientError,
     `crates/registry-breg-client-py/python/registry_breg_client/__init__.pyi`,

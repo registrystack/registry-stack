@@ -113,20 +113,46 @@
 
 - BREAKING: API answers changed. Update callers, then repeat your `bregctl
   test` journeys, expecting the new answers.
-  - A `compare`, `int-range` or `vocabulary` violation answers `422
-    field.rule-failed` with `rule` and a nested `constraint`, not `409
-    mutation.conflict` with flat members.
+  - A `compare`, `int-range`, `vocabulary` or stored `pattern` violation
+    answers `422 field.rule-failed` with `rule` and a nested `constraint`, not
+    `409 mutation.conflict` with flat members. An Action or a Proposal Apply
+    answers a stored `compare`, `int-range` or `vocabulary` violation with the
+    code alone. A timer Action refused this way records `declared-refusal`,
+    not `effect-conflict`.
   - Action availability answers require `checked` and `notChecked`, add
     reasons, and drop `guardReason`, `guardLabel` and `recovery`. Read `code`
     and `label` instead. `available` is `null` with `dry-run`, not `true`,
     when the Action also guards a value of a Record in another input.
-  - `$filter` `ne` also matches Records where the field is empty. Add `and
-    <field> ne null` to keep the old result.
+  - `$filter` `ne` and `not (...)` also match Records where the field is
+    empty. Add `and <field> ne null` for each field they name to keep the old
+    result.
+  - A statistical `population` rewritten from `ne` or `not` counts those
+    Records too. Combine it with `{field: <field>, isNull: false}` under
+    `allOf` to keep the old counts.
 - BREAKING: a Proposal submitted before the upgrade cannot be applied and
   answers `410 proposal.evaluation-contract-retired`. Apply or cancel every
-  submitted Proposal before you upgrade, and confirm with `GET /v1/proposals`
-  that none is left in `submitted`. One that is left stays readable and can
-  still be cancelled.
+  submitted Proposal before you upgrade. After you pause callers, confirm
+  with the v0.60.x `bregctl proposal-retention list` that no entry has
+  `current: true` and `proposalState: submitted`. One that is left stays
+  readable and can still be cancelled.
+- BREAKING: `commitGuards` in `bregctl explain actions` and `explain
+  proposals` carries the condition on each target as one `when` predicate,
+  with the types of its fields in `fieldTypes`. The members `field`, `equals`,
+  `equalsInput`, `atLeast`, `atMost`, `atLeastInput`, `atMostInput`,
+  `currentDate`, `currentDateOffsetDays` and `currentDateOffsetMonths` are
+  gone. The report `apiVersion` stays the same, so update strict readers.
+- `bregctl test` accepts a correct `422 field.rule-failed` answer from a
+  `requiredWhen` or `allowedWhen` rule, on a Record write, an Action input
+  and a Proposal Submit. A journey can also expect `409 hierarchy.cycle`,
+  `hierarchy.too-deep` and `hierarchy.move-too-large`.
+- A List with `include=actions` and `Registry-Acting-For` answers
+  `outside-boundary` for an Action that cannot be narrowed to that party, as
+  reading one Record already does.
+- The generated OpenAPI document lists `422 field.rule-failed` and the
+  `hierarchy.*` conflicts on every write that can answer them, including
+  Actions with a handler and Proposal Submit and Apply.
+- Fixed: the published schema of `bregctl explain access` accepts
+  `hierarchies`, and `withinHierarchy` and `fields` on a membership boundary.
 
 - BREAKING: BReg no longer accepts WebAssembly Action Plans, Record or
   Proposal hooks, `.wasm` assets or `wasmExecution`. The handler SDK and the
@@ -767,7 +793,8 @@
   drops one whose build failed. Checks that need no index, such as the backup
   file, now run before the first build. `bregctl plan` lists each index with its table, estimated rows
   and state under `preparedIndexes`. Indexes on a table the activation creates
-  or rewrites are still built inside activation. An unusable index in a
+  or rewrites are still built inside activation, and so is every index of the
+  first activation from v0.60.x. An unusable index in a
   managed schema is now refused with the statement that repairs it
   (`startup.database.index-invalid`, `catalog.index-invalid`,
   `migration.reconcile.index-invalid`) instead of advice to restore a backup.
