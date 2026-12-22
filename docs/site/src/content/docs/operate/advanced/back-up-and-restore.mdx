@@ -288,9 +288,10 @@ Once the copy serves, work through these:
 - **Reviews the copy lost.** Casework keeps the reviews BReg submitted after the backup point, but
   the copy does not know them. If a requester submits different content under a version number
   Casework already holds, Casework refuses it and BReg ends that review. The requester revises the
-  Proposal and submits it again. That review starts at the first stage, because BReg compared it
-  with an older submission than the latest one Casework holds. No approval carries over. This is
-  expected and needs no change to the policy.
+  Proposal and submits it again, once for each version Casework already holds. The first review
+  Casework accepts starts at the first stage, because BReg compared it with an older submission than
+  the latest one Casework holds. No approval carries over. This is expected and needs no change to
+  the policy.
 
 {/* Evidence: docs/site/src/content/docs/operate/breg-retention.mdx, "Erasure does not reach
     backups"; crates/registry-breg/src/history_erasure.rs, preview_record_history and
@@ -341,9 +342,10 @@ A logical restore returns review requests, task holdings, private drafts, decisi
 4. Run `caseworkctl status --runtime-config restore-runtime.yaml` and `caseworkctl plan --runtime-config restore-runtime.yaml` while the restored service remains stopped. Status must identify the backup-point activation. An unchanged restored package has `changesPending: false`, matching database identity, and only the already-active apply refusal in its plan. A different package, unsupported schema, or missing grants needs a supported activation recovery before service resumes.
 5. Reconcile every request and decision in the lost window with the producer's retained request identifiers, results, and mutation records. Consult the surviving database and audit archive when available. A restored pending task does not prove that the producer never received its later result. A current-source read can establish current disclosure and reviewability; it cannot recreate a lost Casework decision.
 6. Recover missing producer submissions through that producer's supported recovery mechanism. Casework's own replay state is also at the backup point. Do not substitute a new idempotency key or edit database rows to manufacture a prior decision. If the supported interfaces cannot represent a known post-backup effect, keep the restore stopped and record the recovery limit.
-7. In each producer's own records, look for requests submitted or returned for changes in the lost window. The restored Casework no longer shows those steps. Tell reviewers to expect a full review of each one.
+7. In each producer's own records, look for requests submitted or returned for changes in the lost window. The restored Casework no longer shows those steps. Tell reviewers to expect a full review of each correction submitted after the restore.
    - The producer compares a correction with the last submission Casework accepted from it. The restored Casework no longer holds that submission, or no longer holds its return, so it accepts the correction, starts it at the first stage and carries no earlier approval. You do not need to change the policy or its version.
-   - A BReg Proposal that its requester revises only after the restore can stall. BReg first cancels the review Casework lost, the restored Casework refuses that cancellation, and BReg repeats it without sending the new version. The Proposal's review status then stays at hand-off `pending`. Ask the requester to cancel the Proposal and start a new one.
+   - A correction already submitted in the lost window can still resume when its producer sends it again. It does so only when the restored Casework holds the return that the correction answers.
+   - A BReg Proposal that its requester revises only after the restore can wait for hours at hand-off `pending`. BReg first cancels the earlier review, and does not send the new version until that ends. The restored Casework refuses the cancellation when it lost the review. When it lost only the return, it answers with a result that differs from the one BReg recorded, and BReg does not accept it. BReg gives up after 1,000 attempts, or at the earlier review's recovery deadline if that comes first, and then sends the new version. The attempts take at least 80 minutes for a lost review, and at least 8 hours for a lost return. The new version is sent only if its own recovery deadline has not passed. The requester can wait, or cancel the Proposal and start a new one.
 8. Once reconciliation permits service, run `caseworkctl doctor --runtime-config restore-runtime.yaml`, start the matching runtime, and require `/ready` to succeed. Authenticate reviewers again, verify the restored task revision and holding, and use normal revision-fenced operations. Let maintenance repeat erasures whose deadlines the backup restored.
 
 The external audit archive still records the original post-backup operations. Append the restored service's entries after that history, keep both decision records when an authorised decision is repeated, and record backup and recovery times in your change record. Never overwrite the journal with its older backup.
@@ -358,7 +360,8 @@ The external audit archive still records the original post-backup operations. Ap
     c2_a_later_round_lost_to_a_database_restore_does_not_let_an_older_round_resume;
     crates/registry-casework/tests/support/compared_submission.rs,
     native_returned_review_resumes_only_over_the_submission_breg_compared_with;
-    crates/registry-breg/src/review_store.rs, cancellation-uncertain, claim_submission. */}
+    crates/registry-breg/src/review_store.rs, run_one_cancellation, reconcile_result,
+    cancellation-attempts-exhausted, APPLICATION_LEASE_MINIMUM_SECONDS, claim_submission. */}
 
 ### Check a logical restore in isolation
 
