@@ -36,6 +36,11 @@
   `submit`. Changing the timing requires resubmission and any required
   review for all open submissions on the Action.
 
+- A hook delivery captured for a destination this deployment no longer has is
+  blocked instead of spending its attempts and becoming a dead letter. It stays
+  pending and is sent nowhere. Startup and activation still refuse while such a
+  delivery is retained.
+
 - BREAKING: BReg no longer accepts WebAssembly Action Plans, Record or
   Proposal hooks, `.wasm` assets or `wasmExecution`. The handler SDK and the
   proposed 1.0 WASM compatibility guarantee are retired. Before upgrading,
