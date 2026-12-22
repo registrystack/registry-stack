@@ -51,6 +51,16 @@
   `apply.migration.failed`. BReg refuses the same packages as before, and
   nothing is changed.
 
+- Set `execution.proposal.allocateIdentifiers: apply` to issue generated
+  identifiers when a Proposal creates its Records. The default remains
+  `submit`. Changing the timing requires resubmission and any required
+  review for all open submissions on the Action.
+
+- A hook delivery captured for a destination this deployment no longer has is
+  blocked instead of spending its attempts and becoming a dead letter. It stays
+  pending and is sent nowhere. Startup and activation still refuse while such a
+  delivery is retained.
+
 - BREAKING: configuration conditions share one predicate grammar. Rewrite each
   old form, then run `bregctl check <project>` and `bregctl test <project>
   --runtime-config <file> --credentials <file> --output <file>`.
@@ -112,16 +122,6 @@
   or Evidence requirements in the old form also refuses revise and cancel
   after the upgrade. Confirm with `GET /v1/proposals` that none is left in
   `submitted`.
-
-- Set `execution.proposal.allocateIdentifiers: apply` to issue generated
-  identifiers when a Proposal creates its Records. The default remains
-  `submit`. Changing the timing requires resubmission and any required
-  review for all open submissions on the Action.
-
-- A hook delivery captured for a destination this deployment no longer has is
-  blocked instead of spending its attempts and becoming a dead letter. It stays
-  pending and is sent nowhere. Startup and activation still refuse while such a
-  delivery is retained.
 
 - BREAKING: BReg no longer accepts WebAssembly Action Plans, Record or
   Proposal hooks, `.wasm` assets or `wasmExecution`. The handler SDK and the
