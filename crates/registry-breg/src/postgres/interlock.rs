@@ -3258,15 +3258,11 @@ async fn retire_runtime_role_in(
             .await?
             .try_get(0)?;
         if exists {
-            let schemas = super::catalog::MANAGED_SCHEMAS.join(", ");
-            let role = retired.quoted();
-            transaction
-                .batch_execute(&format!(
-                    "REVOKE ALL ON ALL TABLES IN SCHEMA {schemas} FROM {role};
-                     REVOKE ALL ON ALL SEQUENCES IN SCHEMA {schemas} FROM {role};
-                     REVOKE ALL ON ALL FUNCTIONS IN SCHEMA {schemas} FROM {role};
-                     REVOKE ALL ON SCHEMA {schemas} FROM {role};"
-                ))
+            super::roles::revoke_every_privilege(
+                transaction,
+                retired,
+                super::catalog::MANAGED_SCHEMAS,
+            )
                 .await?;
         }
     }

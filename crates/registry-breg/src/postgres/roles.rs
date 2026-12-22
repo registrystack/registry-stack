@@ -412,11 +412,7 @@ pub async fn list_derived_policy_roles(
 /// roles for `runtime_role` that are not in `keep` and currently hold any ACL
 /// there. Never drops any role.
 ///
-/// The spatial bbox role of `runtime_role` owns the candidate views, and the
-/// migration role holds it with `SET` but not `INHERIT`. PostgreSQL lets only
-/// a relation's owner revoke the grants on it, so the relations are revoked
-/// one by one, those of the bbox role as that role. The caller holds a
-/// transaction, as `SET LOCAL ROLE` needs.
+/// The caller holds a transaction, as [`relation_revokes`] needs.
 pub async fn revoke_retired_policy_roles(
     client: &impl GenericClient,
     runtime_role: &SqlIdentifier,
@@ -483,48 +479,64 @@ pub async fn revoke_retired_policy_roles(
             continue;
         }
         let role = SqlIdentifier::parse(&role_name)?;
-        let mut statements =
-            relation_revokes(client, &role, &spatial_bbox_role(runtime_role), schemas).await?;
-        for schema in schemas {
-            let schema_ident = SqlIdentifier::parse(schema)?;
-            statements.push_str(&format!(
-                "REVOKE ALL ON ALL SEQUENCES IN SCHEMA {} FROM {};\n\
-                 REVOKE ALL ON ALL ROUTINES IN SCHEMA {} FROM {};\n\
-                 REVOKE ALL ON SCHEMA {} FROM {};\n",
-                schema_ident.quoted(),
-                role.quoted(),
-                schema_ident.quoted(),
-                role.quoted(),
-                schema_ident.quoted(),
-                role.quoted(),
-            ));
-        }
-        client
-            .batch_execute(&statements)
-            .await
-            .map_err(|error| PostgresKernelError::from_statement_error(&error))?;
+        revoke_every_privilege(client, &role, schemas).await?;
         retired.push(role_name);
     }
     Ok(retired)
 }
 
+/// Revoke every privilege `role` holds on `schemas` and their relations,
+/// sequences, and routines. The role exists, and the caller holds a
+/// transaction, as [`relation_revokes`] needs.
+pub(super) async fn revoke_every_privilege(
+    client: &impl GenericClient,
+    role: &SqlIdentifier,
+    schemas: &[&str],
+) -> Result<()> {
+    let mut statements = relation_revokes(client, role, schemas).await?;
+    for schema in schemas {
+        let schema_ident = SqlIdentifier::parse(schema)?;
+        statements.push_str(&format!(
+            "REVOKE ALL ON ALL SEQUENCES IN SCHEMA {} FROM {};\n\
+             REVOKE ALL ON ALL ROUTINES IN SCHEMA {} FROM {};\n\
+             REVOKE ALL ON SCHEMA {} FROM {};\n",
+            schema_ident.quoted(),
+            role.quoted(),
+            schema_ident.quoted(),
+            role.quoted(),
+            schema_ident.quoted(),
+            role.quoted(),
+        ));
+    }
+    client
+        .batch_execute(&statements)
+        .await
+        .map_err(|error| PostgresKernelError::from_statement_error(&error))
+}
+
 /// One `REVOKE` for each relation in `schemas` on which `role` holds a table or
-/// column privilege, issued as `bbox_role` for the relations it owns. Revoking
-/// a table privilege also revokes the same privilege on its columns.
+/// column privilege. Revoking a table privilege also revokes the same
+/// privilege on its columns.
+///
+/// PostgreSQL refuses a `REVOKE` from a role that neither owns a relation nor
+/// holds a privilege on it, even where it would change nothing. A spatial bbox
+/// role owns the candidate views, and the migration role holds it with `SET`
+/// but not `INHERIT`, so a relation of another owner is revoked as that owner
+/// with `SET LOCAL ROLE`.
 async fn relation_revokes(
     client: &impl GenericClient,
     role: &SqlIdentifier,
-    bbox_role: &SqlIdentifier,
     schemas: &[&str],
 ) -> Result<String> {
     let rows = client
         .query(
             "SELECT pg_catalog.format('%I.%I', n.nspname, c.relname),
-                    pg_catalog.pg_get_userbyid(c.relowner) = $2
+                    CASE WHEN owner.rolname <> current_user THEN owner.rolname::text END
                FROM pg_catalog.pg_class c
                JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+               JOIN pg_catalog.pg_roles owner ON owner.oid = c.relowner
                JOIN pg_catalog.pg_roles r ON r.rolname = $1
-              WHERE n.nspname = ANY($3::text[])
+              WHERE n.nspname = ANY($2::text[])
                 AND c.relkind <> 'S'
                 AND (EXISTS (
                          SELECT 1 FROM pg_catalog.aclexplode(c.relacl) x
@@ -539,20 +551,19 @@ async fn relation_revokes(
                             AND x.grantee = r.oid
                      ))
               ORDER BY 1",
-            &[&role.as_str(), &bbox_role.as_str(), &schemas],
+            &[&role.as_str(), &schemas],
         )
         .await?;
     let mut statements = String::new();
     for row in rows {
         let relation: String = row.get(0);
         let revoke = format!("REVOKE ALL ON TABLE {relation} FROM {};\n", role.quoted());
-        if row.get(1) {
-            statements.push_str(&format!(
+        match row.get::<_, Option<String>>(1) {
+            Some(owner) => statements.push_str(&format!(
                 "SET LOCAL ROLE {};\n{revoke}RESET ROLE;\n",
-                bbox_role.quoted()
-            ));
-        } else {
-            statements.push_str(&revoke);
+                SqlIdentifier::parse(&owner)?.quoted()
+            )),
+            None => statements.push_str(&revoke),
         }
     }
     Ok(statements)
