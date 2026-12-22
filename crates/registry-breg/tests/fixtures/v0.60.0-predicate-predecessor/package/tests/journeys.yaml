@@ -1,0 +1,14 @@
+apiVersion: id.registrystack.org/formats/breg/journeys/v1
+kind: BRegJourneys
+journeys:
+  - id: empty-register
+    steps:
+      - id: list-permits
+        recordType: permit
+        accessProfile: permit-officer
+        claims:
+          principal: synthetic-permit-officer
+          scopes: [registry:permits:write]
+          purpose: permit-administration
+        request: {type: list}
+        expect: {outcome: success, status: 200, count: 0}

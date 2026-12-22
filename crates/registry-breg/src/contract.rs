@@ -16,6 +16,7 @@ use serde::{de::DeserializeOwned, Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
 use crate::diagnostics::{CompileFailure, Diagnostic};
+use crate::sealed_predicates::{rewrite_populations, rewrite_sources};
 pub use crate::unique_set::UniqueSet;
 
 pub(crate) mod presentation;
@@ -7562,102 +7563,6 @@ fn read_project(
 }
 
 // Package replay starts from source bytes that have already passed integrity
-// checks. Translate legacy string `statisticalDatasets.*.population` filters
-// into the unified PredicateExpr shape (#3522).
-fn normalize_sealed_populations(value: &mut Value) -> bool {
-    let Some(root) = value.as_object_mut() else {
-        return false;
-    };
-    let mut api_to_id =
-        std::collections::BTreeMap::<String, std::collections::BTreeMap<String, String>>::new();
-    if let Some(entities) = root.get("recordTypes").and_then(Value::as_object) {
-        for (entity_id, entity) in entities {
-            let mut map = std::collections::BTreeMap::new();
-            if let Some(fields) = entity.get("fields").and_then(Value::as_array) {
-                for field in fields {
-                    if let Some(id) = field.get("id").and_then(Value::as_str) {
-                        map.insert(id.to_owned(), id.to_owned());
-                        if let Some(api) = field.get("apiName").and_then(Value::as_str) {
-                            map.insert(api.to_owned(), id.to_owned());
-                        } else {
-                            let mut camel = String::new();
-                            let mut upper = false;
-                            for ch in id.chars() {
-                                if ch == '-' {
-                                    upper = true;
-                                } else if upper {
-                                    camel.extend(ch.to_uppercase());
-                                    upper = false;
-                                } else {
-                                    camel.push(ch);
-                                }
-                            }
-                            map.insert(camel, id.to_owned());
-                        }
-                    }
-                }
-            }
-            api_to_id.insert(entity_id.clone(), map);
-        }
-    }
-    let mut translated = false;
-    if let Some(datasets) = root
-        .get_mut("statisticalDatasets")
-        .and_then(Value::as_object_mut)
-    {
-        for dataset in datasets.values_mut() {
-            let Some(obj) = dataset.as_object_mut() else {
-                continue;
-            };
-            let entity_id = obj
-                .get("recordType")
-                .or_else(|| obj.get("unit"))
-                .and_then(Value::as_str)
-                .map(str::to_owned);
-            let Some(pop_str) = obj
-                .get("population")
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-            else {
-                continue;
-            };
-            if let Ok(mut expr) = registry_platform_predicate::parse_filter(&pop_str) {
-                if let Some(map) = entity_id.as_deref().and_then(|e| api_to_id.get(e)) {
-                    rewrite_predicate_subjects(&mut expr, map);
-                }
-                if let Ok(serialized) = serde_json::to_value(&expr) {
-                    obj.insert("population".to_owned(), serialized);
-                    translated = true;
-                }
-            }
-        }
-    }
-    translated
-}
-
-fn rewrite_predicate_subjects(
-    expr: &mut registry_platform_predicate::PredicateExpr,
-    api_to_id: &std::collections::BTreeMap<String, String>,
-) {
-    match expr {
-        registry_platform_predicate::PredicateExpr::AllOf(items)
-        | registry_platform_predicate::PredicateExpr::AnyOf(items) => {
-            for item in items {
-                rewrite_predicate_subjects(item, api_to_id);
-            }
-        }
-        registry_platform_predicate::PredicateExpr::Not(inner) => {
-            rewrite_predicate_subjects(inner, api_to_id);
-        }
-        registry_platform_predicate::PredicateExpr::Test(test) => {
-            if let Some(id) = api_to_id.get(&test.subject) {
-                test.subject = id.clone();
-            }
-        }
-    }
-}
-
-// Package replay starts from source bytes that have already passed integrity
 // checks. Translate their historical Action Plan keys before typed decode.
 fn normalize_sealed_action_plans(value: &mut Value, document: &Document) -> Result<bool, Report> {
     let Some(root) = value.as_object_mut() else {
@@ -7815,6 +7720,8 @@ pub(crate) struct PredecessorMemberships {
     pub unprofiled_declarations: Vec<String>,
     pub current_site: Option<String>,
     pub legacy_display: bool,
+    // The statistical datasets whose population was filter text over API names.
+    pub legacy_populations: BTreeSet<String>,
 }
 
 fn current_membership_site(value: &mut Value) -> Option<String> {
@@ -8085,7 +7992,7 @@ fn read_with_value_types<T: DeserializeOwned>(
     bytes: &[u8],
     format: &FormatSpec<'_>,
     sealed: bool,
-    predecessor_memberships: Option<&mut PredecessorMemberships>,
+    mut predecessor_memberships: Option<&mut PredecessorMemberships>,
 ) -> Result<(Decoded<T>, bool), Report> {
     let (
         Decoded {
@@ -8163,8 +8070,12 @@ fn read_with_value_types<T: DeserializeOwned>(
     let mut translated = if sealed {
         let action_plans = normalize_sealed_action_plans(&mut value, &document)?;
         let proposal_parties = normalize_sealed_proposal_parties(&mut value, &document)?;
-        let populations = normalize_sealed_populations(&mut value);
-        action_plans || proposal_parties || populations
+        let populations = rewrite_populations(&mut value);
+        let predicates = rewrite_sources(&mut value) || !populations.is_empty();
+        if let Some(memberships) = &mut predecessor_memberships {
+            memberships.legacy_populations = populations;
+        }
+        action_plans || proposal_parties || predicates
     } else {
         // The key `type` is still valid. The removed-key table can only
         // refuse members, so report the retired tag at its value here.

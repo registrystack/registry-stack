@@ -1,0 +1,37 @@
+apiVersion: id.registrystack.org/formats/breg/module/v1
+kind: BRegModule
+id: inspections
+version: 0.1.0
+recordTypes:
+  inspection:
+    primaryDataset: registry
+    route: inspections
+    mutationMode: create-only
+    fields:
+      - {id: reference, type: string, required: true, minimumLength: 1, maximumLength: 40, classification: internal}
+      - {id: outcome, type: string, maximumLength: 40, classification: internal}
+      - {id: inspected-on, type: date, required: true, classification: internal}
+      - {id: remarks, type: string, maximumLength: 120, classification: internal}
+    constraints:
+      - type: unique
+        fields: [reference]
+        when:
+          - {type: field-is-not-null, field: outcome}
+extendRecordTypes:
+  permit:
+    constraints:
+      - type: unique
+        fields: [holder, issued-on]
+        when:
+          - {type: field-equals, field: status, value: active}
+    hooks:
+      - id: permit-closed-v1
+        phase: after
+        trigger: patched
+        projection: [status]
+        when:
+          type: fields
+          changed: [status]
+          beforeIsNull: [closed-on]
+          afterEquals: {status: closed}
+        handler: {type: url, destinationId: permit-events}

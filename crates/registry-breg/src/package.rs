@@ -8,6 +8,9 @@ mod change_target_tests;
 #[path = "package/tests/immediate_actions.rs"]
 mod immediate_action_tests;
 #[cfg(test)]
+#[path = "package/tests/predecessor_predicates.rs"]
+mod predecessor_predicate_tests;
+#[cfg(test)]
 #[path = "package/tests/predecessor_sources.rs"]
 mod predecessor_source_tests;
 #[cfg(test)]
@@ -5002,7 +5005,7 @@ fn load_predecessor_closure(
     shared: &SharedVerifiedPackage,
 ) -> Result<(VerifiedPredecessorPackage, BTreeMap<String, Vec<u8>>)> {
     let production = context.posture == registry_platform_config::Posture::Production;
-    let (envelope, size) = read_verified_envelope(root, shared, production)?;
+    let (mut envelope, size) = read_verified_envelope(root, shared, production)?;
     let header = &envelope["manifest"];
     let seal = PredecessorSeal::deserialize(header).map_err(|_| PackageError::CanonicalJson)?;
     let compiler = predecessor_compiler(&seal.compiler)?;
@@ -5030,6 +5033,13 @@ fn load_predecessor_closure(
         Err(error) => return Err(error),
     }
 
+    // A successor's manifest holds the compiled model it migrated from.
+    if let Some(prior) = envelope
+        .pointer_mut("/manifest/migrationPlan/priorBaseline")
+        .and_then(Value::as_object_mut)
+    {
+        rewrite_archived_predicates(prior, "entities", "actions");
+    }
     let manifest = parse_package_manifest(envelope).map_err(predecessor_model_refusal)?;
     let package = validate_predecessor_body(manifest, &loaded, shared.digest())?;
     Ok((package, loaded))
@@ -5493,6 +5503,26 @@ impl PredecessorGovernedModel {
     }
 }
 
+/// Rewrite the conditions an earlier release wrote in an archived compiled
+/// model, whose Record type and Action members are named by the document.
+fn rewrite_archived_predicates(
+    model: &mut serde_json::Map<String, Value>,
+    record_types: &str,
+    actions: &str,
+) {
+    let mut members = [record_types, "statisticalDatasets", actions]
+        .map(|member| model.remove(member).map(|value| (member, value)));
+    let [record_types, statistical_datasets, actions] = &mut members;
+    crate::sealed_predicates::rewrite_compiled_model(
+        record_types.as_mut().map(|(_, value)| value),
+        statistical_datasets.as_mut().map(|(_, value)| value),
+        actions.as_mut().map(|(_, value)| value),
+    );
+    for (member, value) in members.into_iter().flatten() {
+        model.insert(member.to_owned(), value);
+    }
+}
+
 /// The governed model document a verified closure holds.
 fn packaged_governed_model(
     manifest: &PackageManifest,
@@ -5509,7 +5539,11 @@ fn package_predecessor_governed_model(
 ) -> Result<PredecessorGovernedModel> {
     let entry = unique_manifest_file(manifest, PackageFileRole::GovernedModel)?;
     let bytes = loaded.get(&entry.path).ok_or(PackageError::Closure)?;
-    let value = parse_canonical::<Value>(bytes).map_err(|_| PackageError::Derivation)?;
+    let archived = parse_canonical::<Value>(bytes).map_err(|_| PackageError::Derivation)?;
+    let mut value = archived.clone();
+    if let Some(members) = value.as_object_mut() {
+        rewrite_archived_predicates(members, "recordTypes", "actionInventory");
+    }
 
     let registry_id = required_str(&value, "registryId")?.to_owned();
     let version = required_str(&value, "version")?.to_owned();
@@ -5577,7 +5611,13 @@ fn package_predecessor_governed_model(
                 return Err(PackageError::Derivation);
             }
             let bytes = loaded.get(&entry.path).ok_or(PackageError::Closure)?;
-            parse_canonical(bytes).map_err(|_| PackageError::Derivation)?
+            let mut inventory =
+                parse_canonical::<Value>(bytes).map_err(|_| PackageError::Derivation)?;
+            let fields = crate::sealed_predicates::CompiledFields::of_record_types(
+                value.get("recordTypes").unwrap_or(&Value::Null),
+            );
+            crate::sealed_predicates::rewrite_compiled_actions(&mut inventory, &fields);
+            serde_json::from_value(inventory).map_err(|_| PackageError::Derivation)?
         }
         None => CompiledActionInventory::default(),
     };
@@ -5594,7 +5634,7 @@ fn package_predecessor_governed_model(
         registry_id,
         version,
         model_revision: entry.sha256.clone(),
-        translated_proposal_ownership_revision: translate_historical_proposal_ownership(value)?,
+        translated_proposal_ownership_revision: translate_historical_proposal_ownership(archived)?,
         entities,
         statistical_datasets,
         external_views,
@@ -5904,7 +5944,7 @@ fn parse_package_sources(
     let project_bytes = loaded
         .get(&manifest.sources.project)
         .ok_or(PackageError::Derivation)?;
-    let (project, project_memberships) = mode.project(project_bytes)?;
+    let (mut project, project_memberships) = mode.project(project_bytes)?;
     let (modules, module_memberships) = manifest
         .sources
         .modules
@@ -5917,7 +5957,12 @@ fn parse_package_sources(
         })
         .collect::<Result<Vec<_>>>()?
         .into_iter()
-        .unzip();
+        .unzip::<_, _, Vec<_>, Vec<_>>();
+    crate::sealed_predicates::resolve_population_fields(
+        &mut project,
+        &modules,
+        &project_memberships.legacy_populations,
+    );
     let sources = ParsedPackageSources {
         project,
         modules,
