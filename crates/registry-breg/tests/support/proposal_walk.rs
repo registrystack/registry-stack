@@ -592,7 +592,7 @@ async fn walk_activation(mode: &'static str) -> Vec<String> {
     next["actions"]["correct-name"]["commitGuards"]["targets"]
         .as_array_mut()
         .unwrap()
-        .push(json!({"input":"target","field":"jurisdiction","equals":"zone-a"}));
+        .push(json!({"input":"target","when":{"field":"jurisdiction","equals":"zone-a"}}));
     let next = proposal_activation::stating(&next, "correct-name", mode);
     let (package, identity) = proposal_activation::activate_successor_over_verified_predecessor(
         &fixture,

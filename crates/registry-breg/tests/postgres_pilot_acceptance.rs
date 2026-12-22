@@ -471,7 +471,7 @@ async fn inspection_journey(harness: &PilotHarness) {
             }}),
         )
         .await;
-    assert_eq!(invalid_range.status(), StatusCode::CONFLICT);
+    assert_eq!(invalid_range.status(), StatusCode::UNPROCESSABLE_ENTITY);
     let invalid_structure = harness
         .send_json(
             Method::POST,

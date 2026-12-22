@@ -201,6 +201,9 @@
 //! The `mutation.proposal-required` code and its `actions` member in the shared
 //! OpenAPI Problem schema likewise move all four compiled artifact revisions
 //! only.
+//! The `hierarchy.cycle`, `hierarchy.move-too-large`, and `hierarchy.too-deep`
+//! codes in the same schema likewise move all four compiled artifact revisions
+//! only.
 
 use registry_breg::compiler::{compile_project, compile_project_with_assets, CompileProfile};
 use registry_breg::contract::{parse_module_yaml, parse_project_yaml};
@@ -234,7 +237,7 @@ const FIXTURES: &[Fixture] = &[
             "../../../products/breg/fixtures/asset-registration-actions/modules/asset-registration-actions-core/module.yaml"
         )),
         ddl_sha256: "1686684e16ddb9356d96eb1c423198c12b86a62a7aad2a77aeca52c87721f777",
-        revision: "sha256:0f4f0d89c1af101913ae195f7aca6334e3bc3019ffea218837bedee02ddc7da5",
+        revision: "sha256:02ebef89b1029ac6ee27ea803167e080cf55d5e45249f1b78c8de8881bb04fee",
     },
     Fixture {
         name: "facility-registry-actions",
@@ -245,7 +248,7 @@ const FIXTURES: &[Fixture] = &[
             "../../../products/breg/fixtures/facility-registry-actions/modules/facility-registry-actions-core/module.yaml"
         )),
         ddl_sha256: "325e8b07faa4c68a0e843dcc250517c5bf0b54c0b3108e544211bb3bba79329a",
-        revision: "sha256:111d6b4e1f8b2914b44b147d0394998cbcea06653fc6da0cf8fe6ad2581b03b8",
+        revision: "sha256:1820987f6335e3c2fd3033e2ddc55305d99574c01d0be54a78964dc707923e34",
     },
     Fixture {
         name: "household-contact-actions",
@@ -256,7 +259,7 @@ const FIXTURES: &[Fixture] = &[
             "../../../products/breg/fixtures/household-contact-actions/modules/household-contact-actions-core/module.yaml"
         )),
         ddl_sha256: "b26399ef0490f27519a5779d4f0be202474978cd0d041fb53b73992498e8822d",
-        revision: "sha256:ec182e0008dfcf67b581d8be884d4262e2b5a05faa8b1ea520bcd152b070576e",
+        revision: "sha256:30fd52e86bac13f46025b5e3296d0b1ba7f90a87e4fa817a39034444dc0be3d0",
     },
 ];
 
