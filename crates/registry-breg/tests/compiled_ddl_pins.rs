@@ -99,6 +99,10 @@
 //! `410 proposal.evaluation-contract-retired` move artifact revisions across
 //! all fixtures. Only `facility-registry-actions` moves its SQL digest and
 //! `register-facility` fingerprint because its commit guard now uses `when`.
+//! Publishing field rules in the served schemas (`#3523`), the `rule` and
+//! `constraint` members of the Problem schema, and the dry-run availability
+//! answers likewise move artifact revisions only. SQL and Action fingerprints
+//! stay fixed.
 //!
 //! Selection by fit, `profile.not-authorized`, and `access-profile.ambiguous`
 //! in the generated OpenAPI document likewise move artifact revisions only.
@@ -230,7 +234,7 @@ const FIXTURES: &[Fixture] = &[
             "../../../products/breg/fixtures/asset-registration-actions/modules/asset-registration-actions-core/module.yaml"
         )),
         ddl_sha256: "1686684e16ddb9356d96eb1c423198c12b86a62a7aad2a77aeca52c87721f777",
-        revision: "sha256:469e92db01f8f3d63649d58c518b3e33e7b3ef2713334d83f617efd326d25e9c",
+        revision: "sha256:0f4f0d89c1af101913ae195f7aca6334e3bc3019ffea218837bedee02ddc7da5",
     },
     Fixture {
         name: "facility-registry-actions",
@@ -241,7 +245,7 @@ const FIXTURES: &[Fixture] = &[
             "../../../products/breg/fixtures/facility-registry-actions/modules/facility-registry-actions-core/module.yaml"
         )),
         ddl_sha256: "325e8b07faa4c68a0e843dcc250517c5bf0b54c0b3108e544211bb3bba79329a",
-        revision: "sha256:2091ebe5da4ca1d0e740bd198cd331af33ddcd93d07795bea7cecc7ba1f85eeb",
+        revision: "sha256:111d6b4e1f8b2914b44b147d0394998cbcea06653fc6da0cf8fe6ad2581b03b8",
     },
     Fixture {
         name: "household-contact-actions",
@@ -252,7 +256,7 @@ const FIXTURES: &[Fixture] = &[
             "../../../products/breg/fixtures/household-contact-actions/modules/household-contact-actions-core/module.yaml"
         )),
         ddl_sha256: "b26399ef0490f27519a5779d4f0be202474978cd0d041fb53b73992498e8822d",
-        revision: "sha256:0f9c3ac3787a87254762d5c3c9e57e1542ddea5d80650e5c57a310145971fb12",
+        revision: "sha256:ec182e0008dfcf67b581d8be884d4262e2b5a05faa8b1ea520bcd152b070576e",
     },
 ];
 

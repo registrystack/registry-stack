@@ -28,6 +28,49 @@ fn inline_with_pattern(field_type: &str, pattern: &str) -> String {
     )
 }
 
+/// Every `pattern` served on a property called `name`, at any depth.
+fn served_patterns<'a>(value: &'a serde_json::Value, name: &str, found: &mut Vec<&'a str>) {
+    match value {
+        serde_json::Value::Object(object) => {
+            if let Some(property) = object.get("properties").and_then(|p| p.get(name)) {
+                let branches = property.get("anyOf").and_then(|b| b.as_array());
+                for schema in std::iter::once(property).chain(branches.into_iter().flatten()) {
+                    found.extend(schema.get("pattern").and_then(|p| p.as_str()));
+                }
+            }
+            for child in object.values() {
+                served_patterns(child, name, found);
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for child in items {
+                served_patterns(child, name, found);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The served JSON Schema and OpenAPI documents, by artifact path.
+fn served_documents(
+    registry: &registry_breg::CompiledRegistry,
+) -> Vec<(String, serde_json::Value)> {
+    registry
+        .artifacts()
+        .entries()
+        .values()
+        .filter(|a| {
+            a.path.ends_with(".json") && (a.path.contains("schema") || a.path.contains("openapi"))
+        })
+        .map(|a| {
+            (
+                a.path.clone(),
+                serde_json::from_slice(&a.bytes).expect("served documents are JSON"),
+            )
+        })
+        .collect()
+}
+
 /// The facility example with `replacement` in place of the postal-code input of
 /// both of its Actions; the Record field of the same name is left as authored.
 fn compile_with_postal_input(replacement: &str) -> Result<CompiledRegistry, CompileFailure> {
@@ -112,19 +155,39 @@ fn an_inline_string_input_may_declare_a_pattern() {
 }
 
 #[test]
-fn the_native_expression_does_not_become_a_portable_schema_pattern() {
+fn an_input_pattern_is_served_only_when_it_is_portable() {
     let registry = compile_with_postal_input(&with_pattern(PATTERN)).unwrap();
-    for artifact in registry.artifacts().entries().values().filter(|artifact| {
-        artifact.path.ends_with(".json")
-            && (artifact.path.contains("schema") || artifact.path.contains("openapi"))
-    }) {
-        let value: serde_json::Value = serde_json::from_slice(&artifact.bytes).unwrap();
+    let documents = served_documents(&registry);
+    for path in [
+        "generated/action-schemas/correct-address.invoke.input.schema.json",
+        "generated/openapi.json",
+    ] {
+        let (_, document) = documents.iter().find(|(found, _)| found == path).unwrap();
+        let mut found = Vec::new();
+        served_patterns(document, "postalCode", &mut found);
         assert!(
-            !value.to_string().contains("[0-9]{5}"),
-            "{} must not carry the native expression",
-            artifact.path
+            found.contains(&PATTERN),
+            "{path} must serve the portable pattern"
         );
     }
+
+    let registry = compile_with_postal_input(&with_pattern("^[[:digit:]]{5}$")).unwrap();
+    let documents = served_documents(&registry);
+    for (path, document) in &documents {
+        assert!(
+            !document.to_string().contains("[[:digit:]]"),
+            "{path} must not carry a PostgreSQL-only expression"
+        );
+    }
+    let (_, schema) = documents
+        .iter()
+        .find(|(path, _)| {
+            path == "generated/action-schemas/correct-address.invoke.input.schema.json"
+        })
+        .unwrap();
+    assert!(schema["properties"]["input"]["x-registry-serverChecked"]
+        .as_array()
+        .is_some_and(|rules| rules.contains(&"postal-code.pattern".into())));
 }
 
 #[test]
