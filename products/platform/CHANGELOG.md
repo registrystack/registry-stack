@@ -9,6 +9,20 @@
 - Generated TypeScript server clients can read a BReg project's
   caller-filtered package and action summary with `registryMetadata()`.
   The helper is also available on a function's declared BReg caller client.
+
+- `rstack dev start` on kept development data runs a Base Registry Engine
+  (BReg) project's tests again when the tests, the compiled project, `dev.yaml`
+  or `service.yaml` changed since they last passed. Before, an edit to
+  `tests/journeys.yaml` alone was not tested. The tests use a rehearsal
+  database, so a failure leaves kept data as it was.
+- `rstack dev start` says when a skipped development journey has no pass for
+  the current configuration. The journey keeps `result: skipped` and gains
+  `skipReason: configuration-changed` and an `action` in the JSON report. The
+  human report prints the count and the commands that test it again, and says
+  that `--clean` deletes the development data.
+- `rstack dev` names the claim when a function's service role holds a BReg
+  access profile that reads a claim the function's identity cannot carry.
+
 - `registry-platform-postgres` adds `set_runtime_session_defaults` (30-second
   `statement_timeout` and `idle_in_transaction_session_timeout` startup options
   prepended before caller URL options) and `migration_lock_timeout_sql`

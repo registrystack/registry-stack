@@ -50,7 +50,7 @@ use super::{
     operational,
     owner_report::CASEWORK_REPORT_API_VERSION,
     plan::{self, ApplicationPlan, Plan, Product},
-    private_directory,
+    private_directory, retained_proof,
     session_run::{self, SessionRuntime},
     sinks::GatewayServer,
     stopping, write_private, BregAuthority, RunInput, CLEAN_START_HINT, MAILPIT_MARKER, POLL,
@@ -772,6 +772,8 @@ pub(super) struct ProductRunner<'a> {
     runtime_configs: BTreeMap<String, PathBuf>,
     created_kept_keys: RefCell<Vec<PathBuf>>,
     breg_client_declarations: BregClientDeclarations,
+    /// The compiled revision of each kept BReg project this run activated.
+    breg_revisions: BTreeMap<String, String>,
     dev_ui_url: Option<url::Url>,
 }
 
@@ -954,8 +956,13 @@ impl<'a> ProductRunner<'a> {
             runtime_configs: BTreeMap::new(),
             created_kept_keys: RefCell::default(),
             breg_client_declarations,
+            breg_revisions: BTreeMap::new(),
             dev_ui_url: None,
         })
+    }
+
+    pub(super) fn breg_revisions(&self) -> &BTreeMap<String, String> {
+        &self.breg_revisions
     }
 
     pub(super) fn created_kept_keys(&self) -> std::cell::Ref<'_, Vec<PathBuf>> {
@@ -2983,7 +2990,6 @@ impl<'a> ProductRunner<'a> {
             .context("missing BReg project authority")?;
         let requires_postgis = authority.requires_postgis;
         let name = entry.resource_name();
-        let rehearsal_name = format!("{name}-test");
         self.write_project_field_key(entry)?;
         self.prepare_breg_project_hooks(entry, project)?;
         let urls = database
@@ -2991,12 +2997,28 @@ impl<'a> ProductRunner<'a> {
             .map_err(operational)?;
         let build = self.root.join(format!("{name}-build"));
         let candidate = build.join("package");
-        let baseline = if let Some(state) = self.product_state(&name) {
+        let receipt = self.root.join(if entry.id.is_none() {
+            "schema-test-receipt.json".to_owned()
+        } else {
+            format!("{name}-schema-test-receipt.json")
+        });
+        let state = self.product_state(&name);
+        // Taken before the tests read the project, so an edit made meanwhile
+        // leaves a record that no longer matches.
+        let test_inputs = if state.is_some() {
+            let revision = self.breg_revision(project)?;
+            let inputs = retained_proof::breg_test_inputs(&self.input, project, &revision)?;
+            self.breg_revisions.insert(entry.key().to_owned(), revision);
+            Some(inputs)
+        } else {
+            None
+        };
+        let baseline = if let Some(state) = &state {
             // Status validates the runtime file before it reads the ledger.
             let probe = self.root.join(format!("{name}-status-package"));
             private_directory(&probe)?;
             let config = self.project_config(entry, &name, bind, &probe, urls.clone())?;
-            self.breg_baseline(&config, &state)?
+            self.breg_baseline(&config, state)?
         } else {
             None
         };
@@ -3016,6 +3038,15 @@ impl<'a> ProductRunner<'a> {
                 report_codes(serde_json::to_vec(&diff)?.as_slice())?
             );
             if diff["changes"].as_array().is_some_and(Vec::is_empty) {
+                // There is no migration to rehearse, so the tests run on a
+                // fresh rehearsal database and the active package stays.
+                retained_proof::breg_tests(
+                    state.as_deref(),
+                    &name,
+                    test_inputs.as_deref(),
+                    true,
+                    || self.test_breg(database, issuer, entry, project, None, &receipt),
+                )?;
                 let config = self.project_config(entry, &name, bind, baseline, urls)?;
                 self.tool(
                     Product::Breg,
@@ -3049,60 +3080,29 @@ impl<'a> ProductRunner<'a> {
                 retained_changes.push(format!("{remaining} more"));
             }
         }
-        // A server that cannot provision, for example without PostGIS or the
-        // privilege to create it, is an environment failure.
-        let rehearsal = database
-            .provision(&entry.database_label(true), true, requires_postgis)
-            .map_err(operational)?;
-        let empty_package = self.root.join(format!("{rehearsal_name}-package"));
-        fs::create_dir(&empty_package)?;
-        let config = self.project_config(
-            entry,
-            &rehearsal_name,
-            "127.0.0.1:0",
-            &empty_package,
-            rehearsal,
-        )?;
-        let receipt = self.root.join(if entry.id.is_none() {
-            "schema-test-receipt.json".to_owned()
-        } else {
-            format!("{name}-schema-test-receipt.json")
-        });
-        let mut test_args = vec![
-            project.as_os_str(),
-            "--runtime-config".as_ref(),
-            config.as_os_str(),
-            "--output".as_ref(),
-            receipt.as_os_str(),
-        ];
-        let credentials;
-        if entry.id.is_none()
-            && self.input.plan.jwks_uri().is_none()
-            && self
-                .input
-                .schema_people
-                .iter()
-                .filter(|actor| actor.project.is_none())
-                .all(|actor| actor.named)
-        {
-            test_args.extend([
-                std::ffi::OsStr::new("--dev-run"),
-                std::ffi::OsStr::new(&self.input.run_id),
-            ]);
-        } else {
-            credentials = self.project_schema_credentials(issuer, entry)?;
-            test_args.extend(["--credentials".as_ref(), credentials.as_os_str()]);
-        }
         let mut package_args = breg_package_arguments(project, &receipt, &build).to_vec();
         if let Some(baseline) = &baseline {
-            for args in [&mut test_args, &mut package_args] {
-                args.extend(["--baseline-package".as_ref(), baseline.as_os_str()]);
-            }
+            package_args.extend(["--baseline-package".as_ref(), baseline.as_os_str()]);
         }
         let retained_refusal =
             |error| retained_breg_refusal(error, baseline.is_some(), &retained_changes);
-        self.tool(Product::Breg, "test", &test_args)
-            .map_err(retained_refusal)?;
+        retained_proof::breg_tests(
+            state.as_deref(),
+            &name,
+            test_inputs.as_deref(),
+            false,
+            || {
+                self.test_breg(
+                    database,
+                    issuer,
+                    entry,
+                    project,
+                    baseline.as_deref(),
+                    &receipt,
+                )
+            },
+        )
+        .map_err(retained_refusal)?;
         self.tool(Product::Breg, "package", &package_args)
             .map_err(retained_refusal)?;
         let package = if let Some(state) = self.product_state(&name) {
@@ -3142,6 +3142,83 @@ impl<'a> ProductRunner<'a> {
             &["--runtime-config".as_ref(), config.as_os_str()],
         )?;
         Ok((config, package))
+    }
+
+    /// Run the project's BReg tests on a run-scoped rehearsal database, never
+    /// on kept data.
+    fn test_breg(
+        &self,
+        database: &mut Database,
+        issuer: &Issuer,
+        entry: &plan::ProductPlan,
+        project: &Path,
+        baseline: Option<&Path>,
+        receipt: &Path,
+    ) -> Result<()> {
+        let requires_postgis = self
+            .input
+            .breg_authority_for(entry)
+            .context("missing BReg project authority")?
+            .requires_postgis;
+        let rehearsal_name = format!("{}-test", entry.resource_name());
+        // A server that cannot provision, for example without PostGIS or the
+        // privilege to create it, is an environment failure.
+        let rehearsal = database
+            .provision(&entry.database_label(true), true, requires_postgis)
+            .map_err(operational)?;
+        let empty_package = self.root.join(format!("{rehearsal_name}-package"));
+        fs::create_dir(&empty_package)?;
+        let config = self.project_config(
+            entry,
+            &rehearsal_name,
+            "127.0.0.1:0",
+            &empty_package,
+            rehearsal,
+        )?;
+        let mut test_args = vec![
+            project.as_os_str(),
+            "--runtime-config".as_ref(),
+            config.as_os_str(),
+            "--output".as_ref(),
+            receipt.as_os_str(),
+        ];
+        let credentials;
+        if entry.id.is_none()
+            && self.input.plan.jwks_uri().is_none()
+            && self
+                .input
+                .schema_people
+                .iter()
+                .filter(|actor| actor.project.is_none())
+                .all(|actor| actor.named)
+        {
+            test_args.extend([
+                std::ffi::OsStr::new("--dev-run"),
+                std::ffi::OsStr::new(&self.input.run_id),
+            ]);
+        } else {
+            credentials = self.project_schema_credentials(issuer, entry)?;
+            test_args.extend(["--credentials".as_ref(), credentials.as_os_str()]);
+        }
+        if let Some(baseline) = baseline {
+            test_args.extend(["--baseline-package".as_ref(), baseline.as_os_str()]);
+        }
+        self.tool(Product::Breg, "test", &test_args)
+    }
+
+    /// The revision of the compiled registry, which ignores comments, the
+    /// tests and unrelated files in the project directory.
+    fn breg_revision(&self, project: &Path) -> Result<String> {
+        let (status, report) = self.breg_report("check", &[project.as_os_str()])?;
+        ensure!(
+            status.success(),
+            "bregctl check refused the project: {}",
+            report_codes(serde_json::to_vec(&report)?.as_slice())?
+        );
+        Ok(report["revision"]
+            .as_str()
+            .context("bregctl check did not report the registry revision")?
+            .to_owned())
     }
 
     fn breg_report(&self, stage: &str, args: &[&std::ffi::OsStr]) -> Result<(ExitStatus, Value)> {

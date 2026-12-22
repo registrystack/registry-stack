@@ -440,6 +440,15 @@ pub(super) fn resolve(
                 purposes: BTreeMap::new(),
                 token_fixtures: BTreeMap::new(),
             };
+            if let Some(message) = unavailable_function_claims(&role, &facts, &products) {
+                return Err(document.report_with([document.diagnostic_at_value(
+                    Severity::Error,
+                    "rstack.dev.invalid-role-assignment",
+                    "/preview",
+                    &format!("Function service role {id}: {message}"),
+                    "Give this role its own BReg access profile that reads no such claim, and limit that profile by operations, fields and lookups. If a signed-in person calls the function, reach BReg through asCaller instead, so the person's claims apply.",
+                )]));
+            }
             let identity = resolve_person(
                 person,
                 &BTreeMap::from([(id.clone(), role)]),
@@ -703,6 +712,41 @@ fn check_public_grants(
         }
     }
     Ok(breg_lists)
+}
+
+/// Name the holder claims a function's BReg profiles need. Neither this run nor
+/// generated identity configuration gives a function's service identity any.
+fn unavailable_function_claims(
+    role: &registry_platform_config::service_roles::ServiceRole,
+    facts: &BTreeMap<String, DevFacts>,
+    products: &[ProductPlan],
+) -> Option<String> {
+    products
+        .iter()
+        .filter(|entry| entry.product == Product::Breg)
+        .find_map(|entry| {
+            let held = role.access_profiles.get(entry.key())?;
+            let source = facts.get(entry.key())?;
+            source.facts.access_profiles.iter().find_map(|profile| {
+                let supplied = source.principal_claims.get(&profile.id);
+                let missing: Vec<_> = profile
+                    .required_claims
+                    .iter()
+                    .filter(|claim| {
+                        !matches!(claim.as_str(), ACTOR_KIND_CLAIM | "registry_purpose")
+                            && Some(*claim) != supplied
+                    })
+                    .map(String::as_str)
+                    .collect();
+                (held.contains(&profile.id) && !missing.is_empty()).then(|| {
+                    format!(
+                        "BReg access profile {} reads the claim {} in a row boundary or a lookup. A function's service identity carries no such claim, here or in the identity configuration that rstack identity generates.",
+                        profile.id,
+                        missing.join(", ")
+                    )
+                })
+            })
+        })
 }
 
 fn resolve_person(
@@ -1117,6 +1161,38 @@ mod tests {
         assert_eq!(
             serde_json::to_value(grant.breg_role.as_ref().unwrap()).unwrap(),
             json!({"kind": "human", "scope_free_profiles": ["operator"]})
+        );
+    }
+
+    #[test]
+    fn a_function_role_names_the_claim_its_breg_profile_cannot_get() {
+        let facts = BTreeMap::from([(
+            "breg".to_owned(),
+            crate::dev_facts::DevFacts {
+                facts: facts(),
+                breg_access: None,
+                principal_claims: BTreeMap::new(),
+            },
+        )]);
+        let products = [crate::plan::ProductPlan {
+            id: None,
+            product: Product::Breg,
+            project: ".".into(),
+            audience: "urn:test:breg".to_owned(),
+        }];
+        let role = |profile: &str| {
+            serde_json::from_value(json!({
+                "actorKind": "service", "accessProfiles": {"breg": [profile]}
+            }))
+            .unwrap()
+        };
+        assert_eq!(
+            unavailable_function_claims(&role("operator"), &facts, &products).unwrap(),
+            "BReg access profile operator reads the claim district in a row boundary or a lookup. A function's service identity carries no such claim, here or in the identity configuration that rstack identity generates."
+        );
+        assert_eq!(
+            unavailable_function_claims(&role("publisher"), &facts, &products),
+            None
         );
     }
 
