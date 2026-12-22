@@ -77,6 +77,9 @@ Generated output is retained for inspection, including after a failed run.
    imports the generated source contract into an ordinary normalized project,
    checks it, runs the maintained 12 source/derivation/privacy fixtures, packages
    it and activates the separately compiled caller authority.
+   The target uses the `local` assurance profile with a signing key on disk, so
+   Evidence and its consumer declare the development posture. BReg and Casework
+   run under the default production posture.
 4. An independent consumer verifies a signed false assertion from the retired
    source record. A human author submits a frozen correction under an explicit
    ID-only `status-review` policy selection. Casework freezes the concrete
