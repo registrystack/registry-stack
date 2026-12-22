@@ -310,33 +310,54 @@ pub(in crate::api) async fn observe_for_record_get(
     }
 
     let mut results = Vec::with_capacity(candidates.len());
-    for candidate in candidates {
+    for mut candidate in candidates {
         let mut input = Map::new();
         input.insert(
             candidate.target_input.clone(),
             Value::String(record_id.to_owned()),
         );
         let item_correlation = correlation.read_item();
-        let availability = match observe_inner(
-            service,
-            &candidate.surface,
+        // The party that narrowed the Record read narrows each Action too. An
+        // Action that cannot be narrowed to it refuses the caller, as Invoke
+        // would, so it is never answered for every party at once.
+        let bound = super::super::acting_for::bind_action_acting_for(
+            &service.registry,
+            &mut candidate.surface,
             claims,
             headers,
-            &input,
-            &candidate.target_input,
-            &item_correlation,
-            now,
-            candidate.mode,
         )
-        .await
-        {
-            Ok(result) => result,
-            Err(response)
-                if matches!(
-                    response.status(),
-                    StatusCode::NOT_FOUND | StatusCode::FORBIDDEN
-                ) =>
+        .is_ok();
+        let observed = if bound {
+            match observe_inner(
+                service,
+                &candidate.surface,
+                claims,
+                headers,
+                &input,
+                &candidate.target_input,
+                &item_correlation,
+                now,
+                candidate.mode,
+            )
+            .await
             {
+                Ok(result) => Some(result),
+                Err(response)
+                    if matches!(
+                        response.status(),
+                        StatusCode::NOT_FOUND | StatusCode::FORBIDDEN
+                    ) =>
+                {
+                    None
+                }
+                Err(response) => return Err(response),
+            }
+        } else {
+            None
+        };
+        let availability = match observed {
+            Some(availability) => availability,
+            None => {
                 let mut not_checked = BTreeMap::new();
                 populate_skipped_stages(
                     &service.registry,
@@ -370,7 +391,6 @@ pub(in crate::api) async fn observe_for_record_get(
                 .await?;
                 refused
             }
-            Err(response) => return Err(response),
         };
         results.push(json!({
             "action": candidate.action_id,
