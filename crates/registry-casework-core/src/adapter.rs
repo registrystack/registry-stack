@@ -195,9 +195,9 @@ pub enum ReviewContextError {
     ContractChanged,
     #[error("the context provider does not support the required capability")]
     Unsupported,
-    #[error("the source version differs from Casework; deploy matching Registry Stack versions")]
+    #[error("the source runs another version, and Casework cannot read its metadata; deploy Registry Stack versions that share the review contract")]
     VersionMismatch,
-    #[error("the source version is unavailable; deploy matching Registry Stack versions")]
+    #[error("the source reports no version, and Casework cannot read its metadata; deploy Registry Stack versions that share the review contract")]
     VersionUnavailable,
     #[error("the context provider response is invalid")]
     Invalid,
