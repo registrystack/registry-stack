@@ -214,6 +214,8 @@ export interface FollowUpStatus {
   continuation?: RunId
   /** A late receipt requires the office to record the outcome and notice. */
   noticeRequired?: boolean
+  /** The review request may still be open, because its withdrawal was never confirmed. Absent once the work is closed. */
+  requestMayBeOpen?: boolean
 }
 
 /** Acceptance by Messaging does not establish delivery. */

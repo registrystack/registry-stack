@@ -74,13 +74,14 @@ const resolvedBy: 'service' | 'person' | undefined = handover?.resolvedBy
 const originalRequest: string | undefined = handover?.requestLink
 const continuation: string | undefined = handover?.continuation
 const noticeRequired: boolean | undefined = handover?.noticeRequired
+const requestMayBeOpen: boolean | undefined = handover?.requestMayBeOpen
 const unlinked: FollowUpStatus = {
   office: 'permits', work: 'Check the review', resolution: 'source-confirmation-required',
   recordedAt: '2026-10-10T02:00:00Z', resolvedAt: null,
 }
 const reminders: ReadonlyArray<ReminderStatus> | undefined = inspection.reminders
 const state: ReminderState | undefined = reminders?.[0]?.state
-void [open, resolution, resolvedAt, resolvedBy, originalRequest, continuation, noticeRequired, unlinked, state]
+void [open, resolution, resolvedAt, resolvedBy, originalRequest, continuation, noticeRequired, requestMayBeOpen, unlinked, state]
 const attention: Promise<CoordinatorOutcome<RunList>> = client.list(
   'header.payload.signature', 20, { cursor: 'opaque', state: 'attention', attention: true },
 )

@@ -125,7 +125,7 @@ fn result(status: &str) -> Value {
         "submissionDigest": accepted["submissionDigest"],
         "status": status,
         "completedAt": "2026-10-11T10:00:00Z",
-        "availableUntil": "2026-11-11T10:00:00Z",
+        "availableUntil": "2126-11-11T10:00:00Z",
     });
     if status == "rejected" {
         result["outcome"] = json!("not-eligible");
@@ -142,8 +142,8 @@ struct Fake {
     unresolved_reminder: Option<&'static str>,
     pause_receipt: Option<Semaphore>,
     pause_before_message: bool,
-    /// Stop after Casework received a withdrawal and before its reply.
-    pause_before_withdrawal: bool,
+    /// Hold the reply to a withdrawal that Casework received.
+    pause_withdrawal: Option<Semaphore>,
     read_count: AtomicUsize,
     calls: Mutex<Vec<CallRequest>>,
     malformed_acceptance: bool,
@@ -192,7 +192,7 @@ impl Fake {
             unresolved_reminder: None,
             pause_receipt: None,
             pause_before_message: false,
-            pause_before_withdrawal: false,
+            pause_withdrawal: None,
             read_count: AtomicUsize::new(0),
             calls: Mutex::new(vec![]),
             malformed_acceptance,
@@ -247,9 +247,11 @@ impl AdapterSet for Fake {
             std::future::pending::<()>().await;
         }
         self.calls.lock().unwrap().push(request.clone());
-        if self.pause_before_withdrawal && request.operation == Operation::CancelReviewRequest {
-            self.call_entered.notify_one();
-            std::future::pending::<()>().await;
+        if request.operation == Operation::CancelReviewRequest {
+            if let Some(gate) = &self.pause_withdrawal {
+                self.call_entered.notify_one();
+                gate.acquire().await.unwrap().forget();
+            }
         }
         match request.operation {
             Operation::SubmitReviewRequest => {
@@ -2881,6 +2883,7 @@ async fn a_person_closes_the_duty_of_a_stopped_case_that_can_change_records() {
         assert_eq!(open["run"]["state"], ending);
         assert_eq!(open["run"]["followUpResolvedBy"], Value::Null);
         assert_eq!(open["followUp"]["resolution"], "recorded-reference");
+        assert!(open["followUp"].get("requestMayBeOpen").is_none());
         assert!(open["followUp"]["resolvedAt"].is_null());
         assert!(open["followUp"].get("resolvedBy").is_none());
         assert_eq!(h.permits_list().await, [run]);
@@ -4747,7 +4750,7 @@ async fn a_worker_that_stops_during_a_withdrawal_sends_the_same_one_again() {
     h.time_out(run).await;
     assert!(worker.tick().await.unwrap(), "the wait times out");
     let stopped = Arc::new(Fake {
-        pause_before_withdrawal: true,
+        pause_withdrawal: Some(Semaphore::new(0)),
         ..Fake::with(vec![], vec![], false, None)
     });
     let crashing = Worker::new(h.store.clone(), stopped.clone());
@@ -4848,8 +4851,10 @@ async fn the_run_limit_and_not_the_pause_ends_an_unconfirmed_withdrawal() {
     let ended = h.inspected(run).await;
     assert_eq!(ended["followUp"]["work"], WITHDRAWAL_WORK);
     assert!(ended["followUp"]["resolvedAt"].is_null());
+    assert_eq!(ended["followUp"]["requestMayBeOpen"], true);
     assert_eq!(h.handovers(run).await, 1);
-    h.close(run, "OFFICE-1").await.unwrap();
+    let closed = h.close(run, "OFFICE-1").await.unwrap();
+    assert!(closed["followUp"].get("requestMayBeOpen").is_none());
     assert_eq!(h.erase().await, 1, "a closed duty no longer holds the case");
 }
 
@@ -4975,4 +4980,291 @@ async fn a_second_wait_stores_the_answer_under_the_first() {
         fake.operations(),
         [Operation::SubmitReviewRequest, Operation::SubmitMessage]
     );
+}
+
+fn refusal(code: &str) -> CallOutcome {
+    CallOutcome::Refused { code: code.into() }
+}
+
+/// Every reply that ends the repeats of a withdrawal without a confirmation.
+fn replies_that_hold() -> Vec<(&'static str, Vec<CallOutcome>)> {
+    let mut other_policy = result("approved");
+    other_policy["policy"]["version"] = json!("2");
+    vec![
+        ("credential-refused", vec![refusal("credential-refused")]),
+        (
+            "a lost reply, then credential-refused",
+            vec![unclear(), refusal("credential-refused")],
+        ),
+        (
+            "a lost reply, then product-forbidden",
+            vec![unclear(), refusal("product-forbidden")],
+        ),
+        ("product-not-found", vec![refusal("product-not-found")]),
+        (
+            "a lost reply, then product-not-found",
+            vec![unclear(), refusal("product-not-found")],
+        ),
+        ("invalid-command", vec![refusal("invalid-command")]),
+        (
+            "review-result-expired",
+            vec![refusal("review-result-expired")],
+        ),
+        (
+            "a lost reply, then review-result-expired",
+            vec![unclear(), refusal("review-result-expired")],
+        ),
+        ("receipt-expired", vec![CallOutcome::ReceiptExpired]),
+        (
+            "a lost reply, then receipt-expired",
+            vec![unclear(), CallOutcome::ReceiptExpired],
+        ),
+        (
+            "invalid-response",
+            vec![CallOutcome::Uncertain {
+                code: "invalid-response".into(),
+            }],
+        ),
+        (
+            "an answer about another policy",
+            vec![too_late(other_policy)],
+        ),
+    ]
+}
+
+/// A held withdrawal waits for a person. After the run limit the only way out
+/// is a cancel, which must leave a duty that the office can close and a case
+/// that retention can erase.
+#[tokio::test]
+async fn a_held_withdrawal_can_always_be_ended_closed_and_erased() {
+    for (name, _) in replies_that_hold() {
+        for (duty, operator_route) in [(true, false), (false, false), (true, true), (false, true)] {
+            let at = format!("{name}, office: {duty}, through onCancel: {operator_route}");
+            // Without `resultOf` nothing uses the answer, so nothing is held.
+            if operator_route && name == "an answer about another policy" {
+                continue;
+            }
+            let replies = replies_that_hold()
+                .into_iter()
+                .find(|(other, _)| *other == name)
+                .unwrap()
+                .1;
+            let attempts = replies.len();
+            let h = answerable_withdrawal(duty).await.edited(|flow| {
+                if operator_route {
+                    let steps = flow["steps"].as_object_mut().unwrap();
+                    steps["withdraw"]
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("resultOf");
+                    steps["await-review"]["onCancel"] = json!("withdraw");
+                }
+            });
+            let fake = Fake::with_cancel(vec![], replies);
+            let worker = Worker::new(h.store.clone(), fake.clone());
+            let run = h.admit().await;
+            h.drain(&worker).await;
+            if operator_route {
+                cancel_open_review(&h, run).await.unwrap();
+            } else {
+                h.time_out(run).await;
+            }
+            h.drain(&worker).await;
+            for _ in 1..attempts {
+                h.withdraw_again().await;
+                h.drain(&worker).await;
+            }
+            let held = h.inspected(run).await;
+            assert!(
+                ["attention", "failed"].contains(&held["run"]["state"].as_str().unwrap()),
+                "{at}: {held}"
+            );
+            assert_eq!(held["run"]["step"], "withdraw", "{at}");
+            assert!(held.get("followUp").is_none(), "{at}: {held}");
+            assert_eq!(
+                held["recovery"]["retryAllowed"],
+                !name.ends_with("receipt-expired"),
+                "{at}: {held}"
+            );
+
+            // The run limit alone changes nothing: nobody sends this again.
+            h.sql("UPDATE {schema}.runs SET deadline_at=clock_timestamp()")
+                .await;
+            h.drain(&worker).await;
+            assert_eq!(
+                h.inspected(run).await["run"]["state"],
+                held["run"]["state"],
+                "{at}"
+            );
+
+            assert_eq!(
+                cancel_open_review(&h, run).await.unwrap(),
+                "expired",
+                "{at}"
+            );
+            // A result that Casework no longer keeps belongs to a request that
+            // has ended. After every other reply it may still be open.
+            let may_be_open = !name.ends_with("review-result-expired");
+            assert_eq!(h.handovers(run).await, i64::from(duty), "{at}");
+            // The same cancel again is a lost reply.
+            for _ in 0..2 {
+                if may_be_open {
+                    assert_unconfirmed(&h, run).await;
+                } else {
+                    let ended = h.inspected(run).await;
+                    assert_eq!(ended["run"]["failureCode"], "deadline-reached", "{at}");
+                    assert_eq!(
+                        step(&ended, "withdraw")["failureCode"],
+                        "review-result-expired",
+                        "{at}"
+                    );
+                }
+                assert_eq!(cancel_open_review(&h, run).await.unwrap(), "expired");
+            }
+            let duty_says = h.inspected(run).await["followUp"]["requestMayBeOpen"].clone();
+            let expected = (duty && may_be_open).then_some(true);
+            assert_eq!(duty_says, json!(expected), "{at}");
+            if duty {
+                assert_eq!(h.permits_list().await, [run], "{at}");
+                assert_eq!(h.erase().await, 0, "{at}: the office still has work");
+                let closed = h.close(run, "OFFICE-1").await;
+                let closed = closed.unwrap_or_else(|refusal| panic!("{at}: {refusal}"));
+                assert!(
+                    closed["followUp"].get("requestMayBeOpen").is_none(),
+                    "{at}: the member goes with the open duty"
+                );
+                assert!(h.permits_list().await.is_empty(), "{at}");
+            }
+            assert_eq!(h.erase().await, 1, "{at}");
+            assert_eq!(
+                fake.operations().len(),
+                1 + attempts,
+                "{at}: nothing is sent by a cancel"
+            );
+        }
+    }
+}
+
+/// Without an office the operator may cancel a held withdrawal before the run
+/// limit. The outcome is unknown then, and the limit still ends the case.
+#[tokio::test]
+async fn a_cancel_before_the_limit_does_not_block_the_one_after_it() {
+    let h = answerable_withdrawal(false).await;
+    let fake = Fake::with_cancel(vec![], vec![unclear(), refusal("credential-refused")]);
+    let worker = Worker::new(h.store.clone(), fake.clone());
+    let run = h.admit().await;
+    h.drain(&worker).await;
+    h.time_out(run).await;
+    h.drain(&worker).await;
+    h.withdraw_again().await;
+    h.drain(&worker).await;
+    assert_eq!(cancel_open_review(&h, run).await.unwrap(), "attention");
+    h.sql("UPDATE {schema}.runs SET deadline_at=clock_timestamp()")
+        .await;
+    h.drain(&worker).await;
+    assert_eq!(cancel_open_review(&h, run).await.unwrap(), "expired");
+    assert_unconfirmed(&h, run).await;
+    assert_eq!(h.erase().await, 1);
+}
+
+/// Casework repeats its stored reply, also after the result in it expired.
+/// The wait would not have seen that result any more.
+#[tokio::test]
+async fn an_answer_that_expired_before_its_reply_arrived_is_held() {
+    for (seconds, state) in [(-5, "attention"), (3600, "finished")] {
+        let mut answer = result("approved");
+        answer["availableUntil"] =
+            json!((Utc::now() + chrono::Duration::seconds(seconds)).to_rfc3339());
+        let h = answerable_withdrawal(true).await;
+        let fake = Fake::with_cancel(vec![], vec![unclear(), too_late(answer)]);
+        let worker = Worker::new(h.store.clone(), fake.clone());
+        let run = h.admit().await;
+        h.drain(&worker).await;
+        h.time_out(run).await;
+        h.drain(&worker).await;
+        h.withdraw_again().await;
+        h.drain(&worker).await;
+        let (reached, _, code) = status(&h, run).await;
+        assert_eq!(reached, state);
+        let used = fake.operations().contains(&Operation::SubmitMessage);
+        assert_eq!(used, state == "finished");
+        if state == "attention" {
+            assert_eq!(code.as_deref(), Some("review-result-expired"));
+        }
+    }
+}
+
+/// While one worker waits for the reply, another one does not send. After the
+/// lease of the first one lapsed, the second one repeats the same withdrawal,
+/// and the late reply of the first one changes nothing.
+#[tokio::test]
+async fn two_workers_give_a_withdrawal_one_outcome() {
+    let h = answerable_withdrawal(true).await;
+    let run = h.admit().await;
+    let fake = Fake::with_cancel(vec![], vec![too_late(result("approved"))]);
+    let second = Worker::new(h.store.clone(), fake.clone());
+    h.drain(&second).await;
+    h.time_out(run).await;
+    assert!(second.tick().await.unwrap(), "the wait times out");
+    let slow = Arc::new(Fake {
+        pause_withdrawal: Some(Semaphore::new(0)),
+        ..Fake::with(vec![], vec![], false, None)
+    });
+    let first = Worker::new(
+        Arc::new(Store::connect(&h.url, &h.namespace).await.unwrap()),
+        slow.clone(),
+    );
+    let late = tokio::spawn(async move { first.tick().await });
+    slow.call_entered.notified().await;
+    assert!(!second.tick().await.unwrap(), "the step has one worker");
+
+    h.lapse().await;
+    h.drain(&second).await;
+    h.withdraw_again().await;
+    h.drain(&second).await;
+    assert_eq!(status(&h, run).await.1.as_deref(), Some("notice-sent"));
+    slow.pause_withdrawal.as_ref().unwrap().add_permits(1);
+    // Whether the first worker reports an error is its own matter.
+    let _reported = late.await.unwrap();
+    h.drain(&second).await;
+    assert_eq!(status(&h, run).await.1.as_deref(), Some("notice-sent"));
+    assert_eq!(
+        fake.operations(),
+        [
+            Operation::SubmitReviewRequest,
+            Operation::CancelReviewRequest,
+            Operation::SubmitMessage
+        ]
+    );
+    let (first, second) = (&slow.requests()[0], &fake.requests()[1]);
+    assert_eq!(first.idempotency_key, second.idempotency_key);
+    assert_eq!(first.input, second.input);
+}
+
+/// A service deadline that passes while the withdrawal repeats does not stop
+/// it: only the reply says how to go on.
+#[tokio::test]
+async fn a_service_deadline_never_interrupts_a_withdrawal() {
+    let h = answerable_withdrawal(false).await.edited(|flow| {
+        flow["serviceDeadline"] = json!({"seconds":60,"next":"service-expired"});
+        flow["steps"]["service-expired"] = json!({"type":"finish","outcome":"service-expired"});
+        flow["outcomes"]["service-expired"] = json!({"type":"null"});
+        flow["steps"]["await-review"]["timeoutSeconds"] = json!(30);
+    });
+    let fake = Fake::with_cancel(vec![], vec![unclear(), too_late(result("approved"))]);
+    let worker = Worker::new(h.store.clone(), fake.clone());
+    let run = h.admit().await;
+    h.drain(&worker).await;
+    h.time_out(run).await;
+    h.drain(&worker).await;
+    h.sql("UPDATE {schema}.runs SET service_deadline_at=clock_timestamp()-interval '1 second'")
+        .await;
+    h.drain(&worker).await;
+    let repeating = h.inspected(run).await;
+    assert_eq!(repeating["run"]["step"], "withdraw", "{repeating}");
+    assert_eq!(repeating["run"]["state"], "running");
+    h.withdraw_again().await;
+    h.drain(&worker).await;
+    assert_eq!(status(&h, run).await.1.as_deref(), Some("notice-sent"));
+    assert_eq!(fake.operations().len(), 4);
 }

@@ -3498,6 +3498,7 @@ pub fn openapi() -> Value {
     schemas["RunInspection"]["properties"]["followUp"]["properties"]["continuation"] = json!({"type":"string","format":"uuid","description":"One linked continuation of the original review. The original run remains closed."});
     schemas["OfficeDisposition"] = json!({"type":"object","additionalProperties":false,"required":["reasonCode","operatorReference"],"properties":{"reasonCode":{"const":"other"},"operatorReference":{"$ref":"#/components/schemas/OperatorReference"}}});
     schemas["RunInspection"]["properties"]["followUp"]["properties"]["noticeRequired"] = json!({"type":"boolean","description":"The receipt arrived after the deadline. The office must record the outcome and notice."});
+    schemas["RunInspection"]["properties"]["followUp"]["properties"]["requestMayBeOpen"] = json!({"type":"boolean","description":"The review request may still be open, because its withdrawal was never confirmed. Look in Casework before closing the work. Absent once the work is closed."});
     schemas["RunInspection"]["properties"]["recovery"]["properties"]["nextAction"] = json!({"const":"reconcile","description":"Check the original Action receipt without resending the command."});
     schemas["OfficeException"] = json!({"type":"object","additionalProperties":false,"required":["outcomeReference","noticeReference"],"properties":{"outcomeReference":{"$ref":"#/components/schemas/OperatorReference"},"noticeReference":{"$ref":"#/components/schemas/OperatorReference"}}});
     let count = json!({"type":"integer","minimum":0});

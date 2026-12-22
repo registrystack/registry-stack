@@ -42,7 +42,7 @@ cargo test --locked -p registry-coordinator --features postgres-test \
 # The package tests run the rest of these two targets, which need no database.
 # .github/scripts/test_ci_changes.py holds the filters to the gated tests.
 cargo test --locked -p registry-coordinator --features postgres-test --lib -- --include-ignored \
-	worker::leased_wait_deadline_tests:: event_trigger::tests::postgres:: \
+	worker::leased_wait_deadline_tests:: worker::leased_withdrawal_tests:: event_trigger::tests::postgres:: \
 	a_restart_consumes_only_the_committed_fresh_finding_and_never_resends \
 	store::continuity::tests:: pair_is_sealed_and_erased_with_the_payload \
 	activation_changes_fence_real_worker_transactions_before_the_cached_refresh

@@ -75,6 +75,8 @@ pub struct FollowUpStatus {
     pub continuation: Option<Uuid>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub notice_required: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub request_may_be_open: bool,
     pub recorded_at: DateTime<Utc>,
     pub resolved_at: Option<DateTime<Utc>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -206,7 +208,7 @@ impl Store {
         tx: &Transaction<'_>,
         run: Uuid,
     ) -> Result<(Option<FollowUpStatus>, Vec<ReminderStatus>)> {
-        let rows=tx.query(&format!("SELECT w.step,w.visit,w.state,w.recorded_at,w.resolved_at,CASE WHEN w.visit=0 THEN w.body END,w.resolved_by,r.state='finished' FROM {0}.run_work w JOIN {0}.runs r USING(run_id) WHERE w.run_id=$1 ORDER BY w.step,w.visit",self.namespace),&[&run]).await.map_err(unavailable)?;
+        let rows=tx.query(&format!("SELECT w.step,w.visit,w.state,w.recorded_at,w.resolved_at,CASE WHEN w.visit=0 THEN w.body END,w.resolved_by,r.state='finished',r.failure_code IS NOT DISTINCT FROM '{WITHDRAWAL_UNCONFIRMED}' FROM {0}.run_work w JOIN {0}.runs r USING(run_id) WHERE w.run_id=$1 ORDER BY w.step,w.visit",self.namespace),&[&run]).await.map_err(unavailable)?;
         let mut follow_up = None;
         let mut reminders = vec![];
         for row in rows {
@@ -216,8 +218,10 @@ impl Store {
                 let (work, continuation, confirmed) =
                     self.handover(run, &step, &row.get::<_, Value>(5))?;
                 let resolution = closing_rule(&work, row.get(7));
+                let open = row.get::<_, &str>(2) == "open";
                 follow_up = Some(FollowUpStatus {
-                    notice_required: confirmed && row.get::<_, &str>(2) == "open",
+                    notice_required: confirmed && open,
+                    request_may_be_open: open && row.get(8),
                     continuation,
                     office: work.office,
                     work: work.work,
