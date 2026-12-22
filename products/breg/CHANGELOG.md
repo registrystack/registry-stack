@@ -86,6 +86,12 @@
   sends one `proposal.blocked` event with authority kind `review`. The
   requester Revises and Submits again, or Cancels. Before, the Proposal kept
   waiting and nobody was told.
+- A Proposal keeps the time of its first Submit through Revise and Rebase. Get
+  and List serve it as `firstSubmittedAt`, and the review request carries it,
+  so a corrected application can keep its place in the review queue. The
+  upgrade fills it for Proposals submitted before. Upgrade
+  Casework, or your own review provider, before BReg: an earlier one refuses a
+  request with a member it does not know.
 - An activation that changes no rule leaves open work alone:
   - An exact retry returns the held answer. BReg compares the contract of the
     Record type or Action, not the package. Today's grants, fields,

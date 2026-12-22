@@ -1303,6 +1303,168 @@ async fn a_review_breg_withdrew_blocks_nothing_when_it_ends() {
     fixture.finish().await;
 }
 
+/// Every `firstSubmittedAt` the review requests of one Proposal carry, by
+/// version, and when BReg stored each version.
+async fn filing_times(
+    fixture: &client_http::ClientFixture,
+    id: Uuid,
+) -> Vec<(Option<String>, String)> {
+    fixture
+        .database
+        .admin
+        .query(
+            "SELECT h.create_request->>'firstSubmittedAt',
+                    to_char(p.created_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')
+               FROM registry_internal.registry_proposal_review_submissions h
+               JOIN registry_internal.registry_proposal_submissions p
+                 USING(action_id,proposal_id,submission_version)
+              WHERE h.proposal_id=$1 ORDER BY h.submission_version",
+            &[&id],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| (row.get(0), row.get(1)))
+        .collect()
+}
+
+/// A corrected or rebased version is the same application: it keeps the time
+/// the Proposal was first submitted, on the Proposal and in the request that
+/// asks for its review.
+#[tokio::test]
+async fn a_later_version_keeps_the_first_submission_time() {
+    use registry_breg_client::BRegProposalState;
+    let authority = Authority::start(false, true).await;
+    let (fixture, _) = reviewed_fixture_with_recovery(&authority, false, true).await;
+    let id = submitted(&fixture, "filing-time").await;
+    let metadata = fixture.http.client.registry_contract(Some("clerk")).await;
+    let get = metadata
+        .unwrap()
+        .value
+        .select_proposal_get("clerk")
+        .unwrap();
+    let submitted = fixture
+        .http
+        .client
+        .get_proposal(&get, &id.to_string())
+        .await
+        .unwrap()
+        .value;
+    let instant = |value: &str| chrono::DateTime::parse_from_rfc3339(value).unwrap();
+    let first = submitted.first_submitted_at().unwrap().to_owned();
+    assert!(instant(&first) >= instant(submitted.created_at().unwrap()));
+
+    let input = json!({"input":submitted.input().unwrap()});
+    let mut current = submitted;
+    for (operation, body, version) in [("revise", input.clone(), 2), ("rebase", input, 3)] {
+        let draft = read_and_command(&fixture, &current, operation, body, "filing-time").await;
+        assert_eq!(draft.state(), BRegProposalState::Draft);
+        assert_eq!(
+            draft.first_submitted_at(),
+            Some(first.as_str()),
+            "{operation}"
+        );
+        let label = format!("filing-time-{version}");
+        current = read_and_command(&fixture, &draft, "submit", json!({}), &label).await;
+        assert_eq!(current.submission_version(), version);
+        assert_eq!(
+            current.first_submitted_at(),
+            Some(first.as_str()),
+            "{operation}"
+        );
+    }
+
+    let times = filing_times(&fixture, id).await;
+    assert_eq!(times.len(), 3);
+    assert_eq!(
+        times[0].1, first,
+        "the first version was stored at that time"
+    );
+    for (requested, stored) in &times {
+        assert_eq!(instant(requested.as_deref().unwrap()), instant(&first));
+        assert!(instant(stored) >= instant(&first));
+    }
+    assert!(instant(&times[2].1) > instant(&first));
+    fixture.finish().await;
+}
+
+/// Blocked by an activation, rebased and submitted again, it is still the same
+/// application. The time also survives an upgrade from a release that stored
+/// none: activation takes it from the earliest version.
+#[tokio::test]
+async fn a_rebased_proposal_keeps_its_first_submission_time_across_an_upgrade() {
+    for stored in [true, false] {
+        let authority = Authority::start(false, true).await;
+        let (fixture, source, published) = earlier_release_fixture(&authority).await;
+        let id = submitted(&fixture, "filing-time-upgrade").await;
+        let first = filing_times(&fixture, id).await[0].1.clone();
+        if !stored {
+            let cleared = fixture
+                .database
+                .admin
+                .execute(
+                    "UPDATE registry_internal.registry_proposal_state
+                        SET first_submitted_at=NULL WHERE proposal_id=$1",
+                    &[&id],
+                )
+                .await
+                .unwrap();
+            assert_eq!(cleared, 1);
+        }
+        let (package, identity) = activate_repinned(&fixture, &published, &source).await;
+        assert_eq!(
+            blocked_detail(&fixture, id).await.0.as_deref(),
+            Some("package-changed")
+        );
+        let (http, _) = active_package_client(
+            &fixture,
+            package.registry(),
+            &identity,
+            &authority,
+            claims(),
+        )
+        .await;
+        let metadata = http.client.registry_contract(Some("clerk")).await.unwrap();
+        let get = metadata.value.select_proposal_get("clerk").unwrap();
+        let mut current = http
+            .client
+            .get_proposal(&get, &id.to_string())
+            .await
+            .unwrap()
+            .value;
+        assert_eq!(current.first_submitted_at(), Some(first.as_str()));
+        let input = json!({"input":current.input().unwrap()});
+        for (operation, body) in [("rebase", input), ("submit", json!({}))] {
+            let prepared = http
+                .client
+                .prepare_proposal(
+                    &current,
+                    operation,
+                    body,
+                    &BRegIdempotencyKey::parse(format!("filing-upgrade-{operation}")).unwrap(),
+                )
+                .unwrap();
+            current = http.client.execute_proposal(&prepared).await.unwrap().value;
+            assert_eq!(
+                current.first_submitted_at(),
+                Some(first.as_str()),
+                "{operation}"
+            );
+        }
+        assert_eq!(current.submission_version(), 2);
+        let instant = |value: &str| chrono::DateTime::parse_from_rfc3339(value).unwrap();
+        let times = filing_times(&fixture, id).await;
+        assert_eq!(times.len(), 2);
+        assert_eq!(
+            instant(times[1].0.as_deref().unwrap()),
+            instant(&first),
+            "the new review request asks with the first time"
+        );
+        assert!(instant(&times[1].1) > instant(&first));
+        fixture.finish().await;
+    }
+}
+
 #[tokio::test]
 async fn operator_cancels_a_package_blocked_proposal_from_stored_state() {
     let authority = Authority::start(false, true).await;

@@ -535,6 +535,7 @@ fn request(subject_id: &str, requester_reference: &str) -> ReviewCreateRequest {
             snapshot: json!({"summary": format!("Review {subject_id}")}),
         },
         result_constraints: None,
+        first_submitted_at: None,
     }
 }
 
