@@ -2,6 +2,7 @@
 //! Verified package apply coordinator.
 
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, BTreeSet},
     fs::File,
     io::Read as _,
@@ -1267,6 +1268,21 @@ impl<'a> ApplyVerifiedPackageRequest<'a> {
             .map(VerifiedPredecessorPackage::migration_baseline)
     }
 
+    /// The active package's model as local hook deliveries were captured under:
+    /// the verified active archive, or this package itself when a role change
+    /// activates it again.
+    fn hook_authority_baseline(&self) -> Option<Cow<'a, CompiledRegistryMigrationBaseline>> {
+        if matches!(self.precondition, ApplyPrecondition::RoleChange { .. }) {
+            return Some(Cow::Owned(
+                CompiledRegistryMigrationBaseline::from_compiled(
+                    self.package.package_digest(),
+                    self.package.registry(),
+                ),
+            ));
+        }
+        self.verified_predecessor_baseline().map(Cow::Borrowed)
+    }
+
     /// Bind the sealed active archive for a successor which may need to
     /// migrate engine-owned storage. The locked activation verifies both
     /// the archived identity and the live predecessor catalog.
@@ -2364,6 +2380,8 @@ async fn activate_inner(
     let began = if let Some(current) = current {
         connection
             .begin_successor_package(
+                request.package.registry(),
+                request.hook_authority_baseline().as_deref(),
                 current,
                 &target,
                 &ledger,
@@ -2752,6 +2770,8 @@ async fn rehearse_begin(
     };
     connection
         .rehearse_successor_package(
+            request.package.registry(),
+            request.hook_authority_baseline().as_deref(),
             current,
             target,
             ledger,

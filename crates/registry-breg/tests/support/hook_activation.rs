@@ -5,9 +5,16 @@ use registry_breg::migration::{
     apply_verified_package, plan_verified_package, ActivationDeployment, ApplyPrecondition,
     ApplyRoles, ApplyTimeouts, ApplyVerifiedPackageRequest,
 };
+use registry_breg::migration_plan::{
+    rehearsed_plan_digest, MigrationRehearsalReceipt, ReviewedChangeCover,
+    ReviewedMigrationDescriptor, ReviewedMigrationFile, ReviewedMigrationRecovery,
+    ReviewedMigrationSource,
+};
 use registry_breg::package::{
-    load_package, prepare_package_with_project_assets, PackageBuildRequest, PackageLoadContext,
-    PackageMigrationPlanInput, PackageSourceFile, VerifiedPackage,
+    compiled_registry_change_set_from_baseline, load_package, load_predecessor_package,
+    prepare_package_with_project_assets, CompiledRegistryChangeClass,
+    CompiledRegistryMigrationBaseline, PackageBuildRequest, PackageLoadContext,
+    PackageMigrationPlanInput, PackageSourceFile, VerifiedPackage, VerifiedPredecessorPackage,
 };
 use registry_breg::postgres::{managed_schema_fingerprint, ExpectedManagedCatalog};
 
@@ -38,8 +45,18 @@ fn project(local: bool) -> (Value, Vec<ModuleAssetSource>) {
 async fn package(
     project: &Value,
     assets: &[ModuleAssetSource],
-    prior: Option<(&CompiledRegistry, &str)>,
+    prior: Option<(&CompiledRegistry, &ExpectedRegistryIdentity)>,
 ) -> VerifiedPackage {
+    package_and_archive(project, assets, prior).await.0
+}
+
+/// A package, and the same package verified as the predecessor archive of the
+/// next activation.
+async fn package_and_archive(
+    project: &Value,
+    assets: &[ModuleAssetSource],
+    prior: Option<(&CompiledRegistry, &ExpectedRegistryIdentity)>,
+) -> (VerifiedPackage, VerifiedPredecessorPackage) {
     let bytes = serde_json::to_vec(project).unwrap();
     let compiled = compile_project_with_assets(
         &parse_project_json(&bytes).unwrap(),
@@ -67,9 +84,9 @@ async fn package(
     database.cleanup().await;
     let prepared = prepare_package_with_project_assets(
         PackageBuildRequest {
-            from_package_digest: prior.map(|(_, digest)| digest.to_owned()),
+            from_package_digest: prior.map(|(_, identity)| identity.package_digest.clone()),
             compiler_source_revision: "hook-activation-fixture".to_owned(),
-            schema_fingerprint: fingerprint,
+            schema_fingerprint: fingerprint.clone(),
             project: PackageSourceFile {
                 path: "source/registry.yaml".to_owned(),
                 bytes,
@@ -93,9 +110,7 @@ journeys:
             },
             migration_plan: prior.map_or(
                 PackageMigrationPlanInput::InitialCompiledDdl,
-                |(registry, _)| PackageMigrationPlanInput::Successor {
-                    prior_registry: Box::new(registry.clone()),
-                },
+                |(registry, identity)| successor_plan(registry, identity, &compiled, &fingerprint),
             ),
         },
         assets
@@ -110,13 +125,82 @@ journeys:
     let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
     let path = root.path().join("package");
     prepared.publish_to_directory(&path).unwrap();
-    load_package(
-        &path,
-        &PackageLoadContext {
-            posture: registry_platform_config::Posture::Development,
-        },
+    let context = PackageLoadContext {
+        posture: registry_platform_config::Posture::Development,
+    };
+    (
+        load_package(&path, &context).unwrap(),
+        load_predecessor_package(&path, &context).unwrap(),
     )
-    .unwrap()
+}
+
+/// The plan of a successor. A changed Action needs a reviewed migration,
+/// which here runs no statement.
+fn successor_plan(
+    prior: &CompiledRegistry,
+    identity: &ExpectedRegistryIdentity,
+    compiled: &CompiledRegistry,
+    fingerprint: &str,
+) -> PackageMigrationPlanInput {
+    let baseline =
+        CompiledRegistryMigrationBaseline::from_compiled(&identity.package_digest, prior);
+    let changes =
+        compiled_registry_change_set_from_baseline(&baseline, compiled, &identity.package_digest);
+    if changes.migration_plan.is_some() {
+        return PackageMigrationPlanInput::Successor {
+            prior_registry: Box::new(prior.clone()),
+        };
+    }
+    let canonical = |value: Value| {
+        registry_platform_canonical_json::canonicalize_json(&value).expect("canonical JSON")
+    };
+    let base = "modules/core/migrations/action-contract";
+    let descriptor = ReviewedMigrationDescriptor {
+        id: "action-contract".to_owned(),
+        change_class: CompiledRegistryChangeClass::AccessOrDisclosureChange,
+        covers: changes
+            .changes
+            .iter()
+            .filter(|change| change.class != CompiledRegistryChangeClass::CompatibleAdditive)
+            .map(ReviewedChangeCover::from)
+            .collect(),
+        open_work: vec![],
+        recovery: ReviewedMigrationRecovery::ExactTargetResume,
+        lock_timeout_ms: 2000,
+        statement_timeout_ms: 10000,
+        steps: vec![],
+        pre_assertions: vec![],
+        post_assertions: vec![],
+        rehearsal_receipt_path: format!("{base}/rehearsal.json"),
+        backup_binding_path: None,
+        history: None,
+    };
+    let receipt = MigrationRehearsalReceipt {
+        prior_package_digest: identity.package_digest.clone(),
+        prior_schema_fingerprint: identity.schema_fingerprint.clone(),
+        plan_sha256: rehearsed_plan_digest(serde_json::to_value(&descriptor).unwrap()).unwrap(),
+        sql_sha256: vec![],
+        assertion_sha256: vec![],
+        fixture_inventory: vec![],
+        postgres_major: 17,
+        row_assertions: vec![],
+        final_schema_fingerprint: fingerprint.to_owned(),
+    };
+    PackageMigrationPlanInput::ReviewedSuccessorFromBaseline {
+        prior_baseline: Box::new(baseline),
+        prior_schema_fingerprint: identity.schema_fingerprint.clone(),
+        migrations: vec![ReviewedMigrationSource {
+            module_id: "core".to_owned(),
+            files: vec![ReviewedMigrationFile {
+                path: descriptor.rehearsal_receipt_path.clone(),
+                bytes: canonical(serde_json::to_value(&receipt).unwrap()),
+            }],
+            descriptor: ReviewedMigrationFile {
+                path: format!("{base}/descriptor.json"),
+                bytes: canonical(serde_json::to_value(&descriptor).unwrap()),
+            },
+        }],
+    }
 }
 
 fn request<'a>(
@@ -219,12 +303,19 @@ async fn successor(
         .push(json!({
             "id":"note","type":"string","maximumLength":64,"classification":"internal"
         }));
-    package(
-        project,
-        assets,
-        Some((&setup.compiled, &setup.identity.package_digest)),
-    )
-    .await
+    package(project, assets, Some((&setup.compiled, &setup.identity))).await
+}
+
+/// The same assets with other bytes in the hook's program, which an
+/// unfinished delivery of the captured program cannot be carried into.
+fn changed_program(assets: &[ModuleAssetSource]) -> Vec<ModuleAssetSource> {
+    let mut changed = assets.to_vec();
+    let program = changed
+        .iter_mut()
+        .find(|asset| asset.path == "hooks/propose.rhai")
+        .expect("the fixture has a local hook program");
+    program.bytes.extend_from_slice(b"\n// changed\n");
+    changed
 }
 
 async fn assert_ready(setup: &Setup) {
@@ -245,7 +336,7 @@ async fn retained_local_hooks_refuse_plan_and_apply_before_maintenance() {
     let event = create_case(&setup, &mut client, "local-before-go-live").await;
     drop(client);
     let delivery_id = single_delivery(&event);
-    let target = successor(&setup, &mut project, &assets).await;
+    let target = successor(&setup, &mut project, &changed_program(&assets)).await;
     let inventory = setup
         .fixture
         .activate_without_destinations(target.registry())
@@ -332,6 +423,188 @@ async fn retained_local_hooks_refuse_plan_and_apply_before_maintenance() {
     )
     .await
     .unwrap();
+    setup.teardown().await;
+    receiver.stop().await;
+}
+
+/// Unfinished work of a program the successor holds unchanged stops no
+/// activation: it runs under the successor, once, and `hook drain` still
+/// settles it before a later activation that changes the program.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_pending_local_hook_spans_an_activation_that_keeps_its_program() {
+    let receiver = HttpsReceiver::start().await;
+    let (mut project, assets) = project(true);
+    let (initial, archive) = package_and_archive(&project, &assets, None).await;
+    let mut setup = activated_setup(&initial, &receiver, true).await;
+    let mut client = setup.pool.get_for_test().await.unwrap();
+    let worked = create_case(&setup, &mut client, "carried-to-the-worker").await;
+    create_case(&setup, &mut client, "carried-to-the-drain").await;
+    drop(client);
+    let delivery_id = single_delivery(&worked);
+    let target = successor(&setup, &mut project, &assets).await;
+    let inventory = setup
+        .fixture
+        .activate_without_destinations(target.registry())
+        .compatibility_inventory();
+    for plan in [true, false] {
+        let requested = request(
+            &setup.database,
+            &target,
+            ApplyPrecondition::Successor {
+                current: &setup.identity,
+            },
+            plan,
+        )
+        .with_event_destination_compatibility_inventory(&inventory)
+        .with_verified_predecessor(&archive);
+        if plan {
+            plan_verified_package(requested).await.unwrap();
+        } else {
+            let active = apply_verified_package(requested)
+                .await
+                .expect("the pending local work stops no activation");
+            let predecessor = setup.service.clone();
+            setup.compiled = target.registry().clone();
+            setup.service = setup.service_for_identity(active.clone());
+            setup.identity = active;
+            assert_eq!(
+                predecessor.deliver_once().await,
+                Err(HookDeliveryError::Unavailable),
+                "the superseded process claims nothing"
+            );
+        }
+    }
+    setup.service.verify_retained_bindings().await.unwrap();
+    assert_eq!(
+        setup.service.deliver_once().await,
+        Ok(HookWorkOutcome::Delivered)
+    );
+    let row = delivery_row(&setup, worked.event_id, delivery_id).await;
+    assert_eq!(row.state, "delivered");
+    assert_eq!(row.attempt, 1);
+    assert_eq!(row.disposition.as_deref(), Some("applied"));
+    assert_eq!(record_count(&setup, "followup").await, 1);
+
+    // The other delivery is still bound to the program, so a successor that
+    // changes it is refused until a drain settles the carried work.
+    let changed = package(
+        &project,
+        &changed_program(&assets),
+        Some((&setup.compiled, &setup.identity)),
+    )
+    .await;
+    let inventory = setup
+        .fixture
+        .activate_without_destinations(changed.registry())
+        .compatibility_inventory();
+    let plan = || {
+        plan_verified_package(
+            request(
+                &setup.database,
+                &changed,
+                ApplyPrecondition::Successor {
+                    current: &setup.identity,
+                },
+                true,
+            )
+            .with_event_destination_compatibility_inventory(&inventory),
+        )
+    };
+    assert!(matches!(
+        plan().await,
+        Err(registry_breg::migration::MigrationError::RetainedLocalHooks(retained))
+            if retained.retained_deliveries == 1
+    ));
+    let drained = setup
+        .service
+        .drain_local(10, Duration::from_secs(10))
+        .await
+        .unwrap();
+    assert_eq!(drained.delivered, 1);
+    assert_eq!(drained.remaining.retained_deliveries, 0);
+    assert_eq!(record_count(&setup, "followup").await, 2);
+    plan().await.unwrap();
+    setup.teardown().await;
+    receiver.stop().await;
+}
+
+/// A carried delivery answers under the principal of the package that runs it,
+/// so a successor that lets it change more than the package that captured it
+/// gets no unfinished work: it settles under the old authority first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_pending_local_hook_is_never_carried_into_wider_authority() {
+    let receiver = HttpsReceiver::start().await;
+    let (project, assets) = project(true);
+    let (initial, archive) = package_and_archive(&project, &assets, None).await;
+    let setup = activated_setup(&initial, &receiver, true).await;
+    let mut client = setup.pool.get_for_test().await.unwrap();
+    create_case(&setup, &mut client, "captured-under-the-old-authority").await;
+    drop(client);
+
+    // The same program, hook and principal, which may now use one Action more.
+    let mut another_action = project.clone();
+    another_action["actions"]["open-second"] = project["actions"]["open-followup"].clone();
+    let mut grant = project["accessProfiles"]["case-hook"]["permissions"]["actions"][0].clone();
+    grant["action"] = json!("open-second");
+    another_action["accessProfiles"]["case-hook"]["permissions"]["actions"]
+        .as_array_mut()
+        .unwrap()
+        .push(grant);
+    // The same principal and permission, over an Action that writes more.
+    let mut wider_action = project.clone();
+    let field =
+        json!({"id":"reason","type":"string","maximumLength":64,"classification":"internal"});
+    wider_action["recordTypes"]["followup"]["fields"]
+        .as_array_mut()
+        .unwrap()
+        .push(field);
+    wider_action["actions"]["open-followup"]["plan"]["writes"][0]["fields"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("reason"));
+    // The hook answers as another principal.
+    let mut another_principal = project.clone();
+    another_principal["accessProfiles"]["wide-hook"] =
+        project["accessProfiles"]["case-hook"].clone();
+    another_principal["recordTypes"]["case"]["hooks"][0]["principal"] = json!("wide-hook");
+    // No hook answers as the first profile now, so HTTP callers can reach it.
+    another_principal["accessProfiles"]["case-hook"]["requiredScopes"] = json!(["records:write"]);
+
+    for (change, project, carried) in [
+        ("another Action", another_action, false),
+        ("an Action that writes more", wider_action, false),
+        ("another principal", another_principal, false),
+        ("the same authority", project, true),
+    ] {
+        let mut project = project;
+        let target = successor(&setup, &mut project, &assets).await;
+        let inventory = setup
+            .fixture
+            .activate_without_destinations(target.registry())
+            .compatibility_inventory();
+        let planned = plan_verified_package(
+            request(
+                &setup.database,
+                &target,
+                ApplyPrecondition::Successor {
+                    current: &setup.identity,
+                },
+                true,
+            )
+            .with_event_destination_compatibility_inventory(&inventory)
+            .with_verified_predecessor(&archive),
+        )
+        .await;
+        match planned {
+            Ok(_) => assert!(carried, "{change} is not carried"),
+            Err(registry_breg::migration::MigrationError::RetainedLocalHooks(retained)) => {
+                assert!(!carried, "{change} is carried");
+                assert_eq!(retained.retained_deliveries, 1, "{change}");
+            }
+            Err(error) => panic!("{change}: {error:?}"),
+        }
+        assert_ready(&setup).await;
+    }
     setup.teardown().await;
     receiver.stop().await;
 }
@@ -1142,7 +1415,7 @@ async fn failing_local_hooks_stay_retained_until_explicit_discard() {
         idle.completed_attempts, 0,
         "drain does not replay dead letters"
     );
-    let target = successor(&setup, &mut project, &assets).await;
+    let target = successor(&setup, &mut project, &changed_program(&assets)).await;
     let inventory = setup
         .fixture
         .activate_without_destinations(target.registry())
@@ -1264,7 +1537,7 @@ async fn retained_local_hook_diagnostics_are_bounded_and_deduplicate_compiled_id
         create_case(&setup, &mut client, &format!("retained-{index}")).await;
     }
     drop(client);
-    let target = successor(&setup, &mut project, &assets).await;
+    let target = successor(&setup, &mut project, &changed_program(&assets)).await;
     let inventory = setup
         .fixture
         .activate_without_destinations(target.registry())
@@ -1302,7 +1575,7 @@ async fn retained_hook_refusal_audit_failures_preserve_ready_state() {
     let mut client = setup.pool.get_for_test().await.unwrap();
     create_case(&setup, &mut client, "refusal-audit").await;
     drop(client);
-    let target = successor(&setup, &mut project, &assets).await;
+    let target = successor(&setup, &mut project, &changed_program(&assets)).await;
     let inventory = setup
         .fixture
         .activate_without_destinations(target.registry())

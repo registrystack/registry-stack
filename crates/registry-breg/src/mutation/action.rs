@@ -1113,7 +1113,20 @@ impl MutationTransaction {
             .ok_or(UncertainApply)?
             .try_get(0)
             .map_err(|_| UncertainApply)?;
-        if application.package_revision != active_activation_id {
+        // Every local delivery an activation leaves unfinished is one the
+        // successor runs with the captured program, so its answer stands and
+        // the active package's process settles it.
+        let local = registry
+            .event_deliveries()
+            .deliveries
+            .iter()
+            .any(|delivery| {
+                delivery.id == application.compiled_delivery_id && delivery.handler.is_some()
+            });
+        if local && self.expected.activation_id != active_activation_id {
+            return Err(UncertainApply);
+        }
+        if !local && application.package_revision != active_activation_id {
             return dead_lettered_proposal(
                 "hook.proposal.package-unavailable",
                 format!(
@@ -1122,7 +1135,7 @@ impl MutationTransaction {
                 ),
             );
         }
-        if application.package_revision != self.expected.activation_id {
+        if !local && application.package_revision != self.expected.activation_id {
             return Err(UncertainApply);
         }
 

@@ -687,8 +687,14 @@ impl DeliverySeams for BregDeliverySeams {
             .map(SharedUrlDestination)
     }
 
+    /// An activation carries an unfinished local delivery only when the
+    /// successor holds the captured program for it, so the program decides
+    /// here and not the activation that captured the row.
     fn handler(&self, binding: HookHandlerBinding<'_>) -> Option<Self::Handler> {
-        self.handlers.handler(binding)
+        self.handlers.handler(HookHandlerBinding {
+            package_revision: &self.expected.activation_id,
+            ..binding
+        })
     }
 
     /// The platform worker records an attempt's start before its lease
@@ -1019,8 +1025,9 @@ impl HookDeliveryService {
         self.delivery.deliver_once().await
     }
 
-    /// Attempt due local work under this active package, without replaying
-    /// dead letters, sending URL work, or borrowing a successor's authority.
+    /// Attempt the due local work this active package runs, including work an
+    /// earlier activation captured, without replaying dead letters or sending
+    /// URL work.
     /// A deadline may leave a lease unfinished for ordinary expiry recovery.
     pub async fn drain_local(
         &self,
@@ -1029,7 +1036,8 @@ impl HookDeliveryService {
     ) -> Result<HookDrainReport, HookDeliveryError> {
         validate_drain_budget(max_attempts, timeout)?;
         let deadline = tokio::time::Instant::now() + timeout;
-        let local = self
+        let mut revisions = self.captured_local_revisions().await?.into_iter();
+        let mut local = self
             .delivery
             .local_only_for_package(&self.seams.expected.activation_id, deadline)?;
         let mut report = HookDrainReport {
@@ -1041,7 +1049,7 @@ impl HookDeliveryService {
             stop_reason: HookDrainStopReason::AttemptBudget,
             remaining: crate::postgres::RetainedLocalHookDeliveries::default(),
         };
-        for _ in 0..max_attempts {
+        while report.completed_attempts < max_attempts {
             let outcome = match tokio::time::timeout_at(deadline, local.deliver_once()).await {
                 Ok(result) => result?,
                 Err(_) => {
@@ -1051,8 +1059,12 @@ impl HookDeliveryService {
             };
             match outcome {
                 HookWorkOutcome::Idle => {
-                    report.stop_reason = HookDrainStopReason::Idle;
-                    break;
+                    let Some(revision) = revisions.next() else {
+                        report.stop_reason = HookDrainStopReason::Idle;
+                        break;
+                    };
+                    local = self.delivery.local_only_for_package(&revision, deadline)?;
+                    continue;
                 }
                 HookWorkOutcome::Delivered => report.delivered += 1,
                 HookWorkOutcome::RetryScheduled => report.retry_scheduled += 1,
@@ -1071,7 +1083,7 @@ impl HookDeliveryService {
             .await
             .map_err(|_| HookDeliveryError::Unavailable)?;
         self.seams.verify_transaction(&transaction).await?;
-        report.remaining = crate::postgres::retained_local_hook_deliveries(&*transaction)
+        report.remaining = crate::postgres::retained_local_hook_deliveries(&*transaction, None)
             .await
             .map_err(|_| HookDeliveryError::Unavailable)?;
         transaction
@@ -1079,6 +1091,41 @@ impl HookDeliveryService {
             .await
             .map_err(|_| HookDeliveryError::Unavailable)?;
         Ok(report)
+    }
+
+    /// The earlier activations unfinished local work was captured under.
+    async fn captured_local_revisions(&self) -> Result<Vec<String>, HookDeliveryError> {
+        let mut client = self
+            .seams
+            .pool
+            .get()
+            .await
+            .map_err(|_| HookDeliveryError::Unavailable)?;
+        let transaction = client
+            .transaction()
+            .await
+            .map_err(|_| HookDeliveryError::Unavailable)?;
+        self.seams.verify_transaction(&transaction).await?;
+        let rows = transaction
+            .query(
+                "SELECT DISTINCT delivery.package_revision
+                   FROM registry_internal.registry_webhook_delivery_state AS state
+                   JOIN registry_internal.registry_webhook_deliveries AS delivery
+                     ON delivery.event_id = state.event_id
+                    AND delivery.compiled_delivery_id = state.compiled_delivery_id
+                  WHERE delivery.handler_kind <> 'url'
+                    AND state.state IN ('pending', 'leased')
+                    AND delivery.package_revision <> $1
+                  ORDER BY delivery.package_revision",
+                &[&self.seams.expected.activation_id],
+            )
+            .await
+            .map_err(|_| HookDeliveryError::Unavailable)?;
+        transaction
+            .commit()
+            .await
+            .map_err(|_| HookDeliveryError::Unavailable)?;
+        Ok(rows.iter().map(|row| row.get(0)).collect())
     }
 
     /// Refuse startup or operator use if retained work cannot use its exact

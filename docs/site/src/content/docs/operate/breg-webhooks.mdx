@@ -133,7 +133,9 @@ To rotate a `secret:file` key: copy the current key to `previousHmacSha256KeyRef
 
 ## Settle local hooks before go-live
 
-If `plan` or `apply` returns `apply.hooks.local-retained`, unfinished local deliveries (including unexpired replayable dead letters) remain under the active package.
+Unfinished local deliveries (including unexpired replayable dead letters) continue across an activation when the new package holds the same program under the same hook, with the same timeout and attempts.
+The program then answers under the new package's `principal`, so BReg also requires the same principal, and no new or changed permission or Action it could use.
+If `plan` or `apply` returns `apply.hooks.local-retained`, the new package changes one of these for work that is not finished.
 Stop all `breg` replicas if background producers keep enqueuing, then drain due deliveries with the active runtime file, assets, secrets, and database (no migration credential needed):
 
 ```sh test-skip="needs the active package runtime file and database"

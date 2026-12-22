@@ -9150,7 +9150,7 @@ fn lifecycle_failure(command: &'static str, error: ApplyLifecycleError) -> Failu
                         "apply.hooks.local-retained",
                         "hooks",
                         &format!(
-                            "{qualifier}{} retained local hook deliveries prevent activation; compiled delivery ids: {}. Nothing was changed: the registry remains ready with no pinned target. Run `bregctl hook drain` with the active package's runtime configuration, then inspect retained blockers with `hook list` and explicitly replay or discard eligible work",
+                            "{qualifier}{} retained local hook deliveries prevent activation, because this package changes or removes the program they were captured for, or what that program's principal may do; compiled delivery ids: {}. Nothing was changed: the registry remains ready with no pinned target. Run `bregctl hook drain` with the active package's runtime configuration, then inspect retained blockers with `hook list` and explicitly replay or discard eligible work",
                             retained.retained_deliveries,
                             retained.compiled_delivery_ids.join(", "),
                         ),

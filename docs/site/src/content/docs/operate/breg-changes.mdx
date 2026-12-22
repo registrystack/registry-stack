@@ -260,7 +260,8 @@ Operational checks before and after `apply`:
   isolated [disaster-recovery drill](../advanced/back-up-and-restore/#run-a-disaster-recovery-drill),
   starting BReg on the backup-point package, checking `GET /ready`, and confirming a known Record
   and its history.
-- If `plan` or `apply` fails with `apply.hooks.local-retained`,
+- If `plan` or `apply` fails with `apply.hooks.local-retained`, the package changes or removes a
+  local hook program that still has unfinished deliveries:
   [settle local hooks](../breg-webhooks/#settle-local-hooks-before-go-live) and re-plan (no
   migration reconciliation needed).
 - Open ingestion runs and import authorities continue unless the package changes a rule of the

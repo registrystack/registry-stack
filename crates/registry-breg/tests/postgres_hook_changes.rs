@@ -686,7 +686,17 @@ async fn test_field_encryption_service(
 
 impl Setup {
     fn service_for_identity(&self, identity: ExpectedRegistryIdentity) -> HookDeliveryService {
-        let destinations = Arc::new(self.fixture.activate(&self.compiled));
+        let sends = self
+            .compiled
+            .event_deliveries()
+            .deliveries
+            .iter()
+            .any(|delivery| delivery.destination_id.is_some());
+        let destinations = Arc::new(if sends {
+            self.fixture.activate(&self.compiled)
+        } else {
+            self.fixture.activate_without_destinations(&self.compiled)
+        });
         let audit_profile = AuditProfile::production_from_secret_bytes(vec![0x5a; 32].into())
             .expect("test owns a keyed audit profile");
         let lock_key = RegistryLockKey::derive("hook-proposal-registry")
