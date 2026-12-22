@@ -518,6 +518,14 @@ async fn a_blocked_delivery_is_reported_with_its_reason_and_can_be_discarded_or_
         }),
         "a product that still asks for the refusal gets it"
     );
+    assert_eq!(
+        service.blocked_destinations().await,
+        service
+            .blocked_deliveries()
+            .await
+            .map_err(RetainedBindingError::from),
+        "a product that runs no local handler may start with them"
+    );
     for status in service.list(10).await.expect("list") {
         assert!(!status.binding_active);
         assert!(!status.replay_eligible);
@@ -549,4 +557,38 @@ async fn a_blocked_delivery_is_reported_with_its_reason_and_can_be_discarded_or_
     assert_eq!(retained.state(discarded).await.0, "expired");
     assert_eq!(retained.state(expired).await.0, "expired");
     assert_eq!([old.count(), new.count()], [0, 0]);
+}
+
+#[tokio::test]
+#[ignore = "requires a local PostgreSQL test database named by HOOKS_TEST_DATABASE_URL"]
+async fn a_retained_local_handler_is_refused_where_blocked_destinations_are_reported() {
+    let old = Receiver::start();
+    let new = Receiver::start();
+    let captured = activate(&[("events", Written::new(&old))]);
+    let mut retained = Retained::install("hooks_blocked_handler_test").await;
+    retained.capture("events", &captured).await;
+    let local = retained.capture("events", &captured).await;
+    retained
+        .client
+        .execute(
+            &format!(
+                "UPDATE {}.registry_webhook_deliveries
+                    SET handler_kind = 'rhai', logical_destination_id = NULL
+                  WHERE event_id = $1",
+                retained.schema
+            ),
+            &[&local],
+        )
+        .await
+        .expect("retain a delivery for a local handler");
+
+    // The worker would dead-letter the local delivery instead of holding it,
+    // so only that one is refused, beside a blocked recipient.
+    let service = retained.start(&activate(&[("events", Written::new(&new))]));
+    assert_eq!(
+        service.blocked_destinations().await,
+        Err(RetainedBindingError::Mismatch {
+            retained_deliveries: 1
+        })
+    );
 }
