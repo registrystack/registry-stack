@@ -168,6 +168,8 @@ Removed configuration keys become refusals, never silently ignored. Pre-`1.0.0` 
 
 Upgrades are forward-only and usually one release at a time: each release reads the state its immediate predecessor wrote (the last release of the previous minor line, or the previous patch on the same line), except at fresh-install baselines. **`v1.0.0` is a fresh install with no upgrade from `v0.x`.** Before it ships, we plan to test moving data and open work from the last `v0.x` release, and we will publish the result. This is not a promise of an upgrade. To roll back an in-place migration, restore the pre-upgrade backup and run the previous release ([Roll back](../../operate/advanced/upgrade-and-retire/#roll-back)).
 
+Within a major version from `v1.0.0`, an item opened under one release can still be completed under every later one, or the later release's `plan` names it, with a count and a way on, before the upgrade starts.
+
 - **Discovery and Manifest** carry no migrated database state.
 - **Evidence** keeps authority and audit files across releases from `v0.49.0`.
   With credential status enabled, you must also preserve the PostgreSQL status ledger and the keys needed to use it.
