@@ -4556,9 +4556,8 @@ impl MutationTransaction {
                 .await
                 .map_err(|_| MutationError::Unavailable)?;
             let tx = guarded.transaction();
-            // The count of a move is the runtime login's own measurement: it
-            // reads the closure table and calls internal functions that no
-            // policy role may execute.
+            // The count of a move is the runtime login's own measurement: only
+            // the login may execute the internal functions that count it.
             if target.operation == Operation::Patch
                 && crate::hierarchy::parent_changed(
                     entity,

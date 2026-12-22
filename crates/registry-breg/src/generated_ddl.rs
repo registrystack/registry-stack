@@ -1269,6 +1269,20 @@ pub(crate) fn generate_ddl_with_locks(
             name: upd_trig,
             function: format!("registry_internal.{upd_fn}()"),
         });
+        let moved_nodes_fn = crate::hierarchy::moved_nodes_function_name(&entity.id);
+        statements.push(DdlStatement {
+            id: format!("entity.{}.hierarchy.move-count.{}", entity.id, entity.id),
+            kind: DdlStatementKind::Function,
+            sql: crate::hierarchy::moved_nodes_function_sql(&entity.id),
+        });
+        functions.push(DdlFunction {
+            id: format!("registry_internal.{moved_nodes_fn}"),
+            schema: "registry_internal".to_owned(),
+            name: moved_nodes_fn,
+            arguments: "uuid".to_owned(),
+            runtime_execute: true,
+            spatial_bbox_execute: false,
+        });
         for ref_entity in entities.values() {
             if ref_entity.id == entity.id {
                 continue;

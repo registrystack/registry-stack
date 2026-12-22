@@ -115,6 +115,13 @@ pub fn move_count_function_name(hierarchy_entity_id: &str, ref_entity_id: &str) 
     )
 }
 
+/// The hierarchy's own move count. A hierarchy never counts itself as a
+/// referencing Record type, so the name is free.
+#[must_use]
+pub fn moved_nodes_function_name(hierarchy_entity_id: &str) -> String {
+    move_count_function_name(hierarchy_entity_id, hierarchy_entity_id)
+}
+
 #[must_use]
 pub fn move_count_policy_name(ref_entity_id: &str, hierarchy_entity_id: &str) -> String {
     format!(
@@ -187,6 +194,40 @@ pub fn referencing_columns(ref_entity: &CompiledEntity, hierarchy_entity_id: &st
         .collect()
 }
 
+/// Refuses a count of a node this transaction did not move, so a caller of
+/// the function learns nothing about any other node.
+fn moved_node_guard_sql() -> String {
+    let moved_setting = quote_literal(LAST_MOVED_NODE_SETTING);
+    format!(
+        "IF NOT ($1::text = ANY(pg_catalog.string_to_array(COALESCE(pg_catalog.current_setting({moved_setting}, true), ''), ','))) THEN
+        RAISE EXCEPTION 'hierarchy move count requires a moved node from this transaction'
+            USING ERRCODE = '42501';
+    END IF;"
+    )
+}
+
+/// DDL for the `SECURITY DEFINER` function counting the nodes of a moved
+/// subtree, the moved node included. The runtime login may not read the
+/// closure table, which no row policy guards.
+#[must_use]
+pub fn moved_nodes_function_sql(hierarchy_entity_id: &str) -> String {
+    let fn_name = quote_identifier(&moved_nodes_function_name(hierarchy_entity_id));
+    let closure = quote_identifier(&closure_table_name(hierarchy_entity_id));
+    let guard = moved_node_guard_sql();
+    let body = format!(
+        r#"
+BEGIN
+    {guard}
+    RETURN (SELECT COUNT(*)::bigint FROM registry_derived.{closure} WHERE ancestor = $1);
+END;
+"#
+    );
+    format!(
+        "CREATE FUNCTION registry_internal.{fn_name}(uuid) RETURNS bigint LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog AS {}",
+        quote_literal(&body)
+    )
+}
+
 /// DDL for the `SECURITY DEFINER` function counting active rows of `ref_entity`
 /// referencing any node in the moved subtree of `hierarchy_entity`.
 #[must_use]
@@ -201,7 +242,7 @@ pub fn move_count_function_sql(
     ));
     let closure = quote_identifier(&closure_table_name(hierarchy_entity_id));
     let ref_table = quote_identifier(&ref_entity.physical_table);
-    let moved_setting = quote_literal(LAST_MOVED_NODE_SETTING);
+    let guard = moved_node_guard_sql();
     let scope_setting = quote_literal(MOVE_COUNT_ENTITY_SETTING);
     let entity_lit = quote_literal(hierarchy_entity_id);
     let predicates: Vec<String> = ref_cols
@@ -218,10 +259,7 @@ pub fn move_count_function_sql(
 DECLARE
     v_count bigint := 0;
 BEGIN
-    IF NOT ($1::text = ANY(pg_catalog.string_to_array(COALESCE(pg_catalog.current_setting({moved_setting}, true), ''), ','))) THEN
-        RAISE EXCEPTION 'hierarchy move count requires a moved node from this transaction'
-            USING ERRCODE = '42501';
-    END IF;
+    {guard}
     PERFORM pg_catalog.set_config({scope_setting}, {entity_lit}, true);
     SELECT COUNT(*)::bigint
     INTO v_count
@@ -640,13 +678,6 @@ pub(crate) fn within_filter_sql(
     ))
 }
 
-/// SQL reading the number of nodes in a moved node's subtree (including itself).
-#[must_use]
-pub fn subtree_count_sql(entity_id: &str) -> String {
-    let closure = quote_identifier(&closure_table_name(entity_id));
-    format!("SELECT COUNT(*)::bigint FROM registry_derived.{closure} WHERE ancestor = $1::uuid")
-}
-
 /// Reads the closure rows rewritten by the most recent update trigger in the
 /// current transaction, or `0` if none ran.
 #[cfg(feature = "runtime")]
@@ -932,6 +963,22 @@ pub fn move_answer(
     }
 }
 
+#[cfg(feature = "runtime")]
+async fn call_move_count(
+    client: &impl GenericClient,
+    function: &str,
+    moved_record_id: Uuid,
+) -> Result<i64, tokio_postgres::Error> {
+    let function = quote_identifier(function);
+    Ok(client
+        .query_one(
+            &format!("SELECT registry_internal.{function}($1::uuid)"),
+            &[&moved_record_id],
+        )
+        .await?
+        .get(0))
+}
+
 /// Computes `moved_nodes`, `closure_rows`, and active record counts across all
 /// Record types referencing `hierarchy_entity`.
 #[cfg(feature = "runtime")]
@@ -942,18 +989,20 @@ async fn measure_hierarchy_move_by_refs(
     moved_record_id: Uuid,
 ) -> Result<HierarchyMoveSummary, tokio_postgres::Error> {
     let closure_rows = last_closure_rows_rewritten(client).await?;
-    let moved_nodes: i64 = client
-        .query_one(&subtree_count_sql(hierarchy_entity_id), &[&moved_record_id])
-        .await?
-        .get(0);
+    let moved_nodes = call_move_count(
+        client,
+        &moved_nodes_function_name(hierarchy_entity_id),
+        moved_record_id,
+    )
+    .await?;
     let mut records = std::collections::BTreeMap::new();
     for ref_entity_id in ref_entity_ids {
-        let fn_name = quote_identifier(&move_count_function_name(
-            hierarchy_entity_id,
-            ref_entity_id,
-        ));
-        let sql = format!("SELECT registry_internal.{fn_name}($1::uuid)");
-        let count: i64 = client.query_one(&sql, &[&moved_record_id]).await?.get(0);
+        let count = call_move_count(
+            client,
+            &move_count_function_name(hierarchy_entity_id, ref_entity_id),
+            moved_record_id,
+        )
+        .await?;
         records.insert(
             ref_entity_id.clone(),
             u64::try_from(count.max(0)).unwrap_or(0),
@@ -986,6 +1035,7 @@ mod tests {
                 move_too_large_constraint_name(id),
                 insert_trigger_function_name(id),
                 update_trigger_function_name(id),
+                moved_nodes_function_name(id),
             ];
             for name in &names {
                 assert!(name.len() <= 63, "name exceeds 63 bytes: {name}");
