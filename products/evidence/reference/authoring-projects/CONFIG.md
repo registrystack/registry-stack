@@ -612,8 +612,8 @@ names the signer and is never fetched. The OIDC issuer and connection origins
 use their separate network URL rules.
 
 Optional `assertionIssuers` maps external client identifiers, preserved exactly,
-to the issuer strings they may assert. Omitted, no assertion-issuer rule applies
-and any token carrying `registry_assertion_issuer` is refused. A present map has
+to the issuer strings they may assert. Omitted,
+any token carrying `registry_assertion_issuer` is refused. A present map has
 one to 32 clients, each within 128 bytes, with one to eight distinct nonempty
 issuer strings per client, each within 512 bytes.
 

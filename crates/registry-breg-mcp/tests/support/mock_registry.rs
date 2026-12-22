@@ -790,7 +790,7 @@ impl GrantIssuer {
         )
     }
 }
-fn token_claims(token: &str) -> Option<Value> {
+pub fn token_claims(token: &str) -> Option<Value> {
     let payload = token.split('.').nth(1)?;
     serde_json::from_slice(
         &base64::engine::general_purpose::URL_SAFE_NO_PAD

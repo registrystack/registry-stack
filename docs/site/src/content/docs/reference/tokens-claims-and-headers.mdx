@@ -188,6 +188,7 @@ The product then refuses tokens signed with it, even while the issuer still publ
 ## Not supported
 
 - **DPoP and mutual-TLS-bound tokens.** No product checks a proof of possession. A token that carries `cnf` is refused.
+- **Exchanged tokens in some services.** `registry-mcp`, `breg-mcp`, `evidence-oid4vci`, `evidence-oid4vp`, Adapter and Session's machine callers have no `assertionIssuers` setting. They refuse a token that carries `registry_assertion_issuer`, so send them a token issued without an exchange.
 - **Rich authorization requests.** `authorization_details` is a reserved name and no product reads it.
 - **Token introspection.** Products verify signed tokens locally and never call an introspection endpoint.
 - **Pushed authorization requests.** No product sends them.

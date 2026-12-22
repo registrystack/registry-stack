@@ -8,9 +8,11 @@
   (facade and job endpoints keep the tighter `10000` limit).
 
 - BREAKING: Facade and payment `Idempotency-Key` headers (excluding the
-  GovStack Write structured-field carve-out) now require one header of 1 to 256
-  visible ASCII bytes (`0x21..=0x7e`). Facade refusals return `400` instead of
-  `422`.
+  GovStack Write structured-field carve-out) now require one header of visible
+  ASCII bytes (`0x21..=0x7e`), without spaces: 1 to 256 bytes for the facade
+  and 1 to 128 for payments. Facade refusals return `400` instead of `422`.
+  Settle work started under a key with spaces before upgrading: retrying it
+  with a new key can repeat its effect.
 
 - A simulator collection retry can report a verified payer cancellation or
   decline under a separate `registry.failureReport` credential. The original

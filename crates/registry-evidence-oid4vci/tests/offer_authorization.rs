@@ -887,6 +887,13 @@ async fn a_delegated_token_is_refused() {
             json!({"jkt": "thumbprint"}),
             FailedCheck::SenderConstraint,
         ),
+        // This service has no assertionIssuers setting, so an exchanged token
+        // that names its assertion authority is refused beside the others.
+        (
+            registry_platform_oidc::ASSERTION_ISSUER_CLAIM,
+            json!("https://people.example.test"),
+            FailedCheck::TokenAssertionIssuer,
+        ),
     ] {
         let token = caller_token(
             7,

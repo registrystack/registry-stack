@@ -3452,6 +3452,7 @@ jobs:
           source_recipes source_review_commands_accept_a_local_target_only_under_development
           production_handoff production_package_accepts_the_real_package_check_digest
           production_handoff offline_production_check_closes_without_target_host_mounts
+          production_handoff package_refuses_a_file_audit_target_without_a_retention_period
           production_handoff explain_refuses_unknown_source_members_without_disclosing_values
           production_handoff offline_check_makes_private_staging_under_umask_022
           production_handoff explicit_evidence_grade_target_applies_its_own_strict_source_rules

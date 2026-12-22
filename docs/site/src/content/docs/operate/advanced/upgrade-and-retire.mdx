@@ -128,6 +128,7 @@ Reloading Records changes their IDs. Stop if you cannot remap references or acco
    Stop the wallet adapter before Evidence. Drain Evidence calls that read BReg before stopping BReg.
    After the last write, refresh your backups.
 3. [Upgrade BReg](#upgrade-a-retained-breg-database) before its callers.
+   For v0.61.0, upgrade Casework before or with BReg.
    Check the active digest and read a Record created before the upgrade if you retained the database.
    [Pair Casework](../../casework/#plan-apply-and-serve) with the matching BReg context before starting it.
 4. For Evidence, keep the previous bundle, authority store and both audit streams.
@@ -189,6 +190,38 @@ Then use the v0.61.0 tools for each service you run.
    Check that the [Session runtime role](../../../configure/session/#set-up-the-session-database) has schema usage and finds all three tables in the migration schema.
    With the runtime connection settings, run `psql -c 'SELECT 1 FROM sessions, pending_sign_ins, review_tokens LIMIT 0'`. Expect zero rows and no error.
    A generated TLS listener needs an Envoy build with `X25519MLKEM768`.
+6. If BReg, Casework, Evidence or Render accepts access tokens issued through a token exchange, check a token for the `registry_assertion_issuer` claim.
+   v0.61.0 refuses tokens with this claim when `assertionIssuers` is omitted. Tokens without it need no change.
+   In the matching `authentication.oidc.issuers.<id>` entry, map each exchange client to the exact claim values it may present under `assertionIssuers`.
+   Use the token's `azp`, or `client_id` when `azp` is absent, as the client key, and keep that client in any `allowedClients` list. Confirm each authority with the issuer's operator before listing it.
+   For Evidence, `assertionIssuers` belongs to the governed bundle. Add it to the deployment target, package again as in step 2 and activate the new bundle. For the others, edit the runtime file.
+   v0.60.x accepts the same setting, so you can test it before switching. Once set, exchanges by unlisted clients are refused.
+   On the rehearsal copy, send one request with an exchanged token from each client.
+   If it answers `401` and `token-assertion-issuer` rises in the service's `<product>_request_refusals_total` metric, correct the client or authority and restart. For Evidence, rebuild and activate the bundle again.
+   `registry-mcp`, `breg-mcp`, both Evidence wallet services and Session's machine callers have no such setting and now refuse tokens with this claim. Give their callers a token the issuer grants directly, without an exchange.
+7. Set `audit.retentionDays` (1 to 36500) in every runtime file that writes audit to a file, including files that omit `audit.destination`.
+   This applies to BReg, `breg-mcp`, `breg-review`, `registry-mcp`, Casework, Document Store, Evidence and its two wallet services, Messaging, Render, Scheduling and Session.
+   Set it in the Evidence deployment target before you package. Adapter's `audit` block [changes separately](#check-the-remaining-services-before-reopening-traffic).
+   Earlier releases used 90 days when it was omitted. Write `90` to keep that period.
+   A lower value deletes sealed audit files older than it at the first start, so [ship sealed files](../../retention-and-persistent-state/#audit-retention) before you lower it.
+   Leave it out with `destination: stdout`, which refuses it.
+   v0.61.0 refuses to start without the value and names `audit.retentionDays` as the setting to add. Add it and start again.
+8. Change the Discovery binary and its runtime file together. v0.61.0 requires `listener.tlsTermination` and v0.60.x refuses it.
+   Keep the old file, and restore it with the old binary if you roll back.
+   Use `loopback-plaintext` for a loopback `bind`, or `operator-controlled-upstream` for a private address behind your TLS proxy.
+   To bind `0.0.0.0` or `[::]` in a private container network, use `operator-controlled-upstream` with `listener.networkExposure: container-private`.
+   Move a public address to one of these layouts.
+   Run the v0.61.0 `discoveryctl check --runtime-config FILE` before starting Discovery.
+   Without the key, the check and startup fail. For `discovery.runtime.public-bind`, correct `bind`, `tlsTermination` or `networkExposure` and check again.
+9. Check the `Idempotency-Key` values your callers send. Send one header of 1 to 256 visible ASCII characters without spaces. Adapter payment keys stay at 128.
+   Coordinator and the Adapter facade accepted spaces in v0.60.x. v0.61.0 refuses them, and a repeated header is refused even when both values match.
+   Finish or reconcile work started under such a key **before you upgrade**. Its original key no longer works, and retrying with a new key can repeat the effect.
+   Casework, Coordinator, Document Store, Messaging and Scheduling answer `400 idempotency.key-invalid`. The Adapter facade answers `400` instead of `422`.
+10. Check these limits and clients before switching:
+    - In the Evidence deployment target, keep `maximumDataOperations` at 100 or less, `maximumResponseBytes` at 16 MiB (`16777216`) or less and each `attemptTimeoutMilliseconds` at `300000` or less.
+      v0.61.0 refuses higher values.
+    - Send a Scheduling list `limit` from 1 to 200, or omit it. Other values now answer `400 request.limit-out-of-range` instead of being adjusted.
+    - Upgrade Render and its clients together. A v0.60.x client that sends `Idempotency-Key` to a v0.61.0 server fails.
 
 {/* Evidence: crates/registry-platform-oidc/src/authorization_claims.rs, ClaimNames,
     crates/registry-platform-oidc/src/lib.rs, fetch_discovery_for_issuer,
@@ -200,7 +233,16 @@ Then use the v0.61.0 tools for each service you run.
     crates/registry-documents/src/store.rs, deploy/postgres/postgres.yaml,
     clients/typescript/preview/migrations.mjs, clients/typescript/functions/store.ts,
     deploy/examples/business-registration/host.mjs, crates/registry-rstack-dev/src/lib.rs,
-    crates/registry-session/src/gateway/verify.rs, crates/registry-session/src/store_postgres.rs, crates/registry-cli-docs/catalog.json. */}
+    crates/registry-session/src/gateway/verify.rs, crates/registry-session/src/store_postgres.rs, crates/registry-cli-docs/catalog.json,
+    crates/registry-platform-oidc/src/lib.rs, enforce_assertion_issuer,
+    crates/registry-platform-config/src/blocks.rs, non_empty_assertion_issuers and PrivateListenerConfig,
+    crates/registry-evidence-authoring/src/target_binding.rs, TargetAudit,
+    crates/registry-platform-authcommon/src/refusal.rs, TokenAssertionIssuer,
+    crates/registry-platform-audit/src/writer.rs, DEFAULT_AUDIT_RETAIN_DAYS and MissingRetainDays,
+    crates/registry-discovery/src/runtime_config.rs, listener_enforces_private_listener_tls_posture,
+    crates/registry-platform-httpsec/src/server.rs, extract_idempotency_key,
+    crates/registry-adapter/src/facade.rs, crates/registry-adapter/src/payments/http.rs, crates/registry-coordinator/src/http.rs,
+    crates/registry-evidence-authoring/src/target_binding.rs, crates/registry-scheduling/src/http.rs, crates/registry-render/src/server.rs. */}
 
 ### Prepare the BReg successor
 
@@ -230,6 +272,7 @@ Then use the v0.61.0 tools for each service you run.
 [Pause callers, drain services and refresh backups](#upgrade-in-this-order).
 Stop the old Session process. The first v0.61.0 start signs everyone out and ends pending sign-ins.
 If you run BReg, activate it before starting its callers.
+Start v0.61.0 Casework before or with BReg and any other service that submits reviews. v0.60.x Casework refuses review requests that name changed inputs.
 Upgrade the Adapter job host and other BReg clients to v0.61.0 before you resume them.
 The Adapter job host sends Actions and Proposals, not direct writes, so it does not meet the new 409 `mutation.proposal-required`.
 Code that calls the v0.60.x connector library to write Records directly stops its pass on that 409 instead of refusing the item.
@@ -300,7 +343,7 @@ Handle `409 booking.duplicate-active` when confirming an arrival-window hold. Th
 ### Check the remaining services before reopening traffic
 
 1. Keep the old Adapter journal separately. Replace the old `audit` block, even on a payment-only host.
-   Set `hashKeyRef` and an absolute `path` on [persistent storage per writer](../../adapter/#keep-the-facade-audit-journal), or set `hashKeyRef` and `destination: stdout` and omit `path`, `rotateBytes` and `retentionDays`.
+   Set `hashKeyRef`, `retentionDays` and an absolute `path` on [persistent storage per writer](../../adapter/#keep-the-facade-audit-journal), or set `hashKeyRef` and `destination: stdout` and omit `path`, `rotateBytes` and `retentionDays`.
    Keep PostgreSQL for writes and payments. Run `adapterctl check PROJECT --runtime-config FILE` for a facade, adding `--payments-config` with the payment file when applicable.
    Check `/ready`, collect each replica's journal and update monitors to `readiness.audit` and `adapter_audit_write_failures_total`.
    Retry a failed write with its original key.
@@ -324,7 +367,9 @@ Handle `409 booking.duplicate-active` when confirming an arrival-window hold. Th
    Pass `--coordinator-runtime FILE` to `deploy/helm_service_bundle.py` and `--operator-reference` with your change reference to an `install` that activates Coordinator.
    Direct `coordinatorctl apply` keeps the reference optional.
    Confirm the active workflows with `coordinatorctl --runtime-config FILE deployment-status`.
-4. Start `registry-session --runtime-config FILE`. Migration 2 clears sessions and pending sign-ins once.
+4. Update Casework dashboards and alerts that watch `failed_check=visibility` or `casework_request_refusals_total{check="visibility"}`.
+   A task the source refuses or hides from a reviewer now counts under `source-authority`. Keep `visibility` for the other cases.
+5. Start `registry-session --runtime-config FILE`. Migration 2 clears sessions and pending sign-ins once.
    If startup cannot find or read the tables in the migration schema, correct grants or `search_path` and retry.
    Test a fresh sign-in and a request to each service before resuming traffic.
    If a check fails, keep callers paused and [assess rollback](#roll-back).

@@ -1667,8 +1667,8 @@ pub struct OidcClientsConfig {
     #[cfg_attr(feature = "schema", schemars(with = "OidcAllowedClients"))]
     pub allowed_clients: Vec<String>,
     /// Assertion authorities each client may exchange a subject token from,
-    /// keyed by client identifier. Omitted, no assertion-issuer rule applies
-    /// and a token that arrived through an exchange is refused. Written, it
+    /// keyed by client identifier. Omitted, a token carrying
+    /// `registry_assertion_issuer` is refused. Written, it
     /// lists at least one client, each with at least one authority. Once a
     /// client is listed, a token it exchanged is accepted only for one of that
     /// client's declared authorities, and a client that is not listed may
@@ -1813,7 +1813,7 @@ pub fn assertion_issuers_schema(generator: &mut schemars::SchemaGenerator) -> sc
     })
 }
 
-/// An empty mapping is not how a file says "refuse exchanged tokens"
+/// An empty mapping is not how a file says "refuse tokens naming an assertion authority"
 /// (CFG-EMPTY-2): omitting the member says it. A product that holds
 /// `assertionIssuers` in its own issuer entry reads it with this as
 /// `deserialize_with`, beside `#[serde(default)]`.
@@ -1824,7 +1824,7 @@ pub fn non_empty_assertion_issuers<'de, D: Deserializer<'de>>(
     if issuers.is_empty() {
         return Err(registry_platform_yaml::Invalid::expected(
             "at least one client",
-            "List at least one client with its assertion issuers, or omit assertionIssuers to refuse exchanged tokens.",
+            "List at least one client with its assertion issuers, or omit assertionIssuers to refuse tokens carrying registry_assertion_issuer.",
         )
         .into_error());
     }

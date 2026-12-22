@@ -1016,6 +1016,11 @@ mod tests {
                 "/audit",
             ),
             (
+                RuntimeConfigError::MissingAuditRetention,
+                "breg.runtime.invalid-audit",
+                "/audit",
+            ),
+            (
                 RuntimeConfigError::InvalidCursor,
                 "breg.runtime.invalid-cursor",
                 "/cursor",

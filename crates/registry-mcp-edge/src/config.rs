@@ -771,7 +771,7 @@ pub struct AuditConfig {
         )
     )]
     pub rotate_bytes: Option<BoundedU64<MIN_AUDIT_ROTATE_BYTES, MAXIMUM_AUDIT_ROTATE_BYTES>>,
-    /// Days a rotated file is kept, for a `file` destination. Default: 90.
+    /// Days a rotated file is kept; required for a `file` destination.
     #[serde(default)]
     #[cfg_attr(
         feature = "schema",
