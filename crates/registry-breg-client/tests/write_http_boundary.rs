@@ -2870,6 +2870,16 @@ async fn action_availability_is_metadata_bound_validated_and_sent_once() {
             .chain(std::iter::once(
                 MockResponse::json(
                     StatusCode::OK,
+                    json!({"availability":{"available":null,"observedRevision":12,
+                "reason":"dry-run",
+                "checked":["authority"],"notChecked":{"write-boundary":"dry-run"}}}),
+                )
+                .with_header("cache-control", "no-store")
+                .with_header("vary", "authorization, accept"),
+            ))
+            .chain(std::iter::once(
+                MockResponse::json(
+                    StatusCode::OK,
                     json!({"availability":{"available":false,"observedRevision":null,
                 "reason":"outside-boundary",
                 "checked":["authority"],"notChecked":{"guards":"earlier-refusal"}}}),
@@ -2965,6 +2975,14 @@ async fn action_availability_is_metadata_bound_validated_and_sent_once() {
         .value;
     assert_eq!(external_call.available(), None);
     assert_eq!(external_call.reason(), Some("external-call"));
+    let dry_run = fixture
+        .client
+        .action_availability(&action, &request)
+        .await
+        .unwrap()
+        .value;
+    assert_eq!(dry_run.available(), None);
+    assert_eq!(dry_run.reason(), Some("dry-run"));
     let outside_boundary = fixture
         .client
         .action_availability(&action, &request)

@@ -1822,6 +1822,7 @@ export const clientSentences: Readonly<Record<string, string>> = {
   'availability.record-rule-failed': 'The result would break a rule for this record.',
   'availability.outside-boundary': 'This action is not available to you for this record.',
   'availability.external-call': 'Whether this action is available is known only when it runs.',
+  'availability.dry-run': 'Whether this action is available is known only when it runs.',
   'proposal.status.draft': 'Draft.',
   'proposal.status.awaiting-party': 'Waiting for the applicant.',
   'proposal.status.in-review': 'Under review.',

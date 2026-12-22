@@ -1000,7 +1000,7 @@ fn decode_availability(
                 })
         }
         (None, _, Some("not-disclosed"), None) => code.is_none() && label.is_none(),
-        (None, Some(_), Some("external-call"), None) => true,
+        (None, Some(_), Some("external-call" | "dry-run"), None) => true,
         _ => false,
     };
     if !valid || !valid_code || !valid_label {

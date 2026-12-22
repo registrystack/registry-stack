@@ -89,6 +89,7 @@ pub(super) enum AvailabilityReason {
     InputRequired,
     NotDisclosed,
     ExternalCall,
+    DryRun,
 }
 
 impl AvailabilityReason {
@@ -102,6 +103,7 @@ impl AvailabilityReason {
             Self::InputRequired => "input-required",
             Self::NotDisclosed => "not-disclosed",
             Self::ExternalCall => "external-call",
+            Self::DryRun => "dry-run",
         }
     }
 }
@@ -1711,9 +1713,10 @@ async fn evaluate_stages_readonly(
     );
 
     Ok(Availability {
-        // The write may still be refused for access, so this is not a yes.
+        // The write may still be refused for access, so this is not a yes. A
+        // fact the caller may not read has already answered `not-disclosed`.
         available: (!boundary_unknown).then_some(true),
-        reason: boundary_unknown.then_some(AvailabilityReason::NotDisclosed),
+        reason: boundary_unknown.then_some(AvailabilityReason::DryRun),
         code: None,
         label: None,
         observed_revision: Some(revision),
@@ -2368,7 +2371,7 @@ fn observe_mock_in_memory(
     );
     Availability {
         available: (!boundary_unknown).then_some(true),
-        reason: boundary_unknown.then_some(AvailabilityReason::NotDisclosed),
+        reason: boundary_unknown.then_some(AvailabilityReason::DryRun),
         code: None,
         label: None,
         observed_revision: Some(revision),

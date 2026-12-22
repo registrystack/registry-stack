@@ -1074,6 +1074,7 @@ fn valid_availability_outcome(outcome: &str) -> bool {
             | "input-required"
             | "not-disclosed"
             | "external-call"
+            | "dry-run"
             | "refused"
             | "unavailable"
     )
