@@ -43,11 +43,14 @@ reviewPolicies:
       - id: review
         queue: licensing
         decidingProfiles: [licensing-officer]
+        # The producer names no initiator, so Casework has nobody to exclude.
+        excludeInitiator: false
         requiredApprovals: 1
         asks: {}
       - id: final-review
         queue: licensing
         decidingProfiles: [licensing-officer]
+        excludeInitiator: false
         requiredApprovals: 1
         asks:
           answerWithin:

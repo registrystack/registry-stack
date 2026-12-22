@@ -43,6 +43,8 @@ reviewPolicies:
       - id: review
         queue: applications
         decidingProfiles: [staff]
+        # The producer names no initiator, so Casework has nobody to exclude.
+        excludeInitiator: false
         requiredApprovals: 1
     outcomes:
       approved:

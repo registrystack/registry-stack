@@ -1,0 +1,7 @@
+Created in PROJECT:
+- casework.yaml: the review policy, who decides at each stage, and the producer Casework trusts.
+- schemas, context-providers: the review context this policy is bound to, copied from the BReg project.
+- runtime.example.yaml: a template for the deployment's runtime file. Its paths, URLs and client IDs are placeholders.
+- service.yaml, dev.yaml, dev-journeys.yaml: used only when rstack dev runs this review project alone.
+When a Base Registry Engine (BReg) project's own service.yaml or dev.yaml lists this review project, that run does not read those last three files and you can delete them. In that run, give the person who submits reviews the subject that casework.yaml trusts under trustedProducers.
+created: Create a BReg deployment package, then run provider add again with --breg-package to verify the native export and dry-run the Casework package.
