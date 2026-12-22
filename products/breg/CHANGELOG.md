@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Changed: `GET /v1/registry` serves each operation's `fields` in the order
+  the project declares them, with derived fields after them by id. They were
+  sorted by id, so an application that follows the served order put fields in
+  alphabetical order. `readableFields`, `createWritableFields` and
+  `patchWritableFields` are sets and stay sorted by id. The MCP gateway's
+  `get_my_details` tool follows the same order.
+
 - A Proposal resubmitted for review now names, in its review request, the
   inputs whose values changed since the latest version the same review
   authority accepted for the same policy (`changedInputs`, names only).
