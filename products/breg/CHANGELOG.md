@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Set `execution.proposal.allocateIdentifiers: apply` to issue generated
+  identifiers when a Proposal creates its Records. The default remains
+  `submit`. Changing the timing requires resubmission and any required
+  review for all open submissions on the Action.
+
 - BREAKING: configuration conditions share one predicate grammar. Rewrite each
   old form, then run `bregctl check <project>` and `bregctl test <project>
   --runtime-config <file> --credentials <file> --output <file>`.
@@ -63,11 +68,6 @@
   or Evidence requirements in the old form also refuses revise and cancel
   after the upgrade. Confirm with `GET /v1/proposals` that none is left in
   `submitted`.
-
-- Set `execution.proposal.allocateIdentifiers: apply` to issue generated
-  identifiers when a Proposal creates its Records. The default remains
-  `submit`. Changing the timing requires resubmission and any required
-  review for all open submissions on the Action.
 
 - BREAKING: BReg no longer accepts WebAssembly Action Plans, Record or
   Proposal hooks, `.wasm` assets or `wasmExecution`. The handler SDK and the
