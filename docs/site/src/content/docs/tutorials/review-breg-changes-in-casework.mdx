@@ -130,6 +130,7 @@ caseworkctl provider add ./action-review \
 ```
 
 Replace the generated placeholder OAuth client (`casework-client`), `.test` producer identities and secret references before deployment.
+The generated `service.yaml`, `dev.yaml` and `dev-journeys.yaml` run the review project alone. You do not need them when your BReg project's `dev.yaml` runs both.
 
 If BReg lacks required grants, `provider add` exits `1` with `casework.provider-add.breg-changes-needed`, prints the missing YAML and writes no project.
 The `changes` projection requires a `records.get` grant (the output also offers an inputs-only option, and documents are never proposed).
