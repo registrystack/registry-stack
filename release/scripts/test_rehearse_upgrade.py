@@ -1036,7 +1036,7 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
                 if operation == "edit":
                     self.assertNotEqual(body["input"], current["input"])
                     current["input"] = body["input"]
-                elif operation == "apply" and retired:
+                elif operation == "apply" and retired and identifier == "submitted":
                     return apply_refusal or (410, {}, {"code": "proposal.evaluation-contract-retired"})
                 elif operation == "apply":
                     if "blockedReason" in current:
@@ -1752,6 +1752,9 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
                     current.update(state="submitted", submissionVersion=1,
                                    effectDigest="sha256:" + "c" * 64,
                                    submittedActionRevision=current["actionRevision"])
+                elif op == "apply" and pid == "submitted":
+                    # Only the predecessor froze this one.
+                    return 410, {}, {"code": "proposal.evaluation-contract-retired"}
                 elif op == "apply":
                     if "blockedReason" in current:
                         return 412, {}, {"code": "precondition.failed"}
@@ -1854,6 +1857,9 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
             self.assertTrue(breg["automaticProposalApplied"])
             self.assertTrue(breg["carriedProposalApplied"])
             self.assertTrue(breg["blockedProposalApplyRefused"])
+            # 5. The submission v0.60.0 froze is refused and cancelled, not carried.
+            self.assertEqual(breg["retiredProposalsRefused"], 1)
+            self.assertEqual(breg["retiredProposalsCancelled"], 1)
 
 
 
