@@ -65,10 +65,17 @@ impl Journey {
     }
 
     async fn configured(service_deadline: bool, cutoff: bool, record: &str) -> Self {
-        Self::installed(service_deadline, cutoff, record, EXAMPLE).await
+        Self::installed(service_deadline, cutoff, record, EXAMPLE, None).await
     }
 
-    async fn installed(service_deadline: bool, cutoff: bool, record: &str, fields: Fields) -> Self {
+    /// `years` replaces the thirty days for the whole case.
+    async fn installed(
+        service_deadline: bool,
+        cutoff: bool,
+        record: &str,
+        fields: Fields,
+        years: Option<u32>,
+    ) -> Self {
         let mut project = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../products/coordinator/examples/revise-application");
         let mut fixture = registry_platform_yaml::Reader::new("correct-twice.yaml")
@@ -100,6 +107,11 @@ impl Journey {
                     .unwrap()
                     .remove("correction-overdue");
             }
+        }
+        if let Some(years) = years {
+            workflow.as_object_mut().unwrap().remove("deadline");
+            workflow["limit"] = json!({"after":{"years":years},"anchor":{"type":"case-started"}});
+            workflow["timezone"] = json!("Africa/Dakar");
         }
         if service_deadline {
             workflow["serviceDeadline"] = json!({"seconds":3600,"next":"escalate"});
@@ -765,7 +777,7 @@ async fn two_corrections_recover_the_same_request_and_notify_once() {
 
 #[tokio::test]
 async fn two_corrections_follow_the_names_the_register_uses() {
-    let h = Journey::installed(false, true, support::RECORD, RENAMED).await;
+    let h = Journey::installed(false, true, support::RECORD, RENAMED, None).await;
     two_corrections_and_one_notice(h).await;
 }
 
@@ -773,7 +785,7 @@ async fn two_corrections_follow_the_names_the_register_uses() {
 async fn a_submission_time_under_the_example_name_never_replaces_the_selected_one() {
     let turn = "/replies/read-application/1/value/data/domainData";
     for selected in [true, false] {
-        let mut h = Journey::installed(false, true, support::RECORD, RENAMED).await;
+        let mut h = Journey::installed(false, true, support::RECORD, RENAMED, None).await;
         h.first_correction().await;
         let now = database_now(&h.url).await;
         let data = h.fixture.pointer_mut(turn).unwrap();
@@ -799,7 +811,7 @@ async fn an_unknown_or_withheld_status_keeps_waiting_until_the_register_proves_a
     let status = "/replies/read-application/1/value/data/domainData/lifecycle";
     // The conventional name is only another unknown code for this register.
     for unproven in [json!("ARCHIVED"), json!("submitted"), Value::Null] {
-        let mut h = Journey::installed(false, true, support::RECORD, RENAMED).await;
+        let mut h = Journey::installed(false, true, support::RECORD, RENAMED, None).await;
         h.first_correction().await;
         *h.fixture.pointer_mut(status).unwrap() = unproven;
         h.read(1).await;
@@ -912,6 +924,35 @@ async fn two_corrections_and_one_notice(mut h: Journey) {
         3
     );
     h.products.verify().await;
+}
+
+/// A retained definition without a correction window gives the applicant until
+/// the case ends, also when that is more than a year away.
+#[tokio::test]
+async fn a_correction_without_a_window_lasts_as_long_as_its_case() {
+    for years in [None, Some(2)] {
+        let mut h = Journey::installed(false, false, support::RECORD, EXAMPLE, years).await;
+        let _ = h.first_correction().await;
+        let waiting = h.store.inspect(h.run, &h.binding).await.unwrap();
+        assert_eq!(waiting.waits[0].timeout_at, waiting.run.deadline_at);
+        let length = waiting.run.deadline_at - waiting.run.admitted_at;
+        if years.is_none() {
+            assert_eq!(length, chrono::Duration::days(30));
+        } else {
+            assert!(length > chrono::Duration::days(729), "{length}");
+            // The applicant answers after four hundred days.
+            h.sql("UPDATE {schema}.runs SET admitted_at=admitted_at-interval '400 days',
+                     deadline_at=deadline_at-interval '400 days';
+                   UPDATE {schema}.completion_waits SET started_at=started_at-interval '400 days',
+                     timeout_at=timeout_at-interval '400 days',not_before=not_before-interval '400 days'")
+                .await;
+            h.restart().await;
+        }
+        h.sql("UPDATE {schema}.jobs SET next_attempt_at=clock_timestamp() WHERE state='pending'")
+            .await;
+        h.read(1).await;
+        h.advance("request-review").await;
+    }
 }
 
 #[tokio::test]
