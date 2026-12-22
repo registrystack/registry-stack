@@ -146,7 +146,10 @@ fn activate(written: &[(&str, Written)]) -> Destinations {
 #[derive(Clone)]
 struct UrlSeams {
     url: String,
-    destinations: Arc<Destinations>,
+    destinations: Arc<Mutex<Destinations>>,
+    /// The destinations that take over once an attempt is audited, which is
+    /// after its claim and before its send.
+    after_claim: Arc<Mutex<Option<Destinations>>>,
     audit: Arc<Mutex<Vec<(Uuid, RecordedAudit)>>>,
 }
 
@@ -169,7 +172,11 @@ impl DeliverySeams for UrlSeams {
     }
 
     fn destination(&self, logical_destination_id: &str) -> Option<Self::Destination> {
-        self.destinations.get(logical_destination_id).cloned()
+        self.destinations
+            .lock()
+            .expect("destinations lock")
+            .get(logical_destination_id)
+            .cloned()
     }
 
     fn handler(&self, _binding: HookHandlerBinding<'_>) -> Option<Self::Handler> {
@@ -181,6 +188,9 @@ impl DeliverySeams for UrlSeams {
             record.event_id,
             (record.phase, record.outcome, record.disposition),
         ));
+        if let Some(next) = self.after_claim.lock().expect("next lock").take() {
+            *self.destinations.lock().expect("destinations lock") = next;
+        }
         Ok(())
     }
 
@@ -219,6 +229,7 @@ struct Retained {
     schema: &'static str,
     client: tokio_postgres::Client,
     audit: Arc<Mutex<Vec<(Uuid, RecordedAudit)>>>,
+    after_claim: Arc<Mutex<Option<Destinations>>>,
 }
 
 impl Retained {
@@ -240,6 +251,7 @@ impl Retained {
             schema,
             client,
             audit: Arc::default(),
+            after_claim: Arc::default(),
         }
     }
 
@@ -320,7 +332,8 @@ impl Retained {
         DeliveryService::new(
             UrlSeams {
                 url: self.url.clone(),
-                destinations: Arc::new(active.clone()),
+                destinations: Arc::new(Mutex::new(active.clone())),
+                after_claim: Arc::clone(&self.after_claim),
                 audit: Arc::clone(&self.audit),
             },
             DeliveryConfig {
@@ -436,6 +449,51 @@ async fn a_changed_recipient_blocks_its_own_deliveries_and_no_others() {
     }
     assert_eq!(new.count(), 0);
     assert_eq!(mirror.count(), 4);
+}
+
+#[tokio::test]
+#[ignore = "requires a local PostgreSQL test database named by HOOKS_TEST_DATABASE_URL"]
+async fn a_recipient_changed_between_the_claim_and_the_send_receives_nothing() {
+    let old = Receiver::start();
+    let new = Receiver::start();
+    let before = Written::new(&old);
+    let captured = activate(&[("events", before.clone())]);
+
+    let mut moved = before.clone();
+    moved.url = new.url.clone();
+    let mut rekeyed = before;
+    rekeyed.key = "other-key";
+    for (change, written) in [
+        ("another URL", vec![("events", moved)]),
+        ("another key reference", vec![("events", rekeyed)]),
+        ("no destination under that id", vec![]),
+    ] {
+        let mut retained = Retained::install("hooks_changed_after_claim_test").await;
+        let event = retained.capture("events", &captured).await;
+        let service = retained.start(&captured);
+        *retained.after_claim.lock().expect("next lock") = Some(activate(&written));
+
+        // The claim accepted the recipient, so only the check at the send
+        // can refuse it. The attempt is spent and retried, never sent.
+        assert_eq!(
+            service.deliver_once().await,
+            Ok(DeliveryOutcome::RetryScheduled),
+            "{change}"
+        );
+        assert_eq!([old.count(), new.count()], [0, 0], "{change}");
+        assert!(
+            retained
+                .audit
+                .lock()
+                .expect("audit lock")
+                .iter()
+                .any(|(id, (_, outcome, _))| *id == event
+                    && *outcome == DeliveryAuditOutcome::DestinationBindingRefused),
+            "{change}: the refusal is audited with its reason"
+        );
+        let (state, attempt, _) = retained.state(event).await;
+        assert_eq!((state.as_str(), attempt), ("pending", 1), "{change}");
+    }
 }
 
 #[tokio::test]
