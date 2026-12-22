@@ -282,7 +282,7 @@ pub(in crate::api) async fn observe_for_record_get(
 
     let mut candidates = Vec::new();
     for action in &service.registry.actions().actions {
-        let Some(target_input) = find_target_input_for_entity(action, &entity.id) else {
+        let Some(target_input) = record_target_input(action, &entity.id) else {
             continue;
         };
         let Some((kind, mode, surface)) =
@@ -295,7 +295,7 @@ pub(in crate::api) async fn observe_for_record_get(
             kind,
             mode,
             surface,
-            target_input,
+            target_input: target_input.to_owned(),
         });
     }
 
@@ -343,7 +343,6 @@ pub(in crate::api) async fn observe_for_record_get(
                     candidate.surface.action,
                     &candidate.surface.context,
                     entity,
-                    &candidate.target_input,
                     None,
                     candidate.mode,
                     &mut not_checked,
@@ -370,33 +369,6 @@ pub(in crate::api) async fn observe_for_record_get(
         }));
     }
     Ok(results)
-}
-
-fn find_target_input_for_entity(action: &CompiledAction, entity_id: &str) -> Option<String> {
-    if let Some(guard) = action
-        .requires
-        .iter()
-        .find(|guard| guard.entity_id == entity_id)
-    {
-        if action.inputs.iter().any(|input| {
-            input.id == guard.input
-                && matches!(
-                    &input.field_type,
-                    FieldTypeSource::Reference { target, .. } if target == entity_id
-                )
-        }) {
-            return Some(guard.input.clone());
-        }
-    }
-    action
-        .inputs
-        .iter()
-        .find_map(|input| match &input.field_type {
-            FieldTypeSource::Reference { target, .. } if target == entity_id => {
-                Some(input.id.clone())
-            }
-            _ => None,
-        })
 }
 
 fn action_has_input_rules(action: &CompiledAction) -> bool {
@@ -576,7 +548,6 @@ fn populate_skipped_stages(
     action: &CompiledAction,
     context: &AuthorizedActionContext,
     primary_entity: &CompiledEntity,
-    target_input: &str,
     effects: Option<&[CompiledPlanEffect]>,
     mode: ObserveMode,
     not_checked: &mut BTreeMap<AvailabilityStage, NotCheckedReason>,
@@ -586,7 +557,7 @@ fn populate_skipped_stages(
     let has_guards = action
         .requires
         .iter()
-        .any(|guard| guard.input == target_input && !guard.revision_unchanged);
+        .any(|guard| !guard.revision_unchanged);
     if include_guards && has_guards {
         not_checked
             .entry(AvailabilityStage::Guards)
@@ -654,12 +625,7 @@ async fn observe_inner(
         .entities()
         .get(target)
         .ok_or_else(unavailable)?;
-    let guards = action
-        .action
-        .requires
-        .iter()
-        .filter(|guard| guard.input == target_input && !guard.revision_unchanged)
-        .collect::<Vec<_>>();
+    let guards = target_value_guards(action.action, target_input);
     let guard_fields = guards
         .iter()
         .flat_map(|guard| guard.referenced_fields())
@@ -674,7 +640,6 @@ async fn observe_inner(
             action.action,
             &action.context,
             entity,
-            target_input,
             None,
             mode,
             &mut not_checked,
@@ -739,7 +704,6 @@ async fn observe_inner(
             action.action,
             &action.context,
             entity,
-            target_input,
             None,
             mode,
             &mut not_checked,
@@ -1054,7 +1018,6 @@ async fn evaluate_stages_readonly(
             action.action,
             &action.context,
             entity,
-            target_input,
             None,
             mode,
             &mut not_checked,
@@ -1074,6 +1037,7 @@ async fn evaluate_stages_readonly(
     };
 
     let revision = obs.revision;
+    let guards_elsewhere = has_value_guards_elsewhere(action.action, target_input);
 
     // 2. Guards stage (only when Action has non-revision_unchanged guards on target_input).
     if !all_guards.is_empty() {
@@ -1083,7 +1047,6 @@ async fn evaluate_stages_readonly(
                 action.action,
                 &action.context,
                 entity,
-                target_input,
                 None,
                 mode,
                 &mut not_checked,
@@ -1109,7 +1072,6 @@ async fn evaluate_stages_readonly(
                     action.action,
                     &action.context,
                     entity,
-                    target_input,
                     None,
                     mode,
                     &mut not_checked,
@@ -1136,7 +1098,6 @@ async fn evaluate_stages_readonly(
                     action.action,
                     &action.context,
                     entity,
-                    target_input,
                     None,
                     mode,
                     &mut not_checked,
@@ -1154,9 +1115,14 @@ async fn evaluate_stages_readonly(
                     missing_inputs: Some(missing_inputs.clone()),
                 });
             }
-        } else {
+        } else if !guards_elsewhere {
             checked.push(AvailabilityStage::Guards);
         }
+    }
+    if guards_elsewhere {
+        not_checked
+            .entry(AvailabilityStage::Guards)
+            .or_insert(NotCheckedReason::DryRun);
     }
 
     // Proposal Actions in record GET return a guard-only answer.
@@ -1166,7 +1132,6 @@ async fn evaluate_stages_readonly(
             action.action,
             &action.context,
             entity,
-            target_input,
             None,
             mode,
             &mut not_checked,
@@ -1174,8 +1139,8 @@ async fn evaluate_stages_readonly(
             false,
         );
         return Ok(Availability {
-            available: Some(true),
-            reason: None,
+            available: (!guards_elsewhere).then_some(true),
+            reason: guards_elsewhere.then_some(AvailabilityReason::DryRun),
             code: None,
             label: None,
             observed_revision: Some(revision),
@@ -1712,11 +1677,13 @@ async fn evaluate_stages_readonly(
         &mut not_checked,
     );
 
+    let unknown = boundary_unknown || guards_elsewhere;
     Ok(Availability {
-        // The write may still be refused for access, so this is not a yes. A
-        // fact the caller may not read has already answered `not-disclosed`.
-        available: (!boundary_unknown).then_some(true),
-        reason: boundary_unknown.then_some(AvailabilityReason::DryRun),
+        // The write may still be refused for access or by a guard on another
+        // Record, so this is not a yes. A fact the caller may not read has
+        // already answered `not-disclosed`.
+        available: (!unknown).then_some(true),
+        reason: unknown.then_some(AvailabilityReason::DryRun),
         code: None,
         label: None,
         observed_revision: Some(revision),
@@ -2037,6 +2004,7 @@ fn observe_mock_in_memory(
     let mut checked = vec![AvailabilityStage::Authority];
     let mut not_checked = BTreeMap::new();
     let revision = observed.revision;
+    let guards_elsewhere = has_value_guards_elsewhere(action.action, target_input);
 
     if !all_guards.is_empty() {
         for guard in runnable_guards {
@@ -2053,7 +2021,6 @@ fn observe_mock_in_memory(
                     action.action,
                     &action.context,
                     entity,
-                    target_input,
                     None,
                     mode,
                     &mut not_checked,
@@ -2080,7 +2047,6 @@ fn observe_mock_in_memory(
                     action.action,
                     &action.context,
                     entity,
-                    target_input,
                     None,
                     mode,
                     &mut not_checked,
@@ -2098,9 +2064,14 @@ fn observe_mock_in_memory(
                     missing_inputs: Some(missing_inputs.clone()),
                 };
             }
-        } else {
+        } else if !guards_elsewhere {
             checked.push(AvailabilityStage::Guards);
         }
+    }
+    if guards_elsewhere {
+        not_checked
+            .entry(AvailabilityStage::Guards)
+            .or_insert(NotCheckedReason::DryRun);
     }
 
     if mode == ObserveMode::GuardsOnly {
@@ -2109,7 +2080,6 @@ fn observe_mock_in_memory(
             action.action,
             &action.context,
             entity,
-            target_input,
             None,
             mode,
             &mut not_checked,
@@ -2117,8 +2087,8 @@ fn observe_mock_in_memory(
             false,
         );
         return Availability {
-            available: Some(true),
-            reason: None,
+            available: (!guards_elsewhere).then_some(true),
+            reason: guards_elsewhere.then_some(AvailabilityReason::DryRun),
             code: None,
             label: None,
             observed_revision: Some(revision),
@@ -2369,9 +2339,10 @@ fn observe_mock_in_memory(
         Some(&effects),
         &mut not_checked,
     );
+    let unknown = boundary_unknown || guards_elsewhere;
     Availability {
-        available: (!boundary_unknown).then_some(true),
-        reason: boundary_unknown.then_some(AvailabilityReason::DryRun),
+        available: (!unknown).then_some(true),
+        reason: unknown.then_some(AvailabilityReason::DryRun),
         code: None,
         label: None,
         observed_revision: Some(revision),

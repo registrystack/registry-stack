@@ -40,7 +40,10 @@ pub use context::{
     VerifiedContextError, VerifiedRequestClaims, VerifiedRowBoundary,
 };
 pub use mandate_checks::AdmittedMandateCheck;
-pub(crate) use service::{action_offered_to_profile, action_targets_entity};
+pub(crate) use service::{
+    action_offered_to_profile, action_targets_entity, has_value_guards_elsewhere,
+    record_target_input, target_value_guards,
+};
 pub(crate) use service::{
     cursor_query_reference_value, valid_text_search_term, CursorQueryReferenceInput,
 };

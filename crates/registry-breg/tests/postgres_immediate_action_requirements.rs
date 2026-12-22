@@ -1122,6 +1122,69 @@ fn with_other_parent(mut source: Value) -> Value {
     source
 }
 
+/// The dry run reads the target Record only, so a guard on another reference
+/// leaves the answer open, and the open answer does not depend on that Record.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn availability_never_says_yes_while_a_guard_on_another_reference_is_unread() {
+    let mut source = with_other_parent(with_parent_get(support::project(), &["status", "zone"]));
+    source["actions"]["register-child"]["commitGuards"]["targets"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "input":"other-parent", "when":{"field":"status", "equals":"active"}
+        }));
+    let (database, registry, identity) = setup_with_project(source).await;
+    insert_parent(
+        &database,
+        &registry,
+        &identity.activation_id,
+        OTHER_ID,
+        "active",
+        "zone-a",
+    )
+    .await;
+    let app = app(&database, registry.clone(), identity, None);
+    let input = json!({"parentId":ID, "label":"synthetic", "otherParentId":OTHER_ID});
+    let open_answer = json!({"availability":{
+        "available":null,
+        "reason":"dry-run",
+        "observedRevision":1,
+        "checked":["authority","plan","write-boundary"],
+        "notChecked":{"guards":"dry-run"}
+    }});
+
+    let both_active = availability(app.clone(), input.clone()).await;
+    assert_eq!(both_active, (StatusCode::OK, open_answer.clone()));
+    let accepted = invoke_with_input(app.clone(), "both-active", input.clone()).await;
+    assert_eq!(accepted.0, StatusCode::OK, "{}", accepted.1);
+
+    database
+        .admin
+        .execute(
+            &status_sql(&registry),
+            &[&"inactive", &Uuid::parse_str(OTHER_ID).unwrap()],
+        )
+        .await
+        .unwrap();
+    let other_inactive = availability(app.clone(), input.clone()).await;
+    assert_eq!(other_inactive, (StatusCode::OK, open_answer));
+    let refused = invoke_with_input(app.clone(), "other-inactive", input.clone()).await;
+    assert_eq!(refused.0, StatusCode::PRECONDITION_FAILED, "{}", refused.1);
+    assert_eq!(refused.1["code"], "action.guard-failed");
+
+    database
+        .admin
+        .execute(
+            &status_sql(&registry),
+            &[&"inactive", &Uuid::parse_str(ID).unwrap()],
+        )
+        .await
+        .unwrap();
+    let target_inactive = availability(app, input).await;
+    assert_eq!(target_inactive, (StatusCode::OK, guard_refused(2)));
+    database.cleanup().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn action_effect_fields_are_authorized_under_a_locale_collation() {
     // A locale collation such as glibc en_US ignores the hyphen at the first
