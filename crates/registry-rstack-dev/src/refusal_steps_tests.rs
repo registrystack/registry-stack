@@ -230,6 +230,27 @@ fn a_guarded_action_needs_a_precondition_refusal() {
 }
 
 #[test]
+fn an_action_that_no_caller_may_send_is_not_listed() {
+    let mut model = model();
+    model["actions"][1]["permissions"] = json!([]);
+    model["actions"][1]["commitGuards"] = json!([{
+        "input": "facility", "recordType": "facility", "field": "paused",
+        "equals": false, "revisionUnchanged": false
+    }]);
+    let (_root, mut rules) = project_rules();
+    rules.breg[0].rules = BregRules::from_reports(&json!({"recordTypes": []}), &model).unwrap();
+    let found = names(&unrefused(&plan(), &[], &rules).unwrap());
+    assert!(
+        found.contains(&"action change-operator".to_owned()),
+        "{found:?}"
+    );
+    assert!(
+        !found.contains(&"action correct-address".to_owned()),
+        "{found:?}"
+    );
+}
+
+#[test]
 fn a_bounded_action_needs_a_refusal_of_a_caller_who_holds_it() {
     let path = "/v1/actions/correct-address";
     for (path, expect, cleared) in [

@@ -184,6 +184,20 @@ fn file_digest(path: &Path) -> std::io::Result<[u8; 32]> {
     }
 }
 
+fn configuration(
+    version: &str,
+    input: &RunInput,
+    breg_revisions: &BTreeMap<String, String>,
+    sources: &str,
+) -> Result<String> {
+    Ok(sha256_uri(&serde_json::to_vec(&json!([
+        version,
+        declarations(input),
+        breg_revisions,
+        sources,
+    ]))?))
+}
+
 /// The configuration each kept journey last passed against.
 pub(super) struct JourneyPasses {
     path: PathBuf,
@@ -200,11 +214,12 @@ impl JourneyPasses {
     ) -> Result<Self> {
         let path = state.join(JOURNEY_PASSES);
         Ok(Self {
-            configuration: sha256_uri(&serde_json::to_vec(&json!([
-                declarations(input),
+            configuration: configuration(
+                env!("CARGO_PKG_VERSION"),
+                input,
                 breg_revisions,
                 sources,
-            ]))?),
+            )?,
             passes: recorded(&path)
                 .and_then(|bytes| serde_json::from_slice(&bytes).ok())
                 .unwrap_or_default(),
