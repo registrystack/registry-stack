@@ -2696,6 +2696,32 @@
           }
         ]
       },
+      "ProblemReviewBlocked": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Problem"
+          },
+          {
+            "properties": {
+              "code": {
+                "const": "review.blocked"
+              },
+              "detail": {
+                "const": "This review cannot continue under the current configuration. An operator restores what it needs or cancels it."
+              },
+              "status": {
+                "const": 409
+              },
+              "title": {
+                "const": "Review blocked"
+              },
+              "type": {
+                "const": "https://id.registrystack.org/problems/registry-casework/review/blocked"
+              }
+            }
+          }
+        ]
+      },
       "ProblemReviewDistinctApproverRequired": {
         "allOf": [
           {
@@ -3071,7 +3097,7 @@
                 "const": "source.version-mismatch"
               },
               "detail": {
-                "const": "Deploy the same Registry Stack version for Casework and its source."
+                "const": "Casework cannot read the metadata of this source, which runs another version. Deploy Registry Stack versions that share the review contract."
               },
               "status": {
                 "const": 502
@@ -3097,7 +3123,7 @@
                 "const": "source.version-unavailable"
               },
               "detail": {
-                "const": "The source did not report its engine version. Deploy matching Registry Stack versions."
+                "const": "Casework cannot read the metadata of this source, which reports no version. Deploy Registry Stack versions that share the review contract."
               },
               "status": {
                 "const": 502
@@ -4622,6 +4648,10 @@
             "$ref": "#/components/schemas/ReviewPolicyDependencies"
           },
           "displaySchema": true,
+          "format": {
+            "$ref": "#/components/schemas/ReviewPolicyClosureFormat",
+            "description": "The form this closure is stored in. Absent names the first form."
+          },
           "identity": {
             "$ref": "#/components/schemas/ReviewPolicyIdentity"
           },
@@ -4671,6 +4701,21 @@
         ],
         "type": "object"
       },
+      "ReviewPolicyClosureFormat": {
+        "description": "The form a review policy closure is stored in, named inside the closure.\n\nThis is the one list of forms this release reads. A change that adds a\nmember, or changes what one means, adds a variant here and moves\n[`Self::CURRENT`] to it. Earlier variants stay, because an open review keeps\nthe closure it was accepted under. A review whose closure names a form\noutside this list is blocked, never read as one of these.\n\nThe name also heads the digest preimage, so a closure cannot be relabelled\nas another form without changing its digest.",
+        "oneOf": [
+          {
+            "const": "registry-casework-review-policy/v1",
+            "description": "Closures that carry no `format` member.",
+            "type": "string"
+          },
+          {
+            "const": "registry-casework-review-policy/v2",
+            "description": "Holds only the queues, teams and access profiles the policy uses, and\nno work list settings.",
+            "type": "string"
+          }
+        ]
+      },
       "ReviewPolicyClosureList": {
         "items": {
           "$ref": "#/components/schemas/ReviewPolicyClosure"
@@ -4710,7 +4755,15 @@
             ]
           },
           "inbox": {
-            "$ref": "#/components/schemas/InboxPolicy"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/InboxPolicy"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Written only by the first stored form. Work list settings are current\nconfiguration, so no reader takes them from here."
           },
           "queues": {
             "items": {
@@ -4745,8 +4798,7 @@
           "calendars",
           "contextProvider",
           "taskTemplates",
-          "trustedProducers",
-          "inbox"
+          "trustedProducers"
         ],
         "type": "object"
       },
@@ -5397,6 +5449,7 @@
         "additionalProperties": false,
         "properties": {
           "createdAt": {
+            "description": "When this task was opened.",
             "format": "date-time",
             "type": "string"
           },
@@ -5437,6 +5490,11 @@
             },
             "type": "array"
           },
+          "firstSubmittedAt": {
+            "description": "When the producer says the application was first submitted. A revision\nkeeps it, so it can be earlier than `receivedAt`. Lists of work put the\nearliest of these first, or of `receivedAt` when it is absent.",
+            "format": "date-time",
+            "type": "string"
+          },
           "heldByCaller": {
             "description": "True when the effective caller's issuer and subject match the current holder.",
             "type": "boolean"
@@ -5453,6 +5511,11 @@
             "description": "An ask is waiting for the applicant, answered, or expired. The marker stays with the task\nthrough release and reassignment and clears when the task is decided."
           },
           "queue": {
+            "type": "string"
+          },
+          "receivedAt": {
+            "description": "When Casework received the review request.",
+            "format": "date-time",
             "type": "string"
           },
           "requestId": {
@@ -5506,6 +5569,7 @@
         "required": [
           "subject",
           "requesterReference",
+          "receivedAt",
           "deadlineAt",
           "createdAt",
           "taskId",
@@ -5595,7 +5659,8 @@
             "$ref": "#/components/schemas/PolicyBinding"
           },
           "policyClosure": {
-            "$ref": "#/components/schemas/ReviewPolicyClosure"
+            "$ref": "#/components/schemas/ReviewPolicyClosure",
+            "description": "The frozen policy. Absent only for a settled review whose policy this\nrelease cannot read."
           },
           "requestId": {
             "format": "uuid",
@@ -5623,7 +5688,6 @@
           "subject",
           "requesterReference",
           "policy",
-          "policyClosure",
           "context"
         ],
         "type": "object"
@@ -7475,6 +7539,21 @@
               }
             }
           },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemReviewBlocked"
+                }
+              }
+            },
+            "description": "Problem: review.blocked",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
           "410": {
             "content": {
               "application/problem+json": {
@@ -8387,6 +8466,21 @@
               }
             }
           },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemReviewBlocked"
+                }
+              }
+            },
+            "description": "Problem: review.blocked",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
           "410": {
             "content": {
               "application/problem+json": {
@@ -8694,6 +8788,21 @@
               }
             },
             "description": "Problem: request.not-found",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemReviewBlocked"
+                }
+              }
+            },
+            "description": "Problem: review.blocked",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -9030,6 +9139,9 @@
                       "$ref": "#/components/schemas/ProblemIdempotencyKeyReused"
                     },
                     {
+                      "$ref": "#/components/schemas/ProblemReviewBlocked"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemReviewPolicyMismatch"
                     },
                     {
@@ -9042,7 +9154,7 @@
                 }
               }
             },
-            "description": "Problem: idempotency.key-reused, review.policy-mismatch, review.submission-conflict, review.task-not-held",
+            "description": "Problem: idempotency.key-reused, review.blocked, review.policy-mismatch, review.submission-conflict, review.task-not-held",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -9436,6 +9548,9 @@
                       "$ref": "#/components/schemas/ProblemIdempotencyKeyReused"
                     },
                     {
+                      "$ref": "#/components/schemas/ProblemReviewBlocked"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemReviewPolicyMismatch"
                     },
                     {
@@ -9448,7 +9563,7 @@
                 }
               }
             },
-            "description": "Problem: idempotency.key-reused, review.policy-mismatch, review.submission-conflict, review.task-not-held",
+            "description": "Problem: idempotency.key-reused, review.blocked, review.policy-mismatch, review.submission-conflict, review.task-not-held",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -9844,6 +9959,9 @@
                       "$ref": "#/components/schemas/ProblemIdempotencyKeyReused"
                     },
                     {
+                      "$ref": "#/components/schemas/ProblemReviewBlocked"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemReviewPolicyMismatch"
                     },
                     {
@@ -9856,7 +9974,7 @@
                 }
               }
             },
-            "description": "Problem: idempotency.key-reused, review.policy-mismatch, review.submission-conflict, review.task-not-held",
+            "description": "Problem: idempotency.key-reused, review.blocked, review.policy-mismatch, review.submission-conflict, review.task-not-held",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -10257,6 +10375,9 @@
                       "$ref": "#/components/schemas/ProblemIdempotencyKeyReused"
                     },
                     {
+                      "$ref": "#/components/schemas/ProblemReviewBlocked"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemReviewPolicyMismatch"
                     },
                     {
@@ -10269,7 +10390,7 @@
                 }
               }
             },
-            "description": "Problem: idempotency.key-reused, review.policy-mismatch, review.submission-conflict, review.task-not-held",
+            "description": "Problem: idempotency.key-reused, review.blocked, review.policy-mismatch, review.submission-conflict, review.task-not-held",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -10672,6 +10793,9 @@
                       "$ref": "#/components/schemas/ProblemIdempotencyKeyReused"
                     },
                     {
+                      "$ref": "#/components/schemas/ProblemReviewBlocked"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemReviewPolicyMismatch"
                     },
                     {
@@ -10684,7 +10808,7 @@
                 }
               }
             },
-            "description": "Problem: idempotency.key-reused, review.policy-mismatch, review.submission-conflict, review.task-not-held",
+            "description": "Problem: idempotency.key-reused, review.blocked, review.policy-mismatch, review.submission-conflict, review.task-not-held",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -11087,6 +11211,9 @@
                       "$ref": "#/components/schemas/ProblemIdempotencyKeyReused"
                     },
                     {
+                      "$ref": "#/components/schemas/ProblemReviewBlocked"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemReviewPolicyMismatch"
                     },
                     {
@@ -11099,7 +11226,7 @@
                 }
               }
             },
-            "description": "Problem: idempotency.key-reused, review.policy-mismatch, review.submission-conflict, review.task-not-held",
+            "description": "Problem: idempotency.key-reused, review.blocked, review.policy-mismatch, review.submission-conflict, review.task-not-held",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -11502,6 +11629,9 @@
                       "$ref": "#/components/schemas/ProblemIdempotencyKeyReused"
                     },
                     {
+                      "$ref": "#/components/schemas/ProblemReviewBlocked"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemReviewPolicyMismatch"
                     },
                     {
@@ -11514,7 +11644,7 @@
                 }
               }
             },
-            "description": "Problem: idempotency.key-reused, review.policy-mismatch, review.submission-conflict, review.task-not-held",
+            "description": "Problem: idempotency.key-reused, review.blocked, review.policy-mismatch, review.submission-conflict, review.task-not-held",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -11917,6 +12047,9 @@
                       "$ref": "#/components/schemas/ProblemIdempotencyKeyReused"
                     },
                     {
+                      "$ref": "#/components/schemas/ProblemReviewBlocked"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemReviewPolicyMismatch"
                     },
                     {
@@ -11929,7 +12062,7 @@
                 }
               }
             },
-            "description": "Problem: idempotency.key-reused, review.policy-mismatch, review.submission-conflict, review.task-not-held",
+            "description": "Problem: idempotency.key-reused, review.blocked, review.policy-mismatch, review.submission-conflict, review.task-not-held",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -12320,6 +12453,9 @@
                       "$ref": "#/components/schemas/ProblemIdempotencyKeyReused"
                     },
                     {
+                      "$ref": "#/components/schemas/ProblemReviewBlocked"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemReviewPolicyMismatch"
                     },
                     {
@@ -12332,7 +12468,7 @@
                 }
               }
             },
-            "description": "Problem: idempotency.key-reused, review.policy-mismatch, review.submission-conflict, review.task-not-held",
+            "description": "Problem: idempotency.key-reused, review.blocked, review.policy-mismatch, review.submission-conflict, review.task-not-held",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -12711,6 +12847,21 @@
               }
             }
           },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemReviewBlocked"
+                }
+              }
+            },
+            "description": "Problem: review.blocked",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
           "410": {
             "content": {
               "application/problem+json": {
@@ -13069,6 +13220,21 @@
               }
             }
           },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemReviewBlocked"
+                }
+              }
+            },
+            "description": "Problem: review.blocked",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
           "410": {
             "content": {
               "application/problem+json": {
@@ -13414,6 +13580,9 @@
                       "$ref": "#/components/schemas/ProblemIdempotencyKeyReused"
                     },
                     {
+                      "$ref": "#/components/schemas/ProblemReviewBlocked"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemReviewPolicyMismatch"
                     },
                     {
@@ -13426,7 +13595,7 @@
                 }
               }
             },
-            "description": "Problem: idempotency.key-reused, review.policy-mismatch, review.submission-conflict, review.task-not-held",
+            "description": "Problem: idempotency.key-reused, review.blocked, review.policy-mismatch, review.submission-conflict, review.task-not-held",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -15133,6 +15302,21 @@
               }
             }
           },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemReviewBlocked"
+                }
+              }
+            },
+            "description": "Problem: review.blocked",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
           "410": {
             "content": {
               "application/problem+json": {
@@ -15441,6 +15625,21 @@
               }
             }
           },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemReviewBlocked"
+                }
+              }
+            },
+            "description": "Problem: review.blocked",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
           "410": {
             "content": {
               "application/problem+json": {
@@ -15722,6 +15921,21 @@
               }
             },
             "description": "Problem: request.not-found",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemReviewBlocked"
+                }
+              }
+            },
+            "description": "Problem: review.blocked",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -16022,6 +16236,21 @@
               }
             },
             "description": "Problem: request.not-found",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemReviewBlocked"
+                }
+              }
+            },
+            "description": "Problem: review.blocked",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -16396,6 +16625,9 @@
                       "$ref": "#/components/schemas/ProblemIdempotencyKeyReused"
                     },
                     {
+                      "$ref": "#/components/schemas/ProblemReviewBlocked"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemReviewPolicyMismatch"
                     },
                     {
@@ -16408,7 +16640,7 @@
                 }
               }
             },
-            "description": "Problem: idempotency.key-reused, review.policy-mismatch, review.submission-conflict, review.task-not-held",
+            "description": "Problem: idempotency.key-reused, review.blocked, review.policy-mismatch, review.submission-conflict, review.task-not-held",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -16790,6 +17022,21 @@
               }
             }
           },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemReviewBlocked"
+                }
+              }
+            },
+            "description": "Problem: review.blocked",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
           "410": {
             "content": {
               "application/problem+json": {
@@ -17097,6 +17344,21 @@
               }
             },
             "x-registry-empty-answer": true
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemReviewBlocked"
+                }
+              }
+            },
+            "description": "Problem: review.blocked",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
           },
           "410": {
             "content": {
@@ -17745,6 +18007,9 @@
                       "$ref": "#/components/schemas/ProblemIdempotencyKeyReused"
                     },
                     {
+                      "$ref": "#/components/schemas/ProblemReviewBlocked"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemReviewPolicyMismatch"
                     },
                     {
@@ -17757,7 +18022,7 @@
                 }
               }
             },
-            "description": "Problem: idempotency.key-reused, review.policy-mismatch, review.submission-conflict, review.task-not-held",
+            "description": "Problem: idempotency.key-reused, review.blocked, review.policy-mismatch, review.submission-conflict, review.task-not-held",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -18148,6 +18413,21 @@
               }
             }
           },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemReviewBlocked"
+                }
+              }
+            },
+            "description": "Problem: review.blocked",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
           "410": {
             "content": {
               "application/problem+json": {
@@ -18485,6 +18765,21 @@
               }
             },
             "description": "Problem: request.not-found",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemReviewBlocked"
+                }
+              }
+            },
+            "description": "Problem: review.blocked",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -18848,6 +19143,9 @@
                       "$ref": "#/components/schemas/ProblemIdempotencyKeyReused"
                     },
                     {
+                      "$ref": "#/components/schemas/ProblemReviewBlocked"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemReviewPolicyMismatch"
                     },
                     {
@@ -18860,7 +19158,7 @@
                 }
               }
             },
-            "description": "Problem: idempotency.key-reused, review.policy-mismatch, review.submission-conflict, review.task-not-held",
+            "description": "Problem: idempotency.key-reused, review.blocked, review.policy-mismatch, review.submission-conflict, review.task-not-held",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -19235,6 +19533,21 @@
             },
             "x-registry-empty-answer": true
           },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemReviewBlocked"
+                }
+              }
+            },
+            "description": "Problem: review.blocked",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
           "410": {
             "content": {
               "application/problem+json": {
@@ -19538,6 +19851,21 @@
               }
             },
             "description": "Problem: request.not-found",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemReviewBlocked"
+                }
+              }
+            },
+            "description": "Problem: review.blocked",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -20014,6 +20342,21 @@
               }
             }
           },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemReviewBlocked"
+                }
+              }
+            },
+            "description": "Problem: review.blocked",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
           "410": {
             "content": {
               "application/problem+json": {
@@ -20478,6 +20821,21 @@
               }
             },
             "description": "Problem: request.not-found",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemReviewBlocked"
+                }
+              }
+            },
+            "description": "Problem: review.blocked",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -20954,6 +21312,21 @@
               }
             }
           },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemReviewBlocked"
+                }
+              }
+            },
+            "description": "Problem: review.blocked",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
           "410": {
             "content": {
               "application/problem+json": {
@@ -21294,6 +21667,21 @@
               }
             },
             "description": "Problem: request.not-found",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemReviewBlocked"
+                }
+              }
+            },
+            "description": "Problem: review.blocked",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -21665,6 +22053,21 @@
               }
             }
           },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemReviewBlocked"
+                }
+              }
+            },
+            "description": "Problem: review.blocked",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
           "410": {
             "content": {
               "application/problem+json": {
@@ -21981,6 +22384,21 @@
               }
             },
             "description": "Problem: request.not-found",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemReviewBlocked"
+                }
+              }
+            },
+            "description": "Problem: review.blocked",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -22363,13 +22781,16 @@
                       "$ref": "#/components/schemas/ProblemReviewAskTaskInactive"
                     },
                     {
+                      "$ref": "#/components/schemas/ProblemReviewBlocked"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemReviewTaskNotHeld"
                     }
                   ]
                 }
               }
             },
-            "description": "Problem: idempotency.key-reused, review.ask-already-open, review.ask-limit-reached, review.ask-not-offered, review.ask-producer-unsupported, review.ask-task-inactive, review.task-not-held",
+            "description": "Problem: idempotency.key-reused, review.ask-already-open, review.ask-limit-reached, review.ask-not-offered, review.ask-producer-unsupported, review.ask-task-inactive, review.blocked, review.task-not-held",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -22786,6 +23207,9 @@
                       "$ref": "#/components/schemas/ProblemIdempotencyKeyReused"
                     },
                     {
+                      "$ref": "#/components/schemas/ProblemReviewBlocked"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemReviewPolicyMismatch"
                     },
                     {
@@ -22798,7 +23222,7 @@
                 }
               }
             },
-            "description": "Problem: idempotency.key-reused, review.policy-mismatch, review.submission-conflict, review.task-not-held",
+            "description": "Problem: idempotency.key-reused, review.blocked, review.policy-mismatch, review.submission-conflict, review.task-not-held",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -23224,6 +23648,9 @@
                       "$ref": "#/components/schemas/ProblemIdempotencyKeyReused"
                     },
                     {
+                      "$ref": "#/components/schemas/ProblemReviewBlocked"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemReviewPolicyMismatch"
                     },
                     {
@@ -23236,7 +23663,7 @@
                 }
               }
             },
-            "description": "Problem: idempotency.key-reused, review.policy-mismatch, review.submission-conflict, review.task-not-held",
+            "description": "Problem: idempotency.key-reused, review.blocked, review.policy-mismatch, review.submission-conflict, review.task-not-held",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -23608,6 +24035,21 @@
               }
             },
             "description": "Problem: request.not-found",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemReviewBlocked"
+                }
+              }
+            },
+            "description": "Problem: review.blocked",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -23998,6 +24440,9 @@
                       "$ref": "#/components/schemas/ProblemReviewAskAnswerRequired"
                     },
                     {
+                      "$ref": "#/components/schemas/ProblemReviewBlocked"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemReviewPolicyMismatch"
                     },
                     {
@@ -24010,7 +24455,7 @@
                 }
               }
             },
-            "description": "Problem: idempotency.key-reused, review.ask-answer-required, review.policy-mismatch, review.submission-conflict, review.task-not-held",
+            "description": "Problem: idempotency.key-reused, review.ask-answer-required, review.blocked, review.policy-mismatch, review.submission-conflict, review.task-not-held",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -24446,6 +24891,9 @@
                       "$ref": "#/components/schemas/ProblemIdempotencyKeyReused"
                     },
                     {
+                      "$ref": "#/components/schemas/ProblemReviewBlocked"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemReviewPolicyMismatch"
                     },
                     {
@@ -24458,7 +24906,7 @@
                 }
               }
             },
-            "description": "Problem: idempotency.key-reused, review.policy-mismatch, review.submission-conflict, review.task-not-held",
+            "description": "Problem: idempotency.key-reused, review.blocked, review.policy-mismatch, review.submission-conflict, review.task-not-held",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -24877,6 +25325,9 @@
                       "$ref": "#/components/schemas/ProblemIdempotencyKeyReused"
                     },
                     {
+                      "$ref": "#/components/schemas/ProblemReviewBlocked"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemReviewPolicyMismatch"
                     },
                     {
@@ -24889,7 +25340,7 @@
                 }
               }
             },
-            "description": "Problem: idempotency.key-reused, review.policy-mismatch, review.submission-conflict, review.task-not-held",
+            "description": "Problem: idempotency.key-reused, review.blocked, review.policy-mismatch, review.submission-conflict, review.task-not-held",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -25266,6 +25717,21 @@
             },
             "x-registry-empty-answer": true
           },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemReviewBlocked"
+                }
+              }
+            },
+            "description": "Problem: review.blocked",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
           "410": {
             "content": {
               "application/problem+json": {
@@ -25631,6 +26097,9 @@
                       "$ref": "#/components/schemas/ProblemIdempotencyKeyReused"
                     },
                     {
+                      "$ref": "#/components/schemas/ProblemReviewBlocked"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemReviewPolicyMismatch"
                     },
                     {
@@ -25643,7 +26112,7 @@
                 }
               }
             },
-            "description": "Problem: idempotency.key-reused, review.policy-mismatch, review.submission-conflict, review.task-not-held",
+            "description": "Problem: idempotency.key-reused, review.blocked, review.policy-mismatch, review.submission-conflict, review.task-not-held",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -26034,6 +26503,9 @@
                       "$ref": "#/components/schemas/ProblemIdempotencyKeyReused"
                     },
                     {
+                      "$ref": "#/components/schemas/ProblemReviewBlocked"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemReviewPolicyMismatch"
                     },
                     {
@@ -26046,7 +26518,7 @@
                 }
               }
             },
-            "description": "Problem: idempotency.key-reused, review.policy-mismatch, review.submission-conflict, review.task-not-held",
+            "description": "Problem: idempotency.key-reused, review.blocked, review.policy-mismatch, review.submission-conflict, review.task-not-held",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -26393,6 +26865,21 @@
               }
             },
             "description": "Problem: request.not-found",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemReviewBlocked"
+                }
+              }
+            },
+            "description": "Problem: review.blocked",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -26777,6 +27264,9 @@
                       "$ref": "#/components/schemas/ProblemIdempotencyKeyReused"
                     },
                     {
+                      "$ref": "#/components/schemas/ProblemReviewBlocked"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemReviewPolicyMismatch"
                     },
                     {
@@ -26789,7 +27279,7 @@
                 }
               }
             },
-            "description": "Problem: idempotency.key-reused, review.policy-mismatch, review.submission-conflict, review.task-not-held",
+            "description": "Problem: idempotency.key-reused, review.blocked, review.policy-mismatch, review.submission-conflict, review.task-not-held",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -27177,6 +27667,9 @@
                       "$ref": "#/components/schemas/ProblemIdempotencyKeyReused"
                     },
                     {
+                      "$ref": "#/components/schemas/ProblemReviewBlocked"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemReviewPolicyMismatch"
                     },
                     {
@@ -27189,7 +27682,7 @@
                 }
               }
             },
-            "description": "Problem: idempotency.key-reused, review.policy-mismatch, review.submission-conflict, review.task-not-held",
+            "description": "Problem: idempotency.key-reused, review.blocked, review.policy-mismatch, review.submission-conflict, review.task-not-held",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -27561,6 +28054,21 @@
               }
             },
             "description": "Problem: request.not-found",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemReviewBlocked"
+                }
+              }
+            },
+            "description": "Problem: review.blocked",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
