@@ -5906,6 +5906,7 @@ on:
             "products/platform/journeys/keycloak/realm.json",
             "crates/registry-thunderid-tooling/thunderid-version.json",
             "products/platform/journeys/projects/scheduling/runtime.yaml",
+            "products/platform/scripts/test-rstack-dev.py",
             "crates/registry-bregctl/src/starters.rs",
             "crates/registry-documentsctl/src/starter.rs",
             "crates/registry-messagingctl/src/starter.rs",
