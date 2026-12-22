@@ -45,7 +45,7 @@ function normalized(error, fallbackKind) {
   return error;
 }
 
-function cloneJson(value, budget, depth, kind) {
+function cloneJson(value, budget, depth, kind, optionalFilters = false) {
   if (depth > MAX_JSON_DEPTH || ++budget.nodes > MAX_JSON_NODES) throw normalized({}, kind);
   if (value === null || typeof value === 'boolean') return value;
   if (typeof value === 'string') {
@@ -88,7 +88,9 @@ function cloneJson(value, budget, depth, kind) {
       if (descriptor.enumerable) {
         budget.bytes += Buffer.byteLength(key, 'utf8');
         if (budget.bytes > MAX_JSON_STRING_BYTES) throw normalized({}, kind);
-        result[key] = cloneJson(descriptor.value, budget, depth + 1, kind);
+        // An unset first-page cursor is optional. Keep its key so a typo is still rejected.
+        const field = optionalFilters && descriptor.value === undefined ? null : descriptor.value;
+        result[key] = cloneJson(field, budget, depth + 1, kind);
       }
     }
     return result;
@@ -97,8 +99,8 @@ function cloneJson(value, budget, depth, kind) {
   }
 }
 
-function sanitize(value, kind) {
-  return cloneJson(value, { nodes: 0, bytes: 0, active: new WeakSet() }, 0, kind);
+function sanitize(value, kind, optionalFilters = false) {
+  return cloneJson(value, { nodes: 0, bytes: 0, active: new WeakSet() }, 0, kind, optionalFilters);
 }
 
 const NativeCoordinatorClient = native.CoordinatorClient;
@@ -119,16 +121,22 @@ for (const [method, jsonIndexes] of [
   ['status', []],
   ['inspect', []],
   ['reconcile', [2]],
-  ['list', []],
+  ['reconcileReminder', [4]],
+  ['resolveFollowUp', []],
+  ['confirmFollowUp', []],
+  ['acceptLateDecision', []],
+  ['resolveLateDecision', []],
+  ['list', [2]],
   ['retrySame', [2]],
   ['retrySameIf', [2, 3]],
   ['cancel', [2]],
 ]) {
   CoordinatorClient.prototype[method] = function (...args) {
     try {
+      if (method === 'list' && args.length > 3) throw normalized({}, 'invalid-request');
       for (const index of jsonIndexes) {
         if (args[index] !== undefined && args[index] !== null) {
-          args[index] = sanitize(args[index], 'invalid-request');
+          args[index] = sanitize(args[index], 'invalid-request', method === 'list');
         }
       }
       return this.native[method](...args).catch((error) => { throw normalized(error, 'protocol'); });

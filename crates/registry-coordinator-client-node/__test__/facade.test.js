@@ -26,6 +26,9 @@ const STATUS = {
   restoreReviewRequired: false,
   cancelRequested: false,
   authoredCancelRequested: false,
+  office: null,
+  revisionFinding: null,
+  followUpResolvedBy: null,
 };
 const INSPECTION = {
   run: STATUS,
@@ -157,6 +160,103 @@ test('status, inspect, and reconcile use only the requested run routes', async (
     ['POST', `/v1/runs/${RUN_ID}/reconcile`],
   ]);
   assert.deepEqual(JSON.parse(requests[2].body), { reasonCode: 'response-lost', operatorReference: 'INC-4821' });
+});
+
+test('office actions send one bounded request each and return the linked run only for acceptance', async (context) => {
+  const child = { ...STATUS, runId: '7b7d2950-da90-493d-80fa-6f6ed2c7fa90' };
+  const reminder = { step: STATUS.step, visit: 2, state: 'accepted', recordedAt: STATUS.deadlineAt };
+  const confirmed = { ...INSPECTION, reminders: [reminder] };
+  const followUp = {
+    office: 'permits', work: 'Check the original request', resolution: 'recorded-reference',
+    recordedAt: STATUS.admittedAt, resolvedAt: STATUS.deadlineAt, resolvedBy: 'person',
+  };
+  const closed = { ...INSPECTION, run: { ...STATUS, state: 'expired', nextDueAt: null }, followUp };
+  const recorded = { ...closed, followUp: { ...followUp, resolution: 'source-confirmation-required' } };
+  const replies = [confirmed, closed, child, recorded, recorded];
+  const { baseUrl, requests } = await serve(context, () => ({ status: 200, document: replies.shift() }));
+  const { CoordinatorClient } = require('../client');
+  const client = new CoordinatorClient({ baseUrl });
+  assert.deepEqual(await client.reconcileReminder('token', RUN_ID, STATUS.step, 2, REASON_LOST),
+    { kind: 'complete', value: confirmed });
+  assert.deepEqual(await client.resolveFollowUp('token', RUN_ID, 'INC-1'), { kind: 'complete', value: closed });
+  assert.deepEqual(await client.acceptLateDecision('token', RUN_ID, 'INC-2'), { kind: 'complete', value: child });
+  assert.deepEqual(await client.resolveLateDecision('token', RUN_ID, 'INC-3', 'INC-4'),
+    { kind: 'complete', value: recorded });
+  assert.deepEqual(await client.confirmFollowUp('token', RUN_ID, 'settled-out-of-band'),
+    { kind: 'complete', value: recorded });
+  assert.deepEqual(requests.map(({ method, path, body }) => [method, path, JSON.parse(body)]), [
+    ['POST', `/v1/runs/${RUN_ID}/reconcile-reminder`, { step: STATUS.step, visit: 2, ...REASON_LOST }],
+    ['POST', `/v1/runs/${RUN_ID}/resolve-follow-up`, { reasonCode: 'settled-out-of-band', operatorReference: 'INC-1' }],
+    ['POST', `/v1/runs/${RUN_ID}/accept-late-decision`, { reasonCode: 'other', operatorReference: 'INC-2' }],
+    ['POST', `/v1/runs/${RUN_ID}/resolve-late-decision`, { outcomeReference: 'INC-3', noticeReference: 'INC-4' }],
+    ['POST', `/v1/runs/${RUN_ID}/confirm-follow-up`, { reasonCode: 'settled-out-of-band' }],
+  ]);
+});
+
+test('office actions refuse unsafe selectors locally and never treat missing confirmation as success', async (context) => {
+  const { baseUrl, requests } = await serve(context, () => ({ status: 200, document: INSPECTION }));
+  const { CoordinatorClient } = require('../client');
+  const client = new CoordinatorClient({ baseUrl });
+  const lookup = (visit, reason = REASON_LOST) => client.reconcileReminder('token', RUN_ID, STATUS.step, visit, reason);
+  let accessed = false;
+  for (const call of [
+    ...[true, 0, -1, 1.5, 257, 65537, 2 ** 32 + 1, NaN, Infinity].map(visit => () => lookup(visit)),
+    () => lookup(1, { get reasonCode() { accessed = true; return 'incident'; } }),
+    () => client.resolveFollowUp('token', RUN_ID, 'invalid reference'),
+    () => client.acceptLateDecision('token', RUN_ID, ''),
+    () => client.resolveLateDecision('token', RUN_ID, 'INC-1', 'INC-1'),
+    () => client.confirmFollowUp('token', RUN_ID, 'other'),
+    () => client.confirmFollowUp('token', RUN_ID, 'unknown-reason'),
+  ]) {
+    await assert.rejects(async () => call(), error => error.kind === 'invalid-request');
+  }
+  assert.equal(accessed, false);
+  assert.equal(requests.length, 0);
+  await assert.rejects(async () => lookup(1), error => error.kind === 'protocol' && error.outcomeUnknown);
+  assert.equal(requests.length, 1);
+});
+
+test('inspect preserves open follow-up and reminder history without extra source fields', async (context) => {
+  const followUp = {
+    office: 'permits', work: 'Check the original request', resolution: 'source-confirmation-required',
+    recordedAt: STATUS.deadlineAt, resolvedAt: null, requestLink: 'https://casework.example.invalid/requests/42',
+    continuation: '7b7d2950-da90-493d-80fa-6f6ed2c7fa90', noticeRequired: true,
+  };
+  const reminder = { step: 'await-review', visit: 1, state: 'unknown', recordedAt: '2026-10-10T01:30:00Z' };
+  const document = {
+    ...INSPECTION,
+    run: { ...STATUS, step: reminder.step, stepLabel: 'Await review', state: 'expired', nextDueAt: null },
+    steps: [{ ...INSPECTION.steps[0], step: reminder.step, nextDueAt: null }],
+    followUp: { ...followUp, reference: 'protected-reference' },
+    reminders: [{ ...reminder, destination: 'protected-destination' }],
+  };
+  const { baseUrl } = await serve(context, () => ({ status: 200, document }));
+  const { CoordinatorClient } = require('../client');
+  const client = new CoordinatorClient({ baseUrl });
+
+  assert.deepEqual(await client.inspect('token', RUN_ID), {
+    kind: 'complete', value: { ...document, followUp, reminders: [reminder] },
+  });
+});
+
+test('inspect preserves the reconcile instruction for an uncertain linked write without retrying', async (context) => {
+  const operation = {
+    id: 'breg.invoke-action/v1', version: 1, product: 'breg', effect: 'mutation',
+    keyRequirement: 'required', requiresPreparation: true, recovery: 'same-command', readReceipt: false,
+  };
+  const step = 'approve';
+  const document = {
+    ...INSPECTION,
+    run: { ...STATUS, step, stepLabel: 'Approve', state: 'attention', uncertain: true, nextDueAt: null },
+    steps: [{ ...INSPECTION.steps[0], step, state: 'unknown', nextDueAt: null }],
+    effects: [{ step, operation, operationRevision: 'sha256:' + '1'.repeat(64), state: 'unknown' }],
+    recovery: { retryAllowed: false, reason: 'mutation-uncertain', nextAction: 'reconcile', operation },
+  };
+  const { baseUrl, requests } = await serve(context, () => ({ status: 200, document }));
+  const { CoordinatorClient } = require('../client');
+  const client = new CoordinatorClient({ baseUrl });
+  assert.deepEqual(await client.inspect('token', RUN_ID), { kind: 'complete', value: document });
+  assert.deepEqual(requests.map(({ method, path }) => [method, path]), [['GET', `/v1/runs/${RUN_ID}/inspect`]]);
 });
 
 test('inspect carries the records and date behind a held step and drops an unknown member in them', async (context) => {
@@ -620,7 +720,7 @@ test('list preserves the opaque cursor and state and attention filters', async (
   const client = new CoordinatorClient({ baseUrl });
 
   assert.deepEqual(
-    await client.list('secret', 1, 'cursor-before', 'attention', true),
+    await client.list('secret', 1, { cursor: 'cursor-before', state: 'attention', attention: true }),
     { kind: 'complete', value: { runs: [attentionStatus], nextCursor: 'cursor-next' } },
   );
   assert.equal(
@@ -628,7 +728,7 @@ test('list preserves the opaque cursor and state and attention filters', async (
     '/v1/runs?limit=1&cursor=cursor-before&state=attention&attention=true',
   );
   await assert.rejects(
-    async () => client.list('secret', 20, null, 'waiting'),
+    async () => client.list('secret', 20, { state: 'waiting' }),
     (error) => error.kind === 'invalid-request',
   );
   assert.equal(requests.length, 1);
@@ -640,13 +740,13 @@ test('list forwards the Proposal and turn filters', async (context) => {
   const client = new CoordinatorClient({ baseUrl });
 
   assert.deepEqual(
-    await client.list('secret', 1, null, null, null, RUN_ID, 'official'),
+    await client.list('secret', 1, { proposal: RUN_ID, turn: 'official' }),
     { kind: 'complete', value: { runs: [STATUS] } },
   );
   assert.equal(requests[0].path, `/v1/runs?limit=1&proposal=${RUN_ID}&turn=official`);
   for (const [proposal, turn] of [['not-a-proposal', null], [null, 'someone'], [null, 'Official']]) {
     await assert.rejects(
-      async () => client.list('secret', 20, null, null, null, proposal, turn),
+      async () => client.list('secret', 20, { proposal, turn }),
       (error) => error.kind === 'invalid-request',
     );
   }
@@ -660,17 +760,79 @@ test('list forwards the outcome filter and refuses a name no workflow could decl
   const client = new CoordinatorClient({ baseUrl });
 
   assert.deepEqual(
-    await client.list('secret', 1, null, 'finished', null, null, null, 'needs_review-2'),
+    await client.list('secret', 1, { state: 'finished', outcome: 'needs_review-2' }),
     { kind: 'complete', value: { runs: [FINISHED] } },
   );
   assert.equal(requests[0].path, '/v1/runs?limit=1&state=finished&outcome=needs_review-2');
   for (const outcome of ['', 'a.b', 'needs review', 'é', 'o'.repeat(65)]) {
     await assert.rejects(
-      async () => client.list('secret', 20, null, null, null, null, null, outcome),
+      async () => client.list('secret', 20, { outcome }),
       (error) => error.kind === 'invalid-request',
     );
   }
   assert.equal(requests.length, 1);
+});
+
+test('list combines office with outcome and refuses invalid office names before I/O', async (context) => {
+  const { baseUrl, requests } = await serve(context, () => ({ status: 200, document: { runs: [] } }));
+  const { CoordinatorClient } = require('../client');
+  const client = new CoordinatorClient({ baseUrl });
+
+  await client.list('token', 5, { outcome: 'review-expired', office: 'permits' });
+  assert.equal(requests[0].path, '/v1/runs?limit=5&outcome=review-expired&office=permits');
+  for (const office of ['', 'permits office', 'o'.repeat(65)]) {
+    await assert.rejects(
+      async () => client.list('token', 5, { office }),
+      (error) => error.kind === 'invalid-request',
+    );
+  }
+  assert.equal(requests.length, 1);
+});
+
+test('list rejects a misspelled or misplaced filter before it could return a broader page', async (context) => {
+  const { baseUrl, requests } = await serve(context, () => ({ status: 200, document: { runs: [] } }));
+  const { CoordinatorClient } = require('../client');
+  const client = new CoordinatorClient({ baseUrl });
+  let accessed = false;
+  for (const filters of [{ officeName: 'permits' }, [], 'cursor-before', { get office() { accessed = true; return 'permits'; } }]) {
+    await assert.rejects(async () => client.list('token', 5, filters), error => error.kind === 'invalid-request');
+  }
+  await assert.rejects(async () => client.list('token', 5, null, 'finished'), error => error.kind === 'invalid-request');
+  assert.equal(accessed, false);
+  assert.equal(requests.length, 0);
+});
+
+test('list accepts an unset first-page cursor while checking every filter name', async (context) => {
+  const { baseUrl, requests } = await serve(context, () => ({ status: 200, document: { runs: [] } }));
+  const { CoordinatorClient } = require('../client');
+  const client = new CoordinatorClient({ baseUrl });
+  let cursor;
+  await client.list('token', 20, { office: 'permits', cursor });
+  assert.equal(requests[0].path, '/v1/runs?limit=20&office=permits');
+  await assert.rejects(async () => client.list('token', 20, { officeName: undefined }),
+    error => error.kind === 'invalid-request');
+  assert.equal(requests.length, 1);
+});
+
+test('list filters unknown reminders without changing run state or following another page', async (context) => {
+  const { baseUrl, requests } = await serve(context, () => ({ status: 200, document: { runs: [] } }));
+  const { CoordinatorClient } = require('../client');
+  const client = new CoordinatorClient({ baseUrl });
+  const list = (value, office = null) => client.list('token', 5, { cursor: 'cursor-before', office, unknownReminders: value });
+  await list(true);
+  await list(true, 'permits');
+  await list(false);
+  await list(null);
+  assert.deepEqual(requests.map(request => request.path), [
+    '/v1/runs?limit=5&cursor=cursor-before&reminder=unknown',
+    '/v1/runs?limit=5&cursor=cursor-before&office=permits&reminder=unknown',
+    '/v1/runs?limit=5&cursor=cursor-before',
+    '/v1/runs?limit=5&cursor=cursor-before',
+  ]);
+  for (const value of ['true', 1, {}]) {
+    await assert.rejects(async () => list(value), error => error.kind === 'invalid-request');
+  }
+  assert.equal(requests.length, 4);
 });
 
 test('an invalid retry or cancellation reason fails before I/O', async (context) => {
@@ -1037,7 +1199,7 @@ test('list refuses received runs outside the intersected state and attention fil
     ['failed', true, 'failed'], ['attention', true, 'attention'], ['running', false, 'running'],
   ]) {
     state = returned;
-    const result = await client.list('filter-token-canary', 1, null, filter, attention);
+    const result = await client.list('filter-token-canary', 1, { state: filter, attention });
     assert.deepEqual(result, {kind: 'complete', value: {runs: [{...STATUS, state}]}});
   }
   for (const [filter, attention, returned] of [
@@ -1046,7 +1208,7 @@ test('list refuses received runs outside the intersected state and attention fil
   ]) {
     state = returned;
     const count = requests.length;
-    await assert.rejects(client.list('filter-token-canary', 1, null, filter, attention), error => {
+    await assert.rejects(client.list('filter-token-canary', 1, { state: filter, attention }), error => {
       assert.ok(error instanceof CoordinatorClientError);
       assert.equal(error.kind, 'protocol');
       assert.equal(error.protocolFailure, 'body');
@@ -1056,7 +1218,7 @@ test('list refuses received runs outside the intersected state and attention fil
     assert.equal(requests.length, count + 1, 'validate one received page without following or retrying');
   }
   empty = true;
-  assert.deepEqual(await client.list('token', 1, null, 'attention', false), {kind: 'complete', value: {runs: []}});
+  assert.deepEqual(await client.list('token', 1, { state: 'attention', attention: false }), {kind: 'complete', value: {runs: []}});
 });
 
 test('strict development-peer policy is an explicit boolean option', () => {

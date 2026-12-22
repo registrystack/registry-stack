@@ -27,11 +27,87 @@ const TRACE: &str = "4bf92f3577b34da6a3ce929d0e0e4736";
 const TRACEPARENT: &str = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
 
 fn status() -> Value {
-    json!({"runId":RUN,"workflow":"nursing-notice","workflowRevision":"sha256:0000000000000000000000000000000000000000000000000000000000000000","bindingDigest":"sha256:binding","step":"notify","stepLabel":"Notify the applicant","state":"running","outcome":null,"output":null,"failureCode":null,"failurePath":null,"admittedAt":"2026-10-10T12:00:00Z","deadlineAt":"2026-10-10T12:05:00Z","nextDueAt":null,"uncertain":false,"restoreReviewRequired":false,"cancelRequested":false,"authoredCancelRequested":false})
+    json!({"runId":RUN,"workflow":"nursing-notice","workflowRevision":"sha256:0000000000000000000000000000000000000000000000000000000000000000","bindingDigest":"sha256:binding","step":"notify","stepLabel":"Notify the applicant","state":"running","outcome":null,"output":null,"failureCode":null,"failurePath":null,"admittedAt":"2026-10-10T12:00:00Z","deadlineAt":"2026-10-10T12:05:00Z","nextDueAt":null,"uncertain":false,"restoreReviewRequired":false,"cancelRequested":false,"authoredCancelRequested":false,"office":null,"revisionFinding":null,"followUpResolvedBy":null})
 }
 fn inspection() -> Value {
     json!({"run":status(),"effects":[],"waits":[],"steps":[{"step":"notify","state":"unknown","generation":1,"attempt":1,"nextDueAt":null,"leaseExpiresAt":null,"commandPrepared":true,"uncertain":true,"receiptExpired":false,"failureCode":"response-lost","failurePath":null}],"recovery":{"retryAllowed":true,"retryAuthorized":true,"reason":null,"operation":{"id":"submit-message","version":1,"product":"messaging","effect":"mutation","keyRequirement":"required","requiresPreparation":false,"recovery":"same-command-and-receipt","readReceipt":true}}})
 }
+fn inspection_with_work() -> Value {
+    let mut data = inspection();
+    data["recovery"] = json!({
+        "retryAllowed":false, "retryAuthorized":false, "reason":"mutation-uncertain", "nextAction":"reconcile",
+        "operation":{
+            "id":"breg.invoke-action/v1", "version":1, "product":"breg", "effect":"mutation",
+            "keyRequirement":"required", "requiresPreparation":true, "recovery":"same-command",
+            "readReceipt":false
+        }
+    });
+    data["followUp"] = json!({
+        "office":"permits", "work":"Check the outstanding request",
+        "resolution":"source-confirmation-required", "recordedAt":"2026-10-10T12:01:00Z",
+        "continuation":"f176a38a-4aeb-42b5-a014-92c46c23d6e0", "noticeRequired":true,
+        "requestLink":"https://example.org/requests/1", "resolvedAt":null
+    });
+    data["reminders"] = json!([
+        {"step":"notify","visit":1,"state":"unknown","recordedAt":"2026-10-10T12:00:00Z"},
+        {"step":"notify","visit":2,"state":"accepted","recordedAt":"2026-10-10T12:00:30Z"}
+    ]);
+    data
+}
+
+#[test]
+fn inspection_preserves_each_reminder_and_the_offices_independent_work() {
+    use registry_coordinator_client::RunInspection;
+    let mut ordinary = inspection_with_work();
+    let work = ordinary["followUp"].as_object_mut().unwrap();
+    work.remove("continuation");
+    work.remove("noticeRequired");
+    let mut notice_only = ordinary.clone();
+    notice_only["followUp"]["noticeRequired"] = json!(true);
+    let mut linked = inspection_with_work();
+    linked["followUp"]["noticeRequired"] = json!(false);
+    for original in [
+        inspection(),
+        ordinary,
+        notice_only,
+        linked,
+        inspection_with_work(),
+    ] {
+        let answer: RunInspection = serde_json::from_value(original.clone()).unwrap();
+        let round_trip = serde_json::to_value(answer).unwrap();
+        for key in ["reminders", "followUp", "recovery"] {
+            assert_eq!(original.get(key), round_trip.get(key), "{key}");
+        }
+    }
+    for (key, bad) in [
+        ("/reminders/0/state", json!("delivered")),
+        ("/reminders/0/visit", json!(0)),
+        ("/reminders/0/visit", json!(257)),
+        ("/reminders/0/visit", json!(2)),
+        ("/followUp/resolution", json!("automatic")),
+        ("/followUp/continuation", json!(null)),
+        ("/followUp/continuation", json!("invalid")),
+        ("/followUp/continuation", json!(Uuid::nil())),
+        ("/followUp/noticeRequired", json!(null)),
+        ("/followUp/noticeRequired", json!("true")),
+        ("/recovery/nextAction", json!(null)),
+        ("/recovery/nextAction", json!("resend")),
+    ] {
+        let mut data = inspection_with_work();
+        *data.pointer_mut(key).unwrap() = bad;
+        assert!(
+            serde_json::from_value::<RunInspection>(data).is_err(),
+            "{key}"
+        );
+    }
+    let mut missing = inspection_with_work();
+    missing["followUp"]
+        .as_object_mut()
+        .unwrap()
+        .remove("resolvedAt");
+    assert!(serde_json::from_value::<RunInspection>(missing).is_err());
+}
+
 type Seen = Arc<Mutex<Vec<(Method, String, Option<String>, Bytes)>>>;
 type Reply = (u16, String, String);
 #[derive(Clone)]
@@ -1107,6 +1183,306 @@ async fn status_inspection_and_receipt_reconciliation_use_only_their_exact_route
     assert!(seen.iter().all(|s| s.2.is_none()));
 }
 
+fn resolved_handover() -> Value {
+    let mut data = inspection_with_work();
+    data["run"]["state"] = json!("finished");
+    data["run"]["outcome"] = json!("expired");
+    data["followUp"]["resolvedAt"] = json!("2026-10-10T12:03:00Z");
+    data["followUp"]["resolvedBy"] = json!("person");
+    data["followUp"]["noticeRequired"] = json!(false);
+    data["reminders"][0]["state"] = json!("accepted");
+    data
+}
+
+#[tokio::test]
+async fn office_actions_send_only_the_selected_evidence_and_return_the_correlated_run() {
+    let mut receipt = inspection_with_work();
+    receipt["reminders"][1]["visit"] = json!(256);
+    let server = Server::new(receipt).await;
+    let client = server.client();
+    let run = Uuid::parse_str(RUN).unwrap();
+    let reference = OperatorReference::parse("OFFICE-1").unwrap();
+    let notice = OperatorReference::parse("NOTICE-2").unwrap();
+    let checked = client
+        .reconcile_reminder(
+            &token(),
+            run,
+            "notify",
+            256,
+            &referenced_reason(CoordinatorReasonCode::ResponseLost, "INC-1"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(checked.value.reminders[1].visit, 256);
+
+    let mut administrative = resolved_handover();
+    administrative["followUp"]["resolution"] = json!("recorded-reference");
+    administrative["followUp"]
+        .as_object_mut()
+        .unwrap()
+        .remove("continuation");
+    server.answer(200, "application/json", &administrative.to_string());
+    let settled = client
+        .resolve_follow_up(&token(), run, &reference)
+        .await
+        .unwrap();
+    assert!(settled.value.follow_up.unwrap().resolved_at.is_some());
+
+    let late = resolved_handover();
+    let mut child = status();
+    child["runId"] = late["followUp"]["continuation"].clone();
+    server.answer(200, "application/json", &child.to_string());
+    let accepted = client
+        .accept_late_decision(&token(), run, &reference)
+        .await
+        .unwrap();
+    assert_eq!(json!(accepted.value.run_id), child["runId"]);
+    server.answer(200, "application/json", &late.to_string());
+    let resolved = client
+        .resolve_late_decision(&token(), run, &reference, &notice)
+        .await
+        .unwrap();
+    assert_eq!(resolved.value.run.run_id, run);
+    let confirmed = client
+        .confirm_follow_up(&token(), run, CoordinatorReasonCode::SettledOutOfBand)
+        .await
+        .unwrap();
+    assert_eq!(confirmed.value.run.run_id, run);
+
+    let seen = server.fixture.seen.lock().unwrap();
+    let expected = [
+        (
+            "reconcile-reminder",
+            json!({"step":"notify","visit":256,"reasonCode":"response-lost","operatorReference":"INC-1"}),
+        ),
+        (
+            "resolve-follow-up",
+            json!({"reasonCode":"settled-out-of-band","operatorReference":"OFFICE-1"}),
+        ),
+        (
+            "accept-late-decision",
+            json!({"reasonCode":"other","operatorReference":"OFFICE-1"}),
+        ),
+        (
+            "resolve-late-decision",
+            json!({"outcomeReference":"OFFICE-1","noticeReference":"NOTICE-2"}),
+        ),
+        (
+            "confirm-follow-up",
+            json!({"reasonCode":"settled-out-of-band"}),
+        ),
+    ];
+    assert_eq!(seen.len(), expected.len());
+    for ((method, path, key, body), (action, expected_body)) in seen.iter().zip(expected) {
+        assert_eq!(method, Method::POST);
+        assert_eq!(path, &format!("/deployment/v1/runs/{RUN}/{action}"));
+        assert!(key.is_none());
+        assert_eq!(
+            serde_json::from_slice::<Value>(body).unwrap(),
+            expected_body
+        );
+    }
+}
+
+#[tokio::test]
+async fn office_actions_reject_bad_selectors_and_missing_or_repeated_evidence_before_io() {
+    let server = Server::new(inspection()).await;
+    let client = server.client();
+    let run = Uuid::parse_str(RUN).unwrap();
+    for (step, visit, code) in [
+        ("", 1, CoordinatorReasonCode::ResponseLost),
+        ("not/a/name", 1, CoordinatorReasonCode::ResponseLost),
+        (&"a".repeat(65), 1, CoordinatorReasonCode::ResponseLost),
+        ("notify", 0, CoordinatorReasonCode::ResponseLost),
+        ("notify", 257, CoordinatorReasonCode::ResponseLost),
+        ("notify", 1, CoordinatorReasonCode::Other),
+    ] {
+        assert!(matches!(
+            client
+                .reconcile_reminder(&token(), run, step, visit, &reason(code))
+                .await,
+            Err(CoordinatorClientError::InvalidRequest { .. })
+        ));
+    }
+    let reference = OperatorReference::parse("OFFICE-1").unwrap();
+    assert!(matches!(
+        client
+            .resolve_late_decision(&token(), run, &reference, &reference)
+            .await,
+        Err(CoordinatorClientError::InvalidRequest { .. })
+    ));
+    let notice = OperatorReference::parse("NOTICE-2").unwrap();
+    for error in [
+        client
+            .reconcile_reminder(
+                &token(),
+                Uuid::nil(),
+                "notify",
+                1,
+                &reason(CoordinatorReasonCode::ResponseLost),
+            )
+            .await
+            .err()
+            .unwrap(),
+        client
+            .resolve_follow_up(&token(), Uuid::nil(), &reference)
+            .await
+            .err()
+            .unwrap(),
+        client
+            .accept_late_decision(&token(), Uuid::nil(), &reference)
+            .await
+            .err()
+            .unwrap(),
+        client
+            .confirm_follow_up(
+                &token(),
+                Uuid::nil(),
+                CoordinatorReasonCode::SettledOutOfBand,
+            )
+            .await
+            .err()
+            .unwrap(),
+        client
+            .confirm_follow_up(&token(), run, CoordinatorReasonCode::Other)
+            .await
+            .err()
+            .unwrap(),
+        client
+            .resolve_late_decision(&token(), Uuid::nil(), &reference, &notice)
+            .await
+            .err()
+            .unwrap(),
+    ] {
+        assert!(matches!(
+            error,
+            CoordinatorClientError::InvalidRequest { .. }
+        ));
+    }
+    assert_eq!(server.count(), 0);
+}
+
+#[tokio::test]
+async fn office_actions_require_evidence_for_the_requested_run_and_visit() {
+    let server = Server::new(inspection()).await;
+    let client = server.client();
+    let run = Uuid::parse_str(RUN).unwrap();
+    let reference = OperatorReference::parse("OFFICE-1").unwrap();
+    let notice = OperatorReference::parse("NOTICE-2").unwrap();
+    let mut wrong_run = resolved_handover();
+    wrong_run["run"]["runId"] = wrong_run["followUp"]["continuation"].clone();
+    let mut rejected = inspection_with_work();
+    rejected["reminders"][0]["state"] = json!("rejected");
+    let mut wrong_step = resolved_handover();
+    wrong_step["reminders"][0]["step"] = json!("other");
+    for body in [
+        inspection(),
+        inspection_with_work(),
+        rejected,
+        wrong_step,
+        wrong_run.clone(),
+    ] {
+        server.answer(200, "application/json", &body.to_string());
+        assert!(matches!(
+            client
+                .reconcile_reminder(
+                    &token(),
+                    run,
+                    "notify",
+                    1,
+                    &reason(CoordinatorReasonCode::ResponseLost)
+                )
+                .await,
+            Err(CoordinatorClientError::Protocol { status: 200, .. })
+        ));
+    }
+    let mut late = resolved_handover();
+    late["followUp"]
+        .as_object_mut()
+        .unwrap()
+        .remove("continuation");
+    server.answer(200, "application/json", &late.to_string());
+    // A late decision can be recorded without an eligible linked run.
+    client
+        .resolve_late_decision(&token(), run, &reference, &notice)
+        .await
+        .unwrap();
+    assert!(matches!(
+        client.resolve_follow_up(&token(), run, &reference).await,
+        Err(CoordinatorClientError::Protocol { status: 200, .. })
+    ));
+    late["followUp"]["resolution"] = json!("recorded-reference");
+    server.answer(200, "application/json", &late.to_string());
+    assert!(matches!(
+        client
+            .resolve_late_decision(&token(), run, &reference, &notice)
+            .await,
+        Err(CoordinatorClientError::Protocol { status: 200, .. })
+    ));
+    let mut notice_due = resolved_handover();
+    notice_due["followUp"]["noticeRequired"] = json!(true);
+    for body in [inspection(), inspection_with_work(), notice_due, wrong_run] {
+        server.answer(200, "application/json", &body.to_string());
+        for answer in [
+            client.resolve_follow_up(&token(), run, &reference).await,
+            client
+                .resolve_late_decision(&token(), run, &reference, &notice)
+                .await,
+        ] {
+            assert!(matches!(
+                answer,
+                Err(CoordinatorClientError::Protocol { status: 200, .. })
+            ));
+        }
+    }
+    server.answer(200, "application/json", &status().to_string());
+    assert!(matches!(
+        client.accept_late_decision(&token(), run, &reference).await,
+        Err(CoordinatorClientError::Protocol { status: 200, .. })
+    ));
+}
+
+#[tokio::test]
+async fn office_actions_never_resend_an_uncertain_mutation() {
+    let server = Server::new(inspection()).await;
+    let client = server.client_with_retries(2);
+    let run = Uuid::parse_str(RUN).unwrap();
+    let reference = OperatorReference::parse("OFFICE-1").unwrap();
+    let notice = OperatorReference::parse("NOTICE-2").unwrap();
+    server.answer(503, PROBLEM_MEDIA, &problem(503, "service.unavailable"));
+    for error in [
+        client
+            .reconcile_reminder(
+                &token(),
+                run,
+                "notify",
+                1,
+                &reason(CoordinatorReasonCode::ResponseLost),
+            )
+            .await
+            .err()
+            .unwrap(),
+        client
+            .resolve_follow_up(&token(), run, &reference)
+            .await
+            .err()
+            .unwrap(),
+        client
+            .accept_late_decision(&token(), run, &reference)
+            .await
+            .err()
+            .unwrap(),
+        client
+            .resolve_late_decision(&token(), run, &reference, &notice)
+            .await
+            .err()
+            .unwrap(),
+    ] {
+        assert!(error.is_outcome_unknown());
+    }
+    assert_eq!(server.count(), 4);
+}
+
 fn retry_scheduled() -> Value {
     json!({"runId":RUN,"status":"retry-scheduled"})
 }
@@ -1264,6 +1640,61 @@ async fn a_list_page_carries_the_cursor_and_filters_without_interpreting_the_cur
         seen[0].1,
         "/deployment/v1/runs?limit=1&cursor=cursor-before&state=attention&attention=true&proposal=0f8c2a51-6d3e-4b7a-9c10-2e5f7a8b9c0d&turn=official"
     );
+}
+
+#[tokio::test]
+async fn an_operator_can_page_through_unconfirmed_reminders_with_or_without_an_office() {
+    let mut closed = status();
+    closed["state"] = json!("finished");
+    closed["outcome"] = json!("applied");
+    let server = Server::new(json!({"runs":[closed],"nextCursor":"second"})).await;
+    let client = server.client();
+    let first = RunListQuery::new(1).with_unknown_reminders();
+    let page = client.list_page(&token(), &first).await.unwrap().value;
+    assert_eq!(page.runs[0].state, "finished");
+    let next = first.clone().with_cursor(page.next_cursor.unwrap());
+    server.answer(200, "application/json", r#"{"runs":[]}"#);
+    client.list_page(&token(), &next).await.unwrap();
+    client
+        .list_page(&token(), &first.with_office("permits"))
+        .await
+        .unwrap();
+    client
+        .list_page(&token(), &RunListQuery::new(1))
+        .await
+        .unwrap();
+    let seen = server.fixture.seen.lock().unwrap();
+    assert_eq!(seen.len(), 4);
+    assert_eq!(seen[0].1, "/deployment/v1/runs?limit=1&reminder=unknown");
+    assert_eq!(
+        seen[1].1,
+        "/deployment/v1/runs?limit=1&cursor=second&reminder=unknown"
+    );
+    assert_eq!(
+        seen[2].1,
+        "/deployment/v1/runs?limit=1&office=permits&reminder=unknown"
+    );
+    assert_eq!(seen[3].1, "/deployment/v1/runs?limit=1");
+}
+
+#[tokio::test]
+async fn office_filters_only_request_visible_open_handovers() {
+    let server = Server::new(json!({"runs":[]})).await;
+    let client = server.client();
+    let query = RunListQuery::new(1).with_office("permit-office");
+    client.list_page(&token(), &query).await.unwrap();
+    assert_eq!(
+        server.fixture.seen.lock().unwrap()[0].1,
+        "/deployment/v1/runs?limit=1&office=permit-office"
+    );
+    for office in ["", "all&limit=3", "a.b", &"a".repeat(65)] {
+        let query = RunListQuery::new(1).with_office(office);
+        assert!(matches!(
+            client.list_page(&token(), &query).await,
+            Err(CoordinatorClientError::InvalidRequest { .. })
+        ));
+    }
+    assert_eq!(server.count(), 1);
 }
 
 #[tokio::test]
@@ -2096,6 +2527,7 @@ fn recovery_deserialization_preserves_optional_operation_and_rejects_missing_blo
         json!({"retryAllowed": false, "reason": null}),
         json!({"retryAllowed": true, "reason": "not-recoverable"}),
         json!({"retryAllowed": false, "reason": "unknown-reason"}),
+        json!({"retryAllowed": true, "reason": null, "nextAction": "reconcile"}),
     ] {
         assert!(serde_json::from_value::<RecoveryStatus>(document).is_err());
     }
@@ -2156,11 +2588,19 @@ fn dto_contract_tracks_the_runtime_generated_schema() {
     event_problem["failedCheck"] = json!("sensitive-canary check");
     for (schema, value) in [
         (&schemas["RunStatus"], status()),
-        (&schemas["RunInspection"], inspection()),
+        (&schemas["RunInspection"], inspection_with_work()),
+        (
+            &schemas["RunInspection"]["properties"]["followUp"],
+            resolved_handover()["followUp"].clone(),
+        ),
+        (
+            &schemas["RunInspection"]["properties"]["reminders"]["items"],
+            inspection_with_work()["reminders"][0].clone(),
+        ),
         (&schemas["StepStatus"], held_step()),
         (
             &schemas["RunInspection"]["properties"]["recovery"],
-            inspection()["recovery"].clone(),
+            inspection_with_work()["recovery"].clone(),
         ),
         (
             &schemas["OperationIdentity"],
@@ -2300,6 +2740,80 @@ fn run_status_carries_the_current_step_label_and_accepts_a_server_without_it() {
     let mut run = status();
     run["stepLabel"] = json!(7);
     assert!(serde_json::from_value::<registry_coordinator_client::RunStatus>(run).is_err());
+}
+
+#[test]
+fn run_status_carries_the_responsible_office_and_accepts_a_server_without_it() {
+    for (member, expected) in [
+        (Some(json!("permits")), Some("permits")),
+        (Some(Value::Null), None),
+        (None, None),
+    ] {
+        let mut run = status();
+        run.as_object_mut().unwrap().remove("office");
+        if let Some(member) = member {
+            run["office"] = member;
+        }
+        let run: registry_coordinator_client::RunStatus = serde_json::from_value(run).unwrap();
+        assert_eq!(run.office.as_deref(), expected);
+        assert_eq!(
+            serde_json::to_value(&run).unwrap()["office"],
+            json!(expected)
+        );
+    }
+}
+
+#[test]
+fn a_closed_handover_says_whether_a_service_or_a_person_closed_it() {
+    use registry_coordinator_client::{ResolvedBy, RunInspection, RunStatus};
+    for (by, expected) in [
+        ("service", ResolvedBy::Service),
+        ("person", ResolvedBy::Person),
+    ] {
+        let mut data = resolved_handover();
+        data["followUp"]["resolvedBy"] = json!(by);
+        data["run"]["followUpResolvedBy"] = json!(by);
+        let read: RunInspection = serde_json::from_value(data.clone()).unwrap();
+        assert_eq!(read.run.follow_up_resolved_by, Some(expected));
+        assert_eq!(read.follow_up.as_ref().unwrap().resolved_by, Some(expected));
+        assert_eq!(serde_json::to_value(read).unwrap(), data);
+    }
+    // A server without the member, and work that is still open.
+    let mut data = resolved_handover();
+    data["followUp"]
+        .as_object_mut()
+        .unwrap()
+        .remove("resolvedBy");
+    let read: RunInspection = serde_json::from_value(data).unwrap();
+    assert_eq!(read.follow_up.unwrap().resolved_by, None);
+    let mut run = status();
+    run.as_object_mut().unwrap().remove("followUpResolvedBy");
+    let read: RunStatus = serde_json::from_value(run).unwrap();
+    assert_eq!(read.follow_up_resolved_by, None);
+    // Another word is not read as either.
+    let mut data = resolved_handover();
+    data["followUp"]["resolvedBy"] = json!("nobody");
+    assert!(serde_json::from_value::<RunInspection>(data).is_err());
+}
+
+#[test]
+fn run_status_carries_the_revision_finding_and_accepts_a_server_without_it() {
+    for (member, expected) in [
+        (
+            Some(json!("revision-before-request")),
+            Some("revision-before-request"),
+        ),
+        (Some(Value::Null), None),
+        (None, None),
+    ] {
+        let mut run = status();
+        run.as_object_mut().unwrap().remove("revisionFinding");
+        if let Some(member) = member {
+            run["revisionFinding"] = member;
+        }
+        let run: registry_coordinator_client::RunStatus = serde_json::from_value(run).unwrap();
+        assert_eq!(run.revision_finding.as_deref(), expected);
+    }
 }
 
 #[tokio::test]

@@ -8,8 +8,8 @@ use std::time::Duration;
 use coordinator_client_sdk::{
     BearerToken, CoordinatorClient as RustClient, CoordinatorClientConfig,
     CoordinatorClientError as RustClientError, CoordinatorComplete, CoordinatorProtocolFailure,
-    CoordinatorReason, ExpectedRetry, ProposalTurn, RunListQuery, RunListState, StartRunRequest,
-    Uuid,
+    CoordinatorReason, ExpectedRetry, OperatorReference, ProposalTurn, RunListQuery, RunListState,
+    StartRunRequest, Uuid,
 };
 use pyo3::{
     exceptions::{PyException, PyRuntimeError},
@@ -157,7 +157,7 @@ fn bearer(py: Python<'_>, value: &str) -> PyResult<BearerToken> {
 }
 
 /// Accept the UUID text forms supported by the runtime and the Rust client.
-fn run_id(py: Python<'_>, value: &str) -> PyResult<Uuid> {
+fn parse_run_id(py: Python<'_>, value: &str) -> PyResult<Uuid> {
     Uuid::parse_str(value)
         .map_err(|_| binding_error(py, "invalid-request", "the run identifier is invalid"))
 }
@@ -188,6 +188,32 @@ fn list_limit(py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<u32> {
         return Err(invalid_arguments(py));
     }
     value.extract::<u32>().map_err(|_| invalid_arguments(py))
+}
+
+/// A reminder visit as a Python integer. Only an `int` in the `u16` range
+/// reaches the client, which refuses one outside `1..=256`; a `bool` is not a
+/// count.
+fn reminder_visit(py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<u16> {
+    if value.is_instance_of::<PyBool>() {
+        return Err(invalid_arguments(py));
+    }
+    value.extract::<u16>().map_err(|_| invalid_arguments(py))
+}
+
+/// An office's reference in the operator reference syntax, refused before a
+/// request is sent when it is outside that syntax.
+fn reference(py: Python<'_>, value: &str) -> PyResult<OperatorReference> {
+    OperatorReference::parse(value).map_err(|_| invalid_arguments(py))
+}
+
+/// A list flag as a Python `bool`. Any other type, an `int` included, is
+/// refused before a request is sent.
+fn exact_bool(py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<bool> {
+    if value.is_instance_of::<PyBool>() {
+        value.extract::<bool>()
+    } else {
+        Err(invalid_arguments(py))
+    }
 }
 
 fn list_state(py: Python<'_>, value: &str) -> PyResult<RunListState> {
@@ -361,10 +387,10 @@ impl CoordinatorClient {
         &self,
         py: Python<'py>,
         token: &str,
-        run_id_value: &str,
+        run_id: &str,
     ) -> PyResult<Bound<'py, PyAny>> {
         let token = bearer(py, token)?;
-        let run = run_id(py, run_id_value)?;
+        let run = parse_run_id(py, run_id)?;
         complete(
             py,
             py.detach(|| self.runtime.block_on(self.inner.status(&token, run))),
@@ -375,10 +401,10 @@ impl CoordinatorClient {
         &self,
         py: Python<'py>,
         token: &str,
-        run_id_value: &str,
+        run_id: &str,
     ) -> PyResult<Bound<'py, PyAny>> {
         let token = bearer(py, token)?;
-        let run = run_id(py, run_id_value)?;
+        let run = parse_run_id(py, run_id)?;
         complete(
             py,
             py.detach(|| self.runtime.block_on(self.inner.inspect(&token, run))),
@@ -389,11 +415,11 @@ impl CoordinatorClient {
         &self,
         py: Python<'py>,
         token: &str,
-        run_id_value: &str,
+        run_id: &str,
         reason: &Bound<'_, PyAny>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let token = bearer(py, token)?;
-        let run = run_id(py, run_id_value)?;
+        let run = parse_run_id(py, run_id)?;
         let reason: CoordinatorReason = input(py, reason)?;
         complete(
             py,
@@ -404,7 +430,7 @@ impl CoordinatorClient {
         )
     }
 
-    #[pyo3(signature = (token, limit, cursor=None, state=None, attention=None, proposal=None, turn=None, outcome=None))]
+    #[pyo3(signature = (token, limit, cursor=None, state=None, attention=None, proposal=None, turn=None, outcome=None, office=None, unknown_reminders=None))]
     #[allow(clippy::too_many_arguments)]
     fn list<'py>(
         &self,
@@ -417,27 +443,26 @@ impl CoordinatorClient {
         proposal: Option<&str>,
         turn: Option<&str>,
         outcome: Option<&str>,
+        office: Option<&str>,
+        unknown_reminders: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let token = bearer(py, token)?;
         let limit = list_limit(py, limit)?;
         let mut query = RunListQuery::new(limit);
         query.cursor = cursor.map(str::to_owned);
         query.state = state.map(|value| list_state(py, value)).transpose()?;
-        query.attention = attention
-            .map(|value| {
-                if value.is_instance_of::<PyBool>() {
-                    value.extract::<bool>()
-                } else {
-                    Err(invalid_arguments(py))
-                }
-            })
-            .transpose()?;
+        query.attention = attention.map(|value| exact_bool(py, value)).transpose()?;
         query.proposal = proposal
             .map(|value| Uuid::parse_str(value).map_err(|_| invalid_arguments(py)))
             .transpose()?;
         query.turn = turn.map(|value| list_turn(py, value)).transpose()?;
-        // The client checks the outcome name before sending.
+        // The client checks outcome and office names before sending.
         query.outcome = outcome.map(str::to_owned);
+        query.office = office.map(str::to_owned);
+        query.unknown_reminders = unknown_reminders
+            .map(|value| exact_bool(py, value))
+            .transpose()?
+            .unwrap_or(false);
         complete(
             py,
             py.detach(|| self.runtime.block_on(self.inner.list_page(&token, &query))),
@@ -448,11 +473,11 @@ impl CoordinatorClient {
         &self,
         py: Python<'py>,
         token: &str,
-        run_id_value: &str,
+        run_id: &str,
         reason: &Bound<'_, PyAny>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let token = bearer(py, token)?;
-        let run = run_id(py, run_id_value)?;
+        let run = parse_run_id(py, run_id)?;
         let reason: CoordinatorReason = input(py, reason)?;
         complete(
             py,
@@ -467,12 +492,12 @@ impl CoordinatorClient {
         &self,
         py: Python<'py>,
         token: &str,
-        run_id_value: &str,
+        run_id: &str,
         reason: &Bound<'_, PyAny>,
         expected: &Bound<'_, PyAny>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let token = bearer(py, token)?;
-        let run = run_id(py, run_id_value)?;
+        let run = parse_run_id(py, run_id)?;
         let reason: CoordinatorReason = input(py, reason)?;
         let expected: ExpectedRetry = input(py, expected)?;
         complete(
@@ -488,17 +513,121 @@ impl CoordinatorClient {
         &self,
         py: Python<'py>,
         token: &str,
-        run_id_value: &str,
+        run_id: &str,
         reason: &Bound<'_, PyAny>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let token = bearer(py, token)?;
-        let run = run_id(py, run_id_value)?;
+        let run = parse_run_id(py, run_id)?;
         let reason: CoordinatorReason = input(py, reason)?;
         complete(
             py,
             py.detach(|| {
                 self.runtime
                     .block_on(self.inner.cancel(&token, run, &reason))
+            }),
+        )
+    }
+
+    fn reconcile_reminder<'py>(
+        &self,
+        py: Python<'py>,
+        token: &str,
+        run_id: &str,
+        step: &str,
+        visit: &Bound<'_, PyAny>,
+        reason: &Bound<'_, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let token = bearer(py, token)?;
+        let run = parse_run_id(py, run_id)?;
+        let visit = reminder_visit(py, visit)?;
+        let reason: CoordinatorReason = input(py, reason)?;
+        complete(
+            py,
+            py.detach(|| {
+                self.runtime.block_on(
+                    self.inner
+                        .reconcile_reminder(&token, run, step, visit, &reason),
+                )
+            }),
+        )
+    }
+
+    fn resolve_follow_up<'py>(
+        &self,
+        py: Python<'py>,
+        token: &str,
+        run_id: &str,
+        operator_reference: &str,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let token = bearer(py, token)?;
+        let run = parse_run_id(py, run_id)?;
+        let office = reference(py, operator_reference)?;
+        complete(
+            py,
+            py.detach(|| {
+                self.runtime
+                    .block_on(self.inner.resolve_follow_up(&token, run, &office))
+            }),
+        )
+    }
+
+    fn confirm_follow_up<'py>(
+        &self,
+        py: Python<'py>,
+        token: &str,
+        run_id: &str,
+        reason_code: &str,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let token = bearer(py, token)?;
+        let run = parse_run_id(py, run_id)?;
+        let reason = reason_code.parse().map_err(|_| invalid_arguments(py))?;
+        complete(
+            py,
+            py.detach(|| {
+                self.runtime
+                    .block_on(self.inner.confirm_follow_up(&token, run, reason))
+            }),
+        )
+    }
+
+    fn accept_late_decision<'py>(
+        &self,
+        py: Python<'py>,
+        token: &str,
+        run_id: &str,
+        operator_reference: &str,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let token = bearer(py, token)?;
+        let run = parse_run_id(py, run_id)?;
+        let office = reference(py, operator_reference)?;
+        complete(
+            py,
+            py.detach(|| {
+                self.runtime
+                    .block_on(self.inner.accept_late_decision(&token, run, &office))
+            }),
+        )
+    }
+
+    fn resolve_late_decision<'py>(
+        &self,
+        py: Python<'py>,
+        token: &str,
+        run_id: &str,
+        outcome_reference: &str,
+        notice_reference: &str,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let token = bearer(py, token)?;
+        let run = parse_run_id(py, run_id)?;
+        let outcome = reference(py, outcome_reference)?;
+        let notice = reference(py, notice_reference)?;
+        complete(
+            py,
+            py.detach(|| {
+                self.runtime.block_on(
+                    self.inner
+                        .resolve_late_decision(&token, run, &outcome, &notice),
+                )
             }),
         )
     }

@@ -948,6 +948,7 @@ export function stageMainPlan(root: string, dhis2Origin: string): string {
       'casework-staff': { actorKind: 'human', accessProfiles: { casework: ['staff'] } },
       'casework-requester': { actorKind: 'service', accessProfiles: { casework: ['requester'] } },
       'coordinator-starter': { actorKind: 'service', accessProfiles: { coordinator: ['starter-reader'] } },
+      'coordinator-operations': { actorKind: 'human', accessProfiles: { coordinator: ['operations'] } },
       'documents-custodian': { actorKind: 'service', accessProfiles: { documents: ['custodian-app'] } },
       'documents-citizen': { actorKind: 'human', accessProfiles: { documents: ['citizen'] } },
       'documents-staff': { actorKind: 'human', accessProfiles: { documents: ['staff'] } },
@@ -1011,6 +1012,11 @@ export function stageMainPlan(root: string, dhis2Origin: string): string {
         subject: 'starter-reader',
         client: 'starter-reader',
         roles: ['coordinator-starter'],
+      },
+      'coordinator-operator': {
+        subject: 'operator',
+        client: 'operations-console',
+        roles: ['coordinator-operations'],
       },
       custodian: {
         subject: staffSubject,

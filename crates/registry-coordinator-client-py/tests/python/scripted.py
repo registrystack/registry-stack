@@ -31,6 +31,9 @@ STATUS = {
     "restoreReviewRequired": False,
     "cancelRequested": False,
     "authoredCancelRequested": False,
+    "office": None,
+    "revisionFinding": None,
+    "followUpResolvedBy": None,
 }
 INSPECTION = {
     "run": STATUS,

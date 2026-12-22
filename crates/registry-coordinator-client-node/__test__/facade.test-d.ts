@@ -3,6 +3,9 @@ import {
   CoordinatorClientError,
   type CoordinatorOutcome,
   type ExpectedRetry,
+  type FollowUpStatus,
+  type ReminderState,
+  type ReminderStatus,
   type RetryScheduled,
   type RunInspection,
   type RunList,
@@ -11,6 +14,7 @@ import {
   type StepStatus,
   type WaitStatus,
   type WorkflowContract,
+  type WorkResolution,
 } from '../client'
 
 const client = new CoordinatorClient({
@@ -36,12 +40,51 @@ const reconciled: Promise<CoordinatorOutcome<RunInspection>> = client.reconcile(
   '0f8c2a51-6d3e-4b7a-9c10-2e5f7a8b9c0d',
   { reasonCode: 'response-lost', operatorReference: 'OPS-4821' },
 )
+const parentRunId = '0f8c2a51-6d3e-4b7a-9c10-2e5f7a8b9c0d'
+const confirmed: Promise<CoordinatorOutcome<RunInspection>> = client.reconcileReminder(
+  'token', parentRunId, 'await-review', 2, { reasonCode: 'response-lost' },
+)
+const resolved: Promise<CoordinatorOutcome<RunInspection>> = client.resolveFollowUp('token', parentRunId, 'OPS-1')
+const sourced: Promise<CoordinatorOutcome<RunInspection>> = client.confirmFollowUp('token', parentRunId, 'incident')
+// @ts-expect-error a reason that needs a reference cannot ask the source
+client.confirmFollowUp('token', parentRunId, 'other')
+const linked: Promise<CoordinatorOutcome<RunStatus>> = client.acceptLateDecision('token', parentRunId, 'OPS-2')
+const recorded: Promise<CoordinatorOutcome<RunInspection>> = client.resolveLateDecision('token', parentRunId, 'OPS-3', 'OPS-4')
+// @ts-expect-error the visit must be a number
+client.reconcileReminder('token', parentRunId, 'await-review', '2', { reasonCode: 'incident' })
+// @ts-expect-error both the outcome and notice references are required
+client.resolveLateDecision('token', parentRunId, 'OPS-3')
 const listed: Promise<CoordinatorOutcome<RunList>> = client.list('header.payload.signature', 20)
+const unconfirmed: Promise<CoordinatorOutcome<RunList>> = client.list(
+  'token', 20, { office: 'permits', unknownReminders: true },
+)
+// @ts-expect-error the unconfirmed reminder filter is a boolean
+client.list('token', 20, { unknownReminders: 'unknown' })
+const open: Promise<CoordinatorOutcome<RunList>> = client.list(
+  'header.payload.signature', 20, { office: 'permits' },
+)
+// @ts-expect-error an office filter is a single name
+client.list('token', 20, { office: ['permits'] })
+declare const inspection: RunInspection
+const handover: FollowUpStatus | undefined = inspection.followUp
+const resolution: WorkResolution | undefined = handover?.resolution
+const resolvedAt: string | null | undefined = handover?.resolvedAt
+const resolvedBy: 'service' | 'person' | undefined = handover?.resolvedBy
+const originalRequest: string | undefined = handover?.requestLink
+const continuation: string | undefined = handover?.continuation
+const noticeRequired: boolean | undefined = handover?.noticeRequired
+const unlinked: FollowUpStatus = {
+  office: 'permits', work: 'Check the review', resolution: 'source-confirmation-required',
+  recordedAt: '2026-10-10T02:00:00Z', resolvedAt: null,
+}
+const reminders: ReadonlyArray<ReminderStatus> | undefined = inspection.reminders
+const state: ReminderState | undefined = reminders?.[0]?.state
+void [open, resolution, resolvedAt, resolvedBy, originalRequest, continuation, noticeRequired, unlinked, state]
 const attention: Promise<CoordinatorOutcome<RunList>> = client.list(
-  'header.payload.signature', 20, 'opaque', 'attention', true,
+  'header.payload.signature', 20, { cursor: 'opaque', state: 'attention', attention: true },
 )
 const followed: Promise<CoordinatorOutcome<RunList>> = client.list(
-  'header.payload.signature', 20, null, null, null, '0f8c2a51-6d3e-4b7a-9c10-2e5f7a8b9c0d', 'official',
+  'header.payload.signature', 20, { proposal: '0f8c2a51-6d3e-4b7a-9c10-2e5f7a8b9c0d', turn: 'official' },
 )
 const retried: Promise<CoordinatorOutcome<RetryScheduled>> = client.retrySame(
   'header.payload.signature',
@@ -77,14 +120,17 @@ const turn: string | undefined = wait.lastObservation?.turn
 const submissionVersion: number | undefined = wait.lastObservation?.submissionVersion
 const requestLink: string | undefined = wait.requestLink
 const mutationUncertain: RetryBlockReason = 'mutation-uncertain'
-void [turn, submissionVersion, requestLink, mutationUncertain]
-declare const inspection: RunInspection
+const nextAction: 'reconcile' | undefined = inspection.recovery.nextAction
+const noAction: RunInspection['recovery'] = { retryAllowed: false, reason: mutationUncertain }
+// @ts-expect-error an uncertain linked write cannot be resubmitted
+const retry: RunInspection['recovery'] = { ...noAction, nextAction: 'retry-same' }
+void [turn, submissionVersion, requestLink, mutationUncertain, nextAction, noAction, retry]
 const retryAuthorized: boolean | undefined = inspection.recovery.retryAuthorized
 void retryAuthorized
 // @ts-expect-error a turn filter is one of party, official or nobody
-client.list('header.payload.signature', 20, null, null, null, null, 'someone')
+client.list('header.payload.signature', 20, { turn: 'someone' })
 // @ts-expect-error an outcome filter is a name, not a list of names
-client.list('header.payload.signature', 20, null, null, null, null, null, ['applied'])
+client.list('header.payload.signature', 20, { outcome: ['applied'] })
 
 declare const error: CoordinatorClientError
 if (error.kind === 'problem') {

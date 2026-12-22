@@ -45,8 +45,8 @@ impl CoordinatorClientError {
     }
     /// A failure after possible dispatch does not establish that the request
     /// had no effect. After `start`, retain the original identity, key and
-    /// input even if a subsequent retry is refused. After `retry_same` or
-    /// `cancel`, which the client never resends, read the run before asking again.
+    /// input even if a subsequent retry is refused. After a run control or
+    /// office action, inspect the original run before asking again.
     #[must_use]
     pub fn is_outcome_unknown(&self) -> bool {
         match self {
