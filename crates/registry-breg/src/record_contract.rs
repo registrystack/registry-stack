@@ -424,6 +424,38 @@ mod tests {
     }
 
     #[test]
+    fn another_tree_behind_a_boundary_changes_the_contract() {
+        let mut project = project();
+        let reference = |id: &str| {
+            json!({"id": id, "type": "reference", "target": "region",
+                "classification": "public"})
+        };
+        let region = &mut project["recordTypes"]["region"];
+        region["hierarchy"] = json!({"parent": "parent"});
+        let fields = region["fields"].as_array_mut().expect("region fields");
+        fields.extend([reference("parent"), reference("former-parent")]);
+        project["recordTypes"]["assignment"] = json!({
+            "primaryDataset": "main", "route": "assignments", "mutationMode": "mutable",
+            "membership": {"key": "region", "principal": "subject", "active": "active",
+                "profiles": ["clerk"]},
+            "fields": [
+                {"id": "region", "type": "reference", "target": "region", "required": true,
+                    "classification": "internal"},
+                {"id": "subject", "type": "string", "maximumLength": 40, "required": true,
+                    "classification": "internal"},
+                {"id": "active", "type": "boolean", "required": true,
+                    "classification": "internal"}
+            ]
+        });
+        project["recordTypes"]["site"]["fields"][3]["required"] = json!(true);
+        project["accessProfiles"]["clerk"]["permissions"]["records"][0]["rowBoundaries"] =
+            json!([{"within": "region", "fields": ["region"], "membership": "assignment"}]);
+        let before = contract(&project);
+        project["recordTypes"]["region"]["hierarchy"]["parent"] = json!("former-parent");
+        assert_ne!(contract(&project), before);
+    }
+
+    #[test]
     fn a_profile_without_a_grant_has_no_contract() {
         let project =
             parse_project_json(&serde_json::to_vec(&project()).expect("project serializes"))

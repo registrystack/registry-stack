@@ -126,6 +126,7 @@ fn boundary(registry: &CompiledRegistry, field: &str) -> CompiledMembershipBound
         valid_from_column: None,
         valid_until_column: None,
         within_hierarchy: None,
+        hierarchy_parent: None,
         closure_table: None,
         fields: Vec::new(),
     }

@@ -1616,7 +1616,9 @@ pub(crate) fn resolve_entry(
             )
         })
         .transpose()?;
-    let (within_hierarchy, closure_table, fields) = if let Some(hierarchy_id) = &entry.within {
+    let (within_hierarchy, hierarchy_parent, closure_table, fields) = if let Some(hierarchy_id) =
+        &entry.within
+    {
         let hierarchy_entity = entities.get(hierarchy_id).ok_or_else(|| {
             Diagnostic::error(
                 "breg.access.within-anchor-invalid",
@@ -1626,20 +1628,21 @@ pub(crate) fn resolve_entry(
                 ),
             )
         })?;
-        if hierarchy_entity.hierarchy.is_none() {
+        let Some(hierarchy) = &hierarchy_entity.hierarchy else {
             return Err(Diagnostic::error(
                 "breg.access.within-anchor-invalid",
                 location,
                 &format!("within target Record type {hierarchy_id} does not declare hierarchy"),
             ));
-        }
+        };
         (
             Some(hierarchy_id.clone()),
+            Some(hierarchy.parent.clone()),
             Some(crate::hierarchy::closure_table_name(hierarchy_id)),
             entry.fields.clone(),
         )
     } else {
-        (None, None, Vec::new())
+        (None, None, None, Vec::new())
     };
     Ok((
         CompiledMembershipBoundary {
@@ -1664,6 +1667,7 @@ pub(crate) fn resolve_entry(
             valid_from_column,
             valid_until_column,
             within_hierarchy: within_hierarchy.clone(),
+            hierarchy_parent,
             closure_table,
             fields: fields.clone(),
         },
