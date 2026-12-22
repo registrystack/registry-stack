@@ -10,6 +10,13 @@
   both. A workflow without it keeps its digest. With `resultOf`, a decision
   after the time limit or the `cutoff` of the wait still counts if it came
   before the withdrawal. Leave it out where the limit must be strict.
+- A procedure that sends a case back for correction can take its questions and
+  its review back too. The withdrawal needs `resultOf` and is reached only from
+  the time limit of its wait. A late "changes requested" that came before the
+  withdrawal starts another correction. After a withdrawal that came first, no
+  step can read the result of the wait, and a withdrawn review leaves the
+  correction. A second wait with `resultOf` stays refused there. Existing
+  workflows with a correction keep their digest and behaviour.
 - A lost reply to a review withdrawal no longer holds the run. This also
   applies to existing workflows. Coordinator sends the same withdrawal again
   with the same key, at most 15 minutes apart, until Casework confirms or the
