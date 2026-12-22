@@ -219,6 +219,13 @@ Then use the v0.61.0 tools for each service you run.
 [Pause callers, drain services and refresh backups](#upgrade-in-this-order).
 Stop the old Session process. The first v0.61.0 start signs everyone out and ends pending sign-ins.
 If you run BReg, activate it before starting its callers.
+Upgrade the Adapter job host and other BReg clients to v0.61.0 before you resume them.
+A v0.60.x Adapter job does not know the new 409 `mutation.proposal-required`, so it stops its pass with `adapter.job.breg-unavailable` instead of refusing that Record.
+If a client or test expects 400 `request.invalid` when a direct write needs a Proposal, change it to expect that 409.
+
+{/* Evidence: crates/registry-breg/src/problem.rs, mutation.proposal-required,
+    crates/registry-adapter-connectors/src/breg.rs, classify,
+    crates/registry-adapter-job/src/direct_breg.rs, fault_outcome. */}
 
 1. Keep the BReg runtime file on the original package through [plan and apply](../../breg-changes/#activate-the-successor).
    Pass the successor **package digest** from `bregctl package` as `--expected-digest` to both commands.

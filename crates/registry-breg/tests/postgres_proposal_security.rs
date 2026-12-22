@@ -6428,6 +6428,145 @@ async fn a_governed_direct_write_names_only_the_actions_its_caller_may_start() {
     fixture.finish().await;
 }
 
+/// `enrol` creates an organization and a target. Its start grant covers both
+/// Record types and reports only the organization. The write grant on `target`
+/// sits in another profile.
+fn hidden_effect_source() -> Value {
+    let boundary = json!([{"field":"jurisdiction","claim":"jurisdiction","operator":"equals"}]);
+    let mut source = source(false);
+    source["recordTypes"]["target"]["mutationPolicy"] = json!({"create":"proposal-required"});
+    let mut enrol = source["actions"]["correct-name"].clone();
+    enrol.as_object_mut().unwrap().remove("commitGuards");
+    enrol["execution"]["proposal"]["reviewContext"] =
+        json!({"id":"review-enrolment","fields":{"proposedName":{"type":"input","input":"value"}}});
+    enrol["inputs"].as_array_mut().unwrap().remove(0);
+    enrol["plan"]["effects"] = json!([
+        {"id":"unit","target":{"recordType":"organization"},"operation":"create",
+            "set":{"name":{"fromInput":"value"}}},
+        {"id":"member","target":{"recordType":"target"},"operation":"create",
+            "set":{"name":{"fromInput":"value"},"jurisdiction":{"value":"zone-a"},
+                "organization":{"fromEffect":"unit"}}}]);
+    source["actions"] = json!({"enrol":enrol});
+    source["accessProfiles"] = json!({
+        "starter":{"default":true,"principalClaim":"registry_principal",
+            "requiredScopes":["proposal:enrol"],
+            "requiredPurposes":["registry-administration"],"permissions":{
+                "actions":[{"action":"enrol","operations":["start"],"results":["unit"],"targets":[
+                    {"recordType":"organization","rowBoundaries":"unrestricted"},
+                    {"recordType":"target","rowBoundaries":boundary}]}]}},
+        "writer":{"principalClaim":"registry_principal","requiredScopes":["target:write"],
+            "requiredPurposes":["registry-administration"],"permissions":{
+                "records":[{"recordType":"target","operations":["create"],
+                    "readableFields":["name"],"writableFields":["name","jurisdiction","organization"],
+                    "rowBoundaries":boundary},
+                    {"recordType":"organization","operations":["get"],"readableFields":[],
+                        "rowBoundaries":"unrestricted"}]}}});
+    source
+}
+
+/// The refusal goes by what an Action changes. A start grant's `results` limit
+/// what a start reports, so the metadata can omit an effect that the refusal
+/// implies. That is accepted: the caller holds the write grant, and the
+/// compiler refuses a start grant that does not cover the Record type.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_governed_direct_write_names_an_action_whose_result_projection_omits_the_effect() {
+    let caller = |scopes: &[&str]| {
+        VerifiedRequestClaims::authenticated(
+            "registry_principal",
+            "enroller",
+            scopes.iter().map(|scope| (*scope).to_owned()).collect(),
+            Some("registry-administration".into()),
+            BTreeMap::from([(
+                "jurisdiction".into(),
+                VerifiedClaimValue::direct_string("zone-a").unwrap(),
+            )]),
+        )
+        .unwrap()
+    };
+    let fixture = client_http::ClientFixture::start(
+        compile(hidden_effect_source()),
+        caller(&["proposal:enrol", "target:write"]),
+    )
+    .await;
+    let writer = fixture.client_for(caller(&["target:write"])).await;
+    let write = json!({"data":{"name":"direct-write-canary","jurisdiction":"zone-a",
+        "organization":uuid::Uuid::new_v4()}});
+    let before = governed_write_counts(&fixture).await;
+
+    let (status, metadata, _) = send(
+        &fixture.http,
+        Method::GET,
+        "/v1/registry",
+        Value::Null,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{metadata}");
+    let actions = metadata["actions"].as_array().unwrap();
+    assert_eq!(actions.len(), 1, "{metadata}");
+    assert_eq!(actions[0]["id"], "enrol");
+    assert_eq!(
+        actions[0]["resultEffects"],
+        json!([{"effect":"unit","recordType":"organization","operation":"create"}])
+    );
+
+    // The write runs under `writer`, and `enrol` starts under `starter`.
+    for (http, expected) in [(&fixture.http, json!(["enrol"])), (&writer, json!([]))] {
+        let (status, problem, _) = send(
+            http,
+            Method::POST,
+            "/v1/records/targets?accessProfile=writer",
+            write.clone(),
+            Some("hidden-effect-create"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{problem}");
+        assert_eq!(problem["code"], "mutation.proposal-required");
+        assert_eq!(problem["actions"], expected);
+    }
+    assert_eq!(governed_write_counts(&fixture).await, before);
+
+    let (status, refused, _) = send(
+        &fixture.http,
+        Method::POST,
+        "/v1/actions/enrol/proposals?accessProfile=writer",
+        json!({"input":{"value":"Proposed"}}),
+        Some("hidden-effect-start-as-writer"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
+    let (status, draft, _) = send(
+        &fixture.http,
+        Method::POST,
+        "/v1/actions/enrol/proposals?accessProfile=starter",
+        json!({"input":{"value":"Proposed"}}),
+        Some("hidden-effect-start"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{draft}");
+    fixture.finish().await;
+
+    let mut uncovered = hidden_effect_source();
+    uncovered["accessProfiles"]["starter"]["permissions"]["actions"][0]["targets"]
+        .as_array_mut()
+        .unwrap()
+        .pop();
+    let failure = compile_project(
+        &parse_project_json(&serde_json::to_vec(&uncovered).unwrap()).unwrap(),
+        &[],
+        CompileProfile::Authoring,
+    )
+    .expect_err("a start grant covers every Record type its Action changes");
+    assert!(failure
+        .diagnostics()
+        .iter()
+        .any(|diagnostic| diagnostic.code == "breg.action.permission-targets-incomplete"));
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_governed_direct_write_refusal_does_not_reveal_whether_the_record_exists() {
     let fixture =

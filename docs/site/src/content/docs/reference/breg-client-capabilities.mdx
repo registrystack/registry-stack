@@ -248,6 +248,7 @@ Unset attributes are absent in Node.js and `None` in Python.
 
 Classify unfamiliar Problems by HTTP status (`4xx` is a refusal, `5xx` after a write may have committed, so follow [same-key recovery](../client-api/#unknown-outcomes-and-the-same-key-retry)).
 Read unfamiliar identifiers from `code` and `problemType` / `problem_type` (`problem_code_str()` and `problem_type()` in Rust), because default error formatting omits them.
+The clients do not carry the `actions` list of `mutation.proposal-required`. Read `GET /v1/registry` for the Actions the caller may start.
 See the [BReg API reference](../breg-api/#problem-documents) for all registered Problem codes.
 
 {/* Evidence: hand-written table; client-capabilities.json carries no error kinds.
