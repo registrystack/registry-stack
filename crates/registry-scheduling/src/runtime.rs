@@ -273,14 +273,17 @@ pub async fn serve_from_path(
     // to account.
     let (audit_hasher, audit) = open_audit(&config, &secrets, None).await?;
 
-    // Prove that every retained event can still use the exact destination
-    // binding captured for it. A deployment may retain extra explicit
-    // bindings while old deliveries drain.
+    // Name every retained event whose captured recipient this deployment
+    // does not have. The worker holds those back and sends the others, so
+    // they do not refuse startup.
     let hook_delivery = hooks.delivery_service(store.clone(), audit.clone());
-    hook_delivery
-        .verify_retained_bindings()
+    for blocked in hook_delivery
+        .blocked_destinations()
         .await
-        .map_err(|_| RuntimeError::HookDelivery)?;
+        .map_err(|_| RuntimeError::HookDelivery)?
+    {
+        blocked.warn();
+    }
 
     let sources = config.issuer_sources(&secrets).await?;
     let authenticator = Arc::new(
@@ -521,7 +524,7 @@ pub enum RuntimeError {
     TaskGrantStatus,
     #[error(transparent)]
     HookActivation(#[from] HookActivationError),
-    #[error("the Scheduling retained hook delivery bindings are unavailable")]
+    #[error("the Scheduling retained hook deliveries could not be read, or one of them names a handler Scheduling does not run")]
     HookDelivery,
     #[error("a Scheduling background worker stopped")]
     WorkerStopped,

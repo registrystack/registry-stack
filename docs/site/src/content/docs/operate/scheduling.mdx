@@ -244,6 +244,18 @@ To recompute a window's allocation, advance its `revision` and order overlapping
     crates/registry-scheduling/src/store.rs, replace_facts_in_transaction, replace_window_resource_claims, StoreError::WindowRevision;
     crates/registry-scheduling/tests/postgres_commitments/multi_window.rs, mixed_reapply_retains_unchanged_allocation_and_orders_revised_windows. */}
 
+### Change a hook destination
+
+A captured hook event is only ever sent to the recipient it was captured for. If you change a destination's URL, key reference, transport or ranges under the same ID, or remove it, events already captured for it are blocked. They stay pending, spend no attempt and are sent nowhere. Other events continue, and `apply` and startup are not refused.
+
+Run `plan` first. It reports `"retainedHookBindings": "blocked"` and lists each group in `blockedHookDeliveries` with its reason, destination, hook and counts. `apply` returns the same list, and startup logs it as `hooks.delivery.retained_blocked`.
+To deliver those events, bind the new recipient under a new ID and keep the old entry until its deliveries finish. If you already changed it, restore the old entry and restart. Otherwise the events expire after `retention.hookPayloadRetentionDays`.
+
+{/* Evidence: crates/registry-schedulingctl/src/activation.rs, blocked_json;
+    crates/registry-platform-hooks/src/delivery/binding.rs, BlockedDeliveries;
+    crates/registry-schedulingctl/tests/activation_postgres.rs,
+    activation_reports_retained_hook_deliveries_a_changed_destination_blocks. */}
+
 ### Publish resource availability and absences
 
 Pool members may carry dated `availability` with `openings` and `closures` (up to 256 half-open RFC 3339 `{start, end}` intervals per list, each positive and at most 3,650 days, with local calendars resolved at source).
