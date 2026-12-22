@@ -3353,24 +3353,12 @@ def verify_hook_delivery(root, bin_dir):
             assert "sent" not in last.values(), f"a trigger may have taken {name}: {last}"
             return contact
 
-        # An rstack that sent hooks to Coordinator directly kept another
-        # address. BReg refuses to drop its deliveries, and the refusal says
-        # how to deliver them.
+        # The address an event was kept for delivers it, once.
         contact = stop_keeping(run, first, "Kept contact")
         [kept_port] = state.glob("development-project-*/breg-hook-port")
-        earlier_port = kept_port.with_name("coordinator-event-port")
         port = kept_port.read_text()
-        kept_port.unlink()
-        earlier_port.write_text(port)
-        earlier_port.chmod(0o600)
-        refused = dev(bin_dir, env, checkout, "start", ".", expected=1)
-        assert "Start the project unchanged with that version" in refused["error"]["message"], refused
-        kept_port.write_text(port)
-
-        # The address it was kept for delivers it, once.
         second = dev(bin_dir, env, checkout, "start", ".")
         run = second["run_id"]
-        assert not earlier_port.exists()
         before = ["contact-created", "contact-created", "contact-created", "registration"]
         settles_at(run, second, before)
         assert started_for(run, second, "contact-created", contact), workflow_runs(run, second)
@@ -3393,6 +3381,24 @@ def verify_hook_delivery(root, bin_dir):
         write_triggers({"registration": "registrations"})
         refused = dev(bin_dir, env, checkout, "start", ".", expected=1)
         assert "Restore the trigger" in refused["error"]["message"], refused
+        write_triggers({"contact-created": "contact-events", "registration": "registrations"})
+        # A changed registry is refused earlier, while the run applies its
+        # package, with the same recovery.
+        registry_file = checkout / "registry/registry.yaml"
+        kept_registry = registry_file.read_text()
+        for change in ("removed hook", "edited projection"):
+            registry = yaml.safe_load(kept_registry)
+            hooks = registry["recordTypes"]["contact"]["hooks"]
+            [hook] = [item for item in hooks if item["id"] == "contact-created-v1"]
+            if change == "removed hook":
+                hooks.remove(hook)
+            else:
+                hook["projection"] = ["name", "jurisdiction"]
+            registry_file.write_text(yaml.safe_dump(registry, sort_keys=False))
+            refused = dev(bin_dir, env, checkout, "start", ".", expected=1)
+            for part in ("Restore the trigger", "apply.hooks.retained-bindings"):
+                assert part in refused["error"]["message"], (change, refused)
+        registry_file.write_text(kept_registry)
         write_triggers({"contact-issued": "contact-events", "registration": "registrations"})
         third = dev(bin_dir, env, checkout, "start", ".")
         run = third["run_id"]

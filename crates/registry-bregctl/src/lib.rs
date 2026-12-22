@@ -9031,6 +9031,13 @@ fn lifecycle_failure(command: &'static str, error: ApplyLifecycleError) -> Failu
                     SuggestedAction::DrainLocalHooks,
                 );
             }
+            registry_breg::migration::MigrationError::RetainedHookBindings => (
+                "apply.hooks.retained-bindings",
+                "hooks",
+                "retained hook deliveries require a hook or destination binding that this package or its runtime configuration changes or removes. Nothing was changed. Keep the hook and its destinations.hooks entry as they are until the active package delivers the events, or settle them with `bregctl hook list`, `bregctl hook replay` and `bregctl hook discard` and the active package's runtime configuration, then run the same command again",
+                DiagnosticArtifact::PackageActivation,
+                SuggestedAction::VerifyHookOperation,
+            ),
             registry_breg::migration::MigrationError::ConflictingImportRuns => (
                 "apply.ingestion-runs.conflict",
                 "ingestionRun",
@@ -23736,6 +23743,34 @@ fn plan_and_apply_report_retained_local_hooks_without_reconciliation() {
         assert!(diagnostic.message.contains("at least 100"));
         assert!(diagnostic.message.contains("record.case.created"));
         assert!(diagnostic.message.contains("no pinned target"));
+        assert!(!diagnostic.message.contains("reconcil"));
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn plan_and_apply_name_retained_hook_bindings_without_reconciliation() {
+    for command in ["plan", "apply"] {
+        let report = lifecycle_failure(
+            command,
+            ApplyLifecycleError::Apply(
+                registry_breg::migration::MigrationError::RetainedHookBindings,
+            ),
+        );
+        let diagnostic = &report.diagnostics[0];
+        assert_eq!(diagnostic.code, "apply.hooks.retained-bindings");
+        assert_eq!(diagnostic.path, "hooks");
+        assert_eq!(
+            diagnostic.suggested_action,
+            SuggestedAction::VerifyHookOperation
+        );
+        for detail in ["Nothing was changed", "hook replay", "hook discard"] {
+            assert!(
+                diagnostic.message.contains(detail),
+                "{}",
+                diagnostic.message
+            );
+        }
         assert!(!diagnostic.message.contains("reconcil"));
     }
 }

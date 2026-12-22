@@ -496,6 +496,9 @@ pub enum PostgresKernelError {
     /// Local work must finish under its capturing activation before go-live.
     #[error("retained local hook deliveries prevent activation")]
     RetainedLocalHooks(RetainedLocalHookDeliveries),
+    /// A retained delivery needs a destination binding the successor drops.
+    #[error("retained hook deliveries require destination bindings the activation drops")]
+    RetainedHookBindings,
     /// More than one retained run occupies the same import authority. The
     /// creators must recover that legacy state before activation can begin.
     #[error("multiple non-terminal import runs share one import authority")]

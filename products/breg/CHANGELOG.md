@@ -45,6 +45,12 @@
   BReg: an earlier Casework refuses a review request that names changed
   inputs or the compared submission.
 
+- `bregctl plan` and `bregctl apply` report `apply.hooks.retained-bindings`
+  when a package or its runtime configuration changes or removes a hook or
+  destination that retained deliveries still need. Before, they reported
+  `apply.migration.failed`. BReg refuses the same packages as before, and
+  nothing is changed.
+
 - Set `execution.proposal.allocateIdentifiers: apply` to issue generated
   identifiers when a Proposal creates its Records. The default remains
   `submit`. Changing the timing requires resubmission and any required

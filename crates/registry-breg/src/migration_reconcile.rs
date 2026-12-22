@@ -279,6 +279,7 @@ impl From<PostgresKernelError> for ReconcileError {
             | PostgresKernelError::RegistryUnavailable
             | PostgresKernelError::HistoryCoverageIncomplete
             | PostgresKernelError::RetainedLocalHooks(_)
+            | PostgresKernelError::RetainedHookBindings
             | PostgresKernelError::ConflictingImportRuns => Self::Unavailable,
         }
     }
@@ -304,6 +305,7 @@ impl From<MigrationError> for ReconcileError {
             | MigrationError::DatabaseMismatch
             | MigrationError::HistoryCoverage
             | MigrationError::RetainedLocalHooks(_)
+            | MigrationError::RetainedHookBindings
             | MigrationError::ReviewInitiatorUpgrade
             | MigrationError::ConflictingImportRuns
             | MigrationError::DatabaseUnavailable

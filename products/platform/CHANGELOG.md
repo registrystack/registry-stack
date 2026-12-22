@@ -13,7 +13,8 @@
   up to a year, also after you remove the key.
 - `rstack dev` starts Coordinator workflows from the BReg hooks of the same
   project, and keeps undelivered events over a restart. It refuses to start
-  while BReg keeps an event for a trigger the project no longer has.
+  while BReg keeps an event for a trigger or hook that you removed or changed,
+  and the refusal says how to settle the event.
 - Set `directBrowserAccess: false` on a Registry Session module to keep
   product calls behind a declared `asCaller` function. The module's sign-in
   restrictions and the product's permissions still apply. Existing

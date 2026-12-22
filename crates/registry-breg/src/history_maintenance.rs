@@ -79,6 +79,7 @@ impl From<PostgresKernelError> for HistoryMaintenanceError {
             | PostgresKernelError::RegistryUnavailable
             | PostgresKernelError::HistoryCoverageIncomplete
             | PostgresKernelError::RetainedLocalHooks(_)
+            | PostgresKernelError::RetainedHookBindings
             | PostgresKernelError::ConflictingImportRuns => Self::Unavailable,
             PostgresKernelError::MigrationLockHeld => Self::MigrationLockHeld,
         }
