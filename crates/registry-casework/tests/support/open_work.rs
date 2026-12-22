@@ -808,6 +808,36 @@ async fn a_cancelled_result_waits_for_the_producers_old_identity() {
     .await;
 }
 
+/// Wait until `count` sessions of the store wait for a row. A cancel first
+/// takes the migration lock of the whole database, which another test can hold,
+/// and a session waiting for that one is not in the queue yet.
+async fn wait_for_lock_waiters(
+    observer: &tokio_postgres::Client,
+    application_name: &str,
+    count: i64,
+) {
+    tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        loop {
+            let waiting: i64 = observer
+                .query_one(
+                    "SELECT count(*) FROM pg_stat_activity
+                      WHERE application_name=$1 AND wait_event_type='Lock'
+                        AND wait_event IN ('transactionid','tuple')",
+                    &[&application_name],
+                )
+                .await
+                .unwrap()
+                .get(0);
+            if waiting >= count {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{count} sessions wait for the review"));
+}
+
 /// A review that stops being blocked while the cancel waits is not cancelled.
 #[tokio::test]
 async fn an_operator_cancel_decides_on_the_review_as_it_is_once_locked() {
@@ -842,25 +872,7 @@ async fn an_operator_cancel_decides_on_the_review_as_it_is_once_locked() {
             .await
     });
     let observer = connect_review_test_database(&review_test_database_url()).await;
-    tokio::time::timeout(std::time::Duration::from_secs(20), async {
-        loop {
-            let waiting: bool = observer
-                .query_one(
-                    "SELECT EXISTS(SELECT 1 FROM pg_stat_activity
-                      WHERE application_name=$1 AND wait_event_type='Lock')",
-                    &[&fixture.application_name],
-                )
-                .await
-                .unwrap()
-                .get(0);
-            if waiting {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .expect("the cancel waits for the review");
+    wait_for_lock_waiters(&observer, &fixture.application_name, 1).await;
     transaction.commit().await.unwrap();
     assert!(matches!(
         cancel.await.unwrap(),
@@ -871,6 +883,112 @@ async fn an_operator_cancel_decides_on_the_review_as_it_is_once_locked() {
         count_for_request(&fixture, "casework_review_results", request_id).await,
         0
     );
+}
+
+/// An operator's cancel and a reviewer's decision that both wait for one
+/// review end it once, whichever comes first. A process that still serves the
+/// earlier configuration takes the decision, because the active one refuses it.
+#[tokio::test]
+async fn an_operator_cancel_and_a_decision_settle_a_review_once() {
+    for decision_first in [true, false] {
+        let mut fixture = fixture().await;
+        serve_intake(&fixture).await;
+        let serving = service(&fixture, &intake_project("1"));
+        let request_id = open(&fixture, &serving, "cancel-or-decide").await;
+        let task = task_id(&fixture, request_id, 0).await;
+        serving
+            .claim_review_task(&fixture.reviewer_a, task, None, "", 1, "claim")
+            .await
+            .unwrap();
+        let without = project("1");
+        let package_digest = digest('d');
+        apply(&fixture, &candidate(&without, &package_digest), 1)
+            .await
+            .unwrap();
+
+        let store = fixture.store.clone();
+        let cancel = async move {
+            store
+                .cancel_blocked_review(&candidate(&without, &package_digest), request_id, "OPS-1")
+                .await
+        };
+        let reviewer = fixture.reviewer_a.clone();
+        let decide = async move {
+            serving
+                .decide_review_task(
+                    &reviewer,
+                    task,
+                    ReviewTaskDecisionRequest {
+                        decision: DecisionKind::Reject {
+                            outcome: "incorrect".into(),
+                            public_reason: Some("The record could not be matched.".into()),
+                            reason: Some("private reason".into()),
+                            result: Some(json!({"correction": "bounded correction"})),
+                        },
+                    },
+                    None,
+                    "",
+                    2,
+                    "decide",
+                )
+                .await
+        };
+
+        // Row locks are granted in the order they were asked for, so the two
+        // queue behind this one in the order under test.
+        let observer = connect_review_test_database(&review_test_database_url()).await;
+        let transaction = fixture.database.transaction().await.unwrap();
+        transaction
+            .execute(
+                "SELECT 1 FROM casework_review_requests WHERE request_id=$1 FOR UPDATE",
+                &[&request_id],
+            )
+            .await
+            .unwrap();
+        let (cancel, decide) = if decision_first {
+            let decide = tokio::spawn(decide);
+            wait_for_lock_waiters(&observer, &fixture.application_name, 1).await;
+            (tokio::spawn(cancel), decide)
+        } else {
+            let cancel = tokio::spawn(cancel);
+            wait_for_lock_waiters(&observer, &fixture.application_name, 1).await;
+            (cancel, tokio::spawn(decide))
+        };
+        wait_for_lock_waiters(&observer, &fixture.application_name, 2).await;
+        transaction.commit().await.unwrap();
+
+        let cancelled = cancel.await.unwrap();
+        let decided = decide.await.unwrap();
+        let (status, decisions) = if decision_first {
+            decided.expect("the decision came first");
+            assert!(
+                matches!(cancelled, Err(CancelBlockedReviewError::Settled)),
+                "{cancelled:?}"
+            );
+            (ReviewResultStatus::Rejected, 1)
+        } else {
+            cancelled.expect("the cancel came first");
+            assert!(
+                matches!(decided, Err(ReviewRuntimeError::NotFound)),
+                "{decided:?}"
+            );
+            (ReviewResultStatus::Cancelled, 0)
+        };
+        let ReviewResultRead::Available(result) = fixture
+            .service_v1
+            .review_result(&fixture.producer, request_id)
+            .await
+            .expect("result")
+        else {
+            panic!("the result is available");
+        };
+        assert_eq!(result.status, status);
+        assert_terminal_atomic(&fixture, request_id, 1).await;
+        assert_eq!(
+            count_for_request(&fixture, "casework_review_decisions", request_id).await,
+            decisions
+        );
+    }
 }
 
 /// Reviews with the same reasons can come from separate groups of the count,
