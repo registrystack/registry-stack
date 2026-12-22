@@ -3049,6 +3049,279 @@ journeys:
         remove_project_volume(project, state)
 
 
+EVENT_NOTICES = """\
+apiVersion: id.registrystack.org/formats/coordinator/project/v1
+kind: CoordinatorProject
+project:
+  id: notices
+  version: '1'
+types:
+  notice:
+    type: object
+    additionalProperties: false
+    required: [trigger, event]
+    properties:
+      trigger: {type: string, maxLength: 64}
+      event: {type: string, format: uuid}
+workflow:
+  input:
+    typeRef: notice
+  deadlineSeconds: 3600
+  start: noted
+  steps:
+    noted:
+      type: finish
+      outcome: noted
+      output:
+        type: input
+  outcomes:
+    noted:
+      typeRef: notice
+"""
+
+EVENT_RUNTIME = """\
+apiVersion: id.registrystack.org/formats/coordinator/runtime/v1
+kind: CoordinatorRuntimeConfig
+secretProviders:
+  file:
+    root: /run/registry-coordinator/secrets
+database:
+  runtimeUrlRef: secret:file/runtime-url
+  migrationUrlRef: secret:file/migration-url
+namespace: coordinator_notices
+connections:
+  registry:
+    type: breg
+    baseUrl: http://127.0.0.1:8100
+    profile: notice-reader
+    authorization:
+      tokenEndpoint: http://127.0.0.1:8090/token
+      clientAssertionAudience: http://127.0.0.1:8090
+      clientId: notice-reader
+      signingKeyRef: secret:file/client-key
+      resource: urn:example:local-directory
+      scopes: [contacts:read]
+deployment:
+  databaseId: notices
+  runtimeRole: coordinator_runtime
+  operatorProfiles: []
+  recoveryProfiles: []
+  workflows:
+    notices:
+      package:
+        root: /opt/registry-coordinator/package
+        expectedDigest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+      startingProfiles: []
+      operatorProfiles: [run-operator]
+      recoveryProfiles: []
+  listener:
+    bind: 127.0.0.1:8108
+    tlsTermination: operator-controlled-upstream
+  authentication:
+    issuers:
+      main:
+        issuer: https://identity.directory.example.test
+        audience: urn:example:notices
+        allowedClients: from-access-profiles
+    accessProfiles:
+      run-operator:
+        actsAs: operator
+        requesterClients: [run-operator]
+        subjects: [synthetic-run-operator]
+        requiredScopes: [coordinator:operate]
+  auditFile: /var/lib/registry-coordinator/audit.jsonl
+  auditKeyRef: secret:file/audit-key
+  activeStateKey: 1
+  stateKeys:
+    "1":
+      keyRef: secret:file/state-key-1
+  admissionKeyRef: secret:file/admission-key
+"""
+
+
+def hook_delivery_project(root, bin_dir, env):
+    """A registry whose hooks feed a Coordinator that names no `eventSources`."""
+    checkout = root / "hook-delivery"
+    shutil.copytree(MINIMAL, checkout / "registry")
+    registry_file = checkout / "registry/registry.yaml"
+    registry = yaml.safe_load(registry_file.read_text())
+    url = lambda destination: {"type": "url", "destinationId": destination}
+    registry["recordTypes"]["contact"]["hooks"] = [
+        {"id": f"contact-{trigger}-v1", "phase": "after", "trigger": trigger,
+         "projection": ["name"], "handler": url(destination)}
+        for trigger, destination in (("created", "contact-events"), ("patched", "contact-changes"))
+    ]
+    registry["actions"]["register-contact"]["execution"]["proposal"]["hooks"] = [
+        {"id": "registration-submitted", "transitions": ["submitted"], "handler": url("registrations")},
+    ]
+    registry_file.write_text(yaml.safe_dump(registry, sort_keys=False))
+
+    notices = checkout / "notices"
+    notices.mkdir()
+    (notices / "runtime.yaml").write_text(EVENT_RUNTIME)
+    for name in ("dev.yaml", "service.yaml", "dev-journeys.yaml"):
+        shutil.move(checkout / "registry" / name, checkout / name)
+    # The plan's journey only reads, so every event comes from this test.
+    journeys = yaml.safe_load((checkout / "dev-journeys.yaml").read_text())
+    journeys["journeys"] = [{"id": "list-contacts", "steps": [{
+        "id": "list", "product": "breg", "as": "editor", "method": "GET",
+        "path": "/v1/records/contacts", "expect": {"status": 200},
+    }]}]
+    (checkout / "dev-journeys.yaml").write_text(yaml.safe_dump(journeys, sort_keys=False))
+    plan = yaml.safe_load((checkout / "dev.yaml").read_text())
+    plan["audiences"]["coordinator"] = "urn:example:notices"
+    plan["people"]["operator"] = {
+        "subject": "synthetic-run-operator", "client": "run-operator", "roles": ["run-operator"],
+    }
+    (checkout / "dev.yaml").write_text(yaml.safe_dump(plan, sort_keys=False))
+    service = yaml.safe_load((checkout / "service.yaml").read_text())
+    service["products"] = {
+        "breg": {"projects": {"breg": {"path": "registry"}}},
+        "coordinator": {"projects": {"coordinator": {"path": "notices"}}},
+    }
+    service["roles"]["run-operator"] = {
+        "actorKind": "service", "accessProfiles": {"coordinator": ["run-operator"]},
+    }
+    (checkout / "service.yaml").write_text(yaml.safe_dump(service, sort_keys=False))
+
+    deliveries = json.loads(checked(
+        bin_dir / "bregctl", "--format", "json", "explain", "events", checkout / "registry", env=env,
+    ))["explanation"]["deliveries"]
+    schemas = {item["destinationId"]: item["dataSchema"] for item in deliveries}
+    events = {"contact-events": "contact-created-v1", "registrations": "proposal.submitted"}
+
+    def write_triggers(triggers):
+        workflow = yaml.safe_load(EVENT_NOTICES)
+        workflow["workflow"]["eventTriggers"] = {
+            trigger: {
+                "source": "registry",
+                "eventType": events[destination],
+                "dataSchema": schemas[destination],
+                "event": {"type": "object", "required": ["id"],
+                          "properties": {"id": {"type": "string", "format": "uuid"}}},
+                "input": {"type": "fields", "fields": {
+                    "trigger": {"type": "literal", "value": trigger},
+                    "event": {"type": "input", "path": "/id"},
+                }},
+            }
+            for trigger, destination in triggers.items()
+        }
+        (notices / "workflow.yaml").write_text(yaml.safe_dump(workflow, sort_keys=False))
+
+    return checkout, write_triggers
+
+
+def verify_hook_delivery(root, bin_dir):
+    """A committed Record write and a Proposal transition each start one
+    Coordinator run, and a delivery kept over a restart still does after its
+    trigger is renamed."""
+    state = root / "hook-delivery-runs"
+    env = {key: value for key, value in os.environ.items() if key not in {
+        "REGISTRY_STACK_POSTURE", "RSTACK_DEV_DATABASE_URL", "RSTACK_DEV_DATABASE_CA",
+    }}
+    env.update({
+        "RSTACK_DEV_STATE_DIR": str(state),
+        "RSTACK_BREGCTL_BIN": str(bin_dir / "bregctl"),
+        "RSTACK_BREG_BIN": str(bin_dir / "breg"),
+        "RSTACK_COORDINATORCTL_BIN": str(bin_dir / "coordinatorctl"),
+        "RSTACK_COORDINATOR_BIN": str(bin_dir / "coordinator"),
+    })
+    checkout, write_triggers = hook_delivery_project(root, bin_dir, env)
+    operators = {}
+
+    def noted(run, report):
+        """The trigger of every workflow run Coordinator holds, oldest first."""
+        if run not in operators:
+            operators[run] = credential(bin_dir, env, checkout, run, "operator")
+        status, body = get_body(report["products"]["coordinator"] + "/v1/runs?limit=100", operators[run])
+        assert status == 200, body
+        runs = json.loads(body)["runs"]
+        assert all(item["workflow"] == "notices" for item in runs), runs
+        assert len({item["output"]["event"] for item in runs if item["output"]}) == sum(
+            1 for item in runs if item["output"]), runs
+        return [item["output"]["trigger"] if item["output"] else item["state"] for item in reversed(runs)]
+
+    def settles_at(run, report, expected, timeout=60):
+        eventually(lambda: noted(run, report) == expected,
+                   f"Coordinator runs did not become {expected}", timeout=timeout)
+        # BReg retries within a second of an answer it does not accept, so a
+        # repeat would show by now.
+        time.sleep(3)
+        assert noted(run, report) == expected, noted(run, report)
+
+    def create(report, headers, name):
+        status, result = post_json(
+            report["products"]["breg"] + "/v1/records/contacts",
+            {**headers, "Idempotency-Key": f"create-{name.replace(' ', '-')}"},
+            {"data": {"name": name, "email": "contact@example.test", "jurisdiction": "zone-a"}},
+        )
+        assert status == 201, (status, result)
+
+    def binding(report, destination):
+        return report["bregHookBindings"]["destinations"][destination]
+
+    write_triggers({"contact-created": "contact-events", "registration": "registrations"})
+    try:
+        dev(bin_dir, env, checkout, "check", ".")
+        first = dev(bin_dir, env, checkout, "start", ".")
+        run = first["run_id"]
+        coordinator = first["products"]["coordinator"]
+        for destination, trigger in (("contact-events", "contact-created"), ("registrations", "registration")):
+            assert binding(first, destination) == {
+                "workflow": "notices", "trigger": trigger,
+                "url": f"{coordinator}/v1/events/notices/{trigger}",
+            }, first["bregHookBindings"]
+        received = first["bregHookSink"]["receivedUrl"]
+        assert binding(first, "contact-changes") == {"captured": received}, first["bregHookBindings"]
+        assert noted(run, first) == []
+
+        editor = credential(bin_dir, env, checkout, run, "editor")
+        create(first, editor, "First contact")
+        settles_at(run, first, ["contact-created"])
+
+        breg = first["products"]["breg"]
+        status, draft = post_json(
+            breg + "/v1/actions/register-contact/proposals?accessProfile=directory-editor",
+            {**editor, "Idempotency-Key": "start-registration"},
+            {"input": {"name": "Registered contact", "email": "registered@example.test", "jurisdiction": "zone-a"}},
+        )
+        assert status in (200, 201), (status, draft)
+        submit = draft["links"]["submit"]
+        status, submitted = post_json(
+            f"{breg}{submit['path']}?{urlencode({'accessProfile': submit['accessProfile']})}",
+            {**editor, "Idempotency-Key": "submit-registration", "If-Match": submit["ifMatch"]}, {},
+        )
+        assert status in (200, 201), (status, submitted)
+        # The Proposal also creates its contact, which is a Record event.
+        eventually(lambda: len(noted(run, first)) == 3, "the Proposal did not start its runs", timeout=60)
+        time.sleep(3)
+        assert sorted(noted(run, first)) == ["contact-created", "contact-created", "registration"], noted(run, first)
+        assert get_json(received) == [], "no bound delivery is captured"
+
+        # Coordinator stops answering, so BReg keeps the next event.
+        [frozen] = listener_pids(coordinator)
+        os.kill(int(frozen), signal.SIGSTOP)
+        create(first, editor, "Kept contact")
+        dev(bin_dir, env, checkout, "stop", run)
+
+        write_triggers({"contact-issued": "contact-events", "registration": "registrations"})
+        second = dev(bin_dir, env, checkout, "start", ".")
+        run = second["run_id"]
+        assert binding(second, "contact-events")["trigger"] == "contact-issued", second["bregHookBindings"]
+        eventually(lambda: "contact-issued" in noted(run, second),
+                   "the kept delivery did not start its run", timeout=60)
+        time.sleep(3)
+        held = noted(run, second)
+        assert held.count("contact-issued") == 1 and len(held) == 4, held
+        dev(bin_dir, env, checkout, "stop", run, "--clean")
+        assert not project_volumes(checkout, state)
+        print("a Record write, a Proposal transition and a delivery kept over a trigger rename each started one Coordinator run")
+    finally:
+        for run_root in live_runs(state):
+            dev(bin_dir, env, checkout, "stop", run_root.name)
+        remove_project_volume(checkout, state)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bin-dir", type=Path, required=True)
@@ -3069,6 +3342,8 @@ def main():
                         help="verify the scope-free application fixture with an external frontend in Chromium")
     parser.add_argument("--spatial", action="store_true", help="also verify PostGIS")
     parser.add_argument("--restart", choices=("breg", "scheduling"), help="verify one managed restart with an authored edit")
+    parser.add_argument("--hook-delivery", action="store_true",
+                        help="only verify that BReg hooks start Coordinator runs, on managed PostgreSQL")
     parser.add_argument(
         "--evidence",
         action="store_true",
@@ -3110,6 +3385,10 @@ def main():
     if args.restart:
         with tempfile.TemporaryDirectory(prefix="m4b-rstack-dev-", dir=args.scratch_parent) as directory:
             verify_restart(Path(directory), args.bin_dir.resolve(), args.restart)
+        return
+    if args.hook_delivery:
+        with tempfile.TemporaryDirectory(prefix="rstack-dev-hooks-", dir=args.scratch_parent) as directory:
+            verify_hook_delivery(Path(directory), args.bin_dir.resolve())
         return
     if args.messaging:
         with tempfile.TemporaryDirectory(
