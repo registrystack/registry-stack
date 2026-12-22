@@ -1702,7 +1702,7 @@
             "type": "array",
             "uniqueItems": true
           },
-          "description": "The assertion authorities each client may exchange a subject token\nfrom, keyed by client identifier. Omitted, no assertion-issuer rule\napplies; written, it lists at least one client, each with at least one\nauthority, and a client not listed may exchange from no authority.",
+          "description": "The assertion authorities each client may exchange a subject token\nfrom, keyed by client identifier. Omitted, a token carrying\n`registry_assertion_issuer` is refused. Written, it lists at least\none client, each with at least one authority, and a client not\nlisted may exchange from no authority.",
           "maxProperties": 128,
           "minProperties": 1,
           "propertyNames": {

@@ -329,6 +329,54 @@ fn production_package_accepts_the_real_package_check_digest() {
 }
 
 #[test]
+#[ignore = "opt-in builds exact-source Evidence for an independent package check"]
+fn package_refuses_a_file_audit_target_without_a_retention_period() {
+    let fixture = Fixture::new();
+    let evidence = evidence_binary();
+    fixture.stage_authoring_project();
+    fixture.stage_target();
+    let target = fixture.target.join("target.yaml");
+    edit_json_document(&target, |target| {
+        target["audit"]
+            .as_object_mut()
+            .expect("target audit")
+            .remove("retentionDays")
+            .expect("the fixture target states a retention period");
+    });
+
+    let output = evidencectl()
+        .args(["--format", "json", "package"])
+        .arg(&fixture.project)
+        .arg("--target")
+        .arg(&target)
+        .arg("--output")
+        .arg(&fixture.candidate)
+        .env("EVIDENCE_BIN", evidence)
+        .output()
+        .expect("package starts");
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        !fixture.candidate.exists(),
+        "a refused package leaves no output"
+    );
+    let report: Value = serde_json::from_slice(&output.stdout).expect("JSON refusal report");
+    let finding = report["diagnostics"]
+        .as_array()
+        .and_then(|items| {
+            items
+                .iter()
+                .find(|item| item["path"] == "/audit/retentionDays")
+        })
+        .unwrap_or_else(|| panic!("the refusal names the setting: {report}"));
+    assert!(finding["suggestedAction"]
+        .as_str()
+        .is_some_and(|action| action.contains("Add audit.retentionDays")));
+    assert!(finding["source"]["file"]
+        .as_str()
+        .is_some_and(|file| file.ends_with("target.yaml")));
+}
+
+#[test]
 #[ignore = "opt-in builds exact-source Evidence for an independent target closure check"]
 fn offline_production_check_closes_without_target_host_mounts() {
     let fixture = Fixture::new();

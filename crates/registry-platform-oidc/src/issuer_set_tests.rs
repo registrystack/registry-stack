@@ -1609,7 +1609,7 @@ async fn development_mark_precedes_client_and_kind_while_preserving_verified_tru
         assert_eq!(refused.failed_check(), FailedCheck::TokenClient);
     }
 
-    // Verified signature, issuer, audience, time, type, and trust checks must
+    // Verified signature, issuer, audience, time, type, and key checks must
     // still run before the production development mark is recognized.
     let marked_bad_sig = sign(
         "a-key",
@@ -1714,16 +1714,11 @@ async fn development_mark_precedes_client_and_kind_while_preserving_verified_tru
         ),
         ("wrong typ", &marked_wrong_typ, FailedCheck::TokenType),
         ("denied kid", &marked_denied_kid, FailedCheck::TokenKey),
-        (
-            "untrusted assertion issuer",
-            &marked_untrusted_assertion_issuer,
-            FailedCheck::TokenAssertionIssuer,
-        ),
     ] {
         let refused = refusing.verify(token).await.expect_err(label);
         assert!(
             !matches!(refused.error, OidcError::DevelopmentAssertion),
-            "{label}: cryptographic/trust check must precede DevelopmentAssertion"
+            "{label}: verification must precede DevelopmentAssertion"
         );
         assert_eq!(
             refused.failed_check(),
@@ -1732,6 +1727,20 @@ async fn development_mark_precedes_client_and_kind_while_preserving_verified_tru
             refused.error
         );
     }
+
+    // The development mark is recognized before the assertion authority, so an
+    // exchanged development token answers its specific code whether or not the
+    // entry lists its authority.
+    let refused = refusing
+        .verify(&marked_untrusted_assertion_issuer)
+        .await
+        .expect_err("a marked token from an unlisted authority is refused");
+    assert!(
+        matches!(refused.error, OidcError::DevelopmentAssertion),
+        "{:?}",
+        refused.error
+    );
+    assert_eq!(refused.error.code(), Some(DEVELOPMENT_ASSERTION_CODE));
 
     // Direct TokenVerifier::verify_with_peer_policy enforces the same order on
     // the listed-client boundary too.

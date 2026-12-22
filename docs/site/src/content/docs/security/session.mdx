@@ -113,13 +113,14 @@ Use a stable event identifier from the provider to protect writes. A path-token 
 
 ### Signed and machine service function calls
 
-- **Admission**: signed page calls to `/api/functions/<id>` require an active admitted session, exact page header, same-origin `Origin`, and `Sec-Fetch-Site: same-origin` on every method. Machine/Coordinator callers authenticate on the dedicated machine route/audience (`scope` + client list), receiving verified run metadata and deadline while Envoy strips the bearer before forwarding.
+- **Admission**: signed page calls to `/api/functions/<id>` require an active admitted session, exact page header, same-origin `Origin`, and `Sec-Fetch-Site: same-origin` on every method. Machine/Coordinator callers authenticate on the dedicated machine route/audience (`scope` + client list; a token carrying `registry_assertion_issuer` is refused, with no setting to admit it), receiving verified run metadata and deadline while Envoy strips the bearer before forwarding.
 - **Short-lived call passes**: Session never attaches a product token directly to a function host. It issues a 256-bit `rsp1_` pass (stored only by SHA-256 digest, bound to process start ID, session, sign-in kind, function, call ID, a deadline set by the function, and declared products, capped per session, per function, and globally). The function host calls products only via Envoy's internal listener (`/products/<product>`), which swaps the pass at Session's private loopback pass door for the person's product token. Sign-out or refused renewal revokes the session's passes immediately. A stream already in progress can continue to its total time limit.
 - **Fail-closed audit and header stripping**: admission, swaps, and post-admission refusals write pseudonymised audit entries before releasing passes or tokens (journal outage returns `503 session.unavailable` for function calls, swaps, and new party choices (`PUT /session/acting-for`), while browser calls to products, no-op choice requests, party clears (`DELETE /session/acting-for`), and sign-outs keep working, sets `/readyz` `"journal": "unavailable"`, and logs `journal-resumed` on recovery without restart). Envoy strips inbound/outbound `registry-call-*` headers (reattaching `Registry-Call-Id` where allowed) and strips upstream `Set-Cookie` targeting service cookies.
 
 {/* Evidence: crates/registry-session/src/check/machine_door.rs MachineVerifier, machine_admission;
     crates/registry-session/src/gateway.rs machine_filter, internal_listener, call_strip_source, lua_source;
-    crates/registry-session/tests/machine.rs machine_admission_uses_the_declared_role_and_audits_the_caller;
+    crates/registry-session/tests/machine.rs machine_admission_uses_the_declared_role_and_audits_the_caller,
+    a_machine_token_naming_its_assertion_authority_is_refused;
     crates/registry-session/src/check.rs function_call, function_entry, Decision::into_response, readiness,
     a_function_call_the_journal_cannot_record_gets_no_pass;
     crates/registry-session/src/pass.rs PassTable, well_formed_pass;

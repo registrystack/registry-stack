@@ -242,7 +242,8 @@ impl CaseworkAuthenticator {
                 // Reuse only cryptographic trust and lifetime policy. In
                 // particular, Casework clients, assertion authorities and
                 // scope mappings are not source admission policy. BReg owns
-                // those independent decisions.
+                // those independent decisions, so this verifier alone leaves
+                // the assertion authority to it.
                 let existing = &facts.source_config;
                 let mut config = TokenVerifierConfig::access_token_profile(
                     existing.issuer.clone(),
@@ -260,7 +261,8 @@ impl CaseworkAuthenticator {
                     .or_default()
                     .insert(
                         Arc::clone(id),
-                        TokenVerifier::new(config, Arc::clone(&facts.keys)),
+                        TokenVerifier::new(config, Arc::clone(&facts.keys))
+                            .leaving_assertion_issuer_to_source(),
                     );
             }
         }
@@ -1379,6 +1381,53 @@ pub(crate) mod tests {
             .verify_human_source_pair(&primary, &source, "registry")
             .await
             .is_err());
+    }
+
+    #[tokio::test]
+    async fn an_exchanged_source_token_leaves_its_assertion_authority_to_the_source() {
+        const SOURCE_AUDIENCE: &str = "urn:breg:source";
+        let auth = authenticator(BTreeMap::new()).with_human_source_audiences(BTreeMap::from([(
+            "registry".into(),
+            SOURCE_AUDIENCE.into(),
+        )]));
+        let primary_claims = json!({
+            "sub": "same-human", "client_id": CLIENT, "scope": "casework-review",
+            "registry_actor_kind": "human"
+        });
+        let source = token(json!({
+            "aud": SOURCE_AUDIENCE, "sub": "same-human", "client_id": "source-client",
+            "scope": "source-only", "registry_actor_kind": "human",
+            "registry_assertion_issuer": "https://people.example.test"
+        }));
+        auth.verify_human_source_pair(&token(primary_claims.clone()), &source, "registry")
+            .await
+            .expect("Casework does not judge the source token's assertion authority");
+
+        // The source's own verifier lists no authority, so it refuses the
+        // token Casework let through.
+        let source_service = TokenVerifier::new(
+            TokenVerifierConfig::access_token_profile(
+                ISSUER,
+                vec![SOURCE_AUDIENCE.into()],
+                vec![Algorithm::HS256],
+                vec!["at+jwt".into()],
+            ),
+            keys(),
+        );
+        assert!(matches!(
+            source_service.verify(&source).await,
+            Err(OidcError::AssertionIssuerNotAllowed)
+        ));
+
+        // The Casework token itself keeps the rule.
+        let mut exchanged_primary = primary_claims;
+        exchanged_primary["registry_assertion_issuer"] = json!("https://people.example.test");
+        assert_eq!(
+            auth.verify_human_source_pair(&token(exchanged_primary), &source, "registry")
+                .await
+                .unwrap_err(),
+            AuthenticationError::Refused(FailedCheck::TokenAssertionIssuer)
+        );
     }
 
     #[tokio::test]
