@@ -312,6 +312,11 @@ and `system`). The `migration` role stays `NOCREATEROLE`, so an administrator ru
   activation and before applying any successor that adds an access profile or operation kind.
 - Before `bregctl test`, pass the project directory positionally (`/path/to/facility`, instead of `--package`) against the schema-test
   database so policy roles exist for the project before a package is built.
+- Before `bregctl test --baseline-package`, pass the same baseline to `provision` beside the project:
+  `bregctl provision /path/to/facility --baseline-package /srv/registry/build-1/package`. The
+  rehearsal installs the baseline schema first, so a new test server also needs the roles of any
+  profile or operation kind the successor removes. The command plans both packages' roles, and
+  PostGIS when either needs it.
 
 Each role name is derived deterministically from the runtime login role, operation kind, and
 profile identifier: `<runtime>__p_<16 hex>` when it fits within PostgreSQL's 63-byte identifier
@@ -332,7 +337,8 @@ only after the successor is active and no older package needs those roles.
     policy_role_name_str, is_derived_policy_role_name_str;
     crates/registry-breg/src/postgres/roles.rs, policy_role_name, is_derived_policy_role_name;
     crates/registry-bregctl/src/provision.rs;
-    crates/registry-bregctl/tests/provision_postgres.rs. */}
+    crates/registry-bregctl/tests/provision_postgres.rs,
+    a_fresh_test_server_rehearses_a_successor_that_retires_a_profile. */}
 
 {/* Evidence: crates/registry-bregctl/src/provision.rs;
     crates/registry-bregctl/tests/provision_cli.rs; crates/registry-platform-provision/src/plan.rs;

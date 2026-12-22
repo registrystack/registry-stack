@@ -1077,6 +1077,10 @@ struct ProvisionCommand {
     /// Optional authoring project directory; compiles in-memory to plan PostGIS steps if spatial and derived policy roles.
     #[arg(value_name = "PROJECT", conflicts_with = "package")]
     project: Option<PathBuf>,
+
+    /// Absolute directory of the package the PROJECT follows; also plans the roles and PostGIS steps that package needs, so `bregctl test --baseline-package` can rehearse over it.
+    #[arg(long, value_name = "ABSOLUTE_DIRECTORY", requires = "project")]
+    baseline_package: Option<PathBuf>,
 }
 
 #[derive(Debug, Args)]
@@ -7726,7 +7730,10 @@ fn provision(posture: DeclaredPosture, args: &ProvisionCommand, format: OutputFo
     };
     let source = match (args.package.as_deref(), args.project.as_deref()) {
         (Some(package), None) => Some(provision::ProvisionSource::Package(package)),
-        (None, Some(project)) => Some(provision::ProvisionSource::Project(project)),
+        (None, Some(project)) => Some(provision::ProvisionSource::Project {
+            project,
+            baseline_package: args.baseline_package.as_deref(),
+        }),
         _ => None,
     };
     registry_platform_provision::run_provision_with_policy_roles(
@@ -8375,6 +8382,24 @@ fn schema_test_database_connection_failure(
 /// server message or detail.
 fn migration_rehearsal_failure(error: MigrationRehearsalError) -> FailureReport {
     let (code, path, action) = match &error {
+        // The successor was never rehearsed, so nothing here predicts apply.
+        MigrationRehearsalError::BaselineRoles => {
+            return FailureReport {
+                ok: false,
+                command: "test",
+                diagnostics: vec![tool_diagnostic(
+                    diagnostic(
+                        "migration.rehearsal.baseline-roles-missing",
+                        "database.roles",
+                        &format!(
+                            "{error}. The rehearsal installs the baseline schema first, so it needs the roles of a profile the successor removes. Run bregctl provision PROJECT --baseline-package with the same baseline package and runtime file, then retry"
+                        ),
+                    ),
+                    DiagnosticArtifact::SchemaTestDatabase,
+                    SuggestedAction::PrepareSchemaTestDatabase,
+                )],
+            };
+        }
         MigrationRehearsalError::Database => (
             "test.database.unavailable",
             "database".to_owned(),

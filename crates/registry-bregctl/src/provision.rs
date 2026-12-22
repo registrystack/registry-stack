@@ -4,7 +4,9 @@
 //! The file's two database URLs name the roles, the database and both
 //! passwords, so nothing is written twice. With `--package` or a positional
 //! `PROJECT` the command also plans the PostGIS steps a spatial schema needs
-//! and the derived per-profile policy roles.
+//! and the derived per-profile policy roles. `--baseline-package` adds what the
+//! package a project follows needs, because `bregctl test` installs that
+//! package's schema before it rehearses the project's migration.
 
 use std::path::Path;
 
@@ -27,9 +29,16 @@ use registry_platform_provision::{
 use registry_platform_yaml::Diagnostic;
 use zeroize::Zeroizing;
 
+use crate::package_inspection::inspect_baseline_rehearsal;
+
 pub(crate) enum ProvisionSource<'a> {
     Package(&'a Path),
-    Project(&'a Path),
+    /// An authoring project, and the package it follows when the provisioned
+    /// database rehearses that succession.
+    Project {
+        project: &'a Path,
+        baseline_package: Option<&'a Path>,
+    },
 }
 
 fn refused(code: &str, path: &str, message: String, action: &str) -> Vec<Diagnostic> {
@@ -98,7 +107,36 @@ fn spatial_from_registry(config: &RuntimeConfig, registry: &CompiledRegistry) ->
     })
 }
 
+/// The registry `bregctl test --baseline-package` installs before it rehearses
+/// the successor `registry_id`.
+fn load_baseline(
+    posture: registry_platform_config::DeclaredPosture,
+    baseline_package: &Path,
+    registry_id: &str,
+) -> Result<CompiledRegistry, Vec<Diagnostic>> {
+    let action = "Pass --baseline-package as the absolute directory of the sealed package this project follows.";
+    let (package, registry) =
+        inspect_baseline_rehearsal(posture, baseline_package).map_err(|error| {
+            refused(
+                "config.refused",
+                "arguments",
+                format!("the --baseline-package directory could not be loaded: {error}"),
+                action,
+            )
+        })?;
+    if package.package_id() != registry_id {
+        return Err(refused(
+            "config.refused",
+            "arguments",
+            "the --baseline-package directory belongs to another registry".to_owned(),
+            action,
+        ));
+    }
+    Ok(registry.with_migration_baseline_schema(package.migration_baseline()))
+}
+
 fn load_source(
+    posture: registry_platform_config::DeclaredPosture,
     config: &RuntimeConfig,
     source: ProvisionSource<'_>,
 ) -> Result<(Option<Spatial>, Vec<DerivedPolicyRole>), Vec<Diagnostic>> {
@@ -118,7 +156,10 @@ fn load_source(
                 policy_roles_from_registry(verified.registry(), runtime_role),
             ))
         }
-        ProvisionSource::Project(project) => {
+        ProvisionSource::Project {
+            project,
+            baseline_package,
+        } => {
             let captured =
                 crate::capture_project_source(project).map_err(|error| {
                     refused(
@@ -137,10 +178,15 @@ fn load_source(
                         "Run bregctl check on the project, fix the reported errors, then run provision again.",
                     )
                 })?;
-            Ok((
-                spatial_from_registry(config, &compiled),
-                policy_roles_from_registry(&compiled, runtime_role),
-            ))
+            let mut spatial = spatial_from_registry(config, &compiled);
+            let mut roles = policy_roles_from_registry(&compiled, runtime_role);
+            if let Some(baseline_package) = baseline_package {
+                let baseline = load_baseline(posture, baseline_package, compiled.registry_id())?;
+                spatial = spatial.or_else(|| spatial_from_registry(config, &baseline));
+                // The shared plan keeps one entry for a role both name.
+                roles.extend(policy_roles_from_registry(&baseline, runtime_role));
+            }
+            Ok((spatial, roles))
         }
     }
 }
@@ -203,7 +249,7 @@ pub(crate) fn load(
         .map_err(|error| runtime_file_refused(&absolute, &error))?;
     let check_retired = source.is_some();
     let (spatial, roles) = match source {
-        Some(source) => load_source(&config, source)?,
+        Some(source) => load_source(posture, &config, source)?,
         None => (None, Vec::new()),
     };
     let policy_plan = PolicyRolePlan {

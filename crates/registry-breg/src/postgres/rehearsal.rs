@@ -38,7 +38,7 @@ use super::{
         pattern_field_for_constraint, reconcile_compiled_runtime_acl,
         refuse_existing_managed_objects,
     },
-    verify_migration_role, ConnectionConfig, SqlIdentifier,
+    verify_migration_role, ConnectionConfig, PostgresKernelError, SqlIdentifier,
 };
 
 /// The lock timeout, in milliseconds, for the predecessor install and the
@@ -112,6 +112,10 @@ pub enum MigrationRehearsalError {
     ReviewedPlan,
     #[error("the current compiler cannot install the verified predecessor schema")]
     BaselineNotReproducible,
+    #[error(
+        "the schema-test database lacks a role the baseline package needs, or holds it with other attributes or memberships"
+    )]
+    BaselineRoles,
     #[error("compiler statement {statement_id} failed: {failure}")]
     CompilerStatement {
         statement_id: String,
@@ -263,7 +267,10 @@ async fn rehearse_in_transaction(
         .with_migration_baseline_schema(prior_baseline);
     install_compiled_schema(transaction, &predecessor, runtime_role)
         .await
-        .map_err(|_| MigrationRehearsalError::BaselineNotReproducible)?;
+        .map_err(|error| match error {
+            PostgresKernelError::RoleInvariant(_) => MigrationRehearsalError::BaselineRoles,
+            _ => MigrationRehearsalError::BaselineNotReproducible,
+        })?;
     let predecessor_fingerprint = managed_schema_fingerprint(
         transaction,
         runtime_role,

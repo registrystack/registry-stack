@@ -11,6 +11,10 @@
 //! offer it. Without the variables the tests fail on the spot: a skipped
 //! database test is not database verification.
 #![cfg(feature = "postgres-test")]
+#![allow(
+    clippy::disallowed_methods,
+    reason = "tests edit the fixture YAML they wrote themselves; they read no operator configuration"
+)]
 
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
@@ -1148,4 +1152,202 @@ async fn provision_project_single_role_mode_and_non_superuser_creator_admin_only
             "shared login holds SET-only on {name}"
         );
     }
+}
+
+/// Adds a second access profile that reads the `note` record type, or removes
+/// it again when `present` is false.
+fn set_auditor_profile(root: &Path, present: bool) {
+    let file = root.join("registry.yaml");
+    let mut registry: Value =
+        serde_norway::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    let profiles = registry["accessProfiles"].as_object_mut().unwrap();
+    if present {
+        let mut auditor = profiles["writer"].clone();
+        auditor.as_object_mut().unwrap().remove("default");
+        auditor["requiredScopes"] = json!(["applications:audit"]);
+        profiles.insert("auditor".to_owned(), auditor);
+    } else {
+        profiles.remove("auditor");
+    }
+    std::fs::write(&file, serde_norway::to_string(&registry).unwrap()).unwrap();
+}
+
+/// A successor that removes a profile is rehearsed on a server that never
+/// served the baseline. The rehearsal installs the baseline schema, whose
+/// policies name the removed profile's role, so `provision` plans that role
+/// from the baseline package.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_fresh_test_server_rehearses_a_successor_that_retires_a_profile() {
+    let mut origin = Deployment::new().await;
+    let origin_project = origin.path("project");
+    project(&origin_project, false);
+    set_auditor_profile(&origin_project, true);
+    let database = format!("breg_origin_{}", origin.suffix);
+    origin.databases.push(database.clone());
+    let empty_package = origin.path("empty-package");
+    std::fs::create_dir(&empty_package).unwrap();
+    let runtime = origin.write_runtime("rehearsal", &database, &empty_package, "127.0.0.1:0");
+    let (code, provisioned) = origin.provision_project(&runtime, &origin_project);
+    assert_eq!(code, 0, "{provisioned:#}");
+    let baseline = origin.build_package(&runtime);
+
+    // A second deployment names its own runtime login, so the server holds
+    // none of the roles derived from it.
+    let mut fresh = Deployment::new().await;
+    let successor = fresh.path("project");
+    project(&successor, false);
+    set_auditor_profile(&successor, false);
+    let database = format!("breg_fresh_{}", fresh.suffix);
+    fresh.databases.push(database.clone());
+    let empty_package = fresh.path("empty-package");
+    std::fs::create_dir(&empty_package).unwrap();
+    let runtime = fresh.write_runtime("rehearsal", &database, &empty_package, "127.0.0.1:0");
+    let (code, provisioned) = fresh.provision_project(&runtime, &successor);
+    assert_eq!(code, 0, "{provisioned:#}");
+    let reviewed = fresh.path("reviewed");
+    ctl_ok(&[
+        "migration".as_ref(),
+        "draft".as_ref(),
+        successor.as_os_str(),
+        "--baseline-package".as_ref(),
+        baseline.as_os_str(),
+        "--runtime-config".as_ref(),
+        runtime.as_ref(),
+        "--output".as_ref(),
+        reviewed.as_os_str(),
+        "--id".as_ref(),
+        "retire-auditor".as_ref(),
+    ]);
+    let receipt = fresh.path("receipt.json");
+    let credentials = fresh.path("credentials.yaml");
+    let rehearse: [&std::ffi::OsStr; 12] = [
+        "test".as_ref(),
+        successor.as_os_str(),
+        "--baseline-package".as_ref(),
+        baseline.as_os_str(),
+        "--reviewed-migrations".as_ref(),
+        reviewed.as_os_str(),
+        "--runtime-config".as_ref(),
+        runtime.as_ref(),
+        "--credentials".as_ref(),
+        credentials.as_os_str(),
+        "--output".as_ref(),
+        receipt.as_os_str(),
+    ];
+
+    // The successor's roles alone cannot install the baseline, and the
+    // refusal names the command that provisions the rest.
+    let (code, refused) = ctl(&rehearse);
+    assert_eq!(code, 3, "{refused:#}");
+    let diagnostic = &refused["diagnostics"][0];
+    assert_eq!(
+        diagnostic["code"], "migration.rehearsal.baseline-roles-missing",
+        "{refused:#}"
+    );
+    let message = diagnostic["message"].as_str().unwrap();
+    assert!(
+        message.contains("bregctl provision PROJECT --baseline-package"),
+        "{message}"
+    );
+    assert!(!receipt.exists(), "a refused rehearsal writes no receipt");
+
+    let admin_file = fresh.admin_url_file();
+    let provision = |arguments: &[&std::ffi::OsStr]| {
+        let mut command: Vec<&std::ffi::OsStr> = vec![
+            "provision".as_ref(),
+            "--runtime-config".as_ref(),
+            runtime.as_ref(),
+            "--admin-url-file".as_ref(),
+            admin_file.as_ref(),
+        ];
+        command.extend(arguments);
+        ctl(&command)
+    };
+    let (code, provisioned) = provision(&[
+        successor.as_os_str(),
+        "--baseline-package".as_ref(),
+        baseline.as_os_str(),
+    ]);
+    assert_eq!(code, 0, "{provisioned:#}");
+    let profiles: Vec<&str> = provisioned["policyRoles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|role| role["profileId"].as_str().unwrap())
+        .collect();
+    assert!(
+        profiles.contains(&"writer") && profiles.contains(&"auditor"),
+        "both packages' roles are planned: {provisioned:#}"
+    );
+    assert!(
+        provisioned["retiredPolicyRoles"]
+            .as_array()
+            .is_none_or(Vec::is_empty),
+        "a role the rehearsal needs is not offered for DROP ROLE: {provisioned:#}"
+    );
+
+    let tested = ctl_ok(&rehearse);
+    assert_eq!(tested["ok"], true, "{tested:#}");
+    let build = fresh.path("build");
+    ctl_ok(&[
+        "package".as_ref(),
+        successor.as_os_str(),
+        "--baseline-package".as_ref(),
+        baseline.as_os_str(),
+        "--reviewed-migrations".as_ref(),
+        reviewed.as_os_str(),
+        "--test-receipt".as_ref(),
+        receipt.as_os_str(),
+        "--output".as_ref(),
+        build.as_os_str(),
+    ]);
+
+    // The baseline answers only for a successor project of the same registry.
+    let (code, alone) = provision(&["--baseline-package".as_ref(), baseline.as_os_str()]);
+    assert_eq!(code, 2, "{alone:#}");
+}
+
+/// A spatial baseline needs PostGIS and its bbox role even when the successor
+/// no longer does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_spatial_baseline_plans_postgis_for_a_plain_successor() {
+    let mut deployment = Deployment::new().await;
+    let project_root = deployment.path("project");
+    project(&project_root, true);
+    let database = format!("breg_spatial_{}", deployment.suffix);
+    deployment.databases.push(database.clone());
+    let empty_package = deployment.path("empty-package");
+    std::fs::create_dir(&empty_package).unwrap();
+    let runtime = deployment.write_runtime("rehearsal", &database, &empty_package, "127.0.0.1:0");
+    let (code, refused) = deployment.provision_project(&runtime, &project_root);
+    assert_eq!(code, 1, "{refused:#}");
+    deployment.add_postgis(&database).await;
+    let (code, provisioned) = deployment.provision_project(&runtime, &project_root);
+    assert_eq!(code, 0, "{provisioned:#}");
+    let baseline = deployment.build_package(&runtime);
+
+    project(&project_root, false);
+    let steps = |report: &Value| {
+        report["statements"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|statement| statement["step"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let plan = |extra: &[&std::ffi::OsStr]| {
+        let mut command: Vec<&std::ffi::OsStr> = vec![
+            "provision".as_ref(),
+            project_root.as_os_str(),
+            "--runtime-config".as_ref(),
+            runtime.as_ref(),
+            "--print-sql".as_ref(),
+        ];
+        command.extend(extra);
+        steps(&ctl_ok(&command))
+    };
+    assert!(!plan(&[]).iter().any(|step| step == "extension.postgis"));
+    assert!(plan(&["--baseline-package".as_ref(), baseline.as_os_str()])
+        .iter()
+        .any(|step| step == "extension.postgis"));
 }

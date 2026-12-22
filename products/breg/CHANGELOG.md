@@ -2,6 +2,36 @@
 
 ## Unreleased
 
+- BREAKING: PostgreSQL row policies on Record tables now name one derived
+  `NOLOGIN` role per access profile and operation kind, and the runtime login
+  alone reads no governed row. `bregctl plan`, `bregctl apply` and `breg`
+  refuse a database that lacks those roles, and the migration role cannot
+  create them. Follow
+  [Upgrade a retained BReg database](../../docs/site/src/content/docs/operate/advanced/upgrade-and-retire.mdx#upgrade-a-retained-breg-database)
+  in this order:
+  1. Provision. On the schema-test database run `bregctl provision PROJECT
+     --baseline-package ACTIVE_PACKAGE` before `bregctl test`. On the live
+     database run `bregctl provision --package SUCCESSOR_PACKAGE`. Both take
+     `--runtime-config` and `--admin-url-file`. The running release keeps
+     serving.
+  2. Activate with downtime, not as a rolling update. Pause callers, stop every
+     `breg` of the previous release, take a backup, then run `bregctl plan` and
+     `bregctl apply` from this release with the runtime file still on the
+     active package. Start only this release afterwards.
+  3. Verify. Point the runtime file at the successor, run `bregctl verify`,
+     start `breg`, then check `GET /ready`, `bregctl status`, a Record read and
+     the open Proposals before reopening traffic. Review and run the
+     `DROP ROLE` statements `provision` prints for retired profiles only after
+     that.
+  4. Roll back only by restoring the backup from step 2 with the previous
+     release's binary and package. Never start v0.60.x or earlier against the
+     activated database: it does not read the recorded `policy_layout`.
+- Added: `bregctl provision PROJECT --baseline-package PACKAGE` plans the
+  policy roles, and PostGIS when needed, of the baseline as well as the
+  project, so a new test server can rehearse a successor that removes a
+  profile. `bregctl test` names a missing baseline role as
+  `migration.rehearsal.baseline-roles-missing`.
+
 - Set `execution.proposal.allocateIdentifiers: apply` to issue generated
   identifiers when a Proposal creates its Records. The default remains
   `submit`. Changing the timing requires resubmission and any required

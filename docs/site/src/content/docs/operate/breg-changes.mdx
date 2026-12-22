@@ -88,7 +88,8 @@ the uncovered changes.
 
 For access or disclosure changes that need no SQL (profiles, routes, queries, Actions, optionally
 paired with compatible-additive changes), generate the descriptor and rehearsal receipt directly
-with `bregctl migration draft`:
+with `bregctl migration draft`. It installs the candidate on the disposable database, so
+[provision that database](#test-and-package-the-successor) first:
 
 ```sh test-skip="needs the reader's baseline package and disposable database"
 bregctl migration draft ./directory \
@@ -162,9 +163,16 @@ bregctl test ./directory --fingerprint-only --runtime-config /srv/registry/runti
 
 ## Test and package the successor
 
-Pass `--baseline-package` (and `--reviewed-migrations` when needed) to both `test` and `package`:
+Provision the disposable database for both packages, then pass `--baseline-package` (and
+`--reviewed-migrations` when needed) to both `test` and `package`. The rehearsal installs the
+baseline first, so the database needs the [policy roles](../breg/#provision-policy-roles) of
+profiles the successor removes too:
 
 ```sh test-skip="needs the reader's disposable database and schema-test credentials"
+bregctl provision ./directory \
+  --baseline-package /srv/registry/build-1/package \
+  --runtime-config /srv/registry/runtime-test.yaml \
+  --admin-url-file /srv/registry/admin-url
 bregctl test ./directory \
   --baseline-package /srv/registry/build-1/package \
   --reviewed-migrations /srv/registry/reviewed-migrations \
@@ -188,6 +196,8 @@ bregctl package ./directory \
 ```
 
 {/* Evidence: crates/registry-bregctl/src/package_lifecycle.rs,
+    crates/registry-bregctl/src/provision.rs; crates/registry-bregctl/tests/provision_postgres.rs,
+    a_fresh_test_server_rehearses_a_successor_that_retires_a_profile;
     crates/registry-bregctl/src/lib.rs; crates/registry-breg/src/postgres/rehearsal.rs;
     crates/registry-breg/tests/postgres_migration.rs;
     crates/registry-bregctl/tests/cli/reviewed_migrations.rs. */}

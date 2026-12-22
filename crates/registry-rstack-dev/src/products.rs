@@ -4887,6 +4887,7 @@ fn retained_breg_refusal(
                         | "migration.rehearsal.baseline-fingerprint-drift"
                         | "migration.rehearsal.baseline-unavailable"
                         | "migration.rehearsal.baseline-not-reproducible"
+                        | "migration.rehearsal.baseline-roles-missing"
                         | "apply.package.active-mismatch"
                         | "apply.package.fingerprint-mismatch"
                         | "apply.successor.roles-differ"
