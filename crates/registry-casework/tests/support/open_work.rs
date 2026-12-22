@@ -1568,6 +1568,49 @@ async fn a_queue_is_read_by_first_submission_and_shows_both_times() {
     assert_eq!(next.items[0].stage_index, 1);
 }
 
+/// The time a producer gives reaches the queue through its own request. Drop
+/// `ignore` when the review protocol carries `firstSubmittedAt`.
+#[tokio::test]
+#[ignore = "the review protocol has no firstSubmittedAt member yet"]
+async fn a_producers_first_submission_time_orders_the_queue() {
+    let fixture = fixture().await;
+    let service = &fixture.service_v1;
+    let submit = |subject: &'static str, first_submitted_at: String| {
+        let bound = bind_request(service, request(subject, subject));
+        let mut body = serde_json::to_value(bound).unwrap();
+        body["firstSubmittedAt"] = json!(first_submitted_at);
+        let timed: ReviewCreateRequest =
+            serde_json::from_value(body).expect("the protocol carries the time");
+        service.create_review_request(&fixture.producer, timed, subject)
+    };
+    let first = open(&fixture, service, "received-first").await;
+    let revised = submit("submitted-long-ago", "2026-01-05T08:00:00Z".to_owned())
+        .await
+        .expect("create review")
+        .accepted
+        .request_id;
+    let page = service
+        .review_tasks(&fixture.reviewer_a, None, "", None, None, 10)
+        .await
+        .expect("read the queue");
+    assert_eq!(
+        page.items
+            .iter()
+            .map(|task| task.request_id)
+            .collect::<Vec<_>>(),
+        [revised, first]
+    );
+    assert_eq!(
+        page.items[0].first_submitted_at,
+        Some("2026-01-05T08:00:00Z".parse().unwrap())
+    );
+    let ahead = (chrono::Utc::now() + chrono::TimeDelta::hours(1)).to_rfc3339();
+    assert!(matches!(
+        submit("submitted-tomorrow", ahead).await,
+        Err(ReviewRuntimeError::Invalid)
+    ));
+}
+
 /// A producer that names a policy with its digest is refused when the digest
 /// moves. Only what the policy uses may move it.
 #[tokio::test]
