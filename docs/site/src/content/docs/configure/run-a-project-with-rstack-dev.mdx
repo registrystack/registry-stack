@@ -301,6 +301,7 @@ If you test named projects through functions alone, you can set `journeys: []`.
 With [an issuer you run](#use-an-issuer-you-run), you must use this empty list because the local runner cannot issue its tokens.
 
 Journeys are snapshotted at `start`, run in order, and are skipped on restarts against kept data unless the file changed or you ran `--clean`.
+When the configuration changed since a skipped journey last passed, `start` says so and prints the commands that test it again. Those commands delete the project's development data.
 
 Each step names `product`, `method`, `path` (under `/v1/` or `/.well-known/registry-adapter/effective-contract`), `as` (omitted for Discovery), optional `body` (JSON) or `raw` (`contentType` and `base64`), optional headers (`If-Match`, `Idempotency-Key`, `Registry-Source-Profile`), `expect` (`status`, `json`, `checks`, `code`), optional `capture` (`pointer`, `header` for `etag`, `find`, `value` with optional `query`), and optional `poll` (`maximumWaitMilliseconds` up to 60000, `pollIntervalMilliseconds` 50 to 5000).
 Reference captures in later steps of the same journey with `{{name}}`, the effective issuer with `{{run.issuer}}`, and an eSignet stand-in subject with `{{run.signInSubject.KIND.PERSON}}`.
@@ -537,6 +538,7 @@ Reuse the returned `attempt` handle when retrying after an uncertain outcome so 
 Pass `abandonUnresolved: true` only when the user explicitly starts a new request.
 For parallel distinct writes, use `functions.invoke` with separate idempotency keys.
 Inside handlers, use `ctx.asCaller` (signed page calls), `ctx.asService`, `ctx.caller`, `ctx.secrets`, `ctx.connections`, `ctx.signal`, `ctx.idempotencyKey`, and for a [webhook call](#receive-a-webhook) `ctx.webhook`.
+The `ctx.asService` identity carries no person's claims, so give its role a BReg access profile that reads no claim in a row boundary or a lookup.
 Read an acting user's email from `ctx.caller.person.claims.email` rather than an editable page field.
 For later decision notices, read the applicant's email from the authoritative registry record.
 
@@ -929,7 +931,7 @@ See [Deployment posture](../../operate/deployment-posture/) for the full rules.
 Generated runtime files and databases carry development settings that production refuses.
 Each run binds loopback only, signs tokens with a per-run key, and stores run files and managed project state in an owner-only directory (`$XDG_STATE_HOME/registry-stack/rstack-dev`, `~/.local/state/registry-stack/rstack-dev`, or `RSTACK_DEV_STATE_DIR`).
 
-- Retained managed state: restarts verify retained schemas, rotate login passwords, and skip unchanged journeys that already passed.
+- Retained managed state: restarts verify retained schemas, rotate login passwords, and skip unchanged journeys that already passed. They run a Base Registry Engine (BReg) project's `tests/journeys.yaml` again, on a separate rehearsal database, when the tests, the project, `dev.yaml` or `service.yaml` changed.
 - Docker context mismatch: if the connected Docker daemon ID differs from the saved state, `start` refuses. Switch back to the original Docker context to keep data, or run `rstack dev start PROJECT --clean` to discard it.
 - Missing volume or project key: if the volume is gone on the same daemon, `rstack dev` moves the old state to `<state dir>.orphaned-<timestamp>` for inspection. If a recorded project key is missing, `start` refuses and names its path. Restore the key from backup to keep data, or run `--clean` to start fresh.
 - Encrypted BReg fields: `rstack dev` generates an owner-only `local-file` development key (refused in production) and keeps the project copy in managed state. Pre-activation `tests/journeys.yaml` runs without this key, so test encrypted Record types in the Stack `journeyFile` instead. For production custody, see [Encrypt a field](../breg-field-encryption/).
