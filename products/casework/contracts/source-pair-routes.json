@@ -370,7 +370,6 @@
         "accessProfile"
       ],
       "headers": [
-        "content-length",
         "registry-content-digest",
         "traceparent"
       ],
