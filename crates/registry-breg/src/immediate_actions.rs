@@ -351,7 +351,9 @@ fn compile_action(
         hook_profiles,
         errors,
     );
-    if permissions.is_empty() && !timer_actions.contains(&action.id) {
+    // A Proposal Action nobody can start is closed to new work while its open
+    // Proposals go on. The compiler reports it as a finding.
+    if permissions.is_empty() && !timer_actions.contains(&action.id) && !action.is_proposal() {
         errors.push(Diagnostic::error(
             "breg.action.permission-missing",
             "project.accessProfiles[].permissions.actions",

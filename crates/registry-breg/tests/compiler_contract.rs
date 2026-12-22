@@ -10708,6 +10708,29 @@ fn proposal_recovery_project(operations: Value) -> Value {
     })
 }
 
+/// An operator closes an Action by removing its last start grant. Its open
+/// Proposals go on, so the package must still compile.
+#[test]
+fn a_proposal_action_nobody_can_start_compiles_with_a_finding() {
+    let findings = |project: &Value| {
+        let project = parse_project_json(&serde_json::to_vec(project).unwrap()).unwrap();
+        compile_project(&project, &[], CompileProfile::Authoring)
+            .expect("an Action closed to new work compiles")
+            .findings()
+            .iter()
+            .filter(|finding| finding.code == "breg.proposal.start-grant-missing")
+            .map(|finding| finding.path.clone())
+            .collect::<Vec<_>>()
+    };
+    let mut project = proposal_recovery_project(json!(["get", "cancel"]));
+    assert!(findings(&project).is_empty());
+    project["accessProfiles"]["clerk"]["permissions"]
+        .as_object_mut()
+        .unwrap()
+        .remove("actions");
+    assert_eq!(findings(&project), ["actions[id=correct-name]"]);
+}
+
 fn recovery_findings(operations: Value) -> Vec<String> {
     let project =
         parse_project_json(&serde_json::to_vec(&proposal_recovery_project(operations)).unwrap())

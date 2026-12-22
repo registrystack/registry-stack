@@ -89,8 +89,9 @@ pub enum ReviewRecoveryRefusal {
     ApplicationState,
     /// The exact proposal no longer has an unexpired approval.
     ApprovalUnavailable,
-    /// The submitted Proposal is not blocked; its requester can still act on it.
-    NotBlocked,
+    /// The Proposal is not blocked and its Action still has a Start grant, so
+    /// its requester can still act on it.
+    ActionOpen,
     /// The Proposal is already cancelled, applied or rejected.
     AlreadyEnded,
 }
@@ -108,7 +109,7 @@ impl ReviewRecoveryRefusal {
             Self::InitiatorUpgrade => "initiator-upgrade",
             Self::ApplicationState => "application-state",
             Self::ApprovalUnavailable => "approval-unavailable",
-            Self::NotBlocked => "not-blocked",
+            Self::ActionOpen => "action-open",
             Self::AlreadyEnded => "already-ended",
         }
     }
@@ -137,7 +138,7 @@ pub struct ReviewRecovery {
     pub code: Option<&'static str>,
 }
 
-/// The blocked Proposal one operator cancellation ends.
+/// The Proposal one operator cancellation ends.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ProposalCancellationScope<'a> {
     pub action_id: &'a str,
@@ -147,7 +148,7 @@ pub struct ProposalCancellationScope<'a> {
     pub operator_reference: &'a str,
 }
 
-/// A blocked Proposal before and after one operator cancellation.
+/// A Proposal before and after one operator cancellation.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProposalCancellation {
@@ -155,7 +156,10 @@ pub struct ProposalCancellation {
     pub proposal_id: String,
     pub submission_version: i64,
     pub previous_state: String,
-    pub blocked_reason: String,
+    /// Why the Proposal was blocked, or absent when its Action was closed to
+    /// new work.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub blocked_reason: Option<String>,
     pub state: &'static str,
 }
 
@@ -279,7 +283,8 @@ impl ReviewRecoveryOperatorService {
 
     /// Cancel a blocked submitted Proposal whose requester cannot reach it,
     /// such as one whose Action changed, left Proposal mode or left the
-    /// active package. It works from stored state only: it never loads the
+    /// active package, or any open Proposal once its Action has no Start
+    /// grant left. It works from stored state only: it never loads the
     /// target Records and installs no caller authority. In one transaction
     /// the Proposal is cancelled as a Cancel records it, its open Review is
     /// withdrawn, its application jobs close, and a `cancelled` lifecycle
@@ -502,7 +507,17 @@ impl ReviewRecoveryOperatorService {
         let blocked: Option<String> = row.get(1);
         let version: i64 = row.get(2);
         let action_revision: String = row.get(3);
-        if let Some(reason) = cancellation_refusal(&state, blocked.as_deref()) {
+        let registry = self.verified.registry();
+        let expected = self.verified.expected();
+        // The active package may no longer declare the Action in Proposal
+        // mode; the event is then captured without hook deliveries.
+        let action = registry
+            .actions()
+            .actions
+            .iter()
+            .find(|action| action.id == scope.action_id && action.execution.is_proposal());
+        let accepts_new_work = action.is_some_and(|action| !action.permissions.is_empty());
+        if let Some(reason) = cancellation_refusal(&state, blocked.as_deref(), accepts_new_work) {
             return Err(ReviewRecoveryError::Ineligible {
                 reason,
                 state,
@@ -510,7 +525,6 @@ impl ReviewRecoveryOperatorService {
             }
             .into());
         }
-        let blocked_reason = blocked.ok_or(ReviewRecoveryError::Unavailable)?;
         let workflow =
             crate::proposal_store::load(&transaction, scope.action_id, scope.proposal_id, false)
                 .await
@@ -555,15 +569,6 @@ impl ReviewRecoveryOperatorService {
         )
         .await
         .map_err(|_| ReviewRecoveryError::Unavailable)?;
-        let registry = self.verified.registry();
-        let expected = self.verified.expected();
-        // The active package may no longer declare the Action in Proposal
-        // mode; the event is then captured without hook deliveries.
-        let action = registry
-            .actions()
-            .actions
-            .iter()
-            .find(|action| action.id == scope.action_id && action.execution.is_proposal());
         let reference = format!("/v1/proposals/{}", scope.proposal_id);
         crate::proposal_events::insert_proposal_lifecycle_event(
             &transaction,
@@ -576,7 +581,7 @@ impl ReviewRecoveryOperatorService {
                 proposal_id: scope.proposal_id,
                 version: workflow.current_version().get(),
                 revision: workflow.workflow_revision().get(),
-                from_state: "submitted",
+                from_state: &state,
                 state: workflow.state().as_storage(),
                 transition: "cancelled",
                 message_from: None,
@@ -605,7 +610,7 @@ impl ReviewRecoveryOperatorService {
             proposal_id: scope.proposal_id.to_string(),
             submission_version: version,
             previous_state: state,
-            blocked_reason,
+            blocked_reason: blocked,
             state: "cancelled",
         })
     }
@@ -905,15 +910,18 @@ fn eligibility(
 }
 
 /// Why an operator may not cancel a Proposal in this stored state: only a
-/// submitted Proposal that carries a block qualifies.
+/// submitted Proposal that carries a block qualifies, or any open one once
+/// its Action accepts no new work.
 fn cancellation_refusal(
     state: &str,
     blocked_reason: Option<&str>,
+    action_accepts_new_work: bool,
 ) -> Option<ReviewRecoveryRefusal> {
     match (state, blocked_reason) {
         ("submitted", Some(_)) => None,
-        ("submitted", None) => Some(ReviewRecoveryRefusal::NotBlocked),
-        ("draft", _) => Some(ReviewRecoveryRefusal::ProposalNotSubmitted),
+        ("submitted" | "draft", _) => {
+            action_accepts_new_work.then_some(ReviewRecoveryRefusal::ActionOpen)
+        }
         _ => Some(ReviewRecoveryRefusal::AlreadyEnded),
     }
 }
@@ -1028,34 +1036,35 @@ mod tests {
     }
 
     #[test]
-    fn operator_cancellation_accepts_only_a_blocked_submission() {
-        for blocked in [
-            "package-changed",
-            "application-refused",
-            "application-rebase",
-            "target-outside-party",
-            "transfer-refused",
-        ] {
-            assert_eq!(cancellation_refusal("submitted", Some(blocked)), None);
-        }
-        assert_eq!(
-            cancellation_refusal("submitted", None),
-            Some(ReviewRecoveryRefusal::NotBlocked)
-        );
-        for blocked in [None, Some("package-changed")] {
-            assert_eq!(
-                cancellation_refusal("draft", blocked),
-                Some(ReviewRecoveryRefusal::ProposalNotSubmitted)
-            );
-            for state in ["cancelled", "applied", "rejected"] {
+    fn operator_cancellation_accepts_a_blocked_submission_or_work_on_a_closed_action() {
+        for open in [true, false] {
+            for blocked in [
+                "package-changed",
+                "application-refused",
+                "application-rebase",
+                "target-outside-party",
+                "transfer-refused",
+            ] {
+                assert_eq!(cancellation_refusal("submitted", Some(blocked), open), None);
+            }
+            for state in ["submitted", "draft"] {
                 assert_eq!(
-                    cancellation_refusal(state, blocked),
-                    Some(ReviewRecoveryRefusal::AlreadyEnded),
-                    "{state}"
+                    cancellation_refusal(state, None, open),
+                    open.then_some(ReviewRecoveryRefusal::ActionOpen),
+                    "{state}, open: {open}"
                 );
             }
+            for blocked in [None, Some("package-changed")] {
+                for state in ["cancelled", "applied", "rejected"] {
+                    assert_eq!(
+                        cancellation_refusal(state, blocked, open),
+                        Some(ReviewRecoveryRefusal::AlreadyEnded),
+                        "{state}"
+                    );
+                }
+            }
         }
-        assert_eq!(ReviewRecoveryRefusal::NotBlocked.as_str(), "not-blocked");
+        assert_eq!(ReviewRecoveryRefusal::ActionOpen.as_str(), "action-open");
         assert_eq!(
             ReviewRecoveryRefusal::AlreadyEnded.as_str(),
             "already-ended"
