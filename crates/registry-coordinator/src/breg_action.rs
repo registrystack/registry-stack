@@ -314,6 +314,8 @@ pub(crate) mod tests {
             field_path: None,
             constraint: None,
             refusal_code: None,
+            field_rule_constraint: None,
+            rule: None,
         }
     }
 

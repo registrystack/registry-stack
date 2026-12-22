@@ -278,6 +278,8 @@ mod tests {
             field_path: None,
             constraint: None,
             refusal_code: None,
+            rule: None,
+            field_rule_constraint: None,
         })
     }
 
