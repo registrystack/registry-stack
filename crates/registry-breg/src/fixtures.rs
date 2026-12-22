@@ -2211,40 +2211,43 @@ fn immediate_action_route(
             "Use request type `proposal`, starting with `transition: start`.",
         ));
     }
-    let route = registry
-        .actions()
-        .routes
-        .iter()
-        .find(|route| {
+    let route_of = |kind| {
+        registry.actions().routes.iter().find(|route| {
             route.action_id == action.id
                 && route.kind == kind
                 && route.operation == Operation::Invoke
                 && route.method == HttpMethod::Post
         })
-        .ok_or_else(|| {
-            refuse(
-                "breg.journeys.target-conditions-unused",
-                "/request/type",
-                format!(
-                    "Action `{}` requires no precondition, so it answers no `target-conditions` request",
-                    action.id
-                ),
-                "Remove this step, and send the `invoke` request without `preconditions`.",
-            )
-        })?;
-    if !route
-        .access_profiles
-        .iter()
-        .any(|profile| profile == access_profile)
-    {
-        return Err(refused_access_profile(
-            registry,
-            access_profile,
-            &format!("Action `{}`", action.id),
-            &route.access_profiles,
+    };
+    let route = route_of(kind);
+    if route.is_none() && route_of(ActionRouteKind::Invoke).is_some() {
+        return Err(refuse(
+            "breg.journeys.target-conditions-unused",
+            "/request/type",
+            format!(
+                "Action `{}` requires no precondition, so it answers no `target-conditions` request",
+                action.id
+            ),
+            "Remove this step, and send the `invoke` request without `preconditions`.",
         ));
     }
-    Ok(route.clone())
+    // An Action that only a timer runs grants no profile, so it has no route.
+    route
+        .filter(|route| {
+            route
+                .access_profiles
+                .iter()
+                .any(|profile| profile == access_profile)
+        })
+        .cloned()
+        .ok_or_else(|| {
+            refused_access_profile(
+                registry,
+                access_profile,
+                &format!("Action `{}`", action.id),
+                route.into_iter().flat_map(|route| &route.access_profiles),
+            )
+        })
 }
 
 /// A compiled action permission that names no principal claim is refused: a
@@ -2415,7 +2418,19 @@ fn validate_action_input_map(
             fixture_action_input_value_is_valid(value, declared, captures, action.handler.is_some())
         };
         if !admitted_invalid_scalar && !valid {
-            return Err(refused_input_value(pointer, value, declared, captures));
+            // Only an `invoke` request with a scalar here may expect BReg's own
+            // refusal of the value.
+            let refusal_expectable = accepted_names.is_none()
+                && !action.execution.is_proposal()
+                && !value.is_object()
+                && !value.is_array();
+            return Err(refused_input_value(
+                pointer,
+                value,
+                declared,
+                captures,
+                refusal_expectable,
+            ));
         }
     }
     for declared in &action.inputs {
@@ -2447,6 +2462,7 @@ fn refused_input_value(
     value: &Value,
     declared: &crate::model::CompiledActionInput,
     captures: &BTreeMap<String, CaptureSource>,
+    refusal_expectable: bool,
 ) -> FixtureError {
     const CODE: &str = "breg.journeys.input-value";
     if value.is_null() {
@@ -2464,7 +2480,11 @@ fn refused_input_value(
         CODE,
         pointer,
         "the value does not fit the type and bounds the Action declares for this input",
-        "Write a value the input's declaration accepts, or expect the refusal with `status: 400` and `problemCode: request.invalid`.",
+        if refusal_expectable {
+            "Write a value the input's declaration accepts, or expect the refusal with `status: 400` and `problemCode: request.invalid`."
+        } else {
+            "Write a value the input's declaration accepts."
+        },
     )
 }
 
