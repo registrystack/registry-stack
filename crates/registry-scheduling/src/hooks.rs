@@ -16,6 +16,7 @@ use registry_platform_canonical_json::canonicalize_json;
 use registry_platform_config::SecretResolver;
 use registry_platform_crypto::delivery_signature::DeliveryKeyError;
 use registry_platform_dispatch::postgres::PooledClient;
+pub use registry_platform_hooks::delivery::BlockedDeliveries;
 use registry_platform_hooks::delivery::{
     activate_url_hook_destinations, hook_audit_entry, insert_delivery, verify_active_package,
     ActivatedUrlHookDestinations, DeliveryAuditRecord, DeliveryCapture, DeliveryConfig,
@@ -838,9 +839,13 @@ impl HookDeliveryService {
         self.inner.deliver_once().await
     }
 
-    pub async fn verify_retained_bindings(&self) -> Result<(), DeliveryError> {
+    /// Retained deliveries captured for a recipient the active destinations
+    /// do not have. The worker leaves them pending and sends them nowhere, so
+    /// they are reported and refuse nothing. A delivery that names a local
+    /// handler is an error, because Scheduling runs none.
+    pub async fn blocked_destinations(&self) -> Result<Vec<BlockedDeliveries>, DeliveryError> {
         self.inner
-            .verify_retained_bindings()
+            .blocked_destinations()
             .await
             .map_err(|_| DeliveryError::Unavailable)
     }

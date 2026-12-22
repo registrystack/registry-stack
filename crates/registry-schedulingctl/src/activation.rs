@@ -24,7 +24,9 @@ use registry_platform_audit::{AuditWriter, OperatorReference};
 use registry_platform_config::SecretResolver;
 use registry_scheduling::audit::{with_event_id, SchedulingAudit};
 use registry_scheduling::config::RuntimeConfig;
-use registry_scheduling::hooks::{ActivatedHooks, HookActivationError, HookRuntimeIdentity};
+use registry_scheduling::hooks::{
+    ActivatedHooks, BlockedDeliveries, HookActivationError, HookRuntimeIdentity,
+};
 use registry_scheduling::runtime::{activate_reminder_delivery, open_audit};
 use registry_scheduling::store::{
     Activation, ActivationRequest, DeployedPolicy, PostgresStore, RoleMode, StoreError,
@@ -135,15 +137,15 @@ fn candidate_hooks(
     .context("activating the candidate policy's hook destinations")
 }
 
-/// Prove every retained hook event stays deliverable when the candidate's
-/// hooks run under the identity the database serves now.
-async fn verify_retained(
+/// The retained hook deliveries the candidate's destinations block, read
+/// under the identity the database serves now.
+async fn blocked_retained(
     loaded: &Loaded,
     store: &PostgresStore,
     audit: &SchedulingAudit,
     schema: &str,
     deployed: DeployedPolicy,
-) -> Result<(), StoreError> {
+) -> Result<Vec<BlockedDeliveries>, StoreError> {
     let hooks = ActivatedHooks::activate(
         &loaded.policy.hook_declarations(),
         &loaded.config.destinations.hooks,
@@ -162,7 +164,7 @@ async fn verify_retained(
     .map_err(|_| StoreError::RetainedHookBindings)?;
     hooks
         .delivery_service(store.clone(), audit.clone())
-        .verify_retained_bindings()
+        .blocked_destinations()
         .await
         .map_err(|_| StoreError::RetainedHookBindings)
 }
@@ -247,7 +249,23 @@ fn activation_json(activation: &Activation) -> Value {
     })
 }
 
-/// An audit handle for the read-only commands. The retained-binding check
+fn blocked_json(blocked: &[BlockedDeliveries]) -> Value {
+    blocked
+        .iter()
+        .map(|entry| {
+            json!({
+                "reason": entry.reason.as_str(),
+                "destinationId": entry.logical_destination_id,
+                "deliveryId": entry.compiled_delivery_id,
+                "policyDigest": entry.package_revision,
+                "unfinished": entry.unfinished,
+                "deadLettered": entry.dead_lettered,
+            })
+        })
+        .collect()
+}
+
+/// An audit handle for the read-only commands. The retained-delivery check
 /// takes a delivery service, which only appends when it delivers; the check
 /// never delivers, so any append reaching this sink is a defect and fails
 /// loudly instead of being discarded.
@@ -284,7 +302,7 @@ pub fn plan(config_path: &Path, declared: DeclaredPosture) -> Result<Value> {
             declared.posture,
             |deployed| async {
                 let schema = store.schema_name().await?;
-                verify_retained(&loaded, &store, &audit, &schema, deployed).await
+                blocked_retained(&loaded, &store, &audit, &schema, deployed).await
             },
         ))
         .map_err(refusal_or_failure)
@@ -296,8 +314,9 @@ pub fn plan(config_path: &Path, declared: DeclaredPosture) -> Result<Value> {
     };
     let retained_hook_bindings = match plan.retained_hook_bindings_verified {
         None => "none-retained",
-        Some(true) => "verified",
         Some(false) => "refused",
+        Some(true) if plan.blocked_hook_deliveries.is_empty() => "verified",
+        Some(true) => "blocked",
     };
     let mut refusals = plan
         .refusals
@@ -360,6 +379,7 @@ pub fn plan(config_path: &Path, declared: DeclaredPosture) -> Result<Value> {
             "revision": plan.publication.as_ref().map(|publication| publication.revision()),
         },
         "retainedHookBindings": retained_hook_bindings,
+        "blockedHookDeliveries": blocked_json(&plan.blocked_hook_deliveries),
         "runtimeRole": plan.runtime_role,
         "effectiveRoleMode": plan.effective_role_mode.map(RoleMode::as_str),
         "changesPending": plan.changes_pending && delivery_ready,
@@ -513,7 +533,7 @@ fn apply_audited(
         runtime_role: &runtime_role,
     };
     let outcome = match runtime.block_on(store.activate(&request, |deployed| {
-        verify_retained(&loaded, &store, &audit, &schema, deployed)
+        blocked_retained(&loaded, &store, &audit, &schema, deployed)
     })) {
         Ok(outcome) => outcome,
         Err(store_error) => {
@@ -576,6 +596,7 @@ fn apply_audited(
         "roleMode": outcome.activation.role_mode.as_str(),
         "schemaVersionsApplied": outcome.schema_versions_applied,
         "effects": effects,
+        "blockedHookDeliveries": blocked_json(&outcome.blocked_hook_deliveries),
     });
     if outcome.activation.role_mode == RoleMode::Single {
         report["roleModeStatement"] = json!(SINGLE_ROLE_STATEMENT);
