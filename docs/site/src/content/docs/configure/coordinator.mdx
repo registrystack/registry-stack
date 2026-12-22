@@ -245,6 +245,7 @@ Even if the workflow also accepts explicit starts, Coordinator refuses the calen
     crates/registry-coordinator/src/calendar_trigger.rs admit_calendar_due. */}
 
 To start runs from signed product webhooks instead, declare `workflow.eventTriggers` (served at `POST /v1/events/{workflowId}/{triggerId}` with Standard Webhooks signatures within 300 seconds and `204` acknowledgement) and bind keys under `eventSources` in `runtime.yaml`.
+In development, `rstack dev` [connects the hooks of a BReg project in the same run](../../configure/run-a-project-with-rstack-dev/#start-a-coordinator-workflow-from-a-breg-hook).
 When an event workflow writes back to its source product, guard transitions explicitly to prevent event loops.
 The signature identifies the producer, so even an event naming a party cannot start or replay a workflow with `workflow.actingFor`.
 
