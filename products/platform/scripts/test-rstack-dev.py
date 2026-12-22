@@ -2150,6 +2150,295 @@ actions:
             remove_project_volume(checkout, current_state)
 
 
+DELAYED_FOLLOW_UP = STACK / "products/coordinator/examples/delayed-follow-up"
+PROPOSAL_EVENT_TYPE = "proposal.submitted"
+
+
+def event_delivery_project(root, bin_dir, name, event_type, subject):
+    """A BReg register and a Coordinator workflow that one of its events starts.
+
+    The register sends a Record created event to two destinations and the
+    submitted transition of its registration Proposal to a third. The workflow
+    declares one event trigger and finishes with the identity of the event
+    that started it. No key, secret or event source is written here.
+    """
+    checkout = root / name
+    checkout.mkdir()
+    registry_root = checkout / "registry"
+    registry_root.mkdir()
+    shutil.copytree(MINIMAL / "tests", registry_root / "tests")
+    registry = yaml.safe_load((MINIMAL / "registry.yaml").read_text())
+    registry["recordTypes"]["contact"]["hooks"] = [
+        {
+            "id": event,
+            "phase": "after",
+            "trigger": "created",
+            "projection": ["name"],
+            "handler": {"type": "url", "destinationId": destination},
+        }
+        for event, destination in (
+            ("contact-created-v1", "contact-created"),
+            ("contact-audited-v1", "contact-audit"),
+        )
+    ]
+    registry["actions"]["register-contact"]["execution"]["proposal"]["hooks"] = [
+        {
+            "id": "registration-submitted",
+            "transitions": ["submitted"],
+            "handler": {"type": "url", "destinationId": "registration-submitted"},
+        }
+    ]
+    (registry_root / "registry.yaml").write_text(yaml.safe_dump(registry, sort_keys=False))
+
+    # A Record event's data schema carries a digest, so read it the way an
+    # author does.
+    explained = json.loads(checked(
+        bin_dir / "bregctl", "--format", "json", "explain", "events", registry_root,
+    ))
+    [data_schema] = {
+        delivery["dataSchema"]
+        for delivery in explained["explanation"]["deliveries"]
+        if event_type in (delivery["eventId"], PROPOSAL_EVENT_TYPE)
+        and delivery["destinationId"] == name
+    }
+
+    notices = checkout / "notices"
+    notices.mkdir()
+    def identifier():
+        return {"type": "string", "maxLength": 128}
+
+    def started_by():
+        return {
+            "type": "object",
+            "additionalProperties": False,
+            "required": ["eventType", "subjectId"],
+            "properties": {"eventType": identifier(), "subjectId": identifier()},
+        }
+
+    workflow = {
+        "apiVersion": "id.registrystack.org/formats/coordinator/project/v1",
+        "kind": "CoordinatorProject",
+        "project": {"id": "notices", "version": "1"},
+        "workflow": {
+            "input": started_by(),
+            "eventTriggers": {
+                name: {
+                    "source": "registry",
+                    "eventType": event_type,
+                    "dataSchema": data_schema,
+                    "event": {
+                        "type": "object",
+                        "required": ["type", "data"],
+                        "properties": {
+                            "type": identifier(),
+                            "data": {
+                                "type": "object",
+                                "required": [subject],
+                                "properties": {subject: identifier()},
+                            },
+                        },
+                    },
+                    "input": {
+                        "type": "fields",
+                        "fields": {
+                            "eventType": {"type": "input", "path": "/type"},
+                            "subjectId": {"type": "input", "path": f"/data/{subject}"},
+                        },
+                    },
+                }
+            },
+            "deadlineSeconds": 300,
+            "start": "observed",
+            "steps": {
+                "observed": {"type": "finish", "outcome": "observed", "output": {"type": "input"}}
+            },
+            "outcomes": {"observed": started_by()},
+        },
+    }
+    (notices / "workflow.yaml").write_text(yaml.safe_dump(workflow, sort_keys=False))
+    runtime = yaml.safe_load((DELAYED_FOLLOW_UP / "runtime.yaml").read_text())
+    # Coordinator needs one typed connection, though no step calls it.
+    runtime["connections"] = {"notices": runtime["connections"]["notices"]}
+    deployment = runtime["deployment"]
+    package = deployment["workflows"]["delayed-follow-up"]["package"]
+    deployment["workflows"] = {
+        "notices": {
+            "package": package,
+            "startingProfiles": [],
+            "operatorProfiles": ["operator"],
+            "recoveryProfiles": [],
+        }
+    }
+    deployment["authentication"]["accessProfiles"] = {
+        "operator": {
+            "actsAs": "operator",
+            "requesterClients": ["notices-operator"],
+            "subjects": ["notices-operator"],
+            "requiredScopes": ["coordinator:operate"],
+        }
+    }
+    (notices / "runtime.yaml").write_text(yaml.safe_dump(runtime, sort_keys=False))
+
+    service = {
+        "apiVersion": "id.registrystack.org/formats/rstack/service/v1alpha1",
+        "kind": "RStackService",
+        "products": {
+            "breg": {"projects": {"breg": {"path": "registry"}}},
+            "coordinator": {"projects": {"coordinator": {"path": "notices"}}},
+        },
+        "roles": {
+            "directory-editor": {
+                "actorKind": "human",
+                "claims": ["jurisdiction"],
+                "accessProfiles": {"breg": ["directory-editor"]},
+            },
+            "operator": {"actorKind": "service", "accessProfiles": {"coordinator": ["operator"]}},
+        },
+    }
+    dev_plan = yaml.safe_load((MINIMAL / "dev.yaml").read_text())
+    dev_plan["audiences"]["coordinator"] = "urn:example:coordinator"
+    dev_plan["people"]["operator"] = {
+        "subject": "notices-operator",
+        "client": "notices-operator",
+        "roles": ["operator"],
+    }
+    # The plan requires a journey. A read starts no event.
+    journeys = {
+        "apiVersion": "id.registrystack.org/formats/rstack/journeys/v1alpha1",
+        "kind": "RStackJourneys",
+        "journeys": [{"id": "read-register", "steps": [{
+            "id": "list-contacts", "product": "breg", "as": "editor", "method": "GET",
+            "path": "/v1/records/contacts", "expect": {"status": 200},
+        }]}],
+    }
+    (checkout / "dev-journeys.yaml").write_text(yaml.safe_dump(journeys, sort_keys=False))
+    (checkout / "service.yaml").write_text(yaml.safe_dump(service, sort_keys=False))
+    (checkout / "dev.yaml").write_text(yaml.safe_dump(dev_plan, sort_keys=False))
+    return checkout
+
+
+def create_contact(base, headers):
+    """Create one Record and return the identifier its created event names."""
+    status, created = post_json(
+        base + "/v1/records/contacts",
+        {**headers, "Idempotency-Key": "event-contact"},
+        {"data": {"name": "Event contact", "email": "event@example.test", "jurisdiction": "zone-a"}},
+    )
+    assert status == 201, (status, created)
+    return created["data"]["recordId"]
+
+
+def submit_registration(base, headers):
+    """Start and submit one Proposal and return its identifier."""
+    status, draft = post_json(
+        base + "/v1/actions/register-contact/proposals",
+        {**headers, "Idempotency-Key": "event-registration"},
+        {"input": {"name": "Proposed contact", "email": "proposed@example.test", "jurisdiction": "zone-a"}},
+    )
+    assert status == 201, (status, draft)
+    link = draft["links"]["submit"]
+    status, submitted = post_json(
+        base + link["path"],
+        {**headers, "Idempotency-Key": "event-submission", "If-Match": link["ifMatch"]},
+        {},
+    )
+    assert status == 200, (status, submitted)
+    return draft["id"]
+
+
+def verify_event_delivery(root, bin_dir):
+    """A write under `rstack dev` starts exactly one Coordinator run.
+
+    One project starts on a Record created event and one on a Proposal
+    transition. Each run has its own PostgreSQL server in Docker. Coordinator
+    state is read through its API.
+    """
+    cases = (
+        ("contact-created", "contact-created-v1", "recordId", create_contact),
+        ("registration-submitted", PROPOSAL_EVENT_TYPE, "proposalId", submit_registration),
+    )
+    hooks = ("contact-created", "contact-audit", "registration-submitted")
+    for trigger, event_type, subject, write in cases:
+        checkout = event_delivery_project(root, bin_dir, trigger, event_type, subject)
+        state = root / f"{trigger}-runs"
+        env = {
+            key: value
+            for key, value in os.environ.items()
+            if key not in {"REGISTRY_STACK_POSTURE", "RSTACK_DEV_DATABASE_URL", "RSTACK_DEV_DATABASE_CA"}
+        }
+        env["RSTACK_DEV_STATE_DIR"] = str(state)
+        for binary in ("breg", "bregctl", "coordinator", "coordinatorctl"):
+            env[f"RSTACK_{binary.upper()}_BIN"] = str(bin_dir / binary)
+        run = started = None
+        try:
+            report = dev(bin_dir, env, checkout, "start", ".")
+            run = started = report["run_id"]
+            coordinator = report["products"]["coordinator"]
+            received = report["bregHookSink"]["receivedUrl"]
+            assert report["bregHookBindings"] == {
+                "destinations": {
+                    destination: {
+                        "workflow": "notices",
+                        "trigger": trigger,
+                        "url": f"{coordinator}/v1/events/notices/{trigger}",
+                    }
+                    if destination == trigger
+                    else {"captured": received}
+                    for destination in hooks
+                },
+                "unboundTriggers": [],
+                "nearMisses": {},
+            }, report["bregHookBindings"]
+
+            operator = credential(bin_dir, env, checkout, run, "operator")
+
+            def runs():
+                status, body = get_body(coordinator + "/v1/runs?limit=100", operator)
+                assert status == 200, status
+                return json.loads(body)["runs"]
+
+            assert runs() == []
+            editor = credential(bin_dir, env, checkout, run, "editor")
+            written = write(report["products"]["breg"], editor)
+
+            def finished():
+                listed = runs()
+                return len(listed) >= 1 and listed[0]["state"] == "finished"
+
+            eventually(finished, f"the {trigger} write started no finished Coordinator run", timeout=60)
+
+            def captured():
+                return {json.loads(entry["body"])["type"] for entry in get_json(received)}
+
+            # The applied Proposal creates a contact, so both writes send the
+            # Record event that no trigger names to the capture sink.
+            eventually(
+                lambda: "contact-audited-v1" in captured(),
+                "the unmatched hook did not reach the capture sink",
+                timeout=60,
+            )
+            assert event_type not in captured(), captured()
+            [listed] = runs()
+            status, body = get_body(f"{coordinator}/v1/runs/{listed['runId']}", operator)
+            assert status == 200, status
+            status_report = json.loads(body)
+            assert status_report["workflow"] == "notices", status_report
+            assert status_report["outcome"] == "observed", status_report
+            assert status_report["output"] == {"eventType": event_type, "subjectId": written}, status_report
+            dev(bin_dir, env, checkout, "stop", run, "--clean")
+            assert labelled_containers(run) == set()
+            nothing_left_behind(state)
+            run = None
+            print(f"one {event_type} write started one Coordinator run through trigger notices/{trigger}")
+        finally:
+            if run is not None:
+                dev(bin_dir, env, checkout, "stop", run)
+            # Only this run's own: another run may be using the same Docker host.
+            for container in labelled_containers(started) if started else ():
+                checked("docker", "rm", "--force", "--volumes", container)
+            remove_project_volume(checkout, state)
+
+
 def labelled_containers(run=None):
     """IDs of the containers a managed run labelled: one run's, or every run's."""
     label = RUN_LABEL if run is None else f"{RUN_LABEL}={run}"
@@ -3070,6 +3359,11 @@ def main():
     parser.add_argument("--spatial", action="store_true", help="also verify PostGIS")
     parser.add_argument("--restart", choices=("breg", "scheduling"), help="verify one managed restart with an authored edit")
     parser.add_argument(
+        "--event-delivery",
+        action="store_true",
+        help="only verify that BReg writes start Coordinator runs, on managed PostgreSQL",
+    )
+    parser.add_argument(
         "--evidence",
         action="store_true",
         help="only verify Evidence alone, which needs no database and no Docker",
@@ -3110,6 +3404,10 @@ def main():
     if args.restart:
         with tempfile.TemporaryDirectory(prefix="m4b-rstack-dev-", dir=args.scratch_parent) as directory:
             verify_restart(Path(directory), args.bin_dir.resolve(), args.restart)
+        return
+    if args.event_delivery:
+        with tempfile.TemporaryDirectory(prefix="rstack-dev-events-", dir=args.scratch_parent) as directory:
+            verify_event_delivery(Path(directory), args.bin_dir.resolve())
         return
     if args.messaging:
         with tempfile.TemporaryDirectory(

@@ -3598,6 +3598,17 @@ jobs:
             --scratch-parent "${RUNNER_TEMP}" \
             --restart breg
 
+      - name: Verify that BReg writes start Coordinator runs
+        if: matrix.shard == '1/2'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --locked -p registry-coordinator --bins
+          uv run --no-project --with PyYAML==6.0.2 python3 products/platform/scripts/test-rstack-dev.py \
+            --bin-dir "${GITHUB_WORKSPACE}/target/debug" \
+            --scratch-parent "${RUNNER_TEMP}" \
+            --event-delivery
+
       - name: Verify retained example recovery after process exit
         if: matrix.shard == '1/2'
         env:
