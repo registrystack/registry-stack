@@ -119,10 +119,10 @@ Key configuration rules:
   Keep the permitted kinds in `signIns`. Direct page calls then answer `403 session.refused`, even
   without a session. Omitting the key keeps direct calls open to admitted kinds. Run `check` with
   the Session binary you will deploy: one that reports `config.unknown-key` needs upgrading first.
-  In an `rstack dev` preview of an external sign-in, keep `sub` in `me.claims`: the preview uses it
-  to tell apart people who share a sign-in when they call functions over restricted modules. A
-  native sign-in preview does not apply `directBrowserAccess: false`, so a direct call can work
-  there that a deployed Session refuses.
+  In an `rstack dev` preview that uses your Session file, keep `sub` in `me.claims`: the preview uses
+  it to tell apart people who share a sign-in when they call functions over restricted modules. A
+  preview service that names no Session file generates its own modules, so
+  `directBrowserAccess: false` does not apply there.
 - Prefixes with a trailing `/` match descendants only, without a trailing `/` they match the exact
   path and segment-boundary descendants (`path_separated_prefix`). `/a/b` and `/a/b/` collide, and
   prefixes at or under `/session` are refused. To serve a signed-in page at `/`, set `match: exact`

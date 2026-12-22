@@ -10,8 +10,8 @@
   `retrySameIf`. Existing requests without `expected` still work. The
   TypeScript client refuses an `expected` that JSON would drop, such as
   `undefined`, instead of sending an unconditional retry.
-- A retry that waits behind a cancellation is now refused with
-  `409 retry.refused`. Before, it could report `retry-scheduled` for a
+- A retry that waits behind a cancellation that stops the run is now refused
+  with `409 retry.refused`. Before, it could report `retry-scheduled` for a
   cancelled run, whose completion time and failure code could then change when
   its deadline passed.
 - Set `checkoutBaseUrl` on a payment connection to let the exact run owner
