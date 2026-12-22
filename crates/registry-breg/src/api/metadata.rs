@@ -59,13 +59,13 @@ fn operation(
     } else {
         BTreeSet::new()
     };
-    let fields = surface
-        .readable_fields
-        .iter()
-        .chain(create)
-        .chain(&patch)
-        .cloned()
-        .collect::<BTreeSet<_>>();
+    // The declared order, so that a caller can lay out a form or a table
+    // without naming every field again. The field sets below carry no order.
+    let fields = logical_fields(surface.response_entity).filter(|field| {
+        surface.readable_fields.contains(&field.id)
+            || create.contains(&field.id)
+            || patch.contains(&field.id)
+    });
     let query = surface
         .route
         .query_kind
@@ -83,7 +83,7 @@ fn operation(
         "recordTypeLabel": entity_label(service, surface),
         "identifier": {"apiName": "id", "location": "envelope"},
         "titleFields": title_fields(service, surface),
-        "fields": fields.iter().filter_map(|id| field(service, surface, surfaces, id, &patch)).collect::<Vec<_>>(),
+        "fields": fields.map(|logical| field(service, surface, surfaces, logical, &patch)).collect::<Vec<_>>(),
         "readableFields": surface.readable_fields,
         "createWritableFields": create,
         "patchWritableFields": patch,
@@ -133,12 +133,11 @@ fn field(
     service: &HttpService,
     surface: &AuthorizedSurface<'_>,
     surfaces: &[AuthorizedSurface<'_>],
-    id: &str,
+    logical: &CompiledLogicalField,
     patch: &BTreeSet<String>,
-) -> Option<Value> {
+) -> Value {
     let entity = surface.response_entity;
-
-    let logical = logical_field(entity, id)?;
+    let id = logical.id.as_str();
     let stored = entity
         .stored_fields
         .iter()
@@ -218,7 +217,7 @@ fn field(
             values
         ));
     }
-    Some(value)
+    value
 }
 
 /// The label of each of `codes`: the one `projection` authors for the
@@ -475,13 +474,18 @@ fn profile_batch_writable_fields(surface: &AuthorizedSurface<'_>) -> BTreeSet<St
         .collect()
 }
 
-fn logical_field<'a>(entity: &'a CompiledEntity, id: &str) -> Option<&'a CompiledLogicalField> {
+/// The stored fields in the order the project declares them, then the derived
+/// fields by id.
+fn logical_fields(entity: &CompiledEntity) -> impl Iterator<Item = &CompiledLogicalField> {
     entity
         .stored_fields
         .iter()
         .map(|field| &field.logical)
         .chain(entity.derived_fields.values().map(|field| &field.logical))
-        .find(|field| field.id == id)
+}
+
+fn logical_field<'a>(entity: &'a CompiledEntity, id: &str) -> Option<&'a CompiledLogicalField> {
+    logical_fields(entity).find(|field| field.id == id)
 }
 
 fn field_identity(entity: &CompiledEntity, id: &str) -> Option<Value> {

@@ -338,6 +338,7 @@ Discovery grants no authority: discard cached metadata, ETags, and cursors when 
 `requiredCapabilities` is a must-understand gate (disable any operation listing an unsupported capability). Unknown optional members are ignorable.
 
 - **Records and disclosure:** descriptors carry `mayBeWithheld: true` on fields bound by a `fields` disclosure condition, plus `disclosure` (`id`, `withhold`, field names, never `when` literals). Event record types add an optional caller-filtered `eventRecord` member (omitting withheld members and invisible native targets).
+- **Field order:** each operation lists `fields` in the order the project declares them, then derived fields by ID. `readableFields`, `createWritableFields` and `patchWritableFields` are sets sorted by ID.
 - **Render display text as plain text:** display labels and instance titles expose only readable fields. Preserve int64 and fixed-scale decimals without lossy conversion.
 
 ### Actions in metadata

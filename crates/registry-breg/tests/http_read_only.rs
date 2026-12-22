@@ -2298,9 +2298,9 @@ async fn derived_fields_are_discoverable_as_read_only_response_properties() {
     let derived = metadata_operation(&metadata, "records.benefit-record.get")["fields"]
         .as_array()
         .expect("operation fields")
-        .iter()
-        .find(|field| field["id"] == "eligibility-score")
-        .expect("readable derived field metadata");
+        .last()
+        .filter(|field| field["id"] == "eligibility-score")
+        .expect("a readable derived field follows the stored fields");
     assert_eq!(derived["label"], "Reviewed eligibility score");
     assert_eq!(
         derived["schema"]["description"],
@@ -6804,6 +6804,53 @@ async fn workspace_metadata_title_fields_prefer_readable_unique_text_or_string_b
         .all(|operation| operation["labelFields"] == json!(["import-source"])));
     assert!(!redacted.to_string().contains("inspection-code"));
     assert_eq!(harness.records.calls(), 0);
+}
+
+#[tokio::test]
+async fn workspace_metadata_serves_fields_in_the_order_the_project_declares_them() {
+    let harness = Harness::from_project(METADATA_LABEL_PROJECT, true);
+    let field_ids = |document: &Value, operation: &str| {
+        metadata_operation(document, operation)["fields"]
+            .as_array()
+            .expect("operation fields")
+            .iter()
+            .map(|field| field["id"].as_str().expect("field id").to_owned())
+            .collect::<Vec<_>>()
+    };
+
+    let document = body_json(
+        harness
+            .send(Method::GET, "/v1/registry", Some(public_claims()))
+            .await,
+    )
+    .await;
+    assert_eq!(
+        field_ids(&document, "records.permit.get"),
+        [
+            "import-source",
+            "source-record-id",
+            "permit-number",
+            "display-token",
+            "valid-from",
+            "valid-to",
+        ],
+        "a caller lays out a form from this order; the hidden field stays out"
+    );
+
+    let redacted = body_json(
+        harness
+            .send(
+                Method::GET,
+                "/v1/registry?accessProfile=redacted-reader",
+                Some(public_claims()),
+            )
+            .await,
+    )
+    .await;
+    assert_eq!(
+        field_ids(&redacted, "records.inspection.get"),
+        ["import-source", "valid-from"]
+    );
 }
 
 #[tokio::test]
