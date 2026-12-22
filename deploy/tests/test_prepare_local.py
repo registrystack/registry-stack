@@ -285,7 +285,8 @@ class SessionDatabaseTest(unittest.TestCase):
                     (self.root / "policy-roles.json").unlink()
                 else:
                     self.write("policy-roles.json", content)
-                with self.assertRaisesRegex(PrepareError, "policy-roles.json"):
+                with self.assertRaisesRegex(
+                        PrepareError, r"policy-roles\.json .*bregctl provision --package .*deploy/README\.md"):
                     self.run_prepare()
                 self.kube.assert_not_called()
                 self.storage.assert_not_called()
