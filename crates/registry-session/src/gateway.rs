@@ -911,7 +911,10 @@ fn head_filter(
 /// to the long-lived header. A single-page host that answers a missing file
 /// with its index page sends 200 and HTML, which must not be kept under the
 /// asset's name. An error, an answer without a content type, a redirect and
-/// the gateway's own answers keep the route's no-cache too.
+/// the gateway's own answers keep the route's no-cache too. A 304 updates the
+/// headers of the copy the browser holds and names no content type, so it
+/// loses the route's no-cache: the copy keeps the header it was stored with,
+/// long-lived for an asset and no-cache for an HTML fallback page.
 const HASHED_ASSETS_LUA: &str = r#"
 local before_hashed_assets = envoy_on_response
 function envoy_on_response(handle)
@@ -919,7 +922,9 @@ function envoy_on_response(handle)
   if handle:metadata():get("hashed_assets") == true then
     local headers = handle:headers()
     local content_type = headers:get("content-type")
-    if headers:get(":status") == "200" and content_type ~= nil then
+    if headers:get(":status") == "304" then
+      headers:remove("cache-control")
+    elseif headers:get(":status") == "200" and content_type ~= nil then
       content_type = string.lower(string.match(content_type, "^%s*(.-)%s*$"))
       if content_type ~= "" and string.sub(content_type, 1, 9) ~= "text/html" then
         headers:replace("cache-control", "private, max-age=31536000, immutable")
@@ -3218,14 +3223,16 @@ end
 "#;
 
     /// Only the host's 200 answer with a content type other than HTML is
-    /// kept on an asset route. A 404, an HTML fallback page served for a
+    /// raised on an asset route. A 304 names no cache header, so the browser
+    /// keeps the one it stored with the file: the long-lived one for an asset,
+    /// no-cache for an HTML fallback page. A 404, an HTML fallback page served for a
     /// missing file during a deploy, an answer without a content type, a
     /// redirect and the gateway's own answers keep the route's no-cache. Both
     /// forms of the head filter are run: without and with functions and
     /// public routes.
     #[test]
     #[ignore = "requires a Lua 5.2 or later interpreter"]
-    fn only_a_200_non_html_answer_from_the_host_gets_the_long_lived_header_when_run() {
+    fn an_asset_answer_gets_the_cache_header_its_status_and_type_allow_when_run() {
         for text in [
             with_hashed_assets(FIXTURE, "/apply/", "/apply/assets/"),
             with_hashed_assets(&public_fixture_text(), "/apply/", "/apply/assets/"),
@@ -3243,10 +3250,13 @@ end
                 ("true", "200", "'text/html; charset=utf-8'"),
                 ("true", "200", "' Text/HTML'"),
                 ("true", "200", "nil"),
+                ("true", "304", "nil"),
+                ("true", "304", "'text/html'"),
                 ("true", "404", "'text/plain'"),
                 ("true", "302", "nil"),
                 ("true", "503", "'text/plain'"),
                 ("nil", "200", "'text/javascript'"),
+                ("nil", "304", "nil"),
             ] {
                 script.push_str(&format!("answer({hashed}, '{status}', {content_type})\n"));
             }
@@ -3258,10 +3268,13 @@ end
                     "true 200 text/html; charset=utf-8 | no-cache",
                     "true 200  Text/HTML | no-cache",
                     "true 200 nil | no-cache",
+                    "true 304 nil | nil",
+                    "true 304 text/html | nil",
                     "true 404 text/plain | no-cache",
                     "true 302 nil | no-cache",
                     "true 503 text/plain | no-cache",
                     "nil 200 text/javascript | no-cache",
+                    "nil 304 nil | no-cache",
                 ]
             );
         }

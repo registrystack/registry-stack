@@ -1309,6 +1309,11 @@ async fn pinned_envoy_keeps_only_a_200_non_html_hashed_asset_answer() {
     let function_address = functions.local_addr().unwrap();
     let stub = Router::new().fallback(|request: Request| async move {
         match request.uri().path() {
+            "/apply/assets/app-3f9a.js" | "/apply/"
+                if request.headers().contains_key("if-none-match") =>
+            {
+                StatusCode::NOT_MODIFIED.into_response()
+            }
             "/apply/" => (StatusCode::OK, "page").into_response(),
             "/apply/assets/app-3f9a.js" => (
                 StatusCode::OK,
@@ -1449,6 +1454,22 @@ async fn pinned_envoy_keeps_only_a_200_non_html_hashed_asset_answer() {
         let response = get(path).header("cookie", &cookie).send().await.unwrap();
         assert_eq!(response.status(), status, "{path}");
         assert_eq!(cache(&response).as_deref(), Some(header), "{path}");
+    }
+
+    // A 304 updates the stored copy's headers, so naming no cache header
+    // leaves the long-lived one the browser stored with the asset.
+    for (path, header) in [
+        ("/apply/assets/app-3f9a.js", None),
+        ("/apply/", Some("no-cache")),
+    ] {
+        let response = get(path)
+            .header("cookie", &cookie)
+            .header("if-none-match", "\"3f9a\"")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_MODIFIED, "{path}");
+        assert_eq!(cache(&response).as_deref(), header, "{path}");
     }
 }
 
