@@ -2914,6 +2914,107 @@ async fn apply_refuses_to_block_more_open_work_than_the_operator_accepted() {
     fixture.finish().await;
 }
 
+/// Apply builds added indexes while the registry serves, before it takes the
+/// lock. The operator's count is checked before that build, so a refused apply
+/// leaves no index behind.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn apply_refuses_unaccepted_blocks_before_it_builds_an_index() {
+    use registry_breg::migration::{IndexPreparationEvent, IndexPreparationStatus, MigrationError};
+    use std::sync::Mutex;
+    let source = registry_source(false);
+    let mut candidate = guarded(&source);
+    candidate["recordTypes"]["target"]["indexes"] = json!([{"id":"by-name","fields":["name"]}]);
+    let (fixture, published) = proposal_activation::start_over_published_package(
+        &source,
+        claims(),
+        |mutations| mutations,
+        None,
+    )
+    .await;
+    let (_, open) = submitted(&fixture.http, "correct-name", "open").await;
+    let archive = published.predecessor();
+    let (package, _published) = proposal_activation::publish_successor(
+        &fixture,
+        &fixture.registry,
+        &fixture.identity,
+        archive.migration_baseline(),
+        &proposal_activation::stating(&candidate, "correct-name", "resubmit"),
+    )
+    .await;
+    let index = package.registry().physical_names().entities["target"].indexes["by-name"].clone();
+    let plan = registry_breg::migration::plan_verified_package(apply_request(
+        &fixture, &package, &archive,
+    ))
+    .await
+    .expect("a plan reports blocks and refuses nothing");
+    assert!(
+        plan.prepared_indexes.iter().any(|planned| {
+            planned.index_name.ends_with(index.as_str())
+                && planned.status == IndexPreparationStatus::ToBuild
+        }),
+        "apply builds the index before the activation: {:?}",
+        plan.prepared_indexes
+    );
+
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let apply = |accepted| {
+        let events = Arc::clone(&events);
+        registry_breg::migration::apply_verified_package(
+            apply_request(&fixture, &package, &archive)
+                .with_accepted_blocks(accepted)
+                .with_index_preparation_observer(Arc::new(move |event| {
+                    events.lock().unwrap().push(event);
+                })),
+        )
+    };
+    // Whether the index is there and valid, and how many indexes the ledger
+    // says a preparation started.
+    let indexes = || async {
+        let row = fixture
+            .database
+            .admin
+            .query_one(
+                "SELECT (SELECT x.indisvalid FROM pg_catalog.pg_index x
+                           JOIN pg_catalog.pg_class i ON i.oid=x.indexrelid
+                          WHERE i.relname=$1),
+                        (SELECT count(*) FROM registry_internal.registry_prepared_indexes)",
+                &[&index],
+            )
+            .await
+            .unwrap();
+        (row.get::<_, Option<bool>>(0), row.get::<_, i64>(1))
+    };
+    let before = activation_footprint(&fixture).await;
+    let refused = apply(0).await;
+    let Err(MigrationError::OpenWorkBlocked(refused)) = refused else {
+        panic!("the apply blocked open work unasked: {refused:?}");
+    };
+    assert_eq!((refused.accepted, refused.blocked()), (0, 1));
+    assert_eq!(*events.lock().unwrap(), Vec::new(), "no build was started");
+    assert_eq!(indexes().await, (None, 0));
+    assert_eq!(
+        active_identity(&fixture).await,
+        fixture.identity,
+        "the earlier package is active and no maintenance is under way"
+    );
+    assert_eq!(activation_footprint(&fixture).await, before);
+    assert_eq!(block(&fixture, open.id()).await, (None, None));
+    create_target(&fixture.http, "still-serving").await;
+
+    apply(1).await.expect("the accepted count applies");
+    assert!(
+        events.lock().unwrap().iter().any(|event| matches!(
+            event,
+            IndexPreparationEvent::Building { index_name, .. } if index_name.ends_with(index.as_str())
+        )),
+        "the accepted apply built the index before the activation"
+    );
+    assert_eq!(indexes().await.0, Some(true));
+    assert_ne!(active_identity(&fixture).await, fixture.identity);
+    assert_blocked(&fixture, open.id(), "statement-resubmit").await;
+    fixture.finish().await;
+}
+
 /// The apply report counts the block activation makes for an edited target.
 /// The package did not cause that block, so apply asks nobody to accept it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
