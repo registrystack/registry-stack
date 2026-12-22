@@ -308,7 +308,11 @@ JOURNEY_PACKAGES = frozenset(
     }
 ) | RSTACK_DEV_HARNESS_PACKAGES
 # The journey scripts, their tables, the realm and the per-product inputs.
-JOURNEY_INPUTS = ("products/platform/journeys/**",)
+JOURNEY_INPUTS = (
+    "products/platform/journeys/**",
+    # The rstack dev leg also runs this script's hook delivery check.
+    "products/platform/scripts/test-rstack-dev.py",
+)
 
 # The managed Scheduling task-authority journey: the ThunderID own-provider
 # journey with an rstack dev Scheduling runtime bound to one live Casework task

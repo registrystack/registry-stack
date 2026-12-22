@@ -4182,6 +4182,17 @@ jobs:
           --expected products/platform/journeys/expected-failures.yaml --strict
           --out "${RUNNER_TEMP}/journeys/rstack-dev"
 
+      # Reuses this leg's binaries: committed BReg writes start Coordinator
+      # runs through the run's own wiring, also across a restart.
+      - name: Verify that BReg hooks start Coordinator workflows
+        if: matrix.leg == 'rstack-dev'
+        run: >-
+          uv run --no-project --with PyYAML==6.0.2 python3
+          products/platform/scripts/test-rstack-dev.py
+          --bin-dir "${GITHUB_WORKSPACE}/target/debug"
+          --scratch-parent "${RUNNER_TEMP}"
+          --hook-delivery
+
       - name: Report disk usage
         if: always()
         run: |
