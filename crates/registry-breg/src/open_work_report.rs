@@ -32,6 +32,9 @@ use crate::proposal_retention::{
 #[serde(rename_all = "camelCase")]
 pub struct OpenProposalImpact {
     pub action_id: String,
+    /// Whether the package leaves nobody who can start the Action. Rebase needs
+    /// Start, so its requester can only cancel a Proposal blocked on it.
+    pub closed_to_new_work: bool,
     /// Submissions frozen under another revision of the Action that continue
     /// under the candidate's.
     pub continues: u64,
@@ -250,6 +253,7 @@ pub(crate) async fn open_proposal_impacts_reading(
         let blocked_by_detail = blocks.remove(&action.id).unwrap_or_default();
         let impact = OpenProposalImpact {
             action_id: action.id.clone(),
+            closed_to_new_work: action.permissions.is_empty(),
             continues: counts.continues,
             blocked: blocked_by_detail.values().sum(),
             oldest_blocked_at: counts.oldest_blocked_at,
@@ -408,6 +412,7 @@ mod tests {
     fn impact(blocked: &[(&str, u64)]) -> OpenProposalImpact {
         OpenProposalImpact {
             action_id: "correct-name".to_owned(),
+            closed_to_new_work: false,
             continues: 4,
             blocked: blocked.iter().map(|(_, count)| count).sum(),
             oldest_blocked_at: None,

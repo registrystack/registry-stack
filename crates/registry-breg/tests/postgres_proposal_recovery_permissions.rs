@@ -611,6 +611,7 @@ async fn a_dropped_grant_target_is_counted_and_not_refused() {
         .unwrap(),
         [registry_breg::open_work_report::OpenProposalImpact {
             action_id: "correct-name".into(),
+            closed_to_new_work: false,
             continues: 0,
             blocked: 0,
             oldest_blocked_at: None,

@@ -4852,7 +4852,11 @@ impl MutationTransaction {
                 }
                 application
             }
-            (None, Some(frozen)) => proposal_application_status(tx, document, frozen).await?,
+            (None, Some(frozen)) => reachable_application_status(
+                proposal_action(registry, &document.action_id)?,
+                document,
+                proposal_application_status(tx, document, frozen).await?,
+            ),
             (None, None) => Value::Null,
         };
         if (review_lapsed || erased) && application.is_null() {
@@ -5227,7 +5231,11 @@ impl MutationTransaction {
             .and_then(|workflow| workflow.current_proposal())
         {
             value["effectDigest"] = json!(proposal.effect_digest().as_str());
-            let application = proposal_application_status(tx, document, proposal).await?;
+            let application = reachable_application_status(
+                action,
+                document,
+                proposal_application_status(tx, document, proposal).await?,
+            );
             if let Some(blocked) = public_blocked_reason(document, &application) {
                 value["blockedReason"] = json!(blocked);
             }
@@ -5514,8 +5522,7 @@ impl MutationTransaction {
                 ProposalOperation::Revise => {
                     document.header.state == "submitted"
                         && can_change_submission
-                        && (document.blocked_reason.is_none() || revisable_block(document))
-                        && document.current_action_revision() == action.definition_revision
+                        && revise_fits(action, document)
                 }
                 ProposalOperation::Rebase => {
                     document.header.state == "draft"
@@ -5632,6 +5639,7 @@ impl MutationTransaction {
                     Some(LinkRefusal::PendingReview)
                 }
             };
+            let refusal = refusal.map(|refusal| reachable_refusal(action, document, refusal));
             let mut link = json!({"method":if matches!(operation,ProposalOperation::Get|ProposalOperation::GetReviewContext|ProposalOperation::GetReviewStatus){"GET"}else{"POST"},
                 "path":path,"accessProfile":authority.common.access_profile(),"operation":proposal_operation_name(authority.operation),
                 "availability":ProposalAvailability::new(document.header.workflow_revision as u64, refusal)});
@@ -6013,6 +6021,49 @@ fn revisable_block(document: &ProposalDocument) -> bool {
         document.blocked_reason.as_deref(),
         Some("application-refused" | "application-rebase" | REVIEW_ENDED_BLOCK)
     )
+}
+
+/// Whether Revise can take the submission further under the active Action.
+fn revise_fits(action: &CompiledAction, document: &ProposalDocument) -> bool {
+    (document.blocked_reason.is_none() || revisable_block(document))
+        && document.current_action_revision() == action.definition_revision
+}
+
+/// Rebase starts over, so nobody can use it on an Action closed to new work.
+/// A refusal that names it names what is left instead: Revise where it still
+/// fits, otherwise Cancel. The test is the Action's, not the caller's: a
+/// recovery describes the Proposal to every reader, and a reader without Start
+/// must not be told that a Proposal its requester can Rebase is lost.
+fn reachable_refusal(
+    action: &CompiledAction,
+    document: &ProposalDocument,
+    refusal: LinkRefusal,
+) -> LinkRefusal {
+    if refusal.pair().1 != LinkRecovery::Rebase || !action.permissions.is_empty() {
+        refusal
+    } else if revise_fits(action, document) {
+        LinkRefusal::ReviseInput
+    } else {
+        LinkRefusal::ActionClosed
+    }
+}
+
+/// The application status under the rule of [`reachable_refusal`].
+fn reachable_application_status(
+    action: &CompiledAction,
+    document: &ProposalDocument,
+    mut status: Value,
+) -> Value {
+    if status["recovery"] == "rebase" && action.permissions.is_empty() {
+        let (reason, recovery) = if revise_fits(action, document) {
+            ApplicationRefusal::Revise.status()
+        } else {
+            ("package-changed", "cancel")
+        };
+        status["reason"] = json!(reason);
+        status["recovery"] = json!(recovery);
+    }
+    status
 }
 
 fn blocked_application_status(document: &ProposalDocument) -> (&'static str, &'static str) {

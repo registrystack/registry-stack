@@ -147,6 +147,10 @@ test('client.command-unavailable shows the sentence for the served reason, and t
   assert.equal((stale as RegistryError).code, 'client.command-unavailable')
   assert.equal(describeError(stale), availabilityMessages['package-changed'])
   assert.equal(describeError(stale, { clientSentences: { 'package-changed': 'Mettez a jour.' } }), 'Mettez a jour.')
+  // Nobody can start the Action any more, so no sentence may ask for an update to the current form.
+  const closed = await commandFailure(draftWithSubmit({ available: false, reason: 'package-changed', recovery: 'cancel' }))
+  assert.match(describeError(closed), /can only be cancelled/u)
+  assert.equal(proposalFromServed(draftWithSubmit({ available: false, reason: 'package-changed', recovery: 'cancel' })).can.submit.message, describeError(closed))
   const unknown = await commandFailure(draftWithSubmit({ available: false, reason: 'something-new' }))
   assert.equal(describeError(unknown), clientSentences['client.command-unavailable'])
   const missing = fixture('proposal-draft')

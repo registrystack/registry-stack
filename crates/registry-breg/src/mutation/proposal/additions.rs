@@ -112,6 +112,7 @@ impl MutationTransaction {
             } else {
                 None
             };
+            let refusal = refusal.map(|refusal| reachable_refusal(action, document, refusal));
             let link = json!({"method":"POST","path":format!("/v1/proposals/{}/additions/{}",document.proposal_id,slot.id),
                 "accessProfile":write.common.access_profile(),"operation":"add","ifMatch":self.proposal_etag(document,&write)?,
                 "availability":ProposalAvailability::new(document.header.workflow_revision as u64, refusal)});

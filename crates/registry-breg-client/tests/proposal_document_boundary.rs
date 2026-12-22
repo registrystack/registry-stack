@@ -422,6 +422,7 @@ async fn application_recovery_is_bound_to_its_reason_in_current_and_retained_rea
     // that named corrected input remain readable.
     for (reason, recovery) in [
         ("package-changed", "rebase"),
+        ("package-changed", "cancel"),
         ("attempts-exhausted", "correct-input"),
         ("application-refused", "correct-input"),
         ("application-refused", "rebase"),
@@ -490,7 +491,7 @@ async fn link_recovery_is_bound_to_its_availability_reason_in_current_and_list_r
     let collection = fixture.metadata.select_proposals("writer").unwrap();
     // The only pairs BReg emits. A rejected review reads receipt-only once the
     // Proposal is rejected and revise while it is still submitted; a changed
-    // package is rebased.
+    // package is rebased, or cancelled when nobody can start the Action.
     let emitted = [
         ("pending-review", "refresh"),
         ("review-rejected", "receipt-only"),
@@ -500,6 +501,7 @@ async fn link_recovery_is_bound_to_its_availability_reason_in_current_and_list_r
         ("stale-revision", "receipt-only"),
         ("stale-revision", "rebase"),
         ("package-changed", "rebase"),
+        ("package-changed", "cancel"),
         ("target-outside-party", "cancel"),
         ("transfer-refused", "cancel"),
         ("dependency-outage", "retry"),

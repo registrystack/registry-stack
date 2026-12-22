@@ -1074,6 +1074,7 @@ async fn the_open_proposal_report_counts_continuing_and_blocked_submissions() {
         .get(0);
     let impact = |continues: u64, blocked: &[(&str, u64)]| OpenProposalImpact {
         action_id: "correct-name".to_owned(),
+        closed_to_new_work: false,
         continues,
         blocked: blocked.iter().map(|(_, count)| count).sum(),
         oldest_blocked_at: (!blocked.is_empty()).then_some(oldest),
@@ -1103,6 +1104,19 @@ async fn the_open_proposal_report_counts_continuing_and_blocked_submissions() {
         report(compile(&source), OpenWorkStatements::new()).await,
         [],
         "an unchanged Action is not reported"
+    );
+    let mut closed = guarded(&source);
+    closed["accessProfiles"]["clerk"]["permissions"]["actions"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|grant| grant["action"] != "correct-name");
+    assert_eq!(
+        report(compile(&closed), state(OpenWorkMode::Resubmit)).await,
+        [OpenProposalImpact {
+            closed_to_new_work: true,
+            ..impact(0, &[("statement-resubmit", 2)])
+        }],
+        "the report says that nobody can Rebase what it blocks"
     );
     fixture.finish().await;
 }
