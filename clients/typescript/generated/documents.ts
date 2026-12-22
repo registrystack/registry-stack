@@ -1,5 +1,5 @@
 // Generated for Stack version 0.61.0, client version 0.61.0.
-// Source SHA-256 51f600ffaf25e8b999293c5974205ba892ecbbdc01cb1fd291fd10822515738e
+// Source SHA-256 537fecda031f60ff8ccdbf51dcc4a3f99a81d5b7510e20c585cf417ad3c2708c
 import { assertClientVersion, type Transport, type Answer, type CallOptions, type JsonValue, type Operation, type Page, type RequestValues, type ResponseVariant, type WireBytes, type WireText } from "../core.ts"
 import { validator } from "../schema.ts"
 
@@ -198,7 +198,7 @@ const rules: Record<string, unknown> = Object.fromEntries([
   ["/paths/~1v1~1operator~1erasure-jobs~1{versionId}/get/responses/405/content/application~1problem+json/schema", JSON.parse("{\"allOf\":[{\"$ref\":\"/components/schemas/Problem\"},{\"properties\":{\"code\":{\"enum\":[\"request.method-not-allowed\"]}}}]}")],
   ["/paths/~1v1~1operator~1erasure-jobs~1{versionId}/get/responses/503/content/application~1problem+json/schema", JSON.parse("{\"allOf\":[{\"$ref\":\"/components/schemas/Problem\"},{\"properties\":{\"code\":{\"enum\":[\"service.unavailable\"]}}}]}")],
   ["/paths/~1v1~1operator~1erasure-jobs~1{versionId}~1discard/post/responses/200/content/application~1json/schema", JSON.parse("{\"$ref\":\"/components/schemas/ErasureJobView\"}")],
-  ["/paths/~1v1~1operator~1erasure-jobs~1{versionId}~1discard/post/responses/400/content/application~1problem+json/schema", JSON.parse("{\"allOf\":[{\"$ref\":\"/components/schemas/Problem\"},{\"properties\":{\"code\":{\"enum\":[\"call-context.invalid\",\"request.invalid\"]}}}]}")],
+  ["/paths/~1v1~1operator~1erasure-jobs~1{versionId}~1discard/post/responses/400/content/application~1problem+json/schema", JSON.parse("{\"allOf\":[{\"$ref\":\"/components/schemas/Problem\"},{\"properties\":{\"code\":{\"enum\":[\"call-context.invalid\",\"idempotency.key-invalid\",\"request.invalid\"]}}}]}")],
   ["/paths/~1v1~1operator~1erasure-jobs~1{versionId}~1discard/post/responses/401/content/application~1problem+json/schema", JSON.parse("{\"allOf\":[{\"$ref\":\"/components/schemas/Problem\"},{\"properties\":{\"code\":{\"enum\":[\"authentication.refused\"]}}}]}")],
   ["/paths/~1v1~1operator~1erasure-jobs~1{versionId}~1discard/post/responses/403/content/application~1problem+json/schema", JSON.parse("{\"allOf\":[{\"$ref\":\"/components/schemas/Problem\"},{\"properties\":{\"code\":{\"enum\":[\"acting-for.unsupported\",\"profile.not-authorized\"]}}}]}")],
   ["/paths/~1v1~1operator~1erasure-jobs~1{versionId}~1discard/post/responses/404/content/application~1problem+json/schema", JSON.parse("{\"allOf\":[{\"$ref\":\"/components/schemas/Problem\"},{\"properties\":{\"code\":{\"enum\":[\"resource.not-found\"]}}}]}")],

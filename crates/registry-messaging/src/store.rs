@@ -839,6 +839,7 @@ mod tests {
         assert_eq!(MIGRATIONS[1].0, 101);
         assert_eq!(MIGRATIONS[2].0, 102);
         assert_eq!(MIGRATIONS[3].0, 103);
+        assert_eq!(MIGRATIONS[4].0, 104);
         assert!(versions_start_at_baseline_and_increase(&MIGRATIONS));
         assert!(versions_start_at_baseline_and_increase(&[
             (100, ""),

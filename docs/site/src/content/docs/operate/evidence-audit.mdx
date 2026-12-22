@@ -34,11 +34,12 @@ audit:
   hashKeyRef: secret:file/evidence-audit-hmac
   hashKeyVersion: 1
   path: /var/lib/registry-evidence/production/evidence.jsonl
+  retentionDays: 90
 ```
 
 - `destination: file` (default): fsyncs each entry, rotates at `rotateBytes` (default 100 MiB) to
   `<path>.<8-digit-seq>` (tracked in `<path>.seq`), and deletes sealed segments after
-  `retentionDays` (default 90). Each replica requires its own `path` (`<path>.lock` enforces one
+  `retentionDays` (required, 1 to 36,500). Each replica requires its own `path` (`<path>.lock` enforces one
   writer) in a service-user-owned directory unwritable by group or others.
 - `destination: stdout`: flushes one JSON line per entry to stdout (refuses `path`, `rotateBytes`,
   `retentionDays`, operational logs go to stderr).

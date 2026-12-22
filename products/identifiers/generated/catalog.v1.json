@@ -6757,7 +6757,7 @@
       },
       "artifact": {
         "path": "products/adapter/schemas/job-runtime.v1alpha1.schema.json",
-        "sha256": "27ec80ced88e8d9330bb1daf2c30e7dba9e2c3e70d8ecf56ec66f4e65fae7af6",
+        "sha256": "6534f9d51eaa9a1eed8898b3dbe02243c23560cc250183d1129466b2f2316c8d",
         "mediaType": "application/schema+json"
       }
     },
@@ -6811,7 +6811,7 @@
       },
       "artifact": {
         "path": "products/adapter/schemas/pack.v1alpha1.schema.json",
-        "sha256": "674f5b3395bb3de55af920d1941e1613ffb4dafc9e6e3373032faa180d6ad00f",
+        "sha256": "afe03f128e960df2c775d0281c72646ef0b53199feee4e25e8e7094c24030d4b",
         "mediaType": "application/schema+json"
       }
     },
@@ -6937,7 +6937,7 @@
       },
       "artifact": {
         "path": "products/adapter/schemas/runtime.v1alpha1.schema.json",
-        "sha256": "c9005b83f5ec0fd0ca6d12333933538f79575151b4d0c6ede506c623cb9a29a8",
+        "sha256": "f4818f516dc456cf593615e86c0b008969adda17afa3479077b7efacdf38ef5a",
         "mediaType": "application/schema+json"
       }
     },
@@ -7437,7 +7437,7 @@
       "description": "Registry Casework runtime configuration JSON Schema.",
       "source": {
         "path": "crates/registry-casework/src/schema.rs",
-        "sha256": "446157cea341bbe177c6d68e83c166e09acaaa60ecd9fce1d2ce1dac82a1def6"
+        "sha256": "3240496703c44d27354ec5c5006bf1091659d5cf5e34c0af7b3f13df8d9de366"
       },
       "artifact": {
         "path": "products/casework/generated/runtime/runtime.schema.json",
@@ -7581,7 +7581,7 @@
       "description": "Registry Document Store event data JSON Schemas, one per event family.",
       "source": {
         "path": "crates/registry-documents/src/schema.rs",
-        "sha256": "1b1f89a4fc13a8e2fae74d236c412f93f763436e43c5c074682f45e91d237725"
+        "sha256": "2f2fb1c9c1502ed8cbb20308cab05bd91b9998c04c7fd3d3b254eaed00e1f527"
       },
       "artifact": {
         "path": "products/documents/generated/events/document-grant-changed.schema.json",
@@ -7599,7 +7599,7 @@
       "description": "Registry Document Store event data JSON Schemas, one per event family.",
       "source": {
         "path": "crates/registry-documents/src/schema.rs",
-        "sha256": "1b1f89a4fc13a8e2fae74d236c412f93f763436e43c5c074682f45e91d237725"
+        "sha256": "2f2fb1c9c1502ed8cbb20308cab05bd91b9998c04c7fd3d3b254eaed00e1f527"
       },
       "artifact": {
         "path": "products/documents/generated/events/document-version-ready.schema.json",
@@ -7617,7 +7617,7 @@
       "description": "Registry Document Store event data JSON Schemas, one per event family.",
       "source": {
         "path": "crates/registry-documents/src/schema.rs",
-        "sha256": "1b1f89a4fc13a8e2fae74d236c412f93f763436e43c5c074682f45e91d237725"
+        "sha256": "2f2fb1c9c1502ed8cbb20308cab05bd91b9998c04c7fd3d3b254eaed00e1f527"
       },
       "artifact": {
         "path": "products/documents/generated/events/document-version-rejected.schema.json",
@@ -7635,7 +7635,7 @@
       "description": "Registry Document Store project JSON Schema.",
       "source": {
         "path": "crates/registry-documents/src/schema.rs",
-        "sha256": "1b1f89a4fc13a8e2fae74d236c412f93f763436e43c5c074682f45e91d237725"
+        "sha256": "2f2fb1c9c1502ed8cbb20308cab05bd91b9998c04c7fd3d3b254eaed00e1f527"
       },
       "artifact": {
         "path": "products/documents/generated/project/project.schema.json",
@@ -7653,7 +7653,7 @@
       "description": "Registry Document Store runtime configuration JSON Schema.",
       "source": {
         "path": "crates/registry-documents/src/schema.rs",
-        "sha256": "1b1f89a4fc13a8e2fae74d236c412f93f763436e43c5c074682f45e91d237725"
+        "sha256": "2f2fb1c9c1502ed8cbb20308cab05bd91b9998c04c7fd3d3b254eaed00e1f527"
       },
       "artifact": {
         "path": "products/documents/generated/runtime/runtime.schema.json",
@@ -8067,7 +8067,7 @@
       "description": "Registry Messaging project, template, and HTTP provider authoring JSON Schema.",
       "source": {
         "path": "crates/registry-messaging/src/schema.rs",
-        "sha256": "b676babee7d5735264dcfc70738cd0600b70c734e15ee4faf5f2d3a783f1014a"
+        "sha256": "f9d2722f5bc56ee2bd52b347fd4782ba9fc9d4de9d8cfedc3ead2556381efe6a"
       },
       "artifact": {
         "path": "products/messaging/generated/authoring/project.schema.json",
@@ -8085,7 +8085,7 @@
       "description": "Registry Messaging project, template, and HTTP provider authoring JSON Schema.",
       "source": {
         "path": "crates/registry-messaging/src/schema.rs",
-        "sha256": "b676babee7d5735264dcfc70738cd0600b70c734e15ee4faf5f2d3a783f1014a"
+        "sha256": "f9d2722f5bc56ee2bd52b347fd4782ba9fc9d4de9d8cfedc3ead2556381efe6a"
       },
       "artifact": {
         "path": "products/messaging/generated/authoring/provider.schema.json",
@@ -8103,7 +8103,7 @@
       "description": "Registry Messaging runtime configuration JSON Schema.",
       "source": {
         "path": "crates/registry-messaging/src/schema.rs",
-        "sha256": "b676babee7d5735264dcfc70738cd0600b70c734e15ee4faf5f2d3a783f1014a"
+        "sha256": "f9d2722f5bc56ee2bd52b347fd4782ba9fc9d4de9d8cfedc3ead2556381efe6a"
       },
       "artifact": {
         "path": "products/messaging/generated/runtime/runtime.schema.json",
@@ -8121,7 +8121,7 @@
       "description": "Registry Messaging project, template, and HTTP provider authoring JSON Schema.",
       "source": {
         "path": "crates/registry-messaging/src/schema.rs",
-        "sha256": "b676babee7d5735264dcfc70738cd0600b70c734e15ee4faf5f2d3a783f1014a"
+        "sha256": "f9d2722f5bc56ee2bd52b347fd4782ba9fc9d4de9d8cfedc3ead2556381efe6a"
       },
       "artifact": {
         "path": "products/messaging/generated/authoring/template.schema.json",
@@ -8427,7 +8427,7 @@
       "description": "Registry Render project, label table, and runtime configuration JSON Schema.",
       "source": {
         "path": "crates/registry-render/src/schema.rs",
-        "sha256": "268945561979b8a87904c43354d8e37a82f9fd96b12390372f2c4a5d4ba61d64"
+        "sha256": "32b735bfd7826fbaff47996a5db6c9d86e15f2daa41edfd7059736eb2b4f40f0"
       },
       "artifact": {
         "path": "products/render/schemas/labels.schema.json",
@@ -8445,7 +8445,7 @@
       "description": "Registry Render project, label table, and runtime configuration JSON Schema.",
       "source": {
         "path": "crates/registry-render/src/schema.rs",
-        "sha256": "268945561979b8a87904c43354d8e37a82f9fd96b12390372f2c4a5d4ba61d64"
+        "sha256": "32b735bfd7826fbaff47996a5db6c9d86e15f2daa41edfd7059736eb2b4f40f0"
       },
       "artifact": {
         "path": "products/render/schemas/project.schema.json",
@@ -8463,7 +8463,7 @@
       "description": "Registry Render project, label table, and runtime configuration JSON Schema.",
       "source": {
         "path": "crates/registry-render/src/schema.rs",
-        "sha256": "268945561979b8a87904c43354d8e37a82f9fd96b12390372f2c4a5d4ba61d64"
+        "sha256": "32b735bfd7826fbaff47996a5db6c9d86e15f2daa41edfd7059736eb2b4f40f0"
       },
       "artifact": {
         "path": "products/render/schemas/runtime.schema.json",
@@ -8575,7 +8575,7 @@
       },
       "artifact": {
         "path": "products/scheduling/generated/fixture/fixture.schema.json",
-        "sha256": "829946f7c51cfeac65352eed1f354889dce3f4352c4ff6f12522fcf262b5ed1d",
+        "sha256": "9a1a0ffb327d9843e8258cc7c128398b4ee7c2b0eb7af360361ad87def105cd1",
         "mediaType": "application/schema+json"
       }
     },
@@ -8625,7 +8625,7 @@
       "description": "Registry Scheduling runtime configuration JSON Schema.",
       "source": {
         "path": "crates/registry-scheduling/src/schema.rs",
-        "sha256": "b9a395991c119e6889ae53c9502f507096d108510fb231f8d55363a61af334e5"
+        "sha256": "007778918cffc04032352379d9757c668c9168c10467aae979b7f1f25353b3ed"
       },
       "artifact": {
         "path": "products/scheduling/generated/runtime/runtime.schema.json",

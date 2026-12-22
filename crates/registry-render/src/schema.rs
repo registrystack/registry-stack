@@ -719,6 +719,7 @@ mod tests {
         let path = temporary.path().join("runtime.yaml");
         let stdout = with(&example, "/audit/destination", Some(json!("stdout")));
         let stdout = with(&stdout, "/audit/path", None);
+        let stdout = with(&stdout, "/audit/retentionDays", None);
         let cases = [
             ("/listener/bind", Some(json!("[::1]:8080")), true),
             ("/listener/bind", Some(json!("10.0.0.5:0")), true),
@@ -773,6 +774,7 @@ mod tests {
             ("/audit/path", None, false),
             ("/audit/rotateBytes", Some(json!(1_048_576)), true),
             ("/audit/rotateBytes", Some(json!(1_048_575)), false),
+            ("/audit/retentionDays", None, false),
             ("/audit/retentionDays", Some(json!(36_500)), true),
             ("/audit/retentionDays", Some(json!(0)), false),
             ("/audit/retentionDays", Some(json!(36_501)), false),

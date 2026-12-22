@@ -9559,7 +9559,11 @@ fn session_source_test_authenticator(
         project,
         vec![CaseworkIssuerVerifier {
             id: "main".into(),
-            verifier: oidc_verifier_config(idp.issuer(), vec![AUDIENCE.into()]),
+            verifier: oidc_verifier_config(idp.issuer(), vec![AUDIENCE.into()])
+                .with_assertion_issuers(BTreeMap::from([(
+                    "registry-mcp".to_owned(),
+                    vec![idp.issuer()],
+                )])),
             keys,
             declared: DeclaredKinds::None,
             access_profiles: None,
