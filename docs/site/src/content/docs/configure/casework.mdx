@@ -622,8 +622,8 @@ disclosure (opaque task IDs and cursors grant no access):
   date, subject, or reference. Without a `sort`, the task waiting longest comes first: by
   `firstSubmittedAt`, the time the producer says the application was first submitted, or by
   `receivedAt` when it sends none. No deadline or clock uses `firstSubmittedAt`.
-  Casework trusts the producer for it: it refuses only a time more than five minutes after receipt,
-  so a producer can place its own applications as early in the queue as it says.
+  Casework trusts the producer for it, so a producer can place its own applications as early in the
+  queue as it says. A time later than the receipt counts as the receipt time.
 - `POST /v1/directory/caseload/preview` and `/apply`: atomically move up to 100 of one officer's
   claimed tasks (apply preview within 15 minutes, applied retries replay for 24 hours). Use
   individual assignments for subsets.

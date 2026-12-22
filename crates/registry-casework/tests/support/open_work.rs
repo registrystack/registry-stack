@@ -1603,10 +1603,18 @@ async fn a_producers_first_submission_time_orders_the_queue() {
         Some("2026-01-05T08:00:00Z".parse().unwrap())
     );
     let ahead = (chrono::Utc::now() + chrono::TimeDelta::hours(1)).to_rfc3339();
-    assert!(matches!(
-        submit("submitted-tomorrow", ahead).await,
-        Err(ReviewRuntimeError::Invalid)
-    ));
+    let ahead = submit("submitted-ahead", ahead)
+        .await
+        .expect("a wrong producer clock never refuses a review")
+        .accepted
+        .request_id;
+    let page = service
+        .review_tasks(&fixture.reviewer_a, None, "", None, None, 10)
+        .await
+        .expect("read the queue");
+    let last = page.items.last().expect("the queue holds the review");
+    assert_eq!(last.request_id, ahead);
+    assert_eq!(last.first_submitted_at, Some(last.received_at));
 }
 
 /// A producer that names a policy with its digest is refused when the digest
