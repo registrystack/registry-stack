@@ -40,16 +40,22 @@ pub(crate) fn blocked_hold_code(code: &str) -> Option<&'static str> {
     }
 }
 
-/// Classifies the two BReg block signals on a `submitted` Proposal:
-/// `blockedReason: package-changed` and `applicationStatus.state: blocked`.
-/// Active `pending` or `applying` automatic retries are not blocked even when
-/// carrying a retry reason.
+/// Classifies the two BReg block signals on a `submitted` Proposal: any
+/// `blockedReason`, known here or not, and `applicationStatus.state: blocked`.
+/// A block is nobody's decision, so it must never settle a wait. Active
+/// `pending` or `applying` automatic retries are not blocked even when
+/// carrying a retry reason. The code is one of two constants, never the text
+/// BReg served.
 fn blocked_submission_hold_code(proposal: &BRegProposal) -> Option<&'static str> {
     if proposal.state() != BRegProposalState::Submitted {
         return None;
     }
-    if proposal.blocked_reason() == Some("package-changed") {
-        return Some(PROPOSAL_PACKAGE_CHANGED);
+    if let Some(reason) = proposal.blocked_reason() {
+        return Some(if reason == "package-changed" {
+            PROPOSAL_PACKAGE_CHANGED
+        } else {
+            PROPOSAL_APPLICATION_BLOCKED
+        });
     }
     let status = proposal.application_status()?;
     if status.state != BRegProposalApplicationState::Blocked {
@@ -834,10 +840,23 @@ mod tests {
             );
         }
 
-        let mut unknown = package_marker;
-        unknown["blockedReason"] = json!("unknown-block");
+        // A reason holds on its own, whoever acts next and whether or not this
+        // release knows it.
+        for reason in ["review-ended", "unknown-block"] {
+            for turn in ["party", "official", "nobody"] {
+                let mut document = base("submitted", turn);
+                document["blockedReason"] = json!(reason);
+                assert_eq!(
+                    super::blocked_submission_hold_code(&parse(&document)),
+                    Some(super::PROPOSAL_APPLICATION_BLOCKED),
+                    "{reason} on turn {turn}"
+                );
+            }
+        }
+        let mut malformed = package_marker;
+        malformed["blockedReason"] = json!("Unknown block");
         assert!(registry_breg_client::BRegProposal::from_slice(
-            &serde_json::to_vec(&unknown).unwrap()
+            &serde_json::to_vec(&malformed).unwrap()
         )
         .is_err());
 

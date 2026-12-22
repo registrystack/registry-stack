@@ -24,6 +24,14 @@
   `POST /v1/runs/{runId}/collection-checkout`. The origin is pinned for the
   run. The destination stays out of workflow results and status reads.
 
+- A submitted BReg Proposal with any `blockedReason` now holds the run, whoever
+  acts next. `package-changed` keeps `proposal-package-changed`, and every other
+  reason, including one a later BReg release adds, holds as
+  `proposal-application-blocked`. Before, a reason without a blocked
+  `applicationStatus` was refused as `invalid-response`. Upgrade Coordinator
+  before BReg, or together with it: an earlier Coordinator refuses the reasons
+  the new BReg serves, and this one reads the current BReg unchanged.
+
 - The serving runtime pool now opens at most
   `database.pool.maximumConnections` PostgreSQL connections (`2` to `128`,
   default `10`, was a fixed `32`) and its sessions carry a 30-second `statement_timeout` and
