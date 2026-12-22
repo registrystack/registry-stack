@@ -3504,6 +3504,9 @@ pub fn covers_are_metadata_only(covers: &[ReviewedChangeCover]) -> bool {
                 | CompiledRegistryChangeCode::RecipientGroupAdded
                 | CompiledRegistryChangeCode::RecipientGroupRemoved
                 | CompiledRegistryChangeCode::RecipientGroupChanged
+                | CompiledRegistryChangeCode::StatisticalDatasetAdded
+                | CompiledRegistryChangeCode::StatisticalDatasetRemoved
+                | CompiledRegistryChangeCode::StatisticalDatasetChanged
         )
     })
 }
@@ -3642,7 +3645,7 @@ mod tests {
     }
 
     #[test]
-    fn recipient_and_timer_changes_are_metadata_only_covers() {
+    fn recipient_timer_and_statistical_dataset_changes_are_metadata_only_covers() {
         for code in [
             CompiledRegistryChangeCode::RecipientOrganizationAdded,
             CompiledRegistryChangeCode::RecipientOrganizationRemoved,
@@ -3653,6 +3656,9 @@ mod tests {
             CompiledRegistryChangeCode::TimerAdded,
             CompiledRegistryChangeCode::TimerRemoved,
             CompiledRegistryChangeCode::TimerChanged,
+            CompiledRegistryChangeCode::StatisticalDatasetAdded,
+            CompiledRegistryChangeCode::StatisticalDatasetRemoved,
+            CompiledRegistryChangeCode::StatisticalDatasetChanged,
         ] {
             assert!(covers_are_metadata_only(&[cover(code)]), "{code:?}");
         }
