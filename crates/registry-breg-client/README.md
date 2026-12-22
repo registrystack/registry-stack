@@ -186,13 +186,25 @@ An immediate Action with reference inputs may advertise an optional
 selected opaque Action binding, one reference input's API name, and any supplied
 input subset, then call `action_availability`. The target reference must be a
 present canonical UUID. Every supplied value is validated before credentials or
-I/O, but unrelated required form inputs may remain absent. The result distinguishes
-available, guard-not-satisfied, input-required, and not-disclosed observations.
-This unkeyed POST is sent once. It evaluates current field-guard availability
-only; invocation remains the authoritative commit check, and a readable guard
-failure is the typed 412 `action.guard-failed` problem. Proposal submit and
-apply answer the same problem, with `guard_reason()`, when a readable field
-guard fails; a stale Record revision stays `precondition.failed`.
+I/O, but unrelated required form inputs may remain absent.
+
+The unkeyed POST is sent once and is a dry run. The service runs authority,
+guards, input rules, the Action plan, record rules, and the write boundary in a
+read-only transaction that always rolls back, and stops at the first stage that
+refuses or cannot be answered. `available()` is true, false, or unknown, and
+`reason()` says why it is not true. `checked()` lists the stages that ran.
+`not_checked()` maps each applicable stage that did not run to its reason.
+Uniqueness, identifiers, attachments, and Evidence never run in a dry run.
+
+`include=actions` on a single Record read answers immediate Actions the same way
+and Proposal Actions from guards only. On a list read every answer comes from
+guards only, and the response says so with `actionsChecked: ["guards"]`.
+
+No availability answer reserves anything or grants authority. Invocation remains
+the authoritative check, and a readable guard failure there is the typed 412
+`action.guard-failed` problem. Proposal submit and apply answer the same
+problem, with `guard_reason()`, when a readable field guard fails; a stale
+Record revision stays `precondition.failed`.
 
 The maintained capability inventory is
 `products/breg/contracts/client-capabilities.json`; the BReg client-contract gate

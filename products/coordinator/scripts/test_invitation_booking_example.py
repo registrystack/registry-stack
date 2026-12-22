@@ -100,25 +100,19 @@ class InvitationBookingExample(unittest.TestCase):
         claim = actions["claim-invitation"]
         guards = claim["commitGuards"]["targets"]
         self.assertIn(
-            {"input": "invitation", "field": "state", "equals": "issued"}, guards
-        )
-        self.assertIn(
-            {"input": "invitation", "field": "acceptance-authorized", "equals": True},
-            guards,
-        )
-        self.assertIn(
             {
                 "input": "invitation",
-                "field": "relationship-valid-through",
-                "currentDate": "on-or-after",
-            },
-            guards,
-        )
-        self.assertIn(
-            {
-                "input": "invitation",
-                "field": "expires-on",
-                "currentDate": "on-or-after",
+                "when": {
+                    "allOf": [
+                        {"field": "state", "equals": "issued"},
+                        {"field": "acceptance-authorized", "equals": True},
+                        {
+                            "field": "relationship-valid-through",
+                            "atLeast": {"today": {}},
+                        },
+                        {"field": "expires-on", "atLeast": {"today": {}}},
+                    ]
+                },
             },
             guards,
         )
@@ -126,22 +120,28 @@ class InvitationBookingExample(unittest.TestCase):
         record_result = actions["record-booking-result"]
         result_guards = record_result["commitGuards"]["targets"]
         self.assertIn(
-            {"input": "invitation", "field": "state", "equals": "accepting"},
+            {
+                "input": "invitation",
+                "when": {
+                    "allOf": [
+                        {"field": "state", "equals": "accepting"},
+                        {
+                            "field": "acceptance-id",
+                            "equals": {"input": "acceptance-id"},
+                        },
+                    ]
+                },
+            },
             result_guards,
         )
 
         revoke = actions["revoke-invitation"]
         self.assertIn(
-            {"input": "invitation", "field": "state", "equals": "issued"},
-            revoke["commitGuards"]["targets"],
-        )
-        self.assertIn(
             {
                 "input": "invitation",
-                "field": "acceptance-id",
-                "equalsFromInput": "acceptance-id",
+                "when": {"field": "state", "equals": "issued"},
             },
-            result_guards,
+            revoke["commitGuards"]["targets"],
         )
 
     def test_source_project_has_native_guard_and_replay_journey(self):

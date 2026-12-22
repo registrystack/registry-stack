@@ -331,7 +331,14 @@ fn record_schema_and_openapi_use_breg_terms_without_respelling_registry_record_v
     assert_eq!(metadata["recordTypeId"]["const"], "directory-entry");
     assert!(metadata.get("recordType").is_none());
     let problem = &openapi["components"]["schemas"]["Problem"]["properties"];
-    assert!(problem["recordType"].is_object());
+    let constraint = &problem["constraint"];
+    assert_eq!(constraint["properties"]["recordType"]["type"], "string");
+    assert_eq!(
+        constraint["required"],
+        json!(["recordType", "constraintId"])
+    );
+    assert!(constraint["properties"].get("entityId").is_none());
+    assert!(problem.get("recordType").is_none());
     assert!(problem.get("entityId").is_none());
 }
 

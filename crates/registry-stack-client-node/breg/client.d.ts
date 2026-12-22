@@ -324,8 +324,12 @@ export interface RegistryRecord {
   recordId: string
   revisionId: string
   domainData: Readonly<Record<string, JsonValue>>
-  actions?: ReadonlyArray<BRegRecordActionAvailability>
   readonly [member: string]: JsonValue | undefined
+}
+
+/** One Record in a collection. `actions` is present when the read asked for `includeActions`. */
+export type RegistryRecordItem = RegistryRecord & {
+  readonly actions?: ReadonlyArray<BRegRecordActionAvailability>
 }
 
 export interface RecordMetadata {
@@ -348,7 +352,7 @@ export interface RecordPageInfo {
 }
 
 export interface RecordCollection {
-  items: ReadonlyArray<RegistryRecord>
+  items: ReadonlyArray<RegistryRecordItem>
   pageInfo: RecordPageInfo
   meta: RecordMetadata
   count?: SafeInteger
