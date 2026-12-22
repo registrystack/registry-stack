@@ -282,7 +282,7 @@ Confirm the active digest and schema version before restarting each service.
 | --- | --- | --- | --- | --- |
 | [Casework](../../casework/#plan-apply-and-serve) | `caseworkctl apply --runtime-config FILE` | `caseworkctl status --runtime-config FILE` | `activation.schemaVersion` | 205 |
 | [Document Store](../../documents/#check-apply-and-start) | `documentsctl apply --runtime-config FILE` | `documentsctl status --runtime-config FILE` | `schema version` | 104 |
-| [Messaging](../../messaging/#record-and-serve-the-package) | `messagingctl apply --runtime-config FILE` | `messagingctl status --runtime-config FILE` | `schema version` | 103 |
+| [Messaging](../../messaging/#record-and-serve-the-package) | `messagingctl apply --runtime-config FILE` | `messagingctl status --runtime-config FILE` | `schema version` | 104 |
 
 [Scheduling](../../scheduling/#upgrade) stays at 201. Run `schedulingctl status --runtime-config FILE` and check `schemaVersion`.
 If the ledger is unreadable, restore grants with `schedulingctl apply --runtime-config FILE` and check again.

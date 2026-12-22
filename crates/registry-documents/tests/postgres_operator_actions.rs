@@ -602,7 +602,7 @@ async fn only_a_recovery_profile_acts_and_another_policy_s_item_is_not_found() {
             &body(1),
         )
         .await;
-    missing_key.assert_problem(ProblemCode::RequestInvalid);
+    missing_key.assert_problem(ProblemCode::IdempotencyKeyInvalid);
     // A free-text reason is no longer a member, alone or beside a code.
     let free_text = "the citizen Jane Doe called about her permit";
     for refused in [

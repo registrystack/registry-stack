@@ -97,7 +97,7 @@ Follow these shared integration contracts when your service talks to Registry St
 
 - Request a separate access token for each product audience and scope using the [access-token guide](../../configure/request-an-access-token/) and [shared token profile](../../configure/request-an-access-token/#token-profile-each-service-accepts). Keep private keys server-side.
 - Handle errors through the [common HTTP problem contract](../../reference/errors/#problem-envelope) and keep response trace context for diagnosis. Do not expose raw tokens or upstream transport errors to callers.
-- Preserve the original `Idempotency-Key`, body, profile, and revision guards after a timed-out write. Never add retries to operations without an idempotency key (Render's correlation key is not a deduplication promise).
+- Preserve the original `Idempotency-Key`, body, profile, and revision guards after a timed-out write. Never add retries to operations without an idempotency key, such as Render's.
 - Follow [Receive signed deliveries](../../reference/delivery-signing/) to verify raw webhook bodies before parsing, check `webhook-id`, and deduplicate per sender. Read current state from the owning product after a completion wake.
 
 You can optionally describe a worker under `modules`, or a service serving declared datasets under `data_services`, in the [Registry Manifest reference](../../products/registry-manifest/reference/#adopter-owned-modules).

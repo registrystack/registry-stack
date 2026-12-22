@@ -557,7 +557,7 @@
         "attemptTimeoutMilliseconds": {
           "description": "The longest one attempt to this endpoint may take, in milliseconds.\nEvidence defaults an omission to 30 seconds; facade and job require an\nexplicit value within their ten-second policy. The profile compiler\nowns that policy rather than the shared wire shape.",
           "format": "uint64",
-          "maximum": 18446744073709551615,
+          "maximum": 300000,
           "minimum": 1,
           "type": "integer"
         },

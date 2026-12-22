@@ -63,7 +63,7 @@ never fall back to personal documents or grants.
 
 The two routes that create a resource, `POST /v1/documents` and
 `POST /v1/documents/{documentId}/grants`, refuse a request without an
-`Idempotency-Key` of 1 to 128 printable ASCII characters as
+`Idempotency-Key` of 1 to 256 visible ASCII characters as
 `request.invalid` (400). A key belongs to its caller, by issuer, actor kind, and subject (the same subject at two issuers is two callers),
 and to its operation, for a grant the document it names. A retry under the
 same key with the same body, compared in canonical JSON after parsing,

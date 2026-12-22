@@ -70,7 +70,7 @@ Changing or removing `state` with an existing cursor is refused: restart without
 | [`Registry-Source-Profile`](../../glossary/#registry-source-profile) | Current-source reads and delegated staff reads (not release) | Selects the source profile (`source-profile.required` if missing, `400 source-profile.not-applicable` on requester/policy/release/accountability routes) |
 | [`Registry-Casework-Delegated-Reader`](../../casework-configuration/#delegated-staff-readers) | Both `/v1/delegated-staff/*` routes | Selects the configured delegated reader |
 | `If-Match: "<revision>"` | Task and directory mutations | Quoted revision you read (`"0"` to create a directory entry). Missing: `428 precondition.required`. Stale: `412 precondition.failed` |
-| `Idempotency-Key` | All mutations except previews, `/apply` routes, and grant revocation | 1 to 128 printable ASCII bytes kept with the request body for recovery |
+| `Idempotency-Key` | All mutations except previews, `/apply` routes, and grant revocation | 1 to 256 visible ASCII bytes kept with the request body for recovery |
 | `traceparent` | Optional on any route | W3C trace context (returned on every response alongside `Cache-Control: no-store`) |
 
 Profile-scoped routes accept optional `accessProfile` (up to 128 bytes of letters, digits, `.`, `_`, `:`, `-`).
