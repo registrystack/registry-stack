@@ -217,6 +217,8 @@ Then use the v0.61.0 tools for each service you run.
 3. Run `bregctl diff PROJECT --package BASELINE` against the active package directory.
    [Resolve each migration decision](../../breg-changes/#write-a-reviewed-migration-descriptor) in `openWork`, even with no open Proposals.
    Choose `continue` for eligible submissions or `resubmit` to require another submission.
+   Apply or cancel every Proposal submitted under v0.60.x before the upgrade, and confirm with `GET /v1/proposals` that none is left in `submitted`.
+   BReg v0.61.0 cannot apply one that is left, whatever `openWork` says. Apply answers `410 proposal.evaluation-contract-retired`, and its owner can only read or cancel it.
    Finish or cancel work on Actions leaving Proposal mode or being removed, and drafts that reference a removed Record type.
    Settle reviews that need the old context. A v0.60.x submission has no stored context revision.
 4. For existing and possible new blocks, grant Get on the Action and grant Cancel with Get or List.
