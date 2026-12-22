@@ -1266,6 +1266,215 @@ async fn a_review_its_authority_ended_unasked_blocks_the_proposal_until_a_new_su
     }
 }
 
+/// How BReg learns that the authority ended a review.
+#[derive(Clone, Copy, Debug)]
+enum Arrival {
+    /// The lookup BReg makes on its own schedule.
+    Lookup,
+    /// The signed notice of the authority, which makes the lookup due.
+    Wake,
+    /// An entry of the result feed, which makes the lookup due.
+    Feed,
+}
+
+async fn arrive(
+    fixture: &client_http::ClientFixture,
+    authority: &Authority,
+    accepted: &ReviewRequestAccepted,
+    arrival: Arrival,
+) {
+    let entry = ReviewResultFeedEntry {
+        event_id: Uuid::new_v4(),
+        request_id: accepted.request_id,
+        result_id: authority.state.result_id,
+        completed_at: chrono::Utc::now(),
+    };
+    match arrival {
+        Arrival::Lookup => {
+            fixture
+                .database
+                .admin
+                .execute(
+                    "UPDATE registry_internal.registry_proposal_review_submissions
+                        SET next_result_poll_at=transaction_timestamp()
+                      WHERE accepted_binding->>'requestId'=$1",
+                    &[&accepted.request_id.to_string()],
+                )
+                .await
+                .unwrap();
+        }
+        Arrival::Wake => {
+            ReviewCompletionReceiver::new(fixture.pool.clone(), authority.registry.clone())
+                .receive(
+                    AUTHORITY,
+                    &ReviewCompletion {
+                        event_type: ReviewCompletionType::ReviewCompleted,
+                        event_id: entry.event_id,
+                        request_id: entry.request_id,
+                        result_id: entry.result_id,
+                        completed_at: entry.completed_at,
+                    },
+                )
+                .await
+                .unwrap();
+        }
+        Arrival::Feed => {
+            fixture
+                .database
+                .admin
+                .execute(
+                    "DELETE FROM registry_internal.registry_proposal_review_feed_checkpoints",
+                    &[],
+                )
+                .await
+                .unwrap();
+            *authority.state.results.lock().unwrap() = vec![entry];
+        }
+    }
+    for _ in 0..10 {
+        if !run_review_authority_once_for_test(
+            &fixture.pool,
+            &authority.registry,
+            &fixture.mutations,
+        )
+        .await
+        .unwrap()
+        {
+            return;
+        }
+    }
+    panic!("the review worker finds no more work");
+}
+
+/// An operator of the review authority can end a review BReg still waits for.
+/// Whichever way BReg learns it, the Proposal stops with a reason, once.
+#[tokio::test]
+async fn a_review_cancelled_unasked_blocks_the_proposal_whichever_way_it_is_learned() {
+    for first in [Arrival::Lookup, Arrival::Wake, Arrival::Feed] {
+        let authority =
+            Authority::start_with_results(false, true, [ResultReply::Cancelled; 2]).await;
+        let (fixture, _) = reviewed_fixture_with_recovery(&authority, false, true).await;
+        let proposal = submitted_proposal(&fixture, "cancelled-unasked").await;
+        let id = Uuid::parse_str(proposal.id()).unwrap();
+        let accepted = retained_binding(&fixture, id).await;
+        accept(&fixture, id, &accepted).await;
+        *authority.state.accepted.lock().unwrap() = Some(accepted.clone());
+        let before = proposal_trace(&fixture, id).await;
+
+        arrive(&fixture, &authority, &accepted, first).await;
+        let blocked = proposal_trace(&fixture, id).await;
+        assert_eq!(blocked["state"], "submitted", "{first:?}");
+        assert_eq!(blocked["blocked"], "review-ended", "{first:?}");
+        assert_eq!(
+            blocked["events"],
+            before["events"].as_i64().unwrap() + 1,
+            "{first:?}"
+        );
+        let (event_type, data) = lifecycle_events(&fixture, id).await.pop().unwrap();
+        assert_eq!(event_type, "proposal.blocked", "{first:?}");
+        assert_eq!(data["turn"], "party", "{first:?}");
+
+        for again in [Arrival::Lookup, Arrival::Wake, Arrival::Feed] {
+            arrive(&fixture, &authority, &accepted, again).await;
+            assert_eq!(
+                proposal_trace(&fixture, id).await,
+                blocked,
+                "{first:?} then {again:?}"
+            );
+        }
+
+        // The requester goes on alone, and keeps the place in the queue.
+        let input = json!({"input":proposal.input().unwrap()});
+        let label = "after-unasked-cancel";
+        let draft = read_and_command(&fixture, &proposal, "revise", input, label).await;
+        let again = read_and_command(&fixture, &draft, "submit", json!({}), label).await;
+        assert_eq!(again.submission_version(), 2, "{first:?}");
+        assert_eq!(again.blocked_reason(), None, "{first:?}");
+        let times = filing_times(&fixture, id).await;
+        assert_eq!(times.len(), 2, "a new review is asked for");
+        assert!(times[0].0.is_some());
+        assert_eq!(times[0].0, times[1].0, "{first:?}");
+        fixture.finish().await;
+    }
+}
+
+/// A cancelled review that BReg learns after something else ended the round
+/// changes nothing: not a decision, not the requester's own Cancel, and not
+/// the block of a package change, for which BReg cancelled the review itself.
+#[tokio::test]
+async fn a_cancelled_review_learned_too_late_changes_nothing() {
+    #[derive(Clone, Copy, Debug)]
+    enum Ended {
+        Decided,
+        CancelledByRequester,
+        BlockedByActivation,
+    }
+    for ended in [
+        Ended::Decided,
+        Ended::CancelledByRequester,
+        Ended::BlockedByActivation,
+    ] {
+        let authority =
+            Authority::start_with_results(false, true, [ResultReply::Cancelled; 2]).await;
+        let (fixture, source) = reviewed_fixture_with_recovery(&authority, false, true).await;
+        let observed = submitted_proposal(&fixture, "cancelled-late").await;
+        let id = Uuid::parse_str(observed.id()).unwrap();
+        let accepted = retained_binding(&fixture, id).await;
+        accept(&fixture, id, &accepted).await;
+        *authority.state.accepted.lock().unwrap() = Some(accepted.clone());
+        match ended {
+            Ended::Decided => reconcile(&fixture, &accepted).await,
+            Ended::CancelledByRequester => {
+                read_and_command(&fixture, &observed, "cancel", json!({}), "cancelled-late").await;
+            }
+            Ended::BlockedByActivation => {
+                activate(&fixture, &source).await;
+            }
+        }
+        let before = proposal_trace(&fixture, id).await;
+        let outcome = |trace: &Value| {
+            json!([
+                trace["state"],
+                trace["revision"],
+                trace["blocked"],
+                trace["jobs"],
+                trace["events"]
+            ])
+        };
+        for arrival in [Arrival::Wake, Arrival::Feed, Arrival::Lookup] {
+            arrive(&fixture, &authority, &accepted, arrival).await;
+            assert_eq!(
+                outcome(&proposal_trace(&fixture, id).await),
+                outcome(&before),
+                "{ended:?}, {arrival:?}"
+            );
+        }
+        // The authority's own answer to a result BReg asks for directly.
+        let mut client = fixture.pool.get_for_test().await.unwrap();
+        let tx = client.transaction().await.unwrap();
+        let late = reconcile_result(
+            &tx,
+            AUTHORITY,
+            &accepted,
+            &result(&accepted, Uuid::new_v4(), ReviewResultStatus::Cancelled),
+            &fixture.mutations,
+        )
+        .await;
+        assert!(
+            matches!(late, Err(MutationError::PreconditionFailed)),
+            "{ended:?} keeps the first result: {late:?}"
+        );
+        drop(tx);
+        drop(client);
+        assert_eq!(
+            outcome(&proposal_trace(&fixture, id).await),
+            outcome(&before),
+            "{ended:?}"
+        );
+        fixture.finish().await;
+    }
+}
+
 /// A review BReg withdrew ends as asked. Its late result is kept and blocks
 /// nothing, in the draft that replaced the submission or in the next one.
 #[tokio::test]
