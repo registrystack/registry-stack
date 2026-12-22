@@ -3877,6 +3877,26 @@ async fn wait_for_waiter(fixture: &client_http::ClientFixture, blocker: i32) -> 
     }
 }
 
+/// Requests queued for the history head also block each other. This one has to
+/// wait for a Record that `blocker` locked.
+async fn wait_for_record_waiter(fixture: &client_http::ClientFixture, blocker: i32) {
+    let waiter = wait_for_waiter(fixture, blocker).await;
+    let statement: String = fixture
+        .database
+        .admin
+        .query_one(
+            "SELECT query FROM pg_catalog.pg_stat_activity WHERE pid = $1",
+            &[&waiter],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert!(
+        !statement.contains("registry_commit_head"),
+        "the request waited only for the history head"
+    );
+}
+
 fn table<'a>(fixture: &'a client_http::ClientFixture, entity: &str) -> &'a str {
     &fixture.registry.entities()[entity].physical_table
 }
@@ -4063,7 +4083,7 @@ async fn an_assignment_ends_only_after_the_write_it_admitted() {
         let write = write.send(&router);
         let writer = wait_for_waiter(&fixture, held.pid).await;
         let ending = ending.send(&router);
-        wait_for_waiter(&fixture, writer).await;
+        wait_for_record_waiter(&fixture, writer).await;
         held.end("COMMIT").await;
 
         let written = answer(write).await;
@@ -4206,7 +4226,7 @@ async fn a_write_that_waited_for_a_move_is_refused_when_the_unit_it_names_left()
     let moving = moving.send(&router);
     let mover = wait_for_waiter(&fixture, held.pid).await;
     let write = write.send(&router);
-    wait_for_waiter(&fixture, mover).await;
+    wait_for_record_waiter(&fixture, mover).await;
     held.end("COMMIT").await;
 
     let moved = answer(moving).await;
@@ -4298,7 +4318,7 @@ async fn a_move_and_a_write_naming_the_unit_finish_whichever_locks_it_first() {
             let first = first.send(&router);
             let holder = wait_for_waiter(&fixture, held.pid).await;
             let second = second.send(&router);
-            wait_for_waiter(&fixture, holder).await;
+            wait_for_record_waiter(&fixture, holder).await;
             held.end("COMMIT").await;
 
             for request in [first, second] {
