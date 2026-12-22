@@ -1030,26 +1030,17 @@ async fn next_review_task(
     headers: HeaderMap,
     RouteQuery {
         access_profile: profile,
-        mut query,
+        query,
     }: RouteQuery<ReviewStaffingQuery>,
 ) -> Result<Json<Option<ReviewTask>>, HttpError> {
     page_limit(&state, query.limit)?;
     let source = source_profile_optional(&headers)?;
     let (actor, _) = authenticate(&state, &headers, profile.as_deref(), REVIEWER_ROLES).await?;
-    // The next task is always the first of the due ordering, so a list cursor
-    // never moves it.
-    query.sort = ReviewTaskSort::Due;
-    query.cursor = None;
-    query.limit = Some(1);
-    query.ownership = Some(query.ownership.unwrap_or(ReviewTaskOwnership::Unclaimed));
     Ok(Json(
         state
             .service
-            .review_staffing_tasks(&actor, source, "", query)
-            .await?
-            .items
-            .into_iter()
-            .next(),
+            .next_review_task(&actor, source, "", query)
+            .await?,
     ))
 }
 async fn review_task_holdings(

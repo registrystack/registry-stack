@@ -421,3 +421,72 @@ async fn mixed_http_inbox_advances_at_minimum_budgets_and_expires_concealed_anch
         .contains("mixed-"));
     idp.stop().await;
 }
+
+/// A claim on a blocked review is refused, so offering one as the next task
+/// would hand it to every reviewer in turn. The list still shows it, because
+/// its holder can release it.
+#[tokio::test]
+async fn the_next_review_is_the_first_one_that_can_continue() {
+    let idp = MockIdp::start().await;
+    let mut policy = project(&idp.issuer());
+    policy.inbox.default_page_size = 1;
+    policy.inbox.maximum_candidate_scan = 2;
+    policy.inbox.maximum_source_reads = 2;
+    let (app, _, _, _, _, _, database) = app_with_project(&idp, policy).await;
+    let get = |path: &str| {
+        let request = Request::builder()
+            .uri(with_profile(path, "staff"))
+            .header("authorization", format!("Bearer {}", reviewer_token(&idp)))
+            .body(Body::empty())
+            .unwrap();
+        let app = app.clone();
+        async move {
+            let response = app.oneshot(request).await.unwrap();
+            let status = response.status();
+            let bytes = to_bytes(response.into_body(), 32768).await.unwrap();
+            let body: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(status, StatusCode::OK, "{body}");
+            body
+        }
+    };
+    // A stored policy this release cannot read.
+    let block = "UPDATE casework_review_requests
+        SET policy_snapshot=jsonb_set(policy_snapshot,'{stages,0,excludeColleagues}','true')
+        WHERE request_id=$1";
+    let mut requests = Vec::new();
+    let mut tasks = Vec::new();
+    // More blocked reviews than one request may examine.
+    for (minute, name) in ["blocked-1", "blocked-2", "blocked-3", "healthy"]
+        .into_iter()
+        .enumerate()
+    {
+        let (accepted, task) = create_answer_task(&app, &database, &idp, name).await;
+        database
+            .execute(
+                "UPDATE casework_review_tasks SET deadline_at=TIMESTAMPTZ '2030-01-01 00:00:00Z'+($2::bigint * interval '1 minute') WHERE task_id=$1",
+                &[&task, &(minute as i64)],
+            )
+            .await
+            .unwrap();
+        requests.push(accepted.request_id);
+        tasks.push(task);
+    }
+    for request_id in &requests[..3] {
+        database.execute(block, &[request_id]).await.unwrap();
+    }
+
+    assert_eq!(
+        get("/v1/review-tasks/next").await["taskId"],
+        json!(tasks[3]),
+        "the earlier reviews are blocked"
+    );
+    assert_eq!(
+        get("/v1/review-tasks?limit=1").await["items"][0]["taskId"],
+        json!(tasks[0]),
+        "the list still shows a blocked review"
+    );
+
+    database.execute(block, &[&requests[3]]).await.unwrap();
+    assert_eq!(get("/v1/review-tasks/next").await, Value::Null);
+    idp.stop().await;
+}
