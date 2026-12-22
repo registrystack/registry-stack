@@ -35,7 +35,7 @@
   digest approved and the digest carried to. Migration
   `0205_review_carried_approvals.sql` adds the table that records them. Run
   `caseworkctl apply --runtime-config FILE` to apply it, and confirm schema
-  version `205` with `caseworkctl status --runtime-config FILE` before
+  version `206` with `caseworkctl status --runtime-config FILE` before
   restarting. A returned review resumes only under the policy revision it
   was returned under. Any revision restarts it once, so a tighter rule takes
   effect at once. An approval is not carried to a request its own approver
@@ -79,6 +79,13 @@
 - Casework reads a BReg of another build when the review contract is the same.
   `source.version-mismatch` and `source.version-unavailable` now mean that
   Casework cannot read the BReg's metadata.
+- BREAKING: review tasks carry `receivedAt`, and `firstSubmittedAt` when the
+  producer gives the time an application was first submitted. Lists put the
+  earliest first. Migration `0206_review_waiting_since.sql` adds the
+  columns and rebuilds two indexes. Run
+  `caseworkctl apply --runtime-config FILE` and confirm schema version `206`
+  with `caseworkctl status --runtime-config FILE` before restarting. Upgrade
+  clients with the service.
 - `caseworkctl explain` reports each policy's correctable inputs, what a
   change to each does, and the separation of duties it relaxes.
 - Review requests accept an optional `changedInputs` list of input names,
@@ -126,7 +133,7 @@
   transaction `lock_timeout`). The 5-second `lock_timeout` bounds the wait for
   each lock, not the upgrade. Writes to these tables wait while the indexes
   build, so apply in a quiet window. On upgrade, run
-  `caseworkctl apply --runtime-config FILE`. Confirm schema version `205`, this
+  `caseworkctl apply --runtime-config FILE`. Confirm schema version `206`, this
   release's latest, with `caseworkctl status --runtime-config FILE` before
   restarting.
 - Casework write transactions no longer run a full-table scan of

@@ -9,10 +9,10 @@ use registry_casework_core::{
 };
 use registry_casework_core::{ReviewContextAsk, ReviewTaskAskRequest, ReviewTaskAsked};
 
-/// How far ahead of Casework's clock a producer's answer time may lie. The
-/// producer records the time it committed the answer, and the two clocks may
-/// differ a little.
-const ASK_ANSWER_CLOCK_SKEW: TimeDelta = TimeDelta::minutes(5);
+/// How far ahead of Casework's clock a time the producer recorded may lie: when
+/// it committed an answer, or when an application was first submitted. The two
+/// clocks may differ a little.
+pub(super) const PRODUCER_CLOCK_SKEW: TimeDelta = TimeDelta::minutes(5);
 const MAXIMUM_ASKS_PER_REQUEST: i64 = 50;
 
 /// A time Casework stores and then serves or compares. PostgreSQL keeps
@@ -217,7 +217,7 @@ impl PostgresStore {
         ensure_review_reviewer_access(&transaction, &record, actor, Some(task_id), true).await?;
         let resource = format!("review-task:{task_id}");
         let request_hash = review_request_hash(&(expected_revision, "ask", &request))?;
-        if let Some(response) = review_idempotent_response(
+        if let Some(mut response) = review_idempotent_response(
             &transaction,
             actor,
             "review.task.ask",
@@ -229,9 +229,12 @@ impl PostgresStore {
         {
             audit.record_outcome(crate::audit::AuditOutcome::Replayed);
             audit.commit(transaction).await?.settle(client).await?;
-            let mut asked: ReviewTaskAsked = serde_json::from_value(response)?;
-            asked.task.held_by_caller = true;
-            return Ok(asked);
+            let mut member =
+                |name: &str| response.get_mut(name).map(Value::take).unwrap_or_default();
+            let mut task = replayed_task(member("task"), &record)?;
+            let ask = serde_json::from_value(member("ask"))?;
+            task.held_by_caller = true;
+            return Ok(ReviewTaskAsked { task, ask });
         }
         let row = transaction
             .query_one(
@@ -329,6 +332,8 @@ impl PostgresStore {
             subject: record.subject.clone(),
             requester_reference: record.requester_reference.clone(),
             title: record.title.clone(),
+            received_at: record.created_at,
+            first_submitted_at: record.first_submitted_at,
             deadline_at: metadata.get(0),
             created_at: metadata.get(1),
             display_reference: None,
@@ -558,8 +563,7 @@ impl PostgresStore {
         {
             return Err(ReviewRuntimeError::ReviewAskNotOpen);
         }
-        if answer.answered_at < current.asked_at || answer.answered_at > now + ASK_ANSWER_CLOCK_SKEW
-        {
+        if answer.answered_at < current.asked_at || answer.answered_at > now + PRODUCER_CLOCK_SKEW {
             return Err(ReviewRuntimeError::ReviewAskAnswerTimeInvalid);
         }
         let task_id = row.get::<_, Uuid>(2);

@@ -634,6 +634,7 @@ class OwnReviewDecisionPage(_OwnReviewDecisionPageOptional):
     status: PageStatus
 class _ReviewTaskOptional(TypedDict, total=False):
     title: str
+    firstSubmittedAt: str
     staffingDiagnostic: StaffingDiagnostic
     deadlineAt: str | None
     displayReference: str
@@ -644,6 +645,7 @@ class _ReviewTaskOptional(TypedDict, total=False):
 class ReviewTask(_ReviewTaskOptional):
     subject: SubjectBinding
     requesterReference: str
+    receivedAt: str
     createdAt: str
     taskId: Uuid
     requestId: Uuid

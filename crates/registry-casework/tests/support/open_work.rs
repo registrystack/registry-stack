@@ -1406,6 +1406,168 @@ async fn background_work_passes_over_a_blocked_review() {
         .expect("absence reconciliation goes on");
 }
 
+/// v0.60.0 kept the task it answered with, and that task had no `receivedAt`.
+/// A retry of the same command after the upgrade gets the same answer.
+#[tokio::test]
+async fn a_retry_across_the_upgrade_gets_the_answer_the_previous_release_stored() {
+    let fixture = fixture().await;
+    let service = asks_service(&fixture, true, true);
+    let held = task_id(&fixture, open(&fixture, &service, "retry-held").await, 0).await;
+    let other = task_id(&fixture, open(&fixture, &service, "retry-other").await, 0).await;
+    let third = task_id(&fixture, open(&fixture, &service, "retry-third").await, 0).await;
+    service
+        .claim_review_task(&fixture.reviewer_a, third, None, "", 1, "retry-third")
+        .await
+        .expect("hold the task to delegate");
+    let commands = || async {
+        let assignment = AssignmentRequest {
+            assignee: fixture.reviewer_b.principal.clone(),
+            reason: None,
+        };
+        let answer = |command: &str, task: Result<serde_json::Value, ReviewRuntimeError>| {
+            task.unwrap_or_else(|error| panic!("{command}: {error}"))
+        };
+        let value = |task: ReviewTask| json!(task);
+        [
+            answer(
+                "claim",
+                service
+                    .claim_review_task(&fixture.reviewer_a, held, None, "", 1, "retry-claim")
+                    .await
+                    .map(value),
+            ),
+            answer(
+                "ask",
+                service
+                    .ask_applicant(
+                        &fixture.reviewer_a,
+                        held,
+                        ask_request("Which year?"),
+                        None,
+                        "",
+                        2,
+                        "retry-ask",
+                    )
+                    .await
+                    .map(|asked| json!(asked)),
+            ),
+            answer(
+                "release",
+                service
+                    .release_review_task(&fixture.reviewer_a, held, 3, "retry-release")
+                    .await
+                    .map(value),
+            ),
+            answer(
+                "assign",
+                service
+                    .assign_review_task(
+                        &fixture.supervisor,
+                        other,
+                        None,
+                        "",
+                        1,
+                        assignment.clone(),
+                        "retry-assign",
+                    )
+                    .await
+                    .map(value),
+            ),
+            answer(
+                "delegate",
+                service
+                    .delegate_review_task(
+                        &fixture.reviewer_a,
+                        third,
+                        None,
+                        "",
+                        2,
+                        DelegateRequest {
+                            delegate: fixture.reviewer_b.principal.clone(),
+                            reason: None,
+                        },
+                        "retry-delegate",
+                    )
+                    .await
+                    .map(value),
+            ),
+        ]
+    };
+    let answered = commands().await;
+    let rewritten = fixture
+        .database
+        .execute(
+            "UPDATE casework_idempotency
+                SET response=response #- '{receivedAt}' #- '{task,receivedAt}'
+              WHERE operation LIKE 'review.task.%'
+                AND (response ? 'receivedAt' OR response->'task' ? 'receivedAt')",
+            &[],
+        )
+        .await
+        .unwrap();
+    assert_eq!(rewritten, 6);
+    assert_eq!(commands().await, answered);
+}
+
+/// A revised application keeps its place in the queue.
+#[tokio::test]
+async fn a_queue_is_read_by_first_submission_and_shows_both_times() {
+    let fixture = fixture().await;
+    let service = &fixture.service_v1;
+    let first = open(&fixture, service, "received-first").await;
+    let second = open(&fixture, service, "received-second").await;
+    let revised = open(&fixture, service, "submitted-long-ago").await;
+    fixture
+        .database
+        .batch_execute(&format!(
+            "UPDATE casework_review_requests SET first_submitted_at='2026-01-05T08:00:00Z'
+              WHERE request_id='{revised}';
+             UPDATE casework_review_tasks SET waiting_since='2026-01-05T08:00:00Z'
+              WHERE request_id='{revised}';"
+        ))
+        .await
+        .unwrap();
+    let mut seen = Vec::new();
+    let mut cursor = None;
+    loop {
+        let page = service
+            .review_tasks(&fixture.reviewer_a, None, "", None, cursor, 1)
+            .await
+            .expect("read the queue");
+        seen.extend(page.items);
+        cursor = page.next_cursor;
+        if cursor.is_none() {
+            break;
+        }
+    }
+    assert_eq!(
+        seen.iter().map(|task| task.request_id).collect::<Vec<_>>(),
+        [revised, first, second]
+    );
+    assert_eq!(
+        seen[0].first_submitted_at,
+        Some("2026-01-05T08:00:00Z".parse().unwrap())
+    );
+    assert!(seen[0].received_at > seen[2].received_at);
+    assert_eq!(seen[1].first_submitted_at, None);
+    // The deadline still runs from the receipt.
+    assert_eq!(
+        seen[0].deadline_at,
+        Some(seen[0].received_at + chrono::TimeDelta::hours(1))
+    );
+
+    // A later stage keeps the place too.
+    approve(&fixture, service, &fixture.reviewer_a, revised, 0)
+        .await
+        .unwrap();
+    let next = service
+        .review_tasks(&fixture.reviewer_b, None, "", None, None, 1)
+        .await
+        .unwrap();
+    assert_eq!(next.items[0].request_id, revised);
+    assert_eq!(next.items[0].stage_index, 1);
+}
+
 /// A producer that names a policy with its digest is refused when the digest
 /// moves. Only what the policy uses may move it.
 #[tokio::test]
@@ -1494,4 +1656,37 @@ async fn a_producer_keeps_its_policy_digest_until_the_policy_changes() {
             "a change to {change} must move the digest: {refusal:?}"
         );
     }
+}
+
+/// Open work an earlier schema holds waits since Casework received it.
+#[tokio::test]
+async fn the_upgrade_orders_open_work_by_its_receipt() {
+    let fixture = fixture().await;
+    let request_id = open(&fixture, &fixture.service_v1, "opened-before").await;
+    fixture
+        .database
+        .batch_execute(&format!(
+            "UPDATE casework_review_tasks SET created_at=created_at + interval '1 hour';
+             ALTER TABLE casework_review_tasks DROP COLUMN waiting_since;
+             ALTER TABLE casework_review_requests DROP COLUMN first_submitted_at;
+             CREATE INDEX casework_review_task_queue_position_idx
+                 ON casework_review_tasks(queue_id,created_at,task_id);
+             CREATE INDEX casework_review_task_assigned_position_idx
+                 ON casework_review_tasks(holder_issuer,holder_subject,created_at,task_id);
+             BEGIN; {} COMMIT;",
+            include_str!("../../migrations/0206_review_waiting_since.sql")
+        ))
+        .await
+        .expect("apply 0206 over open work");
+    let row = fixture
+        .database
+        .query_one(
+            "SELECT t.waiting_since=r.created_at,r.first_submitted_at IS NULL
+               FROM casework_review_tasks t JOIN casework_review_requests r USING (request_id)
+              WHERE r.request_id=$1",
+            &[&request_id],
+        )
+        .await
+        .unwrap();
+    assert!(row.get::<_, bool>(0) && row.get::<_, bool>(1));
 }

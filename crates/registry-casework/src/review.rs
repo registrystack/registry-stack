@@ -6,7 +6,7 @@ pub(crate) mod operator;
 mod recovery;
 mod source_answers;
 mod staffing;
-use asks::close_open_asks;
+use asks::{close_open_asks, PRODUCER_CLOCK_SKEW};
 use chrono::{DateTime, TimeDelta, Utc};
 use deadpool_postgres::GenericClient;
 use deadpool_postgres::Transaction;
@@ -333,6 +333,7 @@ struct ReviewRequestRecord {
     lifecycle: ReviewRequestLifecycle,
     active_stage: Option<u16>,
     created_at: DateTime<Utc>,
+    first_submitted_at: Option<DateTime<Utc>>,
     updated_at: DateTime<Utc>,
     result_available_until: Option<DateTime<Utc>>,
     result_erased_at: Option<DateTime<Utc>>,
@@ -2249,7 +2250,7 @@ impl PostgresStore {
         let client = self.client().await?;
         let row = client
             .query_opt(
-                "SELECT t.created_at,t.task_id
+                "SELECT t.waiting_since,t.task_id
                  FROM casework_review_tasks t
                  JOIN casework_review_requests r ON r.request_id=t.request_id
                  JOIN casework_queue_service q ON q.queue_id=t.queue_id
@@ -2292,7 +2293,7 @@ impl PostgresStore {
     const REVIEW_TASK_SCAN_SQL: &'static str =
                 "SELECT t.task_id,t.request_id,t.stage_index,t.stage_id,t.queue_id,t.state,
                         t.holder_issuer,t.holder_subject,t.revision,r.policy_snapshot,
-                        r.subject_source,r.subject_type,r.subject_id,r.subject_version,r.subject_digest,r.requester_reference,r.title,t.deadline_at,t.created_at,t.staffing_diagnostic,t.ask_marker
+                        r.subject_source,r.subject_type,r.subject_id,r.subject_version,r.subject_digest,r.requester_reference,r.title,r.first_submitted_at,r.created_at AS received_at,t.deadline_at,t.created_at,t.staffing_diagnostic,t.ask_marker
                  FROM casework_review_tasks t
                  JOIN casework_review_requests r ON r.request_id=t.request_id
                  JOIN casework_queue_service q ON q.queue_id=t.queue_id
@@ -2303,7 +2304,7 @@ impl PostgresStore {
                                AND t.state IN ('open','claimed')))
                    AND m.issuer=$1 AND m.subject=$2 AND m.membership_kind=$3
                    AND ($4::text IS NULL OR t.queue_id=$4)
-                   AND ($5::timestamptz IS NULL OR (t.created_at,t.task_id)>($5,$6))
+                   AND ($5::timestamptz IS NULL OR (t.waiting_since,t.task_id)>($5,$6))
                    AND ($9 OR ((r.policy_snapshot->'stages'->t.stage_index->'decidingProfiles') ? $8))
                    AND ($10::text IS NULL
                         OR ($10='unclaimed' AND t.state='open')
@@ -2314,7 +2315,7 @@ impl PostgresStore {
                         AND r.subject_id=$14 AND r.subject_version=$15 AND r.subject_digest=$16))
                    AND ($17::text IS NULL OR t.ask_marker=$17)
                    AND ($18::text[] IS NULL OR t.state=ANY($18))
-                 ORDER BY t.created_at,t.task_id LIMIT $7";
+                 ORDER BY t.waiting_since,t.task_id LIMIT $7";
 
     #[allow(clippy::too_many_arguments)]
     async fn review_tasks_filtered(
@@ -2349,12 +2350,12 @@ impl PostgresStore {
             Some(ReviewTaskOwnership::AssignedToMe) => Some("assigned-to-me"),
             Some(ReviewTaskOwnership::Unclaimed) => Some("unclaimed"),
         };
-        let (cursor_created_at, cursor_task_id) = match cursor {
+        let (cursor_waiting_since, cursor_task_id) = match cursor {
             Some(task_id) => {
-                let (created_at, task_id) = self
+                let (waiting_since, task_id) = self
                     .review_task_cursor_position(actor, queue, view, task_id)
                     .await?;
-                (Some(created_at), Some(task_id))
+                (Some(waiting_since), Some(task_id))
             }
             None => (None, None),
         };
@@ -2367,7 +2368,7 @@ impl PostgresStore {
                     &actor.principal.subject,
                     &membership,
                     &queue,
-                    &cursor_created_at,
+                    &cursor_waiting_since,
                     &cursor_task_id,
                     &i64::try_from(limit + 1).map_err(|_| ReviewRuntimeError::Invalid)?,
                     &actor.profile_id,
@@ -2429,7 +2430,7 @@ impl PostgresStore {
             .query(
                 "SELECT t.task_id,t.request_id,t.stage_index,t.stage_id,t.queue_id,t.state,
                     t.holder_issuer,t.holder_subject,t.revision,r.policy_snapshot,
-                        r.subject_source,r.subject_type,r.subject_id,r.subject_version,r.subject_digest,r.requester_reference,r.title,t.deadline_at,t.created_at,t.staffing_diagnostic,t.ask_marker
+                        r.subject_source,r.subject_type,r.subject_id,r.subject_version,r.subject_digest,r.requester_reference,r.title,r.first_submitted_at,r.created_at AS received_at,t.deadline_at,t.created_at,t.staffing_diagnostic,t.ask_marker
              FROM casework_review_decisions d
              JOIN casework_review_tasks t ON t.task_id=d.task_id
              JOIN casework_review_requests r ON r.request_id=t.request_id
@@ -2631,7 +2632,7 @@ impl PostgresStore {
                         t.holder_issuer,t.holder_subject,t.revision,r.policy_snapshot,
                         r.lifecycle,r.result_available_until,r.result_erased_at,
                         d.decision,d.outcome,d.decided_at,
-                        r.subject_source,r.subject_type,r.subject_id,r.subject_version,r.subject_digest,r.requester_reference,r.title,t.deadline_at,t.created_at,t.staffing_diagnostic,t.ask_marker
+                        r.subject_source,r.subject_type,r.subject_id,r.subject_version,r.subject_digest,r.requester_reference,r.title,r.first_submitted_at,r.created_at AS received_at,t.deadline_at,t.created_at,t.staffing_diagnostic,t.ask_marker
                  FROM casework_review_tasks t
                  JOIN casework_review_requests r ON r.request_id=t.request_id
                  JOIN casework_queue_service q ON q.queue_id=t.queue_id
@@ -3491,6 +3492,7 @@ impl PostgresStore {
 
         let request_id = Uuid::new_v4();
         touched_requests.push(request_id);
+        let first_submitted_at = first_submission(None, now)?;
         let policy_json = serde_json::to_value(&policy)?;
         let (context_strategy, context) = match &request.context {
             registry_casework_core::ReviewContext::Submitted { snapshot } => {
@@ -3521,7 +3523,7 @@ impl PostgresStore {
                     policy_id,policy_version,policy_digest,policy_snapshot,submission_digest,
                     completion_destination,completion_recipient_binding,lifecycle,
                     active_stage_index,revision,created_at,updated_at,terminal_at,
-                    result_available_until,accountability_retained_until,title)
+                    result_available_until,accountability_retained_until,title,first_submitted_at)
                  VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,
                         $19,$20,$21,$22,$23,'reviewing',$25,1,$24,$24,NULL,NULL,NULL,$26,$27)",
                 &[
@@ -3551,6 +3553,7 @@ impl PostgresStore {
                     &now,
                     &i32::from(initial_stage),
                     &request.title,
+                    &first_submitted_at,
                 ],
             )
             .await?;
@@ -3991,7 +3994,7 @@ impl PostgresStore {
         {
             audit.record_outcome(crate::audit::AuditOutcome::Replayed);
             audit.commit(transaction).await?.settle(client).await?;
-            let mut task: ReviewTask = serde_json::from_value(response)?;
+            let mut task = replayed_task(response, &record)?;
             task.held_by_caller = review_task_held_by(&task.state, &actor.principal);
             return Ok(task);
         }
@@ -4115,6 +4118,8 @@ impl PostgresStore {
             subject: record.subject.clone(),
             requester_reference: record.requester_reference.clone(),
             title: record.title.clone(),
+            received_at: record.created_at,
+            first_submitted_at: record.first_submitted_at,
             deadline_at: metadata.get(0),
             created_at: metadata.get(1),
             display_reference: None,
@@ -4274,7 +4279,7 @@ impl PostgresStore {
         {
             audit.record_outcome(crate::audit::AuditOutcome::Replayed);
             audit.commit(transaction).await?.settle(client).await?;
-            let mut task: ReviewTask = serde_json::from_value(response)?;
+            let mut task = replayed_task(response, &record)?;
             task.held_by_caller = review_task_held_by(&task.state, &actor.principal);
             return Ok(task);
         }
@@ -4476,6 +4481,8 @@ impl PostgresStore {
             subject: record.subject.clone(),
             requester_reference: record.requester_reference.clone(),
             title: record.title.clone(),
+            received_at: record.created_at,
+            first_submitted_at: record.first_submitted_at,
             deadline_at: metadata.get(0),
             created_at: metadata.get(1),
             display_reference: None,
@@ -5285,7 +5292,7 @@ impl PostgresStore {
         {
             audit.record_outcome(crate::audit::AuditOutcome::Replayed);
             audit.commit(transaction).await?.settle(client).await?;
-            return serde_json::from_value(response).map_err(ReviewRuntimeError::from);
+            return replayed_task(response, &record);
         }
         if row.get::<_, String>(8) != "reviewing" || row.get::<_, i64>(7) != expected_revision {
             return Err(ReviewRuntimeError::RevisionConflict);
@@ -5319,6 +5326,8 @@ impl PostgresStore {
             subject: record.subject.clone(),
             requester_reference: record.requester_reference.clone(),
             title: record.title.clone(),
+            received_at: record.created_at,
+            first_submitted_at: record.first_submitted_at,
             deadline_at: metadata.get(0),
             created_at: metadata.get(1),
             display_reference: None,
@@ -5474,6 +5483,8 @@ impl PostgresStore {
             subject: record.subject.clone(),
             requester_reference: record.requester_reference.clone(),
             title: record.title.clone(),
+            received_at: record.created_at,
+            first_submitted_at: record.first_submitted_at,
             deadline_at: metadata.get(0),
             created_at: metadata.get(1),
             display_reference: None,
@@ -5853,7 +5864,7 @@ async fn insert_stage_tasks(
             },
         )
         .map_err(|_| ReviewRuntimeError::SourceInvalid)?;
-        tx.execute("INSERT INTO casework_review_tasks(task_id,request_id,stage_index,stage_id,slot,queue_id,state,revision,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,'open',1,$7,$7)",&[&task_id,&request_id,&i32::from(stage_index),&stage.id,&i32::from(slot),&routing.queue,&now]).await?;
+        tx.execute("INSERT INTO casework_review_tasks(task_id,request_id,stage_index,stage_id,slot,queue_id,state,revision,created_at,updated_at,waiting_since) VALUES($1,$2,$3,$4,$5,$6,'open',1,$7,$7,$8)",&[&task_id,&request_id,&i32::from(stage_index),&stage.id,&i32::from(slot),&routing.queue,&now,&record.first_submitted_at.unwrap_or(record.created_at)]).await?;
         tasks.push((task_id, stage.id.clone()));
     }
     Ok(tasks)
@@ -6376,13 +6387,31 @@ async fn load_request_client(
     Ok(record)
 }
 
+/// When the producer says the application was first submitted, checked against
+/// `received_at`. A time a producer's clock puts slightly ahead is stored as
+/// the receipt time, because nothing is submitted after it is received.
+fn first_submission(
+    submitted_at: Option<DateTime<Utc>>,
+    received_at: DateTime<Utc>,
+) -> Result<Option<DateTime<Utc>>, ReviewRuntimeError> {
+    submitted_at
+        .map(|submitted_at| {
+            if submitted_at > received_at + PRODUCER_CLOCK_SKEW {
+                return Err(ReviewRuntimeError::Invalid);
+            }
+            Ok(submitted_at.min(received_at))
+        })
+        .transpose()
+}
+
 fn request_query(predicate: &str) -> String {
     format!(
         "SELECT request_id,producer_id,subject_source,subject_type,subject_id,subject_version,
                 subject_digest,requester_reference,policy_snapshot,submission_digest,lifecycle,
                 active_stage_index,created_at,updated_at,result_available_until,
                 initiator_issuer,initiator_subject,result_constraints,context_strategy,context,
-                result_erased_at,producer_issuer,producer_subject,title
+                result_erased_at,producer_issuer,producer_subject,title,source_namespace,
+                policy_id,policy_version,policy_digest,first_submitted_at
          FROM casework_review_requests WHERE {predicate}"
     )
 }
@@ -6448,6 +6477,7 @@ fn request_from_row(row: &Row) -> Result<ReviewRequestRecord, ReviewRuntimeError
             .transpose()
             .map_err(|_| ReviewRuntimeError::Corrupt)?,
         created_at: row.get(12),
+        first_submitted_at: row.get("first_submitted_at"),
         updated_at: row.get(13),
         result_available_until,
         result_erased_at,
@@ -6613,6 +6643,8 @@ fn reviewer_task_from_row(
         },
         requester_reference: row.get("requester_reference"),
         title: row.get("title"),
+        received_at: row.get("received_at"),
+        first_submitted_at: row.get("first_submitted_at"),
         deadline_at: row.get("deadline_at"),
         created_at: row.get("created_at"),
         display_reference: None,
@@ -7399,6 +7431,20 @@ fn review_request_hash<T: Serialize>(value: &T) -> Result<String, ReviewRuntimeE
     Ok(ContentDigest::for_bytes(&bytes).to_string())
 }
 
+/// The task a command answered with before, for its retry. v0.60.0 stored
+/// tasks without `receivedAt`, so the review they belong to gives it.
+fn replayed_task(
+    mut task: Value,
+    record: &ReviewRequestRecord,
+) -> Result<ReviewTask, ReviewRuntimeError> {
+    if let Some(members) = task.as_object_mut() {
+        members
+            .entry("receivedAt")
+            .or_insert_with(|| json!(record.created_at));
+    }
+    Ok(serde_json::from_value(task)?)
+}
+
 async fn review_idempotent_response(
     transaction: &Transaction<'_>,
     actor: &ActorContext,
@@ -7683,6 +7729,30 @@ fn current_staffing_diagnostic(task: &mut ReviewTask, shortfall: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_first_submission_is_never_later_than_the_receipt() {
+        let received: DateTime<Utc> = "2026-03-02T10:00:00Z".parse().unwrap();
+        let earlier = received - TimeDelta::days(40);
+        assert_eq!(first_submission(None, received).unwrap(), None);
+        assert_eq!(
+            first_submission(Some(earlier), received).unwrap(),
+            Some(earlier)
+        );
+        // A producer's clock may run a little ahead. The queue still never
+        // holds a time later than the receipt.
+        assert_eq!(
+            first_submission(Some(received + PRODUCER_CLOCK_SKEW), received).unwrap(),
+            Some(received)
+        );
+        assert!(matches!(
+            first_submission(
+                Some(received + PRODUCER_CLOCK_SKEW + TimeDelta::seconds(1)),
+                received
+            ),
+            Err(ReviewRuntimeError::Invalid)
+        ));
+    }
 
     #[test]
     fn actor_references_are_stable_and_issuer_qualified() {

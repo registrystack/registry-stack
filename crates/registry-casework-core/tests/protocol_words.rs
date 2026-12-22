@@ -110,7 +110,7 @@ fn review_and_supervision_staffing_notices_are_optional_and_closed() {
             "subject": {"source": "records", "type": "proposal", "id": "1",
                 "version": "1", "digest": format!("sha256:{}", "a".repeat(64))},
             "requesterReference": "REF-1", "deadlineAt": null,
-            "createdAt": "2026-10-14T00:00:00Z", "stageIndex": 0,
+            "receivedAt": "2026-10-14T00:00:00Z", "createdAt": "2026-10-14T00:00:00Z", "stageIndex": 0,
             "stageId": "review", "eligibleProfiles": ["staff"], "heldByCaller": false
         })
         .as_object()

@@ -318,8 +318,8 @@ impl CaseworkService {
         }
         items.sort_by(|left, right| {
             let tie = || {
-                left.created_at
-                    .cmp(&right.created_at)
+                left.waiting_since()
+                    .cmp(&right.waiting_since())
                     .then(left.task_id.cmp(&right.task_id))
             };
             match query.sort {
@@ -966,7 +966,7 @@ impl CaseworkService {
 }
 
 fn staffing_position(task: &ReviewTask) -> Value {
-    json!({"revision": task.revision, "deadlineAt": task.deadline_at, "createdAt": task.created_at, "taskId": task.task_id,
+    json!({"revision": task.revision, "deadlineAt": task.deadline_at, "waitingSince": task.waiting_since(), "taskId": task.task_id,
         "source": task.subject.source, "type": task.subject.subject_type, "id": task.subject.id,
         "version": task.subject.version, "digest": task.subject.digest.as_str()})
 }
