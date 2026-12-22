@@ -704,6 +704,111 @@ async fn a_role_change_moves_spatial_candidate_views_to_the_serving_bbox_role() 
     database.cleanup().await;
 }
 
+/// The migration role of a split-role registry holds nothing on a candidate
+/// view of the runtime role it moves to. Retiring the former runtime role
+/// still activates, and that role, its bbox role, and its policy roles keep no
+/// privilege.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_role_change_between_split_runtime_roles_retires_the_former_role() {
+    let database = TestDatabase::create(2).await;
+    let spatial = compile_variant(Variant::WithBbox);
+    let former_bbox = provision_postgis_prerequisites(
+        &database.admin,
+        &database.migration_role,
+        &database.runtime_role,
+    )
+    .await
+    .expect("administrator provisions PostGIS for the former runtime role");
+    let fingerprint = initial_fingerprint(&database, &spatial).await;
+    let package = publish_and_load(
+        prepare_package(build_request(
+            Variant::WithBbox,
+            None,
+            &fingerprint,
+            PackageMigrationPlanInput::InitialCompiledDdl,
+        ))
+        .expect("initial bbox package prepares"),
+        local_context(),
+    );
+    let initial = apply(
+        &database,
+        &package.verified,
+        ApplyPrecondition::InitialActivation,
+    )
+    .await
+    .expect("initial bbox package activates for the former runtime role");
+
+    let next_role = SqlIdentifier::parse(&format!("{}_next", database.runtime_role.as_str()))
+        .expect("the next runtime role identifier is valid");
+    database
+        .admin
+        .batch_execute(&format!(
+            "CREATE ROLE {} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS",
+            quote(next_role.as_str())
+        ))
+        .await
+        .expect("administrator creates the next runtime role");
+    let next_bbox =
+        provision_postgis_prerequisites(&database.admin, &database.migration_role, &next_role)
+            .await
+            .expect("administrator provisions PostGIS for the next runtime role");
+    let next_policy_roles =
+        registry_breg::postgres::required_policy_roles(package.verified.registry(), &next_role);
+    registry_breg::postgres::provision_policy_roles(
+        &database.admin,
+        &next_role,
+        &next_policy_roles,
+    )
+    .await
+    .expect("administrator provisions the next runtime role's policy roles");
+
+    apply_verified_package(ApplyVerifiedPackageRequest::new(
+        &database.migration_config,
+        &package.verified,
+        ActivationDeployment::new("local", INSTANCE, DATABASE),
+        ApplyPrecondition::RoleChange { current: &initial },
+        ApplyRoles::new(&database.migration_role, &next_role),
+        ApplyTimeouts::new(Duration::from_secs(1), Duration::from_secs(5))
+            .expect("test timeouts are bounded"),
+        database.activation_audit(),
+    ))
+    .await
+    .expect("serving a spatial registry with another separate role activates");
+
+    assert_eq!(
+        candidate_view_owners(&database, &spatial).await,
+        vec![next_bbox.as_str().to_owned()],
+        "every candidate view belongs to the serving runtime role's bbox role"
+    );
+    let former_policy_roles = registry_breg::postgres::required_policy_roles(
+        package.verified.registry(),
+        &database.runtime_role,
+    );
+    for retired in [&database.runtime_role, &former_bbox]
+        .into_iter()
+        .chain(former_policy_roles.values())
+    {
+        assert_eq!(
+            role_privileges(&database, retired).await,
+            Vec::<String>::new(),
+            "{} keeps no privilege",
+            retired.as_str()
+        );
+    }
+
+    cleanup_bbox_role(&database, &former_bbox).await;
+    cleanup_bbox_role(&database, &next_bbox).await;
+    for role in next_policy_roles.values().chain([&next_role]) {
+        let role = quote(role.as_str());
+        database
+            .admin
+            .batch_execute(&format!("DROP OWNED BY {role}; DROP ROLE {role};"))
+            .await
+            .expect("test cleanup removes the next runtime role");
+    }
+    database.cleanup().await;
+}
+
 /// The bbox role, not the migration role, owns each spatial candidate view.
 /// Retiring a profile that never reads the view still activates.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

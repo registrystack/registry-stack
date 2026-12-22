@@ -848,17 +848,7 @@ pub(crate) async fn retire_spatial_bbox_role(
     if !role_exists(client, &retired_bbox_role).await? {
         return Ok(());
     }
-    let schemas = managed_schemas.join(", ");
-    let role = retired_bbox_role.quoted();
-    client
-        .batch_execute(&format!(
-            "REVOKE ALL ON ALL TABLES IN SCHEMA {schemas} FROM {role};
-             REVOKE ALL ON ALL SEQUENCES IN SCHEMA {schemas} FROM {role};
-             REVOKE ALL ON ALL FUNCTIONS IN SCHEMA {schemas} FROM {role};
-             REVOKE ALL ON SCHEMA {schemas} FROM {role};"
-        ))
-        .await?;
-    Ok(())
+    super::roles::revoke_every_privilege(client, &retired_bbox_role, managed_schemas).await
 }
 
 async fn reconcile_spatial_candidate_view_acl(
