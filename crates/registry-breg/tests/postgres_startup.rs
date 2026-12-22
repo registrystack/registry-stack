@@ -980,6 +980,30 @@ async fn prepared_server_wires_services_and_static_jwks_readiness_tracks_databas
         .await
         .expect("test restores active package");
     assert_ready(&prepared, StatusCode::OK).await;
+    // Requests run under the policy roles, so a role that stops being subject
+    // to the row policies stops the service from answering ready.
+    let policy_roles =
+        registry_breg::postgres::list_derived_policy_roles(&database.admin, &database.runtime_role)
+            .await
+            .expect("test administrator lists the policy roles");
+    assert!(!policy_roles.is_empty());
+    for (widen, restore) in [
+        ("BYPASSRLS", "NOBYPASSRLS"),
+        ("LOGIN", "NOLOGIN"),
+        ("SUPERUSER", "NOSUPERUSER"),
+    ] {
+        for (attribute, expected) in [
+            (widen, StatusCode::SERVICE_UNAVAILABLE),
+            (restore, StatusCode::OK),
+        ] {
+            database
+                .admin
+                .batch_execute(&format!("ALTER ROLE \"{}\" {attribute}", policy_roles[0]))
+                .await
+                .expect("test administrator changes the policy role");
+            assert_ready(&prepared, expected).await;
+        }
+    }
     let unopened_config_path = fixture.write_static_jwks_config(
         &package,
         &database.migration_role,
@@ -2580,8 +2604,8 @@ async fn live_old_server_drains_apply_and_exact_successor_restart_becomes_ready(
         verified_provisional_successor.registry(),
         &database.runtime_role,
     )
-        .await
-        .expect("successor rehearsal installs the compiled runtime ACL");
+    .await
+    .expect("successor rehearsal installs the compiled runtime ACL");
     let successor_fingerprint = managed_schema_fingerprint(
         &transaction,
         &database.runtime_role,

@@ -1961,6 +1961,10 @@ async fn finish_prepared_server(
         expected_catalog: expected_catalog.clone(),
         migration_role: config.database().roles().migration().clone(),
         runtime_role: config.database().roles().runtime().clone(),
+        policy_roles: crate::postgres::required_policy_roles(
+            &registry,
+            config.database().roles().runtime(),
+        ),
         lock_key,
         key_sources,
         requires_postgis: registry.ddl().requires_postgis,
@@ -3316,6 +3320,8 @@ struct DynamicRuntimeReadiness {
     expected_catalog: ExpectedManagedCatalog,
     migration_role: SqlIdentifier,
     runtime_role: SqlIdentifier,
+    /// The policy roles the active package's requests run under.
+    policy_roles: BTreeMap<crate::generated_ddl::PolicyRoleKey, SqlIdentifier>,
     lock_key: RegistryLockKey,
     /// The key source of every issuer entry.
     key_sources: Vec<Arc<JwksFetcher>>,
@@ -3377,8 +3383,21 @@ impl DynamicRuntimeReadiness {
         if maintenance != "ready" {
             return Err(StartupError::DatabaseUnready);
         }
-        crate::postgres::PolicyLayout::parse(state_row.get::<_, &str>(1))
+        let policy_layout = crate::postgres::PolicyLayout::parse(state_row.get::<_, &str>(1))
             .map_err(|_| StartupError::DatabaseUnready)?;
+        if policy_layout == crate::postgres::PolicyLayout::RoleScoped {
+            // Every request runs under one of these roles, so an attribute or
+            // a membership added while the service runs widens the row
+            // policies. The service then stops answering ready.
+            crate::postgres::verify_policy_roles(
+                &*transaction,
+                &self.migration_role,
+                &self.runtime_role,
+                &self.policy_roles,
+            )
+            .await
+            .map_err(|_| StartupError::DatabaseUnready)?;
+        }
         verify_catalog_identity_for_catalog(
             &*transaction,
             &self.expected,
