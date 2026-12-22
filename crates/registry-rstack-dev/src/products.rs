@@ -3731,7 +3731,7 @@ impl<'a> ProductRunner<'a> {
     }
 
     fn activate_casework(
-        &self,
+        &mut self,
         database: &mut Database,
         project: &Path,
         bind: &str,
@@ -3784,7 +3784,21 @@ impl<'a> ProductRunner<'a> {
             .map_err(operational)?;
         let config = self.config(Product::Casework, "casework", bind, &package, urls)?;
         let arguments = ["--runtime-config".as_ref(), config.as_os_str()];
-        self.tool(Product::Casework, "apply", &arguments)?;
+        // As for BReg, the work a changed project blocks is the developer's test
+        // data, and the run report says what it blocked.
+        let accepted = u64::MAX.to_string();
+        let mut applied = self.tool_output(
+            Product::Casework,
+            "apply",
+            &[
+                arguments[0],
+                arguments[1],
+                "--accept-blocked".as_ref(),
+                accepted.as_ref(),
+            ],
+        )?;
+        self.blocked_open_work
+            .extend(blocked_casework(&tool_document(&mut applied)?)?);
         self.tool(Product::Casework, "doctor", &arguments)?;
         Ok(config)
     }
@@ -5175,6 +5189,27 @@ fn blocked_open_work(project: &str, applied: &Value) -> Result<Option<Value>> {
             "blocked": blocked,
             "proposals": reasons,
             "importRuns": runs,
+        })
+    }))
+}
+
+/// The open work one `caseworkctl apply` report says it blocked, or `None` when
+/// it blocked nothing.
+fn blocked_casework(applied: &Value) -> Result<Option<Value>> {
+    let count = |kind: &str| {
+        applied["effects"]["openWork"][kind]["blocked"]
+            .as_u64()
+            .with_context(|| format!("caseworkctl apply reported no open {kind}"))
+    };
+    let reviews = count("reviews")?;
+    let deliveries = count("completionDeliveries")?;
+    let blocked = reviews + deliveries;
+    Ok((blocked > 0).then(|| {
+        json!({
+            "project": "casework",
+            "blocked": blocked,
+            "reviews": reviews,
+            "completionDeliveries": deliveries,
         })
     }))
 }
@@ -14870,6 +14905,26 @@ printf '%s' '{"ok":true,"explanation":{"deliveries":[{"destinationId":"declared"
         assert_eq!(blocked_open_work("breg", &nothing).unwrap(), None);
         // A report without the counts is refused, never read as nothing blocked.
         assert!(blocked_open_work("breg", &json!({"ok": true})).is_err());
+    }
+
+    #[test]
+    fn a_retained_casework_activation_reports_what_it_blocked() {
+        let applied = |reviews: u64, deliveries: u64| {
+            json!({"effects": {"openWork": {
+                "reviews": {"continues": 2, "blocked": reviews},
+                "completionDeliveries": {"continues": 0, "blocked": deliveries}
+            }}})
+        };
+        assert_eq!(
+            blocked_casework(&applied(2, 1)).unwrap(),
+            Some(json!({
+                "project": "casework", "blocked": 3,
+                "reviews": 2, "completionDeliveries": 1
+            }))
+        );
+        assert_eq!(blocked_casework(&applied(0, 0)).unwrap(), None);
+        // A report without the counts is refused, never read as nothing blocked.
+        assert!(blocked_casework(&json!({"effects": {}})).is_err());
     }
 
     #[test]
