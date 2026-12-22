@@ -106,8 +106,7 @@ struct PriorRevisionProposals {
 const HOOK_DELIVERY_STATES: [&str; 5] =
     ["pending", "leased", "delivered", "dead-lettered", "expired"];
 /// The run states a run document renders, in the order the sample reports
-/// them. An open run whose binding a successor package retired counts as
-/// blocked, as it does everywhere a run is rendered.
+/// them.
 const INGESTION_RUN_STATES: [&str; 4] = ["open", "complete", "cancelled", "blocked"];
 
 /// The samples whose failure `breg_metrics_sample_failures_total` counts.
@@ -1024,9 +1023,8 @@ async fn read_hook_deliveries(
 
 /// Count every import run by state in one bounded, read-only statement. The
 /// count spans all creators and access contexts, and reports no creator. An
-/// open run whose package binding is no longer the active one counts as
-/// blocked, the state its run document renders. A run with no active binding
-/// to compare with counts as blocked too, so no run is dropped from the total.
+/// activation stores the block of every run whose rules it changes, so an open
+/// run from an earlier package continues and counts as open.
 async fn read_ingestion_runs(
     pool: &RuntimePool,
     deadline: ScrapeDeadline,
@@ -1035,26 +1033,11 @@ async fn read_ingestion_runs(
     let transaction = begin_sample(&mut client, deadline).await?;
     let row = transaction
         .query_one(
-            "WITH effective AS (
-                 SELECT CASE
-                            WHEN run.status <> 'open' THEN run.status
-                            WHEN run.package_revision = active.package_revision
-                                 AND run.schema_fingerprint = active.schema_fingerprint
-                                THEN 'open'
-                            ELSE 'blocked'
-                        END AS state
-                   FROM registry_internal.registry_ingestion_runs AS run
-                   LEFT JOIN (
-                        SELECT active_package_digest AS package_revision, schema_fingerprint
-                          FROM registry_internal.registry_state
-                         WHERE singleton
-                   ) AS active ON true
-             )
-             SELECT count(*) FILTER (WHERE state = 'open')::bigint,
-                    count(*) FILTER (WHERE state = 'complete')::bigint,
-                    count(*) FILTER (WHERE state = 'cancelled')::bigint,
-                    count(*) FILTER (WHERE state = 'blocked')::bigint
-               FROM effective",
+            "SELECT count(*) FILTER (WHERE status = 'open')::bigint,
+                    count(*) FILTER (WHERE status = 'complete')::bigint,
+                    count(*) FILTER (WHERE status = 'cancelled')::bigint,
+                    count(*) FILTER (WHERE status = 'blocked')::bigint
+               FROM registry_internal.registry_ingestion_runs",
             &[],
         )
         .await
