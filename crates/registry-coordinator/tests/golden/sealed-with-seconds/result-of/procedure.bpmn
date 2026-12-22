@@ -1,0 +1,144 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:di="http://www.omg.org/spec/DD/20100524/DI" xmlns:dc="http://www.omg.org/spec/DD/20100524/DC" xmlns:rs="https://id.registrystack.org/formats/coordinator/procedure/v1" targetNamespace="https://id.registrystack.org/formats/coordinator/procedure/v1">
+  <bpmn:message id="submit.result" name="Review result"/>
+  <bpmn:message id="Cancel" name="Run cancelled"/>
+  <bpmn:process id="standalone-review" name="Request a review and report its result" isExecutable="true">
+    <bpmn:startEvent id="Start">
+      <bpmn:outgoing>Flow_1</bpmn:outgoing>
+    </bpmn:startEvent>
+    <bpmn:serviceTask id="submit" name="Request review of the submitted context">
+      <bpmn:incoming>Flow_1</bpmn:incoming>
+      <bpmn:outgoing>Flow_2</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:subProcess id="await-result" name="Wait for the review result">
+      <bpmn:incoming>Flow_2</bpmn:incoming>
+      <bpmn:outgoing>Flow_3</bpmn:outgoing>
+      <bpmn:startEvent id="Waiting">
+        <bpmn:outgoing>Listen</bpmn:outgoing>
+      </bpmn:startEvent>
+      <bpmn:intermediateCatchEvent id="Decided" name="Review result available">
+        <bpmn:incoming>Listen</bpmn:incoming>
+        <bpmn:outgoing>Return</bpmn:outgoing>
+        <bpmn:messageEventDefinition messageRef="submit.result"/>
+      </bpmn:intermediateCatchEvent>
+      <bpmn:endEvent id="Received">
+        <bpmn:incoming>Return</bpmn:incoming>
+      </bpmn:endEvent>
+      <bpmn:sequenceFlow id="Listen" sourceRef="Waiting" targetRef="Decided"/>
+      <bpmn:sequenceFlow id="Return" sourceRef="Decided" targetRef="Received"/>
+    </bpmn:subProcess>
+    <bpmn:boundaryEvent id="Limit" name="Decision limit (14 days)" attachedToRef="await-result" cancelActivity="true">
+      <bpmn:outgoing>Flow_4</bpmn:outgoing>
+      <bpmn:timerEventDefinition>
+        <bpmn:timeDuration>P14D</bpmn:timeDuration>
+      </bpmn:timerEventDefinition>
+    </bpmn:boundaryEvent>
+    <bpmn:boundaryEvent id="Cancelled" name="Run cancelled" attachedToRef="await-result" cancelActivity="true">
+      <bpmn:outgoing>Flow_5</bpmn:outgoing>
+      <bpmn:messageEventDefinition messageRef="Cancel"/>
+    </bpmn:boundaryEvent>
+    <bpmn:endEvent id="report-result" name="Review result reported">
+      <bpmn:incoming>Flow_3</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:serviceTask id="withdraw-timeout" name="Withdraw after the limit">
+      <bpmn:incoming>Flow_4</bpmn:incoming>
+      <bpmn:outgoing>Flow_6</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:endEvent id="report-timeout-withdrawal" name="Withdrawal receipt reported (limit)">
+      <bpmn:incoming>Flow_6</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:serviceTask id="withdraw-operator" name="Withdraw for the operator">
+      <bpmn:incoming>Flow_5</bpmn:incoming>
+      <bpmn:outgoing>Flow_7</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:endEvent id="report-operator-withdrawal" name="Withdrawal receipt reported (operator)">
+      <bpmn:incoming>Flow_7</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:sequenceFlow id="Flow_1" sourceRef="Start" targetRef="submit"/>
+    <bpmn:sequenceFlow id="Flow_2" sourceRef="submit" targetRef="await-result"/>
+    <bpmn:sequenceFlow id="Flow_3" sourceRef="await-result" targetRef="report-result"/>
+    <bpmn:sequenceFlow id="Flow_4" sourceRef="Limit" targetRef="withdraw-timeout"/>
+    <bpmn:sequenceFlow id="Flow_5" sourceRef="Cancelled" targetRef="withdraw-operator"/>
+    <bpmn:sequenceFlow id="Flow_6" sourceRef="withdraw-timeout" targetRef="report-timeout-withdrawal"/>
+    <bpmn:sequenceFlow id="Flow_7" sourceRef="withdraw-operator" targetRef="report-operator-withdrawal"/>
+  </bpmn:process>
+  <bpmndi:BPMNDiagram id="Diagram">
+    <bpmndi:BPMNPlane id="Plane" bpmnElement="standalone-review">
+      <bpmndi:BPMNShape id="Start_di" bpmnElement="Start">
+        <dc:Bounds x="40" y="142" width="36" height="36"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="submit_di" bpmnElement="submit">
+        <dc:Bounds x="130" y="120" width="160" height="80"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="await-result_di" bpmnElement="await-result">
+        <dc:Bounds x="350" y="120" width="180" height="80"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Limit_di" bpmnElement="Limit">
+        <dc:Bounds x="372" y="182" width="36" height="36"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="222" y="212" width="142" height="28"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Cancelled_di" bpmnElement="Cancelled">
+        <dc:Bounds x="472" y="182" width="36" height="36"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="516" y="212" width="100" height="24"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="report-result_di" bpmnElement="report-result">
+        <dc:Bounds x="842" y="142" width="36" height="36"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="782" y="188" width="156" height="24"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="withdraw-operator_di" bpmnElement="withdraw-operator">
+        <dc:Bounds x="600" y="260" width="160" height="80"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="report-operator-withdrawal_di" bpmnElement="report-operator-withdrawal">
+        <dc:Bounds x="842" y="282" width="36" height="36"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="776" y="328" width="168" height="32"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="withdraw-timeout_di" bpmnElement="withdraw-timeout">
+        <dc:Bounds x="600" y="390" width="160" height="80"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="report-timeout-withdrawal_di" bpmnElement="report-timeout-withdrawal">
+        <dc:Bounds x="842" y="412" width="36" height="36"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="776" y="458" width="168" height="32"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="Flow_1_di" bpmnElement="Flow_1">
+        <di:waypoint x="76" y="160"/>
+        <di:waypoint x="130" y="160"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_2_di" bpmnElement="Flow_2">
+        <di:waypoint x="290" y="160"/>
+        <di:waypoint x="350" y="160"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_3_di" bpmnElement="Flow_3">
+        <di:waypoint x="530" y="160"/>
+        <di:waypoint x="842" y="160"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_4_di" bpmnElement="Flow_4">
+        <di:waypoint x="390" y="218"/>
+        <di:waypoint x="390" y="430"/>
+        <di:waypoint x="600" y="430"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_5_di" bpmnElement="Flow_5">
+        <di:waypoint x="490" y="218"/>
+        <di:waypoint x="490" y="300"/>
+        <di:waypoint x="600" y="300"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_6_di" bpmnElement="Flow_6">
+        <di:waypoint x="760" y="430"/>
+        <di:waypoint x="842" y="430"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_7_di" bpmnElement="Flow_7">
+        <di:waypoint x="760" y="300"/>
+        <di:waypoint x="842" y="300"/>
+      </bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+</bpmn:definitions>
