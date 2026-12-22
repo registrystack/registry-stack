@@ -2773,7 +2773,14 @@ async fn create_dispatch(
             public_deployment_prefix(&service),
             service.field_encryption.as_deref(),
         ),
-        Err(error) => mutation_problem_for_fields(error, &surface.readable_fields, &correlation),
+        Err(error) => direct_write_problem(
+            error,
+            &service,
+            &claims,
+            &route.entity_id,
+            &surface.readable_fields,
+            &correlation,
+        ),
     }
 }
 
@@ -2969,7 +2976,14 @@ async fn patch_dispatch(
             public_deployment_prefix(&service),
             service.field_encryption.as_deref(),
         ),
-        Err(error) => mutation_problem_for_fields(error, &surface.readable_fields, &correlation),
+        Err(error) => direct_write_problem(
+            error,
+            &service,
+            &claims,
+            &route.entity_id,
+            &surface.readable_fields,
+            &correlation,
+        ),
     }
 }
 
@@ -3139,7 +3153,14 @@ async fn batch_dispatch(
             public_deployment_prefix(&service),
             service.field_encryption.as_deref(),
         ),
-        Err(error) => mutation_problem_for_fields(error, &surface.readable_fields, &correlation),
+        Err(error) => direct_write_problem(
+            error,
+            &service,
+            &claims,
+            &route.entity_id,
+            &surface.readable_fields,
+            &correlation,
+        ),
     }
 }
 
@@ -3307,7 +3328,14 @@ async fn tombstone_dispatch(
             public_deployment_prefix(&service),
             service.field_encryption.as_deref(),
         ),
-        Err(error) => mutation_problem_for_fields(error, &surface.readable_fields, &correlation),
+        Err(error) => direct_write_problem(
+            error,
+            &service,
+            &claims,
+            &route.entity_id,
+            &surface.readable_fields,
+            &correlation,
+        ),
     }
 }
 
@@ -7162,6 +7190,10 @@ fn mutation_problem_response(error: MutationError) -> Response {
             invalid_request()
         }
         MutationError::InvalidRequestAt(location) => invalid_request_at(&location),
+        // Only `direct_write_problem` knows the caller, so only it names Actions.
+        MutationError::ProposalRequired { .. } => {
+            crate::correlation::proposal_required_response(Vec::new())
+        }
         MutationError::AuthorizationRefused(_)
         | MutationError::PreconditionFailed
         | MutationError::MembershipPreconditionFailed
@@ -7274,6 +7306,26 @@ fn mutation_problem_response(error: MutationError) -> Response {
         MutationError::FieldEncryptionUnavailable => {
             fixed_problem(ProblemCode::RuntimeFieldEncryptionUnavailable)
         }
+    }
+}
+
+/// The answer to a direct Record write that failed after its caller was
+/// admitted to the write route.
+fn direct_write_problem(
+    error: MutationError,
+    service: &HttpService,
+    claims: &VerifiedRequestClaims,
+    entity_id: &str,
+    readable_fields: &BTreeSet<String>,
+    correlation: &RequestCorrelation,
+) -> Response {
+    match error {
+        MutationError::ProposalRequired { operation } => {
+            crate::correlation::proposal_required_response(actions::startable_for(
+                service, claims, entity_id, operation,
+            ))
+        }
+        error => mutation_problem_for_fields(error, readable_fields, correlation),
     }
 }
 

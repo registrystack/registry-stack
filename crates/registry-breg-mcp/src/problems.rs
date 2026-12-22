@@ -210,7 +210,8 @@ fn problem_code(code: &BRegProblemCode) -> ToolErrorCode {
         | BRegProblemCode::ActionGuardFailed
         | BRegProblemCode::PreconditionFailed
         | BRegProblemCode::PreconditionRequired
-        | BRegProblemCode::MutationConflict => ToolErrorCode::ChangeRefused,
+        | BRegProblemCode::MutationConflict
+        | BRegProblemCode::MutationProposalRequired => ToolErrorCode::ChangeRefused,
         BRegProblemCode::ResourceNotFound | BRegProblemCode::LookupUnresolved => {
             ToolErrorCode::NotFound
         }
@@ -327,6 +328,7 @@ mod tests {
             (BRegProblemCode::PreconditionFailed, "change-refused"),
             (BRegProblemCode::PreconditionRequired, "change-refused"),
             (BRegProblemCode::MutationConflict, "change-refused"),
+            (BRegProblemCode::MutationProposalRequired, "change-refused"),
             (BRegProblemCode::ActionGuardFailed, "change-refused"),
             (BRegProblemCode::ResourceNotFound, "not-found"),
             (BRegProblemCode::LookupUnresolved, "not-found"),

@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- BREAKING: A direct write that a Record type's `mutationPolicy` sends to a
+  Proposal now returns `409 mutation.proposal-required` instead of
+  `400 request.invalid`. This covers Create, Patch, Tombstone, Batch items and
+  ingestion chunks. The answer says that the change needs a Proposal, and its
+  `actions` member lists the Proposal Actions that perform that operation on
+  the Record type and that the caller may start. The list is empty when there
+  are none. A caller without the write grant gets the same answer as before,
+  and the refusal still does not reveal whether the Record exists. Change any
+  client that matches `request.invalid` for this case.
+
 - A Proposal resubmitted for review now names, in its review request, the
   inputs whose values changed since the latest version the same review
   authority accepted for the same policy (`changedInputs`, names only).
