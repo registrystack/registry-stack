@@ -7507,6 +7507,13 @@ fn unresolved_step(
             format!("Name the person the step acts as, for example `actor: {first}` on the step."),
         );
     }
+    if let Some(named) = named.filter(|named| !plan.people.contains_key(*named)) {
+        return plan::SemanticRefusal::new(
+            field,
+            format!("{subject} names the test person `{named}`, which dev.yaml does not declare."),
+            format!("Declare `{named}` under people in dev.yaml, or name a declared person in the step's actor."),
+        );
+    }
     let holders: Vec<_> = plan
         .people
         .iter()
@@ -7553,9 +7560,11 @@ fn unresolved_step(
         }
         if differences.contains(&StepDifference::Purpose) {
             parts.push("claims.purpose");
-            steps.push(format!(
-                "Set the step's claims.purpose and `people.{name}.purposes.breg` in dev.yaml to the same purpose."
-            ));
+            steps.push(if grant.claims.contains_key("registry_purpose") {
+                format!("Set the step's claims.purpose and `people.{name}.purposes.breg` in dev.yaml to the same purpose.")
+            } else {
+                format!("Remove claims.purpose from the step, because no access profile of `{name}` uses a purpose.")
+            });
         }
         reasons.push(format!("{} from `{name}`", parts.join(" and ")));
         remedies.insert(steps.join(" "));
@@ -7581,6 +7590,13 @@ fn journey_steps(path: &Path, bytes: &[u8]) -> Result<Vec<JourneyStep>> {
             .as_str()
             .map(str::to_owned)
             .with_context(|| format!("a journeys entry has no {member}"))
+    };
+    // A later refusal names these, so free text sends the author to `bregctl
+    // check`, which locates the mistake without repeating it.
+    let identifier = |name: String| {
+        LocalId::new(name)
+            .map(String::from)
+            .map_err(|_| anyhow::anyhow!("a journeys entry has an invalid identifier"))
     };
     let mut steps = Vec::new();
     for journey in document["journeys"]
@@ -7608,10 +7624,13 @@ fn journey_steps(path: &Path, bytes: &[u8]) -> Result<Vec<JourneyStep>> {
                 None => None,
             };
             steps.push(JourneyStep {
-                journey_id: text(journey, "id")?,
-                step_id: text(step, "id")?,
-                actor: step["actor"].as_str().map(str::to_owned),
-                access_profile: text(step, "accessProfile")?,
+                journey_id: identifier(text(journey, "id")?)?,
+                step_id: identifier(text(step, "id")?)?,
+                actor: step["actor"]
+                    .as_str()
+                    .map(|actor| identifier(actor.to_owned()))
+                    .transpose()?,
+                access_profile: identifier(text(step, "accessProfile")?)?,
                 scopes,
                 purpose: step["claims"]["purpose"].as_str().map(str::to_owned),
             });
@@ -8618,6 +8637,49 @@ mod tests {
         assert_refused(&unassigned, &nobody, FIRST, &format!(
             "uses access profile `{profile}`, which its person `{NORTH}` does not hold. Next: Name a person who holds `{profile}`, or correct the step's accessProfile."
         ));
+
+        let mut undeclared = facility_schema_plan(&root);
+        let person = undeclared.people.remove(NORTH).unwrap();
+        assert_refused(&root, &undeclared, FIRST, &format!(
+            "names the test person `{NORTH}`, which dev.yaml does not declare. Next: Declare `{NORTH}` under people in dev.yaml, or name a declared person in the step's actor."
+        ));
+        undeclared.people.insert(NORTH.to_owned(), person);
+        let grant = undeclared
+            .people
+            .get_mut(NORTH)
+            .unwrap()
+            .grants
+            .get_mut(&Product::Breg)
+            .unwrap();
+        grant.claims.remove("registry_purpose").unwrap();
+        assert_refused(&root, &undeclared, FIRST, &format!(
+            "uses access profile `{profile}`, but differs in claims.purpose from `{NORTH}`. Next: Remove claims.purpose from the step, because no access profile of `{NORTH}` uses a purpose."
+        ));
+
+        // These names come from a file that no identifier rule has read yet.
+        let written = serde_json::to_string(&journeys).unwrap();
+        for member in ["accessProfile", "actor", "id"] {
+            let mut free_text: Value = serde_json::from_str(&written).unwrap();
+            let journey = free_text["journeys"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|journey| journey["id"] == JOURNEY)
+                .unwrap();
+            journey["steps"][0][member] = json!("Bearer SECRET-1 Maria Perez");
+            fs::write(
+                unassigned.join("tests/journeys.yaml"),
+                serde_json::to_vec(&free_text).unwrap(),
+            )
+            .unwrap();
+            let Err(refusal) = schema_people(&unassigned, &plan, true) else {
+                panic!("expected {member} to be refused");
+            };
+            let refusal = refusal.to_string();
+            assert!(!refusal.contains("SECRET"), "{member}: {refusal}");
+            assert!(refusal.contains("rstack breg check"), "{member}: {refusal}");
+        }
+        fs::write(unassigned.join("tests/journeys.yaml"), written).unwrap();
 
         plan.schema_test_people.insert(
             JOURNEY.to_owned(),
