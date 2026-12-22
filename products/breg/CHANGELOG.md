@@ -230,8 +230,16 @@
   `actions` member lists the Proposal Actions that perform that operation on
   the Record type and that the caller may start. The list is empty when there
   are none. A caller without the write grant gets the same answer as before,
-  and the refusal still does not reveal whether the Record exists. Change any
-  client that matches `request.invalid` for this case.
+  and the refusal still does not reveal whether the Record exists. An
+  ingestion run records the refused attempt as `refused` instead of
+  `invalidItem`. In the TypeScript client, `describeError` has its own
+  sentence for this refusal, replaceable under
+  `availability.proposal-required`.
+
+  To upgrade, pause BReg callers, upgrade and activate BReg, then upgrade the
+  Adapter job host and other clients before you resume them. A v0.60.x Adapter
+  job stops its pass on the new code instead of refusing the item. Change
+  clients and tests that match `request.invalid` for this case.
 
 - Changed: an Action input's `pattern` is part of the Action's revision, so
   an Action that declares one gets another revision from this release. Open

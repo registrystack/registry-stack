@@ -6970,7 +6970,7 @@ fn data_lifecycle_failure(
         DataLifecycleError::ImportProposalRequired => (
             format!("{prefix}.ingestion-run.proposal-required"),
             "ingestionRun",
-            "the ingestion run was refused because the Record type's mutationPolicy sends this operation to a Proposal; load new Records with a profile that grants import while an import authority is open, and change existing Records through a Proposal",
+            "the ingestion chunk was refused and nothing from it was committed, because the Record type's mutationPolicy sends this operation to a Proposal; to load new Records, start a new import with a fresh checkpoint path and a profile that grants import while an import authority is open; change existing Records through a Proposal. The refused run stays open until its creator cancels it with `bregctl data runs cancel`",
             DiagnosticArtifact::DataOperation,
             SuggestedAction::CorrectDataBinding,
         ),
@@ -19470,7 +19470,7 @@ mod tests {
             (
                 DataLifecycleError::ImportProposalRequired,
                 "data.import.ingestion-run.proposal-required",
-                "a profile that grants import",
+                "a fresh checkpoint path and a profile that grants import",
             ),
         ] {
             let report =

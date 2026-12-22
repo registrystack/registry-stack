@@ -56,7 +56,7 @@ See [Actions in metadata](../../reference/breg-api/#actions-in-metadata).
 
 Require Proposals on a Record type with `mutationPolicy` (for example `patch: proposal-required`).
 Direct Patch and immediate Actions cannot bypass that rule.
-A direct write to the governed operation returns `409 mutation.proposal-required`, and `actions` in the answer names the Proposal Actions that perform that operation and that the caller may start.
+A valid direct write to the governed operation returns `409 mutation.proposal-required`, and `actions` in the answer names the Proposal Actions that perform that operation and that the caller may start.
 
 Proposal Plans are input-only (`type: fixed` or Rhai `type: scripted`).
 BReg refuses plan-time `evidence` on Proposal Actions (`breg.action.proposal-capability-unsupported`, `breg.action.evidence-ceiling-invalid`).

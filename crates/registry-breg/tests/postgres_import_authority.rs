@@ -869,6 +869,34 @@ async fn send_with_claims(
     app.call(request).await.expect("response")
 }
 
+async fn keyed_post(app: &axum::Router, uri: &str, body: Value) -> axum::response::Response {
+    let mut request = Request::builder()
+        .method(Method::POST)
+        .uri(uri)
+        .header("content-type", "application/json")
+        .header("idempotency-key", Uuid::new_v4().to_string())
+        .body(Body::from(serde_json::to_vec(&body).expect("request JSON")))
+        .expect("request");
+    request.extensions_mut().insert(claims());
+    let mut app = app.clone();
+    app.call(request).await.expect("response")
+}
+
+/// A Proposal Action that creates one Record of `record_type`.
+fn create_action(record_type: &str) -> Value {
+    json!({
+        "execution":{"mode":"proposal","proposal":{"review":{"type":"none"},
+            "reviewContext":{"id":format!("review-{record_type}"),
+                "fields":{"proposedLabel":{"type":"input","input":"label"}}},
+            "application":{"mode":"manual"},"retention":{"mode":"operator-erase"}}},
+        "inputs":[{"id":"label","type":"string","required":true,"maximumLength":128,
+            "classification":"public"}],
+        "plan":{"type":"fixed","effects":[{"id":"record","target":{"recordType":record_type},
+            "operation":"create","set":{"label":{"fromInput":"label"},
+                "jurisdiction":{"value":"zone-a"}}}]}
+    })
+}
+
 async fn cancel_with_claims(
     app: &axum::Router,
     uri: &str,
@@ -1445,6 +1473,24 @@ async fn an_open_authority_opens_no_direct_write_route() {
 async fn a_batch_grant_chunk_says_that_a_governed_create_needs_a_proposal() {
     let mut source: Value = serde_json::from_str(FIXTURE).expect("fixture JSON parses");
     source["recordTypes"]["ledger"]["mutationPolicy"] = json!({"create":"proposal-required"});
+    // `register-gadget` creates another Record type, so no answer names it.
+    let actions = [
+        ("register-ledger", "ledger"),
+        ("open-ledger", "ledger"),
+        ("register-gadget", "gadget"),
+    ];
+    source["actions"] = actions
+        .iter()
+        .map(|(id, record_type)| ((*id).to_owned(), create_action(record_type)))
+        .collect::<serde_json::Map<_, _>>()
+        .into();
+    source["accessProfiles"]["loader"]["permissions"]["actions"] = actions
+        .iter()
+        .map(|(id, record_type)| {
+            json!({"action":id,"operations":["start"],"targets":[{"recordType":record_type,
+                "rowBoundaries":[{"field":"jurisdiction","claim":"jurisdiction","operator":"equals"}]}]})
+        })
+        .collect();
     let project = parse_project_json(&serde_json::to_vec(&source).expect("fixture serializes"))
         .expect("governed batch fixture parses");
     let harness = Harness::create_with(
@@ -1454,11 +1500,30 @@ async fn a_batch_grant_chunk_says_that_a_governed_create_needs_a_proposal() {
     .await;
     let load = plan("governed", 3);
     let run_id = harness.created_run("ledgers", "loader", &load).await;
-    let response = harness.submit("ledgers", "loader", &run_id, &load, 0).await;
-    assert_eq!(response.status(), StatusCode::CONFLICT);
-    let problem = body_json(response).await;
-    assert_eq!(problem["code"], "mutation.proposal-required");
-    assert_eq!(problem["actions"], json!([]));
+    let chunk = harness.submit("ledgers", "loader", &run_id, &load, 0).await;
+    let data = json!({"jurisdiction":"zone-a","label":"governed-direct"});
+    let create = keyed_post(
+        &harness.app,
+        "/v1/records/ledgers?accessProfile=loader",
+        json!({"data":data}),
+    )
+    .await;
+    let batch = keyed_post(
+        &harness.app,
+        "/v1/records/ledgers:batch?accessProfile=loader",
+        json!({"items":[{"operation":"create","data":data}]}),
+    )
+    .await;
+    for (route, response) in [("chunk", chunk), ("create", create), ("batch", batch)] {
+        assert_eq!(response.status(), StatusCode::CONFLICT, "{route}");
+        let problem = body_json(response).await;
+        assert_eq!(problem["code"], "mutation.proposal-required", "{route}");
+        assert_eq!(
+            problem["actions"],
+            json!(["open-ledger", "register-ledger"]),
+            "{route}"
+        );
+    }
     assert_eq!(harness.record_count("ledger").await, 0);
     let run = body_json(
         send(
