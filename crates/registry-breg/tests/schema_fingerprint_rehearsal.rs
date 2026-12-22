@@ -74,7 +74,7 @@ const SOURCE_REVISION: &str = "rehearsal-source-revision";
 // column and check on active package state, scope non-restrictive policies to
 // per-profile derived roles, and wrap row-boundary checks in InitPlan subqueries.
 const PORTABLE_SCHEMA_FINGERPRINT: &str =
-    "sha256:327a2ec2438b0f6f2d3fc8abd2a304e79651138eef6f7ff9cfcf238fc46aa0dd";
+    "sha256:6794d7664cdef56f1213b135a26fc091e2422b4cdad463b05d214aa0df4d1c6e";
 const FIXTURE_JOURNEYS: &[u8] = br#"apiVersion: id.registrystack.org/formats/breg/journeys/v1
 kind: BRegJourneys
 journeys: []
