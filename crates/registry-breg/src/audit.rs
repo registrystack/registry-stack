@@ -1721,6 +1721,29 @@ pub(crate) fn action_terminal_entry(
     Ok(response_entry(correlation, record))
 }
 
+/// Link a committed batch to its revisions, which keep the same request
+/// reference in `registry_internal.registry_revisions.request_reference`.
+pub(crate) fn batch_terminal_entry(
+    profile: &AuditProfile,
+    terminal: TerminalAudit,
+    request_reference: &str,
+) -> Result<AuditEntry, RegistryAuditError> {
+    if terminal.outcome != TerminalAuditOutcome::Committed
+        || terminal.action_id.is_some()
+        || terminal.entity_id.as_deref().is_none_or(str::is_empty)
+        || request_reference.is_empty()
+    {
+        return Err(RegistryAuditError::InvalidContext);
+    }
+    let correlation = terminal.correlation.request_id().to_string();
+    let mut record = terminal_record(terminal, profile)?;
+    record.insert(
+        "requestReference".to_owned(),
+        Value::String(request_reference.to_owned()),
+    );
+    Ok(response_entry(correlation, record))
+}
+
 fn action_terminal_record(
     terminal: TerminalAudit,
     application_reference: &str,
@@ -2268,6 +2291,34 @@ mod action_terminal_tests {
             for excluded in ["response", "input", "recordId", "entityId", "applicationId"] {
                 assert!(!record.contains_key(excluded));
             }
+        }
+    }
+
+    #[test]
+    fn only_a_committed_batch_entry_names_its_request() {
+        let batch = |outcome| TerminalAudit {
+            entity_id: Some("item".to_owned()),
+            action_id: None,
+            ..terminal(outcome)
+        };
+        let entry = batch_terminal_entry(
+            &profile(),
+            batch(TerminalAuditOutcome::Committed),
+            "protected-request",
+        )
+        .expect("a committed batch names its request");
+        assert_eq!(entry.record()["requestReference"], "protected-request");
+        assert!(entry.record().get("recordReference").is_none());
+        for refused in [
+            (batch(TerminalAuditOutcome::Refused), "protected-request"),
+            (batch(TerminalAuditOutcome::Replayed), "protected-request"),
+            (batch(TerminalAuditOutcome::Committed), ""),
+            (
+                terminal(TerminalAuditOutcome::Committed),
+                "protected-request",
+            ),
+        ] {
+            assert!(batch_terminal_entry(&profile(), refused.0, refused.1).is_err());
         }
     }
 

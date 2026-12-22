@@ -786,6 +786,9 @@
 - Changed: a profile with `requireAccessReason: true` may hold Action and
   Proposal grants. Their requests must send `Registry-Access-Reason`, and the
   subject access log keeps the reason for each Record they write.
+- Added: the audit entry of a committed Batch carries `requestReference`, the
+  value its revisions keep in `request_reference`, so an operator can find the
+  Records it wrote. Refused and replayed Batches do not carry it.
 
 ## 0.60.0
 

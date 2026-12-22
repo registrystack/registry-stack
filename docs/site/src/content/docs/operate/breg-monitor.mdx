@@ -203,9 +203,9 @@ Key identity rules:
   issuer in issuer-ID order.
 
 The entry of a write that moves a Record in a [hierarchy](../../configure/breg-access/#grant-an-area-and-everything-below-it) holds the counts in `hierarchyMove`, not the moved Records.
-Find those in `registry_internal.registry_revisions`: match `recordReference` and `recordRevision` for a direct Patch, or `applicationReference` against `request_reference` for an immediate Action.
+Find those in `registry_internal.registry_revisions`: match `recordReference` and `recordRevision` for a direct Patch, or match `request_reference` against `applicationReference` for an immediate Action and `requestReference` for a Batch.
 For a Proposal Apply, look up the Proposal id from `applicationReference` (`proposal:<UUID>:<revision>`) in `registry_internal.registry_proposal_results`.
-A Batch entry carries no reference to its revisions.
+Only the entry of a committed Batch carries `requestReference`, whether or not it moves a Record.
 
 ### Interpret refusal reasons
 

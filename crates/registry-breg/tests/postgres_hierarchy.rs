@@ -1717,6 +1717,148 @@ fn audited_moves(fixture: &client_http::ClientFixture) -> Vec<Value> {
         .collect()
 }
 
+/// The audit record of the last write that moved a unit.
+fn last_move_record(fixture: &client_http::ClientFixture) -> Value {
+    fixture
+        .audit_capture
+        .entries()
+        .into_iter()
+        .rfind(|entry| entry["record"]["hierarchyMove"].is_object())
+        .expect("the audited move")["record"]
+        .clone()
+}
+
+/// Moves units to the top of the tree in one batch.
+async fn batch_to_top(router: &mut axum::Router, units: &[&String]) -> Reply {
+    let mut items = Vec::new();
+    for unit in units {
+        items.push(json!({
+            "operation": "patch",
+            "recordId": unit,
+            "ifMatch": unit_etag(router, unit).await,
+            "patch": [{"op": "replace", "path": "/data/parentUnit", "value": null}]
+        }));
+    }
+    send(
+        router,
+        Method::POST,
+        "/v1/records/org-units:batch",
+        None,
+        Some(json!({"items": items})),
+    )
+    .await
+}
+
+/// The units and revisions one request wrote, found by the reference its
+/// batch audit entry carries.
+async fn revisions_of_request(
+    fixture: &client_http::ClientFixture,
+    reference: &str,
+) -> BTreeSet<(String, i64)> {
+    fixture
+        .database
+        .admin
+        .query(
+            "SELECT record_id::text, record_revision
+             FROM registry_internal.registry_revisions WHERE request_reference = $1",
+            &[&reference],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| (row.get(0), row.get(1)))
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_audit_entry_of_a_direct_move_or_a_batch_finds_exactly_its_revisions() {
+    let (fixture, mut router) = start_fixture(4).await;
+    let (root, _) = create_unit(&mut router, "Root", None).await;
+    let mut units = Vec::new();
+    for name in ["First", "Second", "Third", "Fourth"] {
+        units.push(create_unit(&mut router, name, Some(&root)).await.0);
+    }
+
+    // A direct move names its Record and revision under one key.
+    let etag = unit_etag(&mut router, &units[3]).await;
+    let direct = send(
+        &mut router,
+        Method::PATCH,
+        &format!("/v1/records/org-units/{}", units[3]),
+        Some(&etag),
+        Some(json!([{"op": "replace", "path": "/data/parentUnit", "value": null}])),
+    )
+    .await;
+    assert_eq!(direct.status, StatusCode::OK, "{}", direct.body);
+    let record = last_move_record(&fixture);
+    let found: Vec<String> = fixture
+        .database
+        .admin
+        .query(
+            "SELECT record_id::text FROM registry_internal.registry_revisions
+             WHERE record_reference = $1 AND record_revision = $2",
+            &[
+                &record["recordReference"].as_str().expect("the Record"),
+                &record["recordRevision"].as_i64().expect("the revision"),
+            ],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    assert_eq!(found, [units[3].clone()]);
+    assert!(record.get("requestReference").is_none(), "{record}");
+
+    // Two batches by one caller. Each entry finds its own revisions only.
+    let first = batch_to_top(&mut router, &[&units[0], &units[1]]).await;
+    assert_eq!(first.status, StatusCode::OK, "{}", first.body);
+    let first = last_move_record(&fixture);
+    let second = batch_to_top(&mut router, &[&units[2]]).await;
+    assert_eq!(second.status, StatusCode::OK, "{}", second.body);
+    let second = last_move_record(&fixture);
+    let reference = |record: &Value| {
+        record["requestReference"]
+            .as_str()
+            .expect("the batch entry names its request")
+            .to_owned()
+    };
+    assert_eq!(first["principalReference"], second["principalReference"]);
+    assert_eq!(
+        revisions_of_request(&fixture, &reference(&first)).await,
+        BTreeSet::from([(units[0].clone(), 2), (units[1].clone(), 2)])
+    );
+    assert_eq!(
+        revisions_of_request(&fixture, &reference(&second)).await,
+        BTreeSet::from([(units[2].clone(), 2)])
+    );
+
+    // A refused batch wrote no revision, so its entry names no request.
+    let stale = send(
+        &mut router,
+        Method::POST,
+        "/v1/records/org-units:batch",
+        None,
+        Some(json!({"items": [{
+            "operation": "patch",
+            "recordId": units[0],
+            "ifMatch": etag,
+            "patch": [{"op": "replace", "path": "/data/name", "value": "Stale"}]
+        }]})),
+    )
+    .await;
+    assert!(stale.status.is_client_error(), "{}", stale.body);
+    let named = fixture
+        .audit_capture
+        .entries()
+        .iter()
+        .filter(|entry| entry["record"].get("requestReference").is_some())
+        .count();
+    assert_eq!(named, 2, "only the two committed batches name a request");
+
+    fixture.finish().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn every_move_in_one_request_is_counted_and_audited() {
     let (fixture, mut router) = start_fixture(4).await;
@@ -2017,6 +2159,35 @@ async fn a_move_applied_from_a_proposal_keeps_the_access_reason() {
         entries,
         [("org-admin-user".to_owned(), "review".to_owned())]
     );
+
+    // The entry names the Proposal, and the Proposal's results name the
+    // revision that moved the unit.
+    let record = last_move_record(&fixture);
+    let application = record["applicationReference"]
+        .as_str()
+        .expect("application reference");
+    let mut parts = application.split(':');
+    assert_eq!(parts.next(), Some("proposal"));
+    let proposal_id = parts.next().expect("proposal id");
+    let moved: Vec<(String, i64)> = fixture
+        .database
+        .admin
+        .query(
+            "SELECT revision.record_id::text, revision.record_revision
+             FROM registry_internal.registry_proposal_results AS result
+             JOIN registry_internal.registry_revisions AS revision
+               ON revision.entity_id = result.target_entity_id
+              AND revision.record_id = result.target_record_id
+              AND revision.record_revision = result.target_revision
+             WHERE result.proposal_id = $1::text::uuid",
+            &[&proposal_id],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| (row.get(0), row.get(1)))
+        .collect();
+    assert_eq!(moved, [(unit.clone(), 2)]);
     fixture.finish().await;
 }
 
