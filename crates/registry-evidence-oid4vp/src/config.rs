@@ -15,7 +15,10 @@ use std::{
 };
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
-use registry_platform_audit::{AuditDestination, AuditDestinationError, AuditDestinationKind};
+use registry_platform_audit::{
+    AuditDestination, AuditDestinationError, AuditDestinationKind, MAX_AUDIT_RETAIN_DAYS,
+    MIN_AUDIT_ROTATE_BYTES,
+};
 use registry_platform_config::{
     check_metrics_bind_address, check_metrics_bind_apart, Admitted, AllowedClients, AuditKeyConfig,
     CallerIssuerCore, CallerIssuerEntry, CallerIssuers, ClientRule, ConfigBlockErrorKind,
@@ -719,6 +722,9 @@ pub struct VerifierDocument {
     pub rate_limits: RateLimitsDocument,
 }
 
+/// The largest `audit.rotateBytes` this service accepts.
+const MAXIMUM_AUDIT_ROTATE_BYTES: u64 = u32::MAX as u64;
+
 /// The process-local audit destination and keyed-pseudonym secret.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Deserialize)]
@@ -736,18 +742,10 @@ pub struct AuditDocument {
     pub path: Option<PathBuf>,
     /// Size at which the active file rotates, in bytes, for `destination: file`.
     #[serde(default)]
-    #[cfg_attr(
-        feature = "schema",
-        schemars(range(min = registry_platform_audit::MIN_AUDIT_ROTATE_BYTES, max = u32::MAX))
-    )]
-    pub rotate_bytes: Option<u64>,
+    pub rotate_bytes: Option<BoundedU64<MIN_AUDIT_ROTATE_BYTES, MAXIMUM_AUDIT_ROTATE_BYTES>>,
     /// Days a rotated audit file is kept; required for `destination: file`.
     #[serde(default)]
-    #[cfg_attr(
-        feature = "schema",
-        schemars(range(min = 1, max = registry_platform_audit::MAX_AUDIT_RETAIN_DAYS))
-    )]
-    pub retention_days: Option<u32>,
+    pub retention_days: Option<BoundedU32<1, MAX_AUDIT_RETAIN_DAYS>>,
 }
 
 impl AuditDocument {
@@ -755,8 +753,8 @@ impl AuditDocument {
         AuditDestination::from_settings(
             self.destination,
             self.path.clone(),
-            self.rotate_bytes,
-            self.retention_days,
+            self.rotate_bytes.map(u64::from),
+            self.retention_days.map(u32::from),
         )
     }
 }
@@ -1539,6 +1537,15 @@ impl VerifierDocument {
                 ));
                 return;
             }
+            if matches!(error, AuditDestinationError::MissingRetainDays) {
+                findings.push(Finding::error(
+                    "evidence.oid4vp.invalid-audit",
+                    "/audit/retentionDays",
+                    "audit.retentionDays is required when audit.destination is file",
+                    "Add audit.retentionDays (1 to 36500), or set audit.destination: stdout.",
+                ));
+                return;
+            }
             let pointer = match error {
                 AuditDestinationError::MissingPath
                 | AuditDestinationError::RelativePath
@@ -1551,8 +1558,7 @@ impl VerifierDocument {
                     field: "rotateBytes",
                 }
                 | AuditDestinationError::RotateBytesOutOfRange { .. } => "/audit/rotateBytes",
-                AuditDestinationError::MissingRetainDays
-                | AuditDestinationError::FileOnlyField {
+                AuditDestinationError::FileOnlyField {
                     field: "retainDays",
                 }
                 | AuditDestinationError::RetainDaysOutOfRange { .. } => "/audit/retentionDays",
@@ -1661,8 +1667,8 @@ impl VerifierDocument {
                 key: self.audit.key,
                 destination: self.audit.destination,
                 path: self.audit.path,
-                rotate_bytes: self.audit.rotate_bytes,
-                retention_days: self.audit.retention_days,
+                rotate_bytes: self.audit.rotate_bytes.map(u64::from),
+                retention_days: self.audit.retention_days.map(u32::from),
             },
             applicant_tokens: TokenIssuerConfig {
                 issuers: self.applicant_tokens.issuers,
