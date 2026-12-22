@@ -599,6 +599,10 @@ fn check_printed_authoring_fragments(bregctl: &Path, variant: &str) {
             "id":"expected-address", "typeRef":"address-line",
             "required":true, "classification":"internal"
         }));
+        action["inputs"].as_array_mut().unwrap().push(json!({
+            "id":"unused-note", "type":"string", "maximumLength":8,
+            "required":false, "classification":"internal"
+        }));
         action["commitGuards"]["targets"]
             .as_array_mut()
             .unwrap()
@@ -800,6 +804,12 @@ fn check_printed_authoring_fragments(bregctl: &Path, variant: &str) {
                 .values()
                 .any(|field| field["input"] == "expected-address"),
             "reviewers must see an input used only by a precondition comparison: {first}"
+        );
+        assert!(
+            !proposed
+                .values()
+                .any(|field| field["input"] == "unused-note"),
+            "an input the Action never reads is not proposed: {first}"
         );
         let alternative = &first["inputsOnlyAlternative"]["yaml"]["actions"]["correct-address"]
             ["execution"]["proposal"]["reviewContext"]["fields"];

@@ -35,6 +35,7 @@ registry-platform-buildinfo.workspace = true
 registry-platform-canonical-json.workspace = true
 registry-platform-config.workspace = true
 registry-platform-oidc.workspace = true
+registry-platform-predicate.workspace = true
 registry-platform-provision = { workspace = true, features = ["cli"] }
 registry-platform-yaml.workspace = true
 registry-rstack-dev.workspace = true
