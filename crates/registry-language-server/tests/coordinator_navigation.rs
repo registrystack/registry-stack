@@ -57,6 +57,7 @@ workflow:
         transform: <|function-use|>make-request
         inputs: {request: {type: input}}
       next: <|next-use|>complete
+    withdraw: {type: call, operation: read-record, resultOf: <|result-use|>read, next: complete}
     <|finish|>complete:
       type: finish
       outcome: <|outcome-use|>handled
@@ -104,6 +105,7 @@ fn coordinator_native_review_and_event_edges_resolve_without_claiming_external_n
         ("event-function-use", "transform", "make-request"),
         ("start-use", "step", "read"),
         ("next-use", "finish", "complete"),
+        ("result-use", "step", "read"),
         ("step-use", "step", "read"),
         ("outcome-use", "outcome", "handled"),
         ("review-use", "outcome", "handled"),
@@ -234,6 +236,7 @@ workflow:
     <|wait|>await-result:
       type: wait-for
       completion: {step: <|missing-call|>missing, name: result}
+    withdraw: {type: call, operation: lookup, resultOf: <|answer|>await-result}
     done:
       type: finish
       outcome: <|missing-outcome|>absent
@@ -266,6 +269,7 @@ expect:
         ("workflow.yaml", "prior", "activity"),
         ("workflow.yaml", "operation", "alias"),
         ("workflow.yaml", "input", "read"),
+        ("workflow.yaml", "answer", "wait"),
     ] {
         let found = index.definitions_at(&project.path(source), project.cursor(source, name));
         assert_eq!(found.len(), 1, "{name}");

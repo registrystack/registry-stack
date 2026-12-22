@@ -23,6 +23,7 @@ const REFERENCES: &[N] = &[
     N::global("workflow/steps/*/onDeclaredRefusal", "Coordinator Step"),
     N::global("workflow/steps/*/onTimeout", "Coordinator Step"),
     N::global("workflow/steps/*/onCancel", "Coordinator Step"),
+    N::global("workflow/steps/*/resultOf", "Coordinator Step"),
     N::global("workflow/steps/*/cases/*", "Coordinator Step"),
     N::global("workflow/steps/*/completion/step", "Coordinator Step"),
     N::global("workflow/steps/*/operation", "Coordinator Operation"),
@@ -30,6 +31,7 @@ const REFERENCES: &[N] = &[
     N::global("workflow/bindings/*/completion/step", "Coordinator Step"),
     N::global("workflow/bindings/*/read", "Coordinator Step"),
     N::global("workflow/bindings/*/request", "Coordinator Step"),
+    N::global("workflow/bindings/*/resultOf", "Coordinator Step"),
     N::global("workflow/bindings/*/operation", "Coordinator Operation"),
     N::global("workflow/bindings/*/outcome", "Coordinator outcome"),
     N::global(
