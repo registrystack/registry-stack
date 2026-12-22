@@ -641,10 +641,19 @@ fn explain_access_matches_contract() {
         json!([{
             "recordType": "organization",
             "parentField": "parent-organization",
-            "maxDepth": 12,
-            "maxClosureRewriteRows": 100_000,
+            "maximumDepth": 12,
+            "maximumClosureRewriteRows": 100_000,
             "parentWriteProfiles": ["steward"]
         }])
+    );
+    let printed = bregctl(&["explain", "access", project.path().to_str().unwrap()]);
+    assert!(printed.status.success(), "{printed:?}");
+    let printed = String::from_utf8(printed.stdout).unwrap();
+    assert!(
+        printed.contains(
+            "organization (parent: parent-organization, max depth: 12, max closure rows: 100000; parent writers: steward)"
+        ),
+        "{printed}"
     );
     let record = explanation["recordTypes"]
         .as_array()

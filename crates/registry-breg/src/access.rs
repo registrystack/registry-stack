@@ -1115,8 +1115,8 @@ pub struct HierarchyAccessExplanation {
     #[serde(rename = "recordType")]
     pub entity: String,
     pub parent_field: String,
-    pub max_depth: i16,
-    pub max_closure_rewrite_rows: i64,
+    pub maximum_depth: i16,
+    pub maximum_closure_rewrite_rows: i64,
     pub parent_write_profiles: Vec<String>,
 }
 
@@ -1972,8 +1972,8 @@ fn explain_hierarchies(registry: &CompiledRegistry) -> Vec<HierarchyAccessExplan
             Some(HierarchyAccessExplanation {
                 entity: entity.id.clone(),
                 parent_field: hierarchy.parent.clone(),
-                max_depth: crate::hierarchy::MAX_HIERARCHY_DEPTH,
-                max_closure_rewrite_rows: crate::hierarchy::MAX_CLOSURE_REWRITE_ROWS,
+                maximum_depth: crate::hierarchy::MAX_HIERARCHY_DEPTH,
+                maximum_closure_rewrite_rows: crate::hierarchy::MAX_CLOSURE_REWRITE_ROWS,
                 parent_write_profiles: writers.into_iter().collect(),
             })
         })
