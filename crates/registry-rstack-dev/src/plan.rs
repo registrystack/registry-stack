@@ -2863,11 +2863,24 @@ impl Journey {
                     ),
                 )?;
                 if let Some(named) = named {
+                    // The path is free text until here, so only a local
+                    // identifier may be repeated (CFG-SEC-3).
+                    let (selected, next) = if identifier(&named) {
+                        (
+                            format!("`{named}`"),
+                            "Select one of the person's own profiles. To test that this person cannot use the other profile, keep it and expect 403, or 404 on an existing Proposal.",
+                        )
+                    } else {
+                        (
+                            "an accessProfile that is not a local identifier".to_owned(),
+                            "Set accessProfile in the path to one of the person's own profiles.",
+                        )
+                    };
                     require(
                         grant.holds(&named) || named.contains("{{") || step.expect.status.refuses(),
                         &format!("{field}/path"),
-                        format!("Step `{}` selects `{named}`, which is outside the roles of person `{person}` (`{held}`), and expects a status other than a refusal.", step.id),
-                        "Select one of the person's own profiles. To test that this person cannot use the other profile, keep it and expect 403, or 404 on an existing Proposal.",
+                        format!("Step `{}` selects {selected}, which is outside the roles of person `{person}` (`{held}`), and expects a status other than a refusal.", step.id),
+                        next,
                     )?;
                 }
             }
@@ -5644,6 +5657,30 @@ journeys: []
             .to_string();
         for part in ["`read`", "`applicant`", "`operator`", "roles", "expect 403"] {
             assert!(error.contains(part), "{part}: {error}");
+        }
+    }
+
+    #[test]
+    fn a_refused_access_profile_is_named_only_when_it_is_a_local_identifier() {
+        for written in [
+            "Bearer%20SECRET-1",
+            "SECRET-1",
+            "secret-1.SECRET",
+            "",
+            "%60secret-1%60",
+        ] {
+            let (root, plan) = plan(json!({
+                "id": "read", "product": "breg", "as": "operator",
+                "method": "GET", "path": format!("/v1/records?accessProfile={written}"),
+                "expect": {"status": 200}
+            }));
+            let error = validate_all(&canonical(&root), &plan)
+                .unwrap_err()
+                .to_string();
+            assert!(!error.to_lowercase().contains("secret"), "{error}");
+            for part in ["/path", "`read`", "not a local identifier", "`operator`"] {
+                assert!(error.contains(part), "{part}: {error}");
+            }
         }
     }
 

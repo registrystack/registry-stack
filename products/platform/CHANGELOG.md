@@ -220,6 +220,9 @@
   runs out. A connection whose query timed out is discarded.
 - `rstack dev` explains that a migration edit, even one reverted, pauses
   rebuilding until the run is stopped and started.
+- `rstack dev` no longer repeats the `accessProfile` value of a journey step's
+  path in a refusal when the value is not a local identifier, so text pasted
+  there by mistake stays out of the output.
 - `rstack identity` refusals of a user or machine client claim now name the
   claim (`/users/0/claims/review_districts`) and, for a list value, its
   position. A list given for `ouHandle` or `registry_actor_kind` is refused
