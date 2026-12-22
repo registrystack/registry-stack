@@ -100,6 +100,35 @@ test('BReg resends the exact key, input and target conditions', async () => {
   assert.equal(writes, 1)
 })
 
+test('BReg looks up the original command as a read on the same Action route', async () => {
+  const command = { input, preconditions: { contactId: { ifMatch: '"revision-1"' } } }
+  let tokens = 0
+  const requests: unknown[] = []
+  const client = make(Client, {
+    baseUrl: 'https://registry.example.org', token: () => { tokens++; return 'fixture' },
+    writeIdempotencyKey: () => 'new-write',
+    fetch: async (url, request, operation) => {
+      requests.push([new URL(String(url)).pathname, operation?.mutating,
+        new Headers(request?.headers).get('idempotency-key'), JSON.parse(String(request?.body))])
+      return json({ action: 'update-contact-email', applicationId: id,
+        results: { 'contact-email': { recordType: 'contact', recordId: id, revision: 2 } } })
+    },
+  })
+  const operation = 'actions.update-contact-email.invoke'
+  const body = { lookupReceipt: command }
+  await assert.rejects(client.call(operation, { body } as never),
+    { name: 'TypeError', message: 'Receipt lookup requires its original idempotency key' })
+  await assert.rejects(client.call(operation, { body: { ...command, ...body }, idempotencyKey: 'original' } as never),
+    { name: 'TypeError', message: 'Receipt lookup takes only the original command' })
+  assert.equal(tokens, 0)
+  await client.call(operation, { body, idempotencyKey: 'original' })
+  await client.invoke('update-contact-email', input, { preconditions: command.preconditions })
+  assert.deepEqual(requests, [
+    ['/v1/actions/update-contact-email', false, 'original', body],
+    ['/v1/actions/update-contact-email', true, 'new-write', command],
+  ])
+})
+
 test('invoke never reads target conditions itself', async () => {
   const routes: string[] = []
   const bodies: unknown[] = []

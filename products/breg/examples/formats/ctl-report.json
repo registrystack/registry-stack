@@ -1675,13 +1675,13 @@
         "protocol": "id.registrystack.org/protocols/review/v1"
       }
     ],
-    "revision": "sha256:270307e6f4ccb7df7e4a4dc04ae81caa69c04e55391a45d52df5b6be913ecd40",
+    "revision": "sha256:4bddd629303c8693a4394cbc51a09e03da3703ca7b5411e38c260d8dd822b9eb",
     "statisticalDatasets": []
   },
   "kind": "BRegCtlReport",
   "ok": true,
   "profile": "authoring",
-  "revision": "sha256:270307e6f4ccb7df7e4a4dc04ae81caa69c04e55391a45d52df5b6be913ecd40",
+  "revision": "sha256:4bddd629303c8693a4394cbc51a09e03da3703ca7b5411e38c260d8dd822b9eb",
   "status": "complete",
   "version": "0.61.0-dev"
 }

@@ -22,9 +22,9 @@ use crate::event_destination::ActivatedEventDestinationRegistry;
 use crate::ingestion_store::{self, IngestionAttemptOutcome, IngestionRunStatus, RunParty};
 use crate::model::CompiledRegistry;
 use crate::mutation::{
-    valid_strong_etag, BatchMutationItem, BatchMutationRequest, IngestionChunkBinding,
-    MutationBody, MutationError, MutationOutcome, MutationPlan, MutationRequest,
-    MutationTransaction, PatchOperation,
+    valid_strong_etag, ActionIntent, BatchMutationItem, BatchMutationRequest,
+    IngestionChunkBinding, MutationBody, MutationError, MutationOutcome, MutationPlan,
+    MutationRequest, MutationTransaction, PatchOperation,
 };
 #[cfg(feature = "postgres-test")]
 use crate::mutation::{MutationFaultPoint, NativeMutationCheckpoint};
@@ -311,6 +311,15 @@ impl PostgresRecordMutationService {
         &self,
         input: ImmediateActionInput<'_>,
     ) -> Result<MutationOutcome, MutationError> {
+        self.invoke_or_lookup_action(input, ActionIntent::Invoke)
+            .await
+    }
+
+    pub(crate) async fn invoke_or_lookup_action(
+        &self,
+        input: ImmediateActionInput<'_>,
+        intent: ActionIntent,
+    ) -> Result<MutationOutcome, MutationError> {
         // One deadline includes admission, every queue/pool wait, external
         // processing and all SQL attempts. No phase can renew the budget.
         let started = tokio::time::Instant::now();
@@ -341,10 +350,19 @@ impl PostgresRecordMutationService {
                 .await
                 .map_err(|_| MutationError::Unavailable)??;
         }
-        if is_evidence {
+        // This preflight checks the held receipt before acquiring Evidence
+        // or evaluating a Plan. Lookups must never enter the write path.
+        if is_evidence || intent == ActionIntent::LookupReceipt {
             return tokio::time::timeout_at(
                 deadline,
-                self.invoke_evidence_action(input, &claims, &target_authority, fault, deadline),
+                self.preflight_and_dispatch_action(
+                    input,
+                    &claims,
+                    &target_authority,
+                    fault,
+                    deadline,
+                    intent,
+                ),
             )
             .await
             .unwrap_or(Err(MutationError::Unavailable));
@@ -380,13 +398,14 @@ impl PostgresRecordMutationService {
         }
     }
 
-    async fn invoke_evidence_action(
+    async fn preflight_and_dispatch_action(
         &self,
         input: ImmediateActionInput<'_>,
         claims: &ActionClaimContext,
         target_authority: &std::collections::BTreeMap<String, Vec<RowBoundaryContext>>,
         fault: crate::mutation::FaultControl,
         deadline: tokio::time::Instant,
+        intent: ActionIntent,
     ) -> Result<MutationOutcome, MutationError> {
         let route_id = input.route_id;
         let correlation = input.correlation;
@@ -399,17 +418,21 @@ impl PostgresRecordMutationService {
             let mut guard = QueryCancellationGuard::new(self.pool.clone(), client);
             let result = self
                 .coordinator
-                .preflight_evidence_action(
+                .preflight_action(
                     guard.client(),
                     &self.registry,
                     input,
                     claims,
                     target_authority,
                     deadline,
+                    intent,
                 )
                 .await;
             guard.disarm();
             match result? {
+                Ok(_) if intent == ActionIntent::LookupReceipt => {
+                    return Err(MutationError::Unavailable)
+                }
                 Ok(prepared) => prepared,
                 Err(receipt) => return Ok(receipt),
             }

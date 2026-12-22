@@ -781,6 +781,12 @@ pub enum PatchOperation {
     Test { path: String, value: Value },
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ActionIntent {
+    Invoke,
+    LookupReceipt,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct MutationOutcome {
     response: HeldResponse,

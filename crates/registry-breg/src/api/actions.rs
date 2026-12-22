@@ -13,6 +13,7 @@ use crate::data::{validate_field_value, FieldValue};
 use crate::model::{
     ActionRouteKind, CompiledAction, CompiledActionPermission, CompiledActionRoute,
 };
+use crate::mutation::ActionIntent;
 
 pub(super) struct AuthorizedActionSurface<'a> {
     pub route: &'a CompiledActionRoute,
@@ -638,16 +639,26 @@ pub(super) async fn dispatch(
     } else {
         None
     };
-    let body =
-        match read_action_body(body, maximum_action_body_bytes(surface.action, route.kind)).await {
-            Ok(body) => body,
-            // Files are what make a body on a route that takes them this large.
-            Err(ActionBodyError::TooLarge) if takes_files(surface.action, route.kind) => {
-                return refusal(fixed_problem(ProblemCode::AttachmentTooLarge)).await;
-            }
-            Err(_) => return refusal(invalid_request()).await,
-        };
+    let maximum = maximum_action_body_bytes(surface.action, route.kind);
+    // Reserve only the bytes of the closed wrapper around a maximum-sized
+    // command. The ordinary invocation retains its previous bound.
+    let allowance = if surface.action.supports_receipt_lookup(route.kind) {
+        br#"{"lookupReceipt":}"#.len()
+    } else {
+        0
+    };
+    let body = match read_action_body(body, maximum + allowance).await {
+        Ok(body) => body,
+        // Files are what make a body on a route that takes them this large.
+        Err(ActionBodyError::TooLarge) if takes_files(surface.action, route.kind) => {
+            return refusal(fixed_problem(ProblemCode::AttachmentTooLarge)).await;
+        }
+        Err(_) => return refusal(invalid_request()).await,
+    };
     let parsed = match parse_body(&service.registry, surface.action, route.kind, &body) {
+        Ok(parsed) if !parsed.lookup_receipt && body.len() > maximum => {
+            return refusal(invalid_request()).await
+        }
         Ok(parsed) => parsed,
         Err(error) => return refusal(invalid_action_request(error)).await,
     };
@@ -688,18 +699,26 @@ pub(super) async fn dispatch(
             // Retain the bounded validated inputs for a disclosure-safe re-read
             // only after a field guard has refused and the transaction rolled back.
             let observed_input = parsed.input.clone();
+            let intent = if parsed.lookup_receipt {
+                ActionIntent::LookupReceipt
+            } else {
+                ActionIntent::Invoke
+            };
             let outcome = mutations
-                .invoke_action(ImmediateActionInput {
-                    route_id: &route.id,
-                    action_id: &surface.action.id,
-                    idempotency_key: idempotency_key.expect("invoke admission requires a key"),
-                    context: &surface.context,
-                    input: parsed.input,
-                    preconditions: parsed.preconditions,
-                    attachments: parsed.attachments,
-                    body_bytes,
-                    correlation: &correlation,
-                })
+                .invoke_or_lookup_action(
+                    ImmediateActionInput {
+                        route_id: &route.id,
+                        action_id: &surface.action.id,
+                        idempotency_key: idempotency_key.expect("invoke admission requires a key"),
+                        context: &surface.context,
+                        input: parsed.input,
+                        preconditions: parsed.preconditions,
+                        attachments: parsed.attachments,
+                        body_bytes,
+                        correlation: &correlation,
+                    },
+                    intent,
+                )
                 .await;
             match outcome {
                 Ok(outcome) => {
@@ -805,6 +824,7 @@ fn requested_action_profile<'a>(
 }
 
 struct ParsedActionBody {
+    lookup_receipt: bool,
     input: Map<String, Value>,
     preconditions: BTreeMap<String, String>,
     target_input: Option<String>,
@@ -836,6 +856,29 @@ fn parse_body(
 ) -> Result<ParsedActionBody, ParseActionError> {
     let value = parse_json_strict(bytes).map_err(|_| ParseActionError::at(""))?;
     let envelope = value.as_object().ok_or_else(|| ParseActionError::at(""))?;
+    // The original closed envelope requires top-level input. A server
+    // without receipt lookup support therefore refuses the wrapper.
+    if let Some(command) = envelope.get("lookupReceipt") {
+        if envelope.len() != 1 || !action.supports_receipt_lookup(kind) {
+            return Err(ParseActionError::at(""));
+        }
+        let command = command
+            .as_object()
+            .ok_or_else(|| ParseActionError::at("/lookupReceipt"))?;
+        let mut parsed = parse_action_envelope(registry, action, kind, command)
+            .map_err(|error| ParseActionError::at(format!("/lookupReceipt{}", error.field_path)))?;
+        parsed.lookup_receipt = true;
+        return Ok(parsed);
+    }
+    parse_action_envelope(registry, action, kind, envelope)
+}
+
+fn parse_action_envelope(
+    registry: &CompiledRegistry,
+    action: &CompiledAction,
+    kind: ActionRouteKind,
+    envelope: &Map<String, Value>,
+) -> Result<ParsedActionBody, ParseActionError> {
     let accepts_attachments = takes_files(action, kind);
     if envelope.keys().any(|name| {
         name != "input"
@@ -1005,6 +1048,7 @@ fn parse_body(
         Vec::new()
     };
     Ok(ParsedActionBody {
+        lookup_receipt: false,
         input,
         preconditions,
         target_input,

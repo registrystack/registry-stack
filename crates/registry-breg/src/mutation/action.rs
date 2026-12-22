@@ -4550,7 +4550,7 @@ impl MutationTransaction {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(crate) async fn preflight_evidence_action(
+    pub(crate) async fn preflight_action(
         &self,
         client: &mut Client,
         registry: &CompiledRegistry,
@@ -4558,18 +4558,20 @@ impl MutationTransaction {
         claims: &ActionClaimContext,
         target_authority: &BTreeMap<String, Vec<RowBoundaryContext>>,
         deadline: tokio::time::Instant,
+        intent: ActionIntent,
     ) -> Result<Result<PreparedEvidenceAction, MutationOutcome>, MutationError> {
         let route_id = input.route_id;
         let correlation = input.correlation;
         let mut attempt = None;
         let result = self
-            .preflight_evidence_action_holding(
+            .preflight_action_holding(
                 client,
                 registry,
                 input,
                 claims,
                 target_authority,
                 deadline,
+                intent,
                 &mut attempt,
             )
             .await;
@@ -4599,7 +4601,7 @@ impl MutationTransaction {
     /// Admission itself. The attempt it begins is left in `attempt`, so the
     /// caller answers it on every path.
     #[allow(clippy::too_many_arguments)]
-    async fn preflight_evidence_action_holding(
+    async fn preflight_action_holding(
         &self,
         client: &mut Client,
         registry: &CompiledRegistry,
@@ -4607,6 +4609,7 @@ impl MutationTransaction {
         claims: &ActionClaimContext,
         target_authority: &BTreeMap<String, Vec<RowBoundaryContext>>,
         deadline: tokio::time::Instant,
+        intent: ActionIntent,
         attempt: &mut Option<AuditRequest>,
     ) -> Result<Result<PreparedEvidenceAction, MutationOutcome>, MutationError> {
         if !profile_is_keyed(self.audit.profile()) {
@@ -4620,22 +4623,31 @@ impl MutationTransaction {
         )?;
         validate_action_claims(action, claims, Operation::Invoke)?;
         let trusted_now = input.correlation.request_instant();
-        let normalized = validate_action_input_with_constraints(
-            &***client,
-            registry,
-            action,
-            input.input,
-            trusted_now,
-            super::action_profile_discloses_derived_rules(
+        let normalized = if intent == ActionIntent::LookupReceipt {
+            // The key and digest bind the inputs of the first call, which met
+            // the field rules then. A rule on today's date may no longer hold,
+            // and must not hide an effect that happened.
+            let normalized = validate_action_input(action, input.input)?;
+            super::check_action_input_constraints(&***client, action, &normalized).await?;
+            normalized
+        } else {
+            validate_action_input_with_constraints(
+                &***client,
                 registry,
                 action,
-                claims.access_profile(),
-            ),
-        )
-        .await?;
+                input.input,
+                trusted_now,
+                super::action_profile_discloses_derived_rules(
+                    registry,
+                    action,
+                    claims.access_profile(),
+                ),
+            )
+            .await?
+        };
         validate_precondition_set(action, &input.preconditions)?;
-        // Compilation refuses record attachment slots on Evidence Actions.
-        if !input.attachments.is_empty() {
+        // Both Evidence Actions and prepared receipt lookups exclude files.
+        if !input.attachments.is_empty() || !action.attachments.is_empty() {
             return Err(MutationError::InvalidRequest);
         }
         *attempt = Some(
@@ -4710,6 +4722,10 @@ impl MutationTransaction {
                 .map_err(|_| MutationError::CommitUnresolved)?;
             check_current_action_grant(claims)?;
             return Ok(Err(outcome));
+        }
+        if intent == ActionIntent::LookupReceipt {
+            // Absence at this instant never authorizes a first execution.
+            return Err(MutationError::Conflict);
         }
         let reserved_creates = reserve_action_create_ids(action)?;
         // Commit Evidence governs the write. Only Evidence available to the

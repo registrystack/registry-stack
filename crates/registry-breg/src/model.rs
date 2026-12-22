@@ -589,6 +589,14 @@ pub struct CompiledAction {
     pub definition_revision: String,
 }
 
+impl CompiledAction {
+    pub(crate) fn supports_receipt_lookup(&self, kind: ActionRouteKind) -> bool {
+        kind == ActionRouteKind::Invoke
+            && !self.execution.is_proposal()
+            && self.attachments.is_empty()
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "mode", rename_all = "kebab-case", deny_unknown_fields)]
 // This is a bounded, package-loaded policy, not a per-record allocation.

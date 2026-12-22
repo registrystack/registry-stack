@@ -336,6 +336,26 @@ Inputs use exact `apiName` keys validated against the Action's compiled JSON Sch
     crates/registry-breg/tests/postgres_immediate_action_requirements.rs;
     crates/registry-breg/tests/postgres_multi_reference_action_authority.rs. */}
 
+### Check a receipt without invoking the Action
+
+If you lost the response and a first write would now be too late, use `lookup_action_receipt` in the Rust client.
+For an immediate Action without attachments, send the same POST with the original `Idempotency-Key`, caller and profile.
+Wrap the complete original body, including any preconditions, in a single `lookupReceipt` member.
+For example, an Action that took `{"input":{"code":"A1"}}` takes `{"lookupReceipt":{"input":{"code":"A1"}}}` for this check.
+
+BReg checks current authority and result visibility before returning a held receipt.
+It does not check `requiredWhen` and `allowedWhen` again, because the key and the digest bind the inputs that met them at the first call. So a rule on the current date cannot hide an Action that took effect.
+The lookup cannot apply the Action.
+A missing receipt returns `409 mutation.conflict`, a different request under a spent key returns `409 idempotency.key-reused`, and an expired receipt returns `410 idempotency.expired`.
+Keep an unresolved attempt for reconciliation. A missing receipt does not prove the write failed.
+If an older server refuses the wrapper, do not fall back to sending the unwrapped command.
+
+{/* Evidence: crates/registry-breg/src/api/actions.rs, parse_body();
+    crates/registry-breg/src/mutation/action.rs, recover_action_receipt(), authorize_stored_action_results();
+    crates/registry-breg-client/src/actions.rs, lookup_action_receipt();
+    crates/registry-breg/tests/postgres_immediate_actions.rs, receipt_lookup_never_creates_a_first_write_and_rechecks_disclosure();
+    crates/registry-breg/tests/postgres_field_rules.rs, receipt_lookup_finds_an_effect_whose_date_rule_no_longer_holds(). */}
+
 ## Registry metadata
 
 `GET /v1/registry?accessProfile=<profile>` returns `metadataVersion: "2"` filtered to the caller and profile.

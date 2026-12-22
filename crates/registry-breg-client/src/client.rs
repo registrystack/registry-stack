@@ -187,6 +187,14 @@ pub struct BaseRegistryClient {
 }
 
 impl BaseRegistryClient {
+    pub(crate) fn without_mutation_retries(&self) -> Self {
+        Self {
+            config: self.config.clone().with_maximum_mutation_retries(0),
+            transport: self.transport.clone(),
+            caller: self.caller.clone(),
+        }
+    }
+
     pub fn new(config: BaseRegistryClientConfig) -> Result<Self, BaseRegistryClientError> {
         config.validate()?;
         let transport = Transport::new(&config)?;

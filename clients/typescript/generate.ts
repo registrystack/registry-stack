@@ -585,6 +585,7 @@ export function generate(source: string, settings: Settings = {}): string {
   const readRoutes: Node = Object.create(null)
   const reviewedActions = new Set<string>()
   const invoke: { id: string; operation: string; body: string; keys: string[]; profile: string; attachments: boolean }[] = []
+  const actionReceiptLookups: string[] = []
   const actionInputs: Record<string, Node> = {}
   const availability: { id: string; operation: string; profile: string; targets: { name: string; input: string }[] }[] = []
   const accessProfiles = new Set<string>()
@@ -825,6 +826,26 @@ export function generate(source: string, settings: Settings = {}): string {
           assertRequestSchema(spec.schema, at)
           if (breg && operation['x-registry-routeKind'] === 'availability' && isJson(media)) {
             availabilityRequest = { schema: deref(spec.schema, at), pointer: spec.schema.$ref?.slice(1) ?? at }
+          }
+          // The same POST can invoke an Action or read its receipt. Only call() takes the wrapper.
+          if (breg && operation['x-registry-routeKind'] === 'invoke' && operation['x-registry-operation'] === 'invoke'
+              && spec.schema.oneOf && isJson(media)) {
+            const branches: Node[] = spec.schema.oneOf
+            const index = branches.findIndex(branch => branch.$ref)
+            const command = branches[index] ?? fail(at, 'receipt lookup needs an Action command reference')
+            const wrapper = branches[1 - index]
+            if (branches.length !== 2 || !wrapper || wrapper.properties?.lookupReceipt?.$ref !== command.$ref
+                || wrapper.additionalProperties !== false || !wrapper.required?.includes('lookupReceipt')
+                || Object.keys(wrapper.properties).length !== 1) {
+              fail(at, 'receipt lookup must wrap the Action command')
+            }
+            if (headerKey?.value.required !== true) fail(at, 'receipt lookup needs a required Idempotency-Key')
+            requestType = describe(command, child(child(at, 'oneOf'), String(index)))
+            variants.push('{ body: ' + requestType + ' & { lookupReceipt?: never } }',
+              '{ body: { lookupReceipt: ' + requestType + '; input?: never }; idempotencyKey: string }')
+            actionReceiptLookups.push(id)
+            definition.requestMediaType = media
+            continue
           }
           hasAttachments ||= Boolean(deref(spec.schema, at).properties?.attachments)
           if (!isJson(media)) requestType = media === 'application/x-www-form-urlencoded' ? 'string' : 'Uint8Array | Blob | string'
@@ -1263,6 +1284,7 @@ export function generate(source: string, settings: Settings = {}): string {
     ...compiledRules.map(([pointer, rule]) => '  [' + quote(pointer) + ', JSON.parse(' + quote(quote(rule)) + ')],'),
     '])',
     'const routes: Record<string, Operation> = Object.create(null)',
+    ...(actionReceiptLookups.length ? ['const actionReceiptLookups = new Set(' + quote(actionReceiptLookups) + ')'] : []),
     ...(discoveryProblems ? [
       'const knownProblems: Record<string, { status: number; code: string }> = Object.fromEntries(' + quote(discoveryProblems) + ')',
       'const knownCodes = new Set(Object.values(knownProblems).map(problem => problem.code))',
@@ -1323,6 +1345,15 @@ export function generate(source: string, settings: Settings = {}): string {
     '  #call<T>(operation: string, options: RequestValues = {}): Promise<Answer<T>> {',
     '    const route = routes[operation]',
     '    if (!route) throw new TypeError("Unknown operation")',
+    ...(actionReceiptLookups.length ? [
+      '    if (actionReceiptLookups.has(operation)) {',
+      '      const body = options.body',
+      '      if (body && typeof body === "object" && "lookupReceipt" in body) {',
+      '        if (Object.keys(body).length !== 1 || !Object.hasOwn(body, "lookupReceipt")) throw new TypeError("Receipt lookup takes only the original command")',
+      '        return this.#transport.call({ ...route, mutating: false, requiresExistingKey: true }, { ...options, body: { lookupReceipt: body.lookupReceipt } })',
+      '      }',
+      '    }',
+    ] : []),
     '    return this.#transport.call(route, options)',
     '  }',
     ...pageMethods,
