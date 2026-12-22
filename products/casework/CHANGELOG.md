@@ -21,8 +21,8 @@
   Stack does not ship. The new routes are
   `/v1/review-tasks/{taskId}/file`, `/v1/review-tasks/{taskId}/file/content`,
   `/v1/review-tasks/{taskId}/context/file` and
-  `/v1/review-requests/{requestId}/result/file`, and the Rust, Node.js and
-  Python clients cover them. See
+  `/v1/review-requests/{requestId}/result/file`, and the Rust, Node.js, Python and
+  TypeScript clients cover them. See
   `products/casework/examples/laboratory-report`.
 - BREAKING: Apply schema version 206 even with an unchanged package.
   Migration `0206_review_files.sql` adds two empty tables. Run
