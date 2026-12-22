@@ -2780,13 +2780,70 @@ async fn initial_read_of_blocked_proposal_holds_immediately_with_or_without_wait
     );
 }
 
+/// A Proposal whose only block signal is its reason.
+fn reason_blocked_get(turn: &str, reason: &str) -> ResponseTemplate {
+    let mut document = submitted_proposal();
+    document["revision"] = json!(3);
+    document["turn"] = json!(turn);
+    document["status"] = json!(if turn == "party" {
+        "awaiting-party"
+    } else {
+        "in-review"
+    });
+    document["blockedReason"] = json!(reason);
+    response(200, document)
+}
+
+/// A reason this release does not know still holds the run, for a run that
+/// submitted the Proposal and for one that only follows it. Its text is not
+/// kept, and the run goes on once BReg reports the block cleared.
 #[tokio::test]
-async fn unknown_blocked_reason_holds_wait_and_fails_read_without_persisting_text() {
+async fn every_blocked_reason_holds_a_run_until_the_block_clears() {
+    for operation in [Operation::SubmitProposal, Operation::ReadProposal] {
+        for reason in ["review-ended", "a-later-reason"] {
+            for turn in ["party", "official"] {
+                let run = accepted_service_follow(operation).await;
+                let _ = run.observe(submitted(), 1).await;
+                let before = run.inspect().await;
+                let record = run.wait_record().await;
+                run.h.make_due(run.id).await;
+                let held = run.observe(reason_blocked_get(turn, reason), 1).await;
+                run.assert_wait_held(&before, &held, record, "proposal-application-blocked")
+                    .await;
+                assert_eq!(
+                    held.waits[0].last_observation.as_ref().unwrap().proposal,
+                    seen("submitted", turn, None),
+                    "{operation:?}: {reason} on turn {turn}"
+                );
+                assert_text_absent(&run, reason).await;
+
+                run.retry_same(&held).await;
+                run.h.make_due(run.id).await;
+                let resumed = run.observe(submitted(), 1).await;
+                assert_eq!(resumed.run.state, "running");
+                run.h.make_due(run.id).await;
+                let settled = run.observe(terminal_or_rebased(1, "applied"), 1).await;
+                assert!(settled.run.step == "decide" && settled.waits.is_empty());
+                run.h.drain(&run.worker).await;
+                let done = run.inspect().await;
+                assert_eq!(
+                    done.run.outcome.as_deref(),
+                    Some("applied"),
+                    "{operation:?}: {reason} on turn {turn}"
+                );
+                run.issuer.stop().await;
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn malformed_blocked_reason_holds_wait_and_fails_read_without_persisting_text() {
     let mut unknown = submitted_proposal();
     unknown["revision"] = json!(3);
     unknown["turn"] = json!("party");
     unknown["status"] = json!("awaiting-party");
-    unknown["blockedReason"] = json!("unknown-block");
+    unknown["blockedReason"] = json!("Unknown block");
 
     let run = accepted_service_follow(Operation::SubmitProposal).await;
     let _ = run.observe(submitted(), 1).await;
@@ -2800,7 +2857,7 @@ async fn unknown_blocked_reason_holds_wait_and_fails_read_without_persisting_tex
         held.waits[0].last_observation.as_ref().unwrap().proposal,
         seen("submitted", "official", None)
     );
-    assert_text_absent(&run, "unknown-block").await;
+    assert_text_absent(&run, "Unknown block").await;
     run.issuer.stop().await;
 
     let initial =
@@ -2810,7 +2867,7 @@ async fn unknown_blocked_reason_holds_wait_and_fails_read_without_persisting_tex
         .await;
     assert_eq!(failed.run.state, "failed");
     assert_eq!(failed.run.failure_code.as_deref(), Some("invalid-response"));
-    assert_text_absent(&initial, "unknown-block").await;
+    assert_text_absent(&initial, "Unknown block").await;
     initial.issuer.stop().await;
 }
 
