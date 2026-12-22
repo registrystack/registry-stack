@@ -235,7 +235,11 @@ pub fn effect_digest(snapshot: &Value, id: uuid::Uuid, action_id: &str) -> Strin
         "review":snapshot["reviewRequirement"],"application":snapshot["applicationPolicy"],
         "systemGrantRevision":snapshot["systemGrantRevision"],"planningBinding":snapshot["planningBinding"],
         "effects":snapshot["effects"]});
-    for member in ["applicationPreconditions", "attachments"] {
+    for member in [
+        "applicationPreconditions",
+        "attachments",
+        "evaluationContract",
+    ] {
         if let Some(value) = snapshot.get(member) {
             digest_input[member] = value.clone();
         }

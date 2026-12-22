@@ -223,6 +223,99 @@ async fn a_frozen_review_authority_absent_from_the_candidate_blocks() {
     fixture.finish().await;
 }
 
+/// Automatic application reads a guard field under the system grant of the
+/// candidate Action. When the candidate no longer reads a field a frozen guard
+/// needs, the submission blocks, wherever in the predicate the field stands.
+/// A candidate that still reads every one of them carries it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_frozen_guard_field_outside_the_candidate_read_ceiling_blocks() {
+    let on = |when: Value| json!([{"input":"target","when":when}]);
+    let note = json!({"field":"note","equals":"Before"});
+    let place = json!({"field":"jurisdiction","equals":"zone-a"});
+    let other_note = json!({"field":"note","equals":"Other"});
+    let neither = [(
+        "no field",
+        json!([{"input":"target","revision":"unchanged"}]),
+    )];
+    let one_of_two = [
+        ("only the other field", on(place.clone())),
+        ("only the note", on(note.clone())),
+    ];
+    let cases = [
+        ("one field", on(note.clone()), &neither[..]),
+        (
+            "compared with an input",
+            on(json!({"not":{"field":"note","equals":{"input":"value"}}})),
+            &neither[..],
+        ),
+        (
+            "under allOf",
+            on(json!({"allOf":[note.clone(),place.clone()]})),
+            &one_of_two[..],
+        ),
+        (
+            "under anyOf",
+            on(json!({"anyOf":[other_note.clone(),place.clone()]})),
+            &one_of_two[..],
+        ),
+        (
+            "under not inside allOf",
+            on(json!({"allOf":[place.clone(),{"not":other_note}]})),
+            &one_of_two[..],
+        ),
+        (
+            "in two guards",
+            json!([{"input":"target","when":note.clone()},{"input":"target","when":place.clone()}]),
+            &one_of_two[..],
+        ),
+    ];
+    let guarded_by = |guards: &Value| {
+        let mut source = registry_source(true);
+        source["actions"]["correct-name"]["commitGuards"]["targets"] = guards.clone();
+        source
+    };
+    let reads_both = guarded_by(&on(json!({"anyOf":[note,place]})));
+    for (shape, frozen, candidates) in cases {
+        let (fixture, published) = proposal_activation::start_over_published_package(
+            &guarded_by(&frozen),
+            claims(),
+            |mutations| mutations,
+            None,
+        )
+        .await;
+        let (_, submitted) = submitted(&fixture.http, "correct-name", "ceiling").await;
+        let predecessor = published.predecessor();
+        let continued = || stated(OpenWorkMode::Continue, None);
+        for (reads, guards) in candidates {
+            assert_eq!(
+                classify(
+                    &fixture,
+                    &predecessor,
+                    &compile(&guarded_by(guards)),
+                    continued(),
+                    submitted.id()
+                )
+                .await,
+                blocked("outside-ceiling"),
+                "frozen {shape}, candidate reads {reads}"
+            );
+        }
+        assert_eq!(
+            classify(
+                &fixture,
+                &predecessor,
+                &compile(&reads_both),
+                continued(),
+                submitted.id()
+            )
+            .await,
+            CARRIED,
+            "frozen {shape}, candidate reads both fields"
+        );
+        fixture.finish().await;
+    }
+}
+
 /// Move the stored revision of `record`, as a reviewed migration that
 /// rewrites it would, under the frozen submission.
 async fn move_record(fixture: &client_http::ClientFixture, record: &str) {

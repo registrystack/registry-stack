@@ -596,8 +596,17 @@ pub(crate) const SUBMISSION_CHECK_PARAMETERS: usize = 13;
 /// tagged form (`entity_id`); every other frozen member is camelCase.
 ///
 /// A read of a guard target or of a commit evidence selector's target
-/// field must fall inside the read ceiling: the frozen preconditions name
-/// the guard field, the selector, and each target with the values it read.
+/// field must fall inside the read ceiling. Submit freezes each target with
+/// the value of every field its guards read, however deep in a predicate, and
+/// refuses a snapshot that misses one, so the keys of a target's `values` are
+/// the guard fields.
+///
+/// A commit evidence rule names the inputs its predicate reads in
+/// `whenInputIds`. The older `requires` member is read as well, for a
+/// submission frozen before the predicate grammar: Apply refuses it whatever
+/// this answers, and the block still says what changed. Every submission of the
+/// current evaluation contract records `evidenceTimestampInputs`, so the
+/// `evidence-input-changed` check answers only for one frozen before that.
 ///
 /// A frozen Patch target of a type in `rewritten_types` counts as moved
 /// without a read.
@@ -652,7 +661,6 @@ fn submission_block_detail_sql(
                 OR {ceiling}::jsonb->'read'->({entity}) ? ({field}),false)"
         )
     };
-    let guard_field = readable("g->>'recordType'", "g->>'field'");
     let selector_field = readable("t->>'entityId'", "sel.value->>'field'");
     format!(
         "CASE
@@ -680,9 +688,11 @@ fn submission_block_detail_sql(
                AND EXISTS (
               SELECT 1 FROM jsonb_array_elements(
                   COALESCE(p.snapshot#>'{{applicationPreconditions,evidence}}','[]'::jsonb)) ev
-              CROSS JOIN LATERAL jsonb_array_elements(COALESCE(ev->'requires','[]'::jsonb)) r
-               WHERE r->'expected'->>'kind'='from-input'
-                 AND r->'expected'->>'input'=ANY({inputs}::text[]))
+               WHERE COALESCE(ev->'whenInputIds' ?| {inputs}::text[],false)
+                  OR EXISTS (
+                    SELECT 1 FROM jsonb_array_elements(COALESCE(ev->'requires','[]'::jsonb)) r
+                     WHERE r->'expected'->>'kind'='from-input'
+                       AND r->'expected'->>'input'=ANY({inputs}::text[])))
             THEN 'evidence-input-changed'
           WHEN EXISTS (
               SELECT 1 FROM jsonb_array_elements(COALESCE(p.snapshot->'effects','[]'::jsonb)) e
@@ -702,10 +712,6 @@ fn submission_block_detail_sql(
               CROSS JOIN LATERAL jsonb_array_elements(COALESCE(e->'fieldChanges','[]'::jsonb)) f
                WHERE NOT COALESCE({ceiling}::jsonb->'write'->(e->'target'->>'entity_id')
                      ->(e->>'operation') ? (f->>'field'),false))
-            OR EXISTS (
-              SELECT 1 FROM jsonb_array_elements(
-                  COALESCE(p.snapshot#>'{{applicationPreconditions,contract}}','[]'::jsonb)) g
-               WHERE COALESCE(g->>'field','')<>'' AND NOT {guard_field})
             OR EXISTS (
               SELECT 1 FROM jsonb_array_elements(
                   COALESCE(p.snapshot#>'{{applicationPreconditions,evidence}}','[]'::jsonb)) ev
