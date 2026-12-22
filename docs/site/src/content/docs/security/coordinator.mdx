@@ -142,9 +142,11 @@ Every profile declares 1 to 64 exact `subjects` (max 512 B, no unrestricted form
 
 `casework.cancel-review-request/v1` requires its `request` field to map the whole output of a `casework.submit-review-request/v1` step in the same workflow (`definition.review-request-not-run-owned`), enforced at check, package, and snapshot restore while Casework keeps cancel authorisation.
 
-An unclear reply never ends a withdrawal. Coordinator sends the frozen command again with its original key until Casework confirms, and Casework repeats its first reply. The run does not continue before that. At the run deadline it ends `expired` with `withdrawal-unconfirmed`, and the `deadlineFollowUp` office is told that the request may still be open.
+An unclear reply never ends a withdrawal. Coordinator sends the frozen command again with its original key until Casework confirms, and Casework repeats its first reply. The run does not continue before that. If the withdrawal still repeats at the run deadline, the run ends `expired` with `withdrawal-unconfirmed`, and the duty of the `deadlineFollowUp` office says that the request may still be open.
 
-With `resultOf`, an answer that came before the withdrawal continues the run as the result of the named wait. It passes the same proof as an answer read at that wait: accepted request, subject, policy version, submission digest, contract, and a result identity not used before. Both paths call one function, repeated under the row lock before the result is stored. A reply that fails the proof holds the run and stores nothing. `already-terminal` with a `cancelled` result is a closed request, never an office's answer. The checker refuses `resultOf` where an operator's cancel could reach it, so a cancel can never continue a case.
+A reply that a repeat cannot change holds the run instead, for example a refused credential. A held run does not end by itself. After the run deadline an operator cancels it, and it ends with the same code and the same duty. Only `review-result-expired` ends it with `deadline-reached`, because that request is closed.
+
+With `resultOf`, an answer that came before the withdrawal continues the run as the result of the named wait. It passes the same proof as an answer read at that wait: accepted request, subject, policy version, submission digest and contract. In a workflow with a correction, a wait also refuses a result identity used before. `resultOf` is refused where a correction asks for that review again. Both paths call one function, repeated under the row lock before the result is stored. Casework repeats its first reply to a withdrawal, so Coordinator also refuses an answer there after its `availableUntil`. A reply that fails the proof holds the run and stores nothing. `already-terminal` with a `cancelled` result is a closed request, never an office's answer. The checker refuses `resultOf` where an operator's cancel could reach it, so a cancel can never continue a case. It also refuses it after any step that settles the same request.
 
 ### `COORDINATOR-INV-12`: a run whose retained definition does not restore is held alone
 
@@ -307,7 +309,8 @@ Any `wait-for` declaring `onCancel` must have its sole incoming edge be `next` o
     crates/registry-coordinator/src/definition.rs cancel_not_run_owned, graph_findings, DEFINITION_REFUSED;
     crates/registry-coordinator/tests/wait_for_authoring.rs a_run_cancels_only_a_review_request_it_submitted,
     a_review_cancel_built_by_a_function_is_refused, a_snapshot_whose_review_cancel_is_not_run_owned_does_not_restore,
-    result_of_is_refused_for_another_request, an_operator_cancel_cannot_reach_a_withdrawal_that_may_continue_the_case,
+    result_of_is_refused_for_another_request, result_of_is_refused_after_a_step_that_settles_the_request_under_its_own_name,
+    an_operator_cancel_cannot_reach_a_withdrawal_that_may_continue_the_case,
     an_answer_through_a_withdrawal_is_held_to_the_accepted_request,
     a_wait_with_on_cancel_must_directly_follow_the_call_it_observes, a_snapshot_whose_on_cancel_wait_does_not_directly_follow_its_call_does_not_restore;
     crates/registry-coordinator/tests/catalog_scenarios.rs reviewed_notice_example_settles_each_review_route_and_withdraws_at_timeout;
@@ -320,10 +323,13 @@ Any `wait-for` declaring `onCancel` must have its sole incoming edge be `next` o
     cancel_during_a_submit_whose_worker_died_withdraws_after_recovery, a_submit_refused_after_the_cancel_ends_cancelled_without_cleanup,
     an_accepted_submit_that_cannot_correlate_its_wait_settles_cancelled_after_effect, a_repeated_cancel_during_an_in_flight_submit_keeps_the_cleanup,
     both_doors_refuse_an_answer_that_is_not_about_the_accepted_request, a_worker_that_stops_during_a_withdrawal_sends_the_same_one_again,
-    the_run_limit_and_not_the_pause_ends_an_unconfirmed_withdrawal,
+    the_run_limit_and_not_the_pause_ends_an_unconfirmed_withdrawal, a_held_withdrawal_can_always_be_ended_closed_and_erased,
+    an_answer_that_expired_before_its_reply_arrived_is_held, two_workers_give_a_withdrawal_one_outcome,
     a_decision_that_wins_the_race_takes_the_authored_late_route, reconcile_on_a_cancelled_uncertain_call_routes_directly_to_authored_cleanup;
     crates/registry-coordinator/tests/withdrawal_native.rs an_approval_and_a_withdrawal_at_once_have_one_outcome_on_both_sides,
     a_repeat_gets_the_first_reply_and_our_own_withdrawal_is_never_an_answer;
+    crates/registry-coordinator/tests/support/leased_withdrawal.rs an_answer_that_does_not_prove_itself_is_never_stored;
+    crates/registry-coordinator/tests/reviewed_disposition_native.rs an_approval_that_arrives_through_the_withdrawal_changes_the_register_once;
     crates/registry-coordinator/src/deployment.rs a_pinned_package_that_does_not_restore_gives_operator_context;
     crates/registry-coordinator/tests/authored_project.rs reads_and_evaluations_accept_on_failure_but_mutations_refuse_it,
     a_failure_route_has_no_call_output_and_names_a_declared_step;

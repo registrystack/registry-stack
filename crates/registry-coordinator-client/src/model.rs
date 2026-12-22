@@ -539,6 +539,14 @@ pub struct FollowUpStatus {
         skip_serializing_if = "Option::is_none"
     )]
     pub notice_required: Option<bool>,
+    /// The review request may still be open, because its withdrawal was never
+    /// confirmed. Absent once the work is closed.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub request_may_be_open: Option<bool>,
     pub recorded_at: DateTime<Utc>,
     // The service explicitly returns null while the handover remains open.
     #[serde(deserialize_with = "Deserialize::deserialize")]

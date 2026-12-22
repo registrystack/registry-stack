@@ -6,15 +6,21 @@
   first. Add `resultOf: <wait>` to a `casework.cancel-review-request/v1` step.
   If the office answered before the withdrawal, its answer becomes the result
   of that wait and the run continues there. A later `wait-for` for the same
-  request can carry `resultOf` too. A workflow without it keeps its digest.
+  request can carry `resultOf` too, and an `ask-for-decision` activity accepts
+  both. A workflow without it keeps its digest.
 - A lost reply to a review withdrawal no longer holds the run. This also
   applies to existing workflows. Coordinator sends the same withdrawal again
   with the same key, at most 15 minutes apart, until Casework confirms or the
   run deadline ends the run. Such a run stays `running`, so alert on the new
   gauge `coordinator_withdrawals_unconfirmed`. At the deadline the run ends as
   `expired` with `withdrawal-unconfirmed`, and the `deadlineFollowUp` office
-  gets the duty to check the request. If Casework no longer keeps the result
-  of a request that has ended, the run is held with `review-result-expired`.
+  gets the duty to check the request. While that duty is open,
+  `followUp.requestMayBeOpen` is `true` in the inspection, the clients and the
+  OpenAPI document. If Casework no longer keeps the result of a request that
+  has ended, the run is held with `review-result-expired`.
+- A cancel after the run deadline now ends every held withdrawal, also one that
+  an `onCancel` route led to and one without a `deadlineFollowUp` office. The
+  duty of the office can be closed, and retention can erase the case.
 - A cancel is no longer refused because of a review whose withdrawal Casework
   has confirmed.
 - `coordinatorctl check` can show a new warning for an existing workflow. The

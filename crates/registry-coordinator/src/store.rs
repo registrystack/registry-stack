@@ -3601,29 +3601,31 @@ impl Store {
         Ok(())
     }
 
+    /// Commit that a call goes out now, or name what keeps it from going.
     pub(crate) async fn before_io(
         &self,
         job: &LeasedJob<Job>,
         dispatch_risk: bool,
-    ) -> Result<bool> {
+    ) -> Result<Option<&'static str>> {
         let mut client = self.client().await.map_err(unavailable)?;
         let tx = client.transaction().await.map_err(unavailable)?;
         self.verify_transaction(&tx).await.map_err(unavailable)?;
         // Hold control through the intent commit so restore/cancel races have a
         // truthful winner; effects already past this fence remain uncertain.
-        match self.require_unheld(&tx).await {
-            Ok(()) => {}
-            Err(error) if matches!(error.code.as_str(), "restore-hold" | "activation-changed") => {
-                tx.commit().await.map_err(unavailable)?;
-                return Ok(false);
-            }
-            Err(error) => return Err(error),
+        if let Err(error) = self.require_unheld(&tx).await {
+            let held = match error.code.as_str() {
+                "restore-hold" => "restore-hold",
+                "activation-changed" => "activation-changed",
+                _ => return Err(error),
+            };
+            tx.commit().await.map_err(unavailable)?;
+            return Ok(Some(held));
         }
         let fence = job.fence();
         let row = tx
             .query_opt(
                 &format!(
-                    "SELECT r.cancel_requested OR r.restore_review_required,r.deadline_at>clock_timestamp() FROM {}.jobs j JOIN {}.runs r ON r.run_id=j.run_id WHERE j.run_id=$1 AND j.step=$2 AND j.generation=$3 AND j.attempt=$4 AND j.lease_token=$5 AND j.state='leased' AND j.lease_expires_at>clock_timestamp() FOR UPDATE OF j,r",
+                    "SELECT CASE WHEN r.restore_review_required THEN 'restore-review-required' WHEN r.cancel_requested THEN 'cancelled' WHEN r.deadline_at<=clock_timestamp() THEN 'deadline-reached' END FROM {}.jobs j JOIN {}.runs r ON r.run_id=j.run_id WHERE j.run_id=$1 AND j.step=$2 AND j.generation=$3 AND j.attempt=$4 AND j.lease_token=$5 AND j.state='leased' AND j.lease_expires_at>clock_timestamp() FOR UPDATE OF j,r",
                     self.namespace, self.namespace
                 ),
                 &[
@@ -3636,13 +3638,17 @@ impl Store {
             )
             .await
             .map_err(unavailable)?;
-        let Some(row) = row else {
+        // Without a current lease nothing that this attempt reports is kept.
+        let refusal = row.map_or(Some("attempt-timeout"), |row| {
+            match row.get::<_, Option<&str>>(0)? {
+                "restore-review-required" => Some("restore-review-required"),
+                "cancelled" => Some("cancelled"),
+                _ => Some("deadline-reached"),
+            }
+        });
+        if refusal.is_some() {
             tx.commit().await.map_err(unavailable)?;
-            return Ok(false);
-        };
-        if row.get::<_, bool>(0) || !row.get::<_, bool>(1) {
-            tx.commit().await.map_err(unavailable)?;
-            return Ok(false);
+            return Ok(refusal);
         }
         if dispatch_risk {
             tx.execute(
@@ -3656,7 +3662,7 @@ impl Store {
             .map_err(unavailable)?;
         }
         tx.commit().await.map_err(unavailable)?;
-        Ok(true)
+        Ok(None)
     }
 
     pub(crate) async fn accepted_command(
@@ -3688,9 +3694,9 @@ impl Store {
             .transpose()
     }
 
-    /// Use the same database clock as the reservation to bound a
-    /// submission committed while the register read was in flight.
-    pub(crate) async fn revision_read_finished_at(&self) -> Result<DateTime<Utc>> {
+    /// The clock that reservations and deadlines use, to bound what a read or a
+    /// call returned while it was in flight.
+    pub(crate) async fn database_now(&self) -> Result<DateTime<Utc>> {
         self.client()
             .await
             .map_err(unavailable)?
@@ -4040,6 +4046,10 @@ const WITHDRAWAL_LAST_ATTEMPT_SECONDS: i32 = 30;
 /// The failure code of a run, and of its withdrawal, that reached the run
 /// limit before Casework confirmed: whether the request is closed is unknown.
 pub(crate) const WITHDRAWAL_UNCONFIRMED: &str = "withdrawal-unconfirmed";
+
+/// The failure code of a step whose review request has ended, with a result
+/// that Casework no longer keeps: only how it ended is unknown.
+pub(crate) const RESULT_EXPIRED: &str = "review-result-expired";
 
 /// A withdrawal is sent again for as long as the run may last. Casework
 /// repeats its first reply under the same key, and a run never goes on without
