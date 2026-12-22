@@ -149,6 +149,9 @@
   changed or removed `hierarchy`. A reviewed migration of these needs no
   authored SQL, because BReg generates it. Before, a package that changed
   such a boundary and an Action together had no draft.
+- `bregctl apply` refuses a new or changed `hierarchy` whose stored Records
+  form a cycle or a tree that is too deep before maintenance starts, also when
+  the package carries a review without steps. The active package keeps serving.
 - A List with `include=actions` and `Registry-Acting-For` answers
   `outside-boundary` for an Action that cannot be narrowed to that party, as
   reading one Record already does.

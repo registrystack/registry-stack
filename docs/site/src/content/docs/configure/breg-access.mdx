@@ -267,7 +267,7 @@ accessProfiles:
 A profile that can change the parent field must set `requireAccessReason: true` (`breg.hierarchy.parent-write-reason-required`), and `bregctl explain access` lists each one.
 The reason for a move is kept only when the unit type declares [`accessLog`](../../operate/breg-access-log/), which also logs reads of units. Without it, `bregctl check` warns with `breg.hierarchy.move-reason-not-kept`.
 A tree has at most 12 levels below its root, and one write can change at most 100,000 ancestor and descendant pairs (see [hierarchy refusals](../../reference/breg-api/#mutations)).
-That limit does not apply when an activation first builds the tree for existing Records: `bregctl plan` reports its size and refuses cycles and trees that are too deep.
+That limit does not apply when an activation first builds the tree for existing Records: `bregctl plan` reports its size and refuses cycles and trees that are too deep. `bregctl apply` refuses them too, before maintenance starts, unless a reviewed migration has steps that can repair them. If those steps leave a cycle or a tree that is too deep, the apply fails during maintenance and the registry does not serve until you [recover the activation](../../operate/breg-changes/#recover-a-failed-activation).
 One package can add the parent field and the hierarchy to existing Records. If it also adds that field to the `readableFields` of a profile that lists the type, or changes a grant on an Action, it needs a [reviewed migration](../../operate/breg-changes/#write-a-reviewed-migration-descriptor), which `bregctl migration draft` can write.
 To let callers list the Records under one unit, make the reference field filterable and use [`$filter=within(...)`](../../reference/breg-api/#query-options).
 

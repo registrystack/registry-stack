@@ -45,7 +45,7 @@ use registry_breg::evidence_source::{
 };
 use registry_breg::migration::{
     apply_verified_package, ActivationDeployment, ApplyPrecondition, ApplyRoles, ApplyTimeouts,
-    ApplyVerifiedPackageRequest,
+    ApplyVerifiedPackageRequest, MigrationError,
 };
 use registry_breg::migration_plan::{
     MigrationRehearsalReceipt, ReviewedChangeCover, ReviewedMigrationDescriptor,
@@ -4580,7 +4580,24 @@ async fn activate(
     package: &VerifiedPackage,
     current: Option<&ExpectedRegistryIdentity>,
 ) -> client_http::ClientFixture {
-    let identity = apply_verified_package(ApplyVerifiedPackageRequest::new(
+    let identity = apply(&database, package, current)
+        .await
+        .expect("package activates");
+    client_http::ClientFixture::from_activated(
+        database,
+        package.registry().clone(),
+        identity,
+        claims_for("admin-user", "org:admin"),
+    )
+    .await
+}
+
+async fn apply(
+    database: &TestDatabase,
+    package: &VerifiedPackage,
+    current: Option<&ExpectedRegistryIdentity>,
+) -> Result<ExpectedRegistryIdentity, MigrationError> {
+    apply_verified_package(ApplyVerifiedPackageRequest::new(
         &database.migration_config,
         package,
         ActivationDeployment::new("local", "within-instance", "within-database"),
@@ -4591,14 +4608,6 @@ async fn activate(
         ApplyTimeouts::new(Duration::from_secs(10), Duration::from_secs(30)).unwrap(),
         database.activation_audit(),
     ))
-    .await
-    .expect("package activates");
-    client_http::ClientFixture::from_activated(
-        database,
-        package.registry().clone(),
-        identity,
-        claims_for("admin-user", "org:admin"),
-    )
     .await
 }
 
@@ -4769,5 +4778,81 @@ async fn a_successor_adds_changes_and_removes_every_hierarchy_boundary() {
         .unwrap()
         .get(0);
     assert_eq!(left, 0, "no helper of a removed boundary stays");
+    fixture.finish().await;
+}
+
+/// The review of a boundary beside a changed Action names no step, and the
+/// check of the stored Records does not depend on one.
+#[tokio::test]
+async fn a_reviewed_boundary_over_a_stored_cycle_is_refused_before_maintenance() {
+    let mut bounded = officer_project();
+    bounded["package"] = json!({"sourceRevision": "within-chain"});
+    let admin = claims_for("admin-user", "org:admin");
+    let (base, _base_dir) = package(&without_the_hierarchy(bounded.clone()), None).await;
+    let fixture = activate(TestDatabase::create(4).await, &base, None).await;
+    let mut router = registry_breg::api::router(fixture.service());
+    let (upper, _) = create_record(
+        &mut router,
+        admin.clone(),
+        "org-admin",
+        "org-units",
+        json!({"name": "Upper"}),
+    )
+    .await;
+    let (lower, _) = create_record(
+        &mut router,
+        admin.clone(),
+        "org-admin",
+        "org-units",
+        json!({"name": "Lower", "parentUnit": upper}),
+    )
+    .await;
+    let path = format!("/v1/records/org-units/{upper}");
+    let patch = async |router: &mut axum::Router, member: &str, value: &str| {
+        let current = call_api(
+            router,
+            admin.clone(),
+            "org-admin",
+            Method::GET,
+            &path,
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(current.status, StatusCode::OK, "{member}: {}", current.body);
+        let etag = current.etag.expect("etag");
+        let reply = call_api(
+            router,
+            admin.clone(),
+            "org-admin",
+            Method::PATCH,
+            &path,
+            Some(&etag),
+            Some(json!([{"op": "add", "path": format!("/data/{member}"), "value": value}])),
+        )
+        .await;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    };
+    patch(&mut router, "parentUnit", &lower).await;
+
+    let (added, _added_dir) = package(&bounded, Some(&base)).await;
+    assert!(
+        !added
+            .manifest()
+            .migration_plan
+            .reviewed_descriptors
+            .is_empty(),
+        "the package carries a review"
+    );
+    assert_eq!(
+        apply(&fixture.database, &added, Some(&fixture.identity))
+            .await
+            .expect_err("a stored cycle is refused"),
+        MigrationError::HierarchyCycle {
+            entity_id: "org-unit".to_owned()
+        }
+    );
+    // The active package still takes writes, so maintenance never began.
+    patch(&mut router, "name", "Renamed").await;
     fixture.finish().await;
 }
