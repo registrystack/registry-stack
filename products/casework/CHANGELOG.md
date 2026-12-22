@@ -28,8 +28,9 @@
   only when its producer sends `changedInputs` and `comparedSubmissionDigest`.
   BReg sends both from this release. Until the producer is upgraded, every
   resubmission starts at the first stage. Upgrade Casework before or with its producers: an earlier
-  Casework refuses a request that names changed inputs or the compared
-  submission. `caseworkctl check` warns about a resuming policy without
+  Casework refuses a request that names changed inputs, the compared
+  submission or the first submission time, so it refuses every request from
+  a BReg of this release. `caseworkctl check` warns about a resuming policy without
   `correctable` and refuses `correctable` without the resume setting.
 - Each carried approval is recorded with the request it was given on, the
   digest approved and the digest carried to. Migration
@@ -42,13 +43,15 @@
   initiated on a stage that excludes the initiator: that review starts at
   the first stage.
 - Open reviews survive an upgrade, and work that cannot continue is blocked
-  one item at a time instead of refusing the deployment. `plan` replaces
-  `effects.pinnedWork` with `effects.openWork`: how much continues, and what is
-  blocked for each policy version, why, since when and what resolves it.
-  `doctor`, `apply` and startup warn about the same, and startup serves
-  everything else. A review blocked only because the runtime configuration in
-  use has no `contextProviders` entry for its provider has a warning of its
-  own, `casework.open-work.context-provider-unbound`.
+  one item at a time instead of refusing the deployment. `plan`, `doctor`,
+  `apply` and startup warn about it, and startup serves everything else. A
+  review blocked only because the runtime configuration in use has no
+  `contextProviders` entry for its provider has a warning of its own,
+  `casework.open-work.context-provider-unbound`.
+- BREAKING: `caseworkctl plan` replaces `effects.pinnedWork` with
+  `effects.openWork`: how much continues, and what is blocked for each policy
+  version, why, since when and what resolves it. Update scripts that read the
+  old member.
 - BREAKING: `caseworkctl apply` replaces the `casework.activation.stranded-work`
   refusal with `casework.activation.open-work-blocked`, given only when it
   finds more blocked items than `--accept-blocked COUNT` allows (default `0`).
@@ -66,6 +69,11 @@
   Every policy digest changes once with this release: update producers that
   pin a policy version and digest. A review returned for changes before the
   upgrade restarts at the first stage when it is resubmitted.
+- BREAKING: policies and review task contexts carry the policy closure with
+  the new member `format`, set to `registry-casework-review-policy/v2`, and
+  without `dependencies.inbox`, which is now optional. A closure accepted
+  under an earlier release keeps `dependencies.inbox` and has no `format`.
+  Update clients that refuse unknown members or require `inbox`.
 - BREAKING: `policyClosure` is absent from the review task context of a settled
   review whose stored policy this release cannot run.
 - Whether a person may act now is read from the active package. Which profiles
