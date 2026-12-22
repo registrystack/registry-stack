@@ -19,8 +19,14 @@ fn model() -> Value {
             {
                 "id": "change-operator",
                 "commitGuards": [{
-                    "input": "operator", "recordType": "operator", "field": "status",
-                    "equals": "secret-status", "revisionUnchanged": false
+                    "input": "operator", "recordType": "operator", "revisionUnchanged": false,
+                    "when": {"allOf": [
+                        {"field": "status", "equals": "secret-status"},
+                        {"field": "licence", "equals": {"input": "licence"}}
+                    ]},
+                    "fieldTypes": {"licence": {"type": "string"}, "status": {"type": "string"}}
+                }, {
+                    "input": "facility", "recordType": "facility", "revisionUnchanged": true
                 }],
                 "permissions": [],
                 "execution": {"mode": "proposal", "proposal": {
@@ -234,8 +240,9 @@ fn an_action_that_no_caller_may_send_is_not_listed() {
     let mut model = model();
     model["actions"][1]["permissions"] = json!([]);
     model["actions"][1]["commitGuards"] = json!([{
-        "input": "facility", "recordType": "facility", "field": "paused",
-        "equals": false, "revisionUnchanged": false
+        "input": "facility", "recordType": "facility", "revisionUnchanged": false,
+        "when": {"field": "paused", "equals": false},
+        "fieldTypes": {"paused": {"type": "boolean"}}
     }]);
     let (_root, mut rules) = project_rules();
     rules.breg[0].rules = BregRules::from_reports(&json!({"recordTypes": []}), &model).unwrap();
@@ -264,6 +271,11 @@ fn a_bounded_action_needs_a_refusal_of_a_caller_who_holds_it() {
         (
             path.to_owned(),
             json!({"status": 409, "code": "idempotency.key-reused"}),
+            false,
+        ),
+        (
+            path.to_owned(),
+            json!({"status": 422, "code": "field.rule-failed"}),
             false,
         ),
         (
@@ -461,7 +473,7 @@ fn the_human_section_names_each_rule_and_no_compared_value() {
          Access profiles: editor, registrar, reviewer\n  \
          Casework review operator-change, stage first: the person who asked may not decide\n  \
          Casework review operator-change, stage second: the person who asked or a reviewer of an earlier stage may not decide\n  \
-         Action change-operator: guards on operator.status; no step calls it\n  \
+         Action change-operator: guards on facility revision, operator.licence, operator.status; no step calls it\n  \
          Action correct-address: row boundaries on facility; no step calls it\n  \
          Unique values of facility: code\n\
          To test a rule, add a journey step that breaks it and expects the 4xx status. A rule missing from this list is not proven tested.\n"
@@ -497,7 +509,7 @@ fn the_json_list_names_each_kind() {
     assert_eq!(
         found[0],
         json!({
-            "kind": "action", "action": "change-operator", "guards": ["operator.status"],
+            "kind": "action", "action": "change-operator", "guards": ["facility revision", "operator.licence", "operator.status"],
             "called": false, "reachedByFunction": false
         })
     );
