@@ -368,6 +368,10 @@ impl PostgresStatisticsService {
             route: request.route_id,
             target_record: None,
             package_revision: &self.expected.activation_id,
+            contract_reference: &crate::record_contract::dataset_contract(
+                dataset,
+                claims.access_profile(),
+            ),
             response_fields: &response_fields,
             canonical_request_digest: request.canonical_request_digest,
             key_domain: IdempotencyKeyDomain::Caller,
@@ -434,6 +438,10 @@ impl PostgresStatisticsService {
             route: request.route_id,
             target_record: None,
             package_revision: &self.expected.activation_id,
+            contract_reference: &crate::record_contract::dataset_contract(
+                dataset,
+                claims.access_profile(),
+            ),
             response_fields: &response_fields,
             canonical_request_digest: request.canonical_request_digest,
             key_domain: IdempotencyKeyDomain::Caller,
@@ -1458,6 +1466,10 @@ impl PostgresStatisticsService {
             route: request.route_id,
             target_record: None,
             package_revision: &self.expected.activation_id,
+            contract_reference: &crate::record_contract::dataset_contract(
+                dataset,
+                claims.access_profile(),
+            ),
             response_fields: &response_fields,
             canonical_request_digest: request.canonical_request_digest,
             key_domain: IdempotencyKeyDomain::Caller,

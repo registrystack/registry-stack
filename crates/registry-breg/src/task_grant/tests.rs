@@ -291,6 +291,7 @@ fn write_idempotency_separates_grants_without_changing_read_authority() {
                 route: "/requests",
                 target_record: None,
                 package_revision: "package",
+                contract_reference: "sha256:contract",
                 response_fields: &fields,
                 canonical_request_digest: [1; 32],
                 key_domain: IdempotencyKeyDomain::Caller,

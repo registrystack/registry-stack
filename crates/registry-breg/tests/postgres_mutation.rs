@@ -929,7 +929,6 @@ async fn real_postgres_mutation_is_audited_atomic_typed_and_exactly_replayable()
         profile.clone(),
     );
     let before_changed_package = durable_counts(&database, table).await;
-    let before_changed_package_refusals = refusal_audit_count(&database).await;
     let changed_package = changed_package_coordinator
         .execute(
             &mut client,
@@ -942,15 +941,14 @@ async fn real_postgres_mutation_is_audited_atomic_typed_and_exactly_replayable()
                 Some(7),
             ),
         )
-        .await;
-    assert_idempotency_refusal_only(
-        changed_package,
+        .await
+        .expect("an activation that keeps the write's contract keeps its exact retry");
+    assert!(changed_package.replayed());
+    assert_eq!(changed_package.response(), positive.response());
+    assert_audited_replay_only(
         before_changed_package,
-        before_changed_package_refusals,
-        &database,
-        table,
-    )
-    .await;
+        durable_counts(&database, table).await,
+    );
 
     assert_journals_are_minimized_and_paired(&database).await;
     database.cleanup().await;

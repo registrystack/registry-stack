@@ -216,7 +216,7 @@ Send `Content-Type: application/json` for Create and Batch, `Content-Type: appli
 Send `Idempotency-Key` (1 to 256 visible ASCII bytes, no comma or semicolon) on direct Record writes, `:batch`, Proposal starts/transitions, attachment changes, immediate Actions, and statistics publications.
 
 - Scoped per verified issuer and principal.
-- Binding covers route, method, target, body, package activation, profile, negotiated representation, verified claims and, when acting for a party, the party, basis and any stated actor. Any mismatch returns `409 idempotency.key-reused`.
+- Binding covers route, method, target, body, the Record type contract or Action revision, profile, negotiated representation, verified claims and, when acting for a party, the party, basis and any stated actor. Any mismatch returns `409 idempotency.key-reused`. A package activation that leaves the contract unchanged keeps replays working, and each replay checks the caller's current access first.
 - Only committed successes spend a key. Fix a refused request and retry with the same key.
 - Exact replays return the held response for `retention.receiptRetentionDays` (default 7 days), then answer `410 idempotency.expired` without re-executing (the original write committed: read the record instead).
 
