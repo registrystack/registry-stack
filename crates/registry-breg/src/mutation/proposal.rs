@@ -3314,6 +3314,7 @@ impl MutationTransaction {
             needed.insert((guard.entity_id.clone(), id));
         }
         let mut rows = BTreeMap::new();
+        let mut failed_guards = BTreeMap::new();
         for (entity_id, id) in needed {
             let entity = registry
                 .entities()
@@ -3338,7 +3339,44 @@ impl MutationTransaction {
                 .map_err(|_| MutationError::PreconditionFailed)?;
             let row = load_proposal_row(tx, entity, id, true).await?;
             require_proposal_target_snapshot(tx, authority, entity, id, &row.data).await?;
+            // Row security shows only the target installed last, so a guard
+            // reads its Record here, before the next target replaces it. A
+            // failed guard is answered after every target is read, so it never
+            // hides that another target is refused.
+            for (position, guard) in action.requires.iter().enumerate() {
+                if guard.entity_id != entity_id
+                    || input
+                        .get(&guard.input)
+                        .and_then(Value::as_str)
+                        .and_then(|value| Uuid::parse_str(value).ok())
+                        != Some(id)
+                {
+                    continue;
+                }
+                match verify_guard_sql(
+                    tx,
+                    entity,
+                    guard,
+                    id,
+                    input,
+                    row.record_revision,
+                    Some(row.record_revision),
+                    registry,
+                    trusted_now,
+                )
+                .await
+                {
+                    Ok(()) => {}
+                    Err(error @ MutationError::ProposalGuardFailed(_)) => {
+                        failed_guards.insert(position, error);
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
             rows.insert((entity_id, id), (row.record_revision, row.data));
+        }
+        if let Some((_, error)) = failed_guards.pop_first() {
+            return Err(error);
         }
         for guard in &action.requires {
             let id = input
@@ -3347,18 +3385,6 @@ impl MutationTransaction {
                 .and_then(|id| Uuid::parse_str(id).ok())
                 .ok_or(MutationError::InvalidRequest)?;
             let (revision, row) = rows[&(guard.entity_id.clone(), id)].clone();
-            verify_guard_sql(
-                tx,
-                entity_ref_for_guard(registry, &guard.entity_id)?,
-                guard,
-                id,
-                input,
-                revision,
-                Some(revision),
-                registry,
-                trusted_now,
-            )
-            .await?;
             guards.insert(guard.input.clone(), (id, revision, row));
         }
         for input_id in crate::commit_evidence::target_fields(&action.commit_evidence).keys() {
@@ -6416,16 +6442,6 @@ fn verify_apply_binding(
     }
     Ok(())
 }
-fn entity_ref_for_guard<'a>(
-    registry: &'a CompiledRegistry,
-    entity_id: &str,
-) -> Result<&'a CompiledEntity, MutationError> {
-    registry
-        .entities()
-        .get(entity_id)
-        .ok_or(MutationError::PreconditionFailed)
-}
-
 #[allow(clippy::too_many_arguments)]
 async fn verify_guard_sql(
     tx: &Transaction<'_>,
@@ -6449,6 +6465,7 @@ async fn verify_guard_sql(
         tx, entity, record_id, guard, input, registry, now, true,
     )
     .await?
+    .ok_or(MutationError::PreconditionFailed)?
     {
         Ok(())
     } else {
