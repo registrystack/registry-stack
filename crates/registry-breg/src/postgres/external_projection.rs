@@ -910,16 +910,15 @@ pub(crate) async fn publish_for_roots(
         .switch_policy_role(crate::generated_ddl::PolicyRoleKind::Record, profile_id)
         .await
         .map_err(|_| ProjectionError::Unavailable)?;
-    let eligible: bool = transaction
+    let eligible = transaction
         .transaction()
         .query_one(&eligibility_check_sql, &[&root_ids, &ticket.subject_key])
         .await
-        .map_err(|_| ProjectionError::Unavailable)?
+        .map_err(|_| ProjectionError::Unavailable);
+    let eligible: bool = transaction
+        .leave_policy_role(eligible, ProjectionError::Unavailable)
+        .await?
         .get(0);
-    transaction
-        .reset_policy_role()
-        .await
-        .map_err(|_| ProjectionError::Unavailable)?;
     if !eligible {
         return Ok(Publication::Ineligible);
     }
