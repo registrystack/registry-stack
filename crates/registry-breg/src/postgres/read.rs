@@ -2405,7 +2405,9 @@ fn cursor_query_matches_request(
             && query.cursor_query.include_count == query.include_count
             && query.cursor_query.page_size == query.page_size
             && query.cursor_query.temporal_instant == query.temporal_instant
-            && query.cursor_query.scope == expected_scope,
+            && query.cursor_query.scope == expected_scope
+            && query.cursor_query.included_actions
+                == request.include_actions.as_deref().unwrap_or_default(),
     )
 }
 
@@ -4842,6 +4844,7 @@ mod tests {
                         page_size: 10,
                         temporal_instant: None,
                         scope: CursorQueryScope::Collection {},
+                        included_actions: Vec::new(),
                     },
                     projection: vec![ReadProjectionField {
                         field_id: "label".to_owned(),
@@ -5092,6 +5095,7 @@ mod tests {
                     page_size: 10,
                     temporal_instant: None,
                     scope: CursorQueryScope::Collection {},
+                    included_actions: Vec::new(),
                 },
                 projection: Vec::new(),
                 filter: None,
@@ -5191,6 +5195,7 @@ mod tests {
                 page_size: 10,
                 temporal_instant: None,
                 scope: CursorQueryScope::Collection {},
+                included_actions: Vec::new(),
             },
             projection: Vec::new(),
             filter: None,

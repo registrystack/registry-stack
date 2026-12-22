@@ -1690,7 +1690,7 @@ async fn read_dispatch(
                 )
                 .await;
             }
-            let query = match read_query(
+            let mut query = match read_query(
                 &service,
                 &route,
                 &surface,
@@ -1760,6 +1760,9 @@ async fn read_dispatch(
                 )
                 .await;
             }
+            // A continuation carries the Actions of its first page, so every
+            // page of one List reports them. The caller's right to each is
+            // checked again on every page.
             let include_actions = if options.include_actions() {
                 if surface.read_path.is_some() || representation == CursorRepresentation::GeoJson {
                     return audited_read_refusal(
@@ -1783,6 +1786,12 @@ async fn read_dispatch(
                     )
                     .await;
                 };
+                Some(requested.to_vec())
+            } else {
+                Some(query.cursor_query.included_actions.clone())
+                    .filter(|requested| !requested.is_empty())
+            };
+            if let Some(requested) = &include_actions {
                 let selected_profile = surface.context.selected_profile();
                 let valid = requested.iter().all(|action_id| {
                     service
@@ -1801,20 +1810,23 @@ async fn read_dispatch(
                         })
                 });
                 if !valid {
+                    let problem = if options.skiptoken().is_some() {
+                        cursor_invalid()
+                    } else {
+                        invalid_query_at("actions")
+                    };
                     return audited_read_refusal(
                         &service,
                         &route,
                         &surface,
                         path.get("record_id"),
-                        invalid_query_at("actions"),
+                        problem,
                         &correlation,
                     )
                     .await;
                 }
-                Some(requested.to_vec())
-            } else {
-                None
-            };
+            }
+            query.cursor_query.included_actions = include_actions.clone().unwrap_or_default();
             let maximum_records = usize::from(query.page_size) + 1;
             let kind = if let Some(read_path) = surface.read_path {
                 RecordReadKind::Relationship {
@@ -4961,6 +4973,7 @@ async fn read_query(
         page_size,
         temporal_instant: temporal_instant.clone(),
         scope,
+        included_actions: Vec::new(),
     };
     Ok(Some(CompiledReadQuery {
         route_id: route.id.clone(),

@@ -1466,6 +1466,7 @@ async fn execute(
                     page_size: limit,
                     temporal_instant: None,
                     scope: CursorQueryScope::Collection {},
+                    included_actions: Vec::new(),
                 };
                 let continuation = CursorContinuation {
                     last_record_id: next.version.to_string(),

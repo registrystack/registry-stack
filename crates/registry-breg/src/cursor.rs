@@ -339,6 +339,9 @@ pub struct CursorQuery {
     pub(crate) page_size: u16,
     pub(crate) temporal_instant: Option<String>,
     pub(crate) scope: CursorQueryScope,
+    /// The Actions reported beside each Record, in request order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) included_actions: Vec<String>,
 }
 
 impl fmt::Debug for CursorQuery {
@@ -667,6 +670,7 @@ mod tests {
                 page_size: 50,
                 temporal_instant: Some("2026-01-01T00:00:00Z".to_owned()),
                 scope: CursorQueryScope::Collection {},
+                included_actions: Vec::new(),
             },
             continuation: CursorContinuation {
                 last_record_id: "00000000-0000-4000-8000-000000000001".to_owned(),
