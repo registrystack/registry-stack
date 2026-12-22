@@ -46,7 +46,6 @@ Keep the original database untouched when a fresh installation is required.
     crates/registry-casework-breg/src/lib.rs, BregContextProvider and ReviewContextError::ContractChanged;
     docs/site/src/content/docs/reference/api-stability.mdx, "Upgrades and state";
     docs/site/src/content/docs/operate/breg-changes.mdx, "Activate the successor";
-    release/scripts/rehearse-upgrade.py, FORWARD_PATH_FLOOR (v0.42.0);
     CONTRIBUTING.md, the BReg, Casework, Evidence, Messaging, and Scheduling fresh baselines;
     products/breg/CHANGELOG.md, Unreleased (v0.42.0), "Apply this release to a fresh database; it
     carries no state migration from 0.41";
@@ -143,7 +142,16 @@ Reloading Records changes their IDs. Stop if you cannot remap references or acco
 
 ## Upgrade from v0.60.x to v0.61.0
 
-Rehearse these steps on restored copies first.
+The release rehearsal starts at v0.60.0. It builds the v0.61.0 runtimes and operator tools for
+BReg, Casework, Evidence, Messaging and Scheduling on Linux AMD64.
+It also checks the Casework migration from v0.53.0 separately.
+Rehearse these steps on restored copies of your own data before changing the live installation.
+
+{/* Evidence: release/scripts/rehearse-upgrade.py, FORWARD_PATH_FLOOR (v0.60.0);
+    .github/workflows/release-upgrade-rehearsal.yml, cargo build --locked --profile ci
+    (breg and bregctl, casework and caseworkctl, evidence and evidencectl,
+    messaging and messagingctl, scheduling and schedulingctl), --casework-v053-migration. */}
+
 If you use BReg, [replace any WebAssembly handlers](../../../configure/breg-wasm-action-handlers/) with the old tools before switching releases.
 Then use the v0.61.0 tools for each service you run.
 `FILE` is the absolute path to that service's runtime file. `PROJECT` is its project directory.
