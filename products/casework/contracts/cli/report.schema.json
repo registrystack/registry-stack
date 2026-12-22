@@ -4859,6 +4859,29 @@
         "policyVersion": {
           "type": "string"
         },
+        "posture": {
+          "additionalProperties": false,
+          "properties": {
+            "source": {
+              "enum": [
+                "flag",
+                "environment",
+                "default"
+              ]
+            },
+            "value": {
+              "enum": [
+                "development",
+                "production"
+              ]
+            }
+          },
+          "required": [
+            "value",
+            "source"
+          ],
+          "type": "object"
+        },
         "producer": {
           "type": "string"
         },

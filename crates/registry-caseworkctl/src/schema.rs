@@ -97,6 +97,7 @@ fn require_success_payloads(schema: &mut Value) {
                 | "plan"
                 | "apply"
                 | "status"
+                | "review-recovery-cancel-review"
                 | "provider-add"
                 | "init"
                 | "explain"
