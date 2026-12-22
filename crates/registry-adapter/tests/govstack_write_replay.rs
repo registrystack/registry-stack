@@ -420,3 +420,82 @@ async fn fixed_write_replay_maps_a_proposal_required_refusal_to_bad_gateway() {
     assert_eq!(body["status"], 502);
     assert!(!body.to_string().contains("register-contact"));
 }
+
+/// A field that breaks a rule of its Record type is refused content, like an
+/// Action refusal, and the caller learns neither the rule nor the constraint.
+#[tokio::test]
+async fn fixed_write_replay_normalizes_a_field_rule_failure_as_invalid_content() {
+    let key = r#""field-rule-contact-1""#;
+    let refused = replay(&fixture(
+        "govstack-write-field-rule-failed",
+        "create",
+        COLLECTION_PATH,
+        key,
+        json!({"idempotency-key": key}),
+        json!({"data": {"name": "Ada Lovelace", "email": "ada@example.test"}}),
+        json!({
+            "status": 422,
+            "code": "field.rule-failed",
+            "fieldPath": "/items/0/data/email",
+            "rule": "pattern",
+            "constraint": {
+                "recordType": "contact",
+                "constraintId": "email-pattern",
+                "field": "email"
+            }
+        }),
+        422,
+    ))
+    .await;
+
+    assert_eq!(
+        refused.problem_class,
+        Some(ErrorClass::OutcomeInvalidRequest)
+    );
+    assert_eq!(refused.status, 422);
+    assert_eq!(
+        refused.problem_code.as_deref(),
+        Some("https://govstack.global/problems/digital-registries/invalid-content")
+    );
+    let body = refused.body.expect("422 returns a problem");
+    assert_eq!(body["errors"][0]["pointer"], "/data");
+    assert!(!body.to_string().contains("email-pattern"));
+}
+
+/// BReg refuses a move that would break the Record hierarchy. Sending the same
+/// move again cannot succeed, so each refusal settles.
+#[tokio::test]
+async fn fixed_write_replay_maps_each_hierarchy_refusal_to_bad_gateway() {
+    for code in [
+        "hierarchy.cycle",
+        "hierarchy.too-deep",
+        "hierarchy.move-too-large",
+    ] {
+        let key = format!("\"{code}\"");
+        let refused = replay(&fixture(
+            "govstack-write-hierarchy-refused",
+            "create",
+            COLLECTION_PATH,
+            &key,
+            json!({"idempotency-key": key}),
+            json!({"data": {"name": "Ada Lovelace", "email": "ada@example.test"}}),
+            json!({"status": 409, "code": code}),
+            409,
+        ))
+        .await;
+
+        assert_eq!(
+            refused.problem_class,
+            Some(ErrorClass::OutcomeRejected),
+            "{code}"
+        );
+        assert_eq!(refused.status, 502, "{code}");
+        assert_eq!(
+            refused.problem_code.as_deref(),
+            Some("https://govstack.global/problems/digital-registries/bad-gateway"),
+            "{code}"
+        );
+        let body = refused.body.expect("502 returns a problem");
+        assert!(!body.to_string().contains(code), "{code}");
+    }
+}
