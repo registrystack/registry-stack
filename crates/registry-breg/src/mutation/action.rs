@@ -2079,6 +2079,7 @@ impl MutationTransaction {
                 membership.authorize_effect(
                     claims.access_profile(),
                     target.membership_boundaries(),
+                    base.map(|row| &row.data),
                     &preview,
                 )?;
                 match effect.operation {
@@ -2093,8 +2094,7 @@ impl MutationTransaction {
         let mut rows = BTreeMap::<String, Uuid>::new();
         let mut timer_rows = BTreeMap::<(String, Uuid), CurrentRow>::new();
         let mut results = Vec::<ActionEffectResult>::new();
-        let mut hierarchy_move: Option<crate::hierarchy::HierarchyMoveSummary> = None;
-        let mut hierarchy_move_refs: Vec<(String, BTreeSet<String>)> = Vec::new();
+        let mut hierarchy_moves = crate::hierarchy::HierarchyMoves::default();
         for effects in groups {
             let effect = effects[0];
             fault.fail_at(MutationFaultPoint::BeforeCurrentRow)?;
@@ -2169,18 +2169,16 @@ impl MutationTransaction {
             {
                 let ref_entities =
                     crate::hierarchy::collect_move_ref_entities(registry.entities(), &entity.id);
-                let ref_ids: Vec<String> = ref_entities.iter().map(|(id, _)| id.clone()).collect();
-                hierarchy_move = Some(
-                    crate::hierarchy::measure_hierarchy_move_by_refs(
+                hierarchy_moves
+                    .measure(
                         transaction.transaction(),
                         &entity.id,
-                        &ref_ids,
+                        &ref_entities,
                         current.record_uuid,
+                        claims.access_profile(),
                     )
                     .await
-                    .map_err(map_database_error)?,
-                );
-                hierarchy_move_refs = ref_entities;
+                    .map_err(map_database_error)?;
             }
             fault.fail_at(MutationFaultPoint::BeforeOutbox)?;
             let deliveries = exact_entity_event_deliveries(registry, entity)?;
@@ -2261,6 +2259,20 @@ impl MutationTransaction {
                     .map(|((kind, id), row)| (kind.as_str(), *id, &row.data)),
             )?;
         }
+        crate::subject_access_log::record_action_writes(
+            transaction.transaction(),
+            registry,
+            claims,
+            results
+                .iter()
+                .map(|result| (result.entity_id.clone(), result.record_id.clone())),
+            route_id,
+            &self.expected,
+            &correlation,
+            &self.audit,
+        )
+        .await
+        .map_err(|()| MutationError::Unavailable)?;
         let mut timer_stages = Vec::with_capacity(timer_rows.len());
         for ((entity_id, _), current) in &timer_rows {
             let entity = registry
@@ -2344,19 +2356,12 @@ impl MutationTransaction {
         )
         .await?;
 
-        let response_move = hierarchy_move.as_ref().map(|summary| {
-            crate::hierarchy::filter_move_summary(
-                summary,
-                &hierarchy_move_refs,
-                claims.access_profile(),
-            )
-        });
         let held = action_held_response(
             action,
             claims,
             application_id,
             &results,
-            response_move.as_ref(),
+            hierarchy_moves.visible.as_ref(),
         )?;
         let public_result_count = u16::try_from(
             results
@@ -2387,7 +2392,7 @@ impl MutationTransaction {
                 memberships: membership
                     .as_ref()
                     .map_or_else(Vec::new, ActionMembership::audited_memberships),
-                hierarchy_move,
+                hierarchy_move: hierarchy_moves.audited,
                 correlation: correlation.clone(),
             },
             &application_reference,

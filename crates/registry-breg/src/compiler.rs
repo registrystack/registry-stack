@@ -2765,24 +2765,7 @@ fn validate_hierarchies(
             }
         }
         for action in &action_inventory.actions {
-            let action_changes_parent = if action.handler.is_some() {
-                action
-                    .target_uses
-                    .iter()
-                    .any(|t| t.entity_id == entity.id && t.operation == Operation::Patch)
-            } else {
-                action.effects.iter().any(|effect| {
-                    effect.target.entity_id == entity.id
-                        && effect.operation == Operation::Patch
-                        && effect.mutations.iter().any(|m| match m {
-                            crate::model::CompiledPlanMutation::Set { field, .. }
-                            | crate::model::CompiledPlanMutation::Clear { field } => {
-                                field == parent_id
-                            }
-                        })
-                })
-            };
-            if !action_changes_parent {
+            if !crate::hierarchy::action_changes_parent(action, entity) {
                 continue;
             }
             match &action.execution {
@@ -9372,6 +9355,7 @@ fn compile_query_inventory(
             if profile.operations.contains(&Operation::List) {
                 if let Some(operation) = query_operation(
                     QueryOperationInput {
+                        entities,
                         entity,
                         profile,
                         route_id: &route_ids[&(entity.id.clone(), CompiledQueryKind::List)],
@@ -9392,6 +9376,7 @@ fn compile_query_inventory(
                     };
                     if let Some(operation) = query_operation(
                         QueryOperationInput {
+                            entities,
                             entity,
                             profile,
                             route_id: &route_ids[&(entity.id.clone(), CompiledQueryKind::Current)],
@@ -9408,6 +9393,7 @@ fn compile_query_inventory(
                     }
                     if let Some(operation) = query_operation(
                         QueryOperationInput {
+                            entities,
                             entity,
                             profile,
                             route_id: &route_ids[&(entity.id.clone(), CompiledQueryKind::AsOf)],
@@ -9431,6 +9417,7 @@ fn compile_query_inventory(
                     .and_then(|temporal| temporal_binding(entity, temporal));
                 if let Some(operation) = query_operation(
                     QueryOperationInput {
+                        entities,
                         entity,
                         profile,
                         route_id: &route_ids[&(entity.id.clone(), CompiledQueryKind::Snapshot)],
@@ -9452,6 +9439,7 @@ fn compile_query_inventory(
                         let route_id = format!("records.{}.lookup", entity.id);
                         if let Some(operation) = query_operation(
                             QueryOperationInput {
+                                entities,
                                 entity,
                                 profile,
                                 route_id: &route_id,
@@ -9477,9 +9465,9 @@ fn compile_query_inventory(
                     continue;
                 };
                 let route_id = format!("records.{}.path.{}", entity.id, path.id);
-                if let Some(operation) =
-                    read_path_query_operation(entity, target, profile, grant, &route_id, errors)
-                {
+                if let Some(operation) = read_path_query_operation(
+                    entities, entity, target, profile, grant, &route_id, errors,
+                ) {
                     operations.push(operation);
                 }
             }
@@ -9612,6 +9600,7 @@ fn unindexed_field_findings<'a>(
 }
 
 fn read_path_query_operation(
+    entities: &BTreeMap<String, CompiledEntity>,
     source: &CompiledEntity,
     target: &CompiledEntity,
     profile: &AccessProfileSource,
@@ -9628,7 +9617,7 @@ fn read_path_query_operation(
         .iter()
         .filter_map(|field| {
             let (field_type, _) = compiled_field_type(target, field)?;
-            query_filter_field(field_type, field, errors)
+            query_filter_field(entities, field_type, field, errors)
         })
         .collect::<Vec<_>>();
     let sort_fields = sortable_fields
@@ -9667,6 +9656,7 @@ fn read_path_query_operation(
 }
 
 struct QueryOperationInput<'a> {
+    entities: &'a BTreeMap<String, CompiledEntity>,
     entity: &'a CompiledEntity,
     profile: &'a AccessProfileSource,
     route_id: &'a str,
@@ -9683,6 +9673,7 @@ fn query_operation(
     errors: &mut Vec<Diagnostic>,
 ) -> Option<CompiledQueryOperation> {
     let QueryOperationInput {
+        entities,
         entity,
         profile,
         route_id,
@@ -9731,7 +9722,7 @@ fn query_operation(
         .filter(|field| !stored_only || entity.fields.contains_key(field.as_str()))
         .filter_map(|field| {
             let (field_type, _) = compiled_field_type(entity, field)?;
-            query_filter_field(field_type, field, errors)
+            query_filter_field(entities, field_type, field, errors)
         })
         .collect::<Vec<_>>();
     let sort_fields = profile
@@ -9958,6 +9949,7 @@ fn compiled_spatial_capability(
 }
 
 fn query_filter_field(
+    entities: &BTreeMap<String, CompiledEntity>,
     field_type: &FieldTypeSource,
     field: &str,
     errors: &mut Vec<Diagnostic>,
@@ -9969,7 +9961,15 @@ fn query_filter_field(
         CompiledQueryFilterOperator::IsNotNull,
     ];
     match field_type {
-        FieldTypeSource::Boolean | FieldTypeSource::Uuid | FieldTypeSource::Reference { .. } => {}
+        FieldTypeSource::Boolean | FieldTypeSource::Uuid => {}
+        FieldTypeSource::Reference { target, .. } => {
+            if entities
+                .get(target)
+                .is_some_and(|target| target.hierarchy.is_some())
+            {
+                operators.push(CompiledQueryFilterOperator::Within);
+            }
+        }
         FieldTypeSource::String { .. }
         | FieldTypeSource::Text { .. }
         | FieldTypeSource::VocabularyCode { .. } => {

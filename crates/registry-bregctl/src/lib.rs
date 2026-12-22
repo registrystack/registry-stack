@@ -8789,18 +8789,6 @@ fn lifecycle_failure(command: &'static str, error: ApplyLifecycleError) -> Failu
                     SuggestedAction::ReconcileFailedMigration,
                 );
             }
-            registry_breg::migration::MigrationError::HierarchyMoveTooLarge { entity_id } => {
-                return source_failure(
-                    command,
-                    diagnostic(
-                        "migration.hierarchy-move-too-large",
-                        &format!("recordTypes[{entity_id}].hierarchy"),
-                        "Filling the hierarchy closure table for existing rows would exceed the 100,000 closure row limit.",
-                    ),
-                    DiagnosticArtifact::DatabaseMigration,
-                    SuggestedAction::ReconcileFailedMigration,
-                );
-            }
             registry_breg::migration::MigrationError::MembershipDuplicateLiveRows {
                 entity_id,
             } => {
@@ -13201,6 +13189,9 @@ fn wire_filter_operators(
             registry_breg::model::CompiledQueryFilterOperator::Contains => {
                 wire.insert("contains");
             }
+            registry_breg::model::CompiledQueryFilterOperator::Within => {
+                wire.insert("within");
+            }
         }
     }
     wire.into_iter().collect()
@@ -13249,6 +13240,10 @@ fn filter_example(
         registry_breg::model::CompiledQueryFilterOperator::Contains => {
             let first = filter_literal(field_type)?;
             Some(format!("$filter=contains({api_name},{first})"))
+        }
+        registry_breg::model::CompiledQueryFilterOperator::Within => {
+            let first = filter_literal(field_type)?;
+            Some(format!("$filter=within({api_name},{first})"))
         }
     }
 }

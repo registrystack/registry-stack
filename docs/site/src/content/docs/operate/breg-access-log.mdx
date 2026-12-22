@@ -60,13 +60,16 @@ Entries contain `id`, `accessedAt`, `requester`, `serviceClient`, `purpose`, `op
 ### Record why a record was read or written
 
 Setting `requireAccessReason: true` on a profile rejects requests missing `Registry-Access-Reason` (one unpadded base64url UTF-8 header, 1 to 512 decoded bytes, no control characters) with `400 request.access-reason-required`.
-The caller-asserted text is stored as `accessReason` on logged reads and on direct writes (`create`, `patch`, `tombstone`, and `batch` items, recording `accessKind: write` in the write transaction without raising read hooks, Actions, Proposals, and profiles without `requireAccessReason` write no write entry).
-`bregctl check` refuses `requireAccessReason` on profiles holding unsupported operations (`import`, `invoke`, `start`, `allowDataExport`, Actions, Proposals, datasets, external views, or projection refresh) with `breg.access-profile.access-reason-operation-unsupported`.
+The caller-asserted text is stored as `accessReason` on logged reads and on direct writes (`create`, `patch`, `tombstone`, and `batch` items), immediate Actions, and Proposal Start, draft, Submit, and Apply requests.
+Each write entry has `accessKind: write`, commits with the write, and raises no read hook.
+An Action or Apply writes one entry for each Record it creates or changes. Earlier Proposal requests write one for each existing target Record, so a Proposal that only creates Records has no entry until Apply.
+Profiles without `requireAccessReason` write no write entry.
+`bregctl check` refuses `requireAccessReason` on profiles holding unsupported operations (`import`, `allowDataExport`, datasets, external views, mandate checks, or projection refresh) with `breg.access-profile.access-reason-operation-unsupported`.
 
 To raise real-time alerts on logged reads, add a `trigger: read` hook (`projection: []`, named `profiles`, requires `accessLog` else `breg.disclosure.read-hook-access-log-required`, written atomically with the log entry, see [Webhooks](../breg-webhooks/#alert-on-reads)).
 
 {/* Evidence: crates/registry-breg/src/outbox.rs insert_read_events;
-    crates/registry-breg/src/subject_access_log.rs access_reason, record_writes;
+    crates/registry-breg/src/subject_access_log.rs access_reason, record_writes, record_action_writes;
     crates/registry-breg/src/compiler/disclosure.rs validate_module_access_reason_operations. */}
 
 ## Trusted intermediaries, exemptions, retention, and coverage

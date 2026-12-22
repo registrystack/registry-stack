@@ -310,6 +310,7 @@ Items have shape `{ id, revision, data }`.
 | `status: ['active', 'suspended']` | `in` (1 to 100 items) | `status in ('active','suspended')` |
 | `holderName: { startsWith: 'Dep' }` | `prefix` | `startswith(holderName,'Dep')` |
 | `holderName: { contains: 'ep' }` | `contains` | `contains(holderName,'ep')` |
+| `unit: { within: '<record id>' }` | `within` | `within(unit,'<record id>')` |
 | `expiresOn: { ge: '2027-01-01', lt: '2028-01-01' }` | `range` | `expiresOn ge '2027-01-01' and expiresOn lt '2028-01-01'` |
 | `suspendedOn: { isNull: true }` / `false` | `is-null` / `is-not-null` | `suspendedOn eq null` / `ne null` |
 

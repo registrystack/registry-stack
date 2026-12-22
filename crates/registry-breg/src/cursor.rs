@@ -487,6 +487,7 @@ pub enum CursorFilterOperator {
     IsNotNull,
     StartsWith,
     Contains,
+    Within,
 }
 
 #[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]

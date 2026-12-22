@@ -6306,6 +6306,17 @@ pub struct MembershipRowBoundarySource {
     pub invalid_anchor: bool,
 }
 
+impl MembershipRowBoundarySource {
+    /// The fields of the protected row this entry reads.
+    pub(crate) fn target_fields(&self) -> Vec<&str> {
+        if self.fields.is_empty() {
+            vec![self.field.as_str()]
+        } else {
+            self.fields.iter().map(String::as_str).collect()
+        }
+    }
+}
+
 /// Membership entries in the normalized profile, before and after expansion.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[cfg_attr(
@@ -6364,23 +6375,13 @@ impl MembershipBoundarySource {
         }
     }
 
-    pub(crate) fn field(&self) -> &str {
-        match self {
-            Self::Expanded(boundary) => &boundary.field,
-            Self::Declared(boundary) => &boundary.field,
-        }
-    }
-
     pub(crate) fn target_fields(&self) -> Vec<&str> {
         match self {
             Self::Expanded(boundary) if !boundary.fields.is_empty() => {
                 boundary.fields.iter().map(String::as_str).collect()
             }
             Self::Expanded(boundary) => vec![boundary.field.as_str()],
-            Self::Declared(boundary) if !boundary.fields.is_empty() => {
-                boundary.fields.iter().map(String::as_str).collect()
-            }
-            Self::Declared(boundary) => vec![boundary.field.as_str()],
+            Self::Declared(boundary) => boundary.target_fields(),
         }
     }
 

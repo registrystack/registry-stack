@@ -772,6 +772,20 @@
   (`startup.database.index-invalid`, `catalog.index-invalid`,
   `migration.reconcile.index-invalid`) instead of advice to restore a backup.
   Closes #3526.
+- Added: a Record type can declare `hierarchy: {parent: <field>}`, and a row
+  boundary `within: <type>` with `fields` and `membership` admits Records at or
+  below a node the caller is assigned to. It holds on every read path, and every
+  write tests each changed field before and after in PostgreSQL. A write that
+  moves a node requires an access reason and returns `hierarchyMove`. The
+  reason is kept only when the type declares `accessLog`, and `bregctl check`
+  warns when it does not (`breg.hierarchy.move-reason-not-kept`). See
+  [Grant an area and everything below it](https://docs.registrystack.org/configure/breg-access/#grant-an-area-and-everything-below-it).
+  Closes #3525.
+- Added: `$filter=within(<field>,'<id>')` lists the Records a reference places
+  under one node of a hierarchy.
+- Changed: a profile with `requireAccessReason: true` may hold Action and
+  Proposal grants. Their requests must send `Registry-Access-Reason`, and the
+  subject access log keeps the reason for each Record they write.
 
 ## 0.60.0
 

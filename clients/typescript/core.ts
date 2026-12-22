@@ -1511,7 +1511,7 @@ export interface Page<T> { items: T[]; nextCursor: string | null }
 /** A BReg list page. `count` is there when the call asked for it and the profile allows it. */
 export interface ListPage<T> extends Page<T> { count?: number }
 
-export type FilterOperator = 'equals' | 'in' | 'range' | 'is-null' | 'is-not-null' | 'prefix' | 'contains'
+export type FilterOperator = 'equals' | 'in' | 'range' | 'is-null' | 'is-not-null' | 'prefix' | 'contains' | 'within'
 type Scalar = string | number | boolean
 type DomainField<Row, F extends string> = Row extends { domainData?: infer D }
   ? D extends object ? F extends keyof D ? D[F] : unknown : unknown
@@ -1527,6 +1527,7 @@ export type Filter<V, Op extends FilterOperator> =
   | ('range' extends Op ? Range<V> : never)
   | ('prefix' extends Op ? { startsWith: string } : never)
   | ('contains' extends Op ? { contains: string } : never)
+  | ('within' extends Op ? { within: string } : never)
   | ('is-null' extends Op ? { isNull: true } : never)
   | ('is-not-null' extends Op ? { isNull: false } : never)
 
@@ -1592,13 +1593,16 @@ function predicate(property: string, value: unknown): [FilterOperator, string[]]
   if (only === 'contains' && typeof entry.contains === 'string') {
     return ['contains', ['contains(' + property + ',' + filterLiteral(entry.contains) + ')']]
   }
+  if (only === 'within' && typeof entry.within === 'string') {
+    return ['within', ['within(' + property + ',' + filterLiteral(entry.within) + ')']]
+  }
   if (only === 'isNull' && typeof entry.isNull === 'boolean') {
     return [entry.isNull ? 'is-null' : 'is-not-null', [property + (entry.isNull ? ' eq null' : ' ne null')]]
   }
   if (keys.length && keys.every(key => (rangeKeys as readonly string[]).includes(key))) {
     return ['range', rangeKeys.filter(key => keys.includes(key)).map(key => property + ' ' + key + ' ' + filterLiteral(entry[key]))]
   }
-  throw new TypeError('A filter is a value, a list of values, or one of startsWith, contains, isNull, gt, ge, lt and le')
+  throw new TypeError('A filter is a value, a list of values, or one of startsWith, contains, within, isNull, gt, ge, lt and le')
 }
 
 /**

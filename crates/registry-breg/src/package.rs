@@ -3535,7 +3535,7 @@ fn additive_migration_plan(
         }
     }
 
-    // Add, drop, or replace multi-field `within` write guard triggers and functions.
+    // Add, drop, or replace `within` write guard triggers and functions.
     {
         let prev_within_trigs: BTreeMap<(&str, &str), &crate::generated_ddl::DdlTrigger> =
             previous_ddl

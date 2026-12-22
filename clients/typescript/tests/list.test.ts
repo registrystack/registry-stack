@@ -3,6 +3,7 @@ import { make } from './helpers.ts'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { generate } from '../generate.ts'
+import { listQuery, type FilterOperator, type ListRules } from '../core.ts'
 import { Client } from './fixtures/breg-list.ts'
 import { Client as MinimalClient } from '../generated/breg-minimal.ts'
 import { Client as FacilityClient } from '../generated/breg-facility.ts'
@@ -268,6 +269,22 @@ test('a profile with required filters lists only with one of its alternatives an
   ])
 })
 
+test('list filters a reference by a hierarchy node when the profile publishes the within operator', async () => {
+  const doc = fixture()
+  const officer = doc.paths['/v1/records/licences'].get['x-registry-queryProfiles']['licence-officer']
+  officer.filterableProperties.find((filter: any) => filter.property === 'region').operators.push('within')
+  assert.match(generate(JSON.stringify(doc), { breg: true }), /"region"\?: Filter<FieldValue<ListRows\["licence"\], "region">, "equals" \| "in" \| "within">/u)
+
+  const rules = (operators: FilterOperator[]): ListRules => ({
+    accessProfileParameter: true,
+    profiles: { officer: { filterable: { unit: operators }, sortable: {}, selectable: [] } as any },
+  })
+  const where = { unit: { within: holderId } }
+  assert.equal(listQuery(rules(['within']), { accessProfile: 'officer', where }).$filter, "within(unit,'" + holderId + "')")
+  assert.throws(() => listQuery(rules(['equals']), { accessProfile: 'officer', where }),
+    { message: '`unit` cannot be filtered with within under profile `officer`' })
+})
+
 test('list explains a refusal from the profile and never repeats a value', async () => {
   const { urls, client } = recording()
   const officer = { accessProfile: 'licence-officer' } as const
@@ -280,9 +297,9 @@ test('list explains a refusal from the profile and never repeats a value', async
     [{ ...officer, where: { status: Array.from({ length: 101 }, () => 'active') } }, 'An in filter needs 1 to 100 values'],
     [{ ...officer, where: { fee: Number.NaN } }, 'Filter values must be strings, booleans or plain decimal numbers'],
     [{ ...officer, where: { fee: 1e21 } }, 'Filter values must be strings, booleans or plain decimal numbers'],
-    [{ ...officer, where: { fee: {} } }, 'A filter is a value, a list of values, or one of startsWith, contains, isNull, gt, ge, lt and le'],
+    [{ ...officer, where: { fee: {} } }, 'A filter is a value, a list of values, or one of startsWith, contains, within, isNull, gt, ge, lt and le'],
     [{ ...officer, where: { holderName: { startsWith: 'a', contains: 'b' } } },
-      'A filter is a value, a list of values, or one of startsWith, contains, isNull, gt, ge, lt and le'],
+      'A filter is a value, a list of values, or one of startsWith, contains, within, isNull, gt, ge, lt and le'],
     [{ ...officer, orderBy: 'region' }, '`region` cannot be sorted that way under profile `licence-officer`'],
     [{ ...officer, orderBy: 'expiresOn desc' }, '`expiresOn` cannot be sorted that way under profile `licence-officer`'],
     [{ ...officer, orderBy: 'Alice Example' }, 'A property cannot be sorted that way under profile `licence-officer`'],

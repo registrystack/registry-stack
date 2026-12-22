@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Real PostgreSQL tests for `within` hierarchy row boundaries (`#3525`).
+//! Real PostgreSQL tests for `within` hierarchy row boundaries.
 //!
 //! Covers:
 //! - Compile refusals (`within-anchor-invalid`, `within-field-invalid`, `id`
@@ -8,12 +8,12 @@
 //!   self-escalation refusal when a source bounds writes to itself via `within`).
 //! - Every read path (`list`, `$count`, cursor pagination, `$filter`, `get`,
 //!   `lookup`, history `snapshots`, `revisions`, and live statistics) plus
-//!   hidden == missing, D8 old-revision visibility after a move, and statistics
+//!   hidden == missing, old-revision visibility after a move, and statistics
 //!   boundary digests containing kind/fields/source with no node ids.
-//! - Multi-field write invariant (D5): any-of governs reads and unchanged
+//! - Multi-field write invariant: any-of governs reads and unchanged
 //!   fields; every changed listed field must lie inside reach before (when
 //!   non-null) and after (never cleared to null).
-//! - Generality (D11): cooperative with member groups alongside organisational
+//! - Generality: cooperative with member groups alongside organisational
 //!   units.
 //! - Plan-shape checks at 1,000,000 rows for low-node, high-node, and root
 //!   callers using the repeated `uuid[]` parameter.
@@ -37,7 +37,10 @@ use registry_breg::access::explain_access;
 use registry_breg::api::VerifiedRequestClaims;
 use registry_breg::compiler::{compile_project, CompileProfile};
 use registry_breg::contract::parse_project_json;
-use registry_breg::CompiledRegistry;
+use registry_breg::evidence_source::{
+    export_evidence_source, EvidenceSourceAuthentication, EvidenceSourceOptions,
+};
+use registry_breg::{CompiledRegistry, DiagnosticSeverity};
 use serde_json::{json, Value};
 use tower::Service;
 use uuid::Uuid;
@@ -53,6 +56,7 @@ fn compile_error_codes(project: Value) -> Vec<String> {
         Err(failure) => failure
             .diagnostics()
             .iter()
+            .filter(|d| d.severity == DiagnosticSeverity::Error)
             .map(|d| d.code.clone())
             .collect(),
     }
@@ -134,7 +138,7 @@ fn org_within_project() -> Value {
         "statisticalDatasets": {
             "case-counts": {
                 "recordType": "case-record",
-                "population": "active eq true",
+                "population": {"field": "active", "equals": true},
                 "period": {
                     "type": "flow",
                     "field": "recorded-on",
@@ -442,6 +446,24 @@ async fn call_api(
     if_match: Option<&str>,
     body: Option<Value>,
 ) -> Reply {
+    let reason = Some(ACCESS_REASON_B64);
+    call_api_with_reason(
+        router, claims, profile, method, path, if_match, body, reason,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn call_api_with_reason(
+    router: &mut axum::Router,
+    claims: VerifiedRequestClaims,
+    profile: &str,
+    method: Method,
+    path: &str,
+    if_match: Option<&str>,
+    body: Option<Value>,
+    reason: Option<&str>,
+) -> Reply {
     let sep = if path.contains('?') { '&' } else { '?' };
     let content_type = if method == Method::PATCH {
         "application/json-patch+json"
@@ -451,8 +473,10 @@ async fn call_api(
     let mut req = Request::builder()
         .method(method)
         .uri(format!("{path}{sep}accessProfile={profile}"))
-        .header("idempotency-key", Uuid::new_v4().to_string())
-        .header(ACCESS_REASON_HEADER, ACCESS_REASON_B64);
+        .header("idempotency-key", Uuid::new_v4().to_string());
+    if let Some(reason) = reason {
+        req = req.header(ACCESS_REASON_HEADER, reason);
+    }
     if body.is_some() {
         req = req.header("content-type", content_type);
     }
@@ -584,7 +608,7 @@ fn within_compile_refusals_and_self_escalation() {
 }
 
 #[tokio::test]
-async fn within_enforces_every_read_path_hidden_equals_missing_d8_history_and_stats_digest() {
+async fn within_bounds_every_read_path_and_hides_like_a_missing_record() {
     let registry = compile_value(org_within_project());
     let admin = claims_for("admin-user", "org:admin");
     let fixture =
@@ -846,7 +870,7 @@ async fn within_enforces_every_read_path_hidden_equals_missing_d8_history_and_st
     .await;
     assert_eq!(bob_after.status, StatusCode::OK);
 
-    // 6. D8 History: revision 1 belongs to unit_a1, revision 2 belongs to unit_b1.
+    // 6. History: revision 1 belongs to unit_a1, revision 2 belongs to unit_b1.
     let alice_revs = call_api(
         &mut router,
         alice_read.clone(),
@@ -2264,6 +2288,1211 @@ async fn manual_apply_move_proposal_requires_applier_above_both_ends() {
         "{}",
         director_dual_apply.body
     );
+
+    fixture.finish().await;
+}
+
+/// Units `a` under `root` with `a1` below it, and `b` beside `a`. `alice` is
+/// assigned `a` and `carol` is assigned `root`.
+struct Units {
+    root: String,
+    a: String,
+    a1: String,
+    b: String,
+}
+
+async fn seed_units(router: &mut axum::Router, admin: &VerifiedRequestClaims) -> Units {
+    let mut unit = async |name: &str, parent: Option<&str>| {
+        let mut data = json!({"name": name});
+        if let Some(parent) = parent {
+            data["parentUnit"] = json!(parent);
+        }
+        create_record(router, admin.clone(), "org-admin", "org-units", data)
+            .await
+            .0
+    };
+    let root = unit("Root", None).await;
+    let a = unit("A", Some(&root)).await;
+    let a1 = unit("A1", Some(&a)).await;
+    let b = unit("B", Some(&root)).await;
+    for (subject, unit) in [("alice", &a), ("carol", &root)] {
+        create_record(
+            router,
+            admin.clone(),
+            "org-admin",
+            "unit-assignments",
+            json!({"unit": unit, "subject": subject, "active": true}),
+        )
+        .await;
+    }
+    Units { root, a, a1, b }
+}
+
+async fn create_dual(
+    router: &mut axum::Router,
+    admin: &VerifiedRequestClaims,
+    origin: &str,
+    assigned: &str,
+) -> String {
+    create_record(
+        router,
+        admin.clone(),
+        "org-admin",
+        "dual-cases",
+        json!({"title": "Dual", "originUnit": origin, "assignedUnit": assigned}),
+    )
+    .await
+    .0
+}
+
+/// [`move_project`] with immediate Actions that change the origin unit of a
+/// dual case: one bounded within the caller's units and one unrestricted.
+/// `dual-officer` also holds a bounded Record grant, `dual-clerk` holds the
+/// bounded Action alone.
+fn officer_project() -> Value {
+    let mut project = move_project();
+    project["recordTypes"]["unit-assignment"]["membership"]["profiles"]
+        .as_array_mut()
+        .unwrap()
+        .extend([json!("dual-officer"), json!("dual-clerk")]);
+    for id in ["reassign-dual-case", "transfer-dual-case"] {
+        project["actions"][id] = json!({
+            "execution": {"mode": "immediate"},
+            "inputs": [
+                {"id": "dual", "apiName": "dual", "type": "reference", "target": "dual-case", "required": true, "classification": "internal"},
+                {"id": "target-origin", "apiName": "targetOrigin", "type": "reference", "target": "org-unit", "required": true, "classification": "internal"}
+            ],
+            "plan": {
+                "type": "fixed",
+                "effects": [{
+                    "id": "patch-dual",
+                    "target": {"fromInput": "dual"},
+                    "operation": "patch",
+                    "set": {"origin-unit": {"fromInput": "target-origin"}}
+                }]
+            }
+        });
+    }
+    let within = json!([
+        {"within": "org-unit", "fields": ["origin-unit", "assigned-unit"], "membership": "unit-assignment"}
+    ]);
+    let reassign = json!({
+        "action": "reassign-dual-case",
+        "operations": ["invoke"],
+        "targets": [
+            {"recordType": "dual-case", "rowBoundaries": within},
+            {"recordType": "org-unit", "rowBoundaries": "unrestricted"}
+        ],
+        "results": ["patch-dual"]
+    });
+    project["accessProfiles"]["dual-clerk"] = json!({
+        "requiredScopes": ["dual:clerk"],
+        "principalClaim": "sub",
+        "permissions": {"actions": [reassign]}
+    });
+    project["accessProfiles"]["dual-officer"] = json!({
+        "requiredScopes": ["dual:officer"],
+        "principalClaim": "sub",
+        "permissions": {
+            "records": [{
+                "recordType": "dual-case",
+                "operations": ["get", "patch"],
+                "rowBoundaries": within,
+                "readableFields": ["title", "origin-unit", "assigned-unit"],
+                "writableFields": ["title"]
+            }],
+            "actions": [
+                reassign,
+                {
+                    "action": "transfer-dual-case",
+                    "operations": ["invoke"],
+                    "targets": [
+                        {"recordType": "dual-case", "rowBoundaries": "unrestricted"},
+                        {"recordType": "org-unit", "rowBoundaries": "unrestricted"}
+                    ],
+                    "results": ["patch-dual"]
+                }
+            ]
+        }
+    });
+    project
+}
+
+async fn set_origin_by_action(
+    router: &mut axum::Router,
+    claims: &VerifiedRequestClaims,
+    profile: &str,
+    action: &str,
+    dual: &str,
+    origin: &str,
+) -> Reply {
+    let conditions = call_api(
+        router,
+        claims.clone(),
+        profile,
+        Method::POST,
+        &format!("/v1/actions/{action}/target-conditions"),
+        None,
+        Some(json!({"input": {"dual": dual}})),
+    )
+    .await;
+    assert_eq!(conditions.status, StatusCode::OK, "{}", conditions.body);
+    call_api(
+        router,
+        claims.clone(),
+        profile,
+        Method::POST,
+        &format!("/v1/actions/{action}"),
+        None,
+        Some(json!({
+            "input": {"dual": dual, "targetOrigin": origin},
+            "preconditions": conditions.body["preconditions"]
+        })),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn immediate_action_checks_each_changed_field_before_and_after() {
+    let registry = compile_value(officer_project());
+    let admin = claims_for("admin-user", "org:admin");
+    let fixture =
+        client_http::ClientFixture::start_with_pool(registry, admin.clone(), 4, |m| m).await;
+    let mut router = registry_breg::api::router(fixture.service());
+    let units = seed_units(&mut router, &admin).await;
+    let origin_of = async |router: &mut axum::Router, dual: &str| {
+        let read = call_api(
+            router,
+            admin.clone(),
+            "org-admin",
+            Method::GET,
+            &format!("/v1/records/dual-cases/{dual}"),
+            None,
+            None,
+        )
+        .await;
+        read.body["data"]["domainData"]["originUnit"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+
+    // The assigned unit admits alice to both cases. That does not let her take
+    // a case out of, or send one to, a unit she does not hold, whether or not
+    // her profile also holds a Record grant.
+    for (profile, scope) in [
+        ("dual-clerk", "dual:clerk"),
+        ("dual-officer", "dual:officer"),
+    ] {
+        let alice = claims_for("alice", scope);
+        let foreign = create_dual(&mut router, &admin, &units.b, &units.a).await;
+        let own = create_dual(&mut router, &admin, &units.a, &units.a).await;
+        for (dual, from, to, status) in [
+            (&foreign, &units.b, &units.a1, StatusCode::FORBIDDEN),
+            (&own, &units.a, &units.b, StatusCode::FORBIDDEN),
+            (&own, &units.a, &units.a1, StatusCode::OK),
+        ] {
+            let reply =
+                set_origin_by_action(&mut router, &alice, profile, "reassign-dual-case", dual, to)
+                    .await;
+            assert_eq!(reply.status, status, "{profile}: {}", reply.body);
+            let expected = if status == StatusCode::OK { to } else { from };
+            assert_eq!(&origin_of(&mut router, dual).await, expected, "{profile}");
+        }
+    }
+
+    // An Action grant is its own authority: the bounded Record grant on the
+    // same profile does not narrow an Action target declared unrestricted.
+    let own = create_dual(&mut router, &admin, &units.a, &units.a).await;
+    let transferred = set_origin_by_action(
+        &mut router,
+        &claims_for("alice", "dual:officer"),
+        "dual-officer",
+        "transfer-dual-case",
+        &own,
+        &units.b,
+    )
+    .await;
+    assert_eq!(transferred.status, StatusCode::OK, "{}", transferred.body);
+    assert_eq!(origin_of(&mut router, &own).await, units.b);
+
+    fixture.finish().await;
+}
+
+/// Set one unit field of a record as `alice`, past every service check. The
+/// test connection owns the tables, so no row policy applies and only the row
+/// trigger can answer.
+async fn write_past_the_service(
+    fixture: &mut client_http::ClientFixture,
+    (profile, action, proposal): (&str, &str, &str),
+    update: &str,
+    unit: Option<&String>,
+    record: &String,
+) -> Result<u64, tokio_postgres::Error> {
+    let transaction = fixture.database.admin.transaction().await.unwrap();
+    transaction
+        .execute(
+            "SELECT set_config('registry.principal', 'alice', true),
+                    set_config('registry.access_profile', $1, true),
+                    set_config('registry.immediate_action_target_context', $2, true),
+                    set_config('registry.proposal_target_context', $3, true)",
+            &[&profile, &action, &proposal],
+        )
+        .await
+        .unwrap();
+    let result = transaction.execute(update, &[&unit, record]).await;
+    transaction.rollback().await.unwrap();
+    result
+}
+
+fn assert_refused_by_the_row_trigger(result: Result<u64, tokio_postgres::Error>, case: &str) {
+    let error = result.expect_err(&format!("{case} must be refused"));
+    let error = error.as_db_error().expect("a database refusal");
+    assert_eq!(error.code().code(), "42501", "{case}: {error}");
+    assert!(
+        error
+            .constraint()
+            .is_some_and(|name| name.starts_with("breg_within_write_")),
+        "{case}: {error}"
+    );
+}
+
+#[tokio::test]
+async fn database_alone_refuses_a_changed_field_outside_reach_for_every_write_path() {
+    let registry = compile_value(officer_project());
+    let admin = claims_for("admin-user", "org:admin");
+    let mut fixture =
+        client_http::ClientFixture::start_with_pool(registry, admin.clone(), 4, |m| m).await;
+    let mut router = registry_breg::api::router(fixture.service());
+    let units = seed_units(&mut router, &admin).await;
+    let foreign = create_dual(&mut router, &admin, &units.b, &units.a).await;
+    let own = create_dual(&mut router, &admin, &units.a, &units.a).await;
+
+    let entity = &fixture.registry.entities()["dual-case"];
+    let update = format!(
+        "UPDATE registry_data.\"{}\" SET \"{}\" = $1::text::uuid WHERE record_id = $2::text::uuid",
+        entity.physical_table, entity.fields["origin-unit"].physical_name
+    );
+    let action = json!({
+        "actionId": "reassign-dual-case", "selectedAccessProfile": "dual-clerk",
+        "targetEntityId": "dual-case", "operation": "patch"
+    })
+    .to_string();
+    let proposal = json!({
+        "actionId": "move-dual-case", "selectedAccessProfile": "dual-mover",
+        "targetEntityId": "dual-case", "operation": "patch",
+        "phase": "application", "authorityOperation": "apply"
+    })
+    .to_string();
+    for (path, profile, action, proposal) in [
+        ("direct", "dual-editor", "", ""),
+        ("action", "dual-clerk", action.as_str(), ""),
+        ("proposal", "dual-mover", "", proposal.as_str()),
+    ] {
+        for (case, record, origin, allowed) in [
+            ("before", &foreign, Some(&units.a1), false),
+            ("after", &own, Some(&units.b), false),
+            ("cleared", &own, None, false),
+            ("held", &own, Some(&units.a1), true),
+        ] {
+            let authority = (profile, action, proposal);
+            let result =
+                write_past_the_service(&mut fixture, authority, &update, origin, record).await;
+            if allowed {
+                assert_eq!(result.expect("both ends are held"), 1, "{path} {case}");
+            } else {
+                assert_refused_by_the_row_trigger(result, &format!("{path} {case}"));
+            }
+        }
+    }
+
+    fixture.finish().await;
+}
+
+/// `case-officer` may edit any case directly, and holds an immediate Action
+/// and a Proposal that move a case only within the caller's units.
+fn wider_direct_grant_project() -> Value {
+    let mut project = org_within_project();
+    project["recordTypes"]["unit-assignment"]["membership"]["profiles"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("case-officer"));
+    for (id, execution) in [
+        ("reassign-case", json!({"mode": "immediate"})),
+        (
+            "propose-case-move",
+            json!({"mode": "proposal", "proposal": {
+                "review": {"type": "none"},
+                "application": {"mode": "manual"},
+                "retention": {"mode": "retain"}
+            }}),
+        ),
+    ] {
+        project["actions"][id] = json!({
+            "execution": execution,
+            "inputs": [
+                {"id": "case", "apiName": "case", "type": "reference", "target": "case-record", "required": true, "classification": "public"},
+                {"id": "target-unit", "apiName": "targetUnit", "type": "reference", "target": "org-unit", "required": true, "classification": "internal"}
+            ],
+            "plan": {
+                "type": "fixed",
+                "effects": [{
+                    "id": "patch-case",
+                    "target": {"fromInput": "case"},
+                    "operation": "patch",
+                    "set": {"case-unit": {"fromInput": "target-unit"}}
+                }]
+            }
+        });
+    }
+    let targets = json!([
+        {"recordType": "case-record", "rowBoundaries": [
+            {"within": "org-unit", "fields": ["case-unit"], "membership": "unit-assignment"}
+        ]},
+        {"recordType": "org-unit", "rowBoundaries": "unrestricted"}
+    ]);
+    project["accessProfiles"]["case-officer"] = json!({
+        "requiredScopes": ["case:officer"],
+        "principalClaim": "sub",
+        "permissions": {
+            "records": [
+                {
+                    "recordType": "org-unit",
+                    "operations": ["reference"],
+                    "rowBoundaries": "unrestricted"
+                },
+                {
+                    "recordType": "case-record",
+                    "operations": ["get", "patch"],
+                    "rowBoundaries": "unrestricted",
+                    "readableFields": ["code", "title", "case-unit"],
+                    "writableFields": ["title", "case-unit"]
+                }
+            ],
+            "actions": [
+                {
+                    "action": "reassign-case",
+                    "operations": ["invoke"],
+                    "targets": targets,
+                    "results": ["patch-case"]
+                },
+                {"action": "propose-case-move", "operations": ["start"], "targets": targets}
+            ],
+            "proposals": [{
+                "action": "propose-case-move",
+                "operations": ["get", "submit", "apply"],
+                "targets": targets
+            }]
+        }
+    });
+    project
+}
+
+#[tokio::test]
+async fn a_wider_direct_grant_does_not_widen_an_action_or_a_proposal_in_the_database() {
+    let registry = compile_value(wider_direct_grant_project());
+    let admin = claims_for("admin-user", "org:admin");
+    let mut fixture =
+        client_http::ClientFixture::start_with_pool(registry, admin.clone(), 4, |m| m).await;
+    let mut router = registry_breg::api::router(fixture.service());
+    let units = seed_units(&mut router, &admin).await;
+    let mut cases = Vec::new();
+    for (code, unit) in [("held", &units.a), ("foreign", &units.b)] {
+        cases.push(
+            create_record(
+                &mut router,
+                admin.clone(),
+                "org-admin",
+                "cases",
+                json!({
+                    "code": code, "title": code, "caseUnit": unit,
+                    "recordedOn": "2026-01-15", "active": true
+                }),
+            )
+            .await
+            .0,
+        );
+    }
+    let (held, foreign) = (&cases[0], &cases[1]);
+
+    let entity = &fixture.registry.entities()["case-record"];
+    let update = format!(
+        "UPDATE registry_data.\"{}\" SET \"{}\" = $1::text::uuid WHERE record_id = $2::text::uuid",
+        entity.physical_table, entity.fields["case-unit"].physical_name
+    );
+    let action = json!({
+        "actionId": "reassign-case", "selectedAccessProfile": "case-officer",
+        "targetEntityId": "case-record", "operation": "patch"
+    })
+    .to_string();
+    let proposal = json!({
+        "actionId": "propose-case-move", "selectedAccessProfile": "case-officer",
+        "targetEntityId": "case-record", "operation": "patch",
+        "phase": "application", "authorityOperation": "apply"
+    })
+    .to_string();
+    // The row policies of the direct grant admit all of these writes, so only
+    // the trigger holds the Action and the Proposal to their one listed field.
+    for (path, action, proposal) in [
+        ("action", action.as_str(), ""),
+        ("proposal", "", proposal.as_str()),
+    ] {
+        let authority = ("case-officer", action, proposal);
+        for (case, record, unit) in [("before", foreign, &units.a1), ("after", held, &units.b)] {
+            let result =
+                write_past_the_service(&mut fixture, authority, &update, Some(unit), record).await;
+            assert_refused_by_the_row_trigger(result, &format!("{path} {case}"));
+        }
+        let within =
+            write_past_the_service(&mut fixture, authority, &update, Some(&units.a1), held).await;
+        assert_eq!(within.expect("both ends are held"), 1, "{path}");
+    }
+    let direct = write_past_the_service(
+        &mut fixture,
+        ("case-officer", "", ""),
+        &update,
+        Some(&units.b),
+        held,
+    )
+    .await;
+    assert_eq!(direct.expect("the direct grant is unrestricted"), 1);
+
+    fixture.finish().await;
+}
+
+/// [`org_within_project`] where `dual-editor` also sends batches and reads
+/// history under its boundary over two fields.
+fn dual_history_project() -> Value {
+    let mut project = org_within_project();
+    project["recordTypes"]["dual-case"]["batch"] =
+        json!({"maximumItems": 5, "maximumBytes": 65536});
+    let grant = &mut project["accessProfiles"]["dual-editor"]["permissions"]["records"][1];
+    grant["operations"] = json!([
+        "get",
+        "list",
+        "create",
+        "patch",
+        "batch",
+        "revisions",
+        "snapshot"
+    ]);
+    grant["revisionAccess"] = json!(true);
+    grant["allowCount"] = json!(true);
+    project
+}
+
+async fn read_dual(
+    router: &mut axum::Router,
+    claims: &VerifiedRequestClaims,
+    profile: &str,
+    dual: &str,
+) -> Reply {
+    let read = call_api(
+        router,
+        claims.clone(),
+        profile,
+        Method::GET,
+        &format!("/v1/records/dual-cases/{dual}"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(read.status, StatusCode::OK, "{}", read.body);
+    read
+}
+
+#[tokio::test]
+async fn a_batch_patch_holds_each_changed_field_of_a_boundary() {
+    let registry = compile_value(dual_history_project());
+    let admin = claims_for("admin-user", "org:admin");
+    let fixture =
+        client_http::ClientFixture::start_with_pool(registry, admin.clone(), 4, |m| m).await;
+    let mut router = registry_breg::api::router(fixture.service());
+    let units = seed_units(&mut router, &admin).await;
+    let alice = claims_for("alice", "dual:write");
+    // The assigned unit admits alice to both.
+    let foreign = create_dual(&mut router, &admin, &units.b, &units.a).await;
+    let own = create_dual(&mut router, &admin, &units.a, &units.a).await;
+
+    for (case, dual, origin, status) in [
+        ("before", &foreign, &units.a1, StatusCode::FORBIDDEN),
+        ("after", &own, &units.b, StatusCode::FORBIDDEN),
+        ("held", &own, &units.a1, StatusCode::OK),
+    ] {
+        // The other change of each batch is allowed on its own.
+        let other = if dual == &own { &foreign } else { &own };
+        let mut items = Vec::new();
+        for (record, path, value) in [
+            (other, "/data/title", format!("Renamed {case}")),
+            (dual, "/data/originUnit", origin.clone()),
+        ] {
+            let etag = read_dual(&mut router, &alice, "dual-editor", record)
+                .await
+                .etag
+                .expect("etag");
+            items.push(json!({
+                "operation": "patch",
+                "recordId": record,
+                "ifMatch": etag,
+                "patch": [{"op": "replace", "path": path, "value": value}]
+            }));
+        }
+        let batch = call_api(
+            &mut router,
+            alice.clone(),
+            "dual-editor",
+            Method::POST,
+            "/v1/records/dual-cases:batch",
+            None,
+            Some(json!({"items": items})),
+        )
+        .await;
+        assert_eq!(batch.status, status, "{case}: {}", batch.body);
+        let applied = status == StatusCode::OK;
+        if !applied {
+            assert_eq!(batch.body["code"], "write.outside-boundary", "{case}");
+        }
+        let moved = read_dual(&mut router, &admin, "org-admin", dual).await;
+        assert_eq!(
+            moved.body["data"]["domainData"]["originUnit"] == json!(origin),
+            applied,
+            "{case}: {}",
+            moved.body
+        );
+        let renamed = read_dual(&mut router, &admin, "org-admin", other).await;
+        assert_eq!(
+            renamed.body["data"]["domainData"]["title"] == json!(format!("Renamed {case}")),
+            applied,
+            "{case}: {}",
+            renamed.body
+        );
+    }
+
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn history_shows_the_revisions_one_listed_field_admits() {
+    let registry = compile_value(dual_history_project());
+    let admin = claims_for("admin-user", "org:admin");
+    let fixture =
+        client_http::ClientFixture::start_with_pool(registry, admin.clone(), 4, |m| m).await;
+    let mut router = registry_breg::api::router(fixture.service());
+    let units = seed_units(&mut router, &admin).await;
+    let alice = claims_for("alice", "dual:write");
+    create_dual(&mut router, &admin, &units.b, &units.b).await;
+    // Alice is admitted to revision 1 by the assigned unit, to revision 2 by
+    // neither, and to revision 3 by the origin unit.
+    let dual = create_dual(&mut router, &admin, &units.b, &units.a).await;
+    for (field, unit, seen) in [("assignedUnit", &units.b, 0), ("originUnit", &units.a1, 1)] {
+        let etag = read_dual(&mut router, &admin, "org-admin", &dual)
+            .await
+            .etag
+            .expect("etag");
+        let moved = call_api(
+            &mut router,
+            admin.clone(),
+            "org-admin",
+            Method::PATCH,
+            &format!("/v1/records/dual-cases/{dual}"),
+            Some(&etag),
+            Some(json!([{"op": "replace", "path": format!("/data/{field}"), "value": unit}])),
+        )
+        .await;
+        assert_eq!(moved.status, StatusCode::OK, "{}", moved.body);
+        let snapshot = call_api(
+            &mut router,
+            alice.clone(),
+            "dual-editor",
+            Method::GET,
+            "/v1/records/dual-cases:snapshot?$count=true",
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(snapshot.status, StatusCode::OK, "{}", snapshot.body);
+        assert_eq!(snapshot.body["count"], json!(seen), "{}", snapshot.body);
+        assert_eq!(
+            snapshot.body["items"].as_array().unwrap().len(),
+            seen,
+            "{}",
+            snapshot.body
+        );
+    }
+
+    let mut read = async |path: &str| {
+        call_api(
+            &mut router,
+            alice.clone(),
+            "dual-editor",
+            Method::GET,
+            &format!("/v1/records/dual-cases/{dual}/revisions{path}"),
+            None,
+            None,
+        )
+        .await
+    };
+    let listed = read("").await;
+    assert_eq!(listed.status, StatusCode::OK, "{}", listed.body);
+    let revisions = listed.body["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["revisionId"].as_str().unwrap().to_owned())
+        .collect::<BTreeSet<_>>();
+    assert_eq!(revisions, BTreeSet::from(["1".to_owned(), "3".to_owned()]));
+    assert_eq!(read("/1").await.status, StatusCode::OK);
+    assert_eq!(read("/3").await.status, StatusCode::OK);
+    let hidden = read("/2").await;
+    let missing = read("/9").await;
+    assert_eq!(hidden.status, StatusCode::NOT_FOUND, "{}", hidden.body);
+    assert_eq!(hidden.status, missing.status);
+    assert_eq!(hidden.body["code"], missing.body["code"]);
+
+    fixture.finish().await;
+}
+
+#[test]
+fn a_boundary_over_several_fields_does_not_bound_the_key_a_write_sets() {
+    // A second assignment source bounds writes of the first one. Its entry
+    // checks the key only when the key is its one field: over two fields the
+    // other one can admit the row whatever the key says.
+    let project = |fields: Value| {
+        let mut project = org_within_project();
+        project["recordTypes"]["unit-assignment"]["fields"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id": "recorded-by", "type": "reference", "target": "org-unit", "required": true, "classification": "internal"}));
+        project["recordTypes"]["unit-steward"] = json!({
+            "primaryDataset": "org-dataset",
+            "route": "unit-stewards",
+            "mutationMode": "mutable",
+            "classification": "internal",
+            "membership": {
+                "key": "unit", "principal": "subject", "active": "active",
+                "profiles": ["case-reader"]
+            },
+            "fields": [
+                {"id": "unit", "type": "reference", "target": "org-unit", "required": true, "classification": "internal"},
+                {"id": "subject", "type": "string", "maximumLength": 64, "required": true, "classification": "internal"},
+                {"id": "active", "type": "boolean", "required": true, "classification": "internal"}
+            ]
+        });
+        let records = project["accessProfiles"]["case-reader"]["permissions"]["records"]
+            .as_array_mut()
+            .unwrap();
+        records.push(json!({
+            "recordType": "unit-assignment",
+            "operations": ["get", "list", "create"],
+            "rowBoundaries": [{"within": "org-unit", "fields": fields, "membership": "unit-steward"}],
+            "readableFields": ["unit", "subject", "active", "recorded-by"],
+            "writableFields": ["unit", "subject", "active", "recorded-by"]
+        }));
+        records.push(json!({
+            "recordType": "org-unit",
+            "operations": ["reference"],
+            "rowBoundaries": "unrestricted"
+        }));
+        project
+    };
+    assert_eq!(
+        compile_error_codes(project(json!(["unit"]))),
+        Vec::<String>::new()
+    );
+    let codes = compile_error_codes(project(json!(["recorded-by", "unit"])));
+    for code in [
+        "breg.access.membership-source-write",
+        "breg.access.membership-source-key-write",
+    ] {
+        assert!(codes.contains(&code.to_owned()), "{code}: {codes:?}");
+    }
+}
+
+#[test]
+fn every_profile_on_a_source_that_anchors_within_requires_a_scope() {
+    const CODE: &str = "breg.access.within-source-profile-scopeless";
+    // A profile without scopes also meets the open write rules.
+    let refusals = |project: Value| {
+        compile_error_codes(project)
+            .into_iter()
+            .filter(|code| code != "breg.access.open-write-without-principal-boundary")
+            .collect::<Vec<_>>()
+    };
+    let mut scopeless = org_within_project();
+    scopeless["accessProfiles"]["case-reader"]["requiredScopes"] = json!("unrestricted");
+    assert_eq!(refusals(scopeless.clone()), [CODE]);
+
+    // The rule is about the source: any profile listed on it is refused,
+    // whichever grant anchors `within`, a Proposal target included.
+    let mut by_proposal = move_project();
+    by_proposal["accessProfiles"]["dual-mover"]["requiredScopes"] = json!("unrestricted");
+    assert_eq!(refusals(by_proposal), [CODE]);
+
+    // A source that only anchors `membership` entries keeps its rule.
+    for profile in ["case-reader", "case-editor", "dual-editor", "unit-reader"] {
+        scopeless["accessProfiles"]
+            .as_object_mut()
+            .unwrap()
+            .remove(profile);
+    }
+    scopeless["recordTypes"]["unit-assignment"]["membership"]["profiles"] = json!(["member"]);
+    scopeless["accessProfiles"]["member"] = json!({
+        "requiredScopes": "unrestricted",
+        "principalClaim": "sub",
+        "permissions": {"records": [{
+            "recordType": "case-record",
+            "operations": ["get", "list"],
+            "rowBoundaries": [{"field": "case-unit", "membership": "unit-assignment"}],
+            "readableFields": ["code", "title"]
+        }]}
+    });
+    assert_eq!(refusals(scopeless), Vec::<String>::new());
+}
+
+#[test]
+fn a_named_party_cannot_narrow_a_hierarchy_grant() {
+    let mut project = org_within_project();
+    project["accessProfiles"]["case-reader"]["permissions"]["records"][0]["actingFor"] =
+        json!({"sourceLabel": "directory"});
+    let codes = compile_error_codes(project);
+    assert!(
+        codes.contains(&"breg.access-profile.acting-for-unbounded".to_owned()),
+        "{codes:?}"
+    );
+    let explanation =
+        serde_json::to_string(&explain_access(&compile_value(org_within_project()))).unwrap();
+    assert!(!explanation.contains("\"usable\":true"), "{explanation}");
+}
+
+#[test]
+fn a_field_withheld_from_a_profile_cannot_bound_it_in_any_position() {
+    for withheld in ["origin-unit", "assigned-unit"] {
+        let mut project = org_within_project();
+        for index in [1, 2] {
+            project["recordTypes"]["dual-case"]["fields"][index]["required"] = json!(false);
+        }
+        project["recordTypes"]["dual-case"]["disclosureConditions"] = json!({
+            "protected": {
+                "when": {"field": "title", "equals": "protected"},
+                "withhold": "fields",
+                "fields": [withheld],
+                "exemptProfiles": ["org-admin"]
+            }
+        });
+        let codes = compile_error_codes(project);
+        assert!(
+            codes.contains(&"breg.disclosure.membership-boundary-withheld-field".to_owned()),
+            "{withheld}: {codes:?}"
+        );
+    }
+}
+
+#[test]
+fn an_evidence_source_cannot_export_a_hierarchy_grant() {
+    let options = EvidenceSourceOptions {
+        access_profile: "case-reader".into(),
+        entity: "case-record".into(),
+        selectors: vec!["by-code".into()],
+        fields: vec!["title".into()],
+        source_id: "case-title".into(),
+        connection: "registry".into(),
+        authentication: EvidenceSourceAuthentication::StaticAuthorization,
+        required_values: std::collections::BTreeMap::new(),
+        optional_fields: Vec::new(),
+        public_check: false,
+    };
+    let mut project = org_within_project();
+    project["recordTypes"]["case-record"]["fields"][0]["minimumLength"] = json!(1);
+    let Err(refusal) = export_evidence_source(&compile_value(project), &options) else {
+        panic!("an exported source cannot reproduce the caller's reach");
+    };
+    assert!(refusal.message.contains("within"), "{refusal:?}");
+}
+
+#[tokio::test]
+async fn naming_a_party_on_a_hierarchy_grant_is_refused_as_not_applicable() {
+    let registry = compile_value(org_within_project());
+    let admin = claims_for("admin-user", "org:admin");
+    let fixture =
+        client_http::ClientFixture::start_with_pool(registry, admin.clone(), 4, |m| m).await;
+    let mut router = registry_breg::api::router(fixture.service());
+    let units = seed_units(&mut router, &admin).await;
+    let mut request = Request::builder()
+        .uri("/v1/records/cases?accessProfile=case-reader")
+        .header("registry-acting-for", &units.a)
+        .body(Body::empty())
+        .unwrap();
+    request
+        .extensions_mut()
+        .insert(claims_for("alice", "case:read"));
+    let response = router.call(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let body: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(body["code"], "request.acting-for-not-applicable", "{body}");
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn create_needs_one_listed_unit_in_reach() {
+    let mut project = org_within_project();
+    project["accessProfiles"]["dual-editor"]["permissions"]["records"][0]["rowBoundaries"] =
+        json!("unrestricted");
+    let registry = compile_value(project);
+    let admin = claims_for("admin-user", "org:admin");
+    let fixture =
+        client_http::ClientFixture::start_with_pool(registry, admin.clone(), 4, |m| m).await;
+    let mut router = registry_breg::api::router(fixture.service());
+    let units = seed_units(&mut router, &admin).await;
+    for (origin, assigned, expected) in [
+        (&units.b, &units.a1, StatusCode::CREATED),
+        (&units.a, &units.b, StatusCode::CREATED),
+        (&units.b, &units.root, StatusCode::FORBIDDEN),
+    ] {
+        let created = call_api(
+            &mut router,
+            claims_for("alice", "dual:write"),
+            "dual-editor",
+            Method::POST,
+            "/v1/records/dual-cases",
+            None,
+            Some(json!({"data": {
+                "title": "Referred", "originUnit": origin, "assignedUnit": assigned
+            }})),
+        )
+        .await;
+        assert_eq!(created.status, expected, "{}", created.body);
+    }
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn an_assignment_ended_after_submit_refuses_apply() {
+    let registry = compile_value(move_project());
+    let admin = claims_for("admin-user", "org:admin");
+    let fixture =
+        client_http::ClientFixture::start_with_pool(registry, admin.clone(), 4, |m| m).await;
+    let mut router = registry_breg::api::router(fixture.service());
+    let units = seed_units(&mut router, &admin).await;
+    let dual = create_dual(&mut router, &admin, &units.a, &units.a).await;
+    let carol = claims_for("carol", "dual:move");
+    let started = call_api(
+        &mut router,
+        carol.clone(),
+        "dual-mover",
+        Method::POST,
+        "/v1/actions/move-dual-case/proposals",
+        None,
+        Some(json!({"input": {"dual": dual, "targetOrigin": units.b}})),
+    )
+    .await;
+    assert_eq!(started.status, StatusCode::CREATED, "{}", started.body);
+    let id = started.body["id"].as_str().unwrap().to_owned();
+    let submitted = call_api(
+        &mut router,
+        carol.clone(),
+        "dual-mover",
+        Method::POST,
+        &format!("/v1/proposals/{id}/submit"),
+        started.etag.as_deref(),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(submitted.status, StatusCode::OK, "{}", submitted.body);
+
+    let source = &fixture.registry.entities()["unit-assignment"];
+    let ended = fixture
+        .database
+        .admin
+        .execute(
+            &format!(
+                "UPDATE registry_data.\"{}\" SET \"{}\" = false WHERE \"{}\" = 'carol'",
+                source.physical_table,
+                source.fields["active"].physical_name,
+                source.fields["subject"].physical_name
+            ),
+            &[],
+        )
+        .await
+        .unwrap();
+    assert_eq!(ended, 1);
+
+    let applied = call_api(
+        &mut router,
+        carol,
+        "dual-mover",
+        Method::POST,
+        &format!("/v1/proposals/{id}/apply"),
+        submitted.etag.as_deref(),
+        Some(json!({
+            "submissionVersion": submitted.body["submissionVersion"],
+            "effectDigest": submitted.body["effectDigest"]
+        })),
+    )
+    .await;
+    assert!(!applied.status.is_success(), "{}", applied.body);
+    let read = call_api(
+        &mut router,
+        admin,
+        "org-admin",
+        Method::GET,
+        &format!("/v1/records/dual-cases/{dual}"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(read.body["data"]["domainData"]["originUnit"], units.a);
+
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn proposal_writes_keep_the_access_reason_on_each_record() {
+    let mut project = move_project();
+    project["recordTypes"]["dual-case"]["accessLog"] = json!({"subjectField": "title"});
+    project["accessProfiles"]["dual-mover"]["requireAccessReason"] = json!(true);
+    let registry = compile_value(project);
+    let admin = claims_for("admin-user", "org:admin");
+    let fixture =
+        client_http::ClientFixture::start_with_pool(registry, admin.clone(), 4, |m| m).await;
+    let mut router = registry_breg::api::router(fixture.service());
+    let units = seed_units(&mut router, &admin).await;
+    let dual = create_dual(&mut router, &admin, &units.a, &units.a).await;
+    let alice = claims_for("alice", "dual:move");
+    let carol = claims_for("carol", "dual:move");
+
+    let input = json!({"input": {"dual": dual, "targetOrigin": units.b}});
+    let unexplained = call_api_with_reason(
+        &mut router,
+        alice.clone(),
+        "dual-mover",
+        Method::POST,
+        "/v1/actions/move-dual-case/proposals",
+        None,
+        Some(input.clone()),
+        None,
+    )
+    .await;
+    assert_eq!(unexplained.status, StatusCode::BAD_REQUEST);
+    assert_eq!(unexplained.body["code"], "request.access-reason-required");
+    let started = call_api(
+        &mut router,
+        alice.clone(),
+        "dual-mover",
+        Method::POST,
+        "/v1/actions/move-dual-case/proposals",
+        None,
+        Some(input),
+    )
+    .await;
+    assert_eq!(started.status, StatusCode::CREATED, "{}", started.body);
+    let id = started.body["id"].as_str().unwrap().to_owned();
+    let submitted = call_api(
+        &mut router,
+        alice,
+        "dual-mover",
+        Method::POST,
+        &format!("/v1/proposals/{id}/submit"),
+        started.etag.as_deref(),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(submitted.status, StatusCode::OK, "{}", submitted.body);
+    let read = call_api(
+        &mut router,
+        carol.clone(),
+        "dual-mover",
+        Method::GET,
+        &format!("/v1/proposals/{id}"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(read.status, StatusCode::OK, "{}", read.body);
+    let applied = call_api(
+        &mut router,
+        carol,
+        "dual-mover",
+        Method::POST,
+        &format!("/v1/proposals/{id}/apply"),
+        read.etag.as_deref(),
+        Some(json!({
+            "submissionVersion": submitted.body["submissionVersion"],
+            "effectDigest": submitted.body["effectDigest"]
+        })),
+    )
+    .await;
+    assert_eq!(applied.status, StatusCode::OK, "{}", applied.body);
+
+    let entries: Vec<(String, String, String, String)> = fixture
+        .database
+        .admin
+        .query(
+            "SELECT operation_id, requester, access_reason, access_profile
+             FROM registry_internal.registry_subject_access_log
+             WHERE entity_id = 'dual-case' AND record_id = $1::text::uuid AND access_kind = 'write'
+               AND operation_id LIKE 'proposals.%'
+             ORDER BY accessed_at",
+            &[&dual],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| (row.get(0), row.get(1), row.get(2), row.get(3)))
+        .collect();
+    let entry = |operation: &str, requester: &str| {
+        (
+            format!("proposals.move-dual-case.{operation}"),
+            requester.to_owned(),
+            "review".to_owned(),
+            "dual-mover".to_owned(),
+        )
+    };
+    assert_eq!(
+        entries,
+        [
+            entry("start", "alice"),
+            entry("submit", "alice"),
+            entry("apply", "carol"),
+        ]
+    );
+    fixture.finish().await;
+}
+
+/// A percent-encoded `$filter` value.
+fn filter_query(expression: &str) -> String {
+    let mut encoded = String::from("$filter=");
+    for byte in expression.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' => {
+                encoded.push(char::from(byte));
+            }
+            _ => encoded.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    encoded
+}
+
+#[tokio::test]
+async fn list_filter_selects_records_under_a_unit_inside_the_callers_own_reach() {
+    let registry = compile_value(org_within_project());
+    let admin = claims_for("admin-user", "org:admin");
+    let fixture =
+        client_http::ClientFixture::start_with_pool(registry, admin.clone(), 4, |m| m).await;
+    let mut router = registry_breg::api::router(fixture.service());
+    let units = seed_units(&mut router, &admin).await;
+    for (code, unit, active) in [
+        ("A", &units.a, true),
+        ("A1", &units.a1, true),
+        ("A1-closed", &units.a1, false),
+        ("B", &units.b, true),
+    ] {
+        create_record(
+            &mut router,
+            admin.clone(),
+            "org-admin",
+            "cases",
+            json!({"code": code, "title": code, "caseUnit": unit, "recordedOn": "2026-06-01", "active": active}),
+        )
+        .await;
+    }
+    let list = async |router: &mut axum::Router, subject: &str, query: &str| {
+        call_api(
+            router,
+            claims_for(subject, "case:read"),
+            "case-reader",
+            Method::GET,
+            &format!("/v1/records/cases?{query}"),
+            None,
+            None,
+        )
+        .await
+    };
+    let codes = |reply: &Reply| {
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+        reply.body["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["domainData"]["code"].as_str().unwrap().to_owned())
+            .collect::<BTreeSet<_>>()
+    };
+    let set = |codes: &[&str]| codes.iter().map(|code| (*code).to_owned()).collect();
+    let within = |unit: &str| format!("within(caseUnit,'{unit}')");
+
+    for (subject, expression, expected) in [
+        ("carol", within(&units.a), vec!["A", "A1", "A1-closed"]),
+        ("carol", within(&units.a1), vec!["A1", "A1-closed"]),
+        (
+            "carol",
+            format!("{} and active eq true", within(&units.a)),
+            vec!["A", "A1"],
+        ),
+        ("carol", format!("not {}", within(&units.a)), vec!["B"]),
+        (
+            "carol",
+            format!("{} or {}", within(&units.a1), within(&units.b)),
+            vec!["A1", "A1-closed", "B"],
+        ),
+        // The filter never widens reach: the root holds every case.
+        ("alice", within(&units.root), vec!["A", "A1", "A1-closed"]),
+    ] {
+        let reply = list(
+            &mut router,
+            subject,
+            &format!("{}&$count=true", filter_query(&expression)),
+        )
+        .await;
+        let expected: BTreeSet<String> = set(&expected);
+        assert_eq!(codes(&reply), expected, "{subject} {expression}");
+        assert_eq!(reply.body["count"], expected.len(), "{expression}");
+    }
+
+    // A unit outside reach, a unit that does not exist and a Record of
+    // another type answer alike.
+    let unknown = Uuid::new_v4().to_string();
+    let mut answers = Vec::new();
+    for unit in [&units.b, &unknown] {
+        let reply = list(
+            &mut router,
+            "alice",
+            &format!("{}&$count=true", filter_query(&within(unit))),
+        )
+        .await;
+        assert_eq!(codes(&reply), BTreeSet::new());
+        answers.push(reply.body);
+    }
+    assert_eq!(answers[0], answers[1]);
+
+    // A cursor keeps the filter it was issued under.
+    let first = list(
+        &mut router,
+        "carol",
+        &format!("{}&limit=2", filter_query(&within(&units.a))),
+    )
+    .await;
+    let mut seen = codes(&first);
+    let cursor = first.body["pageInfo"]["nextCursor"].as_str().unwrap();
+    let second = list(&mut router, "carol", &format!("cursor={cursor}")).await;
+    seen.extend(codes(&second));
+    assert_eq!(seen, set(&["A", "A1", "A1-closed"]));
+
+    // Only a filterable reference to a Record type with a hierarchy takes it.
+    for expression in [
+        format!("within(code,'{}')", units.a),
+        format!("within(title,'{}')", units.a),
+        "within(caseUnit,'not-a-unit')".to_owned(),
+        "within(caseUnit)".to_owned(),
+        format!("within(caseUnit,'{}') eq true", units.a),
+    ] {
+        let reply = list(&mut router, "carol", &filter_query(&expression)).await;
+        assert_eq!(
+            reply.status,
+            StatusCode::BAD_REQUEST,
+            "{expression}: {}",
+            reply.body
+        );
+    }
 
     fixture.finish().await;
 }

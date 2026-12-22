@@ -698,6 +698,8 @@ pub enum ReadFilterOperator {
     IsNotNull,
     StartsWith,
     Contains,
+    /// The reference names the given node of its hierarchy or one below it.
+    Within,
 }
 
 impl ReadFilterOperator {
@@ -711,6 +713,7 @@ impl ReadFilterOperator {
             Self::IsNotNull => CompiledQueryFilterOperator::IsNotNull,
             Self::StartsWith => CompiledQueryFilterOperator::Prefix,
             Self::Contains => CompiledQueryFilterOperator::Contains,
+            Self::Within => CompiledQueryFilterOperator::Within,
         }
     }
 }

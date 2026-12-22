@@ -2308,6 +2308,7 @@ pub enum CompiledQueryFilterOperator {
     IsNotNull,
     Prefix,
     Contains,
+    Within,
 }
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]

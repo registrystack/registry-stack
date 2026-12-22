@@ -246,6 +246,11 @@ pub(super) async fn probe_action_membership(
     let Some(key) = key else {
         return Ok(false);
     };
+    if boundary.is_within() {
+        let helper =
+            crate::membership::within_target_function_name(profile, &boundary.membership_entity);
+        return probe_within_keys(transaction, &helper, &[key]).await;
+    }
     probe(
         transaction,
         &crate::membership::target_function_name(profile, &boundary.membership_entity),

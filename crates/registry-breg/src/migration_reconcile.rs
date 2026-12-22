@@ -273,7 +273,6 @@ impl From<PostgresKernelError> for ReconcileError {
             | PostgresKernelError::MembershipInvalidValidityWindow { .. }
             | PostgresKernelError::HierarchyCycle { .. }
             | PostgresKernelError::HierarchyTooDeep { .. }
-            | PostgresKernelError::HierarchyMoveTooLarge { .. }
             | PostgresKernelError::FieldEncryptionBlindCollision { .. }
             | PostgresKernelError::FieldEncryptionRetainedProposalSnapshots { .. }
             | PostgresKernelError::BlindIndexReindexRowLimit { .. } => Self::InvalidInput,
@@ -333,7 +332,6 @@ impl From<MigrationError> for ReconcileError {
             | MigrationError::MembershipInvalidValidityWindow { .. }
             | MigrationError::HierarchyCycle { .. }
             | MigrationError::HierarchyTooDeep { .. }
-            | MigrationError::HierarchyMoveTooLarge { .. }
             | MigrationError::FieldEncryptionLookupCollision { .. }
             | MigrationError::FieldEncryptionRetainedProposalSnapshots { .. }
             | MigrationError::BlindIndexReindexRowLimit { .. }

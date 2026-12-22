@@ -520,8 +520,6 @@ pub enum PostgresKernelError {
     HierarchyCycle { entity_id: String },
     #[error("existing rows of hierarchy `{entity_id}` exceed maximum depth")]
     HierarchyTooDeep { entity_id: String },
-    #[error("existing rows of hierarchy `{entity_id}` exceed the closure row limit")]
-    HierarchyMoveTooLarge { entity_id: String },
     /// Authored record identifiers only; field values never cross this boundary.
     #[error("field-encryption backfill would collide blind indexes of existing records")]
     FieldEncryptionBlindCollision {

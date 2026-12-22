@@ -63,6 +63,7 @@ pub(crate) struct ActionClaimContext {
     task_grant: Option<crate::task_grant::TaskGrantBinding>,
     caller_issuer: Option<String>,
     acting_for: Option<PartyBinding>,
+    write_attribution: Option<crate::subject_access_log::WriteAttribution>,
 }
 
 impl ActionClaimContext {
@@ -84,9 +85,29 @@ impl ActionClaimContext {
             task_grant: None,
             caller_issuer: None,
             acting_for: None,
+            write_attribution: None,
         };
         context.validate()?;
         Ok(context)
+    }
+
+    pub(crate) fn with_write_attribution(
+        mut self,
+        attribution: Option<crate::subject_access_log::WriteAttribution>,
+    ) -> Self {
+        self.write_attribution = attribution;
+        self
+    }
+
+    pub(crate) fn bind_write_attribution(
+        &mut self,
+        attribution: crate::subject_access_log::WriteAttribution,
+    ) {
+        self.write_attribution = Some(attribution);
+    }
+
+    pub(crate) fn write_attribution(&self) -> Option<&crate::subject_access_log::WriteAttribution> {
+        self.write_attribution.as_ref()
     }
 
     pub(crate) fn with_acting_for(self, acting_for: Option<Uuid>) -> Self {

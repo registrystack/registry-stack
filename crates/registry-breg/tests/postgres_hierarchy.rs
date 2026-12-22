@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Real PostgreSQL tests for record hierarchies (`#3525` tree invariants).
+//! Real PostgreSQL tests for record hierarchies (tree invariants).
 //!
 //! Uses a non-place organisational-unit fixture (`org-unit`: ministry ->
 //! department -> unit) plus referencing `budget-item` (countable by
@@ -78,6 +78,8 @@ fn module_json(with_hierarchy: bool) -> Value {
         "mutationMode": "mutable",
         "tombstone": true,
         "classification": "internal",
+        "accessLog": {"subjectField": "name"},
+        "batch": {"maximumItems": 5, "maximumBytes": 65536},
         "fields": [
             {
                 "id": "name",
@@ -148,9 +150,63 @@ fn module_json(with_hierarchy: bool) -> Value {
                         "classification": "internal"
                     }
                 ]
+            },
+            "case-file": {
+                "primaryDataset": "org-dataset",
+                "route": "case-files",
+                "mutationMode": "mutable",
+                "classification": "internal",
+                "fields": [
+                    {
+                        "id": "status",
+                        "type": "string",
+                        "maximumLength": 64,
+                        "required": true,
+                        "classification": "internal"
+                    },
+                    {
+                        "id": "unit",
+                        "type": "reference",
+                        "target": "org-unit",
+                        "required": true,
+                        "classification": "internal"
+                    }
+                ],
+                "disclosureConditions": {
+                    "sealed": {
+                        "when": {"field": "status", "equals": "sealed"},
+                        "withhold": "record",
+                        "exemptProfiles": ["org-reader"]
+                    }
+                }
             }
         },
         "actions": {
+            "move-two-units": {
+                "execution": {"mode": "immediate"},
+                "inputs": [
+                    {"id": "first", "apiName": "first", "type": "reference", "target": "org-unit", "required": true, "classification": "internal"},
+                    {"id": "second", "apiName": "second", "type": "reference", "target": "org-unit", "required": true, "classification": "internal"},
+                    {"id": "parent-unit", "apiName": "parentUnit", "type": "reference", "target": "org-unit", "required": true, "classification": "internal"}
+                ],
+                "plan": {
+                    "type": "fixed",
+                    "effects": [
+                        {
+                            "id": "set-first",
+                            "target": {"fromInput": "first"},
+                            "operation": "patch",
+                            "set": {"parent-unit": {"fromInput": "parent-unit"}}
+                        },
+                        {
+                            "id": "set-second",
+                            "target": {"fromInput": "second"},
+                            "operation": "patch",
+                            "set": {"parent-unit": {"fromInput": "parent-unit"}}
+                        }
+                    ]
+                }
+            },
             "move-org-unit": {
                 "execution": {"mode": "immediate"},
                 "inputs": [
@@ -235,7 +291,7 @@ fn project_json(digest: &str) -> Value {
                     "records": [
                         {
                             "recordType": "org-unit",
-                            "operations": ["get", "list", "create", "patch", "tombstone"],
+                            "operations": ["get", "list", "create", "patch", "tombstone", "batch"],
                             "rowBoundaries": "unrestricted",
                             "readableFields": ["name", "parent-unit"],
                             "writableFields": ["name", "parent-unit"],
@@ -248,9 +304,31 @@ fn project_json(digest: &str) -> Value {
                             "readableFields": ["label", "unit"],
                             "writableFields": ["label", "unit"],
                             "allowCount": true
+                        },
+                        {
+                            "recordType": "audit-note",
+                            "operations": ["get", "list"],
+                            "rowBoundaries": [{"field": "note", "claim": "sub", "operator": "equals"}],
+                            "readableFields": ["note", "unit"],
+                            "allowCount": true
+                        },
+                        {
+                            "recordType": "case-file",
+                            "operations": ["get", "list"],
+                            "rowBoundaries": "unrestricted",
+                            "readableFields": ["status", "unit"],
+                            "allowCount": true
                         }
                     ],
                     "actions": [
+                        {
+                            "action": "move-two-units",
+                            "operations": ["invoke"],
+                            "targets": [
+                                {"recordType": "org-unit", "rowBoundaries": "unrestricted"}
+                            ],
+                            "results": ["set-first"]
+                        },
                         {
                             "action": "move-org-unit",
                             "operations": ["invoke"],
@@ -983,6 +1061,32 @@ async fn concurrent_writes_cannot_create_cycle_or_exceed_depth() {
         .get(0);
     assert!(max_depth <= MAX_HIERARCHY_DEPTH, "max_depth={max_depth}");
 
+    // Only the tree triggers place a node below another one.
+    let (runtime, connection) = fixture
+        .database
+        .runtime_raw_config()
+        .connect(tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    let connection = tokio::spawn(connection);
+    for statement in [
+        format!(
+            "INSERT INTO registry_derived.\"{closure}\" (ancestor, descendant, depth)
+             VALUES (gen_random_uuid(), gen_random_uuid(), 1)"
+        ),
+        format!("UPDATE registry_derived.\"{closure}\" SET depth = 0"),
+        format!("DELETE FROM registry_derived.\"{closure}\""),
+        format!("TRUNCATE registry_derived.\"{closure}\""),
+    ] {
+        let refused = runtime
+            .batch_execute(&statement)
+            .await
+            .expect_err("the runtime role cannot write the closure");
+        assert_eq!(refused.code().map(|code| code.code()), Some("42501"));
+    }
+    drop(runtime);
+    connection.abort();
+
     fixture.database.cleanup().await;
 }
 
@@ -1086,7 +1190,7 @@ async fn move_summary_filters_response_counts_audits_all_and_tombstone_keeps_clo
         assert_eq!(r.status, StatusCode::CREATED, "{}", r.body);
     }
 
-    // Seed 3 audit-notes (NOT readable/countable by org-admin) directly as admin.
+    // Seed 3 audit-notes outside org-admin's row boundary directly as admin.
     let note_col = &audit_entity.fields["note"].physical_name;
     let unit_col = &audit_entity.fields["unit"].physical_name;
     fixture
@@ -1104,6 +1208,40 @@ async fn move_summary_filters_response_counts_audits_all_and_tombstone_keeps_clo
         .await
         .unwrap();
 
+    // Seed 2 open case files and 1 sealed one, which org-admin cannot read.
+    let case_entity = &fixture.registry.entities()["case-file"];
+    let status_col = &case_entity.fields["status"].physical_name;
+    let case_unit_col = &case_entity.fields["unit"].physical_name;
+    fixture
+        .database
+        .admin
+        .execute(
+            &format!(
+                "INSERT INTO registry_data.\"{}\" (record_id, active_package_revision, \"{status_col}\", \"{case_unit_col}\")
+                 SELECT md5('case-file-' || g)::uuid, 'test', CASE g WHEN 3 THEN 'sealed' ELSE 'open' END, $1
+                 FROM generate_series(1, 3) AS g",
+                case_entity.physical_table
+            ),
+            &[&unit_x_uuid],
+        )
+        .await
+        .unwrap();
+    let visible_files = send(
+        &mut router,
+        Method::GET,
+        "/v1/records/case-files",
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(
+        visible_files.status,
+        StatusCode::OK,
+        "{}",
+        visible_files.body
+    );
+    assert_eq!(visible_files.body["items"].as_array().unwrap().len(), 2);
+
     // Non-parent PATCH omits hierarchyMove.
     let rename = send(
         &mut router,
@@ -1116,7 +1254,7 @@ async fn move_summary_filters_response_counts_audits_all_and_tombstone_keeps_clo
     assert_eq!(rename.status, StatusCode::OK, "{}", rename.body);
     assert!(rename.body.get("hierarchyMove").is_none());
 
-    // Parent PATCH returns hierarchyMove with budget-item=2 and WITHOUT audit-note.
+    // Parent PATCH counts only the types whose every record org-admin reads.
     let moved = patch_parent(
         &mut router,
         &dept_a,
@@ -1125,12 +1263,22 @@ async fn move_summary_filters_response_counts_audits_all_and_tombstone_keeps_clo
     )
     .await;
     assert_eq!(moved.status, StatusCode::OK, "{}", moved.body);
+    assert_published(
+        &fixture,
+        "/v1/records/org-units/{record_id}",
+        "patch",
+        &moved.body,
+    );
     let hm = &moved.body["hierarchyMove"];
     assert_eq!(hm["movedNodes"], 2);
     assert_eq!(hm["records"]["budget-item"], 2);
     assert!(
         hm["records"].get("audit-note").is_none(),
-        "response must hide uncountable audit-note: {hm}"
+        "a row boundary hides some notes, so their count is not told: {hm}"
+    );
+    assert!(
+        hm["records"].get("case-file").is_none(),
+        "one file is sealed from the writer, so the count is not told: {hm}"
     );
     assert!(hm["closureRows"].as_u64().unwrap() > 0);
 
@@ -1147,6 +1295,11 @@ async fn move_summary_filters_response_counts_audits_all_and_tombstone_keeps_clo
     );
     assert_eq!(
         audited["record"]["hierarchyMove"]["records"]["audit-note"],
+        3
+    );
+
+    assert_eq!(
+        audited["record"]["hierarchyMove"]["records"]["case-file"],
         3
     );
 
@@ -1228,6 +1381,40 @@ async fn move_summary_filters_response_counts_audits_all_and_tombstone_keeps_clo
     assert!(action_move.body["hierarchyMove"]["records"]
         .get("audit-note")
         .is_none());
+
+    // Each write of the unit keeps the reason the writer gave, whether it was
+    // edited directly or moved by an Action.
+    let reasons: Vec<(String, String, String)> = fixture
+        .database
+        .admin
+        .query(
+            "SELECT operation_id, requester, access_reason
+             FROM registry_internal.registry_subject_access_log
+             WHERE entity_id = 'org-unit' AND record_id = $1::text::uuid AND access_kind = 'write'
+             ORDER BY accessed_at",
+            &[&dept_a],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| (row.get(0), row.get(1), row.get(2)))
+        .collect();
+    let written = |operation: &str| {
+        (
+            operation.to_owned(),
+            "org-admin-user".to_owned(),
+            "review".to_owned(),
+        )
+    };
+    assert_eq!(
+        reasons,
+        [
+            written("records.org-unit.create"),
+            written("records.org-unit.patch"),
+            written("records.org-unit.patch"),
+            written("actions.move-org-unit.invoke"),
+        ]
+    );
 
     // Tombstoning a node with active children (ministry) or referencing records (unit_x) fails.
     let ministry_get = send(
@@ -1478,6 +1665,361 @@ async fn successor_plan_reports_fill_size_refuses_cycles_and_apply_fills_closure
     database.cleanup().await;
 }
 
+/// The current ETag of an org unit.
+/// The published schema of one success answer, checked against the live body.
+fn assert_published(fixture: &client_http::ClientFixture, path: &str, method: &str, body: &Value) {
+    let document: Value = serde_json::from_slice(
+        &fixture.registry.artifacts().entries()["generated/openapi.json"].bytes,
+    )
+    .unwrap();
+    let content = &document["paths"][path][method]["responses"]["200"]["content"];
+    let schema = content
+        .as_object()
+        .and_then(|content| content.values().next())
+        .unwrap_or_else(|| panic!("{method} {path} publishes a success answer"))["schema"]
+        .clone();
+    let root = json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "allOf": [schema],
+        "components": document["components"]
+    });
+    let validator = jsonschema::JSONSchema::options()
+        .with_draft(jsonschema::Draft::Draft202012)
+        .compile(&root)
+        .expect("published schema compiles");
+    let errors = match validator.validate(body) {
+        Ok(()) => Vec::new(),
+        Err(errors) => errors.map(|error| error.to_string()).collect::<Vec<_>>(),
+    };
+    assert!(errors.is_empty(), "{method} {path}: {errors:?}\n{body}");
+}
+
+async fn unit_etag(router: &mut axum::Router, id: &str) -> String {
+    send(
+        router,
+        Method::GET,
+        &format!("/v1/records/org-units/{id}"),
+        None,
+        None,
+    )
+    .await
+    .etag
+    .expect("etag")
+}
+
+fn audited_moves(fixture: &client_http::ClientFixture) -> Vec<Value> {
+    fixture
+        .audit_capture
+        .entries()
+        .into_iter()
+        .filter_map(|entry| entry["record"].get("hierarchyMove").cloned())
+        .filter(|summary| !summary.is_null())
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn every_move_in_one_request_is_counted_and_audited() {
+    let (fixture, mut router) = start_fixture(4).await;
+    let (root, _) = create_unit(&mut router, "Root", None).await;
+    let (first, _) = create_unit(&mut router, "First", None).await;
+    let (second, _) = create_unit(&mut router, "Second", None).await;
+    for unit in [&first, &second] {
+        create_unit(&mut router, "Child", Some(unit)).await;
+    }
+    let (third, _) = create_unit(&mut router, "Third", None).await;
+    let budget = send(
+        &mut router,
+        Method::POST,
+        "/v1/records/budget-items",
+        None,
+        Some(json!({"data": {"label": "Budget", "unit": first}})),
+    )
+    .await;
+    assert_eq!(budget.status, StatusCode::CREATED, "{}", budget.body);
+
+    // One Action moves two units of two nodes each.
+    let conditions = send(
+        &mut router,
+        Method::POST,
+        "/v1/actions/move-two-units/target-conditions",
+        None,
+        Some(json!({"input": {"first": first, "second": second}})),
+    )
+    .await;
+    assert_eq!(conditions.status, StatusCode::OK, "{}", conditions.body);
+    let moved = send(
+        &mut router,
+        Method::POST,
+        "/v1/actions/move-two-units",
+        None,
+        Some(json!({
+            "input": {"first": first, "second": second, "parentUnit": root},
+            "preconditions": conditions.body["preconditions"]
+        })),
+    )
+    .await;
+    assert_eq!(moved.status, StatusCode::OK, "{}", moved.body);
+    assert_eq!(
+        moved.body["hierarchyMove"]["movedNodes"], 4,
+        "{}",
+        moved.body
+    );
+    assert_eq!(moved.body["hierarchyMove"]["records"]["budget-item"], 1);
+    assert_published(&fixture, "/v1/actions/move-two-units", "post", &moved.body);
+    let audited = audited_moves(&fixture);
+    assert_eq!(audited.len(), 1);
+    assert_eq!(audited[0]["movedNodes"], 4);
+    assert_eq!(audited[0]["records"]["budget-item"], 1);
+    // The entry names no unit. Its application reference finds the revisions
+    // that do.
+    let entry = fixture
+        .audit_capture
+        .entries()
+        .into_iter()
+        .find(|entry| entry["record"]["hierarchyMove"].is_object())
+        .expect("the audited move");
+    let application = entry["record"]["applicationReference"]
+        .as_str()
+        .expect("application reference");
+    let moved_units: BTreeSet<String> = fixture
+        .database
+        .admin
+        .query(
+            "SELECT record_id::text FROM registry_internal.registry_revisions
+             WHERE request_reference = $1 AND entity_id = 'org-unit'",
+            &[&application],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    assert_eq!(moved_units, BTreeSet::from([first.clone(), second.clone()]));
+
+    // One batch moves two units and renames a third.
+    let mut items = Vec::new();
+    for (unit, path, value) in [
+        (&first, "/data/parentUnit", Value::Null),
+        (&second, "/data/parentUnit", Value::Null),
+        (&third, "/data/name", json!("Third renamed")),
+    ] {
+        items.push(json!({
+            "operation": "patch",
+            "recordId": unit,
+            "ifMatch": unit_etag(&mut router, unit).await,
+            "patch": [{"op": "replace", "path": path, "value": value}]
+        }));
+    }
+    let batch = send(
+        &mut router,
+        Method::POST,
+        "/v1/records/org-units:batch",
+        None,
+        Some(json!({"items": items})),
+    )
+    .await;
+    assert_eq!(batch.status, StatusCode::OK, "{}", batch.body);
+    assert_published(&fixture, "/v1/records/org-units:batch", "post", &batch.body);
+    let results = batch.body["results"].as_array().unwrap();
+    assert_eq!(results[0]["hierarchyMove"]["movedNodes"], 2);
+    assert_eq!(results[0]["hierarchyMove"]["records"]["budget-item"], 1);
+    assert_eq!(results[1]["hierarchyMove"]["movedNodes"], 2);
+    assert_eq!(results[1]["hierarchyMove"]["records"]["budget-item"], 0);
+    assert!(results[2].get("hierarchyMove").is_none(), "{}", batch.body);
+    let audited = audited_moves(&fixture);
+    assert_eq!(audited.len(), 2);
+    assert_eq!(audited[1]["movedNodes"], 4);
+    assert_eq!(audited[1]["records"]["budget-item"], 1);
+
+    fixture.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn first_fill_of_a_large_tree_is_reported_by_plan_and_applied() {
+    const LEAVES: i64 = 9_000;
+    let base_reg = compile_org_registry(false);
+    let next_reg = compile_org_registry(true);
+    let base_fp = measure_fingerprint(&base_reg).await;
+    let next_fp = measure_fingerprint(&next_reg).await;
+    let (base_pkg, _base_dir) = build_package(false, None, &base_fp);
+    let (next_pkg, _next_dir) =
+        build_package(true, Some((&base_reg, base_pkg.package_digest())), &next_fp);
+    let database = TestDatabase::create(4).await;
+    let base_identity = apply_pkg(&database, &base_pkg, ApplyPrecondition::InitialActivation)
+        .await
+        .expect("base applies");
+
+    // A chain of twelve units with every other unit under the last of them.
+    let org_entity = &base_reg.entities()["org-unit"];
+    let table = &org_entity.physical_table;
+    let name_col = &org_entity.fields["name"].physical_name;
+    let parent_col = &org_entity.fields["parent-unit"].physical_name;
+    let depth = i64::from(MAX_HIERARCHY_DEPTH);
+    let chain = depth;
+    database
+        .admin
+        .execute(
+            &format!(
+                "INSERT INTO registry_data.\"{table}\" (record_id, active_package_revision, \"{name_col}\", \"{parent_col}\")
+                 SELECT md5('unit-' || g)::uuid, 'v1', 'unit-' || g,
+                        CASE WHEN g = 1 THEN NULL ELSE md5('unit-' || least(g - 1, $1::bigint))::uuid END
+                 FROM generate_series(1::bigint, $1::bigint + $2::bigint) AS g"
+            ),
+            &[&chain, &LEAVES],
+        )
+        .await
+        .unwrap();
+    let expected = chain * (chain + 1) / 2 + LEAVES * (chain + 1);
+    assert!(expected > MAX_CLOSURE_REWRITE_ROWS, "{expected}");
+
+    let successor = ApplyPrecondition::Successor {
+        current: &base_identity,
+    };
+    let plan = plan_pkg(&database, &next_pkg, successor)
+        .await
+        .expect("plan accepts a first fill of any size");
+    assert_eq!(
+        i64::try_from(plan.hierarchy_fills[0].closure_rows).unwrap(),
+        expected
+    );
+    apply_pkg(
+        &database,
+        &next_pkg,
+        ApplyPrecondition::Successor {
+            current: &base_identity,
+        },
+    )
+    .await
+    .expect("apply fills the tree");
+    let filled: i64 = database
+        .admin
+        .query_one(
+            &format!(
+                "SELECT COUNT(*)::bigint FROM registry_derived.\"{}\"",
+                closure_table_name("org-unit")
+            ),
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(filled, expected);
+    database.cleanup().await;
+}
+
+/// The org module with a Proposal that moves a unit, and `org-admin` as its
+/// requester and its applier.
+fn proposed_move_registry() -> CompiledRegistry {
+    let action = json!({
+        "execution": {"mode": "proposal", "proposal": {
+            "review": {"type": "none"},
+            "application": {"mode": "manual"},
+            "retention": {"mode": "retain"}
+        }},
+        "inputs": [
+            {"id": "target", "apiName": "target", "type": "reference", "target": "org-unit", "required": true, "classification": "internal"},
+            {"id": "parent-unit", "apiName": "parentUnit", "type": "reference", "target": "org-unit", "required": true, "classification": "internal"}
+        ],
+        "plan": {
+            "type": "fixed",
+            "effects": [{
+                "id": "set-parent",
+                "target": {"fromInput": "target"},
+                "operation": "patch",
+                "set": {"parent-unit": {"fromInput": "parent-unit"}}
+            }]
+        }
+    });
+    compile_org(&module_json(true), &|project| {
+        project["actions"]["propose-unit-move"] = action.clone();
+        let permissions = &mut project["accessProfiles"]["org-admin"]["permissions"];
+        let targets = json!([{"recordType": "org-unit", "rowBoundaries": "unrestricted"}]);
+        permissions["actions"].as_array_mut().unwrap().push(json!({
+            "action": "propose-unit-move", "operations": ["start"], "targets": targets
+        }));
+        permissions["proposals"] = json!([{
+            "action": "propose-unit-move",
+            "operations": ["get", "submit", "apply"],
+            "targets": targets
+        }]);
+    })
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_move_applied_from_a_proposal_keeps_the_access_reason() {
+    let fixture = client_http::ClientFixture::start_with_pool(
+        proposed_move_registry(),
+        admin_claims(),
+        4,
+        |m| m,
+    )
+    .await;
+    let mut router = registry_breg::api::router(fixture.service());
+    let (root, _) = create_unit(&mut router, "Root", None).await;
+    let (unit, _) = create_unit(&mut router, "Unit", None).await;
+    let started = send(
+        &mut router,
+        Method::POST,
+        "/v1/actions/propose-unit-move/proposals",
+        None,
+        Some(json!({"input": {"target": unit, "parentUnit": root}})),
+    )
+    .await;
+    assert_eq!(started.status, StatusCode::CREATED, "{}", started.body);
+    let proposal = format!(
+        "/v1/proposals/{}",
+        started.body["id"].as_str().expect("proposal id")
+    );
+    let submitted = send(
+        &mut router,
+        Method::POST,
+        &format!("{proposal}/submit"),
+        started.etag.as_deref(),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(submitted.status, StatusCode::OK, "{}", submitted.body);
+    let read = send(&mut router, Method::GET, &proposal, None, None).await;
+    let applied = send(
+        &mut router,
+        Method::POST,
+        &format!("{proposal}/apply"),
+        read.etag.as_deref(),
+        Some(json!({
+            "submissionVersion": submitted.body["submissionVersion"],
+            "effectDigest": submitted.body["effectDigest"]
+        })),
+    )
+    .await;
+    assert_eq!(applied.status, StatusCode::OK, "{}", applied.body);
+    assert_eq!(
+        applied.body["hierarchyMove"]["movedNodes"], 1,
+        "{}",
+        applied.body
+    );
+
+    let entries: Vec<(String, String)> = fixture
+        .database
+        .admin
+        .query(
+            "SELECT requester, access_reason
+             FROM registry_internal.registry_subject_access_log
+             WHERE entity_id = 'org-unit' AND record_id = $1::text::uuid AND access_kind = 'write'
+               AND operation_id = 'proposals.propose-unit-move.apply'",
+            &[&unit],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| (row.get(0), row.get(1)))
+        .collect();
+    assert_eq!(
+        entries,
+        [("org-admin-user".to_owned(), "review".to_owned())]
+    );
+    fixture.finish().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn one_package_adds_the_parent_field_and_the_hierarchy_to_existing_records() {
     // Neither package moves units, so both leave the move Actions out.
@@ -1568,5 +2110,176 @@ async fn one_package_adds_the_parent_field_and_the_hierarchy_to_existing_records
         .unwrap()
         .get(0);
     assert_eq!(filled, 3);
+    database.cleanup().await;
+}
+
+/// The org module and project with a record type that names two units, and two
+/// profiles that patch it inside the units they are assigned. The boundary of
+/// `sender` always covers both units, that of `receiver` as `receiver_fields`
+/// says.
+fn transfer_sources(receiver_fields: Value) -> (Value, impl Fn(&mut Value)) {
+    let mut module = module_json(true);
+    module["recordTypes"]["unit-assignment"] = json!({
+        "primaryDataset": "org-dataset",
+        "route": "unit-assignments",
+        "mutationMode": "mutable",
+        "classification": "internal",
+        "membership": {
+            "key": "unit",
+            "principal": "subject",
+            "active": "active",
+            "profiles": ["sender", "receiver"]
+        },
+        "fields": [
+            {"id": "unit", "type": "reference", "target": "org-unit", "required": true, "classification": "internal"},
+            {"id": "subject", "type": "string", "maximumLength": 64, "required": true, "classification": "internal"},
+            {"id": "active", "type": "boolean", "required": true, "classification": "internal"}
+        ]
+    });
+    module["recordTypes"]["transfer"] = json!({
+        "primaryDataset": "org-dataset",
+        "route": "transfers",
+        "mutationMode": "mutable",
+        "classification": "internal",
+        "fields": [
+            {"id": "from-unit", "type": "reference", "target": "org-unit", "required": true, "classification": "internal"},
+            {"id": "to-unit", "type": "reference", "target": "org-unit", "required": true, "classification": "internal"}
+        ]
+    });
+    let edit = move |project: &mut Value| {
+        for (profile, fields) in [
+            ("sender", json!(["from-unit", "to-unit"])),
+            ("receiver", receiver_fields.clone()),
+        ] {
+            project["accessProfiles"][profile] = json!({
+                "requiredScopes": [format!("transfer:{profile}")],
+                "principalClaim": "sub",
+                "permissions": {
+                    "records": [
+                        {
+                            "recordType": "org-unit",
+                            "operations": ["reference"],
+                            "rowBoundaries": "unrestricted"
+                        },
+                        {
+                            "recordType": "transfer",
+                            "operations": ["get", "patch"],
+                            "rowBoundaries": [
+                                {"within": "org-unit", "fields": fields, "membership": "unit-assignment"}
+                            ],
+                            "readableFields": ["from-unit", "to-unit"],
+                            "writableFields": ["from-unit", "to-unit"]
+                        }
+                    ]
+                }
+            });
+        }
+    };
+    (module, edit)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_later_package_that_changes_a_grant_replaces_the_row_trigger() {
+    let (module, base_edit) = transfer_sources(json!(["from-unit"]));
+    let (_, next_edit) = transfer_sources(json!(["from-unit", "to-unit"]));
+    let base_reg = compile_org(&module, &base_edit);
+    let next_reg = compile_org(&module, &next_edit);
+    let base_fp = measure_fingerprint(&base_reg).await;
+    let next_fp = measure_fingerprint(&next_reg).await;
+    let (base_pkg, _base_dir) = build_org_package(&module, &base_edit, None, &base_fp);
+    let (next_pkg, _next_dir) = build_org_package(
+        &module,
+        &next_edit,
+        Some((&base_reg, base_pkg.package_digest())),
+        &next_fp,
+    );
+    let mut database = TestDatabase::create(4).await;
+    let current = apply_pkg(&database, &base_pkg, ApplyPrecondition::InitialActivation)
+        .await
+        .expect("base applies");
+
+    let (own, other) = (Uuid::new_v4(), Uuid::new_v4());
+    let transfer = Uuid::new_v4();
+    let entities = base_reg.entities();
+    let column =
+        |entity: &str, field: &str| entities[entity].fields[field].physical_name.to_string();
+    let transfer_table = entities["transfer"].physical_table.to_string();
+    for (entity, columns, values) in [
+        (
+            "org-unit",
+            vec!["name"],
+            format!("('{own}', 'v1', 'Own'), ('{other}', 'v1', 'Other')"),
+        ),
+        (
+            "unit-assignment",
+            vec!["unit", "subject", "active"],
+            format!("('{}', 'v1', '{own}', 'rosa', true)", Uuid::new_v4()),
+        ),
+        (
+            "transfer",
+            vec!["from-unit", "to-unit"],
+            format!("('{transfer}', 'v1', '{own}', '{own}')"),
+        ),
+    ] {
+        let columns = columns
+            .iter()
+            .map(|field| format!(", \"{}\"", column(entity, field)))
+            .collect::<String>();
+        database
+            .admin
+            .batch_execute(&format!(
+                "INSERT INTO registry_data.\"{}\" (record_id, active_package_revision{columns}) VALUES {values}",
+                entities[entity].physical_table
+            ))
+            .await
+            .unwrap();
+    }
+
+    // Send the transfer to a unit the caller does not hold, past the service.
+    // The admin connection owns the tables, so only the trigger can answer.
+    let update = format!(
+        "UPDATE registry_data.\"{transfer_table}\" SET \"{}\" = '{other}' WHERE record_id = '{transfer}'",
+        column("transfer", "to-unit")
+    );
+    let send_away = async |database: &mut TestDatabase, profile: &str| {
+        let transaction = database.admin.transaction().await.unwrap();
+        transaction
+            .execute(
+                "SELECT set_config('registry.principal', 'rosa', true),
+                        set_config('registry.access_profile', $1, true)",
+                &[&profile],
+            )
+            .await
+            .unwrap();
+        let result = transaction.execute(&update, &[]).await;
+        transaction.rollback().await.unwrap();
+        result.map_err(|error| {
+            error
+                .as_db_error()
+                .map(|error| error.code().code().to_owned())
+        })
+    };
+    let refused = Err(Some("42501".to_owned()));
+    assert_eq!(send_away(&mut database, "sender").await, refused);
+    assert_eq!(
+        send_away(&mut database, "receiver").await,
+        Ok(1),
+        "the first package does not bound the receiving unit"
+    );
+
+    apply_pkg(
+        &database,
+        &next_pkg,
+        ApplyPrecondition::Successor { current: &current },
+    )
+    .await
+    .expect("the changed grant applies");
+    for profile in ["sender", "receiver"] {
+        assert_eq!(
+            send_away(&mut database, profile).await,
+            refused,
+            "{profile}"
+        );
+    }
     database.cleanup().await;
 }

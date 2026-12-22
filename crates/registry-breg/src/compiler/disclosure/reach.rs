@@ -138,7 +138,7 @@ pub(super) fn validate_boundaries(
             if profile
                 .membership_boundaries
                 .iter()
-                .any(|boundary| boundary.field() == field)
+                .any(|boundary| boundary.target_fields().contains(&field.as_str()))
             {
                 refuse(
                     errors,
@@ -861,7 +861,7 @@ fn describe_row_boundaries(grant: &crate::contract::AccessProfileSource) -> Stri
         .chain(grant.membership_boundaries.iter().map(|boundary| {
             format!(
                 "`{}` requires membership through `{}`",
-                boundary.field(),
+                boundary.target_fields().join("` or `"),
                 boundary.record_type()
             )
         }))

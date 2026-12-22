@@ -134,7 +134,7 @@ pub(super) fn target_policies(
 /// holds a subject entry each of its party entries gets its own policies,
 /// matched against the party the runtime admitted. Every other grant keeps
 /// its unqualified policies and names.
-fn party_qualifier(
+pub(crate) fn party_qualifier(
     grant: &crate::model::CompiledProposalPermission,
     permissions: &[crate::model::CompiledProposalPermission],
 ) -> Option<&'static str> {

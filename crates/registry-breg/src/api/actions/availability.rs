@@ -1950,8 +1950,9 @@ pub(in crate::api) async fn observe_target(
         .chain(
             memberships
                 .iter()
-                .filter(|boundary| boundary.field != entity.canonical_id.id)
-                .map(|boundary| boundary.field.clone()),
+                .flat_map(crate::model::CompiledMembershipBoundary::target_fields)
+                .filter(|field| *field != entity.canonical_id.id)
+                .map(str::to_owned),
         )
         .collect::<BTreeSet<_>>();
     let Some(route) = service
@@ -2045,8 +2046,9 @@ pub(in crate::api) async fn observe_target(
         .chain(
             memberships
                 .iter()
-                .filter(|boundary| boundary.field != entity.canonical_id.id)
-                .map(|boundary| boundary.field.clone()),
+                .flat_map(crate::model::CompiledMembershipBoundary::target_fields)
+                .filter(|field| *field != entity.canonical_id.id)
+                .map(str::to_owned),
         )
         .collect::<BTreeSet<_>>();
     let mut current = Map::new();

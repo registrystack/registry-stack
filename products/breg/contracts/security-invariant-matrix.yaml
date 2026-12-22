@@ -554,3 +554,51 @@ invariants:
     negativeId: BREG-NEG-323
     negativeTest: {path: crates/registry-breg/tests/postgres_proposal_guard_failure.rs, name: proposal_apply_refuses_retired_or_missing_evaluation_contract}
   - {id: BREG-SEC-326, state: enforced, targetWave: W5, threat: "The answer to a direct write that needs a Proposal names an Action the caller cannot see, or tells an existing Record from a missing, stale or out-of-boundary one.", enforcementPoint: "the mutation policy check in apply_current_row, before any check of the Record the write names, and the caller-specific Action discovery behind the Registry metadata", refusal: "Refuse with mutation.proposal-required only after the write grant is admitted, answer that write identically whatever the state of the Record it names, and list only Proposal Actions the caller may start, under any of their profiles. Accepted metadata disclosure: a listed Action performs the refused operation on this Record type even when resultEffects omits that effect, because the caller holds the write grant and the compiler requires every start grant to cover each Record type its Action changes.", negativeId: BREG-NEG-326, negativeTest: {path: crates/registry-breg/tests/postgres_proposal_security.rs, name: a_governed_direct_write_refusal_does_not_reveal_whether_the_record_exists}}
+  - id: BREG-SEC-330
+    state: enforced
+    targetWave: W5
+    threat: "A caller assigned to one hierarchy node reads a Record filed outside that node and the nodes below it, or learns that it exists."
+    enforcementPoint: "Row policies call the grant's reach function, which reads the caller's current membership rows and the closure table under the caller's own policies. Service reads of history and revisions apply the same reach, and the statistics boundary digest names each reach source."
+    refusal: "Omit the Record from lists, counts, and live statistics, and answer a direct read as for a missing Record. A list filter over an unknown node answers an ordinary empty page."
+    negativeId: BREG-NEG-330
+    negativeTest: {path: crates/registry-breg/tests/postgres_within.rs, name: within_bounds_every_read_path_and_hides_like_a_missing_record}
+  - id: BREG-SEC-331
+    state: enforced
+    targetWave: W5
+    threat: "A write changes one listed hierarchy field to or from a node outside the caller's reach while another listed field, or a wider direct grant of the same profile, admits the write, through a direct edit, an immediate Action, a Proposal, or a statement the service did not check."
+    enforcementPoint: "The generated within BEFORE UPDATE trigger tests every changed listed field before and after under the profile that authorised the write, in PostgreSQL. The mutation path makes the same test first for Actions and Proposals."
+    refusal: "Refuse the write with SQLSTATE 42501 and change nothing."
+    negativeId: BREG-NEG-331
+    negativeTest: {path: crates/registry-breg/tests/postgres_within.rs, name: database_alone_refuses_a_changed_field_outside_reach_for_every_write_path}
+  - id: BREG-SEC-332
+    state: enforced
+    targetWave: W5
+    threat: "Concurrent tree writes form a cycle or a chain that is too deep, or a caller forges closure rows, so reach covers nodes the tree does not place below the caller."
+    enforcementPoint: "Statement triggers on the hierarchy Record type take one advisory lock, refuse any isolation other than READ COMMITTED, check cycles and depth, and are the only writers of the closure table. The runtime role holds SELECT only."
+    refusal: "Refuse with 409 hierarchy.cycle or 409 hierarchy.too-deep and leave the tree and its closure unchanged."
+    negativeId: BREG-NEG-332
+    negativeTest: {path: crates/registry-breg/tests/postgres_hierarchy.rs, name: concurrent_writes_cannot_create_cycle_or_exceed_depth}
+  - id: BREG-SEC-333
+    state: enforced
+    targetWave: W5
+    threat: "An assignment to a hierarchy node alone grants a role, because a profile listed on the membership source requires no scope."
+    enforcementPoint: "membership.rs validate_within_source_profiles at compile time."
+    refusal: "Refuse the project with breg.access.within-source-profile-scopeless."
+    negativeId: BREG-NEG-333
+    negativeTest: {path: crates/registry-breg/tests/postgres_within.rs, name: every_profile_on_a_source_that_anchors_within_requires_a_scope}
+  - id: BREG-SEC-334
+    state: enforced
+    targetWave: W5
+    threat: "A caller moves a Record out of, or into, a hierarchy node they do not hold through a Proposal."
+    enforcementPoint: "The compiler refuses automatic application of a plan that changes a within field. Manual Apply tests the old and the new node against the applying caller's reach."
+    refusal: "Refuse the project at compile time, or refuse Apply without changing the Record."
+    negativeId: BREG-NEG-334
+    negativeTest: {path: crates/registry-breg/tests/postgres_within.rs, name: manual_apply_move_proposal_requires_applier_above_both_ends}
+  - id: BREG-SEC-335
+    state: enforced
+    targetWave: W5
+    threat: "The answer to a hierarchy move counts Records the caller may not count."
+    enforcementPoint: "hierarchy.rs counts_every_record admits a Record type to the answer only for an unfiltered, unbounded allowCount list grant that no disclosure condition narrows. The audit entry keeps every count."
+    refusal: "Omit the Record type from hierarchyMove.records."
+    negativeId: BREG-NEG-335
+    negativeTest: {path: crates/registry-breg/tests/postgres_hierarchy.rs, name: move_summary_filters_response_counts_audits_all_and_tombstone_keeps_closure}

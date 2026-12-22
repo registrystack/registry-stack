@@ -9,6 +9,7 @@ use tokio_postgres::GenericClient;
 #[cfg(feature = "runtime")]
 use uuid::Uuid;
 
+use crate::contract::Operation;
 use crate::generated_ddl::{quote_identifier, quote_literal};
 use crate::model::CompiledEntity;
 use crate::physical_names::hex_prefix;
@@ -16,7 +17,8 @@ use crate::physical_names::hex_prefix;
 /// Maximum permitted ancestor-to-descendant edge depth in any hierarchy tree.
 pub const MAX_HIERARCHY_DEPTH: i16 = 12;
 
-/// Maximum closure rows a single tree write or initial fill may rewrite.
+/// Maximum closure rows one tree write may rewrite. Activating a hierarchy
+/// over existing rows is not bound by it: a plan reports the size of that fill.
 pub const MAX_CLOSURE_REWRITE_ROWS: i64 = 100_000;
 
 /// Transaction-local setting storing the closure rows rewritten by the most
@@ -141,6 +143,31 @@ pub fn referenced_hierarchy_entities(
         }
     }
     ids.into_iter().collect()
+}
+
+/// Whether an Action's plan can change the parent of a node of `entity`. A
+/// handler decides its plan at runtime, so its Patch ceiling counts.
+pub(crate) fn action_changes_parent(
+    action: &crate::model::CompiledAction,
+    entity: &CompiledEntity,
+) -> bool {
+    let Some(hierarchy) = entity.hierarchy.as_ref() else {
+        return false;
+    };
+    if action.handler.is_some() {
+        return action
+            .target_uses
+            .iter()
+            .any(|target| target.entity_id == entity.id && target.operation == Operation::Patch);
+    }
+    action.effects.iter().any(|effect| {
+        effect.target.entity_id == entity.id
+            && effect.operation == Operation::Patch
+            && effect.mutations.iter().any(|mutation| match mutation {
+                crate::model::CompiledPlanMutation::Set { field, .. }
+                | crate::model::CompiledPlanMutation::Clear { field } => *field == hierarchy.parent,
+            })
+    })
 }
 
 /// Returns the physical column names on `ref_entity` referencing `hierarchy_entity_id`.
@@ -544,8 +571,8 @@ pub fn update_trigger_sql(entity: &CompiledEntity) -> String {
 }
 
 /// Read-only check SQL verifying an existing table's parent links contain no
-/// cycles, stay within `MAX_HIERARCHY_DEPTH`, and produce at most
-/// `MAX_CLOSURE_REWRITE_ROWS` closure rows. Returns `(has_cycle, max_depth, edge_count)`.
+/// cycles and stay within `MAX_HIERARCHY_DEPTH`. Returns
+/// `(has_cycle, max_depth, closure_rows)`.
 #[must_use]
 pub fn check_existing_hierarchy_sql(entity: &CompiledEntity, parent_col: &str) -> String {
     let table = quote_identifier(&entity.physical_table);
@@ -568,7 +595,7 @@ pub fn check_existing_hierarchy_sql(entity: &CompiledEntity, parent_col: &str) -
 }
 
 /// SQL populating the closure table of a hierarchy entity from existing rows,
-/// raising mapped constraint errors for cycles, depth, or size limits.
+/// raising mapped constraint errors for cycles or depth.
 #[must_use]
 pub fn fill_closure_sql(entity: &CompiledEntity, parent_col: &str) -> String {
     let table = quote_identifier(&entity.physical_table);
@@ -589,6 +616,28 @@ pub fn fill_closure_sql(entity: &CompiledEntity, parent_col: &str) -> String {
          FROM walk
          WHERE NOT is_cycle"
     )
+}
+
+/// The `within` test of a caller's list filter: whether a reference names the
+/// node bound at `parameter`, or a node below it, in the tree as it is now.
+///
+/// The subtree is read once, before the rows, so an index on the reference
+/// serves the filter. An unknown node has no subtree and matches nothing.
+/// `None` when the field is not a reference.
+#[cfg(feature = "runtime")]
+pub(crate) fn within_filter_sql(
+    field_type: &crate::contract::FieldTypeSource,
+    field_sql: &str,
+    parameter: usize,
+) -> Option<String> {
+    let crate::contract::FieldTypeSource::Reference { target, .. } = field_type else {
+        return None;
+    };
+    let closure = quote_identifier(&closure_table_name(target));
+    Some(format!(
+        "{field_sql} = ANY (ARRAY(SELECT node.descendant FROM registry_derived.{closure} AS node \
+         WHERE node.ancestor = ${parameter}::text::uuid))"
+    ))
 }
 
 /// SQL reading the number of nodes in a moved node's subtree (including itself).
@@ -712,6 +761,60 @@ pub struct HierarchyMoveSummary {
     pub records: std::collections::BTreeMap<String, u64>,
 }
 
+impl HierarchyMoveSummary {
+    fn add(&mut self, other: Self) {
+        self.moved_nodes = self.moved_nodes.saturating_add(other.moved_nodes);
+        self.closure_rows = self.closure_rows.saturating_add(other.closure_rows);
+        for (record_type, count) in other.records {
+            let total = self.records.entry(record_type).or_default();
+            *total = total.saturating_add(count);
+        }
+    }
+}
+
+/// The moves one request made, summed. A node moved twice counts twice.
+#[cfg(feature = "runtime")]
+#[derive(Default)]
+pub(crate) struct HierarchyMoves {
+    /// Every count, for the audit entry.
+    pub(crate) audited: Option<HierarchyMoveSummary>,
+    /// The counts the caller's own profile may see, for the response.
+    pub(crate) visible: Option<HierarchyMoveSummary>,
+}
+
+#[cfg(feature = "runtime")]
+impl HierarchyMoves {
+    /// Measure the move the last statement made, add it to the totals and
+    /// return the part of it the caller may see.
+    pub(crate) async fn measure(
+        &mut self,
+        client: &impl GenericClient,
+        hierarchy_entity_id: &str,
+        ref_entities: &[(String, std::collections::BTreeSet<String>)],
+        moved_record_id: Uuid,
+        profile_id: &str,
+    ) -> Result<HierarchyMoveSummary, tokio_postgres::Error> {
+        let ref_ids = ref_entities
+            .iter()
+            .map(|(id, _)| id.clone())
+            .collect::<Vec<_>>();
+        let summary =
+            measure_hierarchy_move_by_refs(client, hierarchy_entity_id, &ref_ids, moved_record_id)
+                .await?;
+        let visible = filter_move_summary(&summary, ref_entities, profile_id);
+        for (total, part) in [
+            (&mut self.audited, summary),
+            (&mut self.visible, visible.clone()),
+        ] {
+            match total {
+                Some(total) => total.add(part),
+                None => *total = Some(part),
+            }
+        }
+        Ok(visible)
+    }
+}
+
 /// Returns `true` when `entity` declares a hierarchy and its `parent` field
 /// changed between `before` and `after` (treating absent and `null` as equal).
 #[must_use]
@@ -733,7 +836,12 @@ pub fn parent_changed(
 }
 
 /// Collects each referencing Record type (excluding self) together with the
-/// access profiles that hold `allow_count` on that Record type.
+/// access profiles that may learn how many of its records a move touched.
+///
+/// The count covers every record under the moved node, so only a profile whose
+/// own list grant counts every record of the type may see it. A profile whose
+/// rows are bounded, or that a condition can withhold a record from, would
+/// learn how many records exist beyond the ones it reads.
 #[must_use]
 pub fn collect_move_ref_entities(
     entities: &std::collections::BTreeMap<String, CompiledEntity>,
@@ -749,7 +857,7 @@ pub fn collect_move_ref_entities(
             let count_profiles = entity
                 .access_profiles
                 .iter()
-                .filter(|(_, profile)| profile.allow_count)
+                .filter(|(id, profile)| counts_every_record(entity, id, profile))
                 .map(|(id, _)| id.clone())
                 .collect();
             (entity.id.clone(), count_profiles)
@@ -757,8 +865,26 @@ pub fn collect_move_ref_entities(
         .collect()
 }
 
+fn counts_every_record(
+    entity: &CompiledEntity,
+    profile_id: &str,
+    profile: &crate::contract::AccessProfileSource,
+) -> bool {
+    profile.allow_count
+        && profile
+            .operations
+            .contains(&crate::contract::Operation::List)
+        && profile.required_filters.is_empty()
+        && profile.row_boundaries.is_empty()
+        && crate::membership::row_probes(entity, profile_id).is_empty()
+        && !crate::disclosure::plan(entity, profile_id)
+            .conditions()
+            .iter()
+            .any(|condition| matches!(condition.withhold, crate::model::DisclosureWithhold::Record))
+}
+
 /// Filters `summary.records` for a writer's HTTP response to only referencing
-/// Record types where `profile_id` holds `allow_count`.
+/// Record types whose every record `profile_id` may count.
 #[must_use]
 pub fn filter_move_summary(
     summary: &HierarchyMoveSummary,
@@ -786,7 +912,7 @@ pub fn filter_move_summary(
 /// Computes `moved_nodes`, `closure_rows`, and active record counts across all
 /// Record types referencing `hierarchy_entity`.
 #[cfg(feature = "runtime")]
-pub(crate) async fn measure_hierarchy_move_by_refs(
+async fn measure_hierarchy_move_by_refs(
     client: &impl GenericClient,
     hierarchy_entity_id: &str,
     ref_entity_ids: &[String],
@@ -815,27 +941,6 @@ pub(crate) async fn measure_hierarchy_move_by_refs(
         closure_rows,
         records,
     })
-}
-
-/// Computes `moved_nodes`, `closure_rows`, and active record counts across all
-/// Record types referencing `hierarchy_entity`. Returns `(moved_nodes, closure_rows, all_counts)`.
-#[cfg(feature = "runtime")]
-#[allow(dead_code)]
-pub(crate) async fn measure_hierarchy_move(
-    client: &impl GenericClient,
-    registry_entities: &std::collections::BTreeMap<String, CompiledEntity>,
-    hierarchy_entity: &CompiledEntity,
-    moved_record_id: Uuid,
-) -> Result<HierarchyMoveSummary, tokio_postgres::Error> {
-    let ref_ids: Vec<String> = registry_entities
-        .values()
-        .filter(|entity| {
-            entity.id != hierarchy_entity.id
-                && !referencing_columns(entity, &hierarchy_entity.id).is_empty()
-        })
-        .map(|entity| entity.id.clone())
-        .collect();
-    measure_hierarchy_move_by_refs(client, &hierarchy_entity.id, &ref_ids, moved_record_id).await
 }
 
 #[cfg(test)]
