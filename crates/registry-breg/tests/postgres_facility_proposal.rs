@@ -492,7 +492,12 @@ async fn assert_frozen_plan(
     );
     assert_eq!(snapshot.inputs()["address-line"], "3 Civic Road");
     assert_eq!(
-        snapshot.application_preconditions().unwrap().contract.len(),
+        snapshot
+            .application_preconditions()
+            .unwrap()
+            .unwrap()
+            .contract
+            .len(),
         2
     );
 }
