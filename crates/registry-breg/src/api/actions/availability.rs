@@ -496,6 +496,34 @@ fn action_has_evidence(action: &CompiledAction) -> bool {
     !action.evidence.is_empty() || !action.commit_evidence.is_empty()
 }
 
+fn target_membership<'a>(
+    context: &'a AuthorizedActionContext,
+    entity: &CompiledEntity,
+) -> &'a [crate::model::CompiledMembershipBoundary] {
+    context
+        .target_memberships()
+        .get(&entity.id)
+        .map_or(&[], Vec::as_slice)
+}
+
+/// Whether the caller's memberships admit a row the write would leave. The
+/// write tests the same keys under row locks, which a read-only transaction
+/// cannot take.
+async fn memberships_admit(
+    tx: &tokio_postgres::Transaction<'_>,
+    profile: &str,
+    memberships: &[crate::model::CompiledMembershipBoundary],
+    record_id: Option<Uuid>,
+    row: &Map<String, Value>,
+) -> Result<bool, AvailabilityReadError> {
+    match crate::mutation::probe_action_memberships(tx, profile, memberships, record_id, row).await
+    {
+        Ok(()) => Ok(true),
+        Err(crate::mutation::MutationError::MembershipPreconditionFailed) => Ok(false),
+        Err(_) => Err(AvailabilityReadError::Unavailable),
+    }
+}
+
 fn action_has_write_boundary(
     context: &AuthorizedActionContext,
     entity: &CompiledEntity,
@@ -505,6 +533,7 @@ fn action_has_write_boundary(
         .target_authority()
         .get(&entity.id)
         .is_some_and(|b| !b.is_empty())
+        || !target_membership(context, entity).is_empty()
         || entity_has_record_disclosure(entity, profile)
 }
 
@@ -580,7 +609,10 @@ fn populate_skipped_stages(
             .entry(AvailabilityStage::RecordRules)
             .or_insert(stage_reason);
     }
-    if action_has_write_boundary(context, primary_entity, context.selected_profile()) {
+    if targets
+        .iter()
+        .any(|target| action_has_write_boundary(context, target, context.selected_profile()))
+    {
         not_checked
             .entry(AvailabilityStage::WriteBoundary)
             .or_insert(stage_reason);
@@ -926,11 +958,16 @@ fn collect_write_boundary_fields(
     entity: &CompiledEntity,
     profile: &str,
     boundaries: &[crate::postgres::RowBoundaryContext],
+    memberships: &[crate::model::CompiledMembershipBoundary],
 ) -> BTreeSet<String> {
     let mut fields = BTreeSet::new();
-    for boundary in boundaries {
-        if boundary.field() != entity.canonical_id.id {
-            fields.insert(boundary.field().to_owned());
+    for field in boundaries.iter().map(|boundary| boundary.field()).chain(
+        memberships
+            .iter()
+            .map(|membership| membership.field.as_str()),
+    ) {
+        if field != entity.canonical_id.id {
+            fields.insert(field.to_owned());
         }
     }
     for condition in crate::disclosure::plan(entity, profile).conditions() {
@@ -981,8 +1018,9 @@ async fn evaluate_stages_readonly(
     let mut not_checked = BTreeMap::new();
     let selected_profile = action.context.selected_profile();
     let primary_has_wb = action_has_write_boundary(&action.context, entity, selected_profile);
+    let primary_memberships = target_membership(&action.context, entity);
     let write_boundary_fields = if primary_has_wb {
-        collect_write_boundary_fields(entity, selected_profile, boundaries)
+        collect_write_boundary_fields(entity, selected_profile, boundaries, primary_memberships)
     } else {
         BTreeSet::new()
     };
@@ -1167,7 +1205,10 @@ async fn evaluate_stages_readonly(
                 NotCheckedReason::InputRequired,
             );
         }
-        if action_has_write_boundary(&action.context, entity, action.context.selected_profile()) {
+        if targets
+            .iter()
+            .any(|t| action_has_write_boundary(&action.context, t, selected_profile))
+        {
             not_checked.insert(
                 AvailabilityStage::WriteBoundary,
                 NotCheckedReason::InputRequired,
@@ -1220,11 +1261,10 @@ async fn evaluate_stages_readonly(
                         NotCheckedReason::EarlierRefusal,
                     );
                 }
-                if action_has_write_boundary(
-                    &action.context,
-                    entity,
-                    action.context.selected_profile(),
-                ) {
+                if targets
+                    .iter()
+                    .any(|t| action_has_write_boundary(&action.context, t, selected_profile))
+                {
                     not_checked.insert(
                         AvailabilityStage::WriteBoundary,
                         NotCheckedReason::EarlierRefusal,
@@ -1277,7 +1317,9 @@ async fn evaluate_stages_readonly(
                     NotCheckedReason::EarlierRefusal,
                 );
             }
-            if action_has_write_boundary(&action.context, entity, action.context.selected_profile())
+            if targets
+                .iter()
+                .any(|t| action_has_write_boundary(&action.context, t, selected_profile))
             {
                 not_checked.insert(
                     AvailabilityStage::WriteBoundary,
@@ -1312,7 +1354,9 @@ async fn evaluate_stages_readonly(
                     NotCheckedReason::ExternalCall,
                 );
             }
-            if action_has_write_boundary(&action.context, entity, action.context.selected_profile())
+            if targets
+                .iter()
+                .any(|t| action_has_write_boundary(&action.context, t, selected_profile))
             {
                 not_checked.insert(
                     AvailabilityStage::WriteBoundary,
@@ -1355,7 +1399,15 @@ async fn evaluate_stages_readonly(
             &effects,
             selected_profile,
         );
+    let on_primary = |effect: &CompiledPlanEffect| match &effect.target.binding {
+        CompiledPlanTargetBinding::Existing { input } => input == target_input,
+        CompiledPlanTargetBinding::Create => false,
+    };
     for effect in &effects {
+        // The write applies every effect on one Record together.
+        if candidate_for_primary.is_some() && on_primary(effect) {
+            continue;
+        }
         let Some(target_entity) = service.registry.entities().get(&effect.target.entity_id) else {
             return Err(AvailabilityReadError::Unavailable);
         };
@@ -1377,13 +1429,18 @@ async fn evaluate_stages_readonly(
                     continue;
                 }
             };
-        let has_unresolved_from_effect = apply_effect_mutations(
-            target_entity,
-            &effect.mutations,
-            input,
-            &mut after_map,
-            &mut non_jsonb_presence,
-        );
+        let mut has_unresolved_from_effect = false;
+        for applied in effects.iter().filter(|applied| {
+            std::ptr::eq(*applied, effect) || (is_primary_existing && on_primary(applied))
+        }) {
+            has_unresolved_from_effect |= apply_effect_mutations(
+                target_entity,
+                &applied.mutations,
+                input,
+                &mut after_map,
+                &mut non_jsonb_presence,
+            );
+        }
         if entity_has_record_rules(target_entity) {
             if is_primary_existing {
                 let rule_fields = record_rule_fields(target_entity);
@@ -1512,7 +1569,15 @@ async fn evaluate_stages_readonly(
         let disclosure_withholds = crate::disclosure::plan(entity, selected_profile)
             .withholds_record(after_map)
             .map_err(|_| AvailabilityReadError::Unavailable)?;
-        if !boundary_ok || disclosure_withholds {
+        let member = memberships_admit(
+            tx,
+            selected_profile,
+            primary_memberships,
+            Some(record_uuid),
+            after_map,
+        )
+        .await?;
+        if !boundary_ok || !member || disclosure_withholds {
             checked.push(AvailabilityStage::WriteBoundary);
             populate_never_run_stages(
                 &service.registry,
@@ -1540,6 +1605,7 @@ async fn evaluate_stages_readonly(
             .get(&create_entity.id)
             .map(Vec::as_slice)
             .unwrap_or(&[]);
+        let memberships = target_membership(&action.context, create_entity);
         let disclosure = crate::disclosure::plan(create_entity, selected_profile);
         let has_from_effect_boundary_field = create_effect.mutations.iter().any(|mutation| {
             let CompiledPlanMutation::Set {
@@ -1550,18 +1616,29 @@ async fn evaluate_stages_readonly(
                 return false;
             };
             raw_boundaries.iter().any(|b| b.field() == field.as_str())
+                || memberships
+                    .iter()
+                    .any(|membership| membership.field == *field)
                 || disclosure.conditions().iter().any(|condition| {
                     matches!(condition.withhold, DisclosureWithhold::Record)
                         && condition.when.subjects().contains(field)
                 })
         });
-        let has_allocated_boundary = raw_boundaries.iter().any(|boundary| {
-            boundary.field() == create_entity.canonical_id.id
-                || create_entity
-                    .fields
-                    .get(boundary.field())
-                    .is_some_and(|field| field.generate.is_some())
-        });
+        let has_allocated_boundary = raw_boundaries
+            .iter()
+            .map(|boundary| boundary.field())
+            .chain(
+                memberships
+                    .iter()
+                    .map(|membership| membership.field.as_str()),
+            )
+            .any(|field| {
+                field == create_entity.canonical_id.id
+                    || create_entity
+                        .fields
+                        .get(field)
+                        .is_some_and(|field| field.generate.is_some())
+            });
         let has_allocated_record_disclosure = disclosure.conditions().iter().any(|condition| {
             matches!(condition.withhold, DisclosureWithhold::Record)
                 && condition.when.subjects().iter().any(|field_id| {
@@ -1594,7 +1671,9 @@ async fn evaluate_stages_readonly(
         let disclosure_withholds = disclosure
             .withholds_record_before_allocation(create_after_map)
             .map_err(|_| AvailabilityReadError::Unavailable)?;
-        if !boundary_ok || disclosure_withholds {
+        let member =
+            memberships_admit(tx, selected_profile, memberships, None, create_after_map).await?;
+        if !boundary_ok || !member || disclosure_withholds {
             checked.push(AvailabilityStage::WriteBoundary);
             populate_never_run_stages(
                 &service.registry,
@@ -1615,7 +1694,8 @@ async fn evaluate_stages_readonly(
             });
         }
     }
-    if skipped_secondary_write_boundary || create_write_boundary_skipped {
+    let boundary_unknown = skipped_secondary_write_boundary || create_write_boundary_skipped;
+    if boundary_unknown {
         not_checked.insert(AvailabilityStage::WriteBoundary, NotCheckedReason::DryRun);
     } else if checked_any_write_boundary {
         checked.push(AvailabilityStage::WriteBoundary);
@@ -1631,8 +1711,9 @@ async fn evaluate_stages_readonly(
     );
 
     Ok(Availability {
-        available: Some(true),
-        reason: None,
+        // The write may still be refused for access, so this is not a yes.
+        available: (!boundary_unknown).then_some(true),
+        reason: boundary_unknown.then_some(AvailabilityReason::NotDisclosed),
         code: None,
         label: None,
         observed_revision: Some(revision),
@@ -2065,7 +2146,9 @@ fn observe_mock_in_memory(
                 NotCheckedReason::InputRequired,
             );
         }
-        if action_has_write_boundary(&action.context, entity, action.context.selected_profile()) {
+        if targets.iter().any(|t| {
+            action_has_write_boundary(&action.context, t, action.context.selected_profile())
+        }) {
             not_checked.insert(
                 AvailabilityStage::WriteBoundary,
                 NotCheckedReason::InputRequired,
@@ -2222,8 +2305,21 @@ fn observe_mock_in_memory(
         }
     }
 
-    if action_has_write_boundary(&action.context, entity, action.context.selected_profile()) {
-        checked.push(AvailabilityStage::WriteBoundary);
+    // Only PostgreSQL can answer a membership or read another Record, so this
+    // observer answers null for them, never yes.
+    let profile = action.context.selected_profile();
+    let boundary_unknown = !target_membership(&action.context, entity).is_empty()
+        || effects.iter().any(|effect| {
+            !matches!(
+                &effect.target.binding,
+                CompiledPlanTargetBinding::Existing { input } if input == target_input
+            ) && service
+                .registry
+                .entities()
+                .get(&effect.target.entity_id)
+                .is_some_and(|target| action_has_write_boundary(&action.context, target, profile))
+        });
+    if action_has_write_boundary(&action.context, entity, profile) {
         let boundary_ok = crate::postgres::snapshot_matches_boundaries(
             entity,
             &candidate_for_primary,
@@ -2236,6 +2332,7 @@ fn observe_mock_in_memory(
                 .withholds_record(&candidate_for_primary)
                 .unwrap_or(true);
         if !boundary_ok || disclosure_withholds {
+            checked.push(AvailabilityStage::WriteBoundary);
             populate_never_run_stages(
                 &service.registry,
                 action.action,
@@ -2254,6 +2351,12 @@ fn observe_mock_in_memory(
                 missing_inputs: None,
             };
         }
+        if !boundary_unknown {
+            checked.push(AvailabilityStage::WriteBoundary);
+        }
+    }
+    if boundary_unknown {
+        not_checked.insert(AvailabilityStage::WriteBoundary, NotCheckedReason::DryRun);
     }
 
     populate_never_run_stages(
@@ -2264,8 +2367,8 @@ fn observe_mock_in_memory(
         &mut not_checked,
     );
     Availability {
-        available: Some(true),
-        reason: None,
+        available: (!boundary_unknown).then_some(true),
+        reason: boundary_unknown.then_some(AvailabilityReason::NotDisclosed),
         code: None,
         label: None,
         observed_revision: Some(revision),

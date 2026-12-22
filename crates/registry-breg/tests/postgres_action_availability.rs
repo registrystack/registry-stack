@@ -2587,7 +2587,8 @@ async fn dry_run_marks_secondary_existing_targets_dry_run_and_checks_create_writ
     .await;
     assert_eq!(secondary.status, StatusCode::OK, "{}", secondary.body);
     let avail = &secondary.body["availability"];
-    assert_eq!(avail["available"], json!(true), "{avail}");
+    assert_eq!(avail["available"], Value::Null, "{avail}");
+    assert_eq!(avail["reason"], json!("not-disclosed"), "{avail}");
     assert_eq!(
         avail["notChecked"]["record-rules"],
         json!("dry-run"),
@@ -2622,6 +2623,363 @@ async fn dry_run_marks_secondary_existing_targets_dry_run_and_checks_create_writ
             .expect("checked")
             .contains(&json!("write-boundary")),
         "{avail}"
+    );
+
+    database.cleanup().await;
+}
+
+/// Cases belong to a unit, and the clerk reaches a case only through an active
+/// membership of its unit.
+fn unit_cases_project() -> Value {
+    let reference = |id: &str, target: &str| json!({ "id": id, "type": "reference", "target": target, "required": true, "classification": "internal" });
+    let text = |id: &str| json!({ "id": id, "type": "string", "maximumLength": 80, "classification": "internal" });
+    let case = reference("case", "case");
+    let unit = reference("unit", "unit");
+    let action = |inputs: Value, effects: Value| {
+        json!({
+            "execution": { "mode": "immediate" },
+            "inputs": inputs,
+            "plan": { "type": "fixed", "effects": effects }
+        })
+    };
+    let on_case = |id: &str, input: &str, set: Value| json!({ "id": id, "target": { "fromInput": input }, "operation": "patch", "set": set });
+    let create_case = |set: Value| json!({ "id": "open", "target": { "recordType": "case" }, "operation": "create", "set": set });
+    let to_unit = json!({ "unit": { "fromInput": "unit" } });
+    let note = json!({ "note": { "value": "touched" } });
+    let mut propose = action(
+        json!([case, unit]),
+        json!([on_case("move", "case", to_unit.clone())]),
+    );
+    propose["execution"] = json!({
+        "mode": "proposal",
+        "proposal": {
+            "review": { "type": "none" },
+            "application": { "mode": "manual" },
+            "retention": { "mode": "operator-erase" }
+        }
+    });
+    let in_unit = json!([{ "field": "unit", "membership": "membership" }]);
+    let grant = |action: &str, results: Value, with_unit: bool| {
+        let mut targets = vec![json!({ "recordType": "case", "rowBoundaries": in_unit })];
+        if with_unit {
+            targets.push(json!({ "recordType": "unit", "rowBoundaries": "unrestricted" }));
+        }
+        json!({ "action": action, "operations": ["invoke"], "targets": targets, "results": results })
+    };
+    json!({
+        "apiVersion": "id.registrystack.org/formats/breg/project/v1",
+        "kind": "BRegProject",
+        "project": {
+            "id": "avail-membership",
+            "version": "1",
+            "defaultLanguage": "en",
+            "canonicalBaseIri": "https://avail-membership.example.test",
+            "timezone": "UTC"
+        },
+        "datasets": { "cases": {} },
+        "recordTypes": {
+            "unit": {
+                "primaryDataset": "cases", "route": "units", "mutationMode": "mutable", "classification": "internal",
+                "fields": [text("name")]
+            },
+            "membership": {
+                "membership": { "key": "unit", "principal": "principal", "active": "active", "profiles": ["clerk"] },
+                "primaryDataset": "cases", "route": "memberships", "mutationMode": "mutable", "classification": "internal",
+                "fields": [
+                    unit,
+                    { "id": "principal", "type": "string", "maximumLength": 80, "required": true, "classification": "internal" },
+                    { "id": "active", "type": "boolean", "required": true, "classification": "internal" }
+                ],
+                "indexes": [{ "id": "membership-lookup", "fields": ["principal", "unit", "active"] }]
+            },
+            "case": {
+                "primaryDataset": "cases", "route": "cases", "mutationMode": "mutable", "classification": "internal",
+                "fields": [unit, text("note")]
+            }
+        },
+        "actions": {
+            "move-case": action(json!([case, unit]), json!([on_case("move", "case", to_unit.clone())])),
+            "move-and-note": action(json!([case, unit]), json!([
+                on_case("move", "case", to_unit.clone()),
+                on_case("note", "case", note.clone())
+            ])),
+            "open-case": action(json!([case, unit]), json!([create_case(to_unit)])),
+            "open-in-new-unit": action(json!([case]), json!([
+                { "id": "unit", "target": { "recordType": "unit" }, "operation": "create", "set": { "name": { "value": "new" } } },
+                create_case(json!({ "unit": { "fromEffect": "unit" } }))
+            ])),
+            "note-both": action(json!([case, reference("other", "case")]), json!([
+                on_case("first", "case", note.clone()),
+                on_case("second", "other", note)
+            ])),
+            "propose-move": propose
+        },
+        "accessProfiles": {
+            "admin": {
+                "default": true,
+                "principalClaim": "registry_principal",
+                "requiredScopes": ["records:write"],
+                "permissions": { "records": [
+                    { "recordType": "unit", "operations": ["create", "get"], "readableFields": ["name"], "writableFields": ["name"], "rowBoundaries": "unrestricted" },
+                    { "recordType": "membership", "operations": ["create"], "readableFields": ["unit", "principal", "active"], "writableFields": ["unit", "principal", "active"], "rowBoundaries": "unrestricted" },
+                    { "recordType": "case", "operations": ["create"], "readableFields": ["unit", "note"], "writableFields": ["unit", "note"], "rowBoundaries": "unrestricted" }
+                ] }
+            },
+            "clerk": {
+                "principalClaim": "registry_principal",
+                "requiredScopes": ["actions:invoke"],
+                "permissions": {
+                    "records": [{ "recordType": "case", "operations": ["get", "list"], "readableFields": ["unit", "note"], "rowBoundaries": in_unit }],
+                    "actions": [
+                        grant("move-case", json!(["move"]), true),
+                        grant("move-and-note", json!(["move", "note"]), true),
+                        grant("open-case", json!(["open"]), true),
+                        grant("open-in-new-unit", json!(["unit", "open"]), true),
+                        grant("note-both", json!(["first", "second"]), false),
+                        { "action": "propose-move", "operations": ["start"], "targets": [
+                            { "recordType": "case", "rowBoundaries": in_unit },
+                            { "recordType": "unit", "rowBoundaries": "unrestricted" }
+                        ] }
+                    ],
+                    "proposals": [{
+                        "action": "propose-move",
+                        "operations": ["get", "list", "edit", "submit", "cancel", "apply"],
+                        "party": "owner",
+                        "readableInputs": ["case", "unit"],
+                        "targets": [
+                            { "recordType": "case", "rowBoundaries": in_unit },
+                            { "recordType": "unit", "rowBoundaries": "unrestricted" }
+                        ]
+                    }]
+                }
+            }
+        }
+    })
+}
+
+/// The dry run cannot take the row locks of the write, so it cannot run the
+/// same function. This holds its answers to what the write then does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn dry_run_answers_a_membership_boundary_as_the_write_does() {
+    let database = TestDatabase::create(8).await;
+    let (app, _pool, _compiled, _identity) =
+        build_app(&database, unit_cases_project(), &[], "avail-membership-pkg").await;
+    let caller = clerk_claims("zone-a");
+    let mut units = Vec::new();
+    for name in ["first", "second", "foreign"] {
+        let (unit, _) = create_record(
+            &app,
+            "units",
+            caller.clone(),
+            json!({ "name": name }),
+            &format!("unit-{name}"),
+        )
+        .await;
+        if name != "foreign" {
+            create_record(
+                &app,
+                "memberships",
+                caller.clone(),
+                json!({ "unit": unit, "principal": PRINCIPAL, "active": true }),
+                &format!("membership-{name}"),
+            )
+            .await;
+        }
+        units.push(unit);
+    }
+    let mut cases = Vec::new();
+    for (index, unit) in [&units[0], &units[0], &units[2]].into_iter().enumerate() {
+        let (case, _) = create_record(
+            &app,
+            "cases",
+            caller.clone(),
+            json!({ "unit": unit, "note": "new" }),
+            &format!("case-{index}"),
+        )
+        .await;
+        cases.push(case);
+    }
+    let [first, second, foreign] = units.try_into().expect("three units");
+    let [own, other, hidden] = cases.try_into().expect("three cases");
+    let unknown = uuid::Uuid::new_v4().to_string();
+
+    let ask = async |action: &str, input: &Value| {
+        let mut answer = post_availability(
+            &app,
+            action,
+            caller.clone(),
+            Some("clerk"),
+            "case",
+            input.clone(),
+        )
+        .await;
+        if let Some(body) = answer.body.as_object_mut() {
+            body.remove("traceId");
+        }
+        (answer.status, answer.body)
+    };
+    // The answer of the write, or of the condition read it depends on.
+    let write = async |action: &str, input: &Value| {
+        let post = async |path: String, body: Value| {
+            read_resp(
+                send(
+                    &app,
+                    Method::POST,
+                    &format!("{path}?accessProfile=clerk"),
+                    caller.clone(),
+                    &[
+                        ("content-type", "application/json"),
+                        ("idempotency-key", &uuid::Uuid::new_v4().to_string()),
+                    ],
+                    serde_json::to_vec(&body).expect("body serializes"),
+                )
+                .await,
+            )
+            .await
+        };
+        let patched = match action {
+            "move-case" | "move-and-note" => vec!["case"],
+            "note-both" => vec!["case", "other"],
+            _ => Vec::new(),
+        };
+        let mut body = json!({ "input": input });
+        if !patched.is_empty() {
+            let targets = patched
+                .into_iter()
+                .map(|name| (name.to_owned(), input[name].clone()))
+                .collect::<Map<_, _>>();
+            let conditions = post(
+                format!("/v1/actions/{action}/target-conditions"),
+                json!({ "input": targets }),
+            )
+            .await;
+            if conditions.status != StatusCode::OK {
+                return conditions;
+            }
+            body["preconditions"] = conditions.body["preconditions"].clone();
+        }
+        post(format!("/v1/actions/{action}"), body).await
+    };
+
+    // Each input stands beside one naming a Record that does not exist. The
+    // dry run gives both the same whole answer.
+    for (action, input, absent, available, status) in [
+        (
+            "move-case",
+            json!({ "case": own, "unit": foreign }),
+            json!({ "case": own, "unit": unknown }),
+            json!(false),
+            StatusCode::PRECONDITION_FAILED,
+        ),
+        (
+            "move-and-note",
+            json!({ "case": own, "unit": foreign }),
+            json!({ "case": own, "unit": unknown }),
+            json!(false),
+            StatusCode::PRECONDITION_FAILED,
+        ),
+        (
+            "open-case",
+            json!({ "case": own, "unit": foreign }),
+            json!({ "case": own, "unit": unknown }),
+            json!(false),
+            StatusCode::PRECONDITION_FAILED,
+        ),
+        (
+            "note-both",
+            json!({ "case": own, "other": hidden }),
+            json!({ "case": own, "other": unknown }),
+            Value::Null,
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            "open-in-new-unit",
+            json!({ "case": own }),
+            json!({ "case": own }),
+            Value::Null,
+            StatusCode::PRECONDITION_FAILED,
+        ),
+    ] {
+        let answer = ask(action, &input).await;
+        assert_eq!(answer.0, StatusCode::OK, "{action}: {}", answer.1);
+        let availability = &answer.1["availability"];
+        assert_eq!(
+            availability["available"], available,
+            "{action}: {availability}"
+        );
+        if available.is_null() {
+            assert_eq!(
+                availability["notChecked"]["write-boundary"], "dry-run",
+                "{action}: {availability}"
+            );
+        } else {
+            assert_eq!(
+                availability["reason"], "outside-boundary",
+                "{action}: {availability}"
+            );
+        }
+        assert_eq!(answer, ask(action, &absent).await, "{action}");
+        let refused = write(action, &input).await;
+        assert_eq!(refused.status, status, "{action}: {}", refused.body);
+    }
+
+    // A case out of reach is concealed exactly like one that does not exist.
+    let concealed = ask("move-case", &json!({ "case": hidden, "unit": first })).await;
+    assert_eq!(concealed.0, StatusCode::NOT_FOUND, "{}", concealed.1);
+    assert_eq!(
+        concealed,
+        ask("move-case", &json!({ "case": unknown, "unit": first })).await
+    );
+
+    // A yes is followed by a write that succeeds.
+    for (action, input) in [
+        ("open-case", json!({ "case": own, "unit": second })),
+        ("move-and-note", json!({ "case": other, "unit": second })),
+        ("move-case", json!({ "case": own, "unit": second })),
+    ] {
+        let answer = ask(action, &input).await;
+        let availability = &answer.1["availability"];
+        assert_eq!(availability["available"], true, "{action}: {}", answer.1);
+        assert!(
+            availability["checked"]
+                .as_array()
+                .expect("checked")
+                .contains(&json!("write-boundary")),
+            "{action}: {availability}"
+        );
+        let written = write(action, &input).await;
+        assert_eq!(written.status, StatusCode::OK, "{action}: {}", written.body);
+    }
+
+    // A Proposal Action answers from its guards alone, and says that it did
+    // not check the boundary.
+    let inline = read_resp(
+        send(
+            &app,
+            Method::GET,
+            &format!("/v1/records/cases/{own}?include=actions&accessProfile=clerk"),
+            caller.clone(),
+            &[],
+            Vec::new(),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(inline.status, StatusCode::OK, "{}", inline.body);
+    let proposal = inline
+        .body
+        .pointer("/actions")
+        .or_else(|| inline.body.pointer("/data/actions"))
+        .and_then(Value::as_array)
+        .and_then(|actions| {
+            actions
+                .iter()
+                .find(|action| action["action"] == "propose-move")
+        })
+        .unwrap_or_else(|| panic!("{}", inline.body));
+    assert_eq!(
+        proposal["availability"]["notChecked"]["write-boundary"], "dry-run",
+        "{proposal}"
     );
 
     database.cleanup().await;
