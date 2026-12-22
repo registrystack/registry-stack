@@ -1859,6 +1859,10 @@ async fn native_submission_reclaims_exact_work_and_fences_late_success_and_failu
                 json!(creates[1].1),
                 "adoption reuses exact frozen request"
             );
+            assert!(
+                creates[0].1.first_submitted_at.is_some(),
+                "the frozen request carries the first submission time"
+            );
         }
         assert_eq!(result_count(&fixture).await, 0);
         fixture.finish().await;
