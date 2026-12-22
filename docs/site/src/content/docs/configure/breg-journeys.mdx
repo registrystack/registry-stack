@@ -51,6 +51,8 @@ The second reader's jurisdiction must hide the facility, so a `404` is a passing
 When you change a rule, add both a permitted and a refused request using the [journey keys](../../reference/breg-configuration/#journeys).
 
 Run `rstack breg check facility` after each edit.
+When a step is refused, the message names the key to edit, the cause and the names your project declares.
+This file and the `dev-journeys.yaml` file of `rstack dev` have different formats.
 A clean check confirms the steps still refer to declared profiles and operations.
 Only a [schema test](#run-a-schema-test) sends requests.
 
