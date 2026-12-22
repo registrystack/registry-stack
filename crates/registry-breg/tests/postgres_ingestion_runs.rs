@@ -35,9 +35,9 @@ use registry_breg::import_authority::{
 };
 use registry_breg::mutation::MutationFaultPoint;
 use registry_breg::postgres::{
-    initialize_compiled_registry_state_for_test, install_compiled_schema, ExpectedManagedCatalog,
-    PostgresRecordMutationService, PostgresRecordReadService, RegistryLockKey,
-    RegistryStateTestIdentity,
+    initialize_compiled_registry_state_for_test, install_compiled_schema,
+    settle_import_work_for_test, ExpectedManagedCatalog, PostgresRecordMutationService,
+    PostgresRecordReadService, RegistryLockKey, RegistryStateTestIdentity,
 };
 use registry_breg_client::{
     BRegAccessReason, BRegBatchBuilder, BRegBatchOperation, BRegCreateRequest, BRegIdempotencyKey,
@@ -1020,9 +1020,14 @@ async fn package_change_blocks_the_run_and_keeps_it_inspectable() {
     assert_eq!(durable_widget_count(&harness).await, 3);
     let original_receipt = body_json(committed).await["receipt"].clone();
 
-    // A new active package revision must not reinterpret remaining source
-    // bytes: the run is blocked, not silently re-bound.
-    let changed = harness.restart_with_revision("package-ingestion-2").await;
+    // An activation that changes a rule of the run must not reinterpret the
+    // remaining source bytes: it blocks the run.
+    let changed = harness.restart_with_registry(changed_registry()).await;
+    assert_eq!(
+        blocked_run_records(&harness).len(),
+        1,
+        "the activation records the run it blocked"
+    );
     let blocked = changed
         .post_json(
             &format!("/v1/records/widgets/ingestion-runs/{}/chunks", run_id),
@@ -1072,15 +1077,11 @@ async fn package_change_blocks_the_run_and_keeps_it_inspectable() {
     assert_eq!(refused.status(), StatusCode::CONFLICT);
     assert_eq!(body_json(refused).await["code"], "ingestion.run-blocked");
 
-    // The blocking audit record carries the blocked state it wrote.
+    // The blocking audit record carries the blocked state it wrote, and the
+    // refused chunks added none.
     let blocked_records = blocked_run_records(&harness);
-    assert!(
-        !blocked_records.is_empty(),
-        "the blocked transition is audited"
-    );
-    for record in blocked_records {
-        assert_eq!(record["status"], "blocked");
-    }
+    assert_eq!(blocked_records.len(), 1);
+    assert_eq!(blocked_records[0]["status"], "blocked");
 
     // The creator may still cancel a blocked run.
     let cancelled = changed
@@ -1956,7 +1957,7 @@ async fn an_erasure_committed_during_a_parked_replay_refuses_the_release() {
 /// record and an attempt marker that misdescribe a cancelled run, and the
 /// cancellation's refused marker survives.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_cancellation_committed_during_a_parked_block_answers_the_stored_status() {
+async fn a_cancellation_committed_during_a_parked_chunk_answers_the_stored_status() {
     let harness = IngestionHarness::create().await;
     let claims = operator_claims(PRINCIPAL, "zone-a");
     let items = announce_items("cancel-block-race", 4);
@@ -1971,14 +1972,8 @@ async fn a_cancellation_committed_during_a_parked_block_answers_the_stored_statu
         .await;
     assert_eq!(committed.status(), StatusCode::OK);
 
-    // The successor revision makes the run binding mismatched, so the next
-    // chunk submission takes the blocking transition. The submission rides
-    // the current surface, so its refusal envelope is writable and the
-    // answer carries the refusal itself.
-    let successor = harness.restart_with_revision("package-ingestion-2").await;
-
     // Hold the run row across the submission the way a racing cancellation's
-    // transaction does, then cancel the run underneath the parked block.
+    // transaction does, then cancel the run underneath the parked chunk.
     harness
         .database
         .admin
@@ -1997,8 +1992,8 @@ async fn a_cancellation_committed_during_a_parked_block_answers_the_stored_statu
         .expect("administrator holds the run row lock");
     assert!(locked.is_some(), "the created run row is locked");
 
-    let blocked = {
-        let app = successor.app.clone();
+    let parked = {
+        let app = harness.app.clone();
         let uri = format!("/v1/records/widgets/ingestion-runs/{run_id}/chunks");
         let claims = claims.clone();
         let body = chunk_body(&chunks, 1);
@@ -2007,7 +2002,7 @@ async fn a_cancellation_committed_during_a_parked_block_answers_the_stored_statu
     assert_eq!(
         poll_waiting_runtime_locks(&harness, 1, Duration::from_millis(1500)).await,
         1,
-        "the submission parks on the run row before it blocks anything"
+        "the submission parks on the run row before it writes anything"
     );
 
     let run_uuid = Uuid::parse_str(&run_id).expect("run id parses");
@@ -2034,42 +2029,18 @@ async fn a_cancellation_committed_during_a_parked_block_answers_the_stored_statu
         .await
         .expect("administrator commits the cancellation");
 
-    let refused = blocked.await.expect("the submission completes");
+    let refused = parked.await.expect("the submission completes");
     assert_eq!(refused.status(), StatusCode::CONFLICT);
     assert_eq!(
         body_json(refused).await["code"],
         "ingestion.run-not-open",
-        "the stored status decides the answer, not the parked block"
+        "the stored status decides the answer, not the parked chunk"
     );
-    let stored = harness
-        .database
-        .admin
-        .query_one(
-            "SELECT status, last_attempt_outcome, last_attempt_chunk_index
-               FROM registry_internal.registry_ingestion_runs
-              WHERE run_id = $1",
-            &[&run_uuid],
-        )
-        .await
-        .expect("administrator inspects the stored run");
-    assert_eq!(stored.get::<_, String>(0), "cancelled");
     assert_eq!(
-        stored.get::<_, Option<String>>(1).as_deref(),
-        Some("refused"),
-        "the cancellation's refused marker survives the parked block"
+        stored_run_status(&harness, &run_id).await,
+        ("cancelled".to_owned(), Some("run_not_open".to_owned()))
     );
-    assert!(
-        stored.get::<_, Option<i64>>(2).is_none(),
-        "the cancelled run keeps its chunkless attempt marker"
-    );
-    let blocked_records = blocked_run_records(&harness)
-        .into_iter()
-        .filter(|record| record["runId"] == run_id.as_str())
-        .collect::<Vec<_>>();
-    assert!(
-        blocked_records.is_empty(),
-        "a cancelled run takes no blocked audit record"
-    );
+    assert_eq!(durable_widget_count(&harness).await, 2);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -2798,32 +2769,6 @@ async fn run_cancellation_closes_nothing_when_the_audit_writer_refuses_its_reque
     assert_eq!(status, "open");
     assert_eq!(last_attempt, None);
     assert_eq!(harness.database.audit_entries().len(), accepted);
-}
-
-/// A package change blocks an open run only after the blocking submission's
-/// request entry is accepted: a refused entry leaves the run open.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_run_is_not_blocked_when_the_audit_writer_refuses_the_request_entry() {
-    let harness = IngestionHarness::create().await;
-    let claims = operator_claims(PRINCIPAL, "zone-a");
-    let chunks = plan_chunks(&announce_items("audit-refused-block", 4), 2);
-    let run_id = harness.create_run(&claims, &chunks).await;
-    let changed = harness.restart_with_revision("package-ingestion-2").await;
-
-    harness.database.audit_capture().fail_after(0);
-    let refused = changed
-        .post_json(
-            &format!("/v1/records/widgets/ingestion-runs/{run_id}/chunks"),
-            &claims,
-            chunk_body(&chunks, 0),
-        )
-        .await;
-    assert_eq!(refused.status(), StatusCode::SERVICE_UNAVAILABLE);
-    harness.database.audit_capture().restore();
-
-    let (status, last_attempt) = stored_run_status(&harness, &run_id).await;
-    assert_eq!(status, "open");
-    assert_eq!(last_attempt, None);
 }
 
 /// A committed chunk's replay moves the run's attempt marker only after its
@@ -3771,12 +3716,11 @@ async fn receipt_releases_fail_closed_without_key_state() {
     assert_receipt_stays_sealed(&harness, &run_id).await;
 }
 
-/// The binding a stale serving instance enforces is the one the database
-/// holds active, not the retired identity the process started under: the
-/// successor reports the run blocked, and the next chunk submission takes the
-/// blocked transition durably even through the stale instance.
+/// A successor that changes no rule the run depends on continues it. The
+/// retired process commits nothing: its next chunk is refused as an outage,
+/// and the process serving the active package finishes the run.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_stale_instance_reports_and_blocks_runs_against_the_durable_binding() {
+async fn a_run_spans_an_unchanged_activation_and_a_stale_instance_moves_nothing() {
     let harness = IngestionHarness::create().await;
     let claims = operator_claims(PRINCIPAL, "zone-a");
     let items = announce_items("stale-instance", 4);
@@ -3794,22 +3738,21 @@ async fn a_stale_instance_reports_and_blocks_runs_against_the_durable_binding() 
     // The successor revision activates in the database while the original
     // process keeps serving its retired identity.
     let successor = harness.restart_with_revision("package-ingestion-2").await;
-
-    let inspected = successor
+    let run = successor
         .get_json(
             &format!("/v1/records/widgets/ingestion-runs/{run_id}"),
             &claims,
         )
         .await;
-    assert_eq!(inspected.status(), StatusCode::OK);
-    let run = body_json(inspected).await["run"].clone();
-    assert_eq!(run["status"], "blocked");
-    assert_eq!(run["blockedReason"], "activePackageChanged");
+    let run = body_json(run).await["run"].clone();
+    assert_eq!(run["status"], "open");
+    assert_eq!(run["blockedReason"], Value::Null);
+    assert_eq!(
+        run["packageRevision"],
+        harness.identity.package_digest.as_str(),
+        "the run keeps the package it was planned against"
+    );
 
-    // The stale instance takes the blocking transition and answers the
-    // value-free blocked refusal once its audit response entry is accepted.
-    // That entry goes to the audit writer, not the database, so it does not
-    // depend on the identity the process started under.
     let refused = harness
         .post_json(
             &format!("/v1/records/widgets/ingestion-runs/{run_id}/chunks"),
@@ -3817,26 +3760,24 @@ async fn a_stale_instance_reports_and_blocks_runs_against_the_durable_binding() 
             chunk_body(&chunks, 1),
         )
         .await;
-    assert_eq!(refused.status(), StatusCode::CONFLICT);
-    assert_eq!(body_json(refused).await["code"], "ingestion.run-blocked");
+    assert_eq!(refused.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(durable_widget_count(&harness).await, 2);
 
-    let after = successor
-        .get_json(
-            &format!("/v1/records/widgets/ingestion-runs/{run_id}"),
+    let committed = successor
+        .post_json(
+            &format!("/v1/records/widgets/ingestion-runs/{run_id}/chunks"),
             &claims,
+            chunk_body(&chunks, 1),
         )
         .await;
-    let after = body_json(after).await["run"].clone();
-    assert_eq!(after["status"], "blocked");
-    assert_eq!(after["blockedReason"], "activePackageChanged");
-    assert_eq!(after["committedItems"], 2);
-    assert_eq!(after["nextChunkIndex"], 1);
-
-    let blocked_records = blocked_run_records(&harness);
-    assert!(
-        !blocked_records.is_empty(),
-        "the stale instance wrote the blocked transition"
+    assert_eq!(committed.status(), StatusCode::OK);
+    assert_eq!(
+        body_json(committed).await["run"]["status"],
+        "complete",
+        "the restarted process finishes the run"
     );
+    assert_eq!(durable_widget_count(&harness).await, 4);
+    assert!(blocked_run_records(&harness).is_empty());
 }
 
 /// The replay and recovery arms release a stored batch answer, so they owe
@@ -4026,9 +3967,8 @@ async fn a_stale_instance_cannot_read_or_list_runs() {
     );
     assert_eq!(body_json(list).await["code"], "service.unavailable");
 
-    // The current instance owes the caller the read and the listing either
-    // way: the committed prefix survives the package change, and its runs
-    // answer against the durable binding.
+    // The current instance owes the caller the read and the listing: the
+    // activation changed no rule of the run, which stays open.
     let current = successor
         .get_json(
             &format!("/v1/records/widgets/ingestion-runs/{run_id}"),
@@ -4037,8 +3977,8 @@ async fn a_stale_instance_cannot_read_or_list_runs() {
         .await;
     assert_eq!(current.status(), StatusCode::OK);
     let run = body_json(current).await["run"].clone();
-    assert_eq!(run["status"], "blocked");
-    assert_eq!(run["blockedReason"], "activePackageChanged");
+    assert_eq!(run["status"], "open");
+    assert_eq!(run["blockedReason"], Value::Null);
     assert_eq!(run["committedItems"], 2);
     let page = successor
         .get_json("/v1/records/widgets/ingestion-runs", &claims)
@@ -4050,7 +3990,7 @@ async fn a_stale_instance_cannot_read_or_list_runs() {
         .clone();
     assert_eq!(runs.len(), 1);
     assert_eq!(runs[0]["runId"], run_id.as_str());
-    assert_eq!(runs[0]["status"], "blocked");
+    assert_eq!(runs[0]["status"], "open");
 }
 
 /// The published ingestion operations carry every problem response their
@@ -5253,7 +5193,7 @@ async fn listing_runs_filters_by_status_and_input_digest() {
 /// status=open must skip it, and only a run that still matches the durable
 /// binding answers under status=open.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn listing_runs_filters_by_the_effective_status_after_a_package_change() {
+async fn listing_runs_filters_by_status_after_an_activation_blocks_a_run() {
     let harness = IngestionHarness::create().await;
     let claims = operator_claims(PRINCIPAL, "zone-a");
     let stranded_plan = plan_chunks(&announce_items("effective-blocked", 4), 2);
@@ -5267,13 +5207,9 @@ async fn listing_runs_filters_by_the_effective_status_after_a_package_change() {
         .await;
     assert_eq!(committed.status(), StatusCode::OK);
 
-    // The successor revision activates in the database and retires the
-    // stored run's binding, which stays open in the table.
-    let successor = harness.restart_with_revision("package-ingestion-2").await;
-
-    // A run created under the successor binding stays open, so the filter is
-    // proven to separate the two stored-open runs by their bindings. The
-    // successor keeps the schema fingerprint and moves only the revision.
+    // The successor changes a rule of the stored run and blocks it, and a run
+    // created under it stays open.
+    let successor = harness.restart_with_registry(changed_registry()).await;
     let open_plan = plan_chunks(&announce_items("effective-open", 2), 3);
     let mut open_body = run_body_under(
         "create",
@@ -6241,6 +6177,15 @@ impl IngestionHarness {
             .await
             .expect("successor revision activates");
         assert_eq!(changed, 1);
+        let (mut admin, admin_task) = self.database.connect_admin().await;
+        let audit = self.database.audit(self.audit_profile.clone());
+        for entry in settle_import_work_for_test(&mut admin, &registry, &successor)
+            .await
+            .expect("the activation settles import work")
+        {
+            audit.append(entry).await.expect("the entry is accepted");
+        }
+        admin_task.abort();
         self.build_surface(registry, successor, None, self.field_encryption.clone())
             .await
     }
@@ -6570,6 +6515,25 @@ fn compiled_registry() -> registry_breg::CompiledRegistry {
         .expect("ingestion fixture parses");
     compile_project(&project, &[], CompileProfile::Authoring)
         .expect("ingestion fixture compiles to trusted inventories")
+}
+
+/// The same registry with one changed rule of the widget Record type.
+fn changed_registry() -> Arc<registry_breg::CompiledRegistry> {
+    let mut project: Value =
+        serde_json::from_str(&format!("{FIXTURE_HEAD}{FIXTURE_TAIL}")).expect("fixture is JSON");
+    let label = project["recordTypes"]["widget"]["fields"]
+        .as_array_mut()
+        .expect("widget fields are an array")
+        .iter_mut()
+        .find(|field| field["id"] == "label")
+        .expect("the widget has a label");
+    label["maximumLength"] = json!(label["maximumLength"].as_u64().expect("bound") + 1);
+    let project = parse_project_json(&serde_json::to_vec(&project).expect("fixture serializes"))
+        .expect("the changed fixture parses");
+    Arc::new(
+        compile_project(&project, &[], CompileProfile::Authoring)
+            .expect("the changed fixture compiles"),
+    )
 }
 
 fn widget_project_with_ledger_reference() -> Value {

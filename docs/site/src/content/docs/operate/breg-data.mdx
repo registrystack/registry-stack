@@ -97,7 +97,7 @@ CLI reports omit both values, so read the original reference from your external 
 `close` writes its hashes only to `breg-import-authority-audit/v2`.
 
 A Record type allows at most one open window, and each window allows at most one `open` or `blocked` run at a time.
-Windows end when exhausted, closed (`bregctl import-authority close --authority-id <id>`), expired (schedule `bregctl import-authority close-expired` to record expiries), or superseded by a package activation.
+Windows end when exhausted, closed (`bregctl import-authority close --authority-id <id>`), expired (schedule `bregctl import-authority close-expired` to record expiries), or superseded by a package activation that changes a rule they were opened under.
 Every chunk rechecks the window: if it ends mid-load, committed chunks stay and the run becomes `blocked` (cancel the blocked run if the window is still valid, or open a new window and import only uncommitted lines under a new checkpoint).
 
 {/* Evidence: crates/registry-breg/src/import_authority.rs, MAX_IMPORT_AUTHORITY_WINDOW, MAX_PINNED_INPUT_DIGESTS,
@@ -122,7 +122,7 @@ bregctl data runs cancel \
   --run-id <run id from data runs list>
 ```
 
-Statuses: `open` (resume with original checkpoint or direct routes in [ingestion runs](../../reference/breg-api/#ingestion-runs)), `complete` (do not re-import), `blocked` (check `blockedReason` such as `activePackageChanged` or `importAuthorityClosed` and import lines after `committedItems` in a new run), `cancelled` (counts and audit retained).
+Statuses: `open` (resume with original checkpoint or direct routes in [ingestion runs](../../reference/breg-api/#ingestion-runs)), `complete` (do not re-import), `blocked` (check `blockedReason`: `activePackageChanged` when an activation changed a rule of the Record type or of the profile, or `importAuthorityClosed`, and import lines after `committedItems` in a new run), `cancelled` (counts and audit retained).
 During upgrades, `bregctl plan` and `apply` refuse if an older database has multiple non-terminal runs under one live import authority: keep the old runtime serving, have creators cancel duplicate runs, and retry.
 
 ### Recover a run

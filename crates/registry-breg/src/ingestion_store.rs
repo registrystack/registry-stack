@@ -9,6 +9,7 @@
 //! answers the same authorized caller with, and it is erased with the record
 //! history it describes.
 
+use std::collections::BTreeMap;
 use std::fmt;
 
 use registry_platform_audit::AuditEntry;
@@ -18,6 +19,7 @@ use tokio_postgres::GenericClient;
 use uuid::Uuid;
 
 use crate::audit::{DirectPartyBasis, RegistryAudit, RegistryAuditError};
+use crate::model::CompiledRegistry;
 use crate::postgres::{ClaimContext, SqlIdentifier};
 
 /// The product-owned ingestion tables and the privileges the runtime role
@@ -238,55 +240,19 @@ impl fmt::Debug for IngestionRunRecord {
 }
 
 impl IngestionRunRecord {
-    /// The run is not writable when the active package or schema fingerprint
-    /// no longer matches the binding it was created under.
-    pub(crate) fn active_binding_matches(
-        &self,
-        package_revision: &str,
-        schema_fingerprint: &str,
-    ) -> bool {
-        self.package_revision == package_revision && self.schema_fingerprint == schema_fingerprint
-    }
-
-    /// The status a caller is told about, without persisting a transition:
-    /// an open run whose binding no longer matches the active package is
-    /// already blocked for writes.
-    pub(crate) fn reported_status(
-        &self,
-        package_revision: &str,
-        schema_fingerprint: &str,
-    ) -> IngestionRunStatus {
-        if self.status == IngestionRunStatus::Open
-            && !self.active_binding_matches(package_revision, schema_fingerprint)
-        {
-            IngestionRunStatus::Blocked
-        } else {
-            self.status
-        }
+    /// Whether the run was planned against the package a process serves. A
+    /// run may span an activation that changes none of its rules, so this
+    /// decides nothing about whether the run continues.
+    pub(crate) fn planned_against(&self, package_revision: &str) -> bool {
+        self.package_revision == package_revision
     }
 
     /// Render the operational, value-free view of one run.
-    pub(crate) fn response_json(
-        &self,
-        active_package_revision: &str,
-        active_schema_fingerprint: &str,
-    ) -> Value {
-        let mut run = json!({
+    pub(crate) fn response_json(&self) -> Value {
+        json!({
             "runId": self.run_id.to_string(),
-            "status": self.reported_status(active_package_revision, active_schema_fingerprint)
-                .as_str(),
-            "blockedReason": match (
-                self.reported_status(active_package_revision, active_schema_fingerprint),
-                self.blocked_reason,
-            ) {
-                (IngestionRunStatus::Blocked, reason) => Value::String(
-                    reason
-                        .unwrap_or(IngestionBlockedReason::ActivePackageChanged)
-                        .wire_str()
-                        .to_owned(),
-                ),
-                _ => Value::Null,
-            },
+            "status": self.status.as_str(),
+            "blockedReason": self.blocked_reason.map(IngestionBlockedReason::wire_str),
             "recordType": self.entity_id,
             "operation": self.operation,
             "profileId": self.profile_id,
@@ -311,17 +277,8 @@ impl IngestionRunRecord {
             },
             "createdAt": self.created_at.to_rfc3339(),
             "updatedAt": self.updated_at.to_rfc3339(),
-        });
-        if let Some(object) = run.as_object_mut() {
-            object.insert(
-                "complete".to_owned(),
-                json!(
-                    self.reported_status(active_package_revision, active_schema_fingerprint)
-                        == IngestionRunStatus::Complete
-                ),
-            );
-        }
-        run
+            "complete": self.status == IngestionRunStatus::Complete,
+        })
     }
 }
 
@@ -344,6 +301,9 @@ pub(crate) struct NewIngestionRun {
     pub(crate) maximum_items: i64,
     pub(crate) maximum_bytes: i64,
     pub(crate) import_authority_id: Option<Uuid>,
+    /// The contract of the Record type and profile the run writes under. An
+    /// activation that changes it blocks the run.
+    pub(crate) contract_reference: String,
 }
 
 /// One committed chunk and the receipt that proves it.
@@ -447,8 +407,6 @@ pub enum IngestionRefusal {
     RunNotOpen,
     #[error("ingestion chunk does not match the expected next chunk")]
     ChunkMismatch,
-    #[error("active package no longer matches the run binding")]
-    BindingChanged,
     #[error("the import authority the run consumes admits no further chunk")]
     AuthorityClosed,
     #[error("the stored receipt of the committed chunk was erased")]
@@ -522,6 +480,8 @@ pub(crate) async fn install(
                      (next_chunk_index = 0 AND committed_items = 0) OR next_chunk_index > 0
                  )
              );
+             ALTER TABLE registry_internal.registry_ingestion_runs
+                 ADD COLUMN IF NOT EXISTS contract_reference text;
              CREATE TABLE IF NOT EXISTS registry_internal.registry_ingestion_run_chunks (
                  run_id uuid NOT NULL
                      REFERENCES registry_internal.registry_ingestion_runs(run_id)
@@ -647,6 +607,7 @@ pub(crate) fn validate_new_run(run: &NewIngestionRun) -> Result<(), IngestionSto
         || run.entity_id.is_empty()
         || run.profile_id.is_empty()
         || run.bound_context_reference.is_empty()
+        || run.contract_reference.is_empty()
         || !matches!(run.operation.as_str(), "create" | "patch")
         || !digest(&run.input_digest)
         || run.input_length <= 0
@@ -690,9 +651,9 @@ pub(crate) async fn insert_run(
                       maximum_items, maximum_bytes, import_authority_id, status, blocked_reason,
                       next_chunk_index, committed_items, committed_prefix_digest,
                       last_attempt_outcome, last_attempt_chunk_index, created_issuer,
-                      created_subject)
+                      created_subject, contract_reference)
                  VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15,
-                         $17, 'open', NULL, 0, 0, $16, NULL, NULL, $18, $19)
+                         $17, 'open', NULL, 0, 0, $16, NULL, NULL, $18, $19, $20)
                  RETURNING {RUN_COLUMNS}",
             ),
             &[
@@ -715,6 +676,7 @@ pub(crate) async fn insert_run(
                 &run.import_authority_id,
                 &run.created_issuer,
                 &run.created_subject,
+                &run.contract_reference,
             ],
         )
         .await
@@ -733,25 +695,6 @@ fn empty_digest_hex() -> String {
         write!(&mut encoded, "{byte:02x}").expect("writing to String cannot fail");
     }
     encoded
-}
-
-/// The package identity the database holds active right now, so every
-/// instance, including one a successor activation has left stale, reads and
-/// gates runs against the durable binding rather than its own.
-pub(crate) async fn active_binding(
-    client: &impl GenericClient,
-) -> Result<(String, String), IngestionStoreError> {
-    let row = client
-        .query_opt(
-            "SELECT active_package_digest, schema_fingerprint
-               FROM registry_internal.registry_state
-              WHERE singleton",
-            &[],
-        )
-        .await
-        .map_err(|_| IngestionStoreError::Unavailable)?
-        .ok_or(IngestionStoreError::Unavailable)?;
-    Ok((row.get(0), row.get(1)))
 }
 
 pub(crate) async fn load_run(
@@ -828,10 +771,9 @@ pub(crate) struct IngestionRunListFilter<'a> {
 }
 
 /// One bounded page of runs together with the active binding the page was
-/// read under. The listing statement itself reads the binding it filters on,
-/// so the page renders against the same singleton row its effective-status
-/// decisions used instead of a later separate read that activation could
-/// have moved in between.
+/// read under. The listing statement reads the binding beside its rows, so an
+/// instance a successor activation left stale recognizes the page as one it
+/// may not serve.
 pub(crate) struct IngestionRunPage {
     pub(crate) runs: Vec<IngestionRunRecord>,
     /// The `(package_revision, schema_fingerprint)` pair every row of the
@@ -861,10 +803,6 @@ pub(crate) async fn list_runs(
     let status = filter.status.map(|status| status.as_str().to_owned());
     let after_created_at = filter.after.map(|(created_at, _)| created_at);
     let after_run_id = filter.after.map(|(_, run_id)| run_id);
-    // The status filter runs on the status a run document renders, so an
-    // open run whose binding a successor package retired answers as blocked
-    // here exactly as it does everywhere else. The durable binding, not the
-    // process's own, decides it, and the filter applies before the page cut.
     let rows = client
         .query(
             &format!(
@@ -882,13 +820,7 @@ pub(crate) async fn list_runs(
                     AND bound_context_reference = $9
                     AND ($2::text IS NULL OR entity_id = $2)
                     AND ($3::text IS NULL OR profile_id = $3)
-                    AND ($4::text IS NULL OR $4 = CASE
-                            WHEN status <> 'open' THEN status
-                            WHEN package_revision = active.state_package_revision
-                                 AND schema_fingerprint = active.state_schema_fingerprint
-                                THEN 'open'
-                            ELSE 'blocked'
-                        END)
+                    AND ($4::text IS NULL OR status = $4)
                     AND ($5::text IS NULL OR input_digest = $5)
                     AND ($7::timestamptz IS NULL OR (created_at, run_id) < ($7, $8))
                   ORDER BY created_at DESC, run_id DESC
@@ -960,15 +892,97 @@ pub(crate) async fn record_attempt(
     Ok(())
 }
 
-/// Mark a run blocked for writes because its binding no longer matches the
-/// active package. The run remains inspectable under its retention policy.
+/// The open runs the activation of `registry` as `package_digest` blocks,
+/// because it changes a rule of the run's Record type or access profile, or
+/// removes one of them. A run from an earlier release names no contract and
+/// continues only under the package it was planned against.
+pub(crate) async fn changed_run_ids(
+    client: &impl GenericClient,
+    registry: &CompiledRegistry,
+    package_digest: &str,
+) -> Result<Vec<Uuid>, IngestionStoreError> {
+    let rows = client
+        .query(
+            // A plan reads the table as an earlier release may have left it,
+            // before this release added the column.
+            "SELECT run_id, entity_id, profile_id,
+                    to_jsonb(run) ->> 'contract_reference' AS contract_reference
+               FROM registry_internal.registry_ingestion_runs AS run
+              WHERE status = 'open' AND package_revision <> $1
+              ORDER BY run_id",
+            &[&package_digest],
+        )
+        .await
+        .map_err(|_| IngestionStoreError::Unavailable)?;
+    let mut contracts = BTreeMap::new();
+    let mut changed = Vec::new();
+    for row in &rows {
+        let run_contract: Option<String> = row.get("contract_reference");
+        let key: (String, String) = (row.get("entity_id"), row.get("profile_id"));
+        let current = contracts
+            .entry(key)
+            .or_insert_with_key(|(entity_id, profile_id)| {
+                crate::record_contract::registry_record_contract(registry, entity_id, profile_id)
+            });
+        if run_contract.is_none() || run_contract != *current {
+            changed.push(row.get("run_id"));
+        }
+    }
+    Ok(changed)
+}
+
+/// Block the open runs the activation changed a rule of, in the transaction
+/// that makes it active, and answer their audit entries. The committed chunks
+/// stay, and no remaining source byte is read under another rule.
+pub(crate) async fn block_changed_runs(
+    transaction: &tokio_postgres::Transaction<'_>,
+    registry: &CompiledRegistry,
+    package_digest: &str,
+) -> Result<Vec<AuditEntry>, IngestionStoreError> {
+    let changed = changed_run_ids(transaction, registry, package_digest).await?;
+    if changed.is_empty() {
+        return Ok(Vec::new());
+    }
+    transaction
+        .query(
+            &format!(
+                "UPDATE registry_internal.registry_ingestion_runs
+                    SET status = 'blocked',
+                        blocked_reason = $2,
+                        updated_at = transaction_timestamp()
+                  WHERE run_id = ANY($1) AND status = 'open'
+                  RETURNING {RUN_COLUMNS}",
+            ),
+            &[
+                &changed,
+                &IngestionBlockedReason::ActivePackageChanged.as_str(),
+            ],
+        )
+        .await
+        .map_err(|_| IngestionStoreError::Unavailable)?
+        .iter()
+        .map(|row| {
+            let run = parse_run_row(row).ok_or(IngestionStoreError::Unavailable)?;
+            run_audit_entry(run_audit_record(
+                "blocked",
+                &run,
+                package_digest,
+                &run.created_principal_reference,
+                None,
+                None,
+            ))
+        })
+        .collect()
+}
+
+/// Mark a run blocked for writes because the authority it consumes admits no
+/// further chunk. The run remains inspectable under its retention policy.
 /// Returns the number of rows changed: zero means the run was no longer
 /// stored open, so the caller must answer the stored status instead of
 /// writing a blocked transition that never happened.
 pub(crate) async fn mark_blocked(
     client: &impl GenericClient,
     run_id: Uuid,
-    reason: IngestionBlockedReason,
 ) -> Result<u64, IngestionStoreError> {
     client
         .execute(
@@ -978,7 +992,10 @@ pub(crate) async fn mark_blocked(
                     updated_at = transaction_timestamp()
               WHERE run_id = $1
                 AND status = 'open'",
-            &[&run_id, &reason.as_str()],
+            &[
+                &run_id,
+                &IngestionBlockedReason::ImportAuthorityClosed.as_str(),
+            ],
         )
         .await
         .map_err(|_| IngestionStoreError::Unavailable)
@@ -1558,6 +1575,7 @@ mod tests {
             maximum_items: 4,
             maximum_bytes: 262_144,
             import_authority_id: None,
+            contract_reference: "sha256:contract".to_owned(),
         }
     }
 
@@ -1650,8 +1668,8 @@ mod tests {
     }
 
     #[test]
-    fn an_open_run_reports_blocked_once_the_active_package_changed() {
-        let record = IngestionRunRecord {
+    fn a_run_document_reports_the_stored_status() {
+        let mut record = IngestionRunRecord {
             run_id: Uuid::new_v4(),
             created_issuer: "urn:registry-breg:test-issuer".to_owned(),
             created_subject: "principal".to_owned(),
@@ -1680,15 +1698,13 @@ mod tests {
             created_at: chrono::Utc::now(),
             updated_at: chrono::Utc::now(),
         };
-        assert_eq!(
-            record.reported_status("revision-1", "fingerprint-1"),
-            IngestionRunStatus::Open
-        );
-        assert_eq!(
-            record.reported_status("revision-2", "fingerprint-1"),
-            IngestionRunStatus::Blocked
-        );
-        let rendered = record.response_json("revision-2", "fingerprint-1");
+        let rendered = record.response_json();
+        assert_eq!(rendered["status"], "open");
+        assert_eq!(rendered["blockedReason"], Value::Null);
+        assert_eq!(rendered["complete"], false);
+        record.status = IngestionRunStatus::Blocked;
+        record.blocked_reason = Some(IngestionBlockedReason::ActivePackageChanged);
+        let rendered = record.response_json();
         assert_eq!(rendered["status"], "blocked");
         assert_eq!(rendered["blockedReason"], "activePackageChanged");
         assert_eq!(rendered["nextChunkIndex"], 1);

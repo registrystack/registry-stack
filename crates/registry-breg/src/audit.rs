@@ -169,6 +169,17 @@ impl RegistryAudit {
             .await
             .map_err(|_| RegistryAuditError::Unavailable)
     }
+
+    /// Append the entries a committed transaction collected, oldest first.
+    pub(crate) async fn append_all(
+        &self,
+        entries: Vec<AuditEntry>,
+    ) -> Result<(), RegistryAuditError> {
+        for entry in entries {
+            self.append(entry).await?;
+        }
+        Ok(())
+    }
 }
 
 /// Verified client, authority and call attribution retained for keyed audit projection.

@@ -1125,10 +1125,6 @@ impl PostgresRecordMutationService {
     /// package identity the database holds active, never the process's own:
     /// a stale instance must report runs the way the durable state sees
     /// them, not the way its retired identity wishes it did.
-    fn run_response(run: &ingestion_store::IngestionRunRecord, active: (&str, &str)) -> Value {
-        run.response_json(active.0, active.1)
-    }
-
     /// Open one ingestion run.
     pub async fn create_ingestion_run(
         &self,
@@ -1293,6 +1289,12 @@ impl PostgresRecordMutationService {
         ) {
             return Err(IngestionServiceError::RequestInvalid);
         }
+        let contract_reference = crate::record_contract::registry_record_contract(
+            &self.registry,
+            &input.entity_id,
+            &input.profile_id,
+        )
+        .ok_or(IngestionServiceError::RequestInvalid)?;
         let run = ingestion_store::NewIngestionRun {
             created_issuer: self
                 .coordinator
@@ -1315,6 +1317,7 @@ impl PostgresRecordMutationService {
             maximum_items: i64::from(batch.maximum_items),
             maximum_bytes: i64::from(batch.maximum_bytes),
             import_authority_id: None,
+            contract_reference,
         };
         ingestion_store::validate_new_run(&run)
             .map_err(|_| IngestionServiceError::RequestInvalid)?;
@@ -1417,15 +1420,7 @@ impl PostgresRecordMutationService {
         ingestion_store::append_run_audit(&self.audit, audit_record)
             .await
             .map_err(|_| IngestionServiceError::Unavailable)?;
-        // The guarded transaction just proved the durable binding equals
-        // this process's identity, so the created run renders under it.
-        Ok(Self::run_response(
-            &record,
-            (
-                &self.expected.package_digest,
-                &self.expected.schema_fingerprint,
-            ),
-        ))
+        Ok(record.response_json())
     }
 
     /// List the bounded page of runs one caller created for one entity.
@@ -1488,14 +1483,11 @@ impl PostgresRecordMutationService {
         )
         .await
         .map_err(|_| IngestionServiceError::Unavailable)?;
-        // The page carries the binding its effective-status filter ran
-        // against, so the rendered runs answer to that same snapshot; a
-        // separately fetched binding could already disagree with the rows it
-        // would have rendered. That snapshot is also the durable identity
-        // check: a page read under a binding this process does not serve
-        // answers an outage instead of run metadata a successor's activation
-        // already retired. An empty page carries no binding and discloses
-        // nothing, so it serves.
+        // The binding the page was read beside is the durable identity check:
+        // a page read under a binding this process does not serve answers an
+        // outage instead of run metadata a successor's activation already
+        // retired. An empty page carries no binding and discloses nothing, so
+        // it serves.
         if let Some((revision, fingerprint)) = &page.active_binding {
             if revision != &self.expected.package_digest
                 || fingerprint != &self.expected.schema_fingerprint
@@ -1503,14 +1495,11 @@ impl PostgresRecordMutationService {
                 return Err(IngestionServiceError::Unavailable);
             }
         }
-        let runs = match &page.active_binding {
-            Some((revision, fingerprint)) => page
-                .runs
-                .iter()
-                .map(|run| Self::run_response(run, (revision, fingerprint)))
-                .collect::<Vec<_>>(),
-            None => Vec::new(),
-        };
+        let runs = page
+            .runs
+            .iter()
+            .map(ingestion_store::IngestionRunRecord::response_json)
+            .collect::<Vec<_>>();
         let next_after = if page.has_more {
             page.runs
                 .last()
@@ -1563,15 +1552,7 @@ impl PostgresRecordMutationService {
         if run.bound_context_reference != self.ingestion_context_reference(&claims)? {
             return Err(IngestionServiceError::ProfileMismatch);
         }
-        // The guarded transaction just proved the durable binding equals
-        // this process's identity, so the run renders under it.
-        let response = Self::run_response(
-            &run,
-            (
-                &self.expected.package_digest,
-                &self.expected.schema_fingerprint,
-            ),
-        );
+        let response = run.response_json();
         transaction
             .commit()
             .await
@@ -1675,16 +1656,7 @@ impl PostgresRecordMutationService {
         ingestion_store::append_run_audit(&self.audit, audit_record)
             .await
             .map_err(|_| IngestionServiceError::Unavailable)?;
-        // A cancelled run is terminal, so it renders identically under any
-        // active binding; the durable pair the open paths fetch is not
-        // needed here.
-        Ok(Self::run_response(
-            &cancelled,
-            (
-                &self.expected.package_digest,
-                &self.expected.schema_fingerprint,
-            ),
-        ))
+        Ok(cancelled.response_json())
     }
 
     /// Submit the next exact chunk of one run. The server derives the
@@ -1727,12 +1699,6 @@ impl PostgresRecordMutationService {
         if run.bound_context_reference != self.ingestion_context_reference(&claims)? {
             return Err(IngestionServiceError::ProfileMismatch);
         }
-        // Every binding decision below answers to the package identity the
-        // database holds active, not the one this process started under: a
-        // stale instance must report and block runs a successor retired.
-        let active = ingestion_store::active_binding(&**client)
-            .await
-            .map_err(|_| IngestionServiceError::Unavailable)?;
         // The submitted items are parsed and canonicalized once, before any
         // branch decides replay or fresh execution, so the announced digest
         // binds the body the caller actually sent in both.
@@ -1886,10 +1852,7 @@ impl PostgresRecordMutationService {
             // run's own binding no longer matches it.
             self.open_receipt_members(
                 &input.entity_id,
-                !run.active_binding_matches(
-                    &self.expected.package_digest,
-                    &self.expected.schema_fingerprint,
-                ),
+                !run.planned_against(&self.expected.package_digest),
                 &mut batch,
             )?;
             ingestion_store::record_attempt(
@@ -1912,18 +1875,13 @@ impl PostgresRecordMutationService {
             // request found it. It is read inside the release transaction,
             // which sees that row, and the answer is built before the
             // disclosure entry: once that entry is accepted, nothing fallible
-            // stands between it and the caller. The guarded transaction
-            // proved the durable binding equals this process's identity, so
-            // the replayed run renders under it.
+            // stands between it and the caller.
             let current = ingestion_store::load_run(tx, run.run_id)
                 .await
                 .map_err(|_| IngestionServiceError::Unavailable)?
                 .ok_or(IngestionServiceError::Unavailable)?;
             let answer = json!({
-                "run": Self::run_response(
-                    &current,
-                    (&self.expected.package_digest, &self.expected.schema_fingerprint),
-                ),
+                "run": current.response_json(),
                 "receipt": receipt_json(input.chunk_index, &input.digest, true, false, batch),
             });
             attempt.reach_commit();
@@ -1936,10 +1894,9 @@ impl PostgresRecordMutationService {
                 .map_err(|_| IngestionServiceError::Unavailable)?;
             return Ok(answer);
         }
-        // A terminal run stays terminal when the active package later
-        // changes: the blocking transition belongs to open runs alone, so a
-        // stale next-chunk submission answers run_not_open and never writes
-        // a blocked audit record for a run whose stored status never moved.
+        // The activation that changes a rule the run depends on blocks it in
+        // its own transaction, so the stored status decides here. The chunk
+        // transaction refuses an instance a successor activation left stale.
         match run.status {
             IngestionRunStatus::Blocked => return Err(IngestionServiceError::RunBlocked),
             IngestionRunStatus::Complete | IngestionRunStatus::Cancelled => {
@@ -1947,96 +1904,6 @@ impl PostgresRecordMutationService {
             }
             IngestionRunStatus::Open => {}
         }
-        if !run.active_binding_matches(&active.0, &active.1) {
-            let request_correlation = correlation.request_id().to_string();
-            // The request entry is accepted before the blocking transition
-            // opens: an audit outage leaves the run open.
-            attempt.run = Some(
-                ingestion_store::begin_run_request(
-                    &self.audit,
-                    ingestion_store::RunRequest {
-                        transition: "submitChunk",
-                        run_id: Some(run.run_id),
-                        chunk_index: Some(input.chunk_index),
-                        package_revision: &active.0,
-                        entity_id: &run.entity_id,
-                        profile_id: &run.profile_id,
-                        principal_reference: &principal_reference,
-                        party: party.as_ref(),
-                        audit_context: claims.audit_context(),
-                        correlation: &request_correlation,
-                    },
-                )
-                .await
-                .map_err(|_| IngestionServiceError::Unavailable)?,
-            );
-            let mut writer = self.client().await?;
-            let transaction = writer
-                .transaction()
-                .await
-                .map_err(|_| IngestionServiceError::Unavailable)?;
-            let tx: &tokio_postgres::Transaction<'_> = &transaction;
-            // The blocking transition verifies it changed the row: a
-            // cancellation or completion that commits between the plain run
-            // read above and this update closes the run first, and the
-            // guarded update then changes nothing. Answer the stored status
-            // instead of writing a blocked audit record and an attempt
-            // marker that would misdescribe a run this request never
-            // transitioned.
-            let changed = ingestion_store::mark_blocked(
-                tx,
-                run.run_id,
-                ingestion_store::IngestionBlockedReason::ActivePackageChanged,
-            )
-            .await
-            .map_err(|_| IngestionServiceError::Unavailable)?;
-            if changed == 0 {
-                let stored = ingestion_store::load_run(tx, run.run_id)
-                    .await
-                    .map_err(|_| IngestionServiceError::Unavailable)?
-                    .ok_or(IngestionServiceError::Unavailable)?;
-                return match stored.status {
-                    IngestionRunStatus::Blocked => Err(IngestionServiceError::RunBlocked),
-                    IngestionRunStatus::Complete | IngestionRunStatus::Cancelled => {
-                        Err(IngestionServiceError::RunNotOpen)
-                    }
-                    // The guarded update can only miss an open row through a
-                    // state the plain read above cannot explain, so the
-                    // refusal stays conservative.
-                    IngestionRunStatus::Open => Err(IngestionServiceError::Unavailable),
-                };
-            }
-            ingestion_store::record_attempt(
-                tx,
-                run.run_id,
-                IngestionAttemptOutcome::BindingChanged,
-                input.chunk_index,
-            )
-            .await
-            .map_err(|_| IngestionServiceError::Unavailable)?;
-            let mut audited_run = run.clone();
-            audited_run.status = IngestionRunStatus::Blocked;
-            audited_run.blocked_reason =
-                Some(ingestion_store::IngestionBlockedReason::ActivePackageChanged);
-            let blocked_record = ingestion_store::run_audit_record(
-                "blocked",
-                &audited_run,
-                &active.0,
-                &run.created_principal_reference,
-                party.as_ref(),
-                Some(&request_correlation),
-            );
-            attempt.reach_commit();
-            transaction
-                .commit()
-                .await
-                .map_err(|_| IngestionServiceError::Unavailable)?;
-            ingestion_store::append_run_audit(&self.audit, blocked_record)
-                .await
-                .map_err(|_| IngestionServiceError::Unavailable)?;
-            return Err(IngestionServiceError::RunBlocked);
-        }
-
         if input.chunk_index > run.next_chunk_index || input.chunk_index >= run.chunk_count {
             self.record_ingestion_attempt(
                 &**client,
@@ -2239,10 +2106,6 @@ impl PostgresRecordMutationService {
                             IngestionAttemptOutcome::ChunkMismatch,
                             Some(IngestionServiceError::ChunkMismatch),
                         ),
-                        crate::mutation::IngestionRefusal::BindingChanged => (
-                            IngestionAttemptOutcome::BindingChanged,
-                            Some(IngestionServiceError::RunBlocked),
-                        ),
                         crate::mutation::IngestionRefusal::AuthorityClosed => (
                             IngestionAttemptOutcome::ImportAuthorityClosed,
                             Some(IngestionServiceError::RunBlocked),
@@ -2378,9 +2241,6 @@ impl PostgresRecordMutationService {
         let run = self
             .visible_run(&**client, context, &input.entity_id, input.run_id)
             .await?;
-        let active = ingestion_store::active_binding(&**client)
-            .await
-            .map_err(|_| IngestionServiceError::Unavailable)?;
         // The fresh answer and the coordinator's replayed receipt both reach
         // this arm with sealed members still inside; they answer to the
         // projection the current registry grants the run's profile and open
@@ -2396,11 +2256,11 @@ impl PostgresRecordMutationService {
         )?;
         self.open_receipt_members(
             &input.entity_id,
-            !run.active_binding_matches(&active.0, &active.1),
+            !run.planned_against(&self.expected.package_digest),
             &mut batch,
         )?;
         Ok(json!({
-            "run": Self::run_response(&run, (&active.0, &active.1)),
+            "run": run.response_json(),
             "receipt": receipt_json(
                 input.chunk_index,
                 &input.digest,
@@ -2532,10 +2392,7 @@ impl PostgresRecordMutationService {
         // retired only when the run's own binding no longer matches it.
         self.open_receipt_members(
             entity_id,
-            !run.active_binding_matches(
-                &self.expected.package_digest,
-                &self.expected.schema_fingerprint,
-            ),
+            !run.planned_against(&self.expected.package_digest),
             &mut batch,
         )?;
         let disclosure_record = ingestion_store::receipt_disclosure_record(

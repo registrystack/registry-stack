@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 use std::time::Duration;
 
+use registry_platform_audit::AuditEntry;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tokio::task::JoinHandle;
@@ -2104,7 +2105,7 @@ impl DedicatedApplyConnection {
         target: &ExpectedRegistryIdentity,
         transition: MaintenanceTransition<'_>,
         retired_runtime_role: Option<&SqlIdentifier>,
-    ) -> Result<Vec<Value>> {
+    ) -> Result<Vec<AuditEntry>> {
         ensure_verified_package_session(self.locked, self.verified_migration_role)?;
         target.validate()?;
         transition.ledger.validate()?;
@@ -2126,7 +2127,7 @@ impl DedicatedApplyConnection {
         if let Some(retired) = retired_runtime_role {
             retire_runtime_role_in(&transaction, retired, transition.migration_role).await?;
         }
-        let superseded =
+        let import_work =
             activate_verified_package_in(&transaction, registry, current, None, target, transition)
                 .await?;
         super::timer::reconcile_record_timer_bindings(
@@ -2146,7 +2147,7 @@ impl DedicatedApplyConnection {
         )
         .await?;
         transaction.commit().await?;
-        Ok(superseded)
+        Ok(import_work)
     }
 
     /// Bootstraps only durable state and ledger structures, then records the
@@ -2405,9 +2406,10 @@ impl DedicatedApplyConnection {
 
     /// Atomically records the immutable applied-ledger outcome and makes the
     /// exact package digest and its activation ready after catalog verification
-    /// and retention of the exact history descriptor. Answers the record of
-    /// every import authority the activation retired, which the caller appends
-    /// to the audit once the activation has committed.
+    /// and retention of the exact history descriptor. Answers the audit entry
+    /// of every import authority the activation superseded and every import
+    /// run it blocked, which the caller appends once the activation has
+    /// committed.
     #[allow(clippy::too_many_arguments)] // Proposal carry needs the verified predecessor beside the ledger inputs.
     pub(crate) async fn activate_verified_package(
         &mut self,
@@ -2419,12 +2421,12 @@ impl DedicatedApplyConnection {
         predecessor_history_descriptor: Option<&HistorySchemaDescriptor>,
         target: &ExpectedRegistryIdentity,
         transition: MaintenanceTransition<'_>,
-    ) -> Result<Vec<Value>> {
+    ) -> Result<Vec<AuditEntry>> {
         ensure_verified_package_session(self.locked, self.verified_migration_role)?;
         target.validate()?;
         transition.ledger.validate()?;
         let transaction = self.client.transaction().await?;
-        let superseded = activate_verified_package_in(
+        let import_work = activate_verified_package_in(
             &transaction,
             registry,
             current,
@@ -2450,7 +2452,7 @@ impl DedicatedApplyConnection {
         )
         .await?;
         transaction.commit().await?;
-        Ok(superseded)
+        Ok(import_work)
     }
 
     /// Activates the target only after exact package-catalog verification in
@@ -2965,7 +2967,7 @@ async fn reviewed_migration_progress_in(
 
 /// The activation transaction's work: closed catalog verification, the
 /// applied ledger outcome, and the registry state transition. Answers the
-/// supersession record of every import authority the activation retired.
+/// audit entry of every import authority and import run it ended.
 async fn finish_proposal_activation_in(
     transaction: &tokio_postgres::Transaction<'_>,
     registry: &CompiledRegistry,
@@ -3009,7 +3011,7 @@ async fn activate_verified_package_in(
     predecessor_history_descriptor: Option<&HistorySchemaDescriptor>,
     target: &ExpectedRegistryIdentity,
     transition: MaintenanceTransition<'_>,
-) -> Result<Vec<Value>> {
+) -> Result<Vec<AuditEntry>> {
     let MaintenanceTransition {
         ledger,
         expected_catalog,
@@ -3106,18 +3108,50 @@ async fn activate_verified_package_in(
     if changed != 1 {
         return Err(PostgresKernelError::RegistryUnavailable);
     }
-    // A model change retires every grant an operator opened under the
-    // activation it replaces, so the transaction that makes the target
-    // active also supersedes every open import authority.
+    settle_import_work_in(transaction, registry, target).await
+}
+
+/// Ends the import work the activated registry changed a rule of, in the
+/// transaction that makes it active, and answers the audit entries the caller
+/// appends once that transaction commits. Import work it leaves unchanged
+/// continues.
+async fn settle_import_work_in(
+    transaction: &tokio_postgres::Transaction<'_>,
+    registry: &CompiledRegistry,
+    target: &ExpectedRegistryIdentity,
+) -> Result<Vec<AuditEntry>> {
     let mut superseded = Vec::new();
-    crate::import_authority::supersede_every_open(
+    crate::import_authority::supersede_changed(
         transaction,
         &mut superseded,
+        registry,
         &target.activation_id,
     )
     .await
     .map_err(|_| PostgresKernelError::RegistryUnavailable)?;
-    Ok(superseded)
+    let mut entries = crate::import_authority::transition_entries(superseded)
+        .map_err(|_| PostgresKernelError::RegistryUnavailable)?;
+    entries.extend(
+        crate::ingestion_store::block_changed_runs(transaction, registry, &target.package_digest)
+            .await
+            .map_err(|_| PostgresKernelError::RegistryUnavailable)?,
+    );
+    Ok(entries)
+}
+
+/// Runs the import step of an activation for a test that moves the active
+/// package without applying one.
+#[cfg(feature = "postgres-test")]
+#[doc(hidden)]
+pub async fn settle_import_work_for_test(
+    client: &mut Client,
+    registry: &CompiledRegistry,
+    target: &ExpectedRegistryIdentity,
+) -> Result<Vec<AuditEntry>> {
+    let transaction = client.transaction().await?;
+    let entries = settle_import_work_in(&transaction, registry, target).await?;
+    transaction.commit().await?;
+    Ok(entries)
 }
 
 /// Installs the mutation schema and the compiled runtime grants inside the
@@ -3438,7 +3472,7 @@ async fn begin_successor_in(
             )
             .await?;
         }
-        verify_import_run_admission_state(transaction, current.activation_uuid()?).await?;
+        verify_import_run_admission_state(transaction).await?;
         // A role change re-applies the active package, whose fingerprint
         // covers the ledger constraint already in place; only a successor to
         // a different package may widen it. The v0.51 Proposal upgrade
@@ -3521,10 +3555,7 @@ async fn begin_successor_in(
 /// more work; historical run rows remain retained without blocking upgrade.
 /// The existing runtime remains able to list and cancel each creator's live
 /// conflicts while the registry stays ready.
-async fn verify_import_run_admission_state(
-    transaction: &impl GenericClient,
-    active_activation_id: Uuid,
-) -> Result<()> {
+async fn verify_import_run_admission_state(transaction: &impl GenericClient) -> Result<()> {
     let table_exists = transaction
         .query_one(
             "SELECT to_regclass('registry_internal.registry_ingestion_runs') IS NOT NULL",
@@ -3544,12 +3575,11 @@ async fn verify_import_run_admission_state(
                      ON authority.authority_id = run.import_authority_id
                   WHERE run.status IN ('open', 'blocked')
                     AND authority.status = 'open'
-                    AND authority.activation_id = $1
                     AND authority.expires_at > transaction_timestamp()
                   GROUP BY run.import_authority_id
                  HAVING count(*) > 1
              )",
-            &[&active_activation_id],
+            &[],
         )
         .await?
         .try_get::<_, bool>(0)?;

@@ -2431,7 +2431,7 @@ async fn activate_inner(
         // The runtime grants, the retirement of the role the activation
         // stops serving with, and the activation commit together, so a
         // refused activation leaves the serving runtime role its grants.
-        let superseded = match connection
+        let import_work = match connection
             .activate_role_change(
                 request.package.registry(),
                 request.verified_predecessor_baseline(),
@@ -2448,13 +2448,13 @@ async fn activate_inner(
             )
             .await
         {
-            Ok(superseded) => superseded,
+            Ok(import_work) => import_work,
             Err(error) => {
                 return fail_with_error_and_release(connection, attempt, &target, &ledger, error)
                     .await;
             }
         };
-        return finish_activation(connection, audit, attempt, superseded, target)
+        return finish_activation(connection, audit, attempt, import_work, target)
             .await
             .map(|identity| {
                 Activated::Applied(AppliedActivation {
@@ -2609,13 +2609,13 @@ async fn activate_inner(
             )
             .await
     };
-    let superseded = match activation_result {
-        Ok(superseded) => superseded,
+    let import_work = match activation_result {
+        Ok(import_work) => import_work,
         Err(error) => {
             return fail_with_error_and_release(connection, attempt, &target, &ledger, error).await;
         }
     };
-    finish_activation(connection, audit, attempt, superseded, target)
+    finish_activation(connection, audit, attempt, import_work, target)
         .await
         .map(|identity| {
             Activated::Applied(AppliedActivation {
@@ -3140,7 +3140,7 @@ async fn refuse_runtime_write_authority(
 }
 
 /// Answer the activation's audit request with its applied outcome and append
-/// the records of the import authorities it superseded, then release the
+/// the entries of the import work it ended, then release the
 /// lock. The activation stands either way; a refused entry is reported so
 /// the operator knows the audit trail is missing records, and the lock is
 /// still released.
@@ -3148,11 +3148,11 @@ async fn finish_activation(
     connection: VerifiedPackageApplyConnection,
     audit: &RegistryAudit,
     attempt: ActivationAttempt,
-    superseded: Vec<serde_json::Value>,
+    import_work: Vec<registry_platform_audit::AuditEntry>,
     target: ExpectedRegistryIdentity,
 ) -> Result<ExpectedRegistryIdentity> {
     let answered = attempt.respond("applied").await;
-    let appended = crate::import_authority::append_transitions(audit, superseded).await;
+    let appended = audit.append_all(import_work).await;
     connection
         .release()
         .await

@@ -629,8 +629,8 @@ async fn reconcile_under_lock(
                     },
                 )
                 .await;
-            let superseded = match transition {
-                Ok(superseded) => superseded,
+            let import_work = match transition {
+                Ok(import_work) => import_work,
                 Err(error) => {
                     let landed =
                         transition_landed(connection, |snapshot| snapshot.identity == *target)
@@ -648,16 +648,17 @@ async fn reconcile_under_lock(
                         return Err(error.into());
                     }
                     // The completion committed but its answer was lost, and
-                    // with it the records of the import authorities it
-                    // superseded. Their rows still say so.
+                    // with it the records of the import work it ended. Their
+                    // rows still say so.
                     tracing::error!(
-                        "the completed activation superseded open import authorities whose audit records were lost; `bregctl import-authority list` shows them"
+                        "the completed activation may have superseded open import authorities and blocked open import runs, and their audit records were lost; `bregctl import-authority list` and `bregctl data runs list` show them"
                     );
                     Vec::new()
                 }
             };
             append_after_commit(audit, entry).await?;
-            crate::import_authority::append_transitions(audit, superseded)
+            audit
+                .append_all(import_work)
                 .await
                 .map_err(|_| ReconcileError::Unavailable)?;
             report.active_package_digest = Some(target.package_digest.clone());

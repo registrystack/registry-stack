@@ -4,17 +4,17 @@
 //!
 //! An `import` grant loads new records only while an operator has opened a
 //! bounded authority for its entity and profile: create only, under the
-//! active package revision, before its expiry, and within its item volume.
+//! contract it was opened for, before its expiry, and within its item volume.
 //! Only the migration role opens or closes one. The runtime role reads it and
 //! advances its three mutable columns inside the transaction that observes or
 //! consumes it, so no API caller can open its own window.
 //!
 //! Every transition leaves one audit record: the transaction that makes it
 //! collects the record, and the caller appends it through the process audit
-//! writer once that transaction commits. Expiry and supersession by a successor package are recorded by
-//! the first transaction that observes them: run creation, a chunk, or any
-//! operator command. No transaction admits work under an authority whose
-//! expiry has passed or whose package revision is no longer active.
+//! writer once that transaction commits. The first transaction that observes a
+//! passed expiry records it: run creation, a chunk, or any operator command.
+//! The activation that changes a rule of the authority's Record type or
+//! profile supersedes it, and so does adopting a restored copy.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -126,8 +126,8 @@ pub struct ImportAuthority {
     pub max_items: i64,
     pub committed_items: i64,
     pub input_digests: Vec<String>,
-    /// The activation the authority was opened under. A later activation
-    /// supersedes it.
+    /// The activation the authority was opened under. It stays open across a
+    /// later activation that changes no rule of its Record type and profile.
     pub activation_id: Uuid,
     pub opened_at: DateTime<Utc>,
     pub expires_at: DateTime<Utc>,
@@ -261,6 +261,8 @@ pub(crate) async fn install(
                          ~ '^([0-9a-f]{{64}}(,[0-9a-f]{{64}})*)?$'
                  )
              );
+             ALTER TABLE registry_internal.registry_import_authorities
+                 ADD COLUMN IF NOT EXISTS contract_reference text;
              REVOKE ALL ON registry_internal.registry_import_authorities FROM PUBLIC;
              {runtime_revoke}
              GRANT SELECT ON registry_internal.registry_import_authorities TO \"{role}\";
@@ -379,13 +381,10 @@ pub(crate) async fn append_transitions(
     audit: &crate::audit::RegistryAudit,
     records: Vec<Value>,
 ) -> Result<(), ImportAuthorityError> {
-    for entry in transition_entries(records)? {
-        audit
-            .append(entry)
-            .await
-            .map_err(|_| ImportAuthorityError::Unavailable)?;
-    }
-    Ok(())
+    audit
+        .append_all(transition_entries(records)?)
+        .await
+        .map_err(|_| ImportAuthorityError::Unavailable)
 }
 
 /// The audit entry of each transition record, under the correlation of the
@@ -437,26 +436,15 @@ async fn transition(
     Ok(Some(authority))
 }
 
-/// The terminal status a still-open authority has already reached, if any:
-/// a successor package supersedes it, and a passed expiry expires it.
-/// Supersession wins, because a model change retires the grant it named.
+/// The terminal status a still-open authority has already reached, if any: a
+/// passed expiry expires it. The activation that changes its contract
+/// supersedes it in its own transaction, so no reader decides that.
 fn due_transition(
     authority: &ImportAuthority,
-    package_revision: &str,
     now: DateTime<Utc>,
 ) -> Option<ImportAuthorityStatus> {
-    if authority.status != ImportAuthorityStatus::Open {
-        return None;
-    }
-    // An activation id that does not parse names no activation this
-    // authority was opened under, so it retires the authority.
-    if !Uuid::parse_str(package_revision).is_ok_and(|id| id == authority.activation_id) {
-        return Some(ImportAuthorityStatus::Superseded);
-    }
-    if authority.expires_at <= now {
-        return Some(ImportAuthorityStatus::Expired);
-    }
-    None
+    (authority.status == ImportAuthorityStatus::Open && authority.expires_at <= now)
+        .then_some(ImportAuthorityStatus::Expired)
 }
 
 async fn transaction_now(
@@ -495,7 +483,7 @@ async fn settle_open(
     let mut transitioned = Vec::new();
     for row in &rows {
         let authority = parse_row(row)?;
-        match due_transition(&authority, package_revision, now) {
+        match due_transition(&authority, now) {
             None => open.push(authority),
             Some(to) => {
                 if let Some(done) = transition(
@@ -519,29 +507,71 @@ async fn settle_open(
 /// Supersede every open authority inside the caller's transaction, which
 /// holds the registry lock, collecting one transition record for each into
 /// `pending` for the caller to append once it commits, and answer the
-/// authorities it moved. Every successful activation calls this, and so does
-/// adopting a restored copy, so an authority the copy carries from its
-/// backup, even one an operator closed after the backup was taken, admits no
-/// work until an operator opens a new one.
+/// authorities it moved. Adopting a restored copy calls this, so an authority
+/// the copy carries from its backup, even one an operator closed after the
+/// backup was taken, admits no work until an operator opens a new one.
 pub(crate) async fn supersede_every_open(
     transaction: &Transaction<'_>,
     pending: &mut Vec<Value>,
     package_revision: &str,
 ) -> Result<Vec<Uuid>, ImportAuthorityError> {
+    supersede_open_where(transaction, pending, package_revision, |_, _| true).await
+}
+
+/// Supersede every open authority whose contract the registry being activated
+/// changed. An operator opened it for one Record type and profile as they
+/// stood, so an authority whose contract is unchanged keeps its remaining
+/// volume and its expiry, and any other one ends here. So does one from an
+/// earlier release, which names no contract.
+pub(crate) async fn supersede_changed(
+    transaction: &Transaction<'_>,
+    pending: &mut Vec<Value>,
+    registry: &CompiledRegistry,
+    package_revision: &str,
+) -> Result<Vec<Uuid>, ImportAuthorityError> {
+    supersede_open_where(
+        transaction,
+        pending,
+        package_revision,
+        |authority, contract_reference| {
+            contract_reference.is_none()
+                || contract_reference
+                    != crate::record_contract::registry_record_contract(
+                        registry,
+                        &authority.entity_id,
+                        &authority.profile_id,
+                    )
+        },
+    )
+    .await
+}
+
+async fn supersede_open_where(
+    transaction: &Transaction<'_>,
+    pending: &mut Vec<Value>,
+    package_revision: &str,
+    ends: impl Fn(&ImportAuthority, Option<String>) -> bool,
+) -> Result<Vec<Uuid>, ImportAuthorityError> {
     let rows = transaction
         .query(
-            "SELECT authority_id
-               FROM registry_internal.registry_import_authorities
-              WHERE status = 'open'
-              ORDER BY authority_id
-              FOR UPDATE",
+            &format!(
+                "SELECT {AUTHORITY_COLUMNS}, contract_reference
+                   FROM registry_internal.registry_import_authorities
+                  WHERE status = 'open'
+                  ORDER BY authority_id
+                  FOR UPDATE"
+            ),
             &[],
         )
         .await
         .map_err(|_| ImportAuthorityError::Unavailable)?;
     let mut superseded = Vec::with_capacity(rows.len());
     for row in &rows {
-        let authority_id: Uuid = row.get(0);
+        let authority = parse_row(row)?;
+        if !ends(&authority, row.get("contract_reference")) {
+            continue;
+        }
+        let authority_id = authority.authority_id;
         transition(
             transaction,
             pending,
@@ -639,7 +669,7 @@ pub(crate) async fn admit_chunk(
     };
     let authority = parse_row(&row)?;
     let now = transaction_now(transaction).await?;
-    if let Some(to) = due_transition(&authority, package_revision, now) {
+    if let Some(to) = due_transition(&authority, now) {
         transition(
             transaction,
             pending,
@@ -886,6 +916,12 @@ impl ImportAuthorityOperatorService {
         if !names_import_grant(&self.registry, request.entity_id, request.profile_id) {
             return Err(ImportAuthorityError::NotImportable);
         }
+        let contract_reference = crate::record_contract::registry_record_contract(
+            &self.registry,
+            request.entity_id,
+            request.profile_id,
+        )
+        .ok_or(ImportAuthorityError::NotImportable)?;
         let package_revision = &self.expected.activation_id;
         let references = operator_references(
             self.audit.profile(),
@@ -922,10 +958,10 @@ impl ImportAuthorityOperatorService {
                     "INSERT INTO registry_internal.registry_import_authorities
                          (authority_id, entity_id, profile_id, operation, max_items,
                           input_digests, activation_id, expires_at,
-                          operator_reference, reason_reference)
+                          operator_reference, reason_reference, contract_reference)
                      VALUES ($1, $2, $3, 'create', $4, $5, $6::text::uuid,
                              transaction_timestamp() + make_interval(secs => $7::bigint),
-                             $8, $9)
+                             $8, $9, $10)
                      RETURNING {AUTHORITY_COLUMNS}"
                 ),
                 &[
@@ -938,6 +974,7 @@ impl ImportAuthorityOperatorService {
                     &expires_in,
                     &references.operator_reference,
                     &references.reason_reference,
+                    &contract_reference,
                 ],
             )
             .await
@@ -954,8 +991,8 @@ impl ImportAuthorityOperatorService {
 
     /// Close one authority. An authority that already reached a terminal
     /// status is answered as it stands with no second record. One whose
-    /// expiry or supersession is already due records that transition, not a
-    /// close, because it stopped admitting work before this command ran.
+    /// expiry is already due records that transition, not a close, because it
+    /// stopped admitting work before this command ran.
     pub async fn close(
         &self,
         request: ImportAuthorityCloseRequest<'_>,
@@ -992,8 +1029,7 @@ impl ImportAuthorityOperatorService {
             return Ok(authority);
         }
         let now = transaction_now(&transaction).await?;
-        let to = due_transition(&authority, package_revision, now)
-            .unwrap_or(ImportAuthorityStatus::Closed);
+        let to = due_transition(&authority, now).unwrap_or(ImportAuthorityStatus::Closed);
         let recorded = (to == ImportAuthorityStatus::Closed).then_some(&references);
         let mut pending = Vec::new();
         let closed = transition(
@@ -1009,8 +1045,8 @@ impl ImportAuthorityOperatorService {
         self.commit(transaction, pending, closed).await
     }
 
-    /// Record every expiry and supersession already due, and answer the
-    /// authorities this command moved.
+    /// Record every expiry already due, and answer the authorities this
+    /// command moved.
     pub async fn close_expired(&self) -> Result<Vec<ImportAuthority>, ImportAuthorityError> {
         let pool = self.pool()?;
         let mut client = pool
@@ -1033,9 +1069,8 @@ impl ImportAuthorityOperatorService {
     /// It takes no registry lock and needs no ready maintenance state, so it
     /// neither waits for a write nor holds one back, and it still answers
     /// while an apply is interrupted. It records nothing: an open authority
-    /// whose expiry has passed, or whose package revision is no longer
-    /// active, is listed with the status it has reached, and the next run,
-    /// chunk, or `close_expired` records that transition.
+    /// whose expiry has passed is listed with the status it has reached, and
+    /// the next run, chunk, or `close_expired` records that transition.
     pub async fn list(&self) -> Result<Vec<ImportAuthority>, ImportAuthorityError> {
         let pool = self.pool()?;
         let mut pooled = pool
@@ -1079,8 +1114,7 @@ impl ImportAuthorityOperatorService {
             .iter()
             .map(|row| {
                 let mut authority = parse_row(row)?;
-                if let Some(reached) = due_transition(&authority, &self.expected.activation_id, now)
-                {
+                if let Some(reached) = due_transition(&authority, now) {
                     authority.status = reached;
                 }
                 Ok(authority)
@@ -1401,11 +1435,8 @@ mod tests {
     }
 
     #[test]
-    fn supersession_wins_over_expiry_and_only_open_rows_move() {
+    fn a_passed_expiry_ends_an_open_authority_and_no_other() {
         let now = Utc::now();
-        let first = Uuid::from_u128(1);
-        let first_revision = first.to_string();
-        let second_revision = Uuid::from_u128(2).to_string();
         let mut authority = ImportAuthority {
             authority_id: Uuid::nil(),
             entity_id: "enrollment".to_owned(),
@@ -1414,28 +1445,20 @@ mod tests {
             max_items: 1,
             committed_items: 0,
             input_digests: Vec::new(),
-            activation_id: first,
+            activation_id: Uuid::from_u128(1),
             opened_at: now - chrono::Duration::days(2),
             expires_at: now - chrono::Duration::days(1),
             status: ImportAuthorityStatus::Open,
             closed_at: None,
         };
         assert_eq!(
-            due_transition(&authority, &second_revision, now),
-            Some(ImportAuthorityStatus::Superseded)
-        );
-        assert_eq!(
-            due_transition(&authority, &first_revision, now),
+            due_transition(&authority, now),
             Some(ImportAuthorityStatus::Expired)
         );
-        authority.expires_at = now + chrono::Duration::days(1);
-        assert_eq!(due_transition(&authority, &first_revision, now), None);
-        assert_eq!(
-            due_transition(&authority, "not-an-activation-id", now),
-            Some(ImportAuthorityStatus::Superseded),
-            "an activation id that does not parse retires the authority"
-        );
         authority.status = ImportAuthorityStatus::Closed;
-        assert_eq!(due_transition(&authority, &second_revision, now), None);
+        assert_eq!(due_transition(&authority, now), None);
+        authority.status = ImportAuthorityStatus::Open;
+        authority.expires_at = now + chrono::Duration::days(1);
+        assert_eq!(due_transition(&authority, now), None);
     }
 }

@@ -263,9 +263,12 @@ Operational checks before and after `apply`:
 - If `plan` or `apply` fails with `apply.hooks.local-retained`,
   [settle local hooks](../breg-webhooks/#settle-local-hooks-before-go-live) and re-plan (no
   migration reconciliation needed).
-- Activation closes every open import authority (reopen one to continue bulk loads) and changes
-  Action definition revisions when a target Record type adds or widens fields: restart Adapter
-  ingestion jobs afterwards (`adapter.job.breg-binding-changed` preserves cursor position).
+- Open ingestion runs and import authorities continue unless the package changes a rule of the
+  Record type or of the profile they were opened under. Otherwise activation blocks the run and
+  supersedes the authority: open an authority and import the remaining lines in a new run.
+- Activation changes Action definition revisions when a target Record type adds or widens fields:
+  restart Adapter ingestion jobs afterwards (`adapter.job.breg-binding-changed` preserves cursor
+  position).
 
 ### Decide whether a plan applies unattended
 
