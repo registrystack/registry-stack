@@ -298,6 +298,63 @@ async fn action_result_target_index_reaches_an_existing_activation_at_its_next_a
     database.cleanup().await;
 }
 
+/// A timer's row policies name the revisions of the timer and of the Action it
+/// invokes, so a successor that changes either reinstalls them. The rehearsal
+/// has to do so as well, or it refuses a successor activation would accept.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_changed_timer_rehearses_to_the_fresh_install_catalog() {
+    let prior_project = timer_project_bytes("activates-at");
+    let successor_project = timer_project_bytes("alternate-activates-at");
+    let prior = compile_bytes(&prior_project);
+    let successor = compile_bytes(&successor_project);
+    let database = TestDatabase::create(2).await;
+    let prior_fingerprint = initial_schema_fingerprint(&database, &prior).await;
+    let fresh_fingerprint = initial_schema_fingerprint(&database, &successor).await;
+    assert_ne!(prior_fingerprint, fresh_fingerprint);
+    let prior_package = prepare_package(build_request_for_project(
+        prior_project,
+        None,
+        &prior_fingerprint,
+        PackageMigrationPlanInput::InitialCompiledDdl,
+    ))
+    .expect("prior package prepares");
+    let prior_digest = prior_package
+        .package_digest()
+        .expect("prior package digest computes");
+    let candidate = prepare_package(build_request_for_project(
+        successor_project,
+        Some(&prior_digest),
+        &fresh_fingerprint,
+        PackageMigrationPlanInput::ReviewedSuccessor {
+            prior_registry: Box::new(prior.clone()),
+            prior_schema_fingerprint: prior_fingerprint.clone(),
+            migrations: vec![metadata_only_source(
+                &prior,
+                &successor,
+                &prior_digest,
+                &prior_fingerprint,
+                &fresh_fingerprint,
+            )],
+        },
+    ))
+    .expect("successor package prepares");
+
+    let outcome = rehearse_successor_migration(
+        &database.migration_config,
+        &database.migration_role,
+        &database.runtime_role,
+        SuccessorMigrationRehearsal {
+            predecessor: &prior,
+            predecessor_schema_fingerprint: &prior_fingerprint,
+            candidate: &candidate,
+        },
+    )
+    .await
+    .expect("the changed timer rehearses");
+    assert_eq!(outcome.baseline_fingerprint_drift, None);
+    database.cleanup().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn reviewed_activation_updates_immediate_action_policies_and_consumed_keys() {
     let database = TestDatabase::create(8).await;
@@ -1377,6 +1434,49 @@ fn consent_project_bytes(with_new_recipient: bool) -> Vec<u8> {
             }));
     }
     serde_json::to_vec(&project).expect("consent project serializes")
+}
+
+fn timer_project_bytes(timer_at: &str) -> Vec<u8> {
+    serde_json::to_vec(&json!({
+        "apiVersion":"id.registrystack.org/formats/breg/project/v1",
+        "kind":"BRegProject",
+        "project":{
+            "id":PACKAGE_ID, "version":"1", "defaultLanguage":"en",
+            "canonicalBaseIri":"https://timer-package.example.test"
+        },
+        "package":{"sourceRevision":SOURCE_REVISION},
+        "datasets":{"test-dataset": {}},
+        "recordTypes":{"contact": { "primaryDataset":"test-dataset", "route":"contacts",
+            "mutationMode":"mutable",
+            "fields":[
+                {"id":"active","type":"boolean","classification":"internal"},
+                {"id":"processed","type":"boolean","classification":"internal"},
+                {"id":"activates-at","type":"timestamp","classification":"internal"},
+                {"id":"alternate-activates-at","type":"timestamp","classification":"internal"},
+                {"id":"activation-window-end","type":"timestamp","classification":"internal"},
+                {"id":"activation-revision","type":"uuid","classification":"internal"}
+            ],
+            "timers":[{
+                "id":"activate", "at":timer_at,
+                "notAfter":"activation-window-end", "rearmOn":"activation-revision",
+                "when":{"field":"active","equals":false},
+                "invoke":"activate-contact",
+                "input":{"contact":{"fromRecordId":true}}
+            }]
+        }},
+        "timerGrants":[{"recordType":"contact","timer":"activate"}],
+        "actions":{"activate-contact": {"execution":{"mode":"immediate"},
+            "inputs":[{
+                "id":"contact", "type":"reference", "target":"contact",
+                "required":true, "classification":"internal"
+            }],
+            "plan":{"type":"fixed","effects":[{
+                "id":"mark-processed", "target":{"fromInput":"contact"},
+                "operation":"patch", "set":{"processed":{"value":true}}
+            }]}
+        }}
+    }))
+    .expect("timer project serializes")
 }
 
 fn compile_bytes(project: &[u8]) -> CompiledRegistry {

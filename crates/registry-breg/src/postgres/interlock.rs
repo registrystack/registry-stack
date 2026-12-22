@@ -3055,8 +3055,8 @@ async fn activate_verified_package_in(
 
 /// Installs the mutation schema and the compiled runtime grants inside the
 /// caller's transaction.
-async fn reconcile_runtime_acl_in(
-    transaction: &tokio_postgres::Transaction<'_>,
+pub(super) async fn reconcile_runtime_acl_in(
+    transaction: &impl GenericClient,
     registry: &CompiledRegistry,
     runtime_role: &SqlIdentifier,
 ) -> Result<()> {
