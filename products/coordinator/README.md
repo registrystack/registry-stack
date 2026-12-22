@@ -1,8 +1,8 @@
 # Registry Coordinator
 
 Use Registry Coordinator when your institution needs a reviewed sequence of calls to continue
-across durable waits, outages, and worker restarts. One optional Rust service executes finite,
-acyclic workflows. PostgreSQL stores encrypted progress and prepared commands. Receiving products
+across durable waits, outages, and worker restarts. One optional Rust service executes finite
+workflows with a checked return path for application corrections. PostgreSQL stores encrypted progress and prepared commands. Receiving products
 retain authority and ownership of every effect.
 
 The [Coordinator overview](https://docs.registrystack.org/start/coordinator/) defines the
@@ -10,8 +10,16 @@ boundary; [Deploy Registry Coordinator](https://docs.registrystack.org/operate/c
 installation, custody, activation, and recovery.
 Coordinator is one of the six products the Registry Stack 1.0 compatibility promise covers: the
 workflow model, run API, and `coordinator` client namespace. Before 1.0, use one source version's
-binaries, packages, configuration, and state layout together. The current protected state schema
-is version 8, with no in-place migration from earlier layouts.
+binaries, packages and configuration together.
+
+Start a new installation in an unused PostgreSQL namespace. The first `apply`
+creates protected state schema 10 and records the activation in one transaction.
+Coordinator refuses earlier layouts, including schema 8, and incomplete
+activation history. There is no upgrade in place, so runs in an earlier database
+do not continue.
+For an existing installation, keep the database, keys and original bindings.
+Activating a replacement or rolling back a workflow changes new admissions.
+Runs in progress keep their snapshots, accepted commands and deadlines.
 
 Numbered releases publish the `coordinator` and `coordinatorctl` binaries for Linux amd64, Linux
 arm64 and macOS arm64 with their installer, and the `coordinator` namespace of the unified Node.js
@@ -49,6 +57,50 @@ curl --fail --header @"$HEADERS" "$ORIGIN/v1/workflows/follow-up"
 rstack dev stop "$RUN"
 ```
 
+## Explore an event before drawing a procedure
+
+Use the experimental `coordinatorctl author` command and `jq` with a writable
+copy of a starter. These exercises need no database or live provider.
+
+To add a question to a school journey, start with the
+[officer answer exercise](starters/officer-answer/README.md).
+Choose **Application submitted**, then **Find the selected journey**.
+Give incomplete selections a destination. On **Selected**, add **Check whether the stop is served**
+and route its five results. Save the procedure. Reopen it and change only the
+**Conditional** route. Ask an accessibility office and use its answer in
+**Check access arrangements**. When the arrangement is available, continue
+to the same seat review as **Served**. Check that **Served** still goes
+straight to Placements without asking the office.
+
+To request a formal decision, copy the [permit installation](starters/officer-decision).
+Run `coordinatorctl author COPY --draft` with the path to your copy.
+Start with **Application submitted**, choose **Request a decision on the application**
+and select the office. Connect only **Permit approved** to **Check whether the fee is paid**.
+Decide who follows up if the wait expires. Casework can still have an open task.
+Check the [policy and routes](https://docs.registrystack.org/reference/coordinator-configuration/#activities)
+before using the procedure. Recording a decision leaves the register unchanged.
+
+When a BReg record read in an installed service declares `record.revision`
+(`statusField` and `submittedAtField`), a formal decision about that read can set
+`correctionWaitSeconds` to wait for a later submitted revision of the same record
+after `changes-requested`. The procedure then returns to that read, and the reads,
+report checks and questions placed before the decision run again on the new
+revision. The `correction-overdue` route can lead to more work, such as a question
+to an office about the reason, or to an ending with a follow-up office and duty.
+It never leads to the approved action without a new decision. Only a higher revision marked `submitted` within the evidence period starts
+a new review. Reopening a checked procedure lets you change `correctionWaitSeconds`
+or the expiry office while keeping valid example samples.
+
+The smaller [journey office installation](starters/journey-office/README.md)
+shows how to [rehearse a saved direct read](starters/journey-office/README.md#rehearse-an-event-and-a-direct-read),
+[check all six endings](starters/journey-office/README.md#check-all-six-endings)
+and [revise a checked procedure](starters/journey-office/README.md#revise-a-checked-procedure).
+Try the [archive transfer](starters/archive-office/README.md) with a different
+event and catalogue. In the [water sample exercise](starters/water-office/README.md),
+compare the provider's codes with the findings an office chooses for one use of a service.
+To request work and wait for its result, [order a laboratory test](starters/laboratory-order/README.md)
+and check the report for that order.
+
 ## Author a project for a deployment you operate
 
 With `coordinatorctl` installed from the verified release assets:
@@ -70,6 +122,27 @@ project, its mappings, waits, and checks.
 
 ## Start from a maintained project
 
+- [Start a school transport procedure](starters/school-transport-start/README.md) begins
+  with two prepared reads and an empty route. Compare the [completed procedure](examples/school-transport/README.md)
+  to see which three fields the district shares with the transport authority.
+- [Permit decision](examples/permit-decision/README.md) checks whether a decision on day ten
+  counts after a change to the review deadline.
+- [Revise an application](examples/revise-application/README.md) follows two requests for
+  corrections and identifies the revision the officer approved. Each request gives
+  the applicant 14 days from the decision to submit a higher revision.
+- [Seed certification](examples/seed-certification/README.md) checks five related reports
+  before reporting the decision of the certification office.
+- [Laboratory handover](examples/lab-handover/README.md) places the same offline
+  activity twice with different providers and wait limits. The assignment service
+  and the laboratory must independently identify the same assignment and visit
+  for a completed report.
+- [Laboratory order](examples/laboratory-order/README.md) is a laboratory's own register
+  and facade for the laboratory order starter. A repeated order under its original key
+  returns the first receipt.
+- [Seed production](examples/seed-production/README.md) follows five proposals from
+  field inspection to a decision, including withdrawal and unresolved records.
+- [Household membership](examples/household-membership/README.md) checks a signed
+  answer in development. Withheld evidence supplies no membership finding.
 - [Delayed follow-up](examples/delayed-follow-up/README.md) waits, reads current permission, and
   submits a separate Messaging notice.
 - [Deferred appointment](examples/deferred-appointment/README.md) retains explicit deferred
@@ -83,9 +156,13 @@ project, its mappings, waits, and checks.
   a separately authorized BReg Action.
 - [Standalone review](examples/standalone-review/README.md) submits a source-neutral Casework
   request using an explicit policy pin and waits for its result. An ID-only selector is the
-  ordinary default; these examples also demonstrate the optional exact-pin form.
+  ordinary default. This example shows how to pin the policy and distinguish a successful
+  withdrawal from a decision that Casework already recorded.
 - [Reviewed notice](examples/reviewed-notice/README.md) combines standalone review with a fresh
-  record and permission check before Messaging.
+  record and permission check before Messaging. Both review examples count a decision
+  recorded by the fourteen-day limit even if the final read arrives later, provided the run
+  has yet to take the timeout route. They assign unfinished work to the Review office if
+  the thirty-day run deadline arrives first.
 - [Reviewed notice service](examples/reviewed-notice-service/README.md) deploys that workflow with
   its BReg, Casework and Messaging projects and the roles a generated issuer creates.
 - [Product events](examples/product-events/README.md) admits committed BReg events and a
@@ -93,10 +170,40 @@ project, its mappings, waits, and checks.
 - [External directory](examples/external-directory/README.md) performs a configured HTTP GET.
 - [External job](examples/external-job/README.md) uses a bounded completion poll and pure
   interpreter for one previously selected external job.
+- [Document suggestions](examples/document-suggestions/README.md) tracks one selected file
+  through a connector. Staff compare suggestions in their own application and retain control
+  of draft edits.
 - [Payment collection](examples/payment-collections/README.md) requests one Adapter-owned
   collection, waits for its named completion, and records only a confirmed receipt.
 - [Disbursement](examples/g2p-disbursements/README.md) submits one approved instruction,
   waits for the correlated provider observation, and reports verified provider completion.
+
+## Exchange a procedure with another modeller
+
+Use the [supported BPMN 2.0 profile](https://docs.registrystack.org/reference/coordinator-configuration/#bpmn-procedures).
+A project has one executable process in `procedure.bpmn`. Sequence flows,
+conditions and timers determine the routes. Keep the matching `workflow.yaml`,
+operation contracts, local releases, examples and any Transform sources together.
+A diagram alone cannot identify the approved services or authorize a register change.
+
+Work on a copy and keep the original export. After editing, review the XML diff,
+especially IDs, messages, timer scope, labels, responsibilities and conditions.
+Run `coordinatorctl check <project> --explain --deny-warnings` before and after
+the exchange. For a formatting-only edit, compare `workflowRevision`,
+`presentation` and `procedureCases` in the JSON reports. Also inspect the
+rendered diagram. A matching execution revision alone does not verify layout,
+comments or responsibility labels. Use `coordinatorctl test <project>` for the
+projects that have examples. Correct any missing information in the original
+design before your next export.
+
+| Tool and version | Scope of the check | Result |
+| --- | --- | --- |
+| Camunda BPMN Model API 7.24.0 | Read, validate, write and reopen the eight BPMN example projects listed above. Run the native checker on each returned copy. | The execution revision, presentation and reported example paths were unchanged. The writer spells out several standard XML defaults. |
+| bpmn-js Modeler 18.6.2 | Change a permit task name, a timer and a position. Reopen the project and run its examples. | The returned diagram passed the native checks. Review paths that meet at one ending for overlapping labels. |
+| Flowable BPMN Converter 7.1.0 | Read and write the seven completed projects. | The converter omitted required annotations or references in six returned files. The checker refused them. The converter could not write the seed production diagram. Keep the original files. |
+
+These are file exchange checks. They do not establish execution on another
+engine, full BPMN conformance or compatibility with every version of a modeller.
 
 ## Package and deploy
 
@@ -112,6 +219,65 @@ Package refuses existing output and failing scenarios. The deployment guide cove
 [backup and restore](https://docs.registrystack.org/operate/coordinator/#back-up-and-restore).
 [Registry Coordinator configuration reference](https://docs.registrystack.org/reference/coordinator-configuration/)
 lists the file contracts and connections.
+
+## Monitor outstanding work
+
+For a workflow with reminders or handovers, configure its `operatorProfiles` to monitor
+work and its `recoveryProfiles` to check receipts and record resolutions. These permissions
+cover the whole workflow. The office identifies a list within that scope. Use
+`GET /v1/runs?office=permits` to find open handovers, including those on closed runs,
+and stopped runs. A stopped run belongs to the `deadlineFollowUp` office. If it can
+still be recovered, it leaves the list when it resumes.
+Use `coordinatorctl list --unknown-reminders` or `GET /v1/runs?reminder=unknown`
+to find runs with an unconfirmed reminder submission even when no office has a
+handover. Keep the filter on subsequent pages. An entry can mean that a
+submission is in progress or that its receipt is missing.
+Inspect the run to see the work, reminder step, visit and submission state. When a
+handover identifies the review of a run that timed out, expired, failed or was cancelled,
+and the original Casework binding supplies `requestLink`, inspection links the office to
+that request. Casework controls access.
+For an unknown submission, use `coordinatorctl reconcile-reminder` or
+`POST /v1/runs/{runId}/reconcile-reminder` with the step, visit and reason code
+to look up the original Messaging receipt. Inspect the run again. A missing
+receipt or an unavailable lookup leaves the result unconfirmed. Never resend
+the reminder. Acceptance does not establish delivery. Open handovers and
+unknown receipts block erasure and workflow removal.
+
+By default, `resolution: source-confirmation-required` keeps the handover open. Check
+the owning product with the responsible office. Settling a case elsewhere alone leaves
+the handover open. For a permit review, the office can explicitly authorise
+[a linked run for a late decision](examples/permit-decision/README.md#allow-a-late-decision).
+The original run keeps its outcome. Check the reviewed runtime configuration with
+`coordinatorctl check PROJECT --runtime-config FILE --expected-binding-digest "$APPROVED_BINDING_DIGEST"`
+before deployment. Take the approved value from `target.bindingDigest` in an earlier
+paired `--format json check --explain` report. Verify live recipients and permissions separately.
+
+A handover can instead name the service function call that returned a receipt:
+`followUp.confirmation: {receipt: issue, state: revoked, at: revokedAt}`, where
+`issue` is that step. A recovery operator then runs
+`coordinatorctl confirm-follow-up --run RUN --reason-code settled-out-of-band`,
+or calls `POST /v1/runs/{runId}/confirm-follow-up` with `reasonCode` alone.
+Coordinator sends one `GET` to the bound function's route, with its function host
+credential and the receipt's `receiptId`, `recordId` and `revision` as query
+parameters. The function handler must answer `GET` without any effect. The
+handover closes only on a 200 whose body has exactly `receiptId`, `recordId`,
+`revision`, `state`, `observedAt` and the member named by `at`, where the three
+identifiers match, `state` is the declared one, the `at` time is not later
+than `observedAt` and `observedAt` is at most five minutes ahead of the Coordinator database clock. Any other answer, a changed binding or an uncertain call
+leaves it open. The checker refuses a confirmation that a route can reach without
+the accepted receipt. The issuing call is never sent again. Keep query strings out of
+function host and proxy logs, because they carry the receipt.
+
+An expired, failed or cancelled run hands its work to the `deadlineFollowUp` office. No
+service can confirm that work, so a person closes it, also when the workflow can change
+records. For the administrative work of a finish, a work list can declare
+`resolution: recorded-reference`. The checker refuses that on a workflow that can change
+records. After the responsible office settles the work and any uncertain effects are
+reconciled, a recovery operator can record the office's tracker reference with
+`POST /v1/runs/{runId}/resolve-follow-up`, `reasonCode: settled-out-of-band` and
+`operatorReference`. Use an opaque reference without personal data. This records the
+operator's attestation and cannot reopen a run, decide a case or change a register.
+Inspection shows `resolvedBy: person`. Work that a service confirmed shows `service`.
 
 ## Verify a change
 
@@ -147,6 +313,58 @@ COORDINATOR_SCHEDULING_TEST_DATABASE_URL=<owned-loopback-scheduling-database-url
   products/coordinator/scripts/test-postgres.sh
 ```
 
+To test officer answers and decisions with Casework, set `COORDINATOR_TEST_DATABASE_URL`
+and `COORDINATOR_CASEWORK_TEST_DATABASE_URL` to two distinct disposable PostgreSQL 17+
+databases on loopback. Both test users need permission to create schemas.
+The Coordinator test user also needs permission to create roles.
+From the repository root, run
+
+```sh
+products/coordinator/scripts/test-office-answer.sh
+```
+
+The script builds Coordinator and Casework and creates a procedure from each starter.
+It checks that a retry creates only one request, the chosen office can act and
+a timeout leaves the task open. District responses and the fee service use
+synthetic data. Only an approval reaches the synthetic fee check. The
+exercise does not write to a register.
+
+The first answer waits for the normal polling interval of at least 60 seconds.
+The tests advance later checks and expiry for individual runs.
+To test a checked project saved in Studio, set either variable to its absolute
+directory path before running the script. The other exercise still runs.
+
+- `COORDINATOR_OFFICE_ANSWER_CANDIDATE_DIR` selects the transport procedure
+  with the accessibility question.
+- `COORDINATOR_OFFICE_DECISION_CANDIDATE_DIR` selects the permit procedure
+  with the fee check after approval. Give the seven results separate endings
+  and assign each to an office.
+
+To exercise the decision reminder with Casework and Messaging, also set
+`COORDINATOR_MESSAGING_TEST_DATABASE_URL` to a third disposable loopback
+database. Run the reminder test separately.
+
+```sh
+products/coordinator/scripts/test-office-answer.sh --reminder
+```
+
+With no decision directory set, the test prepares a seven-day office
+reminder in a temporary copy of the starter. To use your own checked
+decision project, include that reminder for Central permits. The test
+advances the reminder clock for one run. It checks that Messaging accepts
+one notice across two restarts and none for an early decision. No email
+goes to an external recipient.
+
+To check how Coordinator handles missing deployment history, set
+`COORDINATOR_TEST_DATABASE_URL` to a disposable database as above. The tests
+remove ledger entries in isolated test namespaces. They check that planning
+and applying refuse the damaged installation and leave the queued work intact.
+
+```sh
+cargo test --locked -p registry-coordinator --features postgres-test \
+  --test deployment_postgres upgrade_rehearsal::
+```
+
 The native-service fixture script runs the controlled BReg, Casework, Scheduling and Messaging
 journey. It requires Python 3, OpenSSL, `psql` matching the test server, a local Docker engine,
 and distinct disposable PostgreSQL databases on loopback. Use the preparation command below
@@ -170,14 +388,14 @@ COORDINATOR_TEST_DATABASE_URL=<owned-loopback-database-url> \
   python3 products/coordinator/scripts/test-generated-clients.py
 ```
 
-This check runs the strict TypeScript intersection regression and the four projects' generated
-TypeScript/Python admission, status, cancellation, and revision-refusal journeys. The external-job
-project additionally consumes a successful typed terminal outcome in both languages. It needs no
-Messaging database, product service binaries, Docker, or global package installation.
+The check runs strict TypeScript checks and exercises generated TypeScript and Python clients for
+`delayed-follow-up`, `external-job` and `standalone-review`. It tests admission, status, cancellation
+and refusal of a mismatched revision. Both clients also read a completed `external-job` result.
+It needs no Messaging database, product service binaries, Docker or global package installation.
 
 The governed-action and external-directory examples have deterministic scenarios;
 adapter checks use mock HTTP services and durable-state checks use PostgreSQL.
-For native BReg action and notice acceptance, run this explicit helper from the checkout:
+For native BReg actions, events, notices and document suggestions, run this helper from the checkout.
 
 ```sh
 python3 products/coordinator/scripts/test-breg-action.py --env /absolute/path/coordinator-test.env

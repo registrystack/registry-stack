@@ -138,3 +138,9 @@ Regenerate from the same `service.yaml` without `--service-runtime-image`.
 Keep the generated product enablement, endpoints, database state and audit
 history. Check native readiness, an in-flight request and audit delivery
 before reopening. A release downgrade requires a separate review.
+
+These steps return to native images of the same release. They do not return to
+an earlier release. Coordinator v0.61.0 creates database schema 10, and an
+earlier image cannot open it. It also refuses the schema 8 database of v0.60.x.
+To go back across that change, use the old database with the old image. See
+[Roll back](../docs/site/src/content/docs/operate/advanced/upgrade-and-retire.mdx#roll-back).

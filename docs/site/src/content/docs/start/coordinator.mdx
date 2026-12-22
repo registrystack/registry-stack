@@ -14,8 +14,12 @@ standards_referenced: []
 A permit application must go to a human reviewer, wait days for a decision, check the record again, and send the applicant a notice.
 Your process must survive restarts and outages without a script holding it open.
 
-[Registry Coordinator](../../reference/glossary/#registry-coordinator) follows the steps in a reviewed YAML [workflow](../../reference/glossary/#workflow).
+[Registry Coordinator](../../reference/glossary/#registry-coordinator) follows the steps in a reviewed [workflow](../../reference/glossary/#workflow).
 It saves each [run](../../reference/glossary/#run) in PostgreSQL and resumes it under the same rules it started with.
+
+You can write the routes in YAML or [try a BPMN permit procedure offline](../../configure/coordinator/#check-a-permit-procedure).
+In the permit example, Coordinator asks Messaging to remind the office only if a fresh check finds the review still pending.
+If time runs out, the office can find the unfinished review on its [work list](../../operate/coordinator/#check-an-offices-work-list) even after the run ends.
 
 [Review an application and send a notice →](../../tutorials/review-an-application-and-send-a-notice/)
 
@@ -28,6 +32,10 @@ Each service checks the caller's permissions. Coordinator cannot approve or appl
 Waiting never extends an approval. A review or payment can continue after the workflow stops waiting.
 
 {/* Evidence: products/coordinator/README.md;
+    crates/registry-coordinator/src/authoring/procedure.rs graph;
+    products/coordinator/examples/permit-decision/workflow.yaml;
+    crates/registry-coordinator/src/worker.rs reserve_reminder;
+    crates/registry-coordinator/src/store/continuity.rs record_handover;
     crates/registry-coordinator/src/authoring.rs, AuthoredStep, CoordinatorProject;
     crates/registry-coordinator/src/store.rs, server_version_num;
     crates/registry-coordinator/src/definition.rs, seal_revisions;

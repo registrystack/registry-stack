@@ -70,6 +70,15 @@ test('Coordinator operations share the authority and budget the reference states
   assert.deepEqual([...shared], ['current-bound-connection-authority 10 10']);
 });
 
+test('the activity table covers every kind accepted by the project schema', async () => {
+  const schema = JSON.parse(await readFile(new URL('project/project.schema.json', generated), 'utf8'));
+  const page = await readFile(
+    new URL('../src/content/docs/reference/coordinator-configuration.mdx', import.meta.url), 'utf8');
+  const table = page.split('| `kind` |')[1].split('\n\n')[0];
+  const kinds = Array.from(table.matchAll(/^\| `([\w-]+)` \|/gmu), (row) => row[1]);
+  assert.deepEqual(kinds.sort(), schema.$defs.Kind.enum.toSorted());
+});
+
 test('the reference page renders every operation column the catalogue generates', async () => {
   const document = await buildCoordinatorConfiguration();
   const page = await readFile(

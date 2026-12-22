@@ -107,6 +107,7 @@ Tokens carrying `act`, `may_act`, or `cnf` receive `401 authentication.refused`,
 Every profile list is required (`[]` grants nobody):
 
 - Under `deployment.workflows.<workflowId>`: `startingProfiles` (`requester` profiles allowed to start and read their own runs), `operatorProfiles` (`operator` profiles allowed to inspect any run), and `recoveryProfiles` (subset of `operatorProfiles` allowed to run `retry-same`, `cancel`, and `reconcile`).
+  A workflow that can leave work to an office (`deadlineFollowUp`, `followUp` or `reminders`) needs an entry in both operator lists. Without one, Coordinator refuses the deployment, because nobody could see or close that work.
 - Under `deployment`: `operatorProfiles` (allowed to call `doctor`) and `recoveryProfiles` (subset allowed to run holds, recovery attestations, and `retain`).
 
 A run's owner cannot inspect, cancel, retry, or reconcile its own run.
@@ -139,9 +140,12 @@ requestLink: https://staff.example.org/casework/tasks#requestId={requestId}
 ```
 
 Coordinator exposes `waits[].requestLink` during inspection only while the wait is active and before the run deadline.
+After a timeout, an expiry, a failure or a cancel, inspect the open [handover](#check-an-offices-work-list) for `followUp.requestLink`.
+Coordinator can include this separate link when it can identify one original Casework request and the connection binding still matches.
 Your staff app can pass that ID to `GET /v1/review-tasks/supervision?requestId=...` (Casework checks current supervision access).
 
 {/* Evidence: products/coordinator/generated/runtime/runtime.schema.json CaseworkConnectionConfig;
+    crates/registry-coordinator/src/store.rs work.request_link, casework_link;
     crates/registry-coordinator/tests/standalone_review_postgres.rs an_active_review_request_link_is_only_in_inspection_with_the_matching_runtime, a_held_review_retains_its_wait_but_loses_its_request_link_at_the_run_deadline. */}
 
 ### Check the completed file
@@ -151,6 +155,35 @@ Save the file as `/etc/registry-coordinator/runtime.yaml` and check it offline b
 ```sh
 coordinatorctl --runtime-config /etc/registry-coordinator/runtime.yaml check
 ```
+
+### Check the intended connections
+
+Check the source and runtime file together before you approve the deployment.
+For the permit example, run these commands from the source checkout.
+
+```sh
+project=products/coordinator/examples/permit-decision
+coordinatorctl --format json --runtime-config "$project/runtime.yaml" check "$project" --explain
+```
+
+Look for `target.state` set to `configured`.
+Review the connection settings with the office and keep the approved `target.bindingDigest` with the change record.
+Check live recipients and grants separately. Both remain `unverified` in this report.
+
+Set `APPROVED_BINDING_DIGEST` from that record, including the `sha256:` prefix.
+Repeat the comparison against the runtime file you plan to use.
+
+```sh
+coordinatorctl --runtime-config "$project/runtime.yaml" check "$project" \
+  --expected-binding-digest "${APPROVED_BINDING_DIGEST:?set the reviewed digest}"
+```
+
+If the target is unresolved, supply the runtime values and repeat the checks with `--environment`.
+If the digest differs, check the file and review the changed connections before approving a replacement.
+Keep the package digest and workflow revision separate from this check.
+
+{/* Evidence: crates/registry-coordinator/src/cli.rs expected_binding_digest, coordinator.target.unresolved, coordinator.target.binding-mismatch, bindingDigest;
+    crates/registry-coordinator/tests/target_summary.rs only_a_paired_explanation_identifies_the_checked_bindings. */}
 
 ## Provision PostgreSQL
 
@@ -185,7 +218,7 @@ All three refuse a database activated under the other posture, so change posture
 coordinatorctl --runtime-config /etc/registry-coordinator/runtime.yaml plan
 ```
 
-Review `workflows`, the migrations in `schema.pending` and the proposed `runtimeRole`.
+Review `workflows`, `schema.pending` and the proposed `runtimeRole`.
 If `appliesUnattended` is `false`, read `unattendedReasons` for each blocker, including any state keys that need registration.
 Installing, replacing or removing a workflow always requires human review.
 
@@ -193,6 +226,12 @@ Only an active deployment with a current schema and unchanged workflows gets a c
 For that check, `plan` waits up to 2 seconds to acquire the admission lock.
 Use `deployment-status` to list held runs.
 It reads the live definitions without taking the lock.
+
+:::caution[Check the namespace before the first activation]
+For a new installation, choose an unused namespace.
+Expect `schema.pending` to contain only `10`.
+If you expected to see existing runs, stop and [check the installation](#reopen-an-existing-installation) before applying.
+:::
 
 After review, replace `CHANGE-1234` with your [ticket ID](../breg/#operator-references-across-breg-commands) or omit the optional `--operator-reference`.
 Coordinator keeps only a keyed hash of the ID.
@@ -202,8 +241,11 @@ coordinatorctl --runtime-config /etc/registry-coordinator/runtime.yaml apply --o
 coordinatorctl --runtime-config /etc/registry-coordinator/runtime.yaml deployment-status
 ```
 
-`apply` uses `database.migrationUrlRef`. It verifies pinned packages, creates schema version 8 on a fresh database, grants runtime privileges, registers state key versions permanently and records the activation.
-If it refuses an earlier schema layout (`coordinator.command.schema-version`), drain runs on the older binary and start in a fresh namespace. There is no in-place migration.
+`apply` uses `database.migrationUrlRef` to create schema version 10 in a new namespace.
+It verifies pinned packages, grants runtime privileges, registers state key versions permanently and records the activation.
+It refuses earlier layouts and incomplete activation history.
+There is no upgrade in place from the schema version 8 of v0.60.x, and its running cases do not continue.
+[Finish them first](../advanced/upgrade-and-retire/#replace-the-coordinator-database).
 
 Confirm `deployment-status` passes before starting the service. With `--format json`, look for `status: complete` and `outcome: checked`.
 Both `deployment-status` and the service use only `database.runtimeUrlRef`.
@@ -243,7 +285,7 @@ See the [Coordinator API reference](../../reference/apis/registry-coordinator/) 
 A live run whose retained definition this release cannot restore does not stop startup, readiness, or other runs.
 The service audits the hold and marks that run `attention` with `failureCode: definition-refused`.
 Nothing runs for it, and `retry-same`, `reconcile`, and `cancel` answer `409 run.definition-incompatible`.
-Only a release that restores its definition can end it.
+Preserve its original definition and bindings until the definition can be restored.
 A pinned package that fails restore still stops startup in every mode.
 
 {/* Evidence: crates/registry-coordinator/src/store/recovery.rs held_runs, HELD_RUN_ADVICE;
@@ -266,6 +308,16 @@ Recovery-only mode and active holds run no calendar checks.
 To add, upgrade, or roll back a workflow, update its entry under `deployment.workflows.<workflowId>`, then run `plan`, `apply`, and restart every replica.
 In-flight runs keep their admitted definition while new runs use the replacement.
 
+Before retiring old bindings, use `coordinatorctl --format json doctor` with deployment operator access.
+Find the workflow and admitted revision in `state.revisions`.
+`dependentRuns` counts each dependent run once.
+The counts for waiting, uncertain, held and outstanding work can overlap.
+Keep the original connections available while runs still depend on them.
+
+A [late decision policy](../../reference/coordinator-configuration/#late-permit-decisions) grants one office permission for one workflow revision.
+If both revisions need that permission at the same time, give the new policy a distinct ID and keep both entries in `lateDecisionPolicies`.
+Otherwise, wait for work that needs the original permission to finish before switching revisions.
+
 Omitting an active workflow from `runtime.yaml` is refused (`coordinator.deployment.workflow-unlisted`) until you retire it explicitly:
 
 ```sh
@@ -274,56 +326,35 @@ coordinatorctl --runtime-config /etc/registry-coordinator/runtime.yaml apply --r
   --operator-reference CHANGE-1234
 ```
 
-Removal is refused (`coordinator.deployment.workflow-live-runs`) while any non-terminal, uncertain, recoverable, or restore-review run remains.
-Drain or cancel those runs first.
+Removal is refused (`coordinator.deployment.workflow-live-runs`) while any non-terminal, uncertain, recoverable or restore-review run remains.
+Open [handovers and unknown reminder receipts](#check-an-offices-work-list) also block removal and payload erasure, even after a run ends.
 
 {/* Evidence: crates/registry-coordinator/src/cli.rs remove_workflow;
+    crates/registry-coordinator/src/store/continuity.rs revisions;
+    crates/registry-coordinator/src/store/recovery.rs run_work;
     crates/registry-coordinator/tests/deployment_postgres.rs coordinator.deployment.workflow-unlisted, workflow-live-runs. */}
 
-## Upgrade from v0.59.0 to v0.60.0
+## Reopen an existing installation
 
-v0.60.0 keeps protected state schema version 8, so you upgrade in place.
-Four breaking changes apply:
+Keep the database identity, namespace, state keys, and connections used by admitted runs.
+[Back up the database and keys](#back-up-and-restore) together.
+Use `plan` to check that `schema.applied` is `[10]` and `schema.pending` is empty.
 
-- Transform interpreter ABI moves from `v3` to `v4`, disabling `**` and `**=` in favour of `pow(base, exponent)` (see [Transform helpers](../../configure/coordinator/#transform-helpers)). Every v0.59.0 package and snapshot records `v3` and fails restore with `definition.abi`.
-- A `wait-for` declaring `onCancel` must directly follow its `completion.step` as its sole incoming transition, or check and restore refuse it with `definition.wait`.
-- Snapshot restore enforces `LocalId` (`^[a-z][a-z0-9_-]{0,63}$`) on compiled `workflow.id` (`definition.shape` on non-`LocalId` packages or snapshots). Never edit `definition.json`, `SHA256SUMS`, or stored snapshots in place: update `project.id`, re-check, re-test, repackage into a fresh directory, and align any matching `eventSources` trigger key.
-- `coordinatorctl retain` previews by default and requires `--apply` to erase. Update every scheduled `coordinatorctl retain` job to pass `--apply`, and drop retired `--directory` and `--project` flags on `init`, `check`, `explain`, `types`, `test`, and `package` (all now take positional arguments).
+If Coordinator refuses the layout or cannot verify the activation history, stop.
+Check that the configuration points to the intended database and namespace.
+For a damaged installation, follow [the restore procedure](#back-up-and-restore).
+Creating an empty namespace starts a separate installation and leaves existing runs behind.
 
-Mixed-version retention checks: v0.60.0 `retain` without `--apply` sends `dryRun: true`, which v0.59.0 refuses (`400 request.invalid`) without erasing.
-v0.60.0 `retain --apply` and v0.59.0 `retain` both omit `dryRun` and erase as requested.
+After a restart, check `deployment-status` and [investigate held runs](#held-runs).
+A waiting review keeps its original request and deadline.
+To roll back a workflow for new admissions, [activate the earlier package](#change-the-workflows).
+Existing runs keep their admitted rules.
 
-### Standard upgrade sequence
-
-Drain or cancel every live `v3` run on v0.59.0 before applying v0.60.0, because applying a `v4` package never unholds retained `v3` snapshots.
-Keep v0.59.0 binaries, packages, and runtime files until no live `v3` run remains.
-
-1. Fix any `**` operators or non-adjacent `onCancel` waits, repackage every workflow into fresh directories with v0.60.0 `coordinatorctl check`, `test`, and `package`, and pin the new digests in your v0.60.0 runtime file (same `namespace`, `databaseId`, keys, and bindings).
-2. Stop new admissions on v0.59.0 (for example set `startingProfiles: []`, restart v0.59.0, and pause event and calendar ingress). Do not use `restore-hold`, which stops dispatch. Poll v0.59.0 `coordinatorctl --format json doctor` until `state.states` has no `running` or `attention` runs and `state.uncertain` is `0`, settle any uncertain or recoverable work, and stop all v0.59.0 workers cleanly.
-3. Run v0.60.0 `plan`, `apply`, `plan` (verify `appliesUnattended: true` and `unattendedReasons: []`), `deployment-status` (verify `heldRuns: []`), start v0.60.0 `coordinator`, and confirm `/ready` and `doctor` (`activationReady: true`, `state.heldRunCount: 0`).
-
-### Exceptional exits for a retained v0.59.0 run
-
-There is no generic downgrade from v0.60.0 to v0.59.0.
-Only two cancellation exits were rehearsed with real v0.59.0 and v0.60.0 binaries: direct `cancel` of a non-uncertain waiting `v3` run (`cancelled`), and `cancel` followed by `reconcile` of an uncertain `v3` `messaging.submit-message/v1` run with a confirmed Messaging receipt (`cancelled-after-effect`, zero redelivery).
-Never run `retry-same`, never run `reconcile` before `cancel`, and never assume non-delivery if a receipt expired.
-
-:::danger[Never start a normal v0.59.0 worker or call v0.59.0 doctor while live v4 runs exist]
-Starting v0.59.0 `coordinator` without `--recovery-only`, or calling `coordinatorctl doctor` (`GET /v1/doctor`) on v0.59.0 even in `--recovery-only` mode, marks every live `v4` run `attention` with `definition-refused`.
-Re-applying v0.60.0 does not clear that mark, so v0.60.0 workers cannot claim those `v4` runs again.
-:::
-
-1. Stop all v0.60.0 `coordinator` workers cleanly.
-2. Re-apply the original `v3` runtime with v0.59.0 `apply` and start v0.59.0 `coordinator --runtime-config "$V059_RUNTIME" --recovery-only`.
-3. Inspect each target `v3` run with v0.59.0 `status` and `inspect` (never `doctor`) to confirm `uncertain` and, when `true`, `messaging.submit-message/v1` with `readReceipt: true`.
-4. Run v0.59.0 `cancel --run "$RUN_ID" --reason-code request-withdrawn --operator-reference "$OPERATOR_REF" ...`. For an uncertain `messaging.submit-message/v1` run, follow immediately with v0.59.0 `reconcile --run "$RUN_ID" --reason-code response-lost --operator-reference "$OPERATOR_REF" ...` once Messaging confirms the receipt.
-5. Stop v0.59.0 `--recovery-only`, re-apply and start v0.60.0 following step 3 of [Standard upgrade sequence](#standard-upgrade-sequence), and verify `heldRuns: []` and `state.heldRunCount: 0`.
-
-{/* Evidence: crates/registry-coordinator/src/functions.rs INTERPRETER_ABI, pow_int, pow_float;
-    crates/registry-coordinator/src/definition.rs workflow_findings, from_snapshot, valid_name;
-    crates/registry-coordinator/src/cli.rs RETAIN_PREVIEW_UNSUPPORTED_ADVICE, coordinator.cli.usage;
-    crates/registry-coordinator/tests/deployment_postgres.rs v059_to_current_real_binaries_hold_retained_v3_run_while_fresh_v4_completes;
-    crates/registry-coordinator/tests/support/upgrade_rehearsal.rs run_v059_to_current_real_binaries_rehearsal, verify_v059_retention_dry_run_refusal. */}
+{/* Evidence: crates/registry-coordinator/src/deployment.rs installation, current_ledger, active_workflows;
+    crates/registry-coordinator/src/store.rs SCHEMA_VERSION, namespace_exists, initialize_in;
+    crates/registry-coordinator/src/store/continuity.rs a_restarted_worker_finishes_an_accepted_review_under_the_original_policy;
+    crates/registry-coordinator/tests/deployment_postgres.rs prior_layouts_cannot_be_planned_or_activated_over_existing_work, two_flows_upgrade_roll_back_and_remove_without_touching_each_other;
+    crates/registry-coordinator/tests/support/upgrade_rehearsal.rs a_missing_activation_history_is_not_a_new_installation, a_missing_migration_ledger_is_not_a_new_installation. */}
 
 ## Watch metrics
 
@@ -363,13 +394,148 @@ Application code should use `registry-coordinator-client` (Rust) or the `coordin
 `inspect` shows step states, `effects` (`accepted` or `unknown`), `waits`, `lastObservation`, `holdDetail`, and `recovery.operation`, while omitting raw inputs, responses, and prepared command payloads.
 To poll a waiting step early (subject to the persistent read floor and budget), run `coordinatorctl check-now --run <run-id> --step <waiting-step> --url ... --token-file ...` (requires `operatorProfiles`).
 
-Every reasoned operator action (`cancel`, `reconcile`, `retry-same`, `restore-hold`, `release-restore-hold`, `release-admission-hold`, `complete-execution-recovery`) requires a closed `--reason-code` (`receiver-recovered`, `response-lost`, `settled-out-of-band`, `request-withdrawn`, `superseded`, `database-restore`, `incident`, or `other`) and accepts a [ticket ID](../breg/#operator-references-across-breg-commands) in `--operator-reference`.
+Each of these commands (`cancel`, `reconcile`, `reconcile-reminder`, `retry-same`, `restore-hold`, `release-restore-hold`, `release-admission-hold`, `complete-execution-recovery`) requires an explicit `--reason-code` (`receiver-recovered`, `response-lost`, `settled-out-of-band`, `request-withdrawn`, `superseded`, `database-restore`, `incident`, or `other`) and accepts a [ticket ID](../breg/#operator-references-across-breg-commands) in `--operator-reference`.
 You must supply the ID for `other` and all restore release or attestation actions.
 Pass only an incident or change ticket ID, never personal data, because `reasonCode` and `operatorReference` are written in clear to `registry-coordinator/audit/v2`.
 
 {/* Evidence: crates/registry-coordinator/src/http.rs List, lastObservation, holdDetail;
     crates/registry-coordinator/src/reason.rs CoordinatorReasonCode, OperatorReference, OPERATOR_REFERENCE_PATTERN;
     crates/registry-coordinator/src/store/check_now.rs. */}
+
+## Check an office's work list
+
+An expired permit review can still need attention in Casework.
+The office name filters the list.
+Access comes from the workflow's `operatorProfiles` and covers the whole workflow.
+Receipt checks and recording a resolution require a profile in its `recoveryProfiles`.
+
+Check unconfirmed reminders separately from open handovers.
+Use `coordinatorctl list --unknown-reminders` or `GET /v1/runs?reminder=unknown`.
+This includes closed runs and runs without a handover.
+Each run appears once even when several visits have outstanding reminders.
+Use the same filter with each `nextCursor`.
+Combining the reminder and office filters selects runs that meet both conditions.
+Inspect each listed run to identify the affected steps and visits.
+An `unknown` submission may still be in progress or the worker may have stopped before sending it.
+Check the original receipt before taking action. Do not send another reminder.
+
+1. Use `coordinatorctl list --office permits` or `GET /v1/runs?office=permits` to find the runs this office must act on.
+   The list holds open handovers, including those on closed runs, and stopped runs.
+   Replace `permits` with the [work list key](../../reference/coordinator-configuration/#work-lists-and-reminders).
+2. Use `coordinatorctl inspect` on the run and read `run.office`.
+   For a handover, read `followUp.work` and check the original task with that office.
+   A run in `attention` or `failed` without `followUp` can still be recovered.
+   Check it with the office, then use the [recovery action](#recover-a-run) that inspection allows.
+   The run leaves the list when it resumes. Naming an office does not settle an uncertain call or make it safe to repeat.
+   Check `reminders` separately.
+   An accepted reminder confirms Messaging accepted the submission.
+   Delivery and the officer's decision still need separate confirmation.
+3. For an `unknown` submission, copy the waiting step and visit from inspection.
+   If the response was lost, check the original receipt.
+
+   ```sh
+   coordinatorctl reconcile-reminder --run "$RUN_ID" --step "$STEP" --visit "$VISIT" \
+     --reason-code response-lost \
+     --url "$URL" --token-file "$TOKEN_FILE"
+   ```
+
+   The equivalent request is `POST /v1/runs/{runId}/reconcile-reminder` with `step`, `visit` and `reasonCode`.
+   Both look up the original receipt without sending a message.
+4. Inspect the run again.
+   A `409 mutation.uncertain` means the lookup could not confirm acceptance.
+   A `409 reconcile.raced` means the record changed during the lookup. Check the current step and visit.
+   A `503 service.unavailable` means the check could not complete. Restore access and check the original receipt again.
+   None of these responses proves the reminder went unsent.
+   If the submission still reads `unknown`, keep it open and do not resend.
+   If Messaging can never supply a receipt, the obligation can block erasure and workflow removal indefinitely.
+
+Check `followUp.resolution` before trying to close a handover.
+
+- With the default `source-confirmation-required`, settling a case elsewhere alone leaves the handover open.
+  If the procedure declares `followUp.confirmation`, a recovery operator can ask the issuing service to confirm the original receipt.
+
+  ```sh
+  coordinatorctl confirm-follow-up --run "$RUN_ID" \
+    --reason-code settled-out-of-band \
+    --url "$URL" --token-file "$TOKEN_FILE"
+  ```
+
+  Check `followUp.resolvedAt`. For example, if the procedure requires withdrawal of access, the custodian must confirm revocation of the original grant.
+  Expiry alone leaves this work open. If the service is unavailable, repeat the check when it recovers. Never repeat the grant to check its state.
+
+  For an explicitly authorised permit review, follow the [late decision procedure](#handle-a-late-permit-decision).
+  Plan for this retention and workflow removal constraint before deploying the procedure.
+- With `recorded-reference`, wait until the office has completed the work, then record its non-personal ticket ID.
+  Every expired, failed or cancelled run that names an office reads this way, even if its procedure can change records. No service can confirm that such a case was dealt with, so an authorised person says so.
+
+  ```sh
+  coordinatorctl resolve-follow-up --run "$RUN_ID" \
+    --operator-reference "$TICKET" \
+    --url "$URL" --token-file "$TOKEN_FILE"
+  ```
+
+  This sends `POST /v1/runs/{runId}/resolve-follow-up` with `reasonCode: settled-out-of-band` and the ticket ID in `operatorReference`.
+  Check `followUp.resolvedAt` and confirm the run leaves the open list. It no longer blocks erasure or workflow removal.
+  `followUp.resolvedBy` reads `person`: an operator closed the work and no service confirmed it. After `confirm-follow-up`, or a matching register receipt for a late decision, it reads `service`. The run status and list show the same in `followUpResolvedBy`.
+  The audit journal names the operator, the reason and the reference.
+  The reference records the operator's statement.
+  It cannot change the register, decide a case or restart the run.
+
+  Coordinator refuses while a call or reminder of the run is uncertain. Inspect the run to find it.
+  Use `reconcile` for a step with `uncertain: true`, or `reconcile-reminder` for a reminder that reads `unknown`.
+  A review request to Casework has no receipt lookup. While the run limit has not passed, `retry-same` resends the original request, and Casework returns the review that it already created.
+  After the limit Coordinator does not send it again, and the work stays open. Ask a Casework supervisor to look for a review of the same record, and deal with it there. Record what they found in your own ticket. Keep the run and its workflow version, because Coordinator cannot close this work.
+
+{/* Evidence: crates/registry-coordinator/src/http.rs office, reconcile_reminder, confirm_follow_up, resolve_follow_up;
+    crates/registry-coordinator/src/cli.rs unknown_reminders, ReconcileReminder, ResolveFollowUp;
+    crates/registry-coordinator/tests/review_wait_postgres.rs unknown_reminders_are_scoped_to_the_operator_workflows_and_cursor, unknown_reminder_reserved_before_a_worker_crash_is_listed_without_redispatch, failed_reminders_leave_the_review_running_and_reconcile_without_repeating_it;
+    crates/registry-coordinator/tests/review_wait_postgres.rs a_person_closes_the_duty_of_a_stopped_case_that_can_change_records, closing_by_a_person_names_the_effect_that_is_still_uncertain;
+    crates/registry-coordinator/src/store/continuity.rs inspect_work, closing_rule, require_known_effects, reconcile_reminder_owned, resolve_follow_up_owned;
+    crates/registry-coordinator/src/definition.rs WorkResolution. */}
+
+### Handle a late permit decision
+
+Use this procedure only if the original review timed out with a [late decision policy](../../reference/coordinator-configuration/#late-permit-decisions).
+The original run stays finished.
+The office decides whether it may act on the recorded Casework decision.
+Coordinator cannot make that decision.
+
+1. Check the original Casework request, the current register entry and the office's authority to proceed.
+   Have a recovery operator reconcile any unknown reminder first.
+2. As the officer named in the policy, use the **original** run ID and the office's non-personal disposition ticket.
+
+   ```sh
+   coordinatorctl accept-late-decision --run "$RUN_ID" \
+     --operator-reference "$TICKET" \
+     --url "$URL" --token-file "$OFFICER_TOKEN_FILE"
+   ```
+
+   This sends `POST /v1/runs/{runId}/accept-late-decision` with `reasonCode: other` and the ticket ID in `operatorReference`.
+   Coordinator checks the Casework result and the reviewed register revision.
+   Keep the linked run ID from the returned `RunStatus`. You can also find it in `followUp.continuation` on the original run.
+3. Inspect the **linked** run. If it stops, it appears in the office's work list beside the original run.
+   If the register write is uncertain, have a recovery operator use `POST /v1/runs/{runId}/reconcile` on that run.
+   Never retry an uncertain write. Keep the handover open while the result is unknown.
+   If the reply of the approval function is lost and the application then changes, Coordinator cannot settle that call. The case stays open, and the office checks the outcome with the service itself.
+4. A matching register receipt verified before the linked deadline closes the handover automatically.
+   If no register action was sent and any linked run has stopped, or the receipt was confirmed after the deadline, check the office's evidence of the outcome and notice to the applicant.
+   A late receipt leaves `followUp.noticeRequired` set to `true`.
+   The authorised officer records two distinct non-personal ticket IDs on the **original** run.
+
+   ```sh
+   coordinatorctl resolve-late-decision --run "$RUN_ID" \
+     --outcome-reference "$OUTCOME_TICKET" --notice-reference "$NOTICE_TICKET" \
+     --url "$URL" --token-file "$OFFICER_TOKEN_FILE"
+   ```
+
+   This sends `POST /v1/runs/{runId}/resolve-late-decision` with `outcomeReference` for the disposition and `noticeReference` for the notice.
+   Coordinator cannot verify the contents of either ticket.
+5. Inspect the original handover for `resolvedAt`. The original outcome remains unchanged.
+
+{/* Evidence: crates/registry-coordinator/src/store/late.rs admit_decision, resolve_late_decision, close_disposition;
+    crates/registry-coordinator/src/cli.rs AcceptLateDecision, ResolveLateDecision;
+    crates/registry-coordinator/src/http.rs accept_late_decision, resolve_late_decision, noticeRequired;
+    crates/registry-coordinator/tests/support/permit_continuity.rs rehearse. */}
 
 ## Recover a run
 
@@ -378,9 +544,12 @@ For [external commands and Functions](#external-reads-and-commands), a 503 can t
 Before enabling a handler that writes to another service, make sure repeated calls with the original key cannot repeat the effect.
 Inspect the run before choosing a recovery action.
 
-- `reconcile`: queries the receiver's original-key receipt API (Messaging submission, Scheduling booking/confirm, Payment collection/disbursement lookup). Missing or expired receipts never prove absence.
-- `retry-same`: resends the frozen command with its original key, conditions, and binding where allowed and before the run deadline.
+- Use `reconcile` to look up the original receipt for a Messaging submission, a Scheduling booking or confirmation, a Payment collection or disbursement, or a BReg Action in a linked late decision. Missing or expired receipts never prove absence.
+- Use `retry-same` only where allowed and before the run deadline. It resends the frozen command with its original key, conditions and binding. Never resend an uncertain register write in a linked late decision.
 - `cancel`: takes an adjacent wait's `onCancel` route (or defers to it after dispatch intent), and otherwise stops future calls without reversing accepted effects.
+  Without that route, the cancelled run is handed to the `deadlineFollowUp` office. It stays on the office list until the work is settled.
+  It answers `run.cancel-refused` while a review may still be open and no `onCancel` route applies. After a correction, the latest request of each question decides. A question that timed out blocks a cancel until it is asked again and answered. `effects` in the inspection lists its step as accepted.
+  Reconcile an uncertain submission first. Otherwise wait for the decision or for the wait to expire.
 
 ```sh
 coordinatorctl reconcile --run <run-id> --reason-code response-lost --operator-reference INC-2026-10-12 \
@@ -414,11 +583,12 @@ Never infer success or absence from an ordinary record read.
 
 - Worker lease lapse: a lapsed `read-again` call reschedules automatically within its attempt and deadline bounds (holding `unknown` if spent). Any lapsed mutation, evaluation, same-command call, wait, or local step holds `unknown` in `attention`, and late worker completions are fenced out.
 - Unkeyed or non-replayable steps: Scheduling hold release is unkeyed and never replayed after ambiguity. Evaluations (`hold-after-dispatch`) stay held and cannot be replayed.
-- Workflow faults: `mapping-invalid` (a call succeeded but post-call mapping failed) holds the run `failed` without allowing `retry-same` on the accepted call. `invalid-command` fails before dispatch and reports `failurePath`. Fix the workflow or input and check existing effects before starting a new run.
+- Workflow faults: `mapping-invalid` (a call succeeded but post-call mapping failed) holds the run `failed` without allowing `retry-same` on the accepted call. It also stops a case before a second office is asked about a record that is already approved. That request was not sent. `invalid-command` fails before dispatch and reports `failurePath`. `review-record-mismatch` also fails before dispatch: a question that a correction repeats is not about the corrected record. So does `review-already-requested`: an earlier step asked under the same policy about the same version. Fix the workflow or input and check existing effects before starting a new run.
 
 {/* Evidence: crates/registry-coordinator/src/store.rs MAXIMUM_ATTEMPTS, RETRY_INITIAL_DELAY, RETRY_MAXIMUM_DELAY, ATTEMPT_TIMEOUT;
     crates/registry-coordinator/src/operations.rs unkeyed_mutation, ReleaseHold, invalid-command;
     crates/registry-coordinator/src/worker.rs mapping-invalid;
+    crates/registry-coordinator/src/authoring/planner/draft/candidate.rs check_facts;
     crates/registry-coordinator/tests/read_lease_recovery.rs;
     crates/registry-coordinator/tests/deployment_postgres.rs reconcile. */}
 
@@ -432,7 +602,8 @@ Never infer success or absence from an ordinary record read.
 
 ### BReg, Casework, and Payment recovery
 
-- BReg Actions: no read-only receipt (`reconcile` leaves uncertain calls unresolved). `retry-same` reuses saved preparation, ETags, and key under fresh authority and stops safely if the contract or conditions changed.
+- For a BReg Action in a **linked late decision**, use `reconcile` on the linked run. It checks the original receipt without repeating the write. Keep the handover open until the outcome is known.
+- For ordinary BReg Actions, Coordinator does not offer receipt lookup. Where allowed, `retry-same` reuses the saved preparation, conditions and key under fresh authority. It stops if the contract or conditions changed.
 - Casework requests: no read-only receipt (`reconciliation-unavailable`). `retry-same` resends the original key while Casework retains its idempotency receipt. Once that receipt expires, the step remains unresolved. Cancellation routes on `outcome` (`already-terminal` means a decision already won).
 - Payments: `payments.request-collection/v1` recovers via the Adapter's read-only original-request lookup. `payments.request-disbursement/v1` allows `reconcile` lookup only and refuses `retry-same`. `payments.record-receipt/v1` and `payments.record-provider-confirmation/v1` allow `retry-same`. Because the Adapter allows one attempt per bill or instruction version, re-running a timed-out wait reattaches to the existing attempt, while a declined or failed attempt requires a new bill or instruction version.
 
@@ -498,6 +669,42 @@ If the Proposal is already submitted, authorised staff can apply or reject it.
 `wait-for` observations are read-only and bound by a durable read floor (default 30s, configurable up to 86,400s via `minimumObservationIntervalSeconds`) and a read budget sized to that floor.
 Invalid, refused, or mismatched evidence holds the wait for investigation instead of routing as a negative outcome, and timeouts never cancel work in the owning product.
 
+For a [correction](../../configure/coordinator/#ask-for-corrections), inspect the current step before contacting the officer.
+At the Record read, check whether the applicant has submitted a newer revision of the same Record.
+In the example, the 14 days for correction start at the officer's request for changes.
+Compare the register's `submittedAt` with that limit. A delayed read can still find a timely submission.
+A revision submitted before the officer's request does not answer it, so the run keeps waiting for a newer one.
+If the applicant had already sent the correction, ask them to submit the application again.
+The run also keeps waiting when it cannot recognise the status or read the submission time.
+Read `revisionFinding` in `coordinatorctl inspect` or `coordinatorctl list` to tell these cases apart.
+
+- `revision-before-request`: the register holds a newer revision that was submitted before the officer's request.
+- `revision-unrecognized`: the register holds a newer revision whose status or submission time cannot be read. Compare the register's codes with `statuses`. The service log carries a warning for each such read.
+
+At the limit, any of these cases goes to the named office. The code stays on the ended run, so the office knows that a newer revision exists.
+A failed read, or a reply about another record, holds the run in `attention` instead. Restore the register and use `retry-same`.
+At the review wait, check the current Casework request and its subject version.
+A reply to the previous request cannot settle this one.
+If the procedure asks a question or reads a report before the review, a correction does so again. Check the current step and its request in the same way.
+If the review submission is uncertain, use the recovery actions offered for the existing run to avoid opening a second task.
+
+If `review-history-full` appears, the run has reached the limit of 256 reviews at one step.
+Coordinator stopped before sending another request.
+Ask the responsible office to reconcile the last request and decide how to handle the outstanding work.
+Retrying cannot increase this limit.
+
+After a delayed read, compare the decision time with the [configured cutoff](../../reference/coordinator-configuration/#which-deadline-applies).
+A timeout can leave the task open or a decision unrecorded in the register.
+Before arranging further action, check both systems and give the outstanding work to the named office.
+An expired run cannot resume when a late result arrives.
+
+{/* Evidence: products/coordinator/examples/revise-application/workflow.yaml;
+    products/coordinator/examples/revise-application/fixtures/correction-overdue.yaml;
+    crates/registry-coordinator/tests/correction_postgres.rs two_corrections_recover_the_same_request_and_notify_once, service_deadline_ends_the_revision_wait_after_restart, late_result_cannot_resume_a_corrected_run, an_unproven_revision_waits_for_a_newer_submission, an_unproven_revision_reaches_the_office_when_the_correction_period_ends, cancel_is_refused_while_the_second_review_may_be_open;
+    crates/registry-coordinator/tests/repeated_checks_postgres.rs a_crash_or_lost_reply_repeats_no_question_and_loses_none, an_open_repeated_question_is_never_dropped;
+    crates/registry-coordinator/src/worker.rs recheck_revision, apply_completion_cutoff;
+    products/coordinator/examples/permit-decision/procedure.bpmn. */}
+
 If BReg reports a missing mandate during a Proposal wait, the run enters `attention` with `mandate-not-held`.
 The wait stops polling and never takes the call's `onDeclaredRefusal` route, and `lastObservation` shows the last successful read, if any.
 After the mandate is restored, `retry-same` reads again as the run's sealed actor and party, never as the operator.
@@ -524,8 +731,8 @@ Scheduling connections using `authorization.taskAuthority` require separate `obs
 
 ## Erase ended payloads
 
-Use a matching `coordinatorctl` and service from v0.60.0 or later.
-Earlier tools can erase payloads without `--apply`.
+Use `coordinatorctl` and the service from the same release.
+Only pass `--apply` after reviewing the preview.
 Both the preview and erasure require a profile in `deployment.recoveryProfiles`.
 
 Choose a cut-off in the past for `--before` (RFC 3339) and a batch size from 1 to 100 for `--limit`.

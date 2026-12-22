@@ -159,25 +159,30 @@ The session starts `rstack dev issuer` for local development tokens (`registry_p
 
 ## Read the workflow
 
-A workflow is a finite list of named steps.
-Explain `reviewed-notice`:
+Use `coordinatorctl explain` to follow the routes in `procedure.bpmn` and see which operations `workflow.yaml` assigns to them.
 
 ```sh
 coordinatorctl explain products/coordinator/examples/reviewed-notice
 ```
 
-The output ends with the steps from `start`, including:
+Look for the steps that check the application revision and request a review.
 
 ```text test-excerpt
-  verify-review-subject: choose by review-subject-route(): changed -> changed-before-review, current -> submit-review
+  Same revision?
+  verify-review-subject: choose by review-subject-route(input: input, record: step read-for-review): changed -> changed-before-review, current -> submit-review
+  Application changed before review
   changed-before-review: finish application-changed
-  submit-review: call review review-submit-review-request (casework mutation, recovery same-command) with review-request(), then await-review
+  Request a review
+  submit-review: call review review-submit-review-request (casework mutation, recovery same-command) with review-request(input: input, record: step read-for-review), then await-review
+  Wait for the review result
   await-review: wait for the result of submit-review, at most 1209600 seconds, then decide; on timeout withdraw-timeout; on cancel withdraw-operator
 ```
 
 A `call` invokes a product over a named connection (`review` for Casework), `choose` branches to the next step and `finish` ends with an outcome.
-`await-review` is a **[wait](../../reference/glossary/#wait)** holding up to 14 days for the review result.
-After approval, Coordinator reads the application again before calling Messaging.
+The **[wait](../../reference/glossary/#wait)** in `await-review` gives the office 14 days to decide.
+An approval counts if Casework recorded it by the limit and Coordinator reads it before taking the timeout route.
+Coordinator checks the application revision and permission to send a notice again before calling Messaging.
+A late approval triggers no notice.
 
 ## Start the products and the run
 
