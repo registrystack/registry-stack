@@ -3246,6 +3246,199 @@ async fn an_assignment_ended_after_submit_refuses_apply() {
     fixture.finish().await;
 }
 
+/// [`officer_project`] with an Action that opens a dual case and one that
+/// patches two of them, both bounded within the caller's units.
+fn dry_run_project() -> Value {
+    let mut project = officer_project();
+    let mut dual = project["actions"]["reassign-dual-case"]["inputs"][0].clone();
+    let origin = project["actions"]["reassign-dual-case"]["inputs"][1].clone();
+    let mut assigned = origin.clone();
+    assigned["id"] = json!("target-assigned");
+    assigned["apiName"] = json!("targetAssigned");
+    project["actions"]["open-dual-case"] = json!({
+        "execution": {"mode": "immediate"},
+        "inputs": [dual, origin, assigned],
+        "plan": {"type": "fixed", "effects": [{
+            "id": "open", "target": {"recordType": "dual-case"}, "operation": "create",
+            "set": {
+                "title": {"value": "Opened"},
+                "origin-unit": {"fromInput": "target-origin"},
+                "assigned-unit": {"fromInput": "target-assigned"}
+            }
+        }]}
+    });
+    let first = dual.clone();
+    dual["id"] = json!("other");
+    dual["apiName"] = json!("other");
+    let retitle = |id: &str, input: &str| json!({"id": id, "target": {"fromInput": input}, "operation": "patch", "set": {"title": {"value": "Retitled"}}});
+    project["actions"]["retitle-pair"] = json!({
+        "execution": {"mode": "immediate"},
+        "inputs": [first, dual],
+        "plan": {"type": "fixed", "effects": [retitle("first", "dual"), retitle("second", "other")]}
+    });
+    let actions = project["accessProfiles"]["dual-officer"]["permissions"]["actions"]
+        .as_array_mut()
+        .unwrap();
+    let mut open = actions[0].clone();
+    open["action"] = json!("open-dual-case");
+    open["results"] = json!(["open"]);
+    let mut pair = actions[0].clone();
+    pair["action"] = json!("retitle-pair");
+    pair["results"] = json!(["first", "second"]);
+    pair["targets"].as_array_mut().unwrap().truncate(1);
+    actions.extend([open, pair]);
+    project
+}
+
+/// A yes is followed by a write that succeeds and a no by one that is refused.
+/// No answer tells a case or a unit out of reach from one that does not exist.
+#[tokio::test]
+async fn action_availability_answers_only_inside_the_callers_reach() {
+    let registry = compile_value(dry_run_project());
+    let admin = claims_for("admin-user", "org:admin");
+    let fixture =
+        client_http::ClientFixture::start_with_pool(registry, admin.clone(), 4, |m| m).await;
+    let mut router = registry_breg::api::router(fixture.service());
+    let units = seed_units(&mut router, &admin).await;
+    let officer = claims_for("alice", "dual:officer");
+    let clerk = claims_for("alice", "dual:clerk");
+    let own = create_dual(&mut router, &admin, &units.a, &units.a).await;
+    let shared = create_dual(&mut router, &admin, &units.b, &units.a).await;
+    let hidden = create_dual(&mut router, &admin, &units.b, &units.b).await;
+    let unknown = Uuid::new_v4().to_string();
+    let reassign = "reassign-dual-case";
+
+    let mut dry_router = router.clone();
+    let mut ask = async |profile: &str, action: &str, input: Value| {
+        let claims = if profile == "dual-clerk" {
+            &clerk
+        } else {
+            &officer
+        };
+        let mut answer = call_api(
+            &mut dry_router,
+            claims.clone(),
+            profile,
+            Method::POST,
+            &format!("/v1/actions/{action}/availability"),
+            None,
+            Some(json!({"targetInput": "dual", "input": input})),
+        )
+        .await;
+        if let Some(body) = answer.body.as_object_mut() {
+            body.remove("traceId");
+        }
+        (answer.status, answer.body)
+    };
+    let to = |dual: &str, origin: &str| json!({"dual": dual, "targetOrigin": origin});
+
+    // The case leaves a unit alice does not hold, enters one, then stays
+    // inside her units.
+    for (dual, origin, available, status) in [
+        (&shared, &units.a1, false, StatusCode::FORBIDDEN),
+        (&own, &units.b, false, StatusCode::FORBIDDEN),
+        (&own, &units.a1, true, StatusCode::OK),
+    ] {
+        let answer = ask("dual-officer", reassign, to(dual, origin)).await;
+        assert_eq!(answer.0, StatusCode::OK, "{}", answer.1);
+        let availability = &answer.1["availability"];
+        assert_eq!(availability["available"], available, "{availability}");
+        assert!(
+            availability["checked"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("write-boundary")),
+            "{availability}"
+        );
+        let written = set_origin_by_action(
+            &mut router,
+            &officer,
+            "dual-officer",
+            reassign,
+            dual,
+            origin,
+        )
+        .await;
+        assert_eq!(written.status, status, "{}", written.body);
+    }
+
+    // A new case needs one listed unit in reach.
+    for (origin, assigned, available, status) in [
+        (&units.b, &units.b, false, StatusCode::PRECONDITION_FAILED),
+        (&units.b, &units.a, true, StatusCode::OK),
+    ] {
+        let input = json!({"dual": own, "targetOrigin": origin, "targetAssigned": assigned});
+        let answer = ask("dual-officer", "open-dual-case", input.clone()).await;
+        assert_eq!(
+            answer.1["availability"]["available"], available,
+            "{}",
+            answer.1
+        );
+        let written = call_api(
+            &mut router,
+            officer.clone(),
+            "dual-officer",
+            Method::POST,
+            "/v1/actions/open-dual-case",
+            None,
+            Some(json!({"input": input})),
+        )
+        .await;
+        assert_eq!(written.status, status, "{}", written.body);
+    }
+
+    // The second case is never read, so its boundary is not tested.
+    let pair = |other: &str| json!({"dual": own, "other": other});
+    let second = ask("dual-officer", "retitle-pair", pair(&hidden)).await;
+    let availability = &second.1["availability"];
+    assert_eq!(availability["available"], Value::Null, "{availability}");
+    assert_eq!(availability["reason"], "dry-run", "{availability}");
+    assert_eq!(
+        availability["notChecked"]["write-boundary"], "dry-run",
+        "{availability}"
+    );
+    for other in [&unknown, &shared] {
+        assert_eq!(
+            second,
+            ask("dual-officer", "retitle-pair", pair(other)).await
+        );
+    }
+
+    // The clerk may not read cases, so no case is looked up at all.
+    let undisclosed = ask("dual-clerk", reassign, to(&own, &units.a1)).await;
+    let availability = &undisclosed.1["availability"];
+    assert_eq!(availability["available"], Value::Null, "{availability}");
+    assert_eq!(availability["reason"], "not-disclosed", "{availability}");
+    assert_eq!(
+        availability["notChecked"]["write-boundary"], "not-disclosed",
+        "{availability}"
+    );
+    for (dual, origin) in [
+        (&hidden, &units.a1),
+        (&unknown, &units.a1),
+        (&own, &units.b),
+        (&own, &unknown),
+    ] {
+        assert_eq!(
+            undisclosed,
+            ask("dual-clerk", reassign, to(dual, origin)).await
+        );
+    }
+
+    let hidden_case = ask("dual-officer", reassign, to(&hidden, &units.a1)).await;
+    assert_eq!(hidden_case.0, StatusCode::NOT_FOUND, "{}", hidden_case.1);
+    assert_eq!(
+        hidden_case,
+        ask("dual-officer", reassign, to(&unknown, &units.a1)).await
+    );
+    assert_eq!(
+        ask("dual-officer", reassign, to(&own, &units.b)).await,
+        ask("dual-officer", reassign, to(&own, &unknown)).await
+    );
+
+    fixture.finish().await;
+}
+
 #[tokio::test]
 async fn proposal_writes_keep_the_access_reason_on_each_record() {
     let mut project = move_project();

@@ -11,8 +11,8 @@ mod commit_audit;
 use commit_audit::CommitWitness;
 mod membership;
 mod reference_reach;
-pub(crate) use membership::probe_action_memberships;
 use membership::RecordMembership;
+pub(crate) use membership::{action_write_stays_in_reach, probe_action_memberships};
 mod proposal;
 pub(crate) use proposal::{
     for_same_request, link_readable, proposal_http_method, proposal_operation_name, thread_of,

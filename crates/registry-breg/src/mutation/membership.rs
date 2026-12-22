@@ -237,6 +237,45 @@ pub(crate) async fn probe_action_memberships(
     Ok(())
 }
 
+/// Whether an Action may leave a row as `after`, tested without locks for a
+/// dry run. `base` is the row before the write, or `None` for a create. Every
+/// `within` field the write changes must lie in reach before and after.
+pub(crate) async fn action_write_stays_in_reach(
+    transaction: &Transaction<'_>,
+    profile: &str,
+    boundaries: &[CompiledMembershipBoundary],
+    record_id: Option<Uuid>,
+    base: Option<&Map<String, Value>>,
+    after: &Map<String, Value>,
+) -> Result<bool, MutationError> {
+    match probe_action_memberships(transaction, profile, boundaries, record_id, after).await {
+        Ok(()) => {}
+        Err(MutationError::MembershipPreconditionFailed) => return Ok(false),
+        Err(error) => return Err(error),
+    }
+    let Some(base) = base else {
+        return Ok(true);
+    };
+    for boundary in boundaries.iter().filter(|boundary| boundary.is_within()) {
+        let before = boundary_keys(boundary, record_id, base);
+        let after = boundary_keys(boundary, record_id, after);
+        for (before, after) in before.into_iter().zip(after) {
+            if before == after {
+                continue;
+            }
+            let Some(after) = after else {
+                return Ok(false);
+            };
+            for key in before.into_iter().chain([after]) {
+                if !probe_action_membership(transaction, profile, boundary, Some(key)).await? {
+                    return Ok(false);
+                }
+            }
+        }
+    }
+    Ok(true)
+}
+
 pub(super) async fn probe_action_membership(
     transaction: &Transaction<'_>,
     profile: &str,
