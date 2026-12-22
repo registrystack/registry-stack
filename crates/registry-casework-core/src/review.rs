@@ -12,7 +12,8 @@ use thiserror::Error;
 use uuid::Uuid;
 
 use crate::finding::{ConfigFinding, Findings, IDENTIFIER_ACTION, IDENTIFIER_MESSAGE};
-use crate::{ClockPolicy, IssuerPrincipal};
+use crate::review_file::{first_file_marker, result_file_rule};
+use crate::{ClockPolicy, InvalidResultFile, IssuerPrincipal, ResultFileRule, RESULT_FILE_KEYWORD};
 
 pub const MAXIMUM_REVIEW_POLICIES: usize = 64;
 pub const MAXIMUM_REVIEW_RETENTION_DAYS: u32 = 3_650;
@@ -911,6 +912,7 @@ impl ReviewPolicy {
                 CLOSED_SCHEMA_ACTION,
             );
         }
+        self.file_findings(&mut schemas);
         tag(ReviewPolicyError::Schema, schemas);
 
         let mut outcomes = Findings::default();
@@ -979,6 +981,37 @@ impl ReviewPolicy {
             );
         }
         out
+    }
+
+    /// A file marker Casework would not read is refused, so an author never
+    /// believes a file is asked for or checked when it is not.
+    fn file_findings(&self, findings: &mut Findings) {
+        const CODE: &str = "casework.review-policy.invalid-file-property";
+        if let Some(schema) = &self.result_schema {
+            match result_file_rule(schema) {
+                Err(refusal) => findings.push(
+                    CODE,
+                    format!("/resultSchema{}", refusal.pointer),
+                    refusal.message,
+                    refusal.action,
+                ),
+                Ok(Some(rule)) if self.purpose != ReviewPurpose::Answer => findings.push(
+                    CODE,
+                    format!("/resultSchema{}", rule.pointer()),
+                    "only an answer review policy returns a file",
+                    "Make the review policy's purpose answer, or remove the file property.",
+                ),
+                Ok(_) => {}
+            }
+        }
+        if let Some(pointer) = first_file_marker(&self.display_schema) {
+            findings.push(
+                CODE,
+                format!("/displaySchema{pointer}"),
+                format!("{RESULT_FILE_KEYWORD} is read in resultSchema, not in displaySchema"),
+                "Remove the marker from displaySchema.",
+            );
+        }
     }
 
     fn digest_with(
@@ -1167,6 +1200,15 @@ impl ReviewPolicyClosure {
         self.verify()?;
         validate_display(&self.display_schema, display)?;
         Ok(())
+    }
+
+    /// The file this policy's result may name, or none for a policy without
+    /// one.
+    #[must_use]
+    pub fn result_file(&self) -> Option<ResultFileRule> {
+        self.result_schema
+            .as_ref()
+            .and_then(|schema| result_file_rule(schema).ok().flatten())
     }
 
     pub fn validate_result_constraints(
@@ -2778,6 +2820,14 @@ fn validate_result(schema: &Value, result: &Value) -> Result<(), ReviewValidatio
             ReviewValidationReason::SchemaMismatch,
         ));
     }
+    if let Ok(Some(rule)) = result_file_rule(schema) {
+        rule.read(result).map_err(|InvalidResultFile| {
+            ReviewValidationError::result_error(
+                result_field_path(RESULT_PATH, &rule.field),
+                ReviewValidationReason::SchemaMismatch,
+            )
+        })?;
+    }
     Ok(())
 }
 
@@ -2831,6 +2881,9 @@ fn validate_result_constraints(
         let subschema = properties.get(field).ok_or_else(|| {
             ReviewValidationError::new(field_path.clone(), ReviewValidationReason::FieldNotDeclared)
         })?;
+        if subschema.get(RESULT_FILE_KEYWORD).is_some() {
+            return Err(constraint_invalid(&field_path));
+        }
         let constraint = constraint
             .as_object()
             .ok_or_else(|| constraint_invalid(&field_path))?;
@@ -4398,6 +4451,142 @@ mod tests {
             assert_eq!(error.path, "$.result");
             assert_eq!(error.reason, reason);
         }
+    }
+
+    fn file_property() -> Value {
+        json!({"title": "Report", "x-registry-file": {
+            "mediaTypes": ["application/pdf"], "maximumBytes": 1000
+        }})
+    }
+
+    fn file_answer_policy() -> ReviewPolicy {
+        let mut policy = answer_policy();
+        policy.result_schema = Some(json!({
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["report"],
+            "properties": {"code": {"type": "integer"}, "report": file_property()}
+        }));
+        policy
+    }
+
+    #[test]
+    fn a_result_with_a_file_names_one_exact_version_and_nothing_else() {
+        let snapshot = file_answer_policy()
+            .closure_with(crate::ReviewPolicyDependencies::default())
+            .unwrap();
+        assert_eq!(snapshot.result_file().unwrap().field, "report");
+        let request_id = Uuid::from_u128(100);
+        let task = task(request_id, 0, "answer", 1, "answerer");
+        let decide = |result: Value| {
+            let mut progress = ReviewProgress::new(request_id, None, None, &snapshot).unwrap();
+            record_review_decision(
+                &snapshot,
+                &mut progress,
+                &task,
+                Decision {
+                    task_id: task.task_id,
+                    request_id,
+                    stage_id: "answer".to_owned(),
+                    reviewer: person("answerer"),
+                    profile_id: "reviewer".to_owned(),
+                    decision: DecisionKind::Answer {
+                        outcome: "approved".to_owned(),
+                        reason: None,
+                        public_reason: None,
+                        result: Some(result),
+                    },
+                },
+            )
+        };
+        let reference = json!({
+            "documentId": Uuid::from_u128(1),
+            "versionId": Uuid::from_u128(2),
+            "digest": ContentDigest::for_bytes(b"report"),
+            "mediaType": "application/pdf",
+            "length": 6
+        });
+        decide(json!({"report": reference})).expect("a complete reference settles");
+
+        let mut named = reference.clone();
+        named["fileName"] = json!("smith-results.pdf");
+        for (value, path) in [
+            (json!({"report": "smith-results.pdf"}), "$.result/report"),
+            (json!({"report": named}), "$.result/report"),
+            (json!({"code": 1}), "$.result"),
+        ] {
+            let ReviewDecisionError::Validation(ReviewDecisionValidationError::Structured(error)) =
+                decide(value).expect_err("anything but the reference is refused")
+            else {
+                panic!("expected a structured result validation failure");
+            };
+            assert_eq!(error.path, path);
+            assert_eq!(error.reason, ReviewValidationReason::SchemaMismatch);
+            assert!(!error.to_string().contains("smith"));
+        }
+    }
+
+    #[test]
+    fn a_requester_cannot_choose_the_file_a_reviewer_attaches() {
+        let snapshot = file_answer_policy()
+            .closure_with(crate::ReviewPolicyDependencies::default())
+            .unwrap();
+        let ReviewDecisionValidationError::Structured(error) = snapshot
+            .validate_result_constraints(&json!({"report": {"enum": ["chosen"]}}))
+            .expect_err("a file cannot be narrowed")
+        else {
+            panic!("expected a structured constraint validation failure");
+        };
+        assert_eq!(error.path, "$.resultConstraints/report");
+        assert_eq!(error.reason, ReviewValidationReason::ConstraintInvalid);
+    }
+
+    #[test]
+    fn a_file_marker_is_refused_wherever_casework_would_not_read_it() {
+        let codes = |policy: &ReviewPolicy| {
+            policy
+                .findings()
+                .into_iter()
+                .map(|finding| (finding.code, finding.pointer))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(codes(&file_answer_policy()), vec![]);
+
+        let mut shown = answer_policy();
+        shown.display_schema["properties"]["report"] = file_property();
+        assert_eq!(
+            codes(&shown),
+            vec![(
+                "casework.review-policy.invalid-file-property",
+                "/displaySchema/properties/report".to_owned()
+            )]
+        );
+
+        let mut approval = file_answer_policy();
+        approval.purpose = ReviewPurpose::Approval;
+        assert!(codes(&approval).contains(&(
+            "casework.review-policy.invalid-file-property",
+            "/resultSchema/properties/report".to_owned()
+        )));
+
+        let mut nested = file_answer_policy();
+        nested.result_schema.as_mut().unwrap()["properties"]["report"]["type"] = json!("object");
+        nested.result_schema.as_mut().unwrap()["properties"]["report"]["additionalProperties"] =
+            json!(false);
+        assert_eq!(codes(&nested).len(), 1);
+    }
+
+    #[test]
+    fn a_policy_without_a_file_keeps_its_stored_identity() {
+        let digest = answer_policy()
+            .closure_with(crate::ReviewPolicyDependencies::default())
+            .unwrap()
+            .identity
+            .digest;
+        assert_eq!(
+            digest.as_str(),
+            "sha256:5debac59908d0be15c96c6d3ca4a4d228044c47ba294530bb7678ad5c5c4b931"
+        );
     }
 
     #[test]
