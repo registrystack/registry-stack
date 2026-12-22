@@ -1413,9 +1413,18 @@ async fn within_million_row_plan_uses_boundary_index() {
             .expect("insert low");
         low_ids.push(id);
     }
+    let small_id = Uuid::new_v4();
+    temp.admin
+        .execute(
+            &format!("INSERT INTO registry_data.\"{org_table}\" (record_id, record_revision, record_lifecycle, active_package_revision, \"{org_name_col}\", \"{org_parent_col}\") VALUES ($1, 1, 'active', $2, 'small', $3)"),
+            &[&small_id, &pkg_rev, &root_id],
+        )
+        .await
+        .expect("insert small");
 
-    // Assign callers to low[0], high[0], and root.
+    // Assign callers to the small unit, low[0], high[0], and root.
     for (subj, unit) in [
+        ("small-caller", small_id),
         ("low-caller", low_ids[0]),
         ("high-caller", high_ids[0]),
         ("root-caller", root_id),
@@ -1443,6 +1452,17 @@ async fn within_million_row_plan_uses_boundary_index() {
         .await
         .expect("bulk insert 1M rows");
     temp.admin
+        .execute(
+            &format!(
+                "INSERT INTO registry_data.\"{case_table}\" (record_id, record_revision, record_lifecycle, active_package_revision, \"{case_code_col}\", \"{case_title_col}\", \"{case_unit_col}\", \"{case_date_col}\", \"{case_active_col}\") \
+                 SELECT gen_random_uuid(), 1, 'active', $2, 'S-' || g, 'S-' || g, $1, DATE '2026-01-01', true \
+                 FROM generate_series(1, 200) AS g"
+            ),
+            &[&small_id, &pkg_rev],
+        )
+        .await
+        .expect("insert the small unit's rows");
+    temp.admin
         .batch_execute(&format!("ANALYZE registry_data.\"{case_table}\""))
         .await
         .expect("analyze");
@@ -1464,9 +1484,10 @@ async fn within_million_row_plan_uses_boundary_index() {
         "case-reader",
     );
     for (caller, expect_count, require_index) in [
+        ("small-caller", 200_i64, true),
         ("low-caller", 10_000_i64, true),
         ("high-caller", 100_000_i64, true),
-        ("root-caller", 1_000_000_i64, false),
+        ("root-caller", 1_000_200_i64, false),
     ] {
         let tx = temp.admin.transaction().await.expect("tx");
         tx.batch_execute(&format!(
@@ -1531,7 +1552,10 @@ async fn within_million_row_plan_uses_boundary_index() {
                 "{caller} page plan seq-scanned {case_table}: {page_plan}"
             );
             let pkey_index = format!("{case_table}_pkey");
-            let page_indexed = if caller == "low-caller" {
+            // A first page in record order over 1% of the rows or more is
+            // cheaper from the primary key: for 1% it reads about a third of
+            // the pages that sorting every match reads.
+            let page_indexed = if caller == "small-caller" {
                 plan_uses_index_on(&page_plan[0]["Plan"], &boundary_index)
             } else {
                 plan_uses_index_on(&page_plan[0]["Plan"], &boundary_index)
@@ -2708,6 +2732,7 @@ fn wider_direct_grant_project() -> Value {
             "proposals": [{
                 "action": "propose-case-move",
                 "operations": ["get", "submit", "apply"],
+                "readableInputs": ["case", "target-unit"],
                 "targets": targets
             }]
         }
