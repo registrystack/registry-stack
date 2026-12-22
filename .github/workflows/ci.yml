@@ -5000,6 +5000,24 @@ jobs:
           SESSION_TEST_DATABASE_URL: postgresql://session:session_test@localhost:${{ job.services.postgres.ports['5432'] }}/session
         run: npm run test:live -- --require-deno
 
+      - name: Install uv for the reviewed Evidence journey
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.11.16"
+
+      # The only run of the full live script; pull requests run its unit suite.
+      # It starts its own PostgreSQL container. Its output holds synthetic keys
+      # and tokens, so it is never uploaded; a failure names the step to rerun.
+      - name: Run the reviewed Evidence journey
+        shell: bash
+        run: |
+          set -euo pipefail
+          uv run --locked --project products/breg/acceptance/reviewed-evidence-journey \
+            python products/breg/acceptance/reviewed-evidence-journey/tests/run_live.py \
+            --bin-dir "${GITHUB_WORKSPACE}/target/debug" \
+            --output "${RUNNER_TEMP}/reviewed-evidence-journey" \
+            --runtime-source-revision "${GITHUB_SHA}"
+
   ci-binaries:
     name: Shared CI-profile binaries
     needs: changes

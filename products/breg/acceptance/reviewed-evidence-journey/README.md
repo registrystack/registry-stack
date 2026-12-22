@@ -126,7 +126,8 @@ logs. The authored journey is `native-review-ask-answer-handoff`; the live
 runner additionally checks signed hooks, exact bytes, request uniqueness and
 the token boundary.
 `products/breg/scripts/check-contracts.sh` runs this unit suite. The live run
-needs Docker and matching binaries and runs only when invoked.
+needs Docker and matching binaries. The nightly `typescript-live` CI job runs
+it, and pull requests do not.
 The 12 Evidence fixtures are synthetic calculation and protocol checks. The
 combined run is real-runtime HTTP proof. Neither establishes released artifact
 installation, production issuer integration, outages, upgrades, or production
