@@ -4,7 +4,8 @@
 
 - BREAKING: `Idempotency-Key` now accepts 1 to 256 visible ASCII bytes
   (`0x21..=0x7e`), rejecting space characters and control bytes with `400
-  idempotency.key-invalid`.
+  idempotency.key-invalid`. Settle runs started under a key with spaces before
+  upgrading: retrying one with a new key can start a second run.
 
 - Set `checkoutBaseUrl` on a payment connection to let the exact run owner
   reopen a pending simulator checkout through

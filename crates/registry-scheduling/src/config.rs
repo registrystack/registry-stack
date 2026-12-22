@@ -465,8 +465,8 @@ pub struct IssuerConfig {
     #[cfg_attr(feature = "schema", schemars(flatten))]
     core: CallerIssuerCore<AllowedClients>,
     /// Assertion authorities each client may exchange a subject token from,
-    /// keyed by client identifier. Omitted, no assertion-issuer rule applies
-    /// and a token that arrived through an exchange is refused. Written, it
+    /// keyed by client identifier. Omitted, a token carrying
+    /// `registry_assertion_issuer` is refused. Written, it
     /// lists at least one client, each with at least one authority. Once a
     /// client is listed, an assertion minted by an unrelated authority the
     /// issuer happens to federate cannot become a booking credential here.

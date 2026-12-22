@@ -41,10 +41,10 @@ pub struct CaseworkIssuer {
     #[cfg_attr(feature = "schema", schemars(flatten))]
     pub core: CallerIssuerCore<CaseworkAllowedClients>,
     /// The assertion authorities each client may exchange a subject token
-    /// from, keyed by client identifier. Omitted, no assertion-issuer rule
-    /// applies. Written, it lists at least one client, each with at least one
-    /// authority, and a client that is not listed may exchange from no
-    /// authority.
+    /// from, keyed by client identifier. Omitted, a token carrying
+    /// `registry_assertion_issuer` is refused. Written, it lists at least
+    /// one client, each with at least one authority, and a client that is
+    /// not listed may exchange from no authority.
     #[serde(
         default,
         skip_serializing_if = "BTreeMap::is_empty",

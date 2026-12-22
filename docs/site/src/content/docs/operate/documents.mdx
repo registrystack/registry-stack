@@ -145,8 +145,8 @@ This release does not support brokered external identity providers. Every token 
 
 Failed verification, a missing principal, or a non-string `registry_actor_kind` returns
 `401 authentication.refused`. A verified token matching no profile returns
-`403 profile.not-authorized`. Token-exchange tokens are refused unless `assertionIssuers` names
-their source authority.
+`403 profile.not-authorized`. A token carrying `registry_assertion_issuer` is refused
+unless `assertionIssuers` lists that authority for its client.
 
 By default, the runtime fetches keys from OIDC discovery and follows rotation. To pin keys for an
 offline or discovery-less issuer, set a static JWKS secret:

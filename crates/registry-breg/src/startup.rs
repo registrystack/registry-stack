@@ -758,6 +758,7 @@ impl OperationalEvent {
                     cause,
                     RuntimeConfigError::InvalidDeliveryKey { .. }
                         | RuntimeConfigError::DuplicateCompletionRecipient { .. }
+                        | RuntimeConfigError::MissingAuditRetention
                 ) || matches!(
                     cause,
                     RuntimeConfigError::IssuerEntry { refusal, .. }
@@ -3546,6 +3547,19 @@ mod shutdown_tests {
 #[cfg(test)]
 mod external_views_stage_tests {
     use super::*;
+
+    #[test]
+    fn a_missing_audit_retention_at_startup_names_the_setting_in_the_log() {
+        let captured = registry_platform_testing::CapturedDiagnosticLogs::default();
+        tracing::dispatcher::with_default(&captured.subscriber(), || {
+            OperationalEvent::StoppedWithError(map_runtime_config_error(
+                RuntimeConfigError::MissingAuditRetention,
+            ))
+            .emit();
+        });
+        let logs = captured.text();
+        assert!(logs.contains("audit.retentionDays is required"), "{logs}");
+    }
 
     #[test]
     fn a_store_install_failure_at_startup_logs_its_category() {

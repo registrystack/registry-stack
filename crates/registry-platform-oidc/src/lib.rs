@@ -1374,6 +1374,7 @@ pub struct TokenVerifier {
     allowed_id_typ: HashSet<String>,
     allowed_userinfo_typ: HashSet<String>,
     refuse_id_token_markers: bool,
+    leaves_assertion_issuer_to_source: bool,
 }
 
 impl TokenVerifier {
@@ -1399,7 +1400,21 @@ impl TokenVerifier {
             allowed_id_typ,
             allowed_userinfo_typ,
             refuse_id_token_markers,
+            leaves_assertion_issuer_to_source: false,
         }
+    }
+
+    /// Admit a token whatever assertion authority it names, because another
+    /// service decides that.
+    ///
+    /// Only for a service that checks a token addressed to a source and then
+    /// presents that same token to the source, which verifies it again under
+    /// its own `assertionIssuers`. A verifier for the service's own callers
+    /// keeps the default, which refuses an unlisted authority.
+    #[must_use]
+    pub fn leaving_assertion_issuer_to_source(mut self) -> Self {
+        self.leaves_assertion_issuer_to_source = true;
+        self
     }
 
     /// The issuer this verifier accepts tokens from.
@@ -1441,10 +1456,10 @@ impl TokenVerifier {
     }
 
     /// Verify an access token, enforce `peer_policy` against the development
-    /// posture mark after cryptographic, issuer, audience, time, type, and
-    /// trust checks succeed and before client admission, and refuse any token
-    /// carrying `cnf` with [`OidcError::SenderConstrained`] or carrying `act`
-    /// or `may_act` with [`OidcError::DelegationNotAccepted`].
+    /// posture mark after cryptographic, issuer, audience, time, type, and key
+    /// checks succeed and before assertion-issuer and client admission, and
+    /// refuse any token carrying `cnf` with [`OidcError::SenderConstrained`] or
+    /// carrying `act` or `may_act` with [`OidcError::DelegationNotAccepted`].
     pub async fn verify_with_peer_policy(
         &self,
         token: &str,
@@ -1507,12 +1522,12 @@ impl TokenVerifier {
             return Err(OidcError::IdTokenPresented);
         }
         self.enforce_max_token_lifetime(&data.claims)?;
-        self.enforce_assertion_issuer(&data.claims)?;
         if peer_policy.is_some_and(|peer_policy| {
             refuses_development_claim(data.claims.extra.get(POSTURE_CLAIM), peer_policy)
         }) {
             return Err(OidcError::DevelopmentAssertion);
         }
+        self.enforce_assertion_issuer(&data.claims)?;
         if data.claims.azp.as_deref().is_some_and(str::is_empty)
             || data.claims.client_id.as_deref().is_some_and(str::is_empty)
         {
@@ -1689,6 +1704,9 @@ impl TokenVerifier {
     /// and a client that exchanged the wrong authority's assertion is refused
     /// even when the issuer itself applies no per-client connection rule.
     fn enforce_assertion_issuer(&self, claims: &Claims) -> Result<(), OidcError> {
+        if self.leaves_assertion_issuer_to_source {
+            return Ok(());
+        }
         let Some(presented) = claims.extra.get(ASSERTION_ISSUER_CLAIM) else {
             return Ok(());
         };

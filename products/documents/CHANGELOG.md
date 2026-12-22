@@ -9,6 +9,9 @@
   (`0x21..=0x7e`), rejects duplicate headers, and answers `400
   idempotency.key-invalid`.
 
+- `documentsctl generate identity-facts` now accepts runtime files that declare
+  `assertionIssuers`.
+
 - BREAKING: Drain Document Store and apply migrations 103 and 104 together.
   Migration `0104_verification_job_part.sql` records each
   finalized version's current verification job part on

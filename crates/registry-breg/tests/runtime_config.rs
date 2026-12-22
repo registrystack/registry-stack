@@ -2028,10 +2028,6 @@ fn audit_destination_defaults_to_a_rotated_file_and_refuses_incomplete_settings(
             "a file destination needs a path",
         ),
         (
-            base.replace(&audit_lines, &path_line),
-            "a file destination needs retentionDays",
-        ),
-        (
             base.replace(&path_line, "  path: relative/audit.jsonl\n"),
             "the path is absolute",
         ),
@@ -2051,6 +2047,20 @@ fn audit_destination_defaults_to_a_rotated_file_and_refuses_incomplete_settings(
             "{reason}"
         );
     }
+    // Only the missing retention period names retentionDays as the fix.
+    let error = parse_runtime_config_with_env(
+        &base.replace(&audit_lines, &path_line),
+        env_lookup,
+        PRODUCTION_POSTURE,
+    )
+    .expect_err("a file destination needs retentionDays");
+    assert_eq!(error, RuntimeConfigError::MissingAuditRetention);
+    assert!(
+        error
+            .to_string()
+            .contains("audit.retentionDays is required"),
+        "{error}"
+    );
     for (document, pointer) in [
         (
             base.replace(&audit_lines, &format!("{audit_lines}  rotateBytes: 1\n")),

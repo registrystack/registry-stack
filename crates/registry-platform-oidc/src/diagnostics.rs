@@ -135,6 +135,13 @@ impl OidcError {
                  service does not check. Have the provider issue a bearer access token \
                  without cnf for this audience.",
             ),
+            Self::AssertionIssuerNotAllowed => Some(
+                "The token's registry_assertion_issuer claim names an assertion authority this \
+                 service does not admit for the client. Where the issuer entry has \
+                 assertionIssuers, list the client and that authority there. A service without \
+                 that setting does not accept such exchanged tokens, so have the caller present \
+                 a token issued without an exchange.",
+            ),
             _ => None,
         }
     }
@@ -274,6 +281,7 @@ mod failed_check_tests {
             OidcError::TokenExpired,
             OidcError::DelegationNotAccepted,
             OidcError::SenderConstrained,
+            OidcError::AssertionIssuerNotAllowed,
         ]
         .into_iter()
         .map(|error| {
@@ -299,6 +307,7 @@ mod failed_check_tests {
                     OidcError::TokenExpired => &["exp"],
                     OidcError::DelegationNotAccepted => &["act", "may_act"],
                     OidcError::SenderConstrained => &["cnf"],
+                    OidcError::AssertionIssuerNotAllowed => &["assertionIssuers"],
                     _ => &[],
                 };
                 for key in keys {
@@ -359,6 +368,17 @@ mod failed_check_tests {
         assert!(remedy.contains("exp"), "{remedy}");
         assert!(
             !remedy.contains("nbf") && !remedy.contains("iat"),
+            "{remedy}"
+        );
+    }
+
+    #[test]
+    fn the_assertion_issuer_remedy_covers_services_with_and_without_the_setting() {
+        let remedy = OidcError::AssertionIssuerNotAllowed.remedy(false).unwrap();
+        assert!(remedy.contains("registry_assertion_issuer"), "{remedy}");
+        assert!(remedy.contains("assertionIssuers"), "{remedy}");
+        assert!(
+            remedy.contains("A service without that setting does not accept"),
             "{remedy}"
         );
     }

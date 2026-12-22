@@ -63,8 +63,8 @@ authentication:
         #   civil-registry-app: service
         # `assertionIssuers` maps a client id to the assertion authorities it
         # may exchange a subject token from. A deployment that performs no
-        # token exchange leaves it empty, and an exchanged token is then
-        # refused.
+        # token exchange leaves it out, and a token carrying the
+        # `registry_assertion_issuer` claim is then refused.
         # assertionIssuers:
         #   civil-registry-app: [https://issuer.example.test/assertions]
         # Signing keys come from the issuer's discovery document by default. A

@@ -24,13 +24,20 @@
   inputs.
 
 - BREAKING: `audit.retentionDays` (1 to 36500) is now required whenever
-  `audit.destination` is `file` (or omitted).
+  `audit.destination` is `file` (or omitted). Startup and `bregctl doctor` name
+  the setting to add. A value below the former default of `90` deletes older
+  sealed files at the first start.
 
 - BREAKING: Omitting `authentication.oidc.issuers.<id>.assertionIssuers` now
   refuses exchanged access tokens carrying `registry_assertion_issuer` instead
   of accepting any authority. List each exchange client and its permitted
   assertion authorities under `assertionIssuers`. `bregctl generate
   identity-facts` now accepts runtime files that declare `assertionIssuers`.
+
+- BREAKING: `breg-mcp` now refuses access tokens carrying
+  `registry_assertion_issuer`. It has no `assertionIssuers` setting, so a chat
+  host must present a token the issuer grants directly, without a token
+  exchange. Tokens without the claim are unaffected.
 
 - Set `execution.proposal.allocateIdentifiers: apply` to issue generated
   identifiers when a Proposal creates its Records. The default remains

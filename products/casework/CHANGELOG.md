@@ -39,7 +39,9 @@
 - BREAKING: Omitting `authentication.oidc.issuers.<id>.assertionIssuers` now
   refuses exchanged access tokens carrying `registry_assertion_issuer` instead
   of accepting any authority. List each exchange client and its permitted
-  assertion authorities under `assertionIssuers`.
+  assertion authorities under `assertionIssuers`. For separate human source
+  credentials, Casework leaves the source token's assertion authority to BReg,
+  so list it in BReg's runtime file.
 
 - The runtime request pool now opens at most
   `database.pool.maximumConnections` PostgreSQL connections (`2` to `128`,
@@ -50,14 +52,14 @@
   precedence. Migration and activation connections keep socket bounds only, a
   pool of `2`, and set a 5-second transaction `lock_timeout` before applying
   schema migrations.
-- BREAKING: Apply schema version 204 even with an unchanged package.
+- BREAKING: Apply the pending schema versions even with an unchanged package.
   Migration `0204_performance_indexes.sql` adds indexes for
   review accountability, submission reservations, completion outbox, review
   asks, cursors, clock occurrences, and active/erased requests (with a 5-second
   transaction `lock_timeout`). The 5-second `lock_timeout` bounds the wait for
   each lock, not the upgrade. Writes to these tables wait while the indexes
   build, so apply in a quiet window. On upgrade, run
-  `caseworkctl apply --runtime-config FILE`. Confirm schema version `204` with
+  `caseworkctl apply --runtime-config FILE`. Confirm schema version `205` with
   `caseworkctl status --runtime-config FILE` before restarting.
 - Casework write transactions no longer run a full-table scan of
   `casework_review_history` before commit, and `create_review` scopes its

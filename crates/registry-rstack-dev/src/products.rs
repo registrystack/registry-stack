@@ -4298,35 +4298,7 @@ impl<'a> ProductRunner<'a> {
                 .pointer_mut("/authentication/oidc/issuers/main")
                 .and_then(Value::as_object_mut)
             {
-                if let Some(allowed) = oidc.get_mut("allowedClients").and_then(Value::as_array_mut)
-                {
-                    let mut clients: BTreeSet<String> = allowed
-                        .iter()
-                        .filter_map(Value::as_str)
-                        .map(str::to_owned)
-                        .collect();
-                    clients.extend(exchanges.keys().cloned());
-                    *allowed = clients.into_iter().map(Value::String).collect();
-                }
-                let assertion_issuers = oidc
-                    .entry("assertionIssuers")
-                    .or_insert_with(|| json!({}))
-                    .as_object_mut()
-                    .expect("assertionIssuers object");
-                for (client, issuers) in exchanges {
-                    let entry = assertion_issuers
-                        .entry(client.clone())
-                        .or_insert_with(|| json!([]));
-                    let mut merged: BTreeSet<String> = entry
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(Value::as_str)
-                        .map(str::to_owned)
-                        .collect();
-                    merged.extend(issuers.iter().cloned());
-                    *entry = json!(merged);
-                }
+                admit_exchange_clients(oidc, exchanges);
             }
         }
         config["audit"]["path"] = json!(self.audit_path(name));
@@ -4878,6 +4850,43 @@ impl<'a> ProductRunner<'a> {
             },
             || self.ensure_active(),
         )
+    }
+}
+
+/// Adds the run's external exchange clients to one issuer entry, each with the
+/// stand-in authorities it may present. An entry that admits every client
+/// keeps its keyword.
+fn admit_exchange_clients(
+    oidc: &mut serde_json::Map<String, Value>,
+    exchanges: &BTreeMap<String, BTreeSet<String>>,
+) {
+    if let Some(allowed) = oidc.get_mut("allowedClients").and_then(Value::as_array_mut) {
+        let mut clients: BTreeSet<String> = allowed
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect();
+        clients.extend(exchanges.keys().cloned());
+        *allowed = clients.into_iter().map(Value::String).collect();
+    }
+    let assertion_issuers = oidc
+        .entry("assertionIssuers")
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+        .expect("assertionIssuers object");
+    for (client, issuers) in exchanges {
+        let entry = assertion_issuers
+            .entry(client.clone())
+            .or_insert_with(|| json!([]));
+        let mut merged: BTreeSet<String> = entry
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect();
+        merged.extend(issuers.iter().cloned());
+        *entry = json!(merged);
     }
 }
 
@@ -11940,6 +11949,64 @@ exit 1
         );
         assert_eq!(fs::read_dir(secrets).unwrap().count(), 2);
         assert!(!root.join("evidence-candidate").try_exists().unwrap());
+    }
+
+    #[test]
+    fn the_evidence_target_admits_the_run_s_external_exchange_clients() {
+        let run = tempfile::tempdir().unwrap();
+        let root = run.path();
+        let terminate = AtomicBool::new(false);
+        let mut runner = evidence_runner(root, &terminate);
+        let input = Arc::clone(&runner.input);
+        let entry = &input.plan.products[0];
+        let without = prepare_evidence_target(&runner, entry).unwrap();
+        let issuer = |target: &Value| {
+            target["authentication"]["oidc"]["issuers"]
+                .as_object()
+                .unwrap()
+                .values()
+                .next()
+                .unwrap()
+                .clone()
+        };
+        assert_eq!(issuer(&without).get("assertionIssuers"), None);
+
+        let stand_in = "http://127.0.0.1:34568";
+        let exchanges = BTreeMap::from([(
+            "evidence-exchange".to_owned(),
+            BTreeSet::from([stand_in.to_owned()]),
+        )]);
+        runner.external_preview_session = Some(ExternalPreviewSession {
+            providers: Vec::new(),
+            lease: None,
+            shared_identity: None,
+            provider_bindings: BTreeMap::new(),
+            product_exchanges: BTreeMap::from([(entry.key().to_owned(), exchanges)]),
+            secret_references: BTreeMap::new(),
+            routes: Vec::new(),
+            service_only_module_ids: BTreeSet::new(),
+            facts: Vec::new(),
+            caller_actors: Vec::new(),
+            sign_in_subjects: Default::default(),
+        });
+        // An authored client list gains the exchange client and keeps its own.
+        let path = root.join(EVIDENCE_TARGET);
+        let mut target = evidence::read_yaml(&path).unwrap();
+        let entries = target["authentication"]["oidc"]["issuers"]
+            .as_object_mut()
+            .unwrap();
+        entries.values_mut().next().unwrap()["allowedClients"] = json!(["console"]);
+        write_private(&path, &generated_yaml(&target).unwrap()).unwrap();
+
+        let prepared = issuer(&prepare_evidence_target(&runner, entry).unwrap());
+        assert_eq!(
+            prepared["assertionIssuers"],
+            json!({"evidence-exchange": [stand_in]})
+        );
+        assert_eq!(
+            prepared["allowedClients"],
+            json!(["console", "evidence-exchange"])
+        );
     }
 
     #[test]

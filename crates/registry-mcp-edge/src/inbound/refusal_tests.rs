@@ -553,6 +553,35 @@ async fn every_development_refusal_names_its_failed_check() {
     );
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn a_token_naming_its_assertion_authority_is_refused() {
+    let auth = TestIssuer::new();
+    let exchanged = auth.issue(json!({
+        registry_platform_oidc::ASSERTION_ISSUER_CLAIM: "https://people.example.test"
+    }));
+    for posture in [Posture::Production, Posture::Development] {
+        let (app, server) = application(Arc::clone(&auth.fetcher), 100, posture);
+        let answer = summarise(
+            app.oneshot(request(bearer(&exchanged)))
+                .await
+                .expect("response"),
+        )
+        .await;
+        assert_eq!(answer["status"], 401);
+        assert_eq!(answer["body"]["code"], "invalid-token");
+        // The remedy stays in the operator's log.
+        assert!(!answer.to_string().contains("assertionIssuers"), "{answer}");
+        assert_eq!(
+            server
+                .refusal_recorder()
+                .counter()
+                .get(&["token-assertion-issuer"])
+                .expect("assertion issuer series"),
+            1
+        );
+    }
+}
+
 /// The check each refusal counts, one request each.
 const COUNTED: [(&str, &str); 18] = [
     ("no-authorization-header", "credential-missing"),
