@@ -82,9 +82,11 @@ pub struct FieldRuleImpact {
     pub kind: String,
     pub rule_id: String,
     pub constraint_name: String,
-    /// `None` when the governed column or a referenced field does not yet exist
-    /// in the predecessor table (or changed physical name/type).
+    /// Stored Records that break the rule, reading a field the package adds as
+    /// empty. `None` when the Record type is new, or when a reviewed migration
+    /// adds or converts a column the rule reads.
     pub violating_rows: Option<u64>,
+    /// `None` when the active package does not declare a field the rule reads.
     pub violation_filter: Option<String>,
 }
 
@@ -93,12 +95,12 @@ pub fn format_field_rule_violations(violations: &[FieldRuleImpact]) -> String {
         .iter()
         .map(|item| {
             let count = item.violating_rows.unwrap_or(0);
-            let filter = item
-                .violation_filter
-                .as_deref()
-                .unwrap_or("<filter unavailable>");
+            let filter = item.violation_filter.as_deref().map_or_else(
+                || "no $filter, because the rule reads a field this package adds".to_owned(),
+                |filter| format!("$filter: {filter}"),
+            );
             format!(
-                "record type `{}`, field `{}`, rule `{}`: {} violating row(s) ($filter: {filter})",
+                "record type `{}`, field `{}`, rule `{}`: {} violating row(s) ({filter})",
                 item.record_type, item.field, item.rule_id, count
             )
         })
@@ -2575,22 +2577,33 @@ pub fn new_or_changed_field_rules(
     Ok(entries)
 }
 
-fn collect_predicate_fields(
-    expr: &registry_platform_predicate::PredicateExpr,
-    out: &mut std::collections::BTreeSet<String>,
-) {
-    use registry_platform_predicate::PredicateExpr;
-    match expr {
-        PredicateExpr::AllOf(items) | PredicateExpr::AnyOf(items) => {
-            for item in items {
-                collect_predicate_fields(item, out);
-            }
-        }
-        PredicateExpr::Not(inner) => collect_predicate_fields(inner, out),
-        PredicateExpr::Test(test) => {
-            out.insert(test.subject.clone());
-        }
-    }
+/// The columns one field rule reads from the predecessor table, as a `SELECT`
+/// list under the candidate's names. A field the package adds has no column
+/// yet and arrives empty in every stored Record, so it reads as NULL. `None`
+/// when a reviewed migration adds or converts one of the columns: only that
+/// migration decides what the rule will read there.
+fn field_rule_projection(
+    previous: &crate::model::CompiledEntity,
+    candidate: &crate::model::CompiledEntity,
+    read: &std::collections::BTreeSet<String>,
+    reviewed: bool,
+) -> Option<String> {
+    read.iter()
+        .map(|id| {
+            let field = &candidate.fields[id];
+            let column = crate::generated_ddl::quote_identifier(&field.physical_name);
+            let Some(prior) = previous.fields.get(id) else {
+                let cast = crate::predicate::sql::postgres_cast(&field.field_type);
+                return (!reviewed).then(|| format!("NULL::{cast} AS {column}"));
+            };
+            let same_column = prior.physical_name == field.physical_name
+                && (prior.field_type == field.field_type
+                    || field.field_type.admits_every_value_of(&prior.field_type))
+                && prior.encryption.is_some() == field.encryption.is_some();
+            same_column.then_some(column)
+        })
+        .collect::<Option<Vec<_>>>()
+        .map(|columns| columns.join(", "))
 }
 
 /// Inspect existing rows for every new or changed conditional field rule inside
@@ -2602,54 +2615,41 @@ async fn inspect_field_rule_impacts(
     predecessor: &CompiledRegistryMigrationBaseline,
 ) -> Result<Vec<FieldRuleImpact>> {
     let candidate = request.package.registry();
-    let entries = new_or_changed_field_rules(candidate, predecessor)?;
+    let mut entries = new_or_changed_field_rules(candidate, predecessor)?;
     if entries.is_empty() {
         return Ok(Vec::new());
     }
-    // Determine which rules can be evaluated directly against predecessor columns.
-    let mut queryable = Vec::with_capacity(entries.len());
+    let reviewed = request.package.reviewed_migration_plan().is_some();
+    // What each rule reads from the predecessor table, or `None` when its rows
+    // cannot be counted.
+    let mut projections = Vec::with_capacity(entries.len());
     let mut tables_to_lift = std::collections::BTreeSet::new();
-    for entry in &entries {
-        let can_query = predecessor
-            .entities
-            .get(&entry.entity_id)
-            .is_some_and(|prev_entity| {
-                let cand_entity = &candidate.entities()[&entry.entity_id];
-                let cand_field = &cand_entity.fields[&entry.field_id];
-                let governed_ok = prev_entity.fields.get(&entry.field_id).is_some_and(|pf| {
-                    pf.physical_name == cand_field.physical_name
-                        && pf.field_type == cand_field.field_type
-                        && pf.encryption.is_some() == cand_field.encryption.is_some()
-                });
-                if !governed_ok {
-                    return false;
-                }
-                let rule_expr = if entry.kind == "required-when" {
-                    cand_field.required_when.as_ref()
-                } else {
-                    cand_field.allowed_when.as_ref()
-                };
-                let mut referenced = std::collections::BTreeSet::new();
-                if let Some(expr) = rule_expr {
-                    collect_predicate_fields(expr, &mut referenced);
-                }
-                referenced.iter().all(|id| {
-                    prev_entity.fields.get(id).is_some_and(|pf| {
-                        let cf = &cand_entity.fields[id];
-                        pf.physical_name == cf.physical_name
-                            && pf.field_type == cf.field_type
-                            && pf.encryption.is_some() == cf.encryption.is_some()
-                    })
-                })
-            });
-        if can_query {
-            tables_to_lift.insert(
-                predecessor.entities[&entry.entity_id]
-                    .physical_table
-                    .clone(),
-            );
+    for entry in &mut entries {
+        let cand_entity = &candidate.entities()[&entry.entity_id];
+        let cand_field = &cand_entity.fields[&entry.field_id];
+        let rule_expr = if entry.kind == "required-when" {
+            cand_field.required_when.as_ref()
+        } else {
+            cand_field.allowed_when.as_ref()
+        };
+        let mut read = rule_expr
+            .map(registry_platform_predicate::PredicateExpr::subjects)
+            .unwrap_or_default();
+        read.insert(entry.field_id.clone());
+        let prev_entity = predecessor.entities.get(&entry.entity_id);
+        // Staff look for the Records through the active package, which refuses
+        // a `$filter` naming a field it does not declare.
+        if !prev_entity
+            .is_some_and(|previous| read.iter().all(|id| previous.fields.contains_key(id)))
+        {
+            entry.violation_filter = None;
         }
-        queryable.push(can_query);
+        let projection = prev_entity
+            .and_then(|previous| field_rule_projection(previous, cand_entity, &read, reviewed));
+        if let (Some(previous), Some(_)) = (prev_entity, &projection) {
+            tables_to_lift.insert(previous.physical_table.clone());
+        }
+        projections.push(projection);
     }
 
     let mut impacts = Vec::with_capacity(entries.len());
@@ -2693,15 +2693,15 @@ async fn inspect_field_rule_impacts(
         crate::postgres::set_force_row_security(&transaction, &lift_list, false)
             .await
             .map_err(|error| named_refusal(error).unwrap_or(MigrationError::ApplyFailed))?;
-        for (entry, can_query) in entries.into_iter().zip(queryable) {
-            let violating_rows = if can_query {
+        for (entry, projection) in entries.into_iter().zip(projections) {
+            let violating_rows = if let Some(projection) = projection {
                 let table =
                     SqlIdentifier::parse(&predecessor.entities[&entry.entity_id].physical_table)
                         .map_err(|error| {
                             named_refusal(error).unwrap_or(MigrationError::ApplyFailed)
                         })?;
                 let sql = format!(
-                    "SELECT count(*)::bigint FROM registry_data.{} WHERE NOT ({})",
+                    "SELECT count(*)::bigint FROM (SELECT {projection} FROM registry_data.{}) AS stored WHERE NOT ({})",
                     table.quoted(),
                     entry.check_sql
                 );
@@ -3400,6 +3400,68 @@ pub(crate) mod tests {
     use crate::physical_names::PhysicalNameInventory;
 
     use super::*;
+
+    fn person_registry(extra_fields: &str) -> crate::CompiledRegistry {
+        let project = crate::contract::parse_project_json(
+            format!(
+                r#"{{
+                  "apiVersion":"id.registrystack.org/formats/breg/project/v1",
+                  "kind":"BRegProject",
+                  "project":{{"id":"field-rule-counts","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://field-rules.example.test","timezone":"UTC"}},
+                  "datasets":{{"people":{{}}}},
+                  "recordTypes":{{"person":{{
+                    "primaryDataset":"people","route":"people","mutationMode":"mutable","classification":"internal",
+                    "fields":[{{"id":"jurisdiction","type":"string","maximumLength":32,"required":true,"classification":"internal"}}{extra_fields}]
+                  }}}},
+                  "accessProfiles":{{"registrar":{{
+                    "default":true,"principalClaim":"registry_principal","requiredScopes":["records:write"],
+                    "permissions":{{"records":[{{
+                      "recordType":"person","operations":["get"],"readableFields":["jurisdiction"],
+                      "rowBoundaries":[{{"field":"jurisdiction","claim":"jurisdiction","operator":"equals"}}]
+                    }}]}}
+                  }}}}
+                }}"#
+            )
+            .as_bytes(),
+        )
+        .expect("project parses");
+        crate::compiler::compile_project(&project, &[], crate::compiler::CompileProfile::Authoring)
+            .expect("project compiles")
+    }
+
+    #[test]
+    fn only_a_package_without_reviewed_migrations_reads_its_new_fields_as_empty() {
+        let previous = person_registry("");
+        let candidate =
+            person_registry(r#",{"id":"closed-on","type":"date","classification":"internal"}"#);
+        let (previous, candidate) = (
+            &previous.entities()["person"],
+            &candidate.entities()["person"],
+        );
+        let column =
+            |id: &str| crate::generated_ddl::quote_identifier(&candidate.fields[id].physical_name);
+        let stored = std::collections::BTreeSet::from(["jurisdiction".to_owned()]);
+        let added =
+            std::collections::BTreeSet::from(["closed-on".to_owned(), "jurisdiction".to_owned()]);
+
+        assert_eq!(
+            field_rule_projection(previous, candidate, &added, false),
+            Some(format!(
+                "NULL::date AS {}, {}",
+                column("closed-on"),
+                column("jurisdiction")
+            ))
+        );
+        assert_eq!(
+            field_rule_projection(previous, candidate, &added, true),
+            None,
+            "a reviewed migration may fill the field it adds"
+        );
+        assert_eq!(
+            field_rule_projection(previous, candidate, &stored, true),
+            Some(column("jurisdiction"))
+        );
+    }
 
     #[test]
     fn activation_posture_mismatch_uses_the_platform_code() {

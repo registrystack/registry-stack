@@ -27,7 +27,7 @@ use registry_breg::cursor::CursorCodec;
 use registry_breg::field_encryption::{FieldEncryptionProvider, FieldEncryptionService};
 use registry_breg::migration::{
     apply_verified_package, plan_verified_package, ActivationDeployment, ApplyPrecondition,
-    ApplyRoles, ApplyTimeouts, ApplyVerifiedPackageRequest, MigrationError,
+    ApplyRoles, ApplyTimeouts, ApplyVerifiedPackageRequest, FieldRuleImpact, MigrationError,
 };
 use registry_breg::package::{
     load_package, prepare_package, PackageBuildRequest, PackageLoadContext,
@@ -205,13 +205,31 @@ async fn build_app(
     };
     migration_task.abort();
 
+    let lock_key = RegistryLockKey::derive(package_id).expect("lock key derives");
+    let (app, pool) = serve(
+        database,
+        compiled.clone(),
+        &identity,
+        lock_key,
+        field_encryption,
+    );
+    (app, pool, compiled, identity, secret_dir)
+}
+
+/// The Record routes of `compiled` as `identity` activated it.
+fn serve(
+    database: &TestDatabase,
+    compiled: Arc<registry_breg::CompiledRegistry>,
+    identity: &ExpectedRegistryIdentity,
+    lock_key: RegistryLockKey,
+    field_encryption: Option<Arc<FieldEncryptionService>>,
+) -> (axum::Router, registry_breg::postgres::RuntimePool) {
     let pool = database.runtime_config.build_pool().expect("pool builds");
     let cursors = test_cursor_codec();
     let audit = database.audit(
         AuditProfile::production_from_secret_bytes(vec![0x7d; 32].into())
             .expect("audit profile builds"),
     );
-    let lock_key = RegistryLockKey::derive(package_id).expect("lock key derives");
     let mut records = PostgresRecordReadService::new(
         pool.clone(),
         compiled.clone(),
@@ -240,7 +258,7 @@ async fn build_app(
         schema_fingerprint: identity.schema_fingerprint.clone(),
     };
     let mut http_service = HttpService::new(
-        compiled.clone(),
+        compiled,
         read_identity,
         Arc::new(records),
         Arc::new(AlwaysReady),
@@ -250,8 +268,7 @@ async fn build_app(
     if let Some(service) = http_field_encryption {
         http_service = http_service.with_field_encryption(service);
     }
-    let app = router(Arc::new(http_service));
-    (app, pool, compiled, identity, secret_dir)
+    (router(Arc::new(http_service)), pool)
 }
 
 fn person_project_json(encrypt_spouse: bool) -> Value {
@@ -1747,4 +1764,517 @@ async fn migration_plan_lifts_forced_rls_and_apply_refuses_violating_rows() {
     }
 
     database.cleanup().await;
+}
+
+/// The migration module without a rule, after `edit` changed its Record type.
+/// `writer` reads single Records only, so a field it gains leaves every list
+/// query alone and the successor needs no reviewed migration.
+fn edited_module(edit: impl FnOnce(&mut Value)) -> Vec<u8> {
+    let mut module: Value =
+        serde_json::from_slice(&migration_module_bytes(false)).expect("module JSON parses");
+    let person = &mut module["recordTypes"]["person"];
+    person["accessProfiles"]["writer"]["operations"] = json!(["create", "get", "patch"]);
+    edit(person);
+    serde_json::to_vec(&module).expect("module serializes")
+}
+
+/// Appends `field` to the Record type and lets `writer` read and write it.
+fn add_writer_field(person: &mut Value, field: Value) {
+    let id = field["id"].clone();
+    let writer = &mut person["accessProfiles"]["writer"];
+    for list in ["readableFields", "writableFields"] {
+        writer[list]
+            .as_array_mut()
+            .expect("writer lists its fields")
+            .push(id.clone());
+    }
+    person["fields"]
+        .as_array_mut()
+        .expect("fields are listed")
+        .push(field);
+}
+
+/// Puts `rule` on the stored field `spouse-name`.
+fn add_spouse_rule(person: &mut Value, keyword: &str, rule: Value) {
+    person["fields"]
+        .as_array_mut()
+        .expect("fields are listed")
+        .iter_mut()
+        .find(|field| field["id"] == "spouse-name")
+        .expect("spouse-name is declared")[keyword] = rule;
+}
+
+/// An applied registry that serves its Records over HTTP, for successors that
+/// carry one edit of its module.
+struct AppliedRegistry {
+    database: TestDatabase,
+    packages: tempfile::TempDir,
+    initial: registry_breg::package::VerifiedPackage,
+    active: ExpectedRegistryIdentity,
+}
+
+impl AppliedRegistry {
+    async fn start(module: Vec<u8>) -> Self {
+        let database = TestDatabase::create(4).await;
+        let packages = tempfile::Builder::new()
+            .prefix("breg-field-rules-pkg-")
+            .tempdir_in(
+                std::env::temp_dir()
+                    .canonicalize()
+                    .expect("temp dir canonicalizes"),
+            )
+            .expect("package tempdir creates");
+        let initial = build_package_in_dir(
+            &packages,
+            "initial",
+            None,
+            module_fingerprint(&module).await,
+            module,
+            PackageMigrationPlanInput::InitialCompiledDdl,
+        );
+        let active = apply(&database, &initial, ApplyPrecondition::InitialActivation)
+            .await
+            .expect("initial package applies");
+        Self {
+            database,
+            packages,
+            initial,
+            active,
+        }
+    }
+
+    async fn successor(
+        &self,
+        name: &str,
+        module: Vec<u8>,
+    ) -> registry_breg::package::VerifiedPackage {
+        build_package_in_dir(
+            &self.packages,
+            name,
+            Some(&self.active.package_digest),
+            module_fingerprint(&module).await,
+            module,
+            PackageMigrationPlanInput::Successor {
+                prior_registry: Box::new(self.initial.registry().clone()),
+            },
+        )
+    }
+
+    async fn planned_impacts(
+        &self,
+        package: &registry_breg::package::VerifiedPackage,
+    ) -> Vec<FieldRuleImpact> {
+        plan_verified_package(ApplyVerifiedPackageRequest::plan(
+            &self.database.migration_config,
+            package,
+            ActivationDeployment::new("local", INSTANCE_ID, DATABASE_ID),
+            ApplyPrecondition::Successor {
+                current: &self.active,
+            },
+            ApplyRoles::new(&self.database.migration_role, &self.database.runtime_role),
+            ApplyTimeouts::new(Duration::from_secs(2), Duration::from_secs(5))
+                .expect("valid timeouts"),
+        ))
+        .await
+        .expect("successor plans")
+        .field_rule_impacts
+    }
+
+    async fn apply_successor(
+        &self,
+        package: &registry_breg::package::VerifiedPackage,
+    ) -> Result<ExpectedRegistryIdentity, MigrationError> {
+        apply(
+            &self.database,
+            package,
+            ApplyPrecondition::Successor {
+                current: &self.active,
+            },
+        )
+        .await
+    }
+
+    /// The Record routes of `package`, which `identity` activated.
+    fn serve(
+        &self,
+        package: &registry_breg::package::VerifiedPackage,
+        identity: &ExpectedRegistryIdentity,
+    ) -> (axum::Router, registry_breg::postgres::RuntimePool) {
+        let lock_key = RegistryLockKey::derive(&identity.package_id)
+            .expect("lock key derives")
+            .for_posture(registry_platform_config::Posture::Development);
+        serve(
+            &self.database,
+            Arc::new(package.registry().clone()),
+            identity,
+            lock_key,
+            None,
+        )
+    }
+
+    /// Everything a refused apply must leave as it was: the active package,
+    /// the maintenance state, the migration ledger and the table's columns.
+    async fn activation_state(&self) -> (String, String, Option<String>, i64, Vec<String>) {
+        let row = self
+            .database
+            .admin
+            .query_one(
+                "SELECT active_package_digest, maintenance_status,
+                        maintenance_target_package_digest,
+                        (SELECT count(*) FROM registry_internal.registry_migrations)
+                 FROM registry_internal.registry_state WHERE singleton",
+                &[],
+            )
+            .await
+            .expect("registry state reads");
+        let columns = self
+            .database
+            .admin
+            .query(
+                "SELECT column_name::text FROM information_schema.columns
+                 WHERE table_schema = 'registry_data' AND table_name = $1
+                 ORDER BY 1",
+                &[&self.initial.registry().entities()["person"].physical_table],
+            )
+            .await
+            .expect("table columns read")
+            .iter()
+            .map(|column| column.get(0))
+            .collect();
+        (row.get(0), row.get(1), row.get(2), row.get(3), columns)
+    }
+}
+
+async fn module_fingerprint(module: &[u8]) -> String {
+    let module = parse_module_yaml(module).expect("module parses");
+    let project = parse_project_json(&migration_project_bytes(&module_digest(&module)))
+        .expect("project parses");
+    let compiled =
+        compile_project(&project, &[module], CompileProfile::Authoring).expect("project compiles");
+    let database = TestDatabase::create(1).await;
+    let fingerprint = measure_fingerprint(&database, &compiled).await;
+    database.cleanup().await;
+    fingerprint
+}
+
+async fn apply(
+    database: &TestDatabase,
+    package: &registry_breg::package::VerifiedPackage,
+    precondition: ApplyPrecondition<'_>,
+) -> Result<ExpectedRegistryIdentity, MigrationError> {
+    apply_verified_package(ApplyVerifiedPackageRequest::new(
+        &database.migration_config,
+        package,
+        ActivationDeployment::new("local", INSTANCE_ID, DATABASE_ID),
+        precondition,
+        ApplyRoles::new(&database.migration_role, &database.runtime_role),
+        ApplyTimeouts::new(Duration::from_secs(2), Duration::from_secs(5)).expect("valid timeouts"),
+        database.activation_audit(),
+    ))
+    .await
+}
+
+async fn create_person(app: &axum::Router, key: &str, data: Value) -> Resp {
+    read_resp(
+        send(
+            app,
+            Method::POST,
+            "/v1/records/people?accessProfile=writer",
+            claims_with_scopes("zone-a", &["records:write"]),
+            &[
+                ("content-type", "application/json"),
+                ("idempotency-key", key),
+            ],
+            serde_json::to_vec(&json!({ "data": data })).expect("body serializes"),
+        )
+        .await,
+    )
+    .await
+}
+
+async fn get_person(app: &axum::Router, record_id: &str) -> Resp {
+    read_resp(
+        send(
+            app,
+            Method::GET,
+            &format!("/v1/records/people/{record_id}?accessProfile=writer"),
+            claims_with_scopes("zone-a", &["records:write"]),
+            &[],
+            Vec::new(),
+        )
+        .await,
+    )
+    .await
+}
+
+fn only_impact(impacts: &[FieldRuleImpact]) -> &FieldRuleImpact {
+    assert_eq!(impacts.len(), 1, "{impacts:?}");
+    &impacts[0]
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn apply_refuses_a_rule_on_a_new_field_before_maintenance() {
+    let registry = AppliedRegistry::start(edited_module(|_| {})).await;
+    let (app, pool) = registry.serve(&registry.initial, &registry.active);
+    let mut married = Vec::new();
+    for key in ["first-married", "second-married"] {
+        let created = create_person(
+            &app,
+            key,
+            json!({ "jurisdiction": "zone-a", "maritalStatus": "married" }),
+        )
+        .await;
+        assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+        let id = created.body["data"]["recordId"]
+            .as_str()
+            .expect("create answers the Record identifier")
+            .to_owned();
+        married.push((id, created.etag.expect("create answers an ETag")));
+    }
+    let single = create_person(
+        &app,
+        "single",
+        json!({ "jurisdiction": "zone-a", "maritalStatus": "single" }),
+    )
+    .await;
+    assert_eq!(single.status, StatusCode::CREATED, "{}", single.body);
+
+    let successor = registry
+        .successor(
+            "marriage-place",
+            edited_module(|person| {
+                add_writer_field(
+                    person,
+                    json!({
+                        "id": "marriage-place",
+                        "type": "string",
+                        "maximumLength": 80,
+                        "classification": "internal",
+                        "requiredWhen": { "field": "marital-status", "equals": "married" }
+                    }),
+                );
+            }),
+        )
+        .await;
+    let before = registry.activation_state().await;
+    assert_eq!(before.1, "ready");
+    assert_eq!(before.2, None);
+    let stored = get_person(&app, &married[0].0).await;
+    assert_eq!(stored.status, StatusCode::OK, "{}", stored.body);
+
+    let impacts = registry.planned_impacts(&successor).await;
+    let impact = only_impact(&impacts);
+    assert_eq!(impact.rule_id, "marriage-place.required-when");
+    assert_eq!(impact.violating_rows, Some(2));
+    assert_eq!(
+        impact.violation_filter, None,
+        "the active package refuses a filter that names the new field"
+    );
+
+    match registry.apply_successor(&successor).await {
+        Err(MigrationError::FieldRuleViolations(violations)) => {
+            let violation = only_impact(&violations);
+            assert_eq!(violation.record_type, "person");
+            assert_eq!(violation.field, "marriage-place");
+            assert_eq!(violation.violating_rows, Some(2));
+        }
+        other => panic!("expected MigrationError::FieldRuleViolations, got {other:?}"),
+    }
+    assert_eq!(
+        registry.activation_state().await,
+        before,
+        "a refused apply enters no maintenance and changes no schema"
+    );
+    let still_stored = get_person(&app, &married[0].0).await;
+    assert_eq!(still_stored.status, StatusCode::OK, "{}", still_stored.body);
+    assert_eq!(still_stored.etag, stored.etag);
+    assert_eq!(still_stored.body["data"], stored.body["data"]);
+
+    // The active package still takes writes, which is how staff bring the
+    // Records in line.
+    for (index, (record_id, etag)) in married.iter().enumerate() {
+        let corrected = read_resp(
+            send(
+                &app,
+                Method::PATCH,
+                &format!("/v1/records/people/{record_id}?accessProfile=writer"),
+                claims_with_scopes("zone-a", &["records:write"]),
+                &[
+                    ("content-type", "application/json-patch+json"),
+                    ("idempotency-key", &format!("correct-{index}")),
+                    ("if-match", etag),
+                ],
+                serde_json::to_vec(&json!([
+                    { "op": "replace", "path": "/data/maritalStatus", "value": "single" }
+                ]))
+                .expect("patch serializes"),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(corrected.status, StatusCode::OK, "{}", corrected.body);
+    }
+    assert_eq!(
+        only_impact(&registry.planned_impacts(&successor).await).violating_rows,
+        Some(0)
+    );
+    let applied = registry
+        .apply_successor(&successor)
+        .await
+        .expect("the same package applies once no Record breaks the rule");
+    let after = registry.activation_state().await;
+    assert_eq!(after.0, applied.package_digest);
+    assert_ne!(after.0, before.0);
+    assert_eq!(after.1, "ready");
+    assert_eq!(after.2, None);
+
+    drop(app);
+    drop(pool);
+    let (app, pool) = registry.serve(&successor, &applied);
+    let refused = create_person(
+        &app,
+        "married-without-place",
+        json!({ "jurisdiction": "zone-a", "maritalStatus": "married" }),
+    )
+    .await;
+    assert_field_rule_problem(
+        &refused,
+        "required-when",
+        "/marriagePlace",
+        "marriage-place.required-when",
+        "marriage-place",
+        &["marital-status", "maritalStatus"],
+    );
+
+    drop(app);
+    drop(pool);
+    registry.database.cleanup().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn plan_reads_every_field_the_package_adds_as_empty() {
+    let registry = AppliedRegistry::start(edited_module(|_| {})).await;
+    let (app, pool) = registry.serve(&registry.initial, &registry.active);
+    for (key, data) in [
+        (
+            "with-spouse",
+            json!({ "jurisdiction": "zone-a", "maritalStatus": "married", "spouseName": "Sam" }),
+        ),
+        (
+            "without-spouse",
+            json!({ "jurisdiction": "zone-a", "maritalStatus": "married" }),
+        ),
+    ] {
+        let created = create_person(&app, key, data).await;
+        assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+    }
+    drop(app);
+    drop(pool);
+
+    let separation_date = json!({
+        "id": "separation-date",
+        "type": "date",
+        "classification": "internal"
+    });
+    let mut allowed = separation_date.clone();
+    allowed["allowedWhen"] = json!({ "field": "marital-status", "equals": "single" });
+    for (name, field, spouse_rule, rule_id, violating) in [
+        (
+            "allowed-new-field",
+            allowed,
+            None,
+            "separation-date.allowed-when",
+            0,
+        ),
+        (
+            "required-while-new-field-empty",
+            separation_date.clone(),
+            Some((
+                "requiredWhen",
+                json!({ "field": "separation-date", "isNull": true }),
+            )),
+            "spouse-name.required-when",
+            1,
+        ),
+        (
+            "allowed-once-new-field-set",
+            separation_date,
+            Some((
+                "allowedWhen",
+                json!({ "field": "separation-date", "isNull": false }),
+            )),
+            "spouse-name.allowed-when",
+            1,
+        ),
+    ] {
+        let successor = registry
+            .successor(
+                name,
+                edited_module(|person| {
+                    add_writer_field(person, field);
+                    if let Some((keyword, rule)) = spouse_rule {
+                        add_spouse_rule(person, keyword, rule);
+                    }
+                }),
+            )
+            .await;
+        let impacts = registry.planned_impacts(&successor).await;
+        let impact = only_impact(&impacts);
+        assert_eq!(impact.rule_id, rule_id, "{name}");
+        assert_eq!(impact.violating_rows, Some(violating), "{name}");
+        assert_eq!(impact.violation_filter, None, "{name}");
+    }
+
+    registry.database.cleanup().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn apply_counts_a_rule_that_arrives_with_a_longer_text_limit() {
+    let text_limit = |person: &mut Value, limit: u64| {
+        let spouse = person["fields"]
+            .as_array_mut()
+            .expect("fields are listed")
+            .iter_mut()
+            .find(|field| field["id"] == "spouse-name")
+            .expect("spouse-name is declared");
+        spouse["type"] = json!("text");
+        spouse["maximumLength"] = json!(limit);
+    };
+    let registry = AppliedRegistry::start(edited_module(|person| text_limit(person, 80))).await;
+    let (app, pool) = registry.serve(&registry.initial, &registry.active);
+    let created = create_person(
+        &app,
+        "married",
+        json!({ "jurisdiction": "zone-a", "maritalStatus": "married" }),
+    )
+    .await;
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+    drop(app);
+    drop(pool);
+
+    let successor = registry
+        .successor(
+            "longer-spouse-name",
+            edited_module(|person| {
+                text_limit(person, 120);
+                add_spouse_rule(
+                    person,
+                    "requiredWhen",
+                    json!({ "field": "marital-status", "equals": "married" }),
+                );
+            }),
+        )
+        .await;
+    let before = registry.activation_state().await;
+    match registry.apply_successor(&successor).await {
+        Err(MigrationError::FieldRuleViolations(violations)) => {
+            let violation = only_impact(&violations);
+            assert_eq!(violation.violating_rows, Some(1));
+            assert!(violation.violation_filter.is_some());
+        }
+        other => panic!("expected MigrationError::FieldRuleViolations, got {other:?}"),
+    }
+    assert_eq!(registry.activation_state().await, before);
+
+    registry.database.cleanup().await;
 }
