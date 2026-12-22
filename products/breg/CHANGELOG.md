@@ -81,7 +81,8 @@
     `beforeIsNull`, `afterEquals` and `afterIsNull` as `before` and `after`
     predicates.
   - In statistical datasets, write the `population` filter string as a
-    predicate.
+    predicate. A predicate has no `startswith` or `contains`: list the codes
+    with `in`.
 
   ```yaml
   # Before
