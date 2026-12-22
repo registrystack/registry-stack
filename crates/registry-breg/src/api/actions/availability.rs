@@ -1352,12 +1352,9 @@ async fn evaluate_stages_readonly(
         return Err(AvailabilityReadError::Unavailable);
     }
     let deadline = std::time::Instant::now() + DRY_RUN_PLAN_BUDGET;
-    let effects = match crate::action_handler::evaluate_action_plan_dry_run(
-        action.action,
-        input,
-        evaluation_date,
-        deadline,
-    ) {
+    let effects = match evaluate_plan_dry_run(action.action, input, evaluation_date, deadline)
+        .await?
+    {
         Ok(ActionHandlerOutcome::Effects(effects)) => {
             checked.push(AvailabilityStage::Plan);
             effects
@@ -1778,6 +1775,41 @@ async fn evaluate_stages_readonly(
         not_checked,
         missing_inputs: None,
     })
+}
+
+/// Evaluate the Plan of one dry run. A script runs on a blocking worker, so a
+/// slow one does not hold up the requests that share this async worker.
+async fn evaluate_plan_dry_run(
+    action: &CompiledAction,
+    input: &Map<String, Value>,
+    evaluation_date: Option<time::Date>,
+    deadline: std::time::Instant,
+) -> Result<
+    Result<ActionHandlerOutcome, crate::action_handler::ActionHandlerDiagnostic>,
+    AvailabilityReadError,
+> {
+    if action.handler.is_none() {
+        return Ok(crate::action_handler::evaluate_action_plan_dry_run(
+            action,
+            input,
+            evaluation_date,
+            deadline,
+        ));
+    }
+    // The blocking worker owns only bounded inputs and compiled declarations.
+    // It holds no database authority.
+    let action = action.clone();
+    let input = input.clone();
+    tokio::task::spawn_blocking(move || {
+        crate::action_handler::evaluate_action_plan_dry_run(
+            &action,
+            &input,
+            evaluation_date,
+            deadline,
+        )
+    })
+    .await
+    .map_err(|_| AvailabilityReadError::Unavailable)
 }
 
 fn apply_effect_mutations(
@@ -2442,6 +2474,69 @@ fn observe_mock_in_memory(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_scripted_plan_waits_for_a_blocking_worker_instead_of_the_async_one() {
+        use std::future::Future as _;
+
+        let mut project = crate::contract::parse_project_yaml(include_bytes!(
+            "../../../tests/fixtures/fixed-optional-action-input.yaml"
+        ))
+        .unwrap();
+        project.functions.push(
+            serde_json::from_value(json!({
+                "id": "create-entry-plan", "runtime": "rhai", "source": "handlers/create-entry.rhai",
+                "entrypoint": "plan", "abi": "registry.action-plan/v1"
+            }))
+            .unwrap(),
+        );
+        project.actions[0].plan = serde_json::from_value(json!({
+            "type": "scripted", "actionPlan": "create-entry-plan", "inputs": ["label"],
+            "writes": [{"id": "created", "target": {"recordType": "entry"}, "operation": "create", "fields": ["label"]}]
+        }))
+        .unwrap();
+        let registry = crate::compiler::compile_project_with_assets(
+            &project,
+            &[],
+            &[crate::contract::ModuleAssetSource {
+                module: None,
+                path: "handlers/create-entry.rhai".to_owned(),
+                bytes: br#"fn plan(ctx) { #{effects:[#{id:"created",set:#{label:"planned"}}]} }"#
+                    .to_vec(),
+            }],
+            crate::compiler::CompileProfile::Authoring,
+        )
+        .unwrap();
+        let action = &registry.actions().actions[0];
+        let input = Map::from_iter([("label".to_owned(), json!("synthetic"))]);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .max_blocking_threads(1)
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let (release, held) = std::sync::mpsc::channel::<()>();
+            let occupied = tokio::task::spawn_blocking(move || held.recv());
+            let mut plan = std::pin::pin!(evaluate_plan_dry_run(
+                action,
+                &input,
+                None,
+                std::time::Instant::now() + std::time::Duration::from_secs(60),
+            ));
+            let waits = std::future::poll_fn(|cx| {
+                std::task::Poll::Ready(plan.as_mut().poll(cx).is_pending())
+            })
+            .await;
+            assert!(waits, "the script ran on the async worker");
+            release.send(()).unwrap();
+            occupied.await.unwrap().unwrap();
+            let outcome = plan.await.unwrap().unwrap();
+            let ActionHandlerOutcome::Effects(effects) = outcome else {
+                panic!("the script plans one effect: {outcome:?}");
+            };
+            assert_eq!(effects.len(), 1);
+            assert_eq!(effects[0].id, "created");
+        });
+    }
 
     #[test]
     fn a_satisfied_guard_label_rides_only_beside_its_reason() {
