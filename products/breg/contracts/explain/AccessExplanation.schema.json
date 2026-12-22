@@ -877,8 +877,8 @@
         "required": [
           "recordType",
           "parentField",
-          "maxDepth",
-          "maxClosureRewriteRows",
+          "maximumDepth",
+          "maximumClosureRewriteRows",
           "parentWriteProfiles"
         ],
         "properties": {
@@ -888,15 +888,17 @@
           "parentField": {
             "$ref": "#/$defs/LocalId"
           },
-          "maxDepth": {
+          "maximumDepth": {
             "description": "The most levels a tree can have below its root.",
             "type": "integer",
-            "minimum": 1
+            "minimum": 1,
+            "maximum": 12
           },
-          "maxClosureRewriteRows": {
+          "maximumClosureRewriteRows": {
             "description": "The most ancestor and descendant pairs one write can change.",
             "type": "integer",
-            "minimum": 1
+            "minimum": 1,
+            "maximum": 100000
           },
           "parentWriteProfiles": {
             "type": "array",

@@ -842,8 +842,8 @@ fn explain_access_lists_hierarchy_and_parent_writers() {
     let item = &explanation.hierarchies[0];
     assert_eq!(item.entity, "org-unit");
     assert_eq!(item.parent_field, "parent-unit");
-    assert_eq!(item.max_depth, MAX_HIERARCHY_DEPTH);
-    assert_eq!(item.max_closure_rewrite_rows, MAX_CLOSURE_REWRITE_ROWS);
+    assert_eq!(item.maximum_depth, MAX_HIERARCHY_DEPTH);
+    assert_eq!(item.maximum_closure_rewrite_rows, MAX_CLOSURE_REWRITE_ROWS);
     assert_eq!(item.parent_write_profiles, vec!["org-admin".to_owned()]);
 }
 

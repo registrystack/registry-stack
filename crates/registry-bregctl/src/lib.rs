@@ -14467,8 +14467,8 @@ fn push_hierarchies(hierarchies: &Value, lines: &mut report::Lines) {
     for item in items {
         let entity = item["recordType"].as_str().unwrap_or("unknown");
         let parent = item["parentField"].as_str().unwrap_or("unknown");
-        let max_depth = item["maxDepth"].as_i64().unwrap_or(12);
-        let max_rows = item["maxClosureRewriteRows"].as_i64().unwrap_or(100_000);
+        let maximum_depth = &item["maximumDepth"];
+        let maximum_rows = &item["maximumClosureRewriteRows"];
         let writers = item["parentWriteProfiles"]
             .as_array()
             .map(|list| {
@@ -14480,7 +14480,7 @@ fn push_hierarchies(hierarchies: &Value, lines: &mut report::Lines) {
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "none".to_owned());
         lines.item(&format!(
-            "{entity} (parent: {parent}, max depth: {max_depth}, max closure rows: {max_rows}; parent writers: {writers})"
+            "{entity} (parent: {parent}, max depth: {maximum_depth}, max closure rows: {maximum_rows}; parent writers: {writers})"
         ));
     }
 }
