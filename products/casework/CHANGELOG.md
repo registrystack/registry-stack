@@ -64,6 +64,8 @@
   identity is back.
 - Claiming, deciding or asking on a blocked review answers
   `409 review.blocked`. Update clients that list problem codes.
+  `GET /v1/review-tasks/next` passes over blocked reviews. Lists and holdings
+  show them, so their holder can release them.
 - BREAKING: a policy digest covers only what the policy uses, so adding an
   unrelated queue, team, access profile or `inbox` limit no longer changes it.
   Every policy digest changes once with this release: update producers that

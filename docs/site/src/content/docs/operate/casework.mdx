@@ -208,8 +208,9 @@ The producer reads `cancelled`, as after its own cancel, unless the package no l
 A producer cannot read it under a new identity. Put the old one back until it has, or the applicant files again there.
 The audit journal records a keyed hash of the reference you give, which is not a verified login.
 
-Staff can still find a blocked review, release it and add notes. Claiming, deciding or asking on it answers `409 review.blocked`.
+Staff can still find a blocked review in their lists, release it and add notes. Claiming, deciding or asking on it answers `409 review.blocked`.
 So do drafts when a BReg holds its context.
+`GET /v1/review-tasks/next` passes over it and offers the next review that can continue.
 A review whose context provider changed is in no staff list. Only the operator commands and the startup log show it.
 Its producer sees an open review and can cancel it while it keeps its identity.
 `stalledBy` counts reviews that can continue although one of the access profiles that could decide them no longer reaches them.
@@ -221,6 +222,7 @@ Its producer sees an open review and can cancel it while it keeps its identity.
     an_operator_cannot_cancel_with_a_configuration_that_is_not_active, a_blocked_review_can_be_released_and_noted,
     a_review_whose_provider_changed_is_named_to_the_operator_only, a_cancelled_result_waits_for_the_producers_old_identity,
     deliveries_to_an_unconfigured_destination_wait_for_it, a_deciding_profile_that_asks_for_more_stalls_its_people_only;
+    crates/registry-casework/tests/support/inbox_pagination_http.rs, the_next_review_is_the_first_one_that_can_continue;
     crates/registry-caseworkctl/src/operator_tests.rs, blocked_reviews_are_planned_accepted_and_cancelled_by_an_operator. */}
 
 ## Plan, apply, and serve
