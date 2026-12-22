@@ -20,7 +20,6 @@ use crate::generated_ddl::DdlStatementKind;
 use crate::history_migration::check_reviewed_history_step;
 use crate::migration_plan::{ReviewedMigrationStepDescriptor, ValidatedReviewedMigrationPlan};
 use crate::model::CompiledRegistry;
-use crate::mutation::install_mutation_schema;
 use crate::package::PreparedPackage;
 
 use super::{
@@ -28,15 +27,14 @@ use super::{
     failure::PostgresFailure,
     interlock::{
         compiler_statement_runs_after_reviewed_steps, drop_managed_read_view_set,
-        live_reference_validation_tables, set_force_row_security, set_local_migration_timeouts,
-        PackageDdlStatement,
+        live_reference_validation_tables, reconcile_runtime_acl_in, set_force_row_security,
+        set_local_migration_timeouts, PackageDdlStatement,
     },
     migration_ledger::statement_checksum,
     schema::{
         compiled_membership_source, compiled_pattern_field, connect_schema_test,
         execute_compiled_ddl_statement, install_compiled_schema, is_spatial_candidate_view_sql,
-        pattern_field_for_constraint, reconcile_compiled_runtime_acl,
-        refuse_existing_managed_objects,
+        pattern_field_for_constraint, refuse_existing_managed_objects,
     },
     verify_migration_role, ConnectionConfig, SqlIdentifier,
 };
@@ -333,10 +331,9 @@ async fn rehearse_in_transaction(
         }
     }
 
-    install_mutation_schema(transaction, runtime_role)
-        .await
-        .map_err(|_| MigrationRehearsalError::Database)?;
-    reconcile_compiled_runtime_acl(transaction, candidate, runtime_role)
+    // Activation's own closing step, so the rehearsal reinstalls whatever
+    // activation reinstalls, such as the timer policies that name revisions.
+    reconcile_runtime_acl_in(transaction, candidate, runtime_role)
         .await
         .map_err(|_| MigrationRehearsalError::Database)?;
     let measured = managed_schema_fingerprint(

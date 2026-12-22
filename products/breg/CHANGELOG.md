@@ -420,6 +420,9 @@
   statement. Apply verifies a carried submission against its frozen commit
   guards and commit Evidence rules and the timestamp inputs Submit now freezes
   with them.
+- Fixed: `bregctl test` rehearses a successor that changes a record timer or
+  the Action it invokes. It refused one with
+  `migration.rehearsal.schema-mismatch`.
 - Fixed: the field encryption checks that look for frozen Proposal
   snapshots still holding a field's plaintext now read the effect target
   key the snapshot stores, so they see a frozen Create or Patch that sets
