@@ -12095,6 +12095,17 @@
               "environment": null
             },
             {
+              "display": "--accept-blocked <COUNT>",
+              "description": "How many items of open work this package may block. Take it from `plan`. Apply is refused, and changes nothing, when it finds more",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [
+                "0"
+              ],
+              "possible_values": [],
+              "environment": null
+            },
+            {
               "display": "--format <FORMAT>",
               "description": "Write human diagnostics and reports, one typed JSON report, or JUnit XML for test",
               "always_required": false,
@@ -12121,6 +12132,115 @@
           ],
           "constraints": [],
           "subcommands": []
+        },
+        {
+          "name": "review-recovery",
+          "invocation": "caseworkctl review-recovery",
+          "about": "End a review the active package blocks",
+          "long_about": null,
+          "usage": "caseworkctl review-recovery [OPTIONS] <COMMAND>",
+          "arguments": [],
+          "options": [
+            {
+              "display": "--format <FORMAT>",
+              "description": "Write human diagnostics and reports, one typed JSON report, or JUnit XML for test",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [
+                "human"
+              ],
+              "possible_values": [
+                "human",
+                "json",
+                "junit"
+              ],
+              "environment": null
+            },
+            {
+              "display": "-h, --help",
+              "description": "Print help",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            }
+          ],
+          "constraints": [],
+          "subcommands": [
+            {
+              "name": "cancel-review",
+              "invocation": "caseworkctl review-recovery cancel-review",
+              "about": "Cancel one blocked review. Its producer reads the result `cancelled`",
+              "long_about": "Cancel one blocked review. Its producer reads the result `cancelled`. Use the migration role, the posture and package that are active, and a writable audit journal. The review must be open and blocked. A review that can continue is refused and nothing changes. An operator cannot give a review any other outcome. The audit journal records the operator reference given here as a keyed hash. It does not verify who ran the command.",
+              "usage": "caseworkctl review-recovery cancel-review [OPTIONS] --runtime-config <FILE> --request-id <UUID> --operator-reference <REFERENCE>",
+              "arguments": [],
+              "options": [
+                {
+                  "display": "--runtime-config <FILE>",
+                  "description": "Runtime configuration file",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--posture <POSTURE>",
+                  "description": "Declared posture: development or production. Unset means production",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--request-id <UUID>",
+                  "description": "Exact review request UUID, as `plan` lists it",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--operator-reference <REFERENCE>",
+                  "description": "Change or ticket record identifier, such as OPS-1042 (1 to 64 ASCII letters, digits, and . _ : / # -, starting with a letter or a digit). Recorded only as a keyed hash",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--format <FORMAT>",
+                  "description": "Write human diagnostics and reports, one typed JSON report, or JUnit XML for test",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [
+                    "human"
+                  ],
+                  "possible_values": [
+                    "human",
+                    "json",
+                    "junit"
+                  ],
+                  "environment": null
+                },
+                {
+                  "display": "-h, --help",
+                  "description": "Print help (see a summary with '-h')",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                }
+              ],
+              "constraints": [],
+              "subcommands": []
+            }
+          ]
         },
         {
           "name": "provision",
