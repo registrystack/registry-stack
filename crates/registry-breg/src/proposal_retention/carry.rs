@@ -168,6 +168,12 @@ fn changes_record_shape(code: CompiledRegistryChangeCode) -> bool {
         | Code::FieldPatternAdded
         | Code::FieldPatternChanged
         | Code::FieldPatternRemoved
+        | Code::FieldRequiredWhenAdded
+        | Code::FieldRequiredWhenChanged
+        | Code::FieldRequiredWhenRemoved
+        | Code::FieldAllowedWhenAdded
+        | Code::FieldAllowedWhenChanged
+        | Code::FieldAllowedWhenRemoved
         | Code::FieldEncryptionChanged
         | Code::FieldClassificationChanged
         | Code::FieldTemporalRoleChanged
@@ -826,8 +832,12 @@ mod tests {
         assert!(!changes_record_shape(
             CompiledRegistryChangeCode::IndexAdded
         ));
-        assert!(changes_record_shape(
-            CompiledRegistryChangeCode::FieldAddedOptional
-        ));
+        for code in [
+            CompiledRegistryChangeCode::FieldAddedOptional,
+            CompiledRegistryChangeCode::FieldRequiredWhenAdded,
+            CompiledRegistryChangeCode::FieldAllowedWhenRemoved,
+        ] {
+            assert!(changes_record_shape(code), "{code:?}");
+        }
     }
 }

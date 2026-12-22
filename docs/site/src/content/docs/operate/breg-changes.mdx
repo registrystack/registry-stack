@@ -60,9 +60,10 @@ bregctl diff ./directory --package /srv/registry/build-1/package
 
 `bregctl` classifies every change:
 
-- Compatible additive changes (new optional field, added vocabulary code, widened `text` length)
-  and simple Record access changes (marked `widening` or `narrowing`) apply without a reviewed
-  migration, though the migration-credential holder still reviews the diff, especially when
+- Compatible additive changes (new optional field, added vocabulary code, widened `text` length,
+  and an added, changed or removed `requiredWhen` or `allowedWhen` rule) and simple Record access
+  changes (marked `widening` or `narrowing`) apply without a reviewed migration, though the
+  migration-credential holder still reviews the diff, especially when
   `readableFields.upToClassification` widens grants or alters query projections (`review-required`).
 - Action behaviour changes (inputs, plans, conditions, effects, permissions, Action labels,
   descriptions, input labels, refusal wording, and unrelated optional target fields do not need
@@ -259,8 +260,8 @@ always need a person).
 | `reviewed-migration`, `data-backfill-required`, `destructive-or-irreversible`, `unsupported-change` | Non-additive or reviewed migration |
 | `access-or-disclosure-change`, `derived-sql-changed`, `record-type-added` | Alters access, disclosure, derived SQL, or Record types |
 | `frozen-proposals-affected` | `openProposals` counts at least one open submitted Proposal that apply would block as `package-changed`, withdrawing its Review |
-| `lock-or-rewrite-risk`, `unrecognised-statement`, `engine-schema-change` | Table-locking constraint/index, non-trivial DDL, or engine schema change |
-| `timezone-changed`, `timer-change`, `statistical-release-hidden`, `unclassified-change` | Timezone, timer, statistical dataset definition, or other model change |
+| `lock-or-rewrite-risk`, `unrecognised-statement`, `engine-schema-change` | Table-locking constraint, index, or added or changed `requiredWhen`/`allowedWhen` rule, non-trivial DDL, or engine schema change |
+| `timezone-changed`, `timer-change`, `statistical-release-hidden`, `unclassified-change` | Timezone, timer, statistical dataset definition, or other model change, such as a removed `requiredWhen`/`allowedWhen` rule |
 
 Only `plan` gives this answer, and `apply` does not compute it again. A Proposal submitted between
 `plan` and `apply` is not in it.
