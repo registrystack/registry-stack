@@ -1111,7 +1111,7 @@
           "type": "string"
         },
         "retentionDays": {
-          "description": "Days a rotated file is retained, accepted only with the `file`\ndestination. Omitted, a rotated file is retained for 90 days.",
+          "description": "Days a rotated file is retained, required for and accepted only with\nthe `file` destination.",
           "format": "uint32",
           "maximum": 36500,
           "minimum": 1,

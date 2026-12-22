@@ -12,6 +12,7 @@ use axum::{
     Router,
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+use registry_platform_authcommon::{record_refusal, FailedCheck, RefusalNote, RefusalRecorder};
 use registry_platform_httputil::PeerPolicy;
 use registry_platform_oidc::{Audience, JwksFetcher, TokenVerifier, TokenVerifierConfig};
 use serde_json::json;
@@ -34,6 +35,8 @@ pub(crate) const MACHINE_CHECK_PREFIX: &str = "/machine";
 pub(crate) struct MachineVerifier {
     verifier: TokenVerifier,
     peer: PeerPolicy,
+    /// Bounds the refusal lines per check, because anyone can reach the door.
+    refusals: Arc<RefusalRecorder>,
 }
 
 impl MachineVerifier {
@@ -63,55 +66,104 @@ impl MachineVerifier {
                 jwks,
             ),
             peer,
+            refusals: Arc::new(
+                RefusalRecorder::new("session").expect("the refusal checks are a closed set"),
+            ),
         })
     }
 
-    async fn authenticate(&self, config: &RuntimeConfig, token: &str) -> Option<VerifiedMachine> {
+    /// Verify the machine credential within `deadline`. The answer never says
+    /// why a credential was refused, so the reason goes to the operator's log:
+    /// the check and its fixed remedy, never the token or a claim value.
+    async fn admit(
+        &self,
+        config: &RuntimeConfig,
+        token: &str,
+        deadline: Instant,
+    ) -> Option<VerifiedMachine> {
+        // Verification waits only on the issuer's key set.
+        let note = match timeout_at(deadline, self.authenticate(config, token)).await {
+            Ok(Ok(verified)) => return Some(verified),
+            Ok(Err(note)) => note,
+            Err(_) => RefusalNote::new(FailedCheck::KeySourceUnavailable),
+        };
+        record_refusal!(self.refusals, note);
+        None
+    }
+
+    async fn authenticate(
+        &self,
+        config: &RuntimeConfig,
+        token: &str,
+    ) -> Result<VerifiedMachine, RefusalNote> {
+        let refused = RefusalNote::new;
         // The shared access-token profile also accepts the registered media
         // type spelling. The machine door requires K6's explicit typ.
-        if jsonwebtoken::decode_header(token).ok()?.typ.as_deref()? != "at+jwt" {
-            return None;
+        let header = jsonwebtoken::decode_header(token)
+            .map_err(|_| refused(FailedCheck::CredentialMalformed))?;
+        if header.typ.as_deref() != Some("at+jwt") {
+            return Err(refused(FailedCheck::TokenType));
         }
         let verified = self
             .verifier
             .verify_with_peer_policy(token, self.peer)
             .await
-            .ok()?;
+            .map_err(|error| {
+                let note = refused(error.failed_check());
+                match error.remedy(false) {
+                    Some(remedy) => note.with_remedy(remedy),
+                    None => note,
+                }
+            })?;
         let claims = &verified.claims;
-        let expected = config.machine_audience()?;
-        let audience_matches = match claims.aud.as_ref()? {
-            Audience::One(audience) => audience == expected,
-            Audience::Many(audiences) => {
-                matches!(audiences.as_slice(), [audience] if audience == expected)
+        let expected = config.machine_audience();
+        let audience_matches = match claims.aud.as_ref() {
+            Some(Audience::One(audience)) => Some(audience.as_str()) == expected,
+            Some(Audience::Many(audiences)) => {
+                matches!(audiences.as_slice(), [audience] if Some(audience.as_str()) == expected)
             }
+            None => false,
         };
-        let client = verified.matched_client_id().ok()??;
-        let raw = jwt_claims(token)?;
-        if !audience_matches
-            || raw.get("azp").is_some_and(serde_json::Value::is_null)
+        if !audience_matches {
+            return Err(refused(FailedCheck::TokenAudience));
+        }
+        let Ok(Some(client)) = verified.matched_client_id() else {
+            return Err(refused(FailedCheck::TokenClient));
+        };
+        let raw = jwt_claims(token).ok_or(refused(FailedCheck::CredentialMalformed))?;
+        if raw.get("azp").is_some_and(serde_json::Value::is_null)
             || raw.get("client_id").is_some_and(serde_json::Value::is_null)
             || claims
                 .azp
                 .as_ref()
                 .zip(claims.client_id.as_ref())
                 .is_some_and(|(azp, id)| azp != id)
-            || claims
-                .extra
-                .get("registry_actor_kind")
-                .and_then(serde_json::Value::as_str)
-                != Some("service")
-            || config
-                .sign_ins
-                .iter()
-                .any(|kind| kind.client_id.as_str() == client)
-            || claims
-                .extra
-                .keys()
-                .any(|key| key.starts_with("registry_grant_"))
         {
-            return None;
+            return Err(refused(FailedCheck::TokenClaims));
         }
-        Some(VerifiedMachine {
+        if claims
+            .extra
+            .get("registry_actor_kind")
+            .and_then(serde_json::Value::as_str)
+            != Some("service")
+        {
+            return Err(refused(FailedCheck::ActorKind));
+        }
+        if config
+            .sign_ins
+            .iter()
+            .any(|kind| kind.client_id.as_str() == client)
+        {
+            return Err(refused(FailedCheck::TokenClient));
+        }
+        if claims
+            .extra
+            .keys()
+            .any(|key| key.starts_with("registry_grant_"))
+        {
+            return Err(refused(FailedCheck::TaskGrantClaims));
+        }
+        Ok(VerifiedMachine {
             client: client.to_owned(),
             scopes: verified.scopes,
         })
@@ -448,9 +500,7 @@ impl<G: Grants> Door<G> {
         if headers.contains_key(header::COOKIE) {
             return Decision::MachineRefused;
         }
-        let Ok(Some(verified)) =
-            timeout_at(verify_deadline, self.verifier.authenticate(config, token)).await
-        else {
+        let Some(verified) = self.verifier.admit(config, token, verify_deadline).await else {
             return Decision::MachineRefused;
         };
         // A lookup is visible only after the bearer has authenticated a

@@ -4669,8 +4669,8 @@ struct RawAuditConfig {
         )
     )]
     rotate_bytes: Option<u64>,
-    /// Days a rotated file is retained, accepted only with the `file`
-    /// destination. Omitted, a rotated file is retained for 90 days.
+    /// Days a rotated file is retained, required for and accepted only with
+    /// the `file` destination.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",

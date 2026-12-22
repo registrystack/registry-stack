@@ -4475,8 +4475,13 @@ impl EvidenceCallerIssuer {
             return invalid("authentication TLS trust profile identifier is invalid")
                 .at(member("tlsTrustProfile"));
         }
-        validate_unique(&self.algorithms, 1, 3, "authentication algorithms")
-            .at(member("algorithms"))?;
+        validate_unique(
+            &self.algorithms,
+            1,
+            ADMITTED_ALGORITHM_NAMES.len(),
+            "authentication algorithms",
+        )
+        .at(member("algorithms"))?;
         validate_strings(
             &self.revoked_key_ids,
             0,
@@ -15470,7 +15475,7 @@ outboundTls:
     }
 
     #[test]
-    fn access_token_algorithms_accept_exactly_eddsa_es256_and_rs256() {
+    fn access_token_algorithms_accept_exactly_the_shared_roster_alone_or_together() {
         const FIXTURE: &str = include_str!(
             "../../../products/evidence/fixtures/acceptance/adult-status/evidence.yaml"
         );
@@ -15485,6 +15490,16 @@ outboundTls:
         for accepted in ["EdDSA", "ES256", "ES384", "RS256", "RS384"] {
             with(accepted).unwrap_or_else(|error| panic!("{accepted} is accepted: {error}"));
         }
+        let every = ADMITTED_ALGORITHM_NAMES.join("\n          - ");
+        let config = with(&every).expect("an issuer lists every admitted algorithm");
+        let (_, issuer) = config
+            .authentication
+            .oidc
+            .issuers
+            .iter()
+            .next()
+            .expect("the fixture names one issuer");
+        assert_eq!(issuer.algorithms.len(), ADMITTED_ALGORITHM_NAMES.len());
         assert_eq!(
             ADMITTED_ALGORITHM_NAMES
                 .iter()

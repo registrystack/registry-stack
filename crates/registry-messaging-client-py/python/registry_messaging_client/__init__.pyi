@@ -143,6 +143,7 @@ MessagingProblemCode: TypeAlias = Literal[
     "content.too-large",
     "content.too-many-segments",
     "idempotency.expired",
+    "idempotency.key-invalid",
     "idempotency.key-reused",
     "message.dispatch-started",
     "message.not-visible",

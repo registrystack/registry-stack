@@ -117,6 +117,71 @@ async fn a_machine_token_naming_its_assertion_authority_is_refused() {
     }
 }
 
+/// The answer hides why a machine credential was refused, so the reason has to
+/// reach the operator's log, and only the reason.
+#[tokio::test]
+async fn a_refused_machine_credential_logs_its_reason_and_no_token_or_claim() {
+    let harness = machine(None).await;
+    let refused = |edit: &dyn Fn(&mut Value)| {
+        let mut claims = claims(&harness, "scheduler-client", "renew");
+        claims["sub"] = json!("canary-subject");
+        edit(&mut claims);
+        harness.issuer.machine_jwt("at+jwt", claims)
+    };
+    let cases = [
+        (
+            "token-assertion-issuer",
+            refused(&|claims| {
+                claims["registry_assertion_issuer"] =
+                    json!("https://canary-authority.example.test");
+            }),
+        ),
+        (
+            "token-audience",
+            refused(&|claims| claims["aud"] = json!("urn:canary-audience")),
+        ),
+        (
+            "token-client",
+            refused(&|claims| claims["client_id"] = json!("canary-client")),
+        ),
+        ("credential-malformed", "canary-not-a-token".to_owned()),
+        (
+            "token-type",
+            harness
+                .issuer
+                .machine_jwt("JWT", claims(&harness, "scheduler-client", "renew")),
+        ),
+        (
+            "actor-kind",
+            refused(&|claims| claims["registry_actor_kind"] = json!("human")),
+        ),
+        (
+            "task-grant-claims",
+            refused(&|claims| claims["registry_grant_id"] = json!("canary-grant")),
+        ),
+    ];
+    for (check, token) in cases {
+        let logs = registry_platform_testing::CapturedDiagnosticLogs::default();
+        let guard = tracing::dispatcher::set_default(&logs.subscriber());
+        let answer = call_method(&harness, "GET", "renew", &token, &[]).await;
+        drop(guard);
+        assert_refused(&answer);
+        assert!(!answer.body.contains(check), "{check}");
+        let written = logs.text();
+        let lines: Vec<Value> = written
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).expect("JSON log line"))
+            .filter(|line| line["fields"]["message"] == "request refused")
+            .collect();
+        let [line] = lines.as_slice() else {
+            panic!("{check}: one refusal line: {written}");
+        };
+        assert_eq!(line["fields"]["failed_check"], check);
+        assert!(!written.contains(&token), "{check}: the token was logged");
+        assert!(!written.contains("canary"), "{check}: {written}");
+    }
+}
+
 #[tokio::test]
 async fn a_verified_machine_caller_gets_not_found_for_an_unserved_function() {
     let harness = machine(None).await;
