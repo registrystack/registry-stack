@@ -46,6 +46,22 @@ fn document(path: &Path, value: Value) {
     crate::support::private_file(path, serde_norway::to_string(&value).unwrap().as_bytes());
 }
 
+/// Drops the policy roles `bregctl provision` granted to the runtime role.
+fn drop_policy_roles(runtime_role: &str) -> String {
+    format!(
+        "DO $$ DECLARE policy_role text; BEGIN \
+           FOR policy_role IN \
+             SELECT granted.rolname \
+               FROM pg_catalog.pg_auth_members membership \
+               JOIN pg_catalog.pg_roles member ON member.oid = membership.member \
+               JOIN pg_catalog.pg_roles granted ON granted.oid = membership.roleid \
+              WHERE member.rolname = '{runtime_role}' \
+                AND granted.rolname ~ '^({runtime_role}__p|breg_p)_[0-9a-f]{{16}}$' \
+           LOOP EXECUTE pg_catalog.format('DROP ROLE %I', policy_role); END LOOP; \
+         END $$"
+    )
+}
+
 pub struct Breg {
     pub root: PathBuf,
     pub base_url: String,
@@ -320,6 +336,20 @@ impl Breg {
         };
         let rehearsal = service.root.join("rehearsal.yaml");
         document(&rehearsal, runtime(0, &service.root.join("empty-package")));
+        let admin_url = service.root.join("admin-url");
+        crate::support::private_file(&admin_url, service.admin_url.as_bytes());
+        operator(
+            &ctl,
+            &[
+                "provision".as_ref(),
+                project.as_os_str(),
+                "--runtime-config".as_ref(),
+                rehearsal.as_os_str(),
+                "--admin-url-file".as_ref(),
+                admin_url.as_os_str(),
+            ],
+            &service.root.join("provision-rehearsal.log"),
+        );
         let receipt = service.root.join("receipt.json");
         operator(
             &ctl,
@@ -351,6 +381,19 @@ impl Breg {
         let live = service.root.join("live.yaml");
         let package = build.join("package");
         document(&live, runtime(1, &package));
+        operator(
+            &ctl,
+            &[
+                "provision".as_ref(),
+                "--package".as_ref(),
+                package.as_os_str(),
+                "--runtime-config".as_ref(),
+                live.as_os_str(),
+                "--admin-url-file".as_ref(),
+                admin_url.as_os_str(),
+            ],
+            &service.root.join("provision-live.log"),
+        );
         drop(listener);
         operator(
             &ctl,
@@ -478,6 +521,7 @@ impl Drop for Breg {
                             ))
                             .await?;
                     }
+                    admin.batch_execute(&drop_policy_roles(&roles[1])).await?;
                     for role in roles {
                         admin
                             .batch_execute(&format!("DROP ROLE IF EXISTS {role}"))

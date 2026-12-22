@@ -319,6 +319,9 @@ def activate_breg(root, ctl, database_url, project, config, tokens, *, ca=None):
         },
     )
     runtime = ["--posture", posture, "--runtime-config", file]
+    admin = write(keys / "admin-database-url", database_url + query)
+    provision = ["--posture", posture, "--admin-url-file", admin, "--runtime-config"]
+    tool(ctl, "provision", project, *provision, rehearsal)
     report = tool(
         ctl,
         "test",
@@ -343,6 +346,7 @@ def activate_breg(root, ctl, database_url, project, config, tokens, *, ca=None):
         "--output",
         root / "build",
     )
+    tool(ctl, "provision", "--package", root / "build/package", *provision, file)
     tool(
         ctl,
         "apply",
@@ -354,6 +358,7 @@ def activate_breg(root, ctl, database_url, project, config, tokens, *, ca=None):
         config["identity"]["databaseId"],
     )
     for name in (
+        "admin-database-url",
         "migration-database-url",
         *tokens,
         "test-migration",
