@@ -39,6 +39,9 @@ Public issues remain the source of truth for work selection:
   adoption evidence.
 - Decide which APIs and deployment contracts are stable enough for a 1.0
   compatibility policy.
+- Test moving data and open work from the last 0.x release to 1.0 before 1.0
+  ships, and publish the result. This is not a promise of an upgrade: 1.0 is
+  planned as a fresh install.
 - Revisit stronger supply-chain evidence such as OCI image signatures,
   provenance attestations, and reproducible-build verification.
 - Review whether governance capacity supports stricter required-human-review
