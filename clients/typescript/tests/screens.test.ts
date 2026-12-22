@@ -265,7 +265,7 @@ test('pages still works with for await', async () => {
 })
 
 test('Action availability is a typed generated call', async () => {
-  const body = { availability: { available: false, observedRevision: 3, reason: 'guard-not-satisfied', recovery: 'none', guardReason: 'case-closed', guardLabel: 'The case is closed.' } }
+  const body = { availability: { available: false, observedRevision: 3, reason: 'guard-not-satisfied', code: 'case-closed', label: 'The case is closed.', checked: ['authority', 'guards'], notChecked: { plan: 'earlier-refusal' } } }
   const client = make(FacilityClient, { baseUrl: 'https://registry.example.org', token: () => 't', fetch: async (url, init) => {
     assert.equal(new URL(String(url)).pathname, '/v1/actions/register-facility/availability')
     assert.equal(init?.method, 'POST')
@@ -277,8 +277,8 @@ test('Action availability is a typed generated call', async () => {
   })
   const answer = data.availability
   if (answer.available === false) {
-    assert.equal(answer.guardReason, 'case-closed')
-    assert.equal(answer.guardLabel, 'The case is closed.')
+    assert.equal(answer.code, 'case-closed')
+    assert.equal(answer.label, 'The case is closed.')
     assert.equal(answer.observedRevision, 3)
   } else assert.fail('expected an unavailable answer')
   // @ts-expect-error availability has no members beyond the declared ones

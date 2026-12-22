@@ -1801,6 +1801,11 @@ export const clientSentences: Readonly<Record<string, string>> = {
   'availability.guard-not-satisfied': 'The action is not possible in the current state.',
   'availability.input-required': 'Complete the required fields to check whether this action is available.',
   'availability.not-disclosed': 'It is unclear whether this action is available.',
+  'availability.input-rule-failed': 'Some values are not accepted for this action, so check them.',
+  'availability.plan-refused': 'The action would be refused.',
+  'availability.record-rule-failed': 'The result would break a rule for this record.',
+  'availability.outside-boundary': 'This action is not available to you for this record.',
+  'availability.external-call': 'Whether this action is available is known only when it runs.',
   'proposal.status.draft': 'Draft.',
   'proposal.status.awaiting-party': 'Waiting for the applicant.',
   'proposal.status.in-review': 'Under review.',
@@ -1864,10 +1869,12 @@ function guardLabel(reason: unknown, options: DescribeOptions): string | undefin
 }
 
 export function actionAvailability<Input extends string>(
-  answer: { available: boolean | null; reason?: string; missingInputs?: Input[]; guardReason?: string },
+  answer: { available: boolean | null; reason?: string; code?: string; missingInputs?: Input[] },
   options: DescribeOptions,
 ): ActionAvailability<Input> {
-  const { available, missingInputs, guardReason } = answer
+  const { available, missingInputs } = answer
+  // The register names a refused guard in `code`, which other refusals use for their own codes.
+  const guardReason = answer.reason === 'guard-not-satisfied' ? answer.code : undefined
   return {
     available,
     reason: guardLabel(guardReason, options) ?? sentence('availability.' + (available ? 'available' : answer.reason), options),
