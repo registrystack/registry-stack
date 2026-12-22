@@ -272,7 +272,9 @@ impl CaseworkService {
                 let record = records
                     .get(&task.request_id)
                     .ok_or(ReviewRuntimeError::Corrupt)?;
-                if pass_over_blocked && !record.block_reasons(&configuration).is_empty() {
+                if self.source_unreadable(record)
+                    || (pass_over_blocked && !record.block_reasons(&configuration).is_empty())
+                {
                     read_ahead = true;
                 } else {
                     candidates.push(task);
@@ -300,7 +302,13 @@ impl CaseworkService {
                 .inbox_current_tasks(actor, &ids, true, false)
                 .await?;
             if tokio::time::Instant::now() >= until {
-                return Err(ReviewRuntimeError::SourceUnavailable);
+                // Without one source read the time went to reviews no list can
+                // show, which a narrower query leaves out.
+                return Err(if observations.source_reads() == 0 {
+                    ReviewRuntimeError::QueryTooBroad
+                } else {
+                    ReviewRuntimeError::SourceUnavailable
+                });
             }
             for task in candidates {
                 examined += 1;
