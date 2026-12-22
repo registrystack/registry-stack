@@ -90,8 +90,8 @@ rstack casework status --runtime-config /etc/registry-casework/runtime.yaml
 ```
 
 For a Casework source refusal, check the human's source profile and the pinned context contract.
-`source.version-mismatch` or `source.version-unavailable` requires a matching BReg/Casework
-deployment that reports its version.
+`source.version-mismatch` or `source.version-unavailable` means Casework cannot read the BReg's
+metadata. Deploy versions that share the review contract.
 `review.distinct-approver-required` requires another eligible reviewer.
 For `review.query-too-broad`, narrow the queue or exact subject and check the configured budgets;
 live-reference filtering and sorting require a complete bounded scan.
