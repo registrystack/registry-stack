@@ -210,9 +210,9 @@ The audit journal records a keyed hash of the reference you give, which is not a
 
 Staff can still find a blocked review in their lists, release it and add notes. Claiming, deciding or asking on it answers `409 review.blocked`.
 So do drafts when a BReg holds its context.
-`GET /v1/review-tasks/next` passes over it and offers the next review that can continue.
-A review whose context provider changed is in no staff list. Only the operator commands and the startup log show it.
-Its producer sees an open review and can cancel it while it keeps its identity.
+`GET /v1/review-tasks/next` passes over every blocked review and offers the next one that can continue.
+Three kinds of blocked review are in no staff list: the context provider changed, this release cannot read the stored policy, or the provider has no `contextProviders` entry. Only the operator commands and the startup log show them.
+The producer of a blocked review sees it as open and can cancel it while it keeps its identity.
 `stalledBy` counts reviews that can continue although one of the access profiles that could decide them no longer reaches them.
 
 {/* Evidence: crates/registry-casework/src/open_work.rs, block_reasons(), stalled_profiles(), blocked_groups(), open_deliveries();

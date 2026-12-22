@@ -526,6 +526,13 @@ impl CaseworkService {
             .then_some((provider.as_str(), contract))
     }
 
+    /// Whether no list can show this review, because its source can no longer
+    /// be read under the policy it was accepted with. Finding that out reads
+    /// nothing, so it does not count toward what one request may examine.
+    fn source_unreadable(&self, record: &ReviewRequestRecord) -> bool {
+        !record.submitted && self.readable_source(record).is_none()
+    }
+
     fn refuse_pair_on_session_source(
         &self,
         record: &ReviewRequestRecord,
@@ -995,7 +1002,8 @@ impl CaseworkService {
                     .get(&task.request_id)
                     .ok_or(ReviewRuntimeError::Corrupt)?
                     .clone();
-                let source_backed = !record.submitted;
+                let unreadable = self.source_unreadable(&record);
+                let source_backed = !record.submitted && !unreadable;
                 if source_backed
                     && !source_reads.contains(&task.request_id)
                     && source_reads.len() == policy.maximum_source_reads
@@ -1003,7 +1011,9 @@ impl CaseworkService {
                     budget_exhausted = true;
                     break;
                 }
-                examined += 1;
+                if !unreadable {
+                    examined += 1;
+                }
                 if source_backed {
                     source_reads.insert(task.request_id);
                 }
