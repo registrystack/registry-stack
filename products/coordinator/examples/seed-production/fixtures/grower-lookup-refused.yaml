@@ -1,0 +1,27 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/coordinator/fixture/fixture.v1.schema.json
+apiVersion: id.registrystack.org/formats/coordinator/fixture/v1
+kind: CoordinatorFixture
+id: grower-lookup-refused
+admittedAt: 2026-10-31T09:00:00Z
+input:
+  seedGrowerId: FSN0000123
+  contractFarmerId: FSN0000456
+  paddyLandId: 4-2-09-020/005/P/79899
+  cropId: 01/01/001
+  cropVarietyId: 01/01/001/BG-352
+  seedHandlerId: SA/CMB/0001
+  seedFarmId: SF/0500
+  productionContextId: CESP-26/27Maha-001
+  agricultureSeason: 26/27 Maha
+  queryDate: 2026-10-31
+replies:
+  find-grower:
+  - type: refused
+    code: product-forbidden
+expect:
+  path:
+  - find-grower
+  state: refused
+  followUp: certification-office
+  outcome:
+    type: none

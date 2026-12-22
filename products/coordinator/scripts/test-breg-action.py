@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Explicit native BReg action and Worker/Store journey acceptance.
+"""Native BReg action, event and document suggestion journeys.
 
 Run: python3 products/coordinator/scripts/test-breg-action.py --env FILE
 The env file supplies distinct COORDINATOR_TEST_DATABASE_URL and
@@ -111,7 +111,7 @@ def run(env_file, citizen=False):
         environment["COORDINATOR_MESSAGING_BIN"] = str(Path(target) / "debug/messaging")
         environment["COORDINATOR_MESSAGINGCTL_BIN"] = str(Path(target) / "debug/messagingctl")
         result = subprocess.run(["cargo", "test", "--locked", "-p", "registry-coordinator", "--features", "postgres-test",
-            "--test", "breg_action_native", "--test", "breg_event_native",
+            "--test", "breg_action_native", "--test", "breg_event_native", "--test", "document_job_native", "--test", "order_receiver_native",
             "--", "--ignored", "--nocapture"], cwd=REPO, env=environment)
         if result.returncode or not citizen:
             raise SystemExit(result.returncode)

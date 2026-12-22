@@ -1,0 +1,23 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/coordinator/fixture/fixture.v1.schema.json
+apiVersion: id.registrystack.org/formats/coordinator/fixture/v1
+kind: CoordinatorFixture
+id: unassigned
+admittedAt: "2026-10-14T00:00:00Z"
+input: {application: seed-21, revision: rev-3}
+replies: {}
+waits:
+  await-assignment:
+    type: observations
+    responses:
+      - status: 200
+        body: {application: seed-21, revision: rev-3, report: assignment, state: recorded, finding: unassigned}
+expect:
+  path:
+    - read-assignment
+    - await-assignment
+    - assignment-state
+    - assignment-finding
+    - assignment-unassigned
+  state: completed
+  outcome: {type: named, value: unassigned}
+  followUp: certification

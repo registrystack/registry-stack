@@ -1,0 +1,168 @@
+# The laboratory's own order register. BReg keeps the order, the report and the
+# receipt of each accepted order. Callers reach it through these profiles only.
+apiVersion: id.registrystack.org/formats/breg/project/v1
+kind: BRegProject
+project:
+  id: laboratory-orders
+  canonicalBaseIri: https://laboratory.example.gov
+  version: 0.1.0
+  defaultLanguage: en
+  label: Laboratory orders
+  description: Test orders a laboratory accepts and the reports it records for them.
+
+package:
+  sourceRevision: laboratory-orders-0.1.0
+
+datasets:
+  laboratory-work:
+    label: Laboratory work
+    description: Accepted test orders and their reports.
+
+recordTypes:
+  laboratory-order:
+    route: laboratory-orders
+    primaryDataset: laboratory-work
+    mutationMode: create-only
+    label: Laboratory order
+    description: One accepted order for the tests of one lot.
+    constraints:
+      - id: one-order-per-lot-and-visit
+        type: unique
+        fields: [application, application-revision, assignment, lot, visit]
+    fields:
+      - {id: application, type: string, required: true, minimumLength: 1, maximumLength: 64, classification: internal}
+      - {id: application-revision, apiName: applicationRevision, type: string, required: true, minimumLength: 1, maximumLength: 64, classification: internal}
+      - {id: assignment, type: string, required: true, minimumLength: 1, maximumLength: 64, classification: internal}
+      - {id: lot, type: string, required: true, minimumLength: 1, maximumLength: 64, classification: internal}
+      - {id: visit, type: string, required: true, minimumLength: 1, maximumLength: 64, classification: internal}
+  laboratory-report:
+    route: laboratory-reports
+    primaryDataset: laboratory-work
+    mutationMode: mutable
+    label: Laboratory report
+    description: The report of one order. The laboratory records it once.
+    fields:
+      - {id: order, type: reference, target: laboratory-order, required: true, classification: internal}
+      - {id: application, type: string, required: true, minimumLength: 1, maximumLength: 64, classification: internal}
+      - {id: application-revision, apiName: applicationRevision, type: string, required: true, minimumLength: 1, maximumLength: 64, classification: internal}
+      - {id: state, type: string, required: true, maximumLength: 16, classification: internal}
+      # What the laboratory found on the sample it tested. Absent while pending.
+      - {id: assignment, type: string, minimumLength: 1, maximumLength: 64, classification: internal}
+      - {id: lot, type: string, minimumLength: 1, maximumLength: 64, classification: internal}
+      - {id: visit, type: string, minimumLength: 1, maximumLength: 64, classification: internal}
+      - {id: cleaning, type: string, minimumLength: 1, maximumLength: 16, classification: internal}
+      - {id: germination, type: string, minimumLength: 1, maximumLength: 16, classification: internal}
+
+actions:
+  accept-order:
+    label: Accept an order
+    description: Record one order and open its pending report together.
+    execution:
+      mode: immediate
+    inputs:
+      - {id: application, type: string, required: true, minimumLength: 1, maximumLength: 64, classification: internal}
+      - {id: application-revision, apiName: applicationRevision, type: string, required: true, minimumLength: 1, maximumLength: 64, classification: internal}
+      - {id: assignment, type: string, required: true, minimumLength: 1, maximumLength: 64, classification: internal}
+      - {id: lot, type: string, required: true, minimumLength: 1, maximumLength: 64, classification: internal}
+      - {id: visit, type: string, required: true, minimumLength: 1, maximumLength: 64, classification: internal}
+    plan:
+      type: fixed
+      effects:
+        - id: order
+          target:
+            recordType: laboratory-order
+          operation: create
+          set:
+            application: {fromInput: application}
+            application-revision: {fromInput: application-revision}
+            assignment: {fromInput: assignment}
+            lot: {fromInput: lot}
+            visit: {fromInput: visit}
+        - id: report
+          target:
+            recordType: laboratory-report
+          operation: create
+          set:
+            order: {fromEffect: order}
+            application: {fromInput: application}
+            application-revision: {fromInput: application-revision}
+            state: {value: pending}
+  record-findings:
+    label: Record the findings
+    description: Record what the laboratory tested and found. A recorded report is final.
+    execution:
+      mode: immediate
+    inputs:
+      - {id: report, apiName: reportId, type: reference, target: laboratory-report, required: true, classification: internal}
+      - {id: assignment, type: string, required: true, minimumLength: 1, maximumLength: 64, classification: internal}
+      - {id: lot, type: string, required: true, minimumLength: 1, maximumLength: 64, classification: internal}
+      - {id: visit, type: string, required: true, minimumLength: 1, maximumLength: 64, classification: internal}
+      - {id: cleaning, type: string, required: true, minimumLength: 1, maximumLength: 16, classification: internal}
+      - {id: germination, type: string, required: true, minimumLength: 1, maximumLength: 16, classification: internal}
+    commitGuards:
+      targets:
+        - input: report
+          when:
+            field: state
+            equals: pending
+    plan:
+      type: fixed
+      effects:
+        - id: report
+          target:
+            fromInput: report
+          operation: patch
+          set:
+            state: {value: recorded}
+            assignment: {fromInput: assignment}
+            lot: {fromInput: lot}
+            visit: {fromInput: visit}
+            cleaning: {fromInput: cleaning}
+            germination: {fromInput: germination}
+
+accessProfiles:
+  # The ordering institution. It can place an order and read reports, and
+  # cannot record, list or change them.
+  order-client:
+    principalClaim: sub
+    requiredScopes: ["laboratory:order"]
+    actorKind: service
+    requesterClients: [order-client]
+    permissions:
+      records:
+        - recordType: laboratory-order
+          operations: [get]
+          readableFields: [application, application-revision, assignment, lot, visit]
+          rowBoundaries: unrestricted
+        - recordType: laboratory-report
+          operations: [get]
+          readableFields: [order, application, application-revision, state, assignment, lot, visit, cleaning, germination]
+          rowBoundaries: unrestricted
+      actions:
+        - action: accept-order
+          operations: [invoke]
+          targets:
+            - recordType: laboratory-order
+              rowBoundaries: unrestricted
+            - recordType: laboratory-report
+              rowBoundaries: unrestricted
+          results: [order, report]
+  # The laboratory's own system. It records findings and cannot place orders.
+  laboratory-bench:
+    principalClaim: sub
+    requiredScopes: ["laboratory:record"]
+    actorKind: service
+    requesterClients: [laboratory-bench]
+    permissions:
+      records:
+        - recordType: laboratory-report
+          operations: [get, list]
+          readableFields: [application, application-revision, state, assignment, lot, visit, cleaning, germination]
+          rowBoundaries: unrestricted
+      actions:
+        - action: record-findings
+          operations: [invoke]
+          targets:
+            - recordType: laboratory-report
+              rowBoundaries: unrestricted
+          results: [report]

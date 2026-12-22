@@ -1,0 +1,33 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/coordinator/fixture/fixture.v1.schema.json
+apiVersion: id.registrystack.org/formats/coordinator/fixture/v1
+kind: CoordinatorFixture
+id: district-adverse
+admittedAt: "2026-10-14T00:00:00Z"
+input: {application: seed-21, revision: rev-3}
+replies: {}
+waits:
+  await-assignment:
+    type: observations
+    responses:
+      - status: 200
+        body: {application: seed-21, revision: rev-3, report: assignment, state: recorded, finding: assigned, category: renewal, lot: lot-8, assignment: assignment-8, visit: visit-2}
+  await-district:
+    type: observations
+    responses:
+      - status: 200
+        body: {application: seed-21, revision: rev-3, report: laboratory, lot: lot-8, state: recorded, assignment: assignment-8, visit: visit-2, cleaning: "P", germination: "F"}
+expect:
+  path:
+    - read-assignment
+    - await-assignment
+    - assignment-state
+    - assignment-finding
+    - select-lab
+    - read-district
+    - await-district
+    - district-state
+    - district-finding
+    - district-adverse
+  state: completed
+  outcome: {type: named, value: adverse}
+  followUp: certification
