@@ -19,6 +19,7 @@ use registry_platform_config::Posture;
 use registry_platform_httputil::client::StaticToken;
 use registry_platform_httputil::PeerPolicy;
 use serde_json::{json, Value};
+use tokio::sync::Notify;
 use uuid::Uuid;
 
 const TRACEPARENT: &str = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01";
@@ -44,12 +45,27 @@ pub struct Controls {
     pub silent: bool,
     /// The content is stored and the reply is lost.
     pub lose_upload_reply: bool,
+    /// The reservation is made and the reply is lost.
+    pub lose_reservation_reply: bool,
+    /// The next reservation is made, and its reply waits for the test.
+    pub pause_reservation: Option<Arc<Pause>>,
+    /// The time to upload to every reservation made so far has passed.
+    pub reservations_lapsed: bool,
+    /// Every key used so far is past its retention.
+    pub keys_expired: bool,
     /// Verification does not finish on its own.
     pub hold_verification: bool,
     /// The bytes a download returns in place of the stored ones.
     pub substitute: Option<Vec<u8>>,
     /// Casework is not the custodian the store answers with.
     pub another_custodian: bool,
+}
+
+/// One reply held back: the test waits for `reached`, then lets it `go`.
+#[derive(Default)]
+pub struct Pause {
+    pub reached: Notify,
+    pub go: Notify,
 }
 
 #[derive(Default)]
@@ -202,31 +218,51 @@ async fn reserve(
         assert!(body.get(absent).is_none(), "{absent} is never sent");
     }
     let key = headers["idempotency-key"].to_str().unwrap().to_owned();
-    store.with(|inner| {
-        let found = inner
-            .documents
-            .iter()
-            .find(|(_, document)| document.key == key)
-            .map(|(id, _)| *id);
-        let id = found.unwrap_or_else(|| {
-            let id = Uuid::new_v4();
-            let document = StoredDocument {
-                key,
-                reservation: body,
-                status: "awaiting-content",
-                content: None,
-            };
-            inner.documents.insert(id, document);
-            id
-        });
-        let expires = chrono::Utc::now() + chrono::TimeDelta::hours(1);
-        answer(
-            StatusCode::CREATED,
-            json!({"document": view(id, &inner.documents[&id], inner.controls.another_custodian),
-                   "uploadPath": format!("/v1/uploads/{id}/content"),
-                   "uploadExpiresAt": expires.to_rfc3339()}),
-        )
-    })
+    let (reply, pause) = store.with(|inner| (reservation(inner, key, body), pause(inner)));
+    if let Some(pause) = pause {
+        pause.reached.notify_one();
+        pause.go.notified().await;
+    }
+    reply
+}
+
+fn pause(inner: &mut Inner) -> Option<Arc<Pause>> {
+    inner.controls.pause_reservation.take()
+}
+
+fn reservation(inner: &mut Inner, key: String, body: Value) -> Response {
+    let found = inner
+        .documents
+        .iter()
+        .find(|(_, document)| document.key == key)
+        .map(|(id, document)| (*id, document.reservation == body));
+    if found.is_some() && inner.controls.keys_expired {
+        return problem(ProblemCode::IdempotencyExpired);
+    }
+    if let Some((_, false)) = found {
+        return problem(ProblemCode::IdempotencyKeyReused);
+    }
+    let window = if found.is_some() && inner.controls.reservations_lapsed {
+        chrono::TimeDelta::hours(-1)
+    } else {
+        chrono::TimeDelta::hours(1)
+    };
+    let id = found.map_or_else(Uuid::new_v4, |(id, _)| id);
+    let document = inner.documents.entry(id).or_insert(StoredDocument {
+        key,
+        reservation: body,
+        status: "awaiting-content",
+        content: None,
+    });
+    if inner.controls.lose_reservation_reply {
+        return problem(ProblemCode::ServiceUnavailable);
+    }
+    answer(
+        StatusCode::CREATED,
+        json!({"document": view(id, document, inner.controls.another_custodian),
+               "uploadPath": format!("/v1/uploads/{id}/content"),
+               "uploadExpiresAt": (chrono::Utc::now() + window).to_rfc3339()}),
+    )
 }
 
 async fn upload(

@@ -22,8 +22,9 @@
   `/v1/review-tasks/{taskId}/file`, `/v1/review-tasks/{taskId}/file/content`,
   `/v1/review-tasks/{taskId}/context/file` and
   `/v1/review-requests/{requestId}/result/file`, and the Rust, Node.js, Python and
-  TypeScript clients cover them. See
-  `products/casework/examples/laboratory-report`.
+  TypeScript clients cover them. Sending the same file again after a lost
+  reply finds the earlier reservation, under a key derived with the
+  `audit.hashKeyRef` secret. See `products/casework/examples/laboratory-report`.
 - BREAKING: Apply schema version 206 even with an unchanged package.
   Migration `0206_review_files.sql` adds two empty tables. Stop the old
   Casework process first: it does not know the new tables, so it cannot erase

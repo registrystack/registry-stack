@@ -6,6 +6,7 @@
 use std::sync::Arc;
 
 use axum::body::Body;
+use registry_platform_audit::AuditKeyHasher;
 
 use super::*;
 use crate::document_store::{DocumentStore, DocumentStoreError, OpenedFile, Reservation};
@@ -14,6 +15,8 @@ use crate::document_store::{DocumentStore, DocumentStoreError, OpenedFile, Reser
 const FILE_ERASURE_BATCH: usize = 100;
 const FILE_ERASURE_FIRST_RETRY_SECONDS: i32 = 30;
 const FILE_ERASURE_LAST_RETRY_SECONDS: i32 = 3600;
+/// The keyed-hash class of a reservation key, scoped by review task.
+const RESERVATION_KEY_HASH_CLASS: &str = "casework-review-file-reservation-v1";
 
 /// The file a case holds. `file_id` is the idempotency key of its
 /// reservation in the document store.
@@ -145,15 +148,12 @@ impl CaseworkService {
     ) -> Result<ReviewTaskFile, ReviewRuntimeError> {
         self.preflight_held_file(actor, task_id, source_profile_id)
             .await?;
-        let current = self
-            .store
-            .file_to_continue(actor, task_id, new)
-            .await?
-            .filter(|current| {
-                current.file.digest == new.digest
-                    && current.file.media_type == new.media_type
-                    && current.file.length == new.length
-            });
+        let (current, changes) = self.store.file_to_continue(actor, task_id, new).await?;
+        let current = current.filter(|current| {
+            current.file.digest == new.digest
+                && current.file.media_type == new.media_type
+                && current.file.length == new.length
+        });
         let documents = self.document_store()?;
         let continued = match current {
             Some(current) => reserve(documents, current.file_id, new)
@@ -164,14 +164,20 @@ impl CaseworkService {
         let reservation = match continued {
             Some(reservation) => reservation,
             None => {
-                let file_id = Uuid::new_v4();
-                let reservation = reserve(documents, file_id, new)
-                    .await?
-                    .ok_or(ReviewRuntimeError::FileStoreUnavailable)?;
+                let identifiers = self.store.audit_identifiers()?;
+                let mut file_id = reservation_key(&identifiers, actor, task_id, changes, new)?;
+                let mut found = reserve(documents, file_id, new).await?;
+                if found.is_none() {
+                    // The key is spent on a reservation that lapsed or was
+                    // removed before the case named it.
+                    file_id = Uuid::new_v4();
+                    found = reserve(documents, file_id, new).await?;
+                }
+                let reservation = found.ok_or(ReviewRuntimeError::FileStoreUnavailable)?;
                 // The case names the document before any byte is sent, so a
                 // file that arrives is never one Casework does not know of.
                 self.store
-                    .put_review_file(actor, task_id, file_id, &reservation.file)
+                    .put_review_file(actor, task_id, file_id, changes, &reservation.file)
                     .await?;
                 reservation
             }
@@ -392,6 +398,49 @@ impl CaseworkService {
     }
 }
 
+/// The key under which `actor` reserves a place for `new` on a task whose file
+/// changed `changes` times. Casework saves nothing before Document Store
+/// answers, so the same upload sent again has to arrive at the same key to
+/// find a reservation whose reply was lost.
+///
+/// The task, the person and the file keep every other upload apart. The count
+/// moves with each file the task takes or gives up, so a key never leads back
+/// to a document the task once named and that may wait for its removal.
+///
+/// Document Store keeps a digest of the key after the file is erased. The hash
+/// is keyed with the audit secret, so nobody can confirm there which file,
+/// person or task a key stands for. A new secret only makes new keys.
+fn reservation_key(
+    identifiers: &AuditKeyHasher,
+    actor: &ActorContext,
+    task_id: Uuid,
+    changes: i64,
+    new: &NewReviewFile,
+) -> Result<Uuid, ReviewRuntimeError> {
+    let upload = serde_json::to_string(&(
+        actor.principal.issuer.as_str(),
+        actor.principal.subject.as_str(),
+        changes,
+        new.digest.as_str(),
+        new.media_type.as_str(),
+        new.length,
+    ))
+    .map_err(|_| ReviewRuntimeError::Invalid)?;
+    let hash = identifiers
+        .audit_reference_hash(RESERVATION_KEY_HASH_CLASS, &task_id.to_string(), &upload)
+        .map_err(|_| ReviewRuntimeError::Invalid)?;
+    let bits = hash
+        .rsplit(':')
+        .next()
+        .and_then(|digits| digits.get(..32))
+        .and_then(|digits| u128::from_str_radix(digits, 16).ok())
+        .ok_or(ReviewRuntimeError::Corrupt)?;
+    Ok(uuid::Builder::from_u128(bits)
+        .with_variant(uuid::Variant::RFC4122)
+        .with_version(uuid::Version::Custom)
+        .into_uuid())
+}
+
 /// The reservation of `file_id`, or `None` when it can no longer lead to a
 /// ready file and the caller has to start again.
 async fn reserve(
@@ -419,28 +468,35 @@ async fn drain(content: Body) {
 }
 
 impl PostgresStore {
-    /// The file already on the task, after checking that the caller holds the
-    /// task and that its policy accepts the new file.
+    /// The file already on the task and how often its file changed, after
+    /// checking that the caller holds the task and that its policy accepts the
+    /// new file.
     async fn file_to_continue(
         &self,
         actor: &ActorContext,
         task_id: Uuid,
         new: &NewReviewFile,
-    ) -> Result<Option<StoredFile>, ReviewRuntimeError> {
+    ) -> Result<(Option<StoredFile>, i64), ReviewRuntimeError> {
         let mut client = self.client().await?;
         let transaction = client.transaction().await?;
         let record = held_task(&transaction, actor, task_id).await?;
         ensure_accepted(&record, &new.media_type, new.length)?;
         let current = stored_file(&transaction, "f.task_id=$1", &task_id).await?;
+        let changes = file_changes(&transaction, task_id).await?;
         transaction.commit().await?;
-        Ok(current)
+        Ok((current, changes))
     }
 
+    /// Name `file` on the task whose file had changed `changes` times when it
+    /// was reserved. Another upload that did the same first leaves nothing to
+    /// do. After any other change the document may already wait for its
+    /// removal, so it is not named.
     async fn put_review_file(
         &self,
         actor: &ActorContext,
         task_id: Uuid,
         file_id: Uuid,
+        changes: i64,
         file: &ReviewResultFile,
     ) -> Result<(), ReviewRuntimeError> {
         let event = crate::audit::request_record(
@@ -454,6 +510,15 @@ impl PostgresStore {
         let transaction = client.transaction().await?;
         let record = held_task(&transaction, actor, task_id).await?;
         ensure_accepted(&record, &file.media_type, file.length)?;
+        let current = stored_file(&transaction, "f.task_id=$1", &task_id).await?;
+        if current.is_some_and(|current| current.file_id == file_id && current.file == *file) {
+            audit.record_outcome(crate::audit::AuditOutcome::Unchanged);
+            audit.commit(transaction).await?.settle(client).await?;
+            return Ok(());
+        }
+        if file_changes(&transaction, task_id).await? != changes {
+            return Err(ReviewRuntimeError::FileNotAttached);
+        }
         release_files(&transaction, "task_id=$1", &[&task_id]).await?;
         let length = i64::try_from(file.length).map_err(|_| ReviewRuntimeError::Invalid)?;
         transaction
@@ -893,6 +958,22 @@ async fn stored_file(
     .transpose()
 }
 
+/// How often the task took or gave up a file. It only grows while the task is
+/// open.
+async fn file_changes(
+    transaction: &Transaction<'_>,
+    task_id: Uuid,
+) -> Result<i64, ReviewRuntimeError> {
+    Ok(transaction
+        .query_one(
+            "SELECT count(*) FROM casework_review_history
+              WHERE task_id=$1 AND kind IN('task-file-attached','task-file-removed')",
+            &[&task_id],
+        )
+        .await?
+        .get(0))
+}
+
 async fn record_file_history(
     transaction: &Transaction<'_>,
     record: &ReviewRequestRecord,
@@ -917,4 +998,62 @@ async fn record_file_history(
         )
         .await?;
     Ok(event_id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn identifiers(secret: u8) -> AuditKeyHasher {
+        registry_platform_audit::AuditProfile::production_from_secret_bytes(
+            zeroize::Zeroizing::new(vec![secret; 32]),
+        )
+        .unwrap()
+        .key_hasher()
+    }
+
+    fn person(issuer: &str, subject: &str) -> ActorContext {
+        ActorContext {
+            principal: IssuerPrincipal {
+                issuer: issuer.to_owned(),
+                subject: subject.to_owned(),
+            },
+            ..crate::audit::tests::actor()
+        }
+    }
+
+    fn file(bytes: &[u8], media_type: &str) -> NewReviewFile {
+        NewReviewFile {
+            media_type: media_type.to_owned(),
+            length: bytes.len() as u64,
+            digest: ContentDigest::for_bytes(bytes),
+        }
+    }
+
+    #[test]
+    fn a_reservation_key_repeats_for_one_upload_and_for_no_other() {
+        let task = Uuid::from_u128(1);
+        let analyst = person("https://identity.example.test", "analyst");
+        let report = file(b"report", "application/pdf");
+        let key = |secret, actor: &ActorContext, task, changes, new: &NewReviewFile| {
+            reservation_key(&identifiers(secret), actor, task, changes, new).unwrap()
+        };
+        let one = key(1, &analyst, task, 0, &report);
+        assert_eq!(one, key(1, &analyst, task, 0, &report));
+
+        let colleague = person("https://identity.example.test", "colleague");
+        let namesake = person("https://other.example.test", "analyst");
+        let keys = std::collections::BTreeSet::from([
+            one,
+            // Without the secret nobody can work out the key of a known file.
+            key(2, &analyst, task, 0, &report),
+            key(1, &colleague, task, 0, &report),
+            key(1, &namesake, task, 0, &report),
+            key(1, &analyst, Uuid::from_u128(2), 0, &report),
+            key(1, &analyst, task, 1, &report),
+            key(1, &analyst, task, 0, &file(b"rep0rt", "application/pdf")),
+            key(1, &analyst, task, 0, &file(b"report", "image/png")),
+        ]);
+        assert_eq!(keys.len(), 8);
+    }
 }

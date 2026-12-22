@@ -589,8 +589,12 @@ fn refused(operation: &'static str, error: &DocumentsClientError) -> DocumentSto
             | ProblemCode::UploadContentTypeMismatch
             | ProblemCode::UploadDigestMismatch
             | ProblemCode::UploadLengthMismatch => return DocumentStoreError::NotAccepted,
+            // Only a reservation carries a key. A key that names another
+            // request was used before the operator corrected the document
+            // policy or the custodian, and cannot serve the corrected one.
             ProblemCode::ResourceNotFound
             | ProblemCode::IdempotencyExpired
+            | ProblemCode::IdempotencyKeyReused
             | ProblemCode::UploadExpired => {
                 tracing::warn!(
                     operation,

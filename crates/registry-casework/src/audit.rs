@@ -1058,7 +1058,7 @@ pub(crate) mod tests {
         (audit, capture)
     }
 
-    fn actor() -> ActorContext {
+    pub(crate) fn actor() -> ActorContext {
         ActorContext {
             principal: IssuerPrincipal {
                 issuer: "https://identity.example.test".to_owned(),

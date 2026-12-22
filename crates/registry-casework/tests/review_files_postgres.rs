@@ -1132,6 +1132,179 @@ async fn a_lost_reply_or_an_outage_leaves_a_case_the_person_continues() {
 }
 
 #[tokio::test]
+async fn a_reservation_whose_reply_was_lost_is_found_again() {
+    let mut f = Fixture::new().await;
+    let (_, task) = f.held("lot-reserved").await;
+    f.documents
+        .with(|inner| inner.controls.lose_reservation_reply = true);
+    for _ in 0..2 {
+        f.attach("analyst", task, REPORT)
+            .await
+            .refused(503, "review.file-store-unavailable");
+    }
+    assert_eq!(f.files().await, (0, 0));
+
+    // Casework starts again before the person sends the file once more.
+    f.restart().await;
+    f.documents
+        .with(|inner| inner.controls.lose_reservation_reply = false);
+    let attached = f.attach("analyst", task, REPORT).await.ok().json();
+    assert_eq!(attached["status"], "ready");
+    assert_eq!(f.files().await, (1, 0));
+    f.documents.with(|inner| {
+        let documents: Vec<_> = inner.documents.keys().copied().collect();
+        assert_eq!(documents, [document_id(&attached["file"])]);
+    });
+}
+
+/// A person whose reservation can lead nowhere starts again with a fresh one
+/// instead of meeting the same refusal for good.
+#[tokio::test]
+async fn a_lost_reservation_that_leads_nowhere_is_not_used_again() {
+    type Change = fn(&mut document_store::Inner, Uuid);
+    let f = Fixture::new().await;
+    let cases: [(&str, Change); 4] = [
+        ("lapsed", |inner, _| {
+            inner.controls.reservations_lapsed = true;
+        }),
+        ("expired-key", |inner, _| inner.controls.keys_expired = true),
+        ("removed", |inner, lost| {
+            inner.documents.get_mut(&lost).unwrap().status = "erased";
+        }),
+        // The operator corrected the document policy or the custodian.
+        ("corrected-connection", |inner, lost| {
+            inner.documents.get_mut(&lost).unwrap().reservation["policyId"] = json!("former");
+        }),
+    ];
+    for (case, change) in cases {
+        let (_, task) = f.held(&format!("lot-{case}")).await;
+        f.documents.with(|inner| {
+            inner.documents.clear();
+            inner.controls = document_store::Controls {
+                lose_reservation_reply: true,
+                ..Default::default()
+            };
+        });
+        f.attach("analyst", task, REPORT)
+            .await
+            .refused(503, "review.file-store-unavailable");
+        let lost = f.documents.with(|inner| {
+            inner.controls.lose_reservation_reply = false;
+            let lost = *inner.documents.keys().next().unwrap();
+            change(inner, lost);
+            lost
+        });
+        let attached = f.attach("analyst", task, REPORT).await.ok().json();
+        assert_eq!(attached["status"], "ready", "{case}");
+        assert_ne!(document_id(&attached["file"]), lost, "{case}");
+    }
+}
+
+#[tokio::test]
+async fn a_lost_reservation_serves_no_other_file_task_or_person() {
+    let f = Fixture::new().await;
+    let lose = |lose| {
+        f.documents
+            .with(|inner| inner.controls.lose_reservation_reply = lose);
+    };
+    let (_, task) = f.held("lot-first").await;
+    let (_, other_task) = f.held("lot-second").await;
+    lose(true);
+    f.attach("analyst", task, REPORT)
+        .await
+        .refused(503, "review.file-store-unavailable");
+    lose(false);
+    let lost = f
+        .documents
+        .with(|inner| *inner.documents.keys().next().unwrap());
+
+    // The same person and bytes on another task.
+    let elsewhere = f.attach("analyst", other_task, REPORT).await.ok().json();
+    // Another person and the same bytes on the same task.
+    f.release("analyst", task).await;
+    f.claim("colleague", task).await;
+    let colleague = f.attach("colleague", task, REPORT).await.ok().json();
+    // Another file on the same task.
+    let other_file = f.attach("colleague", task, OTHER_REPORT).await.ok().json();
+    assert_eq!(other_file["file"]["digest"], digest(OTHER_REPORT));
+
+    let named = [&elsewhere, &colleague, &other_file].map(|answer| document_id(&answer["file"]));
+    let distinct: std::collections::BTreeSet<_> = named.into_iter().chain([lost]).collect();
+    assert_eq!(distinct.len(), 4, "{named:?} and {lost}");
+    f.documents.with(|inner| {
+        assert_eq!(inner.documents[&lost].content, None);
+        assert_eq!(inner.documents.len(), 4);
+    });
+}
+
+#[tokio::test]
+async fn two_uploads_of_one_file_at_once_name_one_document() {
+    let f = Fixture::new().await;
+    let (_, task) = f.held("lot-twice").await;
+    let pause = Arc::new(document_store::Pause::default());
+    f.documents
+        .with(|inner| inner.controls.pause_reservation = Some(Arc::clone(&pause)));
+    let (slow, fast) = tokio::join!(f.attach("analyst", task, REPORT), async {
+        pause.reached.notified().await;
+        let fast = f.attach("analyst", task, REPORT).await;
+        pause.go.notify_one();
+        fast
+    });
+    let fast = fast.ok().json();
+    assert_eq!(slow.ok().json(), fast);
+    assert_eq!(f.files().await, (1, 0), "one file, and no removal of it");
+    f.documents.with(|inner| {
+        let documents: Vec<_> = inner.documents.keys().copied().collect();
+        assert_eq!(documents, [document_id(&fast["file"])]);
+    });
+}
+
+/// An upload that was overtaken names nothing: the document it reserved may
+/// already wait for its removal.
+#[tokio::test]
+async fn an_overtaken_upload_names_no_file_that_waits_for_removal() {
+    let f = Fixture::new().await;
+    for replaced in [false, true] {
+        let (_, task) = f.held(&format!("lot-overtaken-{replaced}")).await;
+        let before = f.files().await;
+        let pause = Arc::new(document_store::Pause::default());
+        f.documents
+            .with(|inner| inner.controls.pause_reservation = Some(Arc::clone(&pause)));
+        let (slow, gone) = tokio::join!(f.attach("analyst", task, REPORT), async {
+            pause.reached.notified().await;
+            let gone = f.attach("analyst", task, REPORT).await.ok().json();
+            if replaced {
+                f.attach("analyst", task, OTHER_REPORT).await.ok();
+            } else {
+                f.call("analyst", "DELETE", &file_path(task), &[], Body::empty())
+                    .await
+                    .ok();
+            }
+            pause.go.notify_one();
+            document_id(&gone["file"])
+        });
+        slow.refused(409, "review.file-not-attached");
+        assert_eq!(
+            f.files().await,
+            (before.0 + i64::from(replaced), before.1 + 1),
+            "the removal waits and nothing else changed"
+        );
+
+        // Sending the file again is a new attachment with its own document.
+        let again = f.attach("analyst", task, REPORT).await.ok().json();
+        assert_ne!(document_id(&again["file"]), gone);
+        f.retry_removals_now().await;
+        f.service.erase_released_review_files().await.unwrap();
+        assert_eq!(f.documents.status(gone), "erased");
+        assert_eq!(f.documents.status(document_id(&again["file"])), "ready");
+        assert_eq!(
+            f.get("analyst", &content_path(task)).await.ok().body,
+            REPORT
+        );
+    }
+}
+
+#[tokio::test]
 async fn an_opening_the_store_refuses_or_alters_releases_no_byte() {
     let f = Fixture::new().await;
     let (request, task) = f.held("lot-altered").await;
