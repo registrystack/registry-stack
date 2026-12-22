@@ -752,7 +752,7 @@ pub fn classify_constraint(entity_id: &str, constraint: &str) -> Option<Hierarch
     }
 }
 
-/// Outcome metadata attached to a write response when a node's `parent` changes.
+/// What a change of `parent` moved, as the audit entry holds it.
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HierarchyMoveSummary {
@@ -761,14 +761,38 @@ pub struct HierarchyMoveSummary {
     pub records: std::collections::BTreeMap<String, u64>,
 }
 
+/// What a change of `parent` moved, as the write's answer tells it. It leaves
+/// out the closure rows: divided by the moved nodes they give the depth of the
+/// area above the node, which a caller bounded to an area may not read.
+#[derive(Clone, Debug, Default, Eq, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HierarchyMoveAnswer {
+    pub moved_nodes: u64,
+    pub records: std::collections::BTreeMap<String, u64>,
+}
+
+impl HierarchyMoveAnswer {
+    fn add(&mut self, other: Self) {
+        self.moved_nodes = self.moved_nodes.saturating_add(other.moved_nodes);
+        add_record_counts(&mut self.records, other.records);
+    }
+}
+
+fn add_record_counts(
+    totals: &mut std::collections::BTreeMap<String, u64>,
+    records: std::collections::BTreeMap<String, u64>,
+) {
+    for (record_type, count) in records {
+        let total = totals.entry(record_type).or_default();
+        *total = total.saturating_add(count);
+    }
+}
+
 impl HierarchyMoveSummary {
     fn add(&mut self, other: Self) {
         self.moved_nodes = self.moved_nodes.saturating_add(other.moved_nodes);
         self.closure_rows = self.closure_rows.saturating_add(other.closure_rows);
-        for (record_type, count) in other.records {
-            let total = self.records.entry(record_type).or_default();
-            *total = total.saturating_add(count);
-        }
+        add_record_counts(&mut self.records, other.records);
     }
 }
 
@@ -779,7 +803,7 @@ pub(crate) struct HierarchyMoves {
     /// Every count, for the audit entry.
     pub(crate) audited: Option<HierarchyMoveSummary>,
     /// The counts the caller's own profile may see, for the response.
-    pub(crate) visible: Option<HierarchyMoveSummary>,
+    pub(crate) visible: Option<HierarchyMoveAnswer>,
 }
 
 #[cfg(feature = "runtime")]
@@ -793,7 +817,7 @@ impl HierarchyMoves {
         ref_entities: &[(String, std::collections::BTreeSet<String>)],
         moved_record_id: Uuid,
         profile_id: &str,
-    ) -> Result<HierarchyMoveSummary, tokio_postgres::Error> {
+    ) -> Result<HierarchyMoveAnswer, tokio_postgres::Error> {
         let ref_ids = ref_entities
             .iter()
             .map(|(id, _)| id.clone())
@@ -801,16 +825,12 @@ impl HierarchyMoves {
         let summary =
             measure_hierarchy_move_by_refs(client, hierarchy_entity_id, &ref_ids, moved_record_id)
                 .await?;
-        let visible = filter_move_summary(&summary, ref_entities, profile_id);
-        for (total, part) in [
-            (&mut self.audited, summary),
-            (&mut self.visible, visible.clone()),
-        ] {
-            match total {
-                Some(total) => total.add(part),
-                None => *total = Some(part),
-            }
+        let visible = move_answer(&summary, ref_entities, profile_id);
+        match &mut self.audited {
+            Some(total) => total.add(summary),
+            None => self.audited = Some(summary),
         }
+        self.visible.get_or_insert_default().add(visible.clone());
         Ok(visible)
     }
 }
@@ -883,14 +903,15 @@ fn counts_every_record(
             .any(|condition| matches!(condition.withhold, crate::model::DisclosureWithhold::Record))
 }
 
-/// Filters `summary.records` for a writer's HTTP response to only referencing
-/// Record types whose every record `profile_id` may count.
+/// The part of `summary` a writer's HTTP response tells: the moved nodes, and
+/// the counts of referencing Record types whose every record `profile_id` may
+/// count.
 #[must_use]
-pub fn filter_move_summary(
+pub fn move_answer(
     summary: &HierarchyMoveSummary,
     ref_entities: &[(String, std::collections::BTreeSet<String>)],
     profile_id: &str,
-) -> HierarchyMoveSummary {
+) -> HierarchyMoveAnswer {
     let allowed: std::collections::BTreeSet<&str> = ref_entities
         .iter()
         .filter(|(_, profiles)| profiles.contains(profile_id))
@@ -902,9 +923,8 @@ pub fn filter_move_summary(
         .filter(|(entity_id, _)| allowed.contains(entity_id.as_str()))
         .map(|(k, v)| (k.clone(), *v))
         .collect();
-    HierarchyMoveSummary {
+    HierarchyMoveAnswer {
         moved_nodes: summary.moved_nodes,
-        closure_rows: summary.closure_rows,
         records,
     }
 }

@@ -8034,16 +8034,14 @@ fn patch_response_schema(spec: OpenApiOperationSpec<'_>, json_ld: bool) -> Value
     schema
 }
 
-/// What a change of parent moved: the nodes, the ancestor and descendant pairs
-/// rewritten, and the referencing Records of each type the caller may count.
+/// What a change of parent moved: the nodes and the referencing Records of each type the caller may count.
 fn hierarchy_move_schema() -> Value {
     json!({
         "type": "object",
         "additionalProperties": false,
-        "required": ["movedNodes", "closureRows", "records"],
+        "required": ["movedNodes", "records"],
         "properties": {
             "movedNodes": {"type": "integer", "minimum": 0},
-            "closureRows": {"type": "integer", "minimum": 0},
             "records": {
                 "type": "object",
                 "additionalProperties": {"type": "integer", "minimum": 0}
