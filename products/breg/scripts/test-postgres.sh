@@ -168,6 +168,9 @@ postgres_targets=(
   postgres_logical_sql_names
   schema_fingerprint_rehearsal
   mandate_checks
+  postgres_action_availability
+  postgres_field_rules
+  postgres_predicate_conformance
 )
 immediate_action_targets=(
   postgres_immediate_actions
