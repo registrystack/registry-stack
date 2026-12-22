@@ -1050,37 +1050,29 @@ async fn real_postgres_webhook_delivery_retry_dead_letter_replay_is_package_boun
         )
         .await
         .expect("administrator installs a binding mismatch canary");
-    assert_eq!(
-        service.deliver_once().await,
-        Ok(HookWorkOutcome::RetryScheduled)
-    );
+    assert_eq!(service.deliver_once().await, Ok(HookWorkOutcome::Idle));
     assert_eq!(receiver.count().await, egress_before_refusals);
-    assert_exact_audit_outcome(
-        &database,
-        &audit_profile,
-        &binding_refused,
-        1,
-        1,
-        "terminal",
-        "destination-binding-refused",
-    )
-    .await;
-    wait_until_retry_is_due(&database, &binding_refused).await;
     assert_eq!(
-        service.deliver_once().await,
-        Ok(HookWorkOutcome::DeadLettered)
+        delivery_state(&database, &binding_refused).await,
+        (1, "pending".to_owned(), 0),
+        "a delivery captured for another recipient is blocked and keeps its attempts"
     );
-    assert_eq!(receiver.count().await, egress_before_refusals);
-    assert_exact_audit_outcome(
-        &database,
-        &audit_profile,
-        &binding_refused,
-        1,
-        2,
-        "terminal",
-        "destination-binding-refused",
-    )
-    .await;
+    // v0.60.0 spent the attempts of such a delivery and dead-lettered it.
+    database
+        .admin
+        .execute(
+            "UPDATE registry_internal.registry_webhook_delivery_state
+                SET state = 'dead-lettered', attempt = 2, next_attempt_at = NULL,
+                    dead_lettered_at = transaction_timestamp(),
+                    dead_letter_reason = 'destination-binding-refused'
+              WHERE event_id = $1 AND compiled_delivery_id = $2",
+            &[
+                &binding_refused.event_id,
+                &binding_refused.compiled_delivery_id,
+            ],
+        )
+        .await
+        .expect("administrator retains the dead letter an earlier release left");
 
     let newer_binding_refused = create_event(
         &database,
@@ -1106,14 +1098,10 @@ async fn real_postgres_webhook_delivery_retry_dead_letter_replay_is_package_boun
         )
         .await
         .expect("administrator installs a newer binding mismatch canary");
+    assert_eq!(service.deliver_once().await, Ok(HookWorkOutcome::Idle));
     assert_eq!(
-        service.deliver_once().await,
-        Ok(HookWorkOutcome::RetryScheduled)
-    );
-    wait_until_retry_is_due(&database, &newer_binding_refused).await;
-    assert_eq!(
-        service.deliver_once().await,
-        Ok(HookWorkOutcome::DeadLettered)
+        delivery_state(&database, &newer_binding_refused).await,
+        (1, "pending".to_owned(), 0)
     );
     assert_eq!(receiver.count().await, egress_before_refusals);
     assert_eq!(
@@ -1121,8 +1109,21 @@ async fn real_postgres_webhook_delivery_retry_dead_letter_replay_is_package_boun
         Err(HookRetainedBindingError::Mismatch {
             retained_deliveries: 2,
         }),
-        "retained replayable dead letters with an incompatible binding block startup"
+        "a retained delivery and a replayable dead letter with an incompatible binding block startup"
     );
+    let dead_letter = service
+        .list(100)
+        .await
+        .expect("operator listing includes the dead letter")
+        .into_iter()
+        .find(|status| status.event_id == binding_refused.event_id)
+        .expect("the superseded dead letter remains visible");
+    assert_eq!(
+        dead_letter.dead_letter_reason,
+        Some(HookDeliveryFailureReason::DestinationBindingRefused)
+    );
+    assert_eq!(dead_letter.blocked_reason, None);
+    assert!(!dead_letter.binding_active);
     let statuses = service
         .list(1)
         .await
@@ -1132,9 +1133,10 @@ async fn real_postgres_webhook_delivery_retry_dead_letter_replay_is_package_boun
         .expect("the newest superseded delivery remains visible");
     assert_eq!(binding_status.event_id, newer_binding_refused.event_id);
     assert_eq!(
-        binding_status.dead_letter_reason,
+        binding_status.blocked_reason,
         Some(HookDeliveryFailureReason::DestinationBindingRefused)
     );
+    assert_eq!(binding_status.dead_letter_reason, None);
     assert!(!binding_status.binding_active);
     assert!(binding_status.discard_eligible);
     assert_eq!(
@@ -1166,7 +1168,7 @@ async fn real_postgres_webhook_delivery_retry_dead_letter_replay_is_package_boun
             &audit_profile,
             &newer_binding_refused,
             2,
-            2,
+            0,
             "discard",
         )
         .await
@@ -1230,7 +1232,7 @@ async fn real_postgres_webhook_delivery_retry_dead_letter_replay_is_package_boun
     assert_eq!(discarded.dead_letter_reason, None);
     assert_eq!(
         delivery_state(&database, &newer_binding_refused).await,
-        (2, "expired".to_owned(), 2),
+        (2, "expired".to_owned(), 0),
     );
 
     let payload_refused = create_event(
