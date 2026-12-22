@@ -564,7 +564,7 @@ pub enum PostgresKernelError {
     #[error("preparing index `{index}` failed: {failure}")]
     IndexPreparationFailed {
         index: String,
-        failure: PostgresFailure,
+        failure: Box<PostgresFailure>,
         refuses_duplicates: bool,
     },
     #[error(

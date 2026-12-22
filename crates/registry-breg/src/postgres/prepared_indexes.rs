@@ -1560,7 +1560,7 @@ pub(crate) async fn prepare_successor_indexes(
             }
             return Err(PostgresKernelError::IndexPreparationFailed {
                 index: qualified,
-                failure: PostgresFailure::from_error(&error),
+                failure: Box::new(PostgresFailure::from_error(&error)),
                 refuses_duplicates,
             });
         }
@@ -1690,7 +1690,7 @@ async fn drop_index_concurrently(
         .is_ok_and(|row| row.is_some());
     Err(PostgresKernelError::IndexPreparationFailed {
         index: format!("{schema}.{name}"),
-        failure: PostgresFailure::from_error(&error),
+        failure: Box::new(PostgresFailure::from_error(&error)),
         refuses_duplicates,
     })
 }
