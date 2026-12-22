@@ -865,6 +865,14 @@ test('files adoption-time pages under their product', () => {
   assert.match(evidence, /slug: 'security\/evidence'/);
 });
 
+test('Relay migrations point to the retained release asset after the docs archive rotates out', () => {
+  const path = 'src/content/docs/decisions/registry-relay-retirement-2026-10-03.mdx';
+  const page = readFileSync(resolve(siteRoot, path), 'utf8');
+  assert.ok(page.includes('https://github.com/registrystack/registry-stack/releases/tag/v0.38.0'));
+  assert.ok(page.includes('registry-docs-v0.38.0.tar.gz'));
+  assert.ok(!page.includes('https://docs.registrystack.org/v/0.38.0/'));
+});
+
 test('publishes the Relay retirement decision without a current product lane', () => {
   const start = topLevelSection(sidebarSource, 'Start');
   assert.doesNotMatch(start, /slug: 'tutorials\//);

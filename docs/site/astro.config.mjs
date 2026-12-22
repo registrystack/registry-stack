@@ -10,7 +10,8 @@ import remarkGfm from 'remark-gfm';
 // Single source of truth for the machine-discovery pointer. Reused as the
 // llms.txt `details` block so it can never drift from the header the per-page
 // .md endpoint prepends (src/pages/[...slug].md.ts).
-import { discoveryHeaderForBase } from './src/lib/page-markdown.ts';
+import { documentationIndex } from './src/lib/page-markdown.ts';
+import { chapterSeparator, linkDocumentationCorpora } from './src/lib/markdown-corpus.ts';
 import { cliReferenceSidebar } from './src/lib/cli-reference-sidebar.mjs';
 import { flattenSidebarGroups } from './src/lib/sidebar.mjs';
 import { buildNotaryRetirementRedirects } from './src/lib/notary-retirement-redirects.mjs';
@@ -54,7 +55,7 @@ function loadDocsetsManifest() {
 }
 
 /**
- * @param {{ current: string, released: string, docsets: Array<{ id: string, status: string, availability: string, path: string, products?: Record<string, unknown> }> }} docsets
+ * @param {{ current: string, released: string, docsets: Array<{ id: string, label: string, status: string, availability: string, path: string, products?: Record<string, unknown> }> }} docsets
  * @param {NodeJS.ProcessEnv} env
  */
 export function resolveDocsetBuildContext(docsets, env = process.env) {
@@ -649,6 +650,7 @@ export default defineConfig({
     '/projects/registry-lab/demo-flow/': internalRedirect('/'),
   },
   integrations: [
+    ...(isHistoricalArchiveBuild ? [] : [linkDocumentationCorpora(base, selectedDocset.label)]),
     // Mermaid must come BEFORE starlight: its rehype plugin rewrites
     // ```mermaid fences to <pre class="mermaid"> before Expressive Code
     // would otherwise highlight them as raw code. Diagrams render
@@ -677,7 +679,11 @@ export default defineConfig({
         // canonical root. Historical archives retain their sealed output.
         ...(isHistoricalArchiveBuild ? [] : [starlightLlmsTxt({
           description: 'Documentation for Registry Stack tutorials, product docs, explanations, and API references.',
-          details: discoveryHeaderForBase(base),
+          details: documentationIndex(base, selectedDocset.label, hasCasework),
+          pageSeparator: chapterSeparator,
+          // Legacy fragment targets (for example in the glossary) have no
+          // link text or destination. Keep the IDs in HTML, omit empty links.
+          customSelectors: { all: ['a[id]:not([href]):empty'] },
           exclude: ['reference/apis/**'],
           promote: ['index*', 'explanation/**'],
           demote: ['reference/**', 'decisions/**'],

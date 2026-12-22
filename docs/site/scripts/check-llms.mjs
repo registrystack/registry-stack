@@ -11,6 +11,7 @@ import { readFile, readdir } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import YAML from 'yaml';
+import { discoveryHeaderForBase } from '../src/lib/page-markdown.ts';
 import { isGeneratedApiDir } from '../src/lib/generated-api-bases.mjs';
 import {
   checkedDocset,
@@ -30,18 +31,7 @@ const canonicalRoot = `https://docs.registrystack.org${publicBase}`;
 
 // Load the discovery header from its single source of truth so this post-build
 // check fails loudly if the built corpus or any per-page .md drifts from it.
-// We extract the template-literal value with a regex rather than importing the
-// .ts (this script runs under plain node, no transpiler).
-const pageMarkdownSource = await readFile(resolve(here, '../src/lib/page-markdown.ts'), 'utf8');
-const headerMatch = pageMarkdownSource.match(/DISCOVERY_HEADER = `([\s\S]*?)`/);
-if (!headerMatch) {
-  console.error('check-llms: could not extract DISCOVERY_HEADER from src/lib/page-markdown.ts');
-  process.exit(1);
-}
-const DISCOVERY_HEADER = headerMatch[1].replaceAll(
-  'https://docs.registrystack.org/',
-  canonicalRoot,
-);
+const DISCOVERY_HEADER = discoveryHeaderForBase(publicBase);
 const HEADER_LINES = DISCOVERY_HEADER.split('\n');
 
 // Site roots: the main build root plus every archived docset mount point.
@@ -204,6 +194,49 @@ if (corpusPresent[0]) {
     index.includes('llms-small.txt'),
     'expected "llms-small.txt" link in llms.txt',
   );
+}
+
+// A task link is useful only if it stays in the selected version and opens
+// a guide. Historical snapshots predate task links and remain sealed.
+if (docset.status === 'current' && corpusPresent.every(Boolean)) {
+  const index = corpusContents.get('llms.txt');
+  const tasks = index.split('## Individual guides\n')[1]?.split('\n## ')[0] ?? '';
+  const links = [...tasks.matchAll(/\]\(([^)]+\.md)\)/g)].map(match => match[1]);
+  assert('the guide index includes the district tutorial', links.includes(canonicalRoot + 'tutorials/first-breg.md'));
+  for (const url of links) {
+    const guide = url.slice(canonicalRoot.length);
+    assert('local task guide ' + url, url.startsWith(canonicalRoot) && await exists(guide));
+  }
+  const tutorial = 'tutorials/first-breg.md';
+  if (await exists(tutorial)) {
+    for (const file of [tutorial, 'llms-full.txt', 'llms-small.txt']) {
+      const text = corpusContents.get(file) ?? await readDist(file);
+      assert(file + ' names the selected version and tutorial source',
+        text.includes('Registry Stack ' + docset.label) &&
+        text.includes('[Read this page in HTML](' + canonicalRoot + 'tutorials/first-breg/)'));
+      if (file !== 'llms-small.txt') {
+        assert(file + ' resolves the next tutorial from its HTML directory',
+          text.includes('](' + canonicalRoot + 'tutorials/change-a-registry-with-an-action/)'));
+      }
+    }
+  }
+  // The glossary preserves legacy fragment IDs on empty, href-less anchors.
+  // Exporting them as links inserts []()[]() before the term in both files.
+  for (const file of ['llms-full.txt', 'llms-small.txt']) {
+    const body = corpusContents.get(file);
+    assert(file + ' keeps the glossary term without empty links',
+      body.includes('Action Plan') && !body.includes('[]()[]()Action Plan'));
+  }
+  const quickstart = await readDist('tutorials/query-breg-client.md');
+  assert('reader gets prerequisites and language examples without raw MDX',
+    quickstart.includes('Running contacts project') && !/<(?:QuickstartMeta|TabItem)\b/.test(quickstart)
+    && !quickstart.includes('RustLinux'));
+  const configuration = 'reference/breg-configuration.md';
+  if (await exists(configuration)) {
+    const text = await readDist(configuration);
+    assert('the configuration guide includes its field table', text.includes('| Key path | Type |')
+      && !text.includes('<ConfigurationReference'));
+  }
 }
 
 // ---- 4. Starlight drafts do not leak into machine-readable outputs ----

@@ -26,12 +26,14 @@ export async function getStaticPaths(): Promise<GetStaticPathsResult> {
 
 export async function GET({ props }: { props: { entry: Awaited<ReturnType<typeof getCollection<'docs'>>>[number] } }) {
   const { entry } = props;
+  const docset = selectedDocset(docsetsManifest, process.env);
   const body = buildPageMarkdown(
     entry.data.title,
     entry.data.description,
     // Drop the <DocsetProduct> regions the rendered page omits for this docset.
-    resolveDocsetProductRegions(entry.body ?? '', selectedDocset(docsetsManifest, process.env)),
+    resolveDocsetProductRegions(entry.body ?? '', docset),
     import.meta.env.BASE_URL,
+    { entryId: entry.id, label: docset.label },
   );
   return new Response(body, {
     headers: { 'content-type': 'text/markdown; charset=utf-8' },

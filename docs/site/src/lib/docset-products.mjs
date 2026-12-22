@@ -92,7 +92,7 @@ export const PRODUCT_CLI_BINARIES = Object.freeze({
  * The docset this build publishes: DOCS_DOCSET, else the manifest's current
  * docset. Mirrors resolveDocsetBuildContext in astro.config.mjs.
  *
- * @param {{ current: string, docsets: Array<{ id: string, products?: Record<string, unknown> }> }} manifest
+ * @param {{ current: string, docsets: Array<{ id: string, label: string, products?: Record<string, unknown> }> }} manifest
  * @param {Record<string, string | undefined>} env
  */
 export function selectedDocset(manifest, env = process.env) {
