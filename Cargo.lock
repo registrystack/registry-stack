@@ -6271,6 +6271,7 @@ dependencies = [
  "registry-platform-canonical-json",
  "registry-platform-config",
  "registry-platform-oidc",
+ "registry-platform-predicate",
  "registry-platform-provision",
  "registry-platform-yaml",
  "registry-rstack-dev",

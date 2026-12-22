@@ -12,8 +12,9 @@ use registry_casework_core::{
     typed, ContentDigest, PolicySelection, ReviewContextContract, ReviewOutcomePolicy,
     ReviewStagePolicy,
 };
+use registry_platform_predicate::PredicateExpr;
 use registry_platform_yaml::{Diagnostic, LocalId, Reader};
-use serde::{Deserialize, Serialize};
+use serde::{de::IgnoredAny, Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -131,6 +132,9 @@ pub(crate) enum ProviderAddFailure {
     ReviewContextBounds {
         action_id: String,
     },
+    UnsupportedGuard {
+        action_id: String,
+    },
     PolicyBindingMismatch {
         action_id: String,
     },
@@ -200,6 +204,12 @@ impl ProviderAddFailure {
                 format!("actions/{action_id}/execution/proposal/reviewContext"),
                 "the default review context exceeds BReg's 64-field context or changes-projection limit",
                 "Author a minimized reviewContext with at most 64 context fields and at most 64 selected fields in each changes projection, then run provider add again. No fields are silently omitted.",
+            ),
+            Self::UnsupportedGuard { action_id } => (
+                "casework.provider-add.unsupported-guard",
+                format!("actions/{action_id}/commitGuards"),
+                "this Action has a guard that caseworkctl cannot read, so the inputs a reviewer must see are unknown",
+                "Use bregctl and caseworkctl from the same Registry Stack release, then run provider add again. No input is silently omitted.",
             ),
             Self::PolicyBindingMismatch { action_id } => (
                 "casework.provider-add.policy-binding-mismatch",
@@ -606,7 +616,27 @@ fn strings(value: &Value) -> BTreeSet<String> {
         .collect()
 }
 
-fn used_inputs(action: &Value) -> Vec<String> {
+/// One guard of `bregctl explain actions`. A member this release does not know
+/// could carry an input, so it refuses the report instead of being skipped.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct ExplainedGuard {
+    input: String,
+    #[serde(default)]
+    when: Option<PredicateExpr>,
+    #[serde(default, rename = "reason")]
+    _reason: IgnoredAny,
+    #[serde(default, rename = "label")]
+    _label: IgnoredAny,
+    #[serde(default, rename = "recordType")]
+    _record_type: IgnoredAny,
+    #[serde(default, rename = "revisionUnchanged")]
+    _revision_unchanged: IgnoredAny,
+    #[serde(default, rename = "fieldTypes")]
+    _field_types: IgnoredAny,
+}
+
+fn used_inputs(action: &Value) -> Result<Vec<String>> {
     let known = action["inputs"]
         .as_array()
         .into_iter()
@@ -636,13 +666,17 @@ fn used_inputs(action: &Value) -> Vec<String> {
         }
     }
     for guard in action["commitGuards"].as_array().into_iter().flatten() {
-        for member in ["input", "equalsInput"] {
-            if let Some(input) = guard[member].as_str() {
-                found.insert(input.to_owned());
+        let guard = ExplainedGuard::deserialize(guard).map_err(|_| {
+            ProviderAddFailure::UnsupportedGuard {
+                action_id: action["id"].as_str().unwrap_or_default().to_owned(),
             }
+        })?;
+        found.insert(guard.input);
+        if let Some(when) = &guard.when {
+            found.extend(when.inputs());
         }
     }
-    found.intersection(&known).cloned().collect()
+    Ok(found.intersection(&known).cloned().collect())
 }
 
 fn write_shapes(action: &Value) -> Vec<WriteShape> {
@@ -977,10 +1011,13 @@ fn service_profile_is_status_only(
         })
 }
 
-fn proposed_context(action: &Value, writes: &[WriteShape]) -> (Value, Vec<String>, Value) {
+fn proposed_context(
+    action: &Value,
+    writes: &[WriteShape],
+) -> Result<(Value, Vec<String>, Value)> {
     let mut fields = Map::new();
     let mut used_names = BTreeSet::new();
-    for input in used_inputs(action) {
+    for input in used_inputs(action)? {
         let preferred = action["inputs"]
             .as_array()
             .into_iter()
@@ -1028,7 +1065,7 @@ fn proposed_context(action: &Value, writes: &[WriteShape]) -> (Value, Vec<String
         );
     }
     let names = fields.keys().cloned().collect();
-    (Value::Object(fields), names, input_only)
+    Ok((Value::Object(fields), names, input_only))
 }
 
 fn ensure_default_context_supported(
@@ -1160,7 +1197,7 @@ fn plan(
     if existing_context.is_none() {
         ensure_default_context_supported(action_id, actions, &writes)?;
     }
-    let (context, proposed_fields, _) = proposed_context(action, &writes);
+    let (context, proposed_fields, _) = proposed_context(action, &writes)?;
     if existing_context.is_none()
         && (proposed_fields.len() > 64
             || context
@@ -2321,7 +2358,10 @@ exit 1
             {"id":"guard-target"}, {"id":"unused-literal"}
         ]);
         let guards = json!([
-            {"input":"guard-target", "equalsInput":"expected"},
+            {"input":"guard-target", "when":{"allOf":[
+                {"field":"status", "equals":"unused-literal"},
+                {"not":{"field":"name", "equals":{"input":"expected"}}}
+            ]}},
             {"input":"unknown"}
         ]);
         let fixed = json!({
@@ -2336,7 +2376,7 @@ exit 1
             }]}
         });
         assert_eq!(
-            used_inputs(&fixed),
+            used_inputs(&fixed).unwrap(),
             ["expected", "guard-target", "replacement", "target"]
         );
         let scripted = json!({
@@ -2348,7 +2388,10 @@ exit 1
                 "display":{"input":"unused-literal"}
             }}
         });
-        assert_eq!(used_inputs(&scripted), used_inputs(&fixed));
+        assert_eq!(
+            used_inputs(&scripted).unwrap(),
+            used_inputs(&fixed).unwrap()
+        );
         let writes = write_shapes(&scripted);
         assert_eq!(writes.len(), 1);
         assert_eq!(writes[0].record_type, "facility");
@@ -2356,6 +2399,64 @@ exit 1
         assert_eq!(
             writes[0].fields,
             BTreeSet::from(["address-line".to_owned()])
+        );
+    }
+
+    /// Every operator and nesting, and the compiler's own report.
+    #[test]
+    fn used_inputs_reads_every_guard_or_refuses_the_action() {
+        let action = |guard: Value| {
+            json!({
+                "id":"correct-address",
+                "inputs":[{"id":"target"}, {"id":"expected"}, {"id":"unused"}],
+                "commitGuards":[guard],
+                "plan":{"type":"scripted","actionPlan":{"boundInputs":[]}}
+            })
+        };
+        let compared = ["equals", "atLeast", "atMost", "lessThan", "greaterThan"]
+            .map(|operator| json!({"field":"status", operator:{"input":"expected"}}));
+        for leaf in &compared {
+            for when in [
+                leaf.clone(),
+                json!({"not":leaf}),
+                json!({"anyOf":[{"field":"name","isNull":true}, {"allOf":[
+                    {"field":"name","in":["a","b"]}, {"not":leaf}
+                ]}]}),
+            ] {
+                assert_eq!(
+                    used_inputs(&action(json!({"input":"target","when":when}))).unwrap(),
+                    ["expected", "target"],
+                    "{when}"
+                );
+            }
+        }
+        for unknown in [
+            json!({"input":"target","equalsInput":"expected"}),
+            json!({"input":"target","when":{"field":"status","resembles":{"input":"expected"}}}),
+            json!({"when":{"field":"status","equals":{"input":"expected"}}}),
+        ] {
+            let error = used_inputs(&action(unknown.clone())).unwrap_err();
+            let failure = error.downcast_ref::<ProviderAddFailure>().unwrap();
+            let (code, path, ..) = failure.diagnostic();
+            assert_eq!(code, "casework.provider-add.unsupported-guard", "{unknown}");
+            assert_eq!(path, "actions/correct-address/commitGuards", "{unknown}");
+        }
+
+        let (_, actions, _) = facility_explanations();
+        let mut compared_inputs = 0;
+        for action in actions["actions"].as_array().unwrap() {
+            let used = used_inputs(action).unwrap();
+            for guard in action["commitGuards"].as_array().into_iter().flatten() {
+                let guard = ExplainedGuard::deserialize(guard).unwrap();
+                for input in guard.when.iter().flat_map(PredicateExpr::inputs) {
+                    compared_inputs += 1;
+                    assert!(used.contains(&input), "{input}: {used:?}");
+                }
+            }
+        }
+        assert!(
+            compared_inputs > 0,
+            "the compiler report has a guard that compares with an input"
         );
     }
 
@@ -2488,8 +2589,8 @@ exit 1
             },
         ];
 
-        let (context, names, input_only) = proposed_context(&action, &writes);
-        let repeated = proposed_context(&action, &writes);
+        let (context, names, input_only) = proposed_context(&action, &writes).unwrap();
+        let repeated = proposed_context(&action, &writes).unwrap();
         assert_eq!(
             (context.clone(), names.clone(), input_only.clone()),
             repeated
