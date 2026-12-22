@@ -2282,16 +2282,13 @@ async fn activate_inner(
     };
     if let (ApplyMode::Check, Some(current)) = (mode, current) {
         let checked = async {
-            refuse_open_work_and_field_rules(
+            refuse_open_work_and_stored_records(
                 &mut connection,
                 request,
                 current,
                 successor_history.and_then(|(baseline, _)| baseline),
             )
             .await?;
-            if reviewed_plan.is_none() {
-                plan_hierarchy_fills(&mut connection, request).await?;
-            }
             connection
                 .rehearse_successor_package(
                     current,
@@ -2350,7 +2347,7 @@ async fn activate_inner(
     // edited stays carried, and Apply refuses it: it writes at the target
     // revision Submit froze.
     if let Some(current) = current.filter(|_| !role_change) {
-        match refuse_open_work_and_field_rules(
+        match refuse_open_work_and_stored_records(
             &mut connection,
             request,
             current,
@@ -2636,7 +2633,7 @@ fn runs_reviewed_steps(package: &VerifiedPackage) -> bool {
 
 /// Refuse the open Proposals and existing records activation cannot carry, and
 /// count what it does to the Proposals it lets through.
-async fn refuse_open_work_and_field_rules(
+async fn refuse_open_work_and_stored_records(
     connection: &mut VerifiedPackageApplyConnection,
     request: &ApplyVerifiedPackageRequest<'_>,
     current: &ExpectedRegistryIdentity,
@@ -2656,6 +2653,7 @@ async fn refuse_open_work_and_field_rules(
         if !violations.is_empty() {
             return Err(MigrationError::FieldRuleViolations(violations));
         }
+        plan_hierarchy_fills(connection, request).await?;
     }
     Ok(open_proposals)
 }
