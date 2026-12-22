@@ -216,8 +216,8 @@ Then use the v0.61.0 tools for each service you run.
    Select a `table` for dimension filters and CSV.
 3. Run `bregctl diff PROJECT --package BASELINE` against the active package directory.
    [Resolve each migration decision](../../breg-changes/#write-a-reviewed-migration-descriptor) in `openWork`, even with no open Proposals.
-   Choose `continue` for eligible submissions or `resubmit` to require another submission.
-   Apply or cancel every Proposal submitted under v0.60.x before the upgrade, and confirm with `GET /v1/proposals` that none is left in `submitted`.
+   Where an Action needs a statement, use `openWork: resubmit`.
+   Plan to apply or cancel every Proposal submitted under v0.60.x before the upgrade. You [check that none is left](#stop-services-and-activate-the-successor) after you pause callers.
    BReg v0.61.0 cannot apply one that is left, whatever `openWork` says. Apply answers `410 proposal.evaluation-contract-retired`, and its owner can only read or cancel it.
    Finish or cancel work on Actions leaving Proposal mode or being removed, and drafts that reference a removed Record type.
    Settle reviews that need the old context. A v0.60.x submission has no stored context revision.
@@ -226,12 +226,25 @@ Then use the v0.61.0 tools for each service you run.
    [Test on a disposable database](../../breg-changes/#test-and-package-the-successor).
    Package with that receipt and the same `--baseline-package`.
    Only pass `--reviewed-migrations` to `test` and `package` if you have a reviewed migration. Use the same directory for both.
-   Time the `index-added` changes on the restored copy. Activation stops reads and writes across the registry.
+   Time the `index-added` changes on the restored copy. This activation builds every added index while it stops reads and writes across the registry.
+   BReg v0.61.0 can build indexes before activation, but only in a database that already ran a v0.61.0 activation. `bregctl plan` lists each index as `in activation` for this upgrade.
    Raise `operationalTimeouts.migrationStatementMilliseconds` above the longest statement if 60 seconds is too short.
 
 ### Stop services and activate the successor
 
-[Pause callers, drain services and refresh backups](#upgrade-in-this-order).
+[Pause callers and drain services](#upgrade-in-this-order).
+While BReg v0.60.x still runs, check that no submitted Proposal is left. Use the v0.60.x `bregctl` and the active runtime file:
+
+```sh
+bregctl --format json proposal-retention list --limit 100 --runtime-config /etc/breg/runtime.yaml
+```
+
+Look for entries with `"current": true` and `"proposalState": "submitted"`.
+If `nextCursor` is not null, repeat the command with `--after-cursor` and that value until it is.
+Apply or cancel each Proposal you find, then run the check again.
+Do not rely on `GET /v1/proposals`, which shows only what its caller may read, or on `bregctl plan`, which leaves out Actions the upgrade does not change.
+Refresh your backups when none is left.
+
 Stop the old Session process. The first v0.61.0 start signs everyone out and ends pending sign-ins.
 If you run BReg, activate it before starting its callers.
 Upgrade the Adapter job host and other BReg clients to v0.61.0 before you resume them.
@@ -249,7 +262,7 @@ If a client or test expects 400 `request.invalid` when a direct write needs a Pr
 
 1. Keep the BReg runtime file on the original package through [plan and apply](../../breg-changes/#activate-the-successor).
    Pass the successor **package digest** from `bregctl package` as `--expected-digest` to both commands.
-   Look for **Open submitted Proposals by Action** in `bregctl plan`. The command omits this section when nothing is affected.
+   Look for **Open submitted Proposals by Action** in `bregctl plan`. The command omits this section when nothing is affected, even if submitted Proposals remain on an unchanged Action.
    Only `bregctl apply` checks live targets, so it can find more blocks.
 2. Switch the package path and digest, run `bregctl verify --runtime-config FILE` and restart BReg.
    Confirm the active digest with `bregctl status --runtime-config FILE` and read a retained Record.
@@ -265,6 +278,9 @@ If a client or test expects 400 `request.invalid` when a direct write needs a Pr
     crates/registry-breg/src/api/{acting_for,proposals}.rs, crates/registry-breg/src/compiler.rs, boundary_field_sets,
     crates/registry-breg/src/{compiler,postgres,api}/statistics.rs, crates/registry-bregctl/src/lib.rs, push_open_proposals,
     crates/registry-breg/src/migration_plan/open_work.rs, crates/registry-breg/src/{open_work_report,proposal_retention}.rs,
+    crates/registry-breg/src/proposal_retention.rs, ProposalRetentionListItem,
+    crates/registry-breg/src/proposal_workflow.rs, evaluable,
+    crates/registry-breg/src/postgres/prepared_indexes.rs, classify_successor_indexes,
     crates/registry-breg/src/proposal_retention/carry.rs, crates/registry-bregctl/src/apply_lifecycle.rs,
     crates/registry-review-protocol/src/lib.rs, ReviewCreateRequest, deny_unknown_fields,
     crates/registry-breg/src/review_store.rs, terminal_submission_problem_status,

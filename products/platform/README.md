@@ -45,6 +45,7 @@ binary from v0.51.0 and its image from v0.52.0, as `SESSION_FIRST_RELEASE` and
 | [`registry-platform-oidc`](../../crates/registry-platform-oidc/README.md) | OIDC discovery, JWKS caching, and JWT verifier configuration shared by registry services. |
 | [`registry-platform-postgres`](../../crates/registry-platform-postgres/README.md) | The `tokio-postgres` configuration that dials only the database addresses the shared transport check accepted. |
 | [`registry-platform-posture`](../../crates/registry-platform-posture/README.md) | The declared posture (development or production), the `REGISTRY_STACK_POSTURE` variable and `--posture` flag rules, and the refusals before any file is read; `std` only. |
+| [`registry-platform-predicate`](../../crates/registry-platform-predicate/README.md) | Product-neutral predicate language: syntax tree, strict YAML reader, `$filter` parser, site-profile type checker, Rust evaluator, and `explain` wording. |
 | [`registry-platform-ratelimit`](../../crates/registry-platform-ratelimit/README.md) | Bounded in-memory keyed rate limiting: a token bucket and a fixed window counter over opaque caller keys. |
 | [`registry-platform-resilience`](../../crates/registry-platform-resilience/README.md) | Bounded in-process resilience: the retry delay computation and a process-local circuit breaker state machine. |
 | [`registry-platform-sdjwt`](../../crates/registry-platform-sdjwt/README.md) | SD-JWT VC issuance, RFC 9901 presentation handling, and key-binding validation helpers. |
