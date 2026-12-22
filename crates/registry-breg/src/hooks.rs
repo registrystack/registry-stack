@@ -45,9 +45,10 @@ use crate::runtime_config::load_runtime_config;
 use crate::startup::{HookStateTransitionCode, OperationalEvent};
 
 pub use registry_platform_hooks::delivery::{
-    DeliveryError as HookDeliveryError, DeliveryFailureReason as HookDeliveryFailureReason,
-    DeliveryOutcome as HookWorkOutcome, DeliveryStatus as HookDeliveryStatus,
-    DeliveryStatusKind as HookDeliveryStatusKind, RetainedBindingError as HookRetainedBindingError,
+    BlockedDeliveries as HookBlockedDeliveries, DeliveryError as HookDeliveryError,
+    DeliveryFailureReason as HookDeliveryFailureReason, DeliveryOutcome as HookWorkOutcome,
+    DeliveryStatus as HookDeliveryStatus, DeliveryStatusKind as HookDeliveryStatusKind,
+    RetainedBindingError as HookRetainedBindingError,
     MAX_DELIVERY_STATUS_RESULTS as MAX_HOOK_STATUS_RESULTS,
 };
 
@@ -1128,10 +1129,35 @@ impl HookDeliveryService {
         Ok(rows.iter().map(|row| row.get(0)).collect())
     }
 
-    /// Refuse startup or operator use if retained work cannot use its exact
-    /// captured destination under the active deployment bindings.
-    pub async fn verify_retained_bindings(&self) -> Result<(), HookRetainedBindingError> {
-        self.delivery.verify_retained_bindings().await
+    /// The retained `url` deliveries this deployment holds because it does
+    /// not have their recipient. They stay pending and are sent nowhere, so
+    /// they stop nothing else.
+    ///
+    /// # Errors
+    ///
+    /// [`HookRetainedBindingError::Mismatch`] counts retained local work no
+    /// deployed program matches. The worker would dead-letter it, so startup
+    /// refuses instead.
+    pub async fn verify_retained_bindings(
+        &self,
+    ) -> Result<Vec<HookBlockedDeliveries>, HookRetainedBindingError> {
+        let (local, held): (Vec<_>, Vec<_>) = self
+            .delivery
+            .blocked_deliveries()
+            .await?
+            .into_iter()
+            .partition(|blocked| {
+                blocked.reason != HookDeliveryFailureReason::DestinationBindingRefused
+            });
+        if local.is_empty() {
+            return Ok(held);
+        }
+        Err(HookRetainedBindingError::Mismatch {
+            retained_deliveries: local
+                .iter()
+                .map(|blocked| blocked.unfinished.saturating_add(blocked.dead_lettered))
+                .fold(0, u64::saturating_add),
+        })
     }
 
     /// Return bounded, value-free pending and terminal operator metadata.

@@ -264,6 +264,9 @@ Operational checks before and after `apply`:
   local hook program that still has unfinished deliveries:
   [settle local hooks](../breg-webhooks/#settle-local-hooks-before-go-live) and re-plan (no
   migration reconciliation needed).
+- `apply.hooks.retained-bindings` names a `destinations.hooks` entry that unfinished deliveries
+  still wait for. Restore it until they drain, or
+  [discard them](../breg-webhooks/#inspect-and-recover-deliveries).
 - Open ingestion runs and import authorities continue unless the package changes a rule of the
   Record type or of the profile they were opened under. Otherwise activation blocks the run and
   supersedes the authority: open an authority and import the remaining lines in a new run.

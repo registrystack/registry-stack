@@ -14,7 +14,9 @@ use registry_platform_config::{ProtectedSecret, SecretError, SecretReference, Se
 use registry_platform_crypto::delivery_signature::{
     distinct_delivery_keys, DeliveryKey, DeliveryKeyError, DeliveryKeys,
 };
-use registry_platform_hooks::delivery::{UrlDestination, UrlDestinationParts};
+use registry_platform_hooks::delivery::{
+    CapturedBinding, HookDestination, SharedUrlDestination, UrlDestination, UrlDestinationParts,
+};
 use registry_platform_httputil::destination::{
     DestinationDnsFamily, DestinationProfile, DestinationTlsMaterial, EventDestinationPolicy,
     EventDestinationRequestTemplate, MAX_DESTINATION_ORIGIN_URL_BYTES,
@@ -176,26 +178,29 @@ pub struct ActivatedEventDestinationRegistry {
 
 /// Value-free destination identity supplied to package activation.
 ///
-/// This inventory deliberately contains no URL, path, TLS material, or secret
-/// reference. It is sufficient only to prove that retained non-terminal work
-/// can still use the exact destination binding under which it was captured.
+/// This inventory deliberately exposes no URL, path, TLS material, or secret
+/// reference. It only answers whether an activated destination is the
+/// recipient a retained delivery was captured for.
 #[derive(Clone, Default)]
 pub struct EventDestinationCompatibilityInventory {
-    binding_digests: BTreeMap<String, String>,
+    destinations: BTreeMap<String, SharedUrlDestination>,
 }
 
 impl EventDestinationCompatibilityInventory {
     #[must_use]
     pub fn binding_digest(&self, logical_destination_id: &str) -> Option<&str> {
-        self.binding_digests
+        self.destinations
             .get(logical_destination_id)
-            .map(String::as_str)
+            .map(HookDestination::binding_digest)
     }
 
-    pub(crate) fn binding_digests(&self) -> impl Iterator<Item = (&str, &str)> {
-        self.binding_digests
-            .iter()
-            .map(|(logical_id, digest)| (logical_id.as_str(), digest.as_str()))
+    /// Whether the delivery worker would send a delivery captured under this
+    /// binding to the destination it names.
+    pub(crate) fn accepts(&self, captured: &CapturedBinding<'_>) -> bool {
+        captured
+            .logical_destination_id
+            .and_then(|logical_id| self.destinations.get(logical_id))
+            .is_some_and(|destination| destination.accepts(captured))
     }
 }
 
@@ -203,7 +208,7 @@ impl fmt::Debug for EventDestinationCompatibilityInventory {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("EventDestinationCompatibilityInventory")
-            .field("binding_count", &self.binding_digests.len())
+            .field("binding_count", &self.destinations.len())
             .finish()
     }
 }
@@ -349,11 +354,14 @@ impl ActivatedEventDestinationRegistry {
     #[must_use]
     pub fn compatibility_inventory(&self) -> EventDestinationCompatibilityInventory {
         EventDestinationCompatibilityInventory {
-            binding_digests: self
+            destinations: self
                 .bindings
                 .iter()
                 .map(|(logical_id, destination)| {
-                    (logical_id.clone(), destination.binding_digest().to_owned())
+                    (
+                        logical_id.clone(),
+                        SharedUrlDestination(Arc::clone(destination)),
+                    )
                 })
                 .collect(),
         }
@@ -516,8 +524,9 @@ impl EventDestinationConfig {
 
         let maximum_payload_bytes = usize::try_from(maximum_payload_bytes)
             .map_err(|_| EventDestinationActivationError::InvalidBinding)?;
+        let destination = self.digest_value(logical_id);
         UrlDestination::new(UrlDestinationParts {
-            binding_digest: self.binding_digest(logical_id)?,
+            binding_digest: destination_binding_digest(&destination)?,
             request_target: self.path.clone(),
             policy,
             maximum_payload_bytes,
@@ -526,6 +535,15 @@ impl EventDestinationConfig {
                 self.delivery_ceilings.attempt_timeout_milliseconds,
             )),
             maximum_attempts: self.delivery_ceilings.maximum_attempts,
+        })
+        // The recipient of a retained delivery is every other member of this
+        // binding, so a changed timeout or attempt count keeps it.
+        .and_then(|activated| {
+            activated.with_digest_for_budget(move |timeout_ms, attempts| {
+                let mut destination = destination.clone();
+                destination["deliveryCeilings"] = delivery_ceilings_value(timeout_ms, attempts);
+                destination_binding_digest(&destination).ok()
+            })
         })
         .map_err(|_| EventDestinationActivationError::InvalidBinding)
     }
@@ -547,19 +565,26 @@ impl EventDestinationConfig {
             "hmacSha256KeyRef": self.hmac_sha256_key_ref.as_str(),
             "classificationCeiling": self.classification_ceiling,
             "tls": tls,
-            "deliveryCeilings": {
-                "attemptTimeoutMilliseconds": self.delivery_ceilings.attempt_timeout_milliseconds,
-                "maximumAttempts": self.delivery_ceilings.maximum_attempts,
-            },
+            "deliveryCeilings": delivery_ceilings_value(
+                self.delivery_ceilings.attempt_timeout_milliseconds,
+                self.delivery_ceilings.maximum_attempts,
+            ),
         })
     }
+}
 
-    fn binding_digest(&self, logical_id: &str) -> Result<String> {
-        canonical_binding_digest(&json!({
-            "schemaVersion": DESTINATION_BINDING_SCHEMA_VERSION,
-            "destination": self.digest_value(logical_id),
-        }))
-    }
+fn delivery_ceilings_value(attempt_timeout_milliseconds: u32, maximum_attempts: u8) -> Value {
+    json!({
+        "attemptTimeoutMilliseconds": attempt_timeout_milliseconds,
+        "maximumAttempts": maximum_attempts,
+    })
+}
+
+fn destination_binding_digest(destination: &Value) -> Result<String> {
+    canonical_binding_digest(&json!({
+        "schemaVersion": DESTINATION_BINDING_SCHEMA_VERSION,
+        "destination": destination,
+    }))
 }
 
 #[derive(Clone)]
