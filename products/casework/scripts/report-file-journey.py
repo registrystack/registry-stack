@@ -81,13 +81,18 @@ def eventually(what: str, check, seconds: int = 60):
     raise SystemExit(f"{what} did not happen within {seconds} seconds")
 
 
+def private_file(path: Path, content: str) -> None:
+    """Create a file that only this user can read, from its first byte on."""
+    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as file:
+        file.write(content)
+
+
 class Key:
     """One ES256 key, signed with through openssl so the script needs no package."""
 
     def __init__(self, path: Path, kid: str) -> None:
         self.path, self.kid = path, kid
-        run("openssl", "ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", path)
-        path.chmod(0o600)
+        private_file(path, run("openssl", "ecparam", "-name", "prime256v1", "-genkey", "-noout"))
         der = subprocess.run(
             ["openssl", "ec", "-in", path, "-outform", "DER"], check=True, capture_output=True
         ).stdout
@@ -265,24 +270,22 @@ class Journey:
     def secret(self, product: str, name: str, value: str) -> None:
         directory = self.work / product / "secrets"
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-        path = directory / name
-        path.write_text(value)
-        path.chmod(0o600)
+        private_file(directory / name, value)
 
     def infrastructure(self) -> None:
         self.admin_password = secrets.token_hex(16)
         environment = self.work / "postgres.env"
-        environment.write_text(f"POSTGRES_PASSWORD={self.admin_password}\n")
-        environment.chmod(0o600)
+        private_file(environment, f"POSTGRES_PASSWORD={self.admin_password}\n")
         self.postgres = self.container("postgres", "--publish", "127.0.0.1::5432", "--env-file", environment, POSTGRES)
         access, secret = "journey-access", secrets.token_hex(16)
         self.secret("documents", "s3-access-key-id", access)
         self.secret("documents", "s3-secret-access-key", secret)
-        # The image reads its credentials as its own user.
+        # The image reads its credentials as its own user, so this one file is
+        # readable to all. The work directory around it is this user's alone.
         config = self.work / "object-store"
         config.mkdir()
         config.chmod(0o755)
-        (config / "s3.json").write_text(json.dumps({"identities": [{
+        private_file(config / "s3.json", json.dumps({"identities": [{
             "name": "journey", "credentials": [{"accessKey": access, "secretKey": secret}],
             "actions": ["Admin", "Read", "Write", "List", "Tagging"],
         }]}))
@@ -304,8 +307,7 @@ class Journey:
         eventually("PostgreSQL readiness", postgres_ready)
         eventually("object storage readiness", objects_ready)
         curl = self.work / "curl.config"
-        curl.write_text(f'user = "{access}:{secret}"\n')
-        curl.chmod(0o600)
+        private_file(curl, f'user = "{access}:{secret}"\n')
         run("curl", "--fail", "--silent", "--show-error", "--config", curl,
             "--aws-sigv4", "aws:amz:us-east-1:s3", "-X", "PUT", f"{self.objects}/reports")
 
@@ -579,6 +581,7 @@ def main() -> int:
             raise SystemExit(f"{command} is required")
     os.umask(0o077)
     binaries = programs()
+    # Python creates this directory with mode 0700.
     with tempfile.TemporaryDirectory(prefix="casework-report-file-") as directory:
         journey = Journey(Path(directory).resolve())
         try:
