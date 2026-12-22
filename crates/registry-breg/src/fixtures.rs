@@ -3486,7 +3486,7 @@ fn externalize_expectation(
 
 /// Every status and problem code a refusal may expect, for the refusal that
 /// lists them.
-const REFUSAL_PAIRS: [(u16, &str); 18] = [
+const REFUSAL_PAIRS: [(u16, &str); 19] = [
     (400, "access-profile.ambiguous"),
     (400, "query.invalid"),
     (400, "request.invalid"),
@@ -3496,6 +3496,7 @@ const REFUSAL_PAIRS: [(u16, &str); 18] = [
     (404, "resource.not-found"),
     (409, "idempotency.key-reused"),
     (409, "mutation.conflict"),
+    (409, "mutation.proposal-required"),
     (412, "action.guard-failed"),
     (412, "precondition.failed"),
     (415, "unsupported.media-type"),
