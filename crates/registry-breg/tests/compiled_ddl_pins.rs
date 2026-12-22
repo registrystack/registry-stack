@@ -245,8 +245,8 @@ const FIXTURES: &[Fixture] = &[
         module: Some(include_bytes!(
             "../../../products/breg/fixtures/asset-registration-actions/modules/asset-registration-actions-core/module.yaml"
         )),
-        ddl_sha256: "1686684e16ddb9356d96eb1c423198c12b86a62a7aad2a77aeca52c87721f777",
-        revision: "sha256:acc49d758318b5bd7d1fb19b523c44211b6a7688463b6e33a7427ea540fae74b",
+        ddl_sha256: "27e14fd494f04f3be67087657d73ffce484e198f8ad326947e6e62a3373dff7a",
+        revision: "sha256:b4b3f870c430a8ef6c1732eb2c5e77418af4d3b210fcb35ea34842c790a1bad6",
     },
     Fixture {
         name: "facility-registry-actions",
@@ -256,8 +256,8 @@ const FIXTURES: &[Fixture] = &[
         module: Some(include_bytes!(
             "../../../products/breg/fixtures/facility-registry-actions/modules/facility-registry-actions-core/module.yaml"
         )),
-        ddl_sha256: "325e8b07faa4c68a0e843dcc250517c5bf0b54c0b3108e544211bb3bba79329a",
-        revision: "sha256:d0b0e5c7f183c300feaa7832caa3faf7e895b966d033911b231be98d9d16a6f7",
+        ddl_sha256: "5b0b804d39c17b6812179ff177ddba5b31bcfecfbcabb49deb983e334e6306cd",
+        revision: "sha256:96d0814a05e163ef09ed836b7a72671464e8ca3b94692b4eb21246850ef16593",
     },
     Fixture {
         name: "household-contact-actions",
@@ -267,8 +267,8 @@ const FIXTURES: &[Fixture] = &[
         module: Some(include_bytes!(
             "../../../products/breg/fixtures/household-contact-actions/modules/household-contact-actions-core/module.yaml"
         )),
-        ddl_sha256: "b26399ef0490f27519a5779d4f0be202474978cd0d041fb53b73992498e8822d",
-        revision: "sha256:997cea653a26aa580a75ee8aaead8120c3da6ed41b09c858dc4036cd676bde91",
+        ddl_sha256: "86c5f334c1235a8ec4223e5e892a3f075f324975374e9ae171db5ede37fa74d7",
+        revision: "sha256:0433c29c3081884e5bf3800d9dc51ca751b38a7f5143efd79fe98a1af76aaa57",
     },
 ];
 
