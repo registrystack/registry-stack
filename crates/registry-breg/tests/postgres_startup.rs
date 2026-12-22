@@ -3112,7 +3112,7 @@ async fn assert_metrics_publish_the_verified_package_and_every_queue(
     ] {
         insert_captured_delivery(database, "urn:test:metrics-source", state).await;
     }
-    for (status, blocked_reason, retired_binding, creator) in [
+    for (status, blocked_reason, earlier_package, creator) in [
         ("open", None, false, "creator-a"),
         ("open", None, false, "creator-b"),
         ("open", None, true, "creator-a"),
@@ -3136,13 +3136,13 @@ async fn assert_metrics_publish_the_verified_package_and_every_queue(
                       status, blocked_reason, next_chunk_index, committed_items,
                       committed_prefix_digest)
                  SELECT gen_random_uuid(), 'https://issuer.example.test', $1, $1,
-                        CASE WHEN $4 THEN 'sha256:retired' ELSE state.active_package_digest END,
+                        CASE WHEN $4 THEN 'sha256:earlier' ELSE state.active_package_digest END,
                         state.schema_fingerprint, 'neutral-record', 'create', 'profile',
                         'context', repeat('a', 64), 1, 1, 1, 'v1', 1, 1, $2, $3, 0, 0,
                         repeat('b', 64)
                    FROM registry_internal.registry_state AS state
                   WHERE state.singleton",
-                &[&creator, &status, &blocked_reason, &retired_binding],
+                &[&creator, &status, &blocked_reason, &earlier_package],
             )
             .await
             .expect("an import run inserts");
@@ -3154,10 +3154,10 @@ async fn assert_metrics_publish_the_verified_package_and_every_queue(
         "breg_hook_deliveries{state=\"delivered\"} 1\n",
         "breg_hook_deliveries{state=\"dead-lettered\"} 3\n",
         "breg_hook_deliveries{state=\"expired\"} 0\n",
-        "breg_ingestion_runs{state=\"open\"} 2\n",
+        "breg_ingestion_runs{state=\"open\"} 3\n",
         "breg_ingestion_runs{state=\"complete\"} 1\n",
         "breg_ingestion_runs{state=\"cancelled\"} 1\n",
-        "breg_ingestion_runs{state=\"blocked\"} 2\n",
+        "breg_ingestion_runs{state=\"blocked\"} 1\n",
     ] {
         assert!(body.contains(expected), "{expected} in:\n{body}");
     }
