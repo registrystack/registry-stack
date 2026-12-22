@@ -42,6 +42,7 @@ use registry_review_client::{
     ReviewClientConfig, ReviewCompletion, ReviewCompletionType, ReviewCreateRequest,
     ReviewRequestAccepted, ReviewResult, ReviewResultStatus,
 };
+use registry_review_protocol::ReviewResultFeedEntry;
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -138,6 +139,7 @@ enum ResultReply {
     Unknown,
     Failed,
     Approved,
+    Cancelled,
 }
 
 struct AuthorityState {
@@ -156,6 +158,8 @@ struct AuthorityState {
     cancellations: Mutex<Vec<(Uuid, String, ReviewCancelRequest)>>,
     accepted: Mutex<Option<ReviewRequestAccepted>>,
     result_id: Uuid,
+    /// The one page of the result feed a reader without a cursor gets.
+    results: Mutex<Vec<ReviewResultFeedEntry>>,
 }
 struct Authority {
     endpoint: String,
@@ -215,13 +219,14 @@ impl Authority {
             cancellations: Mutex::new(Vec::new()),
             accepted: Mutex::new(None),
             result_id: Uuid::new_v4(),
+            results: Mutex::new(Vec::new()),
         });
         let app = Router::new()
             .route("/v1/review-requests", post(create_review))
             .route("/v1/review-requests/{id}", get(lookup_progress))
             .route("/v1/review-requests/{id}/cancel", post(cancel_review))
             .route("/v1/review-requests/{id}/result", get(lookup_result))
-            .route("/v1/review-results", get(empty_feed))
+            .route("/v1/review-results", get(result_feed))
             .route("/v1/review-asks", get(asks::feed))
             .route(
                 "/v1/review-requests/{request}/asks/{ask}/answer",
@@ -436,6 +441,14 @@ async fn lookup_result(
                 ReviewResultStatus::Approved
             )),
         ),
+        ResultReply::Cancelled => response(
+            StatusCode::OK,
+            json!(result(
+                &accepted,
+                state.result_id,
+                ReviewResultStatus::Cancelled
+            )),
+        ),
     }
 }
 async fn lookup_progress(
@@ -474,11 +487,19 @@ async fn lookup_progress(
         }),
     )
 }
-async fn empty_feed(State(state): State<Arc<AuthorityState>>) -> Response {
+async fn result_feed(
+    State(state): State<Arc<AuthorityState>>,
+    axum::extract::Query(query): axum::extract::Query<BTreeMap<String, String>>,
+) -> Response {
     if state.pause_result_feed.swap(false, Ordering::SeqCst) {
         state.gates[0].pause().await;
     }
-    response(StatusCode::OK, json!({"items":[]}))
+    let items = if query.contains_key("cursor") {
+        Vec::new()
+    } else {
+        state.results.lock().unwrap().clone()
+    };
+    response(StatusCode::OK, json!({"items":items}))
 }
 fn result(
     accepted: &ReviewRequestAccepted,
