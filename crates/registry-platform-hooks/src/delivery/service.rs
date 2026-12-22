@@ -28,6 +28,7 @@ use tokio::sync::watch;
 use tokio::time::Instant;
 use uuid::Uuid;
 
+use super::binding::{blocked_deliveries_in_transaction, BlockedDeliveries, CapturedBinding};
 use super::seams::{
     DeliveryAuditDisposition, DeliveryAuditOutcome, DeliveryAuditPhase, DeliveryAuditRecord,
     DeliveryError, DeliveryOperationalEvent, DeliverySeams, DeliverySignatureFields,
@@ -211,6 +212,7 @@ impl<S: DeliverySeams> DeliveryService<S> {
                     DEAD_LETTER_REASON_UNKNOWN,
                 ),
                 backlog: super::backlog::BacklogExpiryGuard::default(),
+                blocked: super::binding::BlockedBindings::default(),
             },
             DispatchConfig {
                 table,
@@ -278,11 +280,21 @@ impl<S: DeliverySeams> DeliveryService<S> {
         maintenance: ClaimMaintenance,
     ) -> Result<DeliveryOutcome, DeliveryError> {
         self.load_dead_letter_reason_capability().await?;
-        match self
-            .dispatcher
-            .dispatch_once_with_maintenance(&HookTransport { service: self }, maintenance)
-            .await?
-        {
+        let blocked = &self.dispatcher.store().blocked;
+        let outcome = loop {
+            let known = blocked.count();
+            let outcome = self
+                .dispatcher
+                .dispatch_once_with_maintenance(&HookTransport { service: self }, maintenance)
+                .await;
+            // The claim met a binding it had not refused before and rolled
+            // back. The next claim passes over it, so each binding adds at
+            // most one round.
+            if outcome.is_ok() || blocked.count() == known {
+                break outcome?;
+            }
+        };
+        match outcome {
             DispatchOutcome::Idle => Ok(DeliveryOutcome::Idle),
             DispatchOutcome::Delivered => Ok(DeliveryOutcome::Delivered),
             DispatchOutcome::RetryScheduled => Ok(DeliveryOutcome::RetryScheduled),
@@ -328,86 +340,50 @@ impl<S: DeliverySeams> DeliveryService<S> {
         Ok(available)
     }
 
-    /// Refuse startup or operator use if retained work cannot use its exact
-    /// captured destination under the active deployment bindings.
-    pub async fn verify_retained_bindings(&self) -> Result<(), RetainedBindingError> {
+    /// Retained deliveries whose captured binding the active deployment does
+    /// not hold, with the reason each is blocked.
+    ///
+    /// The answer reports and refuses nothing. A product may start with
+    /// `destination-binding-refused` entries: the worker checks the binding
+    /// of every URL delivery before it takes a lease, whether or not the
+    /// product asked first. An entry with `handler-binding-refused` is not
+    /// held back that way, so a product that runs local handlers settles or
+    /// refuses it before it starts a worker.
+    ///
+    /// # Errors
+    ///
+    /// [`DeliveryError::Unavailable`] when the identity preflight refuses or
+    /// the retained deliveries cannot be read.
+    pub async fn blocked_deliveries(&self) -> Result<Vec<BlockedDeliveries>, DeliveryError> {
         let mut client = self.seams().connection().await?;
         let transaction = client.transaction().await?;
         self.seams().verify_transaction(&transaction).await?;
-        let rows = transaction
-            .query(
-                &self.sql(
-                    "SELECT delivery.handler_kind,
-                                 delivery.logical_destination_id,
-                                 delivery.compiled_delivery_id,
-                                 delivery.package_revision,
-                                 delivery.destination_binding_digest,
-                                 COUNT(*)
-                   FROM {schema}.registry_webhook_delivery_state AS state
-                   JOIN {schema}.registry_webhook_deliveries AS delivery
-                     ON delivery.event_id = state.event_id
-                    AND delivery.compiled_delivery_id = state.compiled_delivery_id
-                   JOIN {schema}.registry_outbox AS outbox
-                     ON outbox.event_id = delivery.event_id
-                  WHERE (
-                            state.state IN ('pending', 'leased')
-                            OR (
-                                state.state = 'dead-lettered'
-                                AND delivery.operator_replay
-                            )
-                        )
-                    AND outbox.payload IS NOT NULL
-                    AND outbox.payload_expires_at > transaction_timestamp()
-                  GROUP BY delivery.handler_kind,
-                           delivery.logical_destination_id,
-                           delivery.compiled_delivery_id,
-                           delivery.package_revision,
-                           delivery.destination_binding_digest",
-                ),
-                &[],
-            )
-            .await?;
-        let mut mismatches = 0_u64;
-        for row in rows {
-            let handler_kind = bounded_text(&row, 0, 8)
-                .ok()
-                .and_then(|kind| HookHandlerKind::from_spelling(&kind));
-            let logical_destination_id = row
-                .try_get::<_, Option<String>>(1)?
-                .filter(|id| id.len() <= 64);
-            let compiled_delivery_id = bounded_delivery_id(&row, 2)?;
-            let package_revision = bounded_text(&row, 3, 256)?;
-            let destination_binding_digest = bounded_text(&row, 4, 71)?;
-            // The binding a retained row must still use is the one it was
-            // written against: for the `url` kind that is the activated
-            // destination, and for a local kind it is the reviewed program
-            // the deployed package holds under the same digest.
-            let binding_activated = binding_is_activated(
-                self.seams(),
-                handler_kind,
-                logical_destination_id.as_deref(),
-                &compiled_delivery_id,
-                &package_revision,
-                &destination_binding_digest,
-            );
-            if !binding_activated {
-                let retained_deliveries = row
-                    .try_get::<_, i64>(5)
-                    .ok()
-                    .and_then(|count| u64::try_from(count).ok())
-                    .filter(|count| *count > 0)
-                    .ok_or(RetainedBindingError::Unavailable)?;
-                mismatches = mismatches
-                    .checked_add(retained_deliveries)
-                    .ok_or(RetainedBindingError::Unavailable)?;
-            }
-        }
+        let blocked = blocked_deliveries_in_transaction(&transaction, &self.schema, |captured| {
+            binding_is_activated(self.seams(), captured)
+        })
+        .await?;
         transaction.commit().await?;
-        if mismatches == 0 {
+        Ok(blocked)
+    }
+
+    /// Refuse startup or operator use if any retained work is in
+    /// [`Self::blocked_deliveries`].
+    pub async fn verify_retained_bindings(&self) -> Result<(), RetainedBindingError> {
+        let retained_deliveries = self
+            .blocked_deliveries()
+            .await?
+            .iter()
+            .try_fold(0_u64, |total, blocked| {
+                total
+                    .checked_add(blocked.unfinished)?
+                    .checked_add(blocked.dead_lettered)
+            })
+            .ok_or(RetainedBindingError::Unavailable)?;
+        if retained_deliveries == 0 {
             Ok(())
         } else {
             Err(RetainedBindingError::Mismatch {
-                retained_deliveries: mismatches,
+                retained_deliveries,
             })
         }
     }
@@ -439,7 +415,9 @@ impl<S: DeliverySeams> DeliveryService<S> {
                         delivery.logical_destination_id,
                         delivery.package_revision,
                         delivery.destination_binding_digest,
-                        delivery.operator_replay, state.proposal_code, state.proposal_summary
+                        delivery.operator_replay, state.proposal_code, state.proposal_summary,
+                        delivery.deployed_attempt_timeout_ms,
+                        delivery.deployed_maximum_attempts
                    FROM {{schema}}.registry_webhook_delivery_state AS state
                    JOIN {{schema}}.registry_webhook_deliveries AS delivery
                      ON delivery.event_id = state.event_id
@@ -497,12 +475,21 @@ impl<S: DeliverySeams> DeliveryService<S> {
             let destination_binding_digest = bounded_text(&row, 12, 71)?;
             let binding_active = binding_is_activated(
                 self.seams(),
-                handler_kind,
-                logical_destination_id.as_deref(),
-                &compiled_delivery_id,
-                &package_revision,
-                &destination_binding_digest,
+                &CapturedBinding {
+                    handler_kind,
+                    logical_destination_id: logical_destination_id.as_deref(),
+                    compiled_delivery_id: &compiled_delivery_id,
+                    package_revision: &package_revision,
+                    binding_digest: &destination_binding_digest,
+                    attempt_timeout_ms: row.try_get(16)?,
+                    maximum_attempts: row.try_get(17)?,
+                },
             );
+            let blocked_reason = (stored_state == "pending"
+                && payload_available
+                && !binding_active
+                && handler_kind == Some(HookHandlerKind::Url))
+            .then_some(DeliveryFailureReason::DestinationBindingRefused);
             let proposal_code = row.try_get::<_, Option<String>>(14)?;
             let proposal_summary = row.try_get::<_, Option<String>>(15)?;
             if proposal_code
@@ -533,6 +520,7 @@ impl<S: DeliverySeams> DeliveryService<S> {
                     .format(&Rfc3339)
                     .map_err(|_| DeliveryError::Unavailable)?,
                 dead_letter_reason,
+                blocked_reason,
                 binding_active,
                 discard_eligible,
                 replay_eligible,
@@ -866,12 +854,15 @@ impl<S: DeliverySeams> DeliveryService<S> {
         let Some(destination) = self.seams().destination(destination_id) else {
             return Ok(DeliveryAuditOutcome::DestinationBindingRefused.into());
         };
-        let deployed_timeout_ms = i64::try_from(destination.attempt_timeout().as_millis())
-            .map_err(|_| DeliveryError::Unavailable)?;
-        if destination.binding_digest() != material.destination_binding_digest
-            || deployed_timeout_ms != material.deployed_attempt_timeout_ms
-            || i16::from(destination.maximum_attempts()) != material.deployed_maximum_attempts
-        {
+        if !destination.accepts(&CapturedBinding {
+            handler_kind: Some(claim.handler_kind),
+            logical_destination_id: Some(destination_id),
+            compiled_delivery_id: &claim.compiled_delivery_id,
+            package_revision: &claim.package_revision,
+            binding_digest: &material.destination_binding_digest,
+            attempt_timeout_ms: material.deployed_attempt_timeout_ms,
+            maximum_attempts: material.deployed_maximum_attempts,
+        }) {
             return Ok(DeliveryAuditOutcome::DestinationBindingRefused.into());
         }
         let (event_id, timestamp) = delivery_header_values(claim)?;
@@ -1613,6 +1604,10 @@ pub struct DeliveryStatus {
     pub payload_available: bool,
     pub payload_expires_at: String,
     pub dead_letter_reason: Option<DeliveryFailureReason>,
+    /// Why a pending delivery is not being sent. A blocked delivery keeps
+    /// its attempts and continues once its captured recipient is active
+    /// again; it still expires with its payload and can be discarded.
+    pub blocked_reason: Option<DeliveryFailureReason>,
     pub binding_active: bool,
     pub discard_eligible: bool,
     /// The same captured permission, product policy, payload and binding
@@ -1933,7 +1928,10 @@ fn classify_send_error(
     }
 }
 
-fn bounded_delivery_id(row: &tokio_postgres::Row, index: usize) -> Result<String, DeliveryError> {
+pub(super) fn bounded_delivery_id(
+    row: &tokio_postgres::Row,
+    index: usize,
+) -> Result<String, DeliveryError> {
     bounded_text(row, index, 256)
 }
 
@@ -1980,7 +1978,7 @@ fn delivery_header_values(claim: &DeliveryClaim) -> Result<(String, u64), Delive
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::sync::{Arc, Mutex};
 
     use registry_platform_httputil::destination::{
@@ -2014,6 +2012,10 @@ mod tests {
             1
         }
 
+        fn accepts(&self, _captured: &CapturedBinding<'_>) -> bool {
+            false
+        }
+
         fn sign_delivery(
             &self,
             _fields: DeliverySignatureFields<'_>,
@@ -2040,7 +2042,7 @@ mod tests {
 
     /// A handler no test below resolves: the seams under test refuse every
     /// binding, so nothing ever runs.
-    struct UnusedHandler;
+    pub(in crate::delivery) struct UnusedHandler;
 
     #[async_trait::async_trait]
     impl HookHandler for UnusedHandler {
@@ -2133,11 +2135,12 @@ mod tests {
         }
     }
 
-    const STORED_EVENT_ID: &str = "4e2f6d6c-6f0a-4c2f-9c1a-2d0f7a8b6c51";
-    const STORED_SOURCE: &str = "urn:registrystack:test:instance:hooks-delivery";
-    const STORED_DATA_SCHEMA: &str = "urn:test:event-schema:permit.granted";
+    pub(in crate::delivery) const STORED_EVENT_ID: &str = "4e2f6d6c-6f0a-4c2f-9c1a-2d0f7a8b6c51";
+    pub(in crate::delivery) const STORED_SOURCE: &str =
+        "urn:registrystack:test:instance:hooks-delivery";
+    pub(in crate::delivery) const STORED_DATA_SCHEMA: &str = "urn:test:event-schema:permit.granted";
 
-    fn stored_envelope() -> HookEnvelope {
+    pub(in crate::delivery) fn stored_envelope() -> HookEnvelope {
         HookEnvelope {
             id: STORED_EVENT_ID.to_owned(),
             event_type: "permit.granted".to_owned(),
@@ -3117,7 +3120,7 @@ mod tests {
         assert_eq!(exhausted.summary, None);
     }
 
-    struct DirectClient(tokio_postgres::Client);
+    pub(in crate::delivery) struct DirectClient(pub(in crate::delivery) tokio_postgres::Client);
 
     impl std::ops::Deref for DirectClient {
         type Target = tokio_postgres::Client;
@@ -3137,7 +3140,7 @@ mod tests {
         fn close(self: Box<Self>) {}
     }
 
-    async fn connect_test_database(url: &str) -> tokio_postgres::Client {
+    pub(in crate::delivery) async fn connect_test_database(url: &str) -> tokio_postgres::Client {
         let (client, connection) = tokio_postgres::connect(url, tokio_postgres::NoTls)
             .await
             .expect("connect to the local PostgreSQL test database");
@@ -3147,7 +3150,7 @@ mod tests {
         client
     }
 
-    type RecordedAudit = (
+    pub(in crate::delivery) type RecordedAudit = (
         DeliveryAuditPhase,
         DeliveryAuditOutcome,
         DeliveryAuditDisposition,

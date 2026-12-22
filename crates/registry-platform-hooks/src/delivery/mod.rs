@@ -38,6 +38,9 @@
 
 mod audit;
 mod backlog;
+mod binding;
+#[cfg(test)]
+mod captured_binding_tests;
 mod connection;
 mod destination;
 mod identity;
@@ -49,6 +52,7 @@ mod store;
 mod url_binding;
 
 pub use audit::{hook_audit_entry, InvalidDeliveryAudit, MAX_AUDIT_COMPILED_DELIVERY_ID_BYTES};
+pub use binding::{blocked_deliveries_in_transaction, BlockedDeliveries, CapturedBinding};
 pub use connection::NoLocalHandler;
 pub use destination::{
     url_destination_address, url_destination_address_selected, SharedUrlDestination,

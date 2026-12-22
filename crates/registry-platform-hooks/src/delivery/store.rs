@@ -28,14 +28,15 @@ use registry_platform_dispatch::{
 use tokio_postgres::{Row, Transaction};
 
 use super::backlog::{BacklogExpiryGuard, PayloadHeadroom};
+use super::binding::{BlockedBindings, CapturedBinding, CLAIM_PREDICATE};
 use super::seams::{
     DeliveryAuditDisposition, DeliveryAuditOutcome, DeliveryAuditPhase, DeliveryAuditRecord,
     DeliveryError, DeliveryOperationalEvent, DeliverySeams, DeliveryTransitionCode,
     HookDestination, HookHandler, HookHandlerBinding, ProposalOutcome, ProposalReceiptRecovery,
 };
 use super::service::{
-    bounded_text, proposal_columns, validate_captured_policy, AttemptResult, DeliveryFailureReason,
-    ProposalColumns,
+    bounded_delivery_id, bounded_text, proposal_columns, validate_captured_policy, AttemptResult,
+    DeliveryFailureReason, ProposalColumns,
 };
 use crate::{delivery_schema, HookHandlerKind};
 
@@ -66,15 +67,16 @@ pub(super) const DISPATCH_SQL: DispatchSql = DispatchSql {
                   GREATEST(EXTRACT(EPOCH FROM outbox.payload_expires_at
                                               - transaction_timestamp()), 0)::bigint,
                   GREATEST(EXTRACT(EPOCH FROM outbox.payload_expires_at
-                                              - outbox.created_at), 0)::bigint",
+                                              - outbox.created_at), 0)::bigint,
+                  delivery.compiled_delivery_id,
+                  delivery.logical_destination_id,
+                  delivery.destination_binding_digest",
         joins: "JOIN {schema}.registry_webhook_deliveries AS delivery
                   ON delivery.event_id = state.event_id
                  AND delivery.compiled_delivery_id = state.compiled_delivery_id
                 JOIN {schema}.registry_outbox AS outbox
                   ON outbox.event_id = delivery.event_id",
-        predicate: "state.attempt < delivery.deployed_maximum_attempts
-                    AND outbox.payload IS NOT NULL
-                    AND outbox.payload_expires_at > transaction_timestamp()",
+        predicate: CLAIM_PREDICATE,
     },
     lapsed: SelectSql {
         columns: "delivery.deployed_attempt_timeout_ms,
@@ -106,7 +108,9 @@ pub(super) const DISPATCH_SQL: DispatchSql = DispatchSql {
                   delivery.logical_destination_id,
                   delivery.destination_binding_digest,
                   delivery.handler_kind,
-                  state.proposal_code",
+                  state.proposal_code,
+                  delivery.deployed_attempt_timeout_ms,
+                  delivery.deployed_maximum_attempts",
         joins: "JOIN {schema}.registry_webhook_deliveries AS delivery
                   ON delivery.event_id = state.event_id
                  AND delivery.compiled_delivery_id = state.compiled_delivery_id
@@ -150,6 +154,7 @@ pub(super) struct HookStore<S: DeliverySeams> {
     pub(super) dead_letter_reason_column: AtomicU8,
     pub(super) local_package_revision: Option<String>,
     pub(super) backlog: BacklogExpiryGuard,
+    pub(super) blocked: BlockedBindings,
 }
 
 impl<S: DeliverySeams> HookStore<S> {
@@ -159,31 +164,28 @@ impl<S: DeliverySeams> HookStore<S> {
 }
 
 /// Whether the binding a retained row was written against is still the
-/// active one: for the `url` kind that is the activated destination, and for
-/// a local kind it is the reviewed program the deployed package holds under
-/// the same digest.
+/// active one: for the `url` kind that is the activated destination, which
+/// decides through [`HookDestination::accepts`], and for a local kind it is
+/// the reviewed program the deployed package holds under the same digest.
 pub(super) fn binding_is_activated<S: DeliverySeams>(
     seams: &S,
-    handler_kind: Option<HookHandlerKind>,
-    logical_destination_id: Option<&str>,
-    compiled_delivery_id: &str,
-    package_revision: &str,
-    destination_binding_digest: &str,
+    captured: &CapturedBinding<'_>,
 ) -> bool {
-    match handler_kind {
-        Some(HookHandlerKind::Url) => logical_destination_id
+    match captured.handler_kind {
+        Some(HookHandlerKind::Url) => captured
+            .logical_destination_id
             .and_then(|id| seams.destination(id))
-            .is_some_and(|destination| destination.binding_digest() == destination_binding_digest),
+            .is_some_and(|destination| destination.accepts(captured)),
         Some(kind @ HookHandlerKind::Rhai) => {
-            logical_destination_id.is_none()
+            captured.logical_destination_id.is_none()
                 && seams
                     .handler(HookHandlerBinding {
                         kind,
-                        compiled_delivery_id,
-                        package_revision,
-                        handler_digest: destination_binding_digest,
+                        compiled_delivery_id: captured.compiled_delivery_id,
+                        package_revision: captured.package_revision,
+                        handler_digest: captured.binding_digest,
                     })
-                    .is_some_and(|handler| handler.handler_digest() == destination_binding_digest)
+                    .is_some_and(|handler| handler.handler_digest() == captured.binding_digest)
         }
         None => false,
     }
@@ -317,6 +319,14 @@ impl<S: DeliverySeams> DispatchStore for HookStore<S> {
                 )
                 .await?;
         }
+        if let Some(blocked) = self.blocked.as_setting() {
+            transaction
+                .query_one(
+                    "SELECT set_config('registry_hooks.blocked_bindings', $1, true)",
+                    &[&blocked],
+                )
+                .await?;
+        }
         Ok(())
     }
 
@@ -371,6 +381,30 @@ impl<S: DeliverySeams> DispatchStore for HookStore<S> {
             retry_delays_ms,
         )
         .map_err(|_| ClaimRefusal::PolicyRefused)?;
+        if handler_kind == HookHandlerKind::Url {
+            let compiled_delivery_id =
+                bounded_delivery_id(row, first + 7).map_err(|_| ClaimRefusal::Unavailable)?;
+            let logical_destination_id = row
+                .try_get::<_, Option<String>>(first + 8)
+                .map_err(|_| ClaimRefusal::Unavailable)?;
+            let binding_digest =
+                bounded_text(row, first + 9, 71).map_err(|_| ClaimRefusal::Unavailable)?;
+            let captured = CapturedBinding {
+                handler_kind: Some(handler_kind),
+                logical_destination_id: logical_destination_id.as_deref(),
+                compiled_delivery_id: &compiled_delivery_id,
+                package_revision: &package_revision,
+                binding_digest: &binding_digest,
+                attempt_timeout_ms: deployed_attempt_timeout_ms,
+                maximum_attempts: deployed_maximum_attempts,
+            };
+            // Refused before the lease: the claim rolls back, and the next
+            // one passes over every delivery captured under this binding.
+            if !binding_is_activated(&self.seams, &captured) {
+                self.blocked.refuse(&captured);
+                return Err(ClaimRefusal::Unavailable);
+            }
+        }
         // The headroom only informs a warning, so a row that cannot report
         // it is still delivered.
         if let (Ok(remaining_seconds), Ok(retention_seconds)) = (
@@ -429,11 +463,15 @@ impl<S: DeliverySeams> DispatchStore for HookStore<S> {
         // written against.
         let binding_activated = binding_is_activated(
             &self.seams,
-            handler_kind,
-            logical_destination_id.as_deref(),
-            key.part(),
-            &package_revision,
-            &destination_binding_digest,
+            &CapturedBinding {
+                handler_kind,
+                logical_destination_id: logical_destination_id.as_deref(),
+                compiled_delivery_id: key.part(),
+                package_revision: &package_revision,
+                binding_digest: &destination_binding_digest,
+                attempt_timeout_ms: row.try_get(first + 6)?,
+                maximum_attempts: row.try_get(first + 7)?,
+            },
         );
         let proposal_code = row.try_get::<_, Option<String>>(first + 5)?;
         Ok((operator_replay
