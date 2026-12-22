@@ -7,6 +7,22 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+- BREAKING: `visibleWhen` on form sections and form fields is removed and
+  refused, and compiled metadata no longer carries it. Delete it. Enforce the
+  condition where the data is written, for a Base Registry Engine register with
+  `allowedWhen` or `requiredWhen` on the governed field. Then run
+  `registry-manifest validate metadata.yaml`.
+
+  ```yaml
+  # Before, on a Manifest form field
+  visibleWhen: { field: marital-status, equals: married }
+  ```
+
+  ```yaml
+  # After, on the Base Registry Engine field that stores the answer
+  allowedWhen: { field: marital-status, equals: married }
+  ```
+
 ## [0.60.0]
 
 - Registry Stack beta-74 packages Registry Manifest 0.60.0.

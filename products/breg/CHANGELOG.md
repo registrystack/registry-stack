@@ -51,6 +51,68 @@
   `apply.migration.failed`. BReg refuses the same packages as before, and
   nothing is changed.
 
+- BREAKING: configuration conditions share one predicate grammar. Rewrite each
+  old form, then run `bregctl check <project>` and `bregctl test <project>
+  --runtime-config <file> --credentials <file> --output <file>`.
+  - In Action `requires` and `commitGuards.targets`, move `equals`, `isNull`,
+    `atLeast` and `atMost` with their `field` under `when`. Write
+    `equalsFromInput`, `atLeastFromInput` and `atMostFromInput` as
+    `equals`, `atLeast` and `atMost` with `{input: <id>}`. Write
+    `currentDate: on-or-after` as `atLeast: {today: {}}` and `on-or-before` as
+    `atMost: {today: {}}`, with `currentDateOffsetDays` or
+    `currentDateOffsetMonths` as `offsetDays` or `offsetMonths` inside `today`.
+    Combine several conditions under `allOf`.
+  - In Evidence commit guards, replace `requires` with `when` over `output`.
+  - In timers, drop `type: fields` and write the `equals` map as a predicate.
+  - In unique constraints, write the `when` list as one predicate and replace
+    `active-lifecycle` with `activeOnly: true`.
+  - In disclosure conditions, write the `when` list as one predicate.
+  - In Record hooks, drop `type: fields` and write `beforeEquals`,
+    `beforeIsNull`, `afterEquals` and `afterIsNull` as `before` and `after`
+    predicates.
+  - In statistical datasets, write the `population` filter string as a
+    predicate.
+
+  ```yaml
+  # Before
+  requires:
+    - input: operator
+      field: status
+      equals: active
+    - input: operator
+      field: jurisdiction
+      equalsFromInput: jurisdiction
+  ```
+
+  ```yaml
+  # After
+  requires:
+    - input: operator
+      when:
+        allOf:
+          - field: status
+            equals: active
+          - field: jurisdiction
+            equals: { input: jurisdiction }
+  ```
+
+- BREAKING: API answers changed. Update callers, then repeat your `bregctl
+  test` journeys, expecting the new answers.
+  - A `compare`, `int-range` or `vocabulary` violation answers `422
+    field.rule-failed` with `rule` and a nested `constraint`, not `409
+    mutation.conflict` with flat members.
+  - Action availability answers require `checked` and `notChecked`, add
+    reasons, and drop `guardReason`, `guardLabel` and `recovery`. Read `code`
+    and `label` instead.
+  - `$filter` `ne` also matches Records where the field is empty. Add `and
+    <field> ne null` to keep the old result.
+- BREAKING: a Proposal submitted before the upgrade cannot be applied and
+  answers `410 proposal.evaluation-contract-retired`. Apply or cancel every
+  submitted Proposal before you upgrade. A submission that froze Action guards
+  or Evidence requirements in the old form also refuses revise and cancel
+  after the upgrade. Confirm with `GET /v1/proposals` that none is left in
+  `submitted`.
+
 - Set `execution.proposal.allocateIdentifiers: apply` to issue generated
   identifiers when a Proposal creates its Records. The default remains
   `submit`. Changing the timing requires resubmission and any required

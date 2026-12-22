@@ -218,7 +218,9 @@ This dataset includes a sum under `minimum-count-and-rounding`, so [BReg refuses
 statisticalDatasets:
   discharge-costs:
     recordType: discharge-report
-    population: "substanceCode ne null"
+    population:
+      field: substance-code
+      isNull: false
     period:
       type: flow
       field: period-start
@@ -455,7 +457,9 @@ project:
 statisticalDatasets:
   residents-by-district:
     recordType: residence
-    population: "person ne null"
+    population:
+      field: person
+      isNull: false
     period:
       type: stock
       validity: temporal
