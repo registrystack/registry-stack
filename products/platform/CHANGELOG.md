@@ -9,6 +9,20 @@
 - Generated TypeScript server clients can read a BReg project's
   caller-filtered package and action summary with `registryMetadata()`.
   The helper is also available on a function's declared BReg caller client.
+- `registry-platform-hooks` no longer strands open deliveries when a
+  destination's delivery budget changes. A retained URL delivery is pinned to
+  its recipient: the destination id, the URL, its transport and private ranges,
+  and the signing key reference. A changed attempt timeout or attempt count
+  applies to later captures, and a delivery already captured keeps its own. When
+  the recipient itself changed, the worker leaves the delivery blocked: it stays
+  pending, spends no attempt, is sent nowhere, and continues once a deployment
+  has that recipient again. Before, the worker spent its attempts and
+  dead-lettered it. `DeliveryService::blocked_deliveries` reports blocked
+  deliveries with their reason, and `DeliveryStatus` gains `blocked_reason`.
+  `HookDestination` gains a required `accepts` method. The recorded digests are
+  unchanged, so deliveries captured by v0.60.0 are read the same way. A product
+  that computes its own binding digest keeps its whole binding pinned until it
+  calls `UrlDestination::with_digest_for_budget`.
 - `registry-platform-postgres` adds `set_runtime_session_defaults` (30-second
   `statement_timeout` and `idle_in_transaction_session_timeout` startup options
   prepended before caller URL options) and `migration_lock_timeout_sql`

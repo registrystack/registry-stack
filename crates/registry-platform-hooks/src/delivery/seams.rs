@@ -19,6 +19,7 @@ use registry_platform_httputil::destination::{
 use tokio_postgres::Transaction;
 use uuid::Uuid;
 
+use super::binding::CapturedBinding;
 use crate::{
     BoundedText, ErrorCategory, HookHandlerKind, MAX_REFUSAL_CODE_BYTES, MAX_REFUSAL_SUMMARY_BYTES,
 };
@@ -211,6 +212,12 @@ pub trait HookDestination: Send + Sync {
 
     /// Deployed maximum attempt count.
     fn maximum_attempts(&self) -> u8;
+
+    /// Whether this destination is the recipient `captured` was captured
+    /// for: the same receiver, network confinement, and signing key
+    /// reference. The worker sends a delivery only to a destination that
+    /// accepts it.
+    fn accepts(&self, captured: &CapturedBinding<'_>) -> bool;
 
     /// Sign the identity, attempt timestamp and body using Standard Webhooks.
     fn sign_delivery(

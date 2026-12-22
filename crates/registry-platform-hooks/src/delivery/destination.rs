@@ -26,6 +26,7 @@ use registry_platform_httputil::select::{
 };
 use url::Url;
 
+use super::binding::CapturedBinding;
 use super::seams::{
     DeliverySignatureFields, DeliverySignatureRefused, DestinationAnswer, HandlerRunFailure,
     HookDestination,
@@ -81,9 +82,14 @@ pub struct UrlDestinationParts {
     pub maximum_attempts: u8,
 }
 
+/// The binding digest one destination has under an attempt timeout in
+/// milliseconds and an attempt ceiling.
+type DigestForBudget = Box<dyn Fn(u32, u8) -> Option<String> + Send + Sync>;
+
 /// One activated `url` destination.
 pub struct UrlDestination {
     binding_digest: String,
+    digest_for_budget: Option<DigestForBudget>,
     request_target: String,
     policy: Arc<EventDestinationPolicy>,
     request_template: EventDestinationRequestTemplate,
@@ -139,6 +145,7 @@ impl UrlDestination {
     ) -> Self {
         Self {
             binding_digest: parts.binding_digest,
+            digest_for_budget: None,
             request_target: parts.request_target,
             policy: Arc::new(parts.policy),
             request_template,
@@ -146,6 +153,34 @@ impl UrlDestination {
             attempt_timeout: parts.attempt_timeout,
             maximum_attempts: parts.maximum_attempts,
         }
+    }
+
+    /// Accept retained deliveries that differ from this destination only in
+    /// their delivery budget.
+    ///
+    /// `digest_for_budget` answers the binding digest this same destination
+    /// has under another attempt timeout in milliseconds and attempt
+    /// ceiling. It must recompute the product's whole binding with those two
+    /// members replaced and nothing else: whatever it leaves out of the
+    /// digest stops being pinned. Without it, a delivery is accepted only
+    /// under the exact active binding, budget included.
+    ///
+    /// # Errors
+    ///
+    /// [`UrlDestinationError::InvalidBinding`] when the function does not
+    /// answer this destination's own digest for its own budget.
+    pub fn with_digest_for_budget(
+        mut self,
+        digest_for_budget: impl Fn(u32, u8) -> Option<String> + Send + Sync + 'static,
+    ) -> Result<Self, UrlDestinationError> {
+        let own = u32::try_from(self.attempt_timeout.as_millis())
+            .ok()
+            .and_then(|timeout| digest_for_budget(timeout, self.maximum_attempts));
+        if own.as_deref() != Some(self.binding_digest.as_str()) {
+            return Err(UrlDestinationError::InvalidBinding);
+        }
+        self.digest_for_budget = Some(Box::new(digest_for_budget));
+        Ok(self)
     }
 
     /// Digest of this destination's non-secret deployment binding.
@@ -222,6 +257,25 @@ impl HookDestination for SharedUrlDestination {
 
     fn maximum_attempts(&self) -> u8 {
         self.0.maximum_attempts()
+    }
+
+    fn accepts(&self, captured: &CapturedBinding<'_>) -> bool {
+        let (Ok(timeout), Ok(attempts)) = (
+            u32::try_from(captured.attempt_timeout_ms),
+            u8::try_from(captured.maximum_attempts),
+        ) else {
+            return false;
+        };
+        match &self.0.digest_for_budget {
+            Some(digest_for_budget) => {
+                digest_for_budget(timeout, attempts).as_deref() == Some(captured.binding_digest)
+            }
+            None => {
+                captured.binding_digest == self.0.binding_digest
+                    && u128::from(timeout) == self.0.attempt_timeout.as_millis()
+                    && attempts == self.0.maximum_attempts
+            }
+        }
     }
 
     fn sign_delivery(
