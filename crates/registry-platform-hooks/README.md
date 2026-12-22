@@ -150,7 +150,9 @@ captured binding, with a reason. `destination-binding-refused` means that no
 active destination is the captured recipient. `handler-binding-refused` means
 that no active program is the captured local handler: those deliveries are not
 held back at the claim and would be dead-lettered, so a product that runs local
-handlers settles or refuses them before it starts a worker. A pending delivery
+handlers settles or refuses them before it starts a worker. A product that runs
+none calls `blocked_destinations` at startup and logs each entry with
+`BlockedDeliveries::warn`. A pending delivery
 in `list` carries the same reason as `blocked_reason`, and the worker logs
 `hooks.delivery.destination_binding_blocked` once per binding it refuses. A
 product that must decide inside its own transaction calls

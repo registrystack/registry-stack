@@ -18,7 +18,9 @@
   pending, spends no attempt, is sent nowhere, and continues once a deployment
   has that recipient again. Before, the worker spent its attempts and
   dead-lettered it. `DeliveryService::blocked_deliveries` reports blocked
-  deliveries with their reason, and `DeliveryStatus` gains `blocked_reason`.
+  deliveries with their reason, `DeliveryService::blocked_destinations` does so
+  for a product that runs no local handler and may start with them, and
+  `DeliveryStatus` gains `blocked_reason`.
   `HookDestination` gains a required `accepts` method. The recorded digests are
   unchanged, so deliveries captured by v0.60.0 are read the same way. A product
   that computes its own binding digest keeps its whole binding pinned until it
