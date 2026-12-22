@@ -2350,6 +2350,29 @@ class CiChangesTest(unittest.TestCase):
         self.assertLess(lua, run)
         self.assertLess(pull, run)
 
+    def test_session_gateway_job_installs_the_browser_its_tests_drive(self) -> None:
+        steps = self.workflow_jobs["session-gateway"]["steps"]
+
+        def index_of(predicate: Callable[[dict[str, Any]], bool]) -> int:
+            return next(index for index, step in enumerate(steps) if predicate(step))
+
+        binary = Path("crates/registry-session/tests/binary.rs").read_text()
+        self.assertIn(
+            "clients/typescript/node_modules/playwright-core/index.mjs", binary
+        )
+        node = index_of(lambda step: step.get("uses", "").startswith("actions/setup-node@"))
+        client = index_of(
+            lambda step: step.get("run") == "npm --prefix clients/typescript ci"
+        )
+        chromium = index_of(
+            lambda step: step.get("run")
+            == 'bash "$GITHUB_WORKSPACE/.github/scripts/install-chromium.sh"'
+        )
+        run = index_of(lambda step: "cargo test" in step.get("run", ""))
+        self.assertLess(node, client)
+        self.assertLess(client, chromium)
+        self.assertLess(chromium, run)
+
     def test_shared_review_protocol_selects_casework_and_breg_consumers(self) -> None:
         outputs = classify(
             self.workspace,
