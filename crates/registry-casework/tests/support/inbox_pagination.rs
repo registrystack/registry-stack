@@ -898,13 +898,13 @@ async fn supervision_retains_a_completed_prefix_when_a_later_request_times_out()
         (b.request_id, a.request_id, "first")
     };
     f.db.execute(
-        "UPDATE casework_review_tasks SET created_at=TIMESTAMPTZ '2030-01-01' WHERE request_id=$1",
+        "UPDATE casework_review_tasks SET waiting_since=TIMESTAMPTZ '2030-01-01' WHERE request_id=$1",
         &[&first],
     )
     .await
     .unwrap();
     f.db.execute(
-        "UPDATE casework_review_tasks SET created_at=TIMESTAMPTZ '2030-01-02' WHERE request_id=$1",
+        "UPDATE casework_review_tasks SET waiting_since=TIMESTAMPTZ '2030-01-02' WHERE request_id=$1",
         &[&last],
     )
     .await
