@@ -628,6 +628,7 @@ fn compile_with_source_rules(
         &access_inventory.mandate_checks,
     );
     findings.extend(proposal_recovery_findings(&action_inventory));
+    findings.extend(closed_proposal_action_findings(&action_inventory));
     let manifest_projection = compile_manifest_projection(project, &entities);
     if let Some(projection) = manifest_projection.as_ref() {
         findings.extend(crate::manifest_adapter::cross_dataset_reference_findings(
@@ -9494,6 +9495,25 @@ fn proposal_recovery_findings(actions: &crate::model::CompiledActionInventory) -
                 ))
             }
             _ => None,
+        })
+        .collect()
+}
+
+/// A Proposal Action nobody can start takes no new work. That is how an
+/// operator closes one before removing it, or a grant its author forgot.
+fn closed_proposal_action_findings(
+    actions: &crate::model::CompiledActionInventory,
+) -> Vec<Diagnostic> {
+    actions
+        .actions
+        .iter()
+        .filter(|action| action.execution.is_proposal() && action.permissions.is_empty())
+        .map(|action| {
+            Diagnostic::finding(
+                "breg.proposal.start-grant-missing",
+                format!("actions[id={}]", action.id),
+                "no access profile can start this Action, so it takes no new Proposals; its open ones continue, and an operator can cancel them. Grant Start to one profile to open it",
+            )
         })
         .collect()
 }

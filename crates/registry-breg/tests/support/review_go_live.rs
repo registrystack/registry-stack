@@ -1152,10 +1152,10 @@ async fn lifecycle_events(fixture: &client_http::ClientFixture, id: Uuid) -> Vec
         .collect()
 }
 
-fn assert_operator_cancellation_event(data: &Value, revision: i64) {
+fn assert_operator_cancellation_event(data: &Value, from_state: &str, revision: i64) {
     assert_eq!(data["transition"], "cancelled");
     assert_eq!(data["authorityKind"], "operator");
-    assert_eq!(data["fromState"], "submitted");
+    assert_eq!(data["fromState"], from_state);
     assert_eq!(data["state"], "cancelled");
     assert_eq!(data["turn"], "nobody");
     assert_eq!(data["revision"], revision);
@@ -1179,7 +1179,7 @@ async fn operator_cancels_a_package_blocked_proposal_from_stored_state() {
     assert_eq!(cancelled.proposal_id, id.to_string());
     assert_eq!(cancelled.submission_version, 1);
     assert_eq!(cancelled.previous_state, "submitted");
-    assert_eq!(cancelled.blocked_reason, "package-changed");
+    assert_eq!(cancelled.blocked_reason.as_deref(), Some("package-changed"));
     assert_eq!(cancelled.state, "cancelled");
     let after = proposal_trace(&fixture, id).await;
     assert_eq!(after["state"], "cancelled");
@@ -1199,7 +1199,7 @@ async fn operator_cancels_a_package_blocked_proposal_from_stored_state() {
     );
     let (event_type, data) = lifecycle_events(&fixture, id).await.pop().unwrap();
     assert_eq!(event_type, "proposal.cancelled");
-    assert_operator_cancellation_event(&data, revision);
+    assert_operator_cancellation_event(&data, "submitted", revision);
 
     let audit = cancellation_audit(&fixture);
     assert_eq!(audit.len(), 2, "one request and one response: {audit:?}");
@@ -1238,16 +1238,13 @@ async fn operator_cancels_a_package_blocked_proposal_from_stored_state() {
 }
 
 #[tokio::test]
-async fn operator_cancel_refuses_an_unblocked_or_draft_proposal_and_changes_nothing() {
+async fn operator_cancel_refuses_work_on_an_action_open_to_new_work_and_changes_nothing() {
     let authority = Authority::start(false, true).await;
     let (fixture, _) = automatic_fixture(&authority).await;
     let unblocked = submitted(&fixture, "operator-cancel-unblocked").await;
     let draft = draft(&fixture, "operator-cancel-draft").await;
     let operator = recovery(&fixture, &fixture.registry, &fixture.identity);
-    for (id, expected) in [
-        (unblocked, ReviewRecoveryRefusal::NotBlocked),
-        (draft, ReviewRecoveryRefusal::ProposalNotSubmitted),
-    ] {
+    for id in [unblocked, draft] {
         let before = proposal_trace(&fixture, id).await;
         let ReviewRecoveryError::Ineligible { reason, .. } = operator
             .cancel_proposal(cancellation(id))
@@ -1256,7 +1253,7 @@ async fn operator_cancel_refuses_an_unblocked_or_draft_proposal_and_changes_noth
         else {
             panic!("the refusal is named");
         };
-        assert_eq!(reason, expected);
+        assert_eq!(reason, ReviewRecoveryRefusal::ActionOpen);
         assert_eq!(
             proposal_trace(&fixture, id).await,
             before,
@@ -1278,6 +1275,202 @@ async fn operator_cancel_refuses_an_unblocked_or_draft_proposal_and_changes_noth
         assert_eq!(pair[1]["outcome"], "refused");
         assert_eq!(pair[0]["correlation"], pair[1]["correlation"]);
     }
+    fixture.finish().await;
+}
+
+/// Retiring an Action needs nobody but the operator: closing it to new work
+/// blocks nothing, the operator then ends what is open, and only then does
+/// the package that removes it activate.
+/// Without a start grant nobody can file, and nothing offers it. What is open
+/// goes on under its own grants. Rebase starts over, so it needs Start too.
+#[tokio::test]
+async fn an_action_closed_to_new_work_refuses_starts_and_keeps_its_open_proposals() {
+    use registry_breg_client::BRegProposalState;
+    // The authority reports the approval again when Apply asks.
+    let authority = Authority::start_with_results(false, true, [ResultReply::Approved; 2]).await;
+    let source = reviewed_source(false, true, false);
+    let bindings = authority.registry.clone();
+    let (fixture, published) = proposal_activation::start_over_published_package(
+        &source,
+        claims(),
+        move |service| service.with_review_result_source(bindings),
+        None,
+    )
+    .await;
+    let approved = submitted(&fixture, "closed-approved").await;
+    send(&fixture, &authority).await;
+    let accepted = authority.state.accepted.lock().unwrap().clone().unwrap();
+    reconcile_with_result_id(&fixture, &accepted, authority.state.result_id).await;
+    let in_review = submitted(&fixture, "closed-in-review").await;
+    let unwanted = submitted(&fixture, "closed-unwanted").await;
+    let unfinished = draft(&fixture, "closed-unfinished").await;
+    let open = [approved, in_review, unwanted, unfinished];
+    let mut before = Vec::new();
+    for id in open {
+        before.push(proposal_trace(&fixture, id).await);
+    }
+    let target = get_through(&fixture.http.client, approved)
+        .await
+        .input()
+        .unwrap()["target"]
+        .clone();
+    let request = |base: String| {
+        let target = target.clone();
+        async move {
+            let client = registry_platform_httputil::reqwest_client();
+            let started = client
+                .post(format!("{base}/v1/actions/correct-name/proposals"))
+                .query(&[("accessProfile", "clerk")])
+                .header("idempotency-key", "closed-start")
+                .json(&json!({"input":{"target":target,"value":"Late"}}))
+                .send()
+                .await
+                .unwrap()
+                .status();
+            let record = client
+                .get(format!(
+                    "{base}/v1/records/targets/{}",
+                    target.as_str().unwrap()
+                ))
+                .query(&[("accessProfile", "clerk"), ("include", "actions")])
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(record.status(), reqwest::StatusCode::OK);
+            let record: Value = record.json().await.unwrap();
+            (started, record["actions"].as_array().unwrap().len())
+        }
+    };
+    assert_eq!(
+        request(fixture.http.base_url.clone()).await,
+        (reqwest::StatusCode::CREATED, 1),
+        "the Action is open and offered before"
+    );
+
+    let mut closed = source.clone();
+    closed["accessProfiles"]["clerk"]["permissions"]
+        .as_object_mut()
+        .unwrap()
+        .remove("actions");
+    let (package, active) = proposal_activation::activate_successor_over_verified_predecessor(
+        &fixture,
+        &fixture.registry,
+        &fixture.identity,
+        &published.predecessor(),
+        &closed,
+    )
+    .await;
+    for (id, before) in open.into_iter().zip(before) {
+        assert_eq!(proposal_trace(&fixture, id).await, before, "nothing moved");
+    }
+
+    let (http, _) =
+        active_package_client(&fixture, package.registry(), &active, &authority, claims()).await;
+    assert_eq!(
+        request(http.base_url.clone()).await,
+        (reqwest::StatusCode::NOT_FOUND, 0)
+    );
+    let metadata = http.client.registry_contract(Some("clerk")).await.unwrap();
+    assert!(metadata
+        .value
+        .select_action("correct-name", "clerk")
+        .is_err());
+    let observed = get_through(&http.client, in_review).await;
+    assert!(observed.link("revise").is_some());
+    assert!(observed.link("rebase").is_none());
+
+    let registry = package.registry();
+    for (id, operation, state) in [
+        (approved, "apply", BRegProposalState::Applied),
+        (in_review, "revise", BRegProposalState::Draft),
+        (in_review, "submit", BRegProposalState::Submitted),
+        (unwanted, "cancel", BRegProposalState::Cancelled),
+        (unfinished, "submit", BRegProposalState::Submitted),
+    ] {
+        let key = format!("closed-{operation}-{id}");
+        let changed =
+            client_transition(&fixture, registry, &active, &authority, id, operation, &key)
+                .await
+                .unwrap_or_else(|error| panic!("{operation}: {error:?}"));
+        assert_eq!(changed.state(), state, "{operation}");
+    }
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn an_operator_closes_an_action_ends_its_open_work_and_removes_it() {
+    let authority = Authority::start(false, true).await;
+    let source = reviewed_source(true, false, false);
+    let bindings = authority.registry.clone();
+    let (fixture, published) = proposal_activation::start_over_published_package(
+        &source,
+        claims(),
+        move |service| service.with_review_result_source(bindings),
+        None,
+    )
+    .await;
+    let submitted = submitted(&fixture, "retire-submitted").await;
+    let draft = draft(&fixture, "retire-draft").await;
+
+    let mut closed = source.clone();
+    closed["accessProfiles"]["clerk"]["permissions"]
+        .as_object_mut()
+        .unwrap()
+        .remove("actions");
+    let (package, active, published) =
+        proposal_activation::activate_published_over_verified_predecessor(
+            &fixture,
+            &fixture.registry,
+            &fixture.identity,
+            &published.predecessor(),
+            &closed,
+        )
+        .await;
+    let mut removed = closed.clone();
+    removed["actions"] = json!({});
+    removed.as_object_mut().unwrap().remove("reviewAuthorities");
+    removed["accessProfiles"]["clerk"]["permissions"]
+        .as_object_mut()
+        .unwrap()
+        .remove("proposals");
+    let (removal, _directory) = proposal_activation::publish_successor(
+        &fixture,
+        package.registry(),
+        &active,
+        published.predecessor().migration_baseline(),
+        &removed,
+    )
+    .await;
+    let refused = proposal_activation::apply(&fixture, &active, &published, &removal)
+        .await
+        .expect_err("open work still refuses the removal");
+    assert!(
+        format!("{refused:?}").contains("ActionRemoved"),
+        "{refused:?}"
+    );
+
+    let operator = recovery(&fixture, package.registry(), &active);
+    for (id, from_state) in [(submitted, "submitted"), (draft, "draft")] {
+        let open = proposal_trace(&fixture, id).await;
+        assert_eq!(open["state"], from_state);
+        assert_eq!(open["blocked"], Value::Null, "closing blocks nothing");
+        let cancelled = operator.cancel_proposal(cancellation(id)).await.unwrap();
+        assert_eq!(cancelled.previous_state, from_state);
+        assert_eq!(cancelled.blocked_reason, None);
+        let after = proposal_trace(&fixture, id).await;
+        assert_eq!(after["state"], "cancelled");
+        let (event_type, data) = lifecycle_events(&fixture, id).await.pop().unwrap();
+        assert_eq!(event_type, "proposal.cancelled");
+        assert_operator_cancellation_event(
+            &data,
+            from_state,
+            open["revision"].as_i64().unwrap() + 1,
+        );
+    }
+    assert_eq!(application_jobs(&fixture, submitted).await, [""; 0]);
+    proposal_activation::apply(&fixture, &active, &published, &removal)
+        .await
+        .expect("the removal activates once nothing is open");
     fixture.finish().await;
 }
 
@@ -1330,9 +1523,177 @@ async fn operator_cancels_a_blocked_proposal_whose_action_left_the_active_packag
     let revision = blocked["revision"].as_i64().unwrap() + 1;
     let (event_type, data) = lifecycle_events(&fixture, id).await.pop().unwrap();
     assert_eq!(event_type, "proposal.cancelled");
-    assert_operator_cancellation_event(&data, revision);
+    assert_operator_cancellation_event(&data, "submitted", revision);
     assert_eq!(cancellation_audit(&fixture)[1]["outcome"], "committed");
     fixture.finish().await;
+}
+
+/// Run `first` and `second` while another transaction holds the Proposal's
+/// state row, so that both wait for it, then let them go.
+async fn raced<A, B>(
+    fixture: &client_http::ClientFixture,
+    id: Uuid,
+    first: impl std::future::Future<Output = A>,
+    second: impl std::future::Future<Output = B>,
+) -> (A, B) {
+    let (mut holder, task) = fixture.database.connect_migration().await;
+    let held = holder.transaction().await.unwrap();
+    held.query_one(
+        "SELECT 1 FROM registry_internal.registry_proposal_state WHERE proposal_id=$1 FOR UPDATE",
+        &[&id],
+    )
+    .await
+    .unwrap();
+    let release = async {
+        // Both wait inside their 2 second lock timeout; whichever takes
+        // another lock first is as good a race.
+        for _ in 0..40 {
+            let waiting: i64 = fixture
+                .database
+                .admin
+                .query_one(
+                    "SELECT count(DISTINCT pid) FROM pg_catalog.pg_locks WHERE NOT granted",
+                    &[],
+                )
+                .await
+                .unwrap()
+                .get(0);
+            if waiting >= 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        held.commit().await.unwrap();
+    };
+    let (first, second, ()) = tokio::join!(first, second, release);
+    drop(holder);
+    task.abort();
+    (first, second)
+}
+
+/// An operator cancelling a Proposal while its owner submits or applies it:
+/// one of them ends it, the other answers for what it then finds, and no
+/// Proposal is both cancelled and applied.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_operator_cancel_racing_a_submit_or_an_apply_leaves_one_outcome() {
+    for (operation, operator_first) in [
+        ("submit", true),
+        ("submit", false),
+        ("apply", true),
+        ("apply", false),
+    ] {
+        let authority = Authority::start(false, true).await;
+        let source = reviewed_source(false, false, false);
+        let bindings = authority.registry.clone();
+        let (fixture, published) = proposal_activation::start_over_published_package(
+            &source,
+            claims(),
+            move |service| service.with_review_result_source(bindings),
+            None,
+        )
+        .await;
+        let id = if operation == "submit" {
+            draft(&fixture, "race").await
+        } else {
+            let id = submitted(&fixture, "race").await;
+            approve(&fixture, &authority).await;
+            id
+        };
+        // No profile may start new work, so the operator may end what is open.
+        let mut closed = source.clone();
+        closed["accessProfiles"]["clerk"]["permissions"]
+            .as_object_mut()
+            .unwrap()
+            .remove("actions");
+        let (package, active) = proposal_activation::activate_successor_over_verified_predecessor(
+            &fixture,
+            &fixture.registry,
+            &fixture.identity,
+            &published.predecessor(),
+            &closed,
+        )
+        .await;
+        let (http, _) =
+            active_package_client(&fixture, package.registry(), &active, &authority, claims())
+                .await;
+        let metadata = http.client.registry_contract(Some("clerk")).await.unwrap();
+        let get = metadata.value.select_proposal_get("clerk").unwrap();
+        let current = http
+            .client
+            .get_proposal(&get, &id.to_string())
+            .await
+            .unwrap()
+            .value;
+        let body = if operation == "submit" {
+            json!({})
+        } else {
+            json!({
+                "submissionVersion": current.submission_version(),
+                "effectDigest": current.effect_digest().unwrap()
+            })
+        };
+        let prepared = http
+            .client
+            .prepare_proposal(
+                &current,
+                operation,
+                body,
+                &BRegIdempotencyKey::parse(format!("race-{operation}")).unwrap(),
+            )
+            .unwrap();
+        let operator = recovery(&fixture, package.registry(), &active);
+        let cancel = operator.cancel_proposal(cancellation(id));
+        let command = http.client.execute_proposal(&prepared);
+        let (cancelled, commanded) = if operator_first {
+            raced(&fixture, id, cancel, command).await
+        } else {
+            let (commanded, cancelled) = raced(&fixture, id, command, cancel).await;
+            (cancelled, commanded)
+        };
+
+        let label = format!("{operation}, operator first: {operator_first}");
+        let after = proposal_trace(&fixture, id).await;
+        let events = lifecycle_events(&fixture, id).await;
+        let ends = events
+            .iter()
+            .filter(|(event, _)| event == "proposal.cancelled" || event == "proposal.applied")
+            .count();
+        assert_eq!(ends, 1, "{label}: {events:?}");
+        let applications: i64 = fixture
+            .database
+            .admin
+            .query_one(
+                "SELECT count(*) FROM registry_internal.registry_proposal_applications
+                  WHERE proposal_id=$1",
+                &[&id],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        if operation == "apply" && commanded.is_ok() {
+            assert_eq!(after["state"], "applied", "{label}");
+            assert_eq!(applications, 1, "{label}");
+            assert!(
+                matches!(
+                    cancelled,
+                    Err(ReviewRecoveryError::Ineligible {
+                        reason: ReviewRecoveryRefusal::AlreadyEnded,
+                        ..
+                    })
+                ),
+                "{label}: {cancelled:?}"
+            );
+        } else {
+            // A Submit that came first is ended like any open submission.
+            cancelled.unwrap_or_else(|error| panic!("{label}: {error:?}"));
+            assert_eq!(after["state"], "cancelled", "{label}");
+            assert_eq!(applications, 0, "{label}");
+            for review in after["reviews"].as_array().into_iter().flatten() {
+                assert_eq!(review[1], true, "{label}: no review stays open: {after}");
+            }
+        }
+        fixture.finish().await;
+    }
 }
 
 #[tokio::test]
