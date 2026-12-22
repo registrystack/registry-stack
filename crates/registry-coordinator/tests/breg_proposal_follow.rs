@@ -274,6 +274,8 @@ fn wait_warnings(report: &Value) -> Vec<&Value> {
         .as_array()
         .unwrap()
         .iter()
+        // The length of the whole case has its own test in calendar_limits.rs.
+        .filter(|item| item["code"] != "coordinator.case.long")
         .partition(|item| item["code"] == "coordinator.follow-up.stopped-unowned");
     assert_eq!(unowned.len(), 1, "{report}");
     assert!(unowned[0]["suggestedAction"]

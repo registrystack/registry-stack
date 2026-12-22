@@ -870,6 +870,7 @@ fn bpmn_warnings_name_the_bound_wait_and_the_timer_that_needs_changing() {
         .as_array()
         .unwrap()
         .iter()
+        .filter(|finding| finding["code"] != "coordinator.case.long")
         .partition(|finding| finding["code"] == "coordinator.follow-up.stopped-unowned");
     assert_eq!((unowned.len(), warnings.len()), (1, 2), "{report}");
     for finding in warnings {

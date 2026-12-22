@@ -2910,6 +2910,7 @@ pub(crate) fn positioned(document: &Document, error: CoordinatorError) -> Coordi
         "/id" => "/project/id".into(),
         "/version" => "/project/version".into(),
 
+        "/deadline" if document.span_of("/workflow/limit").is_some() => "/workflow/limit".into(),
         "/deadline" => "/workflow/deadlineSeconds".into(),
         "/serviceDeadlineSeconds" => "/workflow/serviceDeadlineSeconds".into(),
         "/onDeadline" => "/workflow/onDeadline".into(),
@@ -3019,7 +3020,13 @@ pub fn project_schema() -> std::result::Result<String, serde_json::Error> {
     maps(&mut schema);
     let workflow = &mut schema["$defs"]["AuthoredWorkflow"];
     workflow["properties"]["procedure"]["pattern"] = json!("^procedure[.]bpmn$");
-    workflow["dependentRequired"] = json!({"activities":["processId"]});
+    // The time zone belongs to calendar limits. The checker also refuses one
+    // that no limit uses, which this schema cannot see across the bindings.
+    workflow["dependentRequired"] = json!({"activities":["processId"],"limit":["timezone"]});
+    workflow["oneOf"] = json!([
+        {"description":"The time for the whole case in elapsed seconds.","required":["deadlineSeconds"]},
+        {"description":"The time for the whole case in calendar dates.","required":["limit"]}
+    ]);
     workflow["if"] = json!({"required": ["procedure"]});
     workflow["then"] = json!({
         "description": "Route this workflow through procedure.bpmn with one binding per executable node.",

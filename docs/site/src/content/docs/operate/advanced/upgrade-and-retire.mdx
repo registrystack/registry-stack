@@ -1286,6 +1286,7 @@ Rerun Casework JSON report producers with the matching tools and update their co
 including `rstack dev facts`. See [Plan, apply, and serve Casework](../../casework/#plan-apply-and-serve).
 
 For Coordinator, [replace the database](#replace-the-coordinator-database). It refuses earlier database layouts, and running cases stay behind.
+Upgrade every replica before you apply a workflow with a [calendar limit](../../../reference/coordinator-configuration/#calendar-limits). A Coordinator that does not know these limits refuses the package.
 To [replace a workflow](../../coordinator/#change-the-workflows) on the current installation,
 keep the bindings needed by admitted runs and review the changes with `coordinatorctl plan`.
 

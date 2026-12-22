@@ -149,6 +149,10 @@ struct ComparisonRead {
     reminder: Option<ReminderStatus>,
 }
 
+/// The most seconds a run can take: a limit of ten calendar years, with the
+/// days that a late start and a clock change can add.
+const MAXIMUM_ELAPSED_SECONDS: u32 = 315_792_000;
+
 /// A status that an office records some time after the request.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -434,7 +438,7 @@ struct AuthoredExpectation {
     /// The virtual seconds from admission to where the run stops. Omit it to
     /// leave the time unchecked.
     #[serde(default)]
-    workflow_elapsed_seconds: Option<BoundedU32<0, 315_792_000>>,
+    workflow_elapsed_seconds: Option<BoundedU32<0, MAXIMUM_ELAPSED_SECONDS>>,
     /// Conditional submissions in order. An empty list checks that none
     /// occurred. Omit to leave reminder submissions unchecked.
     #[serde(default)]
@@ -469,7 +473,7 @@ pub struct ExpectedReminder {
     /// The visit to the wait, counting from one, including visits without a reminder.
     pub visit: BoundedU32<1, 64>,
     /// Virtual seconds from run admission to the reminder submission.
-    pub elapsed_seconds: BoundedU32<1, 31_536_000>,
+    pub elapsed_seconds: BoundedU32<1, MAXIMUM_ELAPSED_SECONDS>,
     /// Result of submitting the message, independent of the review outcome.
     pub status: ReminderStatus,
 }
@@ -2220,7 +2224,7 @@ mod procedure_tests {
             json!({"step":"await-review","visit":1,"elapsedSeconds":60,"status":"accepted"});
         for (field, value) in [
             ("visit", json!(0)),
-            ("elapsedSeconds", json!(31_536_001)),
+            ("elapsedSeconds", json!(MAXIMUM_ELAPSED_SECONDS + 1)),
             ("status", json!("delivered")),
             ("message", json!("private-content")),
         ] {

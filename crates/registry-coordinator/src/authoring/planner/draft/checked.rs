@@ -445,7 +445,9 @@ pub(super) fn open(
         &files,
         &mut diagnostics,
     )?;
-    if !diagnostics.diagnostics().is_empty()
+    // The files are the ones the owner saved. A warning about them, also one
+    // that a later release adds, is for the reader of `check`.
+    if diagnostics.has_errors()
         || choices
             .endings
             .iter()

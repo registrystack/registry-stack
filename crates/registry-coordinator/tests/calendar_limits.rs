@@ -149,6 +149,38 @@ fn the_whole_case_takes_a_calendar_limit_beside_waits_in_seconds() {
     load_drawn(&drawn, DRAWING).unwrap();
 }
 
+/// An editor that knows only the schema gives the same answer about the form.
+#[cfg(feature = "schema")]
+#[test]
+fn the_published_schema_takes_exactly_one_form_for_the_case() {
+    let schema: Value =
+        serde_json::from_str(&registry_coordinator::authoring::project_schema().unwrap()).unwrap();
+    let schema = jsonschema::JSONSchema::compile(&schema).unwrap();
+    assert!(schema.is_valid(&project()));
+    assert!(schema.is_valid(&authored("result-of")));
+    let refused: [(&str, Edit); 6] = [
+        ("both", |w| w["deadlineSeconds"] = json!(2_592_000)),
+        ("neither", |w| {
+            drop(w.as_object_mut().unwrap().remove("limit"));
+        }),
+        ("no time zone", |w| {
+            drop(w.as_object_mut().unwrap().remove("timezone"));
+        }),
+        ("two units", |w| {
+            w["limit"]["after"] = json!({"months": 1, "years": 1});
+        }),
+        ("too long", |w| w["limit"]["after"] = json!({"years": 11})),
+        ("wrong anchor", |w| {
+            w["limit"]["anchor"]["type"] = json!("wait-opened");
+        }),
+    ];
+    for (name, edit) in refused {
+        let mut project = project();
+        edit(&mut project["workflow"]);
+        assert!(!schema.is_valid(&project), "{name}");
+    }
+}
+
 type Edit = fn(&mut Value);
 
 #[test]
@@ -461,11 +493,50 @@ fn a_wait_fits_in_its_case_on_every_date_or_is_refused() {
     }
 }
 
+/// The warnings of `coordinatorctl check` with this code, each with its place
+/// and message, for the inline review project under `limit`.
+fn check_warnings(project: &Value, limit: &Value, code: &str) -> Vec<(String, String)> {
+    let mut project = project.clone();
+    let workflow = project["workflow"].as_object_mut().unwrap();
+    workflow.remove("deadlineSeconds");
+    for (member, value) in limit.as_object().unwrap() {
+        workflow.insert(member.clone(), value.clone());
+    }
+    let root = tempfile::tempdir().unwrap();
+    fs::write(root.path().join("workflow.yaml"), project.to_string()).unwrap();
+    fs::write(
+        root.path().join("functions.rhai"),
+        include_str!("fixtures/review-wait/functions.rhai"),
+    )
+    .unwrap();
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_coordinatorctl"))
+        .args(["--format", "json", "check"])
+        .arg(root.path())
+        .output()
+        .unwrap();
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(output.status.success(), "a warning passes check: {report}");
+    report["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|finding| finding["code"] == code)
+        .map(|finding| {
+            assert_eq!(finding["severity"], "warning");
+            let text = |member: &str| finding[member].as_str().unwrap().to_owned();
+            (text("path"), text("message"))
+        })
+        .collect()
+}
+
+fn dakar(amount: Value) -> Value {
+    json!({"limit": case(amount), "timezone": "Africa/Dakar"})
+}
+
 /// Two waits that follow each other fit in the case one by one, and can still
 /// take longer than the case together.
 #[test]
 fn check_warns_when_the_waits_of_one_route_take_longer_than_the_case() {
-    const CODE: &str = "coordinator.wait.longer-than-case";
     // A rejected notice goes to the same office for a second decision.
     let mut project = authored_fixture("review-wait");
     let steps = project["workflow"]["steps"].as_object_mut().unwrap();
@@ -478,45 +549,13 @@ fn check_warns_when_the_waits_of_one_route_take_longer_than_the_case() {
             "timeoutSeconds":1_209_600,"next":"rejected","onTimeout":"rejected"}),
     );
     steps["decide"]["cases"]["rejected"] = json!("submit-again");
-    let warnings = |limit: Value| {
-        let mut project = project.clone();
-        let workflow = project["workflow"].as_object_mut().unwrap();
-        workflow.remove("deadlineSeconds");
-        for (member, value) in limit.as_object().unwrap() {
-            workflow.insert(member.clone(), value.clone());
-        }
-        let root = tempfile::tempdir().unwrap();
-        fs::write(root.path().join("workflow.yaml"), project.to_string()).unwrap();
-        fs::write(
-            root.path().join("functions.rhai"),
-            include_str!("fixtures/review-wait/functions.rhai"),
-        )
-        .unwrap();
-        let output = std::process::Command::new(env!("CARGO_BIN_EXE_coordinatorctl"))
-            .args(["--format", "json", "check"])
-            .arg(root.path())
-            .output()
-            .unwrap();
-        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
-        assert!(output.status.success(), "{report}");
-        report["diagnostics"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|finding| finding["code"] == CODE)
-            .map(|finding| {
-                assert_eq!(finding["severity"], "warning");
-                let text = |member: &str| finding[member].as_str().unwrap().to_owned();
-                (text("path"), text("message"))
-            })
-            .collect::<Vec<_>>()
-    };
-    let calendar = |amount: Value| json!({"limit": case(amount), "timezone": "Africa/Dakar"});
+    let warnings =
+        |limit: Value| check_warnings(&project, &limit, "coordinator.wait.longer-than-case");
     assert!(warnings(json!({"deadlineSeconds": 28 * 86_400 + 1})).is_empty());
     let found = warnings(json!({"deadlineSeconds": 28 * 86_400}));
     assert_eq!(found[0].0, "/workflow/deadlineSeconds");
-    assert!(warnings(calendar(json!({"months": 2}))).is_empty());
-    let found = warnings(calendar(json!({"months": 1})));
+    assert!(warnings(dakar(json!({"months": 2}))).is_empty());
+    let found = warnings(dakar(json!({"months": 1})));
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].0, "/workflow/limit");
     assert!(
@@ -524,6 +563,35 @@ fn check_warns_when_the_waits_of_one_route_take_longer_than_the_case() {
         "{}",
         found[0].1
     );
+}
+
+/// Open cases do not survive an upgrade that changes the database, so the
+/// owner hears about a long case in either form.
+#[test]
+fn check_warns_when_a_case_can_stay_open_for_more_than_ninety_days() {
+    let project = authored_fixture("review-wait");
+    let warnings = |limit: Value| check_warnings(&project, &limit, "coordinator.case.long");
+    for quiet in [
+        json!({"deadlineSeconds": 90 * 86_400}),
+        dakar(json!({"months": 2})),
+        dakar(json!({"calendarDays": 88})),
+    ] {
+        assert!(warnings(quiet.clone()).is_empty(), "{quiet}");
+    }
+    for (limit, path) in [
+        (
+            json!({"deadlineSeconds": 90 * 86_400 + 1}),
+            "/workflow/deadlineSeconds",
+        ),
+        // Three months can be 92 days.
+        (dakar(json!({"months": 3})), "/workflow/limit"),
+        (dakar(json!({"years": 2})), "/workflow/limit"),
+    ] {
+        let found = warnings(limit.clone());
+        assert_eq!(found.len(), 1, "{limit}");
+        assert_eq!(found[0].0, path);
+        assert!(found[0].1.contains("more than 90 days"), "{}", found[0].1);
+    }
 }
 
 #[test]
