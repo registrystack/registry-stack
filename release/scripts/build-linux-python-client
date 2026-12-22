@@ -65,12 +65,11 @@ esac
 case "${profile}" in
   release) profile_flags=(--release) ;;
   ci)
-    profile_flags=(--profile ci)
     # The workspace CI profile deliberately inherits dev to avoid release LTO.
     # AWS-LC-FIPS cannot delocate the unoptimized x86_64 assembly Zig emits at
-    # opt-level 0. Level 1 keeps this a cheap, non-LTO CI build while selecting
-    # AWS-LC's supported release CMake mode.
-    export CARGO_PROFILE_CI_OPT_LEVEL=1
+    # opt-level 0. Select release CMake mode for that package alone so every
+    # other dependency keeps its normal CI settings.
+    profile_flags=(--profile ci --config profile.ci.package.aws-lc-fips-sys.opt-level=1)
     ;;
   *)
     printf 'profile must be release or ci\n' >&2
