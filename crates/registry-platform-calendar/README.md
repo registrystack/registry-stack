@@ -23,11 +23,12 @@ the last day of February. The product owns what happens at that instant,
 including whether something recorded exactly then is still in time.
 
 Limits in different units have no fixed order: 30 days can end before or after
-one month. `shortest_days` and `longest_days` count from the anchor's local date
-to the last day, over every date of the calendar. When one limit's longest is
-below another's shortest, it has the earlier last day for every shared anchor.
-When limits follow each other, add one day for each limit that ran out, because
-the next one counts from the day after.
+one month. `least_seconds` and `most_seconds` bound the time from an anchor to
+the end, over every date and every timezone. When the most of one limit is below
+the least of another, it ends earlier for every shared anchor, also when it
+opens a little later. Elapsed seconds compare the same way, and the bounds of
+limits that follow each other add up. The rule is careful: it accepts 24 days
+inside one month and refuses 25.
 
 `local_date(now, timezone)` returns the calendar date at an instant in a named
 IANA timezone. A product that answers "today" uses it so that one deployment

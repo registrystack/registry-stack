@@ -767,11 +767,14 @@ pub(crate) fn unit_word(member: Option<&str>) -> Option<&'static str> {
     let member = member?;
     const UNITS: &[(&str, &str)] = &[
         ("WorkingDays", "working days"),
+        ("CalendarDays", "calendar days"),
         ("Milliseconds", "milliseconds"),
         ("Seconds", "seconds"),
         ("Minutes", "minutes"),
         ("Hours", "hours"),
         ("Days", "days"),
+        ("Months", "months"),
+        ("Years", "years"),
         ("Bytes", "bytes"),
         ("Degrees", "degrees"),
     ];
@@ -1316,10 +1319,25 @@ fn edit_distance(left: &str, right: &str) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::{developer_misuse, Problem, Problems};
+    use super::{developer_misuse, unit_word, Problem, Problems};
     use crate::diagnostic::Severity;
     use crate::document::MAXIMUM_DIAGNOSTICS_PER_FILE;
     use crate::node::Position;
+
+    #[test]
+    fn a_calendar_unit_is_not_read_as_a_period_of_24_hours() {
+        for (member, unit) in [
+            ("calendarDays", "calendar days"),
+            ("noticeCalendarDays", "calendar days"),
+            ("dueWorkingDays", "working days"),
+            ("retentionDays", "days"),
+            ("months", "months"),
+            ("years", "years"),
+        ] {
+            assert_eq!(unit_word(Some(member)), Some(unit), "{member}");
+        }
+        assert_eq!(unit_word(Some("maximumItems")), None);
+    }
 
     /// Problems at positions that repeat and are not in order, each named by
     /// the order it was found in.

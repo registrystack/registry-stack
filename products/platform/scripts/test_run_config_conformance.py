@@ -103,6 +103,9 @@ class PlaceholderTest(unittest.TestCase):
     def test_cfg_diag_6_unit_word_comes_from_the_key(self) -> None:
         self.assertEqual(runner.unit_word("timeoutSeconds"), "seconds")
         self.assertEqual(runner.unit_word("dueWorkingDays"), "working days")
+        self.assertEqual(runner.unit_word("calendarDays"), "calendar days")
+        self.assertEqual(runner.unit_word("months"), "months")
+        self.assertEqual(runner.unit_word("years"), "years")
         self.assertEqual(runner.unit_word("milliseconds"), "milliseconds")
         self.assertIsNone(runner.unit_word("maximumItems"))
         self.assertEqual(runner.number_of_unit("recordDays"), "number of days")

@@ -429,8 +429,18 @@ by an uppercase letter, and keys ending `Limit`).
 
 **CFG-NAME-4 (MUST). A quantity's unit is the last word of its key** and is
 spelled out: `Milliseconds`, `Seconds`, `Minutes`, `Hours`, `Days`,
-`WorkingDays`, `Bytes`, `Degrees`, `Percent`. A count has no unit word. A unit not listed
-here is added to the list in the same change that first uses it. See CFG-QTY.
+`WorkingDays`, `CalendarDays`, `Months`, `Years`, `Bytes`, `Degrees`, `Percent`.
+A count has no unit word. A unit not listed here is added to the list in the same
+change that first uses it. See CFG-QTY.
+
+A duration in `Days` is a number of periods of 24 hours, counted from an instant.
+Use it for a technical duration (`retentionDays`). A time that a person has to
+act and counts in dates uses `CalendarDays`, `Months` or `Years`: it runs to the
+end of its last day in a named time zone, and that day can last 23 or 25 hours.
+A month too short for the first day ends on its last day. A format that takes
+such a time names its time zone (CFG-VAL-5) and the moment it counts from. An
+offset between two dates is not a duration and keeps `Days` and `Months`
+(`currentDateOffsetDays`).
 
 **CFG-NAME-5 (MUST). A concept shared by several products has one name.**
 

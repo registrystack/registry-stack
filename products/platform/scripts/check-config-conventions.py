@@ -182,7 +182,7 @@ DURATION_TEXT_WORDS = frozenset(
 # An ISO 8601 duration value (`PT48H`, `P2D`) shows a text member holds a
 # duration whatever its key says.
 ISO_8601_DURATION = re.compile(r"^-?P(?=.)(\d+Y)?(\d+M)?(\d+W)?(\d+D)?(T(?=\d)(\d+H)?(\d+M)?(\d+(\.\d+)?S)?)?$")
-UNITS = ("Milliseconds", "Seconds", "Minutes", "Hours", "Days", "WorkingDays", "Bytes", "Degrees", "Percent")
+UNITS = ("Milliseconds", "Seconds", "Minutes", "Hours", "Days", "WorkingDays", "CalendarDays", "Months", "Years", "Bytes", "Degrees", "Percent")
 TIME_UNITS = ("Milliseconds", "Seconds", "Minutes", "Hours", "Days")
 NONCANONICAL_UNITS = {
     "Ms": "Milliseconds", "Millis": "Milliseconds", "Msec": "Milliseconds",
@@ -1969,7 +1969,7 @@ class Lint:
                     find("CFG-QTY-1", visit, f"{key} holds a duration as text", "Write an integer with the unit as the last word of the key")
                 if numeric and name5 is None:
                     for unit in TIME_UNITS:
-                        if key.endswith(unit) and not key.endswith("WorkingDays") and len(key) > len(unit):
+                        if key.endswith(unit) and not key.endswith(("WorkingDays", "CalendarDays")) and len(key) > len(unit):
                             self.quantities.append((key[: -len(unit)], unit, fid, path, pointer(visit.tokens)))
                             break
                 if (last == "Bytes" or "Size" in parts) and not (types_of(node) & {"integer"}) and not (
