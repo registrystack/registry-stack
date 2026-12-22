@@ -412,6 +412,10 @@ pub async fn list_derived_policy_roles(
 /// roles for `runtime_role` that are not in `keep` and currently hold any ACL
 /// there. Never drops any role.
 ///
+/// The privileges name the roles to revoke from, not the membership of
+/// `runtime_role`: an administrator may have dropped or renamed that login,
+/// and its policy roles then keep their privileges but have no member.
+///
 /// The caller holds a transaction, as [`relation_revokes`] needs.
 pub async fn revoke_retired_policy_roles(
     client: &impl GenericClient,
@@ -422,60 +426,45 @@ pub async fn revoke_retired_policy_roles(
     if schemas.is_empty() {
         return Ok(Vec::new());
     }
-    let derived = list_derived_policy_roles(client, runtime_role).await?;
+    let holders = client
+        .query(
+            "SELECT DISTINCT r.rolname::text
+               FROM (
+                   SELECT x.grantee
+                     FROM pg_catalog.pg_namespace n
+                    CROSS JOIN LATERAL pg_catalog.aclexplode(n.nspacl) x
+                    WHERE n.nspname = ANY($1::text[])
+                    UNION ALL
+                   SELECT x.grantee
+                     FROM pg_catalog.pg_class c
+                     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                    CROSS JOIN LATERAL pg_catalog.aclexplode(c.relacl) x
+                    WHERE n.nspname = ANY($1::text[])
+                    UNION ALL
+                   SELECT x.grantee
+                     FROM pg_catalog.pg_attribute a
+                     JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
+                     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                    CROSS JOIN LATERAL pg_catalog.aclexplode(a.attacl) x
+                    WHERE n.nspname = ANY($1::text[])
+                      AND a.attnum > 0
+                      AND NOT a.attisdropped
+                    UNION ALL
+                   SELECT x.grantee
+                     FROM pg_catalog.pg_proc p
+                     JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+                    CROSS JOIN LATERAL pg_catalog.aclexplode(p.proacl) x
+                    WHERE n.nspname = ANY($1::text[])
+               ) AS acl
+               JOIN pg_catalog.pg_roles r ON r.oid = acl.grantee
+              ORDER BY 1",
+            &[&schemas],
+        )
+        .await?;
     let mut retired = Vec::new();
-    for role_name in derived {
-        if keep.contains(&role_name) {
-            continue;
-        }
-        let has_acl: bool = client
-            .query_one(
-                "WITH role_oid AS (
-                     SELECT oid FROM pg_catalog.pg_roles WHERE rolname = $1
-                 )
-                 SELECT EXISTS (
-                     SELECT 1
-                       FROM pg_catalog.pg_namespace n
-                      CROSS JOIN role_oid r
-                      CROSS JOIN LATERAL pg_catalog.aclexplode(
-                            COALESCE(n.nspacl, pg_catalog.acldefault('n', n.nspowner))) x
-                      WHERE n.nspname = ANY($2::text[])
-                        AND x.grantee = r.oid
-                 ) OR EXISTS (
-                     SELECT 1
-                       FROM pg_catalog.pg_class c
-                       JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-                      CROSS JOIN role_oid r
-                      CROSS JOIN LATERAL pg_catalog.aclexplode(
-                            COALESCE(c.relacl, pg_catalog.acldefault('r', c.relowner))) x
-                      WHERE n.nspname = ANY($2::text[])
-                        AND x.grantee = r.oid
-                 ) OR EXISTS (
-                     SELECT 1
-                       FROM pg_catalog.pg_attribute a
-                       JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
-                       JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-                      CROSS JOIN role_oid r
-                      CROSS JOIN LATERAL pg_catalog.aclexplode(a.attacl) x
-                      WHERE n.nspname = ANY($2::text[])
-                        AND a.attnum > 0
-                        AND NOT a.attisdropped
-                        AND x.grantee = r.oid
-                 ) OR EXISTS (
-                     SELECT 1
-                       FROM pg_catalog.pg_proc p
-                       JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
-                      CROSS JOIN role_oid r
-                      CROSS JOIN LATERAL pg_catalog.aclexplode(
-                            COALESCE(p.proacl, pg_catalog.acldefault('f', p.proowner))) x
-                      WHERE n.nspname = ANY($2::text[])
-                        AND x.grantee = r.oid
-                 )",
-                &[&role_name, &schemas],
-            )
-            .await?
-            .get(0);
-        if !has_acl {
+    for row in holders {
+        let role_name: String = row.get(0);
+        if keep.contains(&role_name) || !is_derived_policy_role_name(runtime_role, &role_name) {
             continue;
         }
         let role = SqlIdentifier::parse(&role_name)?;

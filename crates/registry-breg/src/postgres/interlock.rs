@@ -2130,7 +2130,14 @@ impl DedicatedApplyConnection {
             .map_err(|_| PostgresKernelError::Connection)?;
         reconcile_runtime_acl_in(&transaction, registry, transition.runtime_role).await?;
         if let Some(retired) = retired_runtime_role {
-            retire_runtime_role_in(&transaction, retired, transition.migration_role).await?;
+            retire_runtime_role_in(
+                &transaction,
+                registry,
+                retired,
+                transition.migration_role,
+                transition.runtime_role,
+            )
+            .await?;
         }
         let mut settled =
             activate_verified_package_in(&transaction, registry, current, None, target, transition)
@@ -3221,11 +3228,16 @@ pub(super) async fn reconcile_runtime_acl_in(
 /// grants it held as the runtime, which the serving runtime role now holds.
 /// The spatial bbox role of the retired runtime role, which no longer owns a
 /// candidate view once the activation moved them, loses every privilege on
-/// the managed schemas either way.
+/// the managed schemas either way. So do the policy roles of the retired
+/// runtime role. The policy roles the serving runtime role runs under keep
+/// their privileges: a long runtime role name does not show in the name of a
+/// policy role, so the name alone does not tell the two sets apart.
 async fn retire_runtime_role_in(
     transaction: &tokio_postgres::Transaction<'_>,
+    registry: &CompiledRegistry,
     retired: &SqlIdentifier,
     migration_role: &SqlIdentifier,
+    serving: &SqlIdentifier,
 ) -> Result<()> {
     if retired == migration_role {
         let revokes = transaction
@@ -3270,7 +3282,10 @@ async fn retire_runtime_role_in(
     super::roles::revoke_retired_policy_roles(
         transaction,
         retired,
-        &BTreeSet::new(),
+        &super::roles::required_policy_roles(registry, serving)
+            .values()
+            .map(|role| role.as_str().to_owned())
+            .collect(),
         super::catalog::MANAGED_SCHEMAS,
     )
     .await?;
