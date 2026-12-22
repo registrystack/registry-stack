@@ -59,6 +59,21 @@ Only a [schema test](#run-a-schema-test) sends requests.
 {/* Evidence: products/breg/examples/facility/tests/journeys.yaml;
     products/breg/examples/facility/registry.yaml; crates/registry-bregctl/src/check.rs. */}
 
+### Test a conditional field rule
+
+To test a `requiredWhen` or `allowedWhen` rule, send a `create`, `patch` or `invoke` request, or a Proposal `submit`, that breaks it.
+Expect a refusal with status `422` and problem code `field.rule-failed`.
+If the answer names a rule, the test checks that your project declares it and that BReg may name it to this profile.
+Give each rule its own step that breaks only that rule, because the step passes on any declared rule.
+
+A journey cannot send an [access reason](../../operate/breg-access-log/).
+BReg therefore refuses each request under a profile that sets `requireAccessReason: true`, including every move in a [hierarchy](../breg-access/#grant-an-area-and-everything-below-it).
+Test those requests against a running registry instead.
+
+{/* Evidence: crates/registry-breg/src/fixtures.rs compile_problem_bindings, fixture_request;
+    crates/registry-breg/tests/fixtures/field-rule-journeys/journeys.yaml;
+    crates/registry-breg/src/compiler.rs validate_hierarchies. */}
+
 ## Explain what the compiler derived
 
 From the directory containing the [facility project](../breg/#start-from-the-facility-template), check which fields the address correction can change.

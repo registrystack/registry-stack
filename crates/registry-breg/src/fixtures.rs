@@ -1081,6 +1081,9 @@ struct ValidatedStep {
     /// step, alias by the effect's Record type, which validation proved names
     /// that effect alone, since result links carry no effect ID.
     capture_results: BTreeMap<String, String>,
+    /// For a request that can change a hierarchy parent, the Record types
+    /// whose counts its `hierarchyMove` answer may name.
+    hierarchy_move: Option<BTreeSet<String>>,
 }
 
 #[derive(Clone)]
@@ -1103,11 +1106,16 @@ struct FixtureProblemBindings {
     record_request_locations: bool,
     /// `(entity_id, field_id, field_path)` for an authored pattern refusal.
     pattern_field: Option<(String, String, String)>,
-    /// Each row-local constraint a direct record write may name in a
-    /// `field.rule-failed`, keyed by constraint id, with the exact members
-    /// the runtime adds. A constraint is bound only when the step's profile
-    /// reads every field it references.
-    row_local_constraints: BTreeMap<String, RowLocalConstraintBinding>,
+    /// Each row-local constraint or conditional field rule a direct record
+    /// write, or a conditional field rule a Proposal Submit, may name in a
+    /// `field.rule-failed`, keyed by Record type and constraint id, with the
+    /// exact members the runtime adds. It is bound only when the step's
+    /// profile reads every field it references.
+    row_local_constraints: BTreeMap<(String, String), RowLocalConstraintBinding>,
+    /// Each `(fieldPath, rule)` an Action may answer for a conditional rule
+    /// that one of its inputs breaks. The rule is absent when it comes from a
+    /// Record field rule that the step's profile cannot read.
+    action_input_rules: BTreeSet<(String, Option<&'static str>)>,
 }
 
 #[derive(Clone)]
@@ -1612,8 +1620,16 @@ pub fn validate_fixture_journeys(
                     entity_id.as_deref(),
                     action_id.as_deref(),
                     &profile.readable_fields,
+                    &step.access_profile,
                     registry,
                 )?;
+                let hierarchy_move = hierarchy_move_record_types(
+                    &action,
+                    entity_id.as_deref(),
+                    action_id.as_deref(),
+                    &step.access_profile,
+                    registry,
+                );
                 Ok(ValidatedStep {
                     id: step.id,
                     actor: step.actor,
@@ -1629,6 +1645,7 @@ pub fn validate_fixture_journeys(
                     problem_bindings,
                     capture,
                     capture_results: step.capture_results,
+                    hierarchy_move,
                 })
             })()
             .map_err(step_failure)?;
@@ -3494,7 +3511,7 @@ fn externalize_expectation(
 
 /// Every status and problem code a refusal may expect, for the refusal that
 /// lists them.
-const REFUSAL_PAIRS: [(u16, &str); 20] = [
+const REFUSAL_PAIRS: [(u16, &str); 23] = [
     (400, "access-profile.ambiguous"),
     (400, "query.invalid"),
     (400, "request.invalid"),
@@ -3502,6 +3519,9 @@ const REFUSAL_PAIRS: [(u16, &str); 20] = [
     (403, "profile.not-authorized"),
     (404, "lookup.unresolved"),
     (404, "resource.not-found"),
+    (409, "hierarchy.cycle"),
+    (409, "hierarchy.move-too-large"),
+    (409, "hierarchy.too-deep"),
     (409, "idempotency.key-reused"),
     (409, "mutation.conflict"),
     (409, "mutation.proposal-required"),
@@ -3882,6 +3902,7 @@ fn compile_problem_bindings(
     entity_id: Option<&str>,
     action_id: Option<&str>,
     readable_fields: &BTreeSet<String>,
+    access_profile: &str,
     registry: &CompiledRegistry,
 ) -> Result<FixtureProblemBindings, FixtureError> {
     let mut bindings = FixtureProblemBindings::default();
@@ -4076,34 +4097,240 @@ fn compile_problem_bindings(
                 {
                     continue;
                 }
-                let api_name = entity
-                    .api_field_name(primary_field)
-                    .unwrap_or(primary_field);
-                let field_path = format!(
-                    "/{}",
-                    registry_platform_yaml::escape_pointer_segment(api_name)
-                );
-                let mut members = Map::new();
-                members.insert("recordType".to_owned(), Value::String(entity.id.clone()));
-                members.insert(
-                    "constraintId".to_owned(),
-                    Value::String(constraint_id.clone()),
-                );
-                for (name, field) in fields {
-                    members.insert(name.to_owned(), Value::String(field.clone()));
-                }
                 bindings.row_local_constraints.insert(
-                    constraint_id.clone(),
-                    RowLocalConstraintBinding {
-                        field_path,
-                        rule: kind,
-                        constraint: members,
-                    },
+                    (entity.id.clone(), constraint_id.clone()),
+                    row_local_constraint_binding(
+                        entity,
+                        constraint_id,
+                        kind,
+                        primary_field,
+                        &fields,
+                    ),
                 );
+            }
+            for field in entity.fields.values() {
+                for (kind, expr) in field.field_rules() {
+                    if crate::predicate::field_rule_is_readable(readable_fields, &field.id, expr) {
+                        bind_field_rule(&mut bindings, entity, field, kind);
+                    }
+                }
             }
         }
     }
+    if expectation.problem_code.as_deref() == Some("field.rule-failed")
+        && matches!(
+            request,
+            ActionSource::Invoke { .. }
+                | ActionSource::Proposal {
+                    operation: proposals::ProposalJourneyOperation::Submit,
+                    ..
+                }
+        )
+    {
+        if let Some(action) = action {
+            let discloses_derived = crate::mutation::action_profile_discloses_derived_rules(
+                registry,
+                action,
+                access_profile,
+            );
+            for input in &action.inputs {
+                let path = format!(
+                    "/{}",
+                    registry_platform_yaml::escape_pointer_segment(&input.api_name)
+                );
+                for (rule, declared, derived) in [
+                    (
+                        "required-when",
+                        &input.required_when,
+                        &input.derived_required_when,
+                    ),
+                    (
+                        "allowed-when",
+                        &input.allowed_when,
+                        &input.derived_allowed_when,
+                    ),
+                ] {
+                    if declared.is_some() {
+                        bindings
+                            .action_input_rules
+                            .insert((path.clone(), Some(rule)));
+                    }
+                    if derived.is_some() {
+                        bindings
+                            .action_input_rules
+                            .insert((path.clone(), discloses_derived.then_some(rule)));
+                    }
+                }
+            }
+        }
+    }
+    if expectation.problem_code.as_deref() == Some("field.rule-failed")
+        && matches!(
+            request,
+            ActionSource::Proposal {
+                operation: proposals::ProposalJourneyOperation::Submit,
+                ..
+            }
+        )
+    {
+        if let Some(action) = action {
+            bind_candidate_field_rules(&mut bindings, action, access_profile, registry);
+        }
+    }
     Ok(bindings)
+}
+
+fn row_local_constraint_binding(
+    entity: &crate::model::CompiledEntity,
+    constraint_id: &str,
+    rule: &'static str,
+    primary_field: &str,
+    fields: &[(&str, &String)],
+) -> RowLocalConstraintBinding {
+    let api_name = entity
+        .api_field_name(primary_field)
+        .unwrap_or(primary_field);
+    let mut constraint = Map::new();
+    constraint.insert("recordType".to_owned(), Value::String(entity.id.clone()));
+    constraint.insert(
+        "constraintId".to_owned(),
+        Value::String(constraint_id.to_owned()),
+    );
+    for (name, field) in fields {
+        constraint.insert((*name).to_owned(), Value::String((*field).clone()));
+    }
+    RowLocalConstraintBinding {
+        field_path: format!(
+            "/{}",
+            registry_platform_yaml::escape_pointer_segment(api_name)
+        ),
+        rule,
+        constraint,
+    }
+}
+
+fn bind_field_rule(
+    bindings: &mut FixtureProblemBindings,
+    entity: &crate::model::CompiledEntity,
+    field: &crate::model::CompiledField,
+    kind: &'static str,
+) {
+    let rule_id = crate::predicate::field_rule_id(&field.id, kind);
+    let binding =
+        row_local_constraint_binding(entity, &rule_id, kind, &field.id, &[("field", &field.id)]);
+    bindings
+        .row_local_constraints
+        .insert((entity.id.clone(), rule_id), binding);
+}
+
+/// Bind the answers Proposal Submit gives for a candidate Record that breaks a
+/// conditional field rule of its type. As in the runtime's candidate check, a
+/// profile that reads the rule through its own Record grant gets the named
+/// constraint. Any other gets at most the path of an input the plan writes to
+/// the governed field.
+fn bind_candidate_field_rules(
+    bindings: &mut FixtureProblemBindings,
+    action: &CompiledAction,
+    access_profile: &str,
+    registry: &CompiledRegistry,
+) {
+    for effect in &action.effects {
+        let Some(entity) = registry.entities().get(&effect.target.entity_id) else {
+            continue;
+        };
+        let profile = entity.access_profiles.get(access_profile);
+        for field in entity.fields.values() {
+            for (kind, expr) in field.field_rules() {
+                if profile.is_some_and(|profile| {
+                    crate::predicate::profile_reads_field_rule(profile, &field.id, expr)
+                }) {
+                    bind_field_rule(bindings, entity, field, kind);
+                    continue;
+                }
+                for input in &action.inputs {
+                    if plan_writes_input(action, effect, &field.id, &input.id) {
+                        bindings.action_input_rules.insert((
+                            format!(
+                                "/{}",
+                                registry_platform_yaml::escape_pointer_segment(&input.api_name)
+                            ),
+                            None,
+                        ));
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Whether `effect` may write the input to the field as an input reference. A
+/// scripted plan does so only for the reference inputs its write slot admits.
+fn plan_writes_input(
+    action: &CompiledAction,
+    effect: &crate::model::CompiledPlanEffect,
+    field_id: &str,
+    input_id: &str,
+) -> bool {
+    if let Some(handler) = &action.handler {
+        return handler.writes.iter().any(|write| {
+            write.id == effect.id
+                && write
+                    .ceiling
+                    .reference_sources
+                    .get(field_id)
+                    .is_some_and(|sources| sources.inputs.contains(input_id))
+        });
+    }
+    effect.mutations.iter().any(|mutation| {
+        matches!(
+            mutation,
+            crate::model::CompiledPlanMutation::Set {
+                field,
+                value: crate::model::CompiledPlanValue::FromInput { input },
+            } if field == field_id && input == input_id
+        )
+    })
+}
+
+/// The Record types a move answer may count for this request, or `None` when
+/// the request changes no hierarchy parent and so answers no move.
+fn hierarchy_move_record_types(
+    request: &ActionSource,
+    entity_id: Option<&str>,
+    action_id: Option<&str>,
+    access_profile: &str,
+    registry: &CompiledRegistry,
+) -> Option<BTreeSet<String>> {
+    let moves = |entity: &crate::model::CompiledEntity| match request {
+        ActionSource::Patch { changes, .. } => {
+            entity_id == Some(entity.id.as_str())
+                && crate::hierarchy::parent_field_id(entity)
+                    .and_then(|parent| field_api_name(entity, parent))
+                    .is_some_and(|parent| changes.iter().any(|change| change.field == parent))
+        }
+        ActionSource::Invoke { .. } => registry
+            .actions()
+            .actions
+            .iter()
+            .find(|action| action_id == Some(action.id.as_str()))
+            .is_some_and(|action| crate::hierarchy::action_changes_parent(action, entity)),
+        _ => false,
+    };
+    let mut moved = registry
+        .entities()
+        .values()
+        .filter(|entity| moves(entity))
+        .peekable();
+    moved.peek()?;
+    Some(
+        moved
+            .flat_map(|entity| {
+                crate::hierarchy::collect_move_ref_entities(registry.entities(), &entity.id)
+            })
+            .filter(|(_, profiles)| profiles.contains(access_profile))
+            .map(|(record_type, _)| record_type)
+            .collect(),
+    )
 }
 
 fn canonical_size(value: &Value) -> Result<usize, FixtureError> {
@@ -5886,15 +6113,18 @@ fn assert_response_with_observations_for_posture(
                 Some("A field rule was not satisfied.")
             } else if code == "field.rule-failed" && document.get("constraint").is_some() {
                 keys.extend(["fieldPath", "rule", "constraint"]);
-                let constraint_id = document
-                    .get("constraint")
-                    .and_then(|value| value.get("constraintId"))
-                    .and_then(Value::as_str)
-                    .ok_or(FixtureError::ResponseShapeRefused)?;
+                let locator = |name: &str| {
+                    document
+                        .get("constraint")
+                        .and_then(|value| value.get(name))
+                        .and_then(Value::as_str)
+                        .map(str::to_owned)
+                        .ok_or(FixtureError::ResponseShapeRefused)
+                };
                 let binding = step
                     .problem_bindings
                     .row_local_constraints
-                    .get(constraint_id)
+                    .get(&(locator("recordType")?, locator("constraintId")?))
                     .ok_or(FixtureError::ExpectationMismatch)?;
                 if document.get("fieldPath").and_then(Value::as_str)
                     != Some(binding.field_path.as_str())
@@ -5902,6 +6132,24 @@ fn assert_response_with_observations_for_posture(
                     || document.get("constraint").and_then(Value::as_object)
                         != Some(&binding.constraint)
                 {
+                    return Err(FixtureError::ExpectationMismatch);
+                }
+                None
+            } else if !step.problem_bindings.action_input_rules.is_empty()
+                && document.get("fieldPath").is_some()
+            {
+                keys.push("fieldPath");
+                let field_path = document.get("fieldPath").and_then(Value::as_str);
+                let rule = document.get("rule");
+                if rule.is_some() {
+                    keys.push("rule");
+                }
+                if !step.problem_bindings.action_input_rules.iter().any(
+                    |(bound_path, bound_rule)| {
+                        field_path == Some(bound_path.as_str())
+                            && rule.map(Value::as_str) == bound_rule.map(Some)
+                    },
+                ) {
                     return Err(FixtureError::ExpectationMismatch);
                 }
                 None
@@ -6128,7 +6376,10 @@ fn assert_response_with_observations_for_posture(
                 }
             }
             ActionSource::Create { .. } | ActionSource::Patch { .. } => {
-                let object = assert_single_record_envelope(document)?;
+                let mut keys = vec!["data", "meta"];
+                admit_hierarchy_move(step, document, &mut keys)?;
+                let object = exact_object(document, &keys)?;
+                assert_record_meta(object)?;
                 let member = object
                     .get("data")
                     .ok_or(FixtureError::ResponseShapeRefused)?;
@@ -6149,8 +6400,11 @@ fn assert_response_with_observations_for_posture(
                 parse_target_conditions(document)?;
             }
             ActionSource::Invoke { .. } => {
+                let mut keys = vec!["applicationId", "action", "results"];
+                admit_hierarchy_move(step, document, &mut keys)?;
                 assert_immediate_action_shape(
                     document,
+                    &keys,
                     step.action_id
                         .as_deref()
                         .ok_or(FixtureError::ResponseShapeRefused)?,
@@ -6183,8 +6437,42 @@ fn parse_target_conditions(value: &Value) -> Result<BTreeMap<String, String>, Fi
     Ok(result)
 }
 
-fn assert_immediate_action_shape(value: &Value, action_id: &str) -> Result<(), FixtureError> {
-    let object = exact_object(value, &["applicationId", "action", "results"])?;
+/// Admit the `hierarchyMove` member of a write that can change a hierarchy
+/// parent. The member stays optional, because a write that keeps the parent
+/// answers none.
+fn admit_hierarchy_move(
+    step: &ValidatedStep,
+    document: &Value,
+    keys: &mut Vec<&'static str>,
+) -> Result<(), FixtureError> {
+    let Some(summary) = document.get("hierarchyMove") else {
+        return Ok(());
+    };
+    let record_types = step
+        .hierarchy_move
+        .as_ref()
+        .ok_or(FixtureError::ResponseShapeRefused)?;
+    let summary = exact_object(summary, &["movedNodes", "records"])?;
+    let records = summary["records"]
+        .as_object()
+        .ok_or(FixtureError::ResponseShapeRefused)?;
+    if !summary["movedNodes"].is_u64()
+        || records
+            .iter()
+            .any(|(record_type, count)| !record_types.contains(record_type) || !count.is_u64())
+    {
+        return Err(FixtureError::ResponseShapeRefused);
+    }
+    keys.push("hierarchyMove");
+    Ok(())
+}
+
+fn assert_immediate_action_shape(
+    value: &Value,
+    keys: &[&str],
+    action_id: &str,
+) -> Result<(), FixtureError> {
+    let object = exact_object(value, keys)?;
     let application_id = object
         .get("applicationId")
         .and_then(Value::as_str)
@@ -6398,6 +6686,18 @@ fn problem_contract(
         (404, "lookup.unresolved") => Some((
             "Not Found",
             &["The lookup did not resolve exactly one record."],
+        )),
+        (409, "hierarchy.cycle") => Some((
+            "Conflict",
+            &["The write would create a cycle in the hierarchy."],
+        )),
+        (409, "hierarchy.move-too-large") => Some((
+            "Conflict",
+            &["The write would rewrite more closure rows than the limit allows."],
+        )),
+        (409, "hierarchy.too-deep") => Some((
+            "Conflict",
+            &["The write would exceed the maximum hierarchy depth."],
         )),
         (409, "mutation.conflict") => {
             Some(("Conflict", &["The mutation conflicts with current state."]))
@@ -10328,6 +10628,435 @@ journeys:
             assert_eq!(
                 assert_response(step, StatusCode::UNPROCESSABLE_ENTITY, &compare),
                 Err(FixtureError::ExpectationMismatch)
+            );
+        }
+    }
+
+    fn field_rule_suite() -> ValidatedFixtureJourneys {
+        let project = parse_project_yaml(include_bytes!(
+            "../tests/fixtures/field-rule-journeys/project.yaml"
+        ))
+        .expect("field rule project parses");
+        let registry = compile_project_with_assets(&project, &[], &[], CompileProfile::Authoring)
+            .expect("field rule project compiles");
+        validate_fixture_journeys(
+            include_bytes!("../tests/fixtures/field-rule-journeys/journeys.yaml"),
+            &registry,
+        )
+        .expect("field rule journeys validate")
+    }
+
+    fn suite_step<'a>(suite: &'a ValidatedFixtureJourneys, id: &str) -> &'a ValidatedStep {
+        suite
+            .journeys
+            .iter()
+            .flat_map(|journey| &journey.steps)
+            .find(|step| step.id == id)
+            .unwrap_or_else(|| panic!("step `{id}` is declared"))
+    }
+
+    /// A `field.rule-failed` Problem with `members` beside the fixed ones.
+    fn field_rule_problem(members: Value) -> Value {
+        let code = ProblemCode::FieldRuleFailed;
+        let mut problem = json!({
+            "type": code.type_uri(),
+            "title": code.title(),
+            "status": code.status(),
+            "detail": code.description(),
+            "code": code.code(),
+            "traceId": "11111111111111111111111111111111",
+        });
+        problem
+            .as_object_mut()
+            .unwrap()
+            .extend(members.as_object().unwrap().clone());
+        problem
+    }
+
+    #[test]
+    fn conditional_rule_problems_on_a_record_write_match_only_declared_rules() {
+        let suite = field_rule_suite();
+        let step = suite_step(&suite, "create-without-reason");
+        let named = |rule: &str, constraint_id: &str| {
+            field_rule_problem(json!({
+                "fieldPath": "/lateReason",
+                "rule": rule,
+                "constraint": {
+                    "recordType": "note",
+                    "constraintId": constraint_id,
+                    "field": "late-reason",
+                },
+            }))
+        };
+        let answer = |step: &ValidatedStep, document: &Value| {
+            assert_response(step, StatusCode::UNPROCESSABLE_ENTITY, document)
+        };
+        for rule in ["required-when", "allowed-when"] {
+            let problem = named(rule, &format!("late-reason.{rule}"));
+            assert_eq!(answer(step, &problem), Ok(()), "{rule}");
+        }
+        for problem in [
+            named("allowed-when", "late-reason.required-when"),
+            named("required-when", "kind.required-when"),
+        ] {
+            assert_eq!(
+                answer(step, &problem),
+                Err(FixtureError::ExpectationMismatch)
+            );
+        }
+        // Only an Action answers a rule without its constraint.
+        assert_eq!(
+            answer(
+                step,
+                &field_rule_problem(json!({"fieldPath": "/lateReason", "rule": "required-when"})),
+            ),
+            Err(FixtureError::ResponseShapeRefused)
+        );
+    }
+
+    #[test]
+    fn conditional_rule_problems_on_an_action_match_only_declared_input_rules() {
+        let suite = field_rule_suite();
+        let clerk = suite_step(&suite, "invoke-without-approver");
+        let intake = suite_step(&suite, "intake-without-reason");
+        for (step, members) in [
+            // A stored constraint failure answers no field detail.
+            (clerk, json!({})),
+            (intake, json!({})),
+            (
+                clerk,
+                json!({"fieldPath": "/approverName", "rule": "required-when"}),
+            ),
+            (
+                intake,
+                json!({"fieldPath": "/approverName", "rule": "required-when"}),
+            ),
+            (
+                clerk,
+                json!({"fieldPath": "/givenReason", "rule": "required-when"}),
+            ),
+            (
+                clerk,
+                json!({"fieldPath": "/givenReason", "rule": "allowed-when"}),
+            ),
+            // The rule comes from a Record field that `intake` cannot read.
+            (intake, json!({"fieldPath": "/givenReason"})),
+        ] {
+            assert_eq!(
+                assert_response(
+                    step,
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    &field_rule_problem(members.clone()),
+                ),
+                Ok(()),
+                "{} {members}",
+                step.id
+            );
+        }
+        for (step, members, error) in [
+            (
+                clerk,
+                json!({"fieldPath": "/approverName", "rule": "allowed-when"}),
+                FixtureError::ExpectationMismatch,
+            ),
+            (
+                clerk,
+                json!({"fieldPath": "/kind", "rule": "required-when"}),
+                FixtureError::ExpectationMismatch,
+            ),
+            (
+                clerk,
+                json!({"fieldPath": "/input/givenReason", "rule": "required-when"}),
+                FixtureError::ExpectationMismatch,
+            ),
+            (
+                clerk,
+                json!({"fieldPath": "/givenReason", "rule": 1}),
+                FixtureError::ExpectationMismatch,
+            ),
+            (
+                clerk,
+                json!({"fieldPath": "/givenReason"}),
+                FixtureError::ExpectationMismatch,
+            ),
+            (
+                intake,
+                json!({"fieldPath": "/givenReason", "rule": "required-when"}),
+                FixtureError::ExpectationMismatch,
+            ),
+            (
+                clerk,
+                json!({
+                    "fieldPath": "/givenReason",
+                    "rule": "required-when",
+                    "constraint": {
+                        "recordType": "note",
+                        "constraintId": "late-reason.required-when",
+                        "field": "late-reason",
+                    },
+                }),
+                FixtureError::ExpectationMismatch,
+            ),
+            (
+                clerk,
+                json!({"rule": "required-when"}),
+                FixtureError::ResponseShapeRefused,
+            ),
+        ] {
+            assert_eq!(
+                assert_response(
+                    step,
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    &field_rule_problem(members.clone()),
+                ),
+                Err(error),
+                "{} {members}",
+                step.id
+            );
+        }
+    }
+
+    #[test]
+    fn candidate_rule_problems_on_proposal_submit_match_only_the_disclosed_form() {
+        let suite = field_rule_suite();
+        let clerk = suite_step(&suite, "submit-unneeded-reason");
+        let intake = suite_step(&suite, "intake-submit-unneeded-reason");
+        let named = |record_type: &str, constraint_id: &str| {
+            json!({
+                "fieldPath": "/lateReason",
+                "rule": "allowed-when",
+                "constraint": {
+                    "recordType": record_type,
+                    "constraintId": constraint_id,
+                    "field": "late-reason",
+                },
+            })
+        };
+        let disclosed = named("note", "late-reason.allowed-when");
+        let withheld = json!({"fieldPath": "/newReason"});
+        let answer = |step: &ValidatedStep, members: &Value| {
+            assert_response(
+                step,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                &field_rule_problem(members.clone()),
+            )
+        };
+        assert_eq!(answer(clerk, &disclosed), Ok(()));
+        // `intake` reads no note, so it gets the path of its input alone.
+        assert_eq!(answer(intake, &withheld), Ok(()));
+        for (step, members, error) in [
+            (intake, &disclosed, FixtureError::ExpectationMismatch),
+            (
+                clerk,
+                &named("other", "late-reason.allowed-when"),
+                FixtureError::ExpectationMismatch,
+            ),
+            (
+                clerk,
+                &named("note", "kind.allowed-when"),
+                FixtureError::ExpectationMismatch,
+            ),
+            (clerk, &withheld, FixtureError::ResponseShapeRefused),
+            (
+                intake,
+                &json!({"fieldPath": "/newReason", "rule": "allowed-when"}),
+                FixtureError::ExpectationMismatch,
+            ),
+            (
+                intake,
+                &json!({"fieldPath": "/note"}),
+                FixtureError::ExpectationMismatch,
+            ),
+        ] {
+            assert_eq!(answer(step, members), Err(error), "{} {members}", step.id);
+        }
+    }
+
+    /// Units in a hierarchy, with one referencing Record type the mover may
+    /// count (`budget-item`) and one it may not (`audit-note`).
+    fn hierarchy_move_suite() -> ValidatedFixtureJourneys {
+        let reference = json!({
+            "id": "unit", "type": "reference", "target": "unit",
+            "required": true, "classification": "internal"
+        });
+        let referencing = |route: &str| {
+            json!({
+                "primaryDataset": "units", "route": route, "mutationMode": "mutable",
+                "classification": "internal", "fields": [reference]
+            })
+        };
+        let project = json!({
+            "apiVersion": "id.registrystack.org/formats/breg/project/v1",
+            "kind": "BRegProject",
+            "project": {
+                "id": "journey-hierarchy", "version": "1", "defaultLanguage": "en",
+                "canonicalBaseIri": "https://journey-hierarchy.example.test"
+            },
+            "datasets": {"units": {}},
+            "recordTypes": {
+                "unit": {
+                    "primaryDataset": "units", "route": "units", "mutationMode": "mutable",
+                    "classification": "internal",
+                    "hierarchy": {"parent": "parent-unit"},
+                    "fields": [
+                        {"id": "name", "type": "string", "maximumLength": 64, "required": true, "classification": "internal"},
+                        {"id": "parent-unit", "type": "reference", "target": "unit", "classification": "internal"}
+                    ]
+                },
+                "budget-item": referencing("budget-items"),
+                "audit-note": referencing("audit-notes")
+            },
+            "actions": {
+                "move-unit": {
+                    "execution": {"mode": "immediate"},
+                    "inputs": [
+                        {"id": "moved", "type": "reference", "target": "unit", "required": true, "classification": "internal"},
+                        {"id": "parent", "type": "reference", "target": "unit", "required": true, "classification": "internal"}
+                    ],
+                    "plan": {"type": "fixed", "effects": [{
+                        "id": "set-parent", "operation": "patch",
+                        "target": {"fromInput": "moved"},
+                        "set": {"parent-unit": {"fromInput": "parent"}}
+                    }]}
+                }
+            },
+            "accessProfiles": {
+                "mover": {
+                    "principalClaim": "registry_principal",
+                    "requiredScopes": ["units:move"],
+                    "requireAccessReason": true,
+                    "permissions": {
+                        "records": [
+                            {
+                                "recordType": "unit", "operations": ["create", "get", "patch"],
+                                "readableFields": ["name", "parent-unit"],
+                                "writableFields": ["name", "parent-unit"],
+                                "rowBoundaries": "unrestricted"
+                            },
+                            {
+                                "recordType": "budget-item", "operations": ["list"], "allowCount": true,
+                                "readableFields": ["unit"], "rowBoundaries": "unrestricted"
+                            },
+                            {
+                                "recordType": "audit-note", "operations": ["list"],
+                                "readableFields": ["unit"], "rowBoundaries": "unrestricted"
+                            }
+                        ],
+                        "actions": [{
+                            "action": "move-unit", "operations": ["invoke"],
+                            "targets": [{"recordType": "unit", "rowBoundaries": "unrestricted"}]
+                        }]
+                    }
+                }
+            }
+        });
+        let project = parse_project_yaml(&serde_json::to_vec(&project).unwrap())
+            .expect("hierarchy project parses");
+        let registry = compile_project_with_assets(&project, &[], &[], CompileProfile::Authoring)
+            .expect("hierarchy project compiles");
+        let step = |id: &str, target: (&str, &str), request: Value, status: u16| {
+            let mut step = json!({
+                "id": id, "accessProfile": "mover",
+                "claims": {"principal": "synthetic-mover", "scopes": ["units:move"]},
+                "request": request,
+                "expect": {"outcome": "success", "status": status}
+            });
+            step[target.0] = json!(target.1);
+            step
+        };
+        let unit = ("recordType", "unit");
+        let action = ("action", "move-unit");
+        let patch = |field: &str, value: Value| {
+            json!({
+                "type": "patch", "recordCapture": "unit", "etagCapture": "unit",
+                "changes": [{"field": field, "value": value}]
+            })
+        };
+        let mut create = step(
+            "create-unit",
+            unit,
+            json!({"type": "create", "data": {"name": "First"}}),
+            201,
+        );
+        create["capture"] = json!("unit");
+        let moved = json!({"recordCapture": "unit"});
+        let mut conditions = step(
+            "read-conditions",
+            action,
+            json!({"type": "target-conditions", "input": {"moved": moved}}),
+            200,
+        );
+        conditions["capture"] = json!("conditions");
+        let journeys = json!({
+            "apiVersion": JOURNEYS_API_VERSION,
+            "kind": JOURNEYS_KIND,
+            "journeys": [{"id": "moves", "steps": [
+                create,
+                step("rename", unit, patch("name", json!("Renamed")), 200),
+                step("patch-parent", unit, patch("parentUnit", moved.clone()), 200),
+                conditions,
+                step("invoke-move", action, json!({
+                    "type": "invoke",
+                    "input": {"moved": moved, "parent": moved},
+                    "preconditions": {"moved": {"conditionCapture": "conditions"}}
+                }), 200),
+            ]}]
+        });
+        validate_fixture_journeys(&serde_json::to_vec(&journeys).unwrap(), &registry)
+            .expect("hierarchy journeys validate")
+    }
+
+    #[test]
+    fn a_hierarchy_move_answer_is_admitted_only_where_the_request_can_move_a_record() {
+        let suite = hierarchy_move_suite();
+        let id = "123e4567-e89b-12d3-a456-426614174000";
+        let record = json!({
+            "data": {"recordId": id, "revisionId": "2", "domainData": {"name": "First"}},
+            "meta": {"registryId": "journey-hierarchy", "datasetId": "units", "recordTypeId": "unit"}
+        });
+        let application = json!({"applicationId": id, "action": "move-unit", "results": {}});
+        let answer = |step: &str, body: &Value, summary: Value| {
+            let mut body = body.clone();
+            body["hierarchyMove"] = summary;
+            assert_response(suite_step(&suite, step), StatusCode::OK, &body)
+        };
+        let summary = json!({"movedNodes": 2, "records": {"budget-item": 1}});
+        for (step, body) in [("patch-parent", &record), ("invoke-move", &application)] {
+            // A write that keeps the parent answers no move.
+            assert_response(suite_step(&suite, step), StatusCode::OK, body).unwrap();
+            assert_eq!(answer(step, body, summary.clone()), Ok(()), "{step}");
+            for refused in [
+                json!(null),
+                json!({"movedNodes": 2}),
+                json!({"movedNodes": -1, "records": {}}),
+                json!({"movedNodes": 2, "records": []}),
+                json!({"movedNodes": 2, "records": {"budget-item": "1"}}),
+                json!({"movedNodes": 2, "records": {"audit-note": 1}}),
+                json!({"movedNodes": 2, "records": {}, "closureRows": 4}),
+            ] {
+                assert_eq!(
+                    answer(step, body, refused.clone()),
+                    Err(FixtureError::ResponseShapeRefused),
+                    "{step} {refused}"
+                );
+            }
+        }
+        assert_eq!(
+            answer("rename", &record, summary),
+            Err(FixtureError::ResponseShapeRefused)
+        );
+    }
+
+    #[test]
+    fn hierarchy_refusals_carry_the_registered_problem_text() {
+        for code in [
+            ProblemCode::HierarchyCycle,
+            ProblemCode::HierarchyMoveTooLarge,
+            ProblemCode::HierarchyTooDeep,
+        ] {
+            assert_eq!(
+                problem_contract(code.status(), Some(code.code())),
+                Some((code.title(), &[code.description()][..])),
             );
         }
     }

@@ -1,0 +1,73 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/breg/journeys/journeys.v1.schema.json
+apiVersion: id.registrystack.org/formats/breg/journeys/v1
+kind: BRegJourneys
+journeys:
+  - id: record-rules
+    steps:
+      - id: create-without-reason
+        recordType: note
+        accessProfile: clerk
+        claims: {principal: synthetic-clerk, scopes: ['notes:file'], purpose: note-handling}
+        request: {type: create, data: {kind: late}}
+        expect: {outcome: refusal, status: 422, problemCode: field.rule-failed}
+      - id: create-with-unneeded-reason
+        recordType: note
+        accessProfile: clerk
+        claims: {principal: synthetic-clerk, scopes: ['notes:file'], purpose: note-handling}
+        request: {type: create, data: {kind: early, lateReason: Storm}}
+        expect: {outcome: refusal, status: 422, problemCode: field.rule-failed}
+  - id: action-rules
+    steps:
+      - id: invoke-without-approver
+        action: file-note
+        accessProfile: clerk
+        claims: {principal: synthetic-clerk, scopes: ['notes:file'], purpose: note-handling}
+        request: {type: invoke, input: {kind: late, givenReason: Storm}}
+        expect: {outcome: refusal, status: 422, problemCode: field.rule-failed}
+      - id: invoke-without-reason
+        action: file-note
+        accessProfile: clerk
+        claims: {principal: synthetic-clerk, scopes: ['notes:file'], purpose: note-handling}
+        request: {type: invoke, input: {kind: late, approverName: Synthetic Office}}
+        expect: {outcome: refusal, status: 422, problemCode: field.rule-failed}
+      - id: intake-without-reason
+        action: file-note
+        accessProfile: intake
+        claims: {principal: synthetic-clerk, scopes: ['notes:file'], purpose: note-handling}
+        request: {type: invoke, input: {kind: late, approverName: Synthetic Office}}
+        expect: {outcome: refusal, status: 422, problemCode: field.rule-failed}
+  - id: submit-rules
+    steps:
+      - id: create-early-note
+        recordType: note
+        accessProfile: clerk
+        claims: {principal: synthetic-clerk, scopes: ['notes:file'], purpose: note-handling}
+        request: {type: create, data: {kind: early}}
+        expect: {outcome: success, status: 201}
+        capture: early-note
+      - id: start-correction
+        action: correct-reason
+        accessProfile: clerk
+        claims: {principal: synthetic-clerk, scopes: ['notes:file'], purpose: note-handling}
+        request: {type: proposal, transition: start, input: {note: {recordCapture: early-note}, newReason: Storm}}
+        expect: {outcome: success, status: 201, fields: {state: draft}}
+        capture: draft
+      - id: submit-unneeded-reason
+        action: correct-reason
+        accessProfile: clerk
+        claims: {principal: synthetic-clerk, scopes: ['notes:file'], purpose: note-handling}
+        request: {type: proposal, transition: submit, proposalCapture: draft}
+        expect: {outcome: refusal, status: 422, problemCode: field.rule-failed}
+      - id: intake-start-correction
+        action: correct-reason
+        accessProfile: intake
+        claims: {principal: synthetic-clerk, scopes: ['notes:file'], purpose: note-handling}
+        request: {type: proposal, transition: start, input: {note: {recordCapture: early-note}, newReason: Storm}}
+        expect: {outcome: success, status: 201, fields: {state: draft}}
+        capture: intake-draft
+      - id: intake-submit-unneeded-reason
+        action: correct-reason
+        accessProfile: intake
+        claims: {principal: synthetic-clerk, scopes: ['notes:file'], purpose: note-handling}
+        request: {type: proposal, transition: submit, proposalCapture: intake-draft}
+        expect: {outcome: refusal, status: 422, problemCode: field.rule-failed}
