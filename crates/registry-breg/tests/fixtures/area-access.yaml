@@ -1,0 +1,141 @@
+# A case worker edits any case directly, and holds an Action and a Proposal that
+# move a case only within the units that worker is assigned to.
+apiVersion: id.registrystack.org/formats/breg/project/v1
+kind: BRegProject
+project:
+  id: area-access-roles
+  version: "1"
+  defaultLanguage: en
+  canonicalBaseIri: https://area-access.example.test
+datasets:
+  cases: {}
+recordTypes:
+  unit:
+    primaryDataset: cases
+    route: units
+    mutationMode: mutable
+    classification: internal
+    hierarchy: { parent: parent }
+    fields:
+      - { id: name, type: string, maximumLength: 64, required: true, classification: internal }
+      - { id: parent, type: reference, target: unit, required: false, classification: internal }
+  assignment:
+    primaryDataset: cases
+    route: assignments
+    mutationMode: mutable
+    classification: internal
+    membership: { key: unit, principal: worker, active: active, profiles: [worker, reader] }
+    fields:
+      - { id: unit, type: reference, target: unit, required: true, classification: internal }
+      - { id: worker, type: string, maximumLength: 64, required: true, classification: internal }
+      - { id: active, type: boolean, required: true, classification: internal }
+  case:
+    primaryDataset: cases
+    route: cases
+    mutationMode: mutable
+    classification: internal
+    fields:
+      - { id: title, type: string, maximumLength: 64, required: true, classification: internal }
+      - { id: unit, type: reference, target: unit, required: true, classification: internal }
+actions:
+  reassign:
+    execution: { mode: immediate }
+    inputs:
+      - { id: case, type: reference, target: case, required: true, classification: internal }
+      - { id: unit, type: reference, target: unit, required: true, classification: internal }
+    plan:
+      type: fixed
+      effects:
+        - id: move
+          target: { fromInput: case }
+          operation: patch
+          set: { unit: { fromInput: unit } }
+  propose-move:
+    execution:
+      mode: proposal
+      proposal:
+        review: { type: none }
+        application: { mode: manual }
+        retention: { mode: retain }
+    inputs:
+      - { id: case, type: reference, target: case, required: true, classification: internal }
+      - { id: unit, type: reference, target: unit, required: true, classification: internal }
+    plan:
+      type: fixed
+      effects:
+        - id: move
+          target: { fromInput: case }
+          operation: patch
+          set: { unit: { fromInput: unit } }
+accessProfiles:
+  registrar:
+    default: true
+    principalClaim: sub
+    requiredScopes: ["case:admin"]
+    permissions:
+      records:
+        - recordType: unit
+          operations: [get, list, create, patch]
+          rowBoundaries: unrestricted
+          readableFields: [name, parent]
+          writableFields: [name, parent]
+        - recordType: assignment
+          operations: [get, list, create, patch]
+          rowBoundaries: unrestricted
+          readableFields: [unit, worker, active]
+          writableFields: [unit, worker, active]
+        - recordType: case
+          operations: [get, list, create, patch]
+          rowBoundaries: unrestricted
+          readableFields: [title, unit]
+          writableFields: [title, unit]
+  reader:
+    principalClaim: sub
+    requiredScopes: ["case:read"]
+    permissions:
+      records:
+        - recordType: case
+          operations: [get, list]
+          rowBoundaries:
+            - { within: unit, fields: [unit], membership: assignment }
+          readableFields: [title, unit]
+  worker:
+    principalClaim: sub
+    requiredScopes: ["case:write"]
+    permissions:
+      records:
+        - recordType: unit
+          operations: [reference]
+          rowBoundaries: unrestricted
+        - recordType: case
+          operations: [get, patch]
+          rowBoundaries: unrestricted
+          readableFields: [title, unit]
+          writableFields: [title, unit]
+      actions:
+        - action: reassign
+          operations: [invoke]
+          targets:
+            - recordType: case
+              rowBoundaries:
+                - { within: unit, fields: [unit], membership: assignment }
+            - recordType: unit
+              rowBoundaries: unrestricted
+          results: [move]
+        - action: propose-move
+          operations: [start]
+          targets:
+            - recordType: case
+              rowBoundaries:
+                - { within: unit, fields: [unit], membership: assignment }
+            - recordType: unit
+              rowBoundaries: unrestricted
+      proposals:
+        - action: propose-move
+          operations: [get, submit, apply]
+          targets:
+            - recordType: case
+              rowBoundaries:
+                - { within: unit, fields: [unit], membership: assignment }
+            - recordType: unit
+              rowBoundaries: unrestricted

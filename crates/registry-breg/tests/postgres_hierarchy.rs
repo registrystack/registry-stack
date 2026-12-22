@@ -390,6 +390,7 @@ fn admin_claims() -> VerifiedRequestClaims {
 async fn measure_fingerprint(registry: &CompiledRegistry) -> String {
     let temp = TestDatabase::create(1).await;
     let (client, task) = temp.connect_migration().await;
+    temp.provision_policy_roles(registry).await;
     registry_breg::postgres::install_compiled_schema(&client, registry, &temp.runtime_role)
         .await
         .expect("schema installs");
@@ -478,6 +479,7 @@ async fn apply_pkg(
     precondition: ApplyPrecondition<'_>,
 ) -> Result<ExpectedRegistryIdentity, MigrationError> {
     let audit = database.activation_audit();
+    database.provision_policy_roles(package.registry()).await;
     apply_verified_package(ApplyVerifiedPackageRequest::new(
         &database.migration_config,
         package,
@@ -1077,11 +1079,12 @@ async fn concurrent_writes_cannot_create_cycle_or_exceed_depth() {
         format!("UPDATE registry_derived.\"{closure}\" SET depth = 0"),
         format!("DELETE FROM registry_derived.\"{closure}\""),
         format!("TRUNCATE registry_derived.\"{closure}\""),
+        format!("SELECT ancestor FROM registry_derived.\"{closure}\" LIMIT 1"),
     ] {
         let refused = runtime
             .batch_execute(&statement)
             .await
-            .expect_err("the runtime role cannot write the closure");
+            .expect_err("the runtime role can neither read nor write the closure");
         assert_eq!(refused.code().map(|code| code.code()), Some("42501"));
     }
     drop(runtime);

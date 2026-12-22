@@ -110,9 +110,7 @@ fn bbox_grant_derives_postgis_projection_policy_and_inventory() {
         .expect("candidate ID view is inventoried");
     assert_eq!(candidate_view.schema, "registry_context");
     assert_eq!(candidate_view.owner, DdlObjectOwner::SpatialBbox);
-    assert!(candidate_view
-        .runtime_privileges
-        .contains(&TablePrivilege::Select));
+    assert!(candidate_view.runtime_privileges.is_empty());
     let candidate_sql = registry
         .ddl()
         .statements
@@ -1394,8 +1392,8 @@ mod live_postgres {
             "runtime must not be a bbox role member"
         );
         assert!(
-            row.get::<_, bool>(2),
-            "runtime receives narrow SELECT on the candidate ID view"
+            !row.get::<_, bool>(2),
+            "runtime reads the candidate ID view only as a policy role"
         );
         assert!(
             !row.get::<_, bool>(3),

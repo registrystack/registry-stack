@@ -574,7 +574,7 @@ invariants:
     state: enforced
     targetWave: W5
     threat: "Concurrent tree writes form a cycle or a chain that is too deep, or a caller forges closure rows, so reach covers nodes the tree does not place below the caller."
-    enforcementPoint: "Statement triggers on the hierarchy Record type take one advisory lock, refuse any isolation other than READ COMMITTED, check cycles and depth, and are the only writers of the closure table. The runtime role holds SELECT only."
+    enforcementPoint: "Statement triggers on the hierarchy Record type take one advisory lock, refuse any isolation other than READ COMMITTED, check cycles and depth, and are the only writers of the closure table. The policy roles that evaluate a hierarchy boundary or filter hold SELECT only, and a split runtime login holds nothing."
     refusal: "Refuse with 409 hierarchy.cycle or 409 hierarchy.too-deep and leave the tree and its closure unchanged."
     negativeId: BREG-NEG-332
     negativeTest: {path: crates/registry-breg/tests/postgres_hierarchy.rs, name: concurrent_writes_cannot_create_cycle_or_exceed_depth}
@@ -642,3 +642,11 @@ invariants:
     refusal: Fail closed and refuse startup and transaction open whenever `policy_layout` is unrecognized.
     negativeId: BREG-NEG-340
     negativeTest: {path: crates/registry-breg/tests/postgres_startup.rs, name: startup_and_check_refuse_unknown_policy_layout}
+  - id: BREG-SEC-341
+    state: enforced
+    targetWave: W5
+    threat: A wider direct grant of a profile admits a row that the same profile's Action or Proposal grant excludes, or a statement without the right policy role reaches a row.
+    enforcementPoint: Direct, Action, and Proposal row policies each name their own derived policy role, no permissive policy on a governed Record table names PUBLIC, and the hierarchy move count policy names only the function owner. An Action availability dry run reads under the Record role.
+    refusal: The Action or Proposal role reaches only the rows its own grant admits, and the runtime login, another profile's role, or a role the login was not granted reaches none.
+    negativeId: BREG-NEG-341
+    negativeTest: {path: crates/registry-breg/tests/postgres_within.rs, name: each_policy_role_reaches_only_what_its_own_grant_admits}
