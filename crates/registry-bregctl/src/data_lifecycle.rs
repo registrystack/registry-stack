@@ -1921,7 +1921,9 @@ mod tests {
                 code: BRegProblemCode::MutationProposalRequired,
                 trace_id: registry_platform_httpsec::TraceId::parse(INGESTION_TRACE_ID).unwrap(),
                 field_path: None,
+                rule: None,
                 constraint: None,
+                field_rule_constraint: None,
                 refusal_code: None,
             }),
             DataLifecycleError::ImportProposalRequired

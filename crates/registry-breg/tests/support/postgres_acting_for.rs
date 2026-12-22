@@ -4112,6 +4112,8 @@ async fn real_postgres_acting_for_membership_write_refuses_when_its_admitting_ro
 fn unnarrowed_action_project() -> Value {
     let mut project = acting_for_project();
     project["actions"]["tidy-facility"] = project["actions"]["close-facility"].clone();
+    // A profile open to everyone may not hold a write grant without a boundary.
+    project["accessProfiles"]["member"]["requiredScopes"] = json!(["membership:use"]);
     project["accessProfiles"]["member"]["permissions"]["actions"]
         .as_array_mut()
         .unwrap()
