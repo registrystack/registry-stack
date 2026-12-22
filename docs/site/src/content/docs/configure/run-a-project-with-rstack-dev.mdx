@@ -378,18 +378,15 @@ If you rename a trigger meanwhile, the event does not go to the new name when th
 To deliver it, restore the earlier name, start the project, then replay the delivery.
 
 If the hook no longer starts any trigger, BReg refuses to start while it keeps such an event.
-This also happens when you edit the hook's projection or the trigger's `dataSchema`, because they then no longer match.
-Restore both and start the project, so that BReg delivers the event, then make your change again.
+This also happens when you remove the hook, or edit its projection or the trigger's `dataSchema`, because they then no longer match.
+Restore the hook and the trigger and start the project, so that BReg delivers the event, then make your change again.
 
 BReg stops trying after a few attempts.
 While the project runs, [replay or discard](../../operate/breg-webhooks/#inspect-and-recover-deliveries) such an event with `bregctl hook replay` or `bregctl hook discard`.
 Add `--posture development` and `--runtime-config` with the BReg path in `runtimeConfigs`.
 
-A project last run from a build between v0.60.0 and v0.61.0 may keep events for an address this version does not use, and BReg then refuses to start.
-Start the project unchanged with that build until they are delivered, or use `rstack dev start . --clean` to delete the project's development data.
-
 {/* Evidence: crates/registry-rstack-dev/src/bindings.rs BregEventTriggers, near_misses, check_runtime_text;
-    crates/registry-rstack-dev/src/products.rs breg_fed_coordinator;
+    crates/registry-rstack-dev/src/products.rs breg_fed_coordinator, explain_kept_hooks;
     crates/registry-rstack-dev/src/hook_deliveries.rs HookDeliveries;
     products/platform/scripts/test-rstack-dev.py verify_hook_delivery. */}
 

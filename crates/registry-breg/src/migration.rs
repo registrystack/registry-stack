@@ -111,6 +111,10 @@ pub enum MigrationError {
     /// package. The bounded inventory contains compiled identifiers only.
     #[error("retained local hook deliveries prevent activation")]
     RetainedLocalHooks(crate::postgres::RetainedLocalHookDeliveries),
+    /// Refused before maintenance: a retained delivery needs a destination
+    /// binding that the successor or its runtime configuration drops.
+    #[error("retained hook deliveries require destination bindings the activation drops")]
+    RetainedHookBindings,
     /// Retained Review requests must settle on the release that created them.
     #[error("{}", crate::review_store::REVIEW_INITIATOR_UPGRADE_ADVICE)]
     ReviewInitiatorUpgrade,
@@ -2430,6 +2434,7 @@ fn activation_begin_refusal(error: crate::postgres::PostgresKernelError) -> Migr
         PostgresKernelError::RetainedLocalHooks(retained) => {
             MigrationError::RetainedLocalHooks(retained)
         }
+        PostgresKernelError::RetainedHookBindings => MigrationError::RetainedHookBindings,
         PostgresKernelError::ConflictingImportRuns => MigrationError::ConflictingImportRuns,
         PostgresKernelError::SchemaFingerprintMismatch { declared, measured } => {
             MigrationError::SchemaFingerprintMismatch { declared, measured }

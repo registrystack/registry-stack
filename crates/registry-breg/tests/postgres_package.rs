@@ -3939,7 +3939,10 @@ async fn successor_apply_refuses_to_strand_retained_webhook_work() {
         &changed_inventory,
     )
     .await;
-    assert_eq!(changed_refused.err(), Some(MigrationError::ApplyFailed));
+    assert_eq!(
+        changed_refused.err(),
+        Some(MigrationError::RetainedHookBindings)
+    );
     assert_eq!(
         registry_state_snapshot(&database.admin).await,
         before_refusals,
@@ -3967,7 +3970,10 @@ async fn successor_apply_refuses_to_strand_retained_webhook_work() {
         &removed_inventory,
     )
     .await;
-    assert_eq!(removed_refused.err(), Some(MigrationError::ApplyFailed));
+    assert_eq!(
+        removed_refused.err(),
+        Some(MigrationError::RetainedHookBindings)
+    );
     assert_eq!(
         registry_state_snapshot(&database.admin).await,
         before_refusals,
@@ -4012,7 +4018,7 @@ async fn successor_apply_refuses_to_strand_retained_webhook_work() {
     .await;
     assert_eq!(
         replayable_dead_letter_refused.err(),
-        Some(MigrationError::ApplyFailed)
+        Some(MigrationError::RetainedHookBindings)
     );
     assert_eq!(
         registry_state_snapshot(&database.admin).await,

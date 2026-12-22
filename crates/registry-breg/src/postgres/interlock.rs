@@ -3650,7 +3650,7 @@ async fn verify_retained_hook_delivery_bindings(
         )
         .await?;
     if incompatible.is_some() {
-        return Err(PostgresKernelError::RegistryUnavailable);
+        return Err(PostgresKernelError::RetainedHookBindings);
     }
     Ok(())
 }

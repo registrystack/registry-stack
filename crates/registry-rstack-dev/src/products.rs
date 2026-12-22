@@ -167,8 +167,13 @@ impl RuntimeKind {
 /// The refusal for a product that needs the run's database when the run has none.
 const NEEDS_DATABASE: &str = "the product needs a database but the run has none";
 
-/// What BReg says when it keeps a hook delivery for another address.
+/// What BReg says as it starts when it keeps a hook delivery for another
+/// address.
 const KEPT_HOOKS_REFUSAL: &str = "retained hook deliveries require superseded bindings";
+
+/// The code `bregctl apply` reports when BReg keeps a hook delivery that the
+/// applied package or its runtime configuration would disconnect.
+const KEPT_HOOKS_CODE: &str = "apply.hooks.retained-bindings";
 
 /// How long a started product has to answer `/ready`.
 const READINESS_WAIT: Duration = Duration::from_secs(30);
@@ -1374,7 +1379,7 @@ impl<'a> ProductRunner<'a> {
                         &project,
                         bind,
                     );
-                    let (config, package) = self.explain_kept_hooks(activated)?;
+                    let (config, package) = explain_kept_hooks(activated)?;
                     if entry.id.is_none() {
                         breg_package = Some(package);
                     }
@@ -1463,37 +1468,7 @@ impl<'a> ProductRunner<'a> {
         reservation: TcpListener,
     ) -> Result<()> {
         let started = self.start_runtime(kind, command, reservation, "/ready");
-        self.explain_kept_hooks(started)?;
-        // BReg starts only when no kept delivery waits on an earlier address.
-        if let Some(file) = self.earlier_hook_address() {
-            fs::remove_file(&file)
-                .with_context(|| format!("cannot remove {}", file.display()))
-                .map_err(operational)?;
-        }
-        Ok(())
-    }
-
-    /// The port file of a project last run by an rstack whose BReg sent its
-    /// hooks to Coordinator directly.
-    fn earlier_hook_address(&self) -> Option<PathBuf> {
-        self.input
-            .project_state(self.root)
-            .map(|state| state.join("coordinator-event-port"))
-            .filter(|file| file.exists())
-    }
-
-    /// BReg refuses to start while it keeps a delivery for an address the run
-    /// no longer writes, so its refusal names the way out.
-    fn explain_kept_hooks<T>(&self, result: Result<T>) -> Result<T> {
-        if self.earlier_hook_address().is_some() {
-            return result.with_context(|| format!("BReg did not start. An earlier rstack version last ran this project, and BReg may keep hook deliveries for the address that version used. Start the project unchanged with that version until they are delivered, then use this one. {CLEAN_START_HINT}"));
-        }
-        result.map_err(|error| {
-            if !format!("{error:#}").contains(KEPT_HOOKS_REFUSAL) {
-                return error;
-            }
-            error.context(format!("BReg did not start. It keeps events for a hook destination that has since lost its Coordinator trigger, gained one or been removed. Editing the hook's projection or the trigger's dataSchema also disconnects them, without removing either. Restore the trigger and the hook as they were and start the project, so that BReg delivers the events. While it runs, list those BReg gave up on with bregctl hook list --posture development --runtime-config FILE, where FILE is runtimeConfigs.breg in the start report, and settle each with bregctl hook replay or bregctl hook discard and the same two options. Then make the change again. {CLEAN_START_HINT}"))
-        })
+        explain_kept_hooks(started)
     }
 
     fn start_runtime(
@@ -5208,6 +5183,20 @@ impl LoggedToolFailure {
         registry_cli_report::Status::from_exit(self.status.code().unwrap_or(3) as u8)
             == registry_cli_report::Status::OperationalFailure
     }
+}
+
+/// BReg refuses to apply a package or to start while it keeps a delivery for a
+/// binding the run no longer writes, so its refusal names the way out.
+fn explain_kept_hooks<T>(result: Result<T>) -> Result<T> {
+    result.map_err(|error| {
+        let apply_refused = error
+            .downcast_ref::<LoggedToolFailure>()
+            .is_some_and(|failure| failure.codes.contains(KEPT_HOOKS_CODE));
+        if !apply_refused && !format!("{error:#}").contains(KEPT_HOOKS_REFUSAL) {
+            return error;
+        }
+        error.context(format!("BReg did not start. It keeps events for a hook destination that has since lost its Coordinator trigger, gained one or been removed. Editing the hook's projection or the trigger's dataSchema also disconnects them, without removing either. Restore the trigger and the hook as they were and start the project, so that BReg delivers the events. While it runs, list those BReg gave up on with bregctl hook list --posture development --runtime-config FILE, where FILE is runtimeConfigs.breg in the start report, and settle each with bregctl hook replay or bregctl hook discard and the same two options. Then make the change again. {CLEAN_START_HINT}"))
+    })
 }
 
 fn retained_breg_refusal(
@@ -14000,40 +13989,63 @@ fi
         assert_eq!(origins("second"), first);
     }
 
-    /// A project may keep a delivery this run cannot bind, because a trigger
-    /// changed or an earlier rstack sent hooks to Coordinator directly.
+    /// A project may keep a delivery this run cannot bind, because a trigger or
+    /// a hook changed. BReg refuses it as the run applies the changed package,
+    /// or as BReg starts. No other failure gets the advice.
     #[test]
     fn a_refused_start_names_the_recovery_for_kept_hook_deliveries() {
-        let scratch = tempfile::tempdir().unwrap();
-        let root = scratch.path().join("run");
-        private_directory(&root).unwrap();
-        let mut input = breg_input(false);
-        input.project_key = Some(crate::project_key(scratch.path(), scratch.path()));
-        let state = input.project_state(&root).unwrap();
-        crate::ensure_private(&state, true).unwrap();
-        let terminate = AtomicBool::new(false);
-        let runner = runner_with_context(Arc::new(input), &root, &terminate);
-        let refuse = || {
-            let refused: Result<()> = Err(anyhow::anyhow!("not ready"));
-            format!("{:#}", runner.explain_kept_hooks(refused).unwrap_err())
+        use std::os::unix::process::ExitStatusExt as _;
+
+        let root = tempfile::tempdir().unwrap();
+        let apply_refusal = |code: &str| {
+            let mut output = tempfile::tempfile_in(root.path()).unwrap();
+            serde_json::to_writer(
+                &mut output,
+                &json!({"diagnostics": [{"code": code, "severity": "error"}]}),
+            )
+            .unwrap();
+            logged_tool_result(
+                ExitStatus::from_raw(1 << 8),
+                &mut output,
+                root.path(),
+                ("breg", "apply"),
+            )
+            .unwrap_err()
         };
-        assert_eq!(refuse(), "not ready");
-        let kept: Result<()> = Err(anyhow::anyhow!("not ready: 1 {KEPT_HOOKS_REFUSAL}"));
-        let refusal = format!("{:#}", runner.explain_kept_hooks(kept).unwrap_err());
-        for part in [
-            "dataSchema",
-            "Restore the trigger",
-            "--posture development --runtime-config",
-            "runtimeConfigs.breg",
-            CLEAN_START_HINT,
-            "not ready",
+        let explain = |refused| {
+            format!(
+                "{:#}",
+                explain_kept_hooks(Err::<(), _>(refused)).unwrap_err()
+            )
+        };
+        for (refused, cause) in [
+            (
+                anyhow::anyhow!("not ready: 1 {KEPT_HOOKS_REFUSAL}"),
+                "not ready",
+            ),
+            (
+                apply_refusal("apply.hooks.retained-bindings"),
+                "apply.hooks.retained-bindings",
+            ),
         ] {
-            assert!(refusal.contains(part), "{refusal}");
+            let refusal = explain(refused);
+            for part in [
+                "dataSchema",
+                "Restore the trigger",
+                "--posture development --runtime-config",
+                "runtimeConfigs.breg",
+                CLEAN_START_HINT,
+                cause,
+            ] {
+                assert!(refusal.contains(part), "{refusal}");
+            }
         }
-        fs::write(state.join("coordinator-event-port"), "31006").unwrap();
-        let refusal = refuse();
-        for part in ["with that version", CLEAN_START_HINT, "not ready"] {
-            assert!(refusal.contains(part), "{refusal}");
+        assert_eq!(explain(anyhow::anyhow!("not ready")), "not ready");
+        for code in ["apply.migration.failed", "apply.hooks.local-retained"] {
+            let refused = apply_refusal(code);
+            let message = format!("{refused:#}");
+            assert!(message.contains(code), "{message}");
+            assert_eq!(explain(refused), message);
         }
     }
 

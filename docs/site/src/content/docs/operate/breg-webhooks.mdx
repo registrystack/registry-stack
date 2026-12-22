@@ -167,6 +167,8 @@ bregctl hook replay --runtime-config /etc/breg/runtime.yaml \
 ```
 
 If `hook.operation.refused` appears, rerun `hook list` to check generation, binding, and expiry.
+If `plan` or `apply` returns `apply.hooks.retained-bindings`, the package or its runtime file changes or removes a hook or destination that these deliveries still need.
+Let the active package deliver them, or replay or discard them with the active runtime file, then rerun `plan`.
 If `doctor` reports `startup.hook.retained-bindings`, either restore the old binding for `bindingActive: false` rows until they drain or discard each `discardEligible: true` delivery:
 
 :::danger[Discard prevents every future attempt]
