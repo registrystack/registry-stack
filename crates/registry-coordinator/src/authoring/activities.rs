@@ -209,9 +209,8 @@ impl Activity {
         for pair in self.elements.windows(2) {
             let from = pair[0].as_str();
             let to = pair[1].as_str();
-            let incoming = flow.steps.iter().flat_map(|(step, value)| {
-                value
-                    .edges()
+            let incoming = flow.steps.keys().flat_map(|step| {
+                flow.edges(step)
                     .into_iter()
                     .filter_map(move |(_, target)| (target == to).then_some(step.as_str()))
             });
@@ -415,7 +414,7 @@ fn requires_exit(flow: &Workflow, gateway: &str, exit: &str, consumer: &str) -> 
                 }
             }
         } else {
-            pending.extend(step.edges().into_iter().map(|(_, to)| to));
+            pending.extend(flow.edges(id).into_iter().map(|(_, to)| to));
         }
     }
     true

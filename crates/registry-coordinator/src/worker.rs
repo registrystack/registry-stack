@@ -110,6 +110,7 @@ fn advance(next: String, output: Option<Value>) -> Detail {
         recheck_seconds: None,
         follow: None,
         hold_detail: None,
+        result_of: None,
     }
 }
 
@@ -199,6 +200,11 @@ fn call_result_with_failure(
         },
         CallOutcome::Refused { code } if code == "evidence-unavailable" => {
             held("evidence-unavailable")
+        }
+        // Casework no longer keeps the result of a request that has ended.
+        // Only a person can find out how it ended.
+        CallOutcome::Refused { code } if code == "review-result-expired" => {
+            held("review-result-expired")
         }
         // Two records in force on one date is a fault in the register, not in
         // the run. Retrying cannot clear it and failing the run would hide it,
@@ -303,6 +309,36 @@ fn retry_or_hold(result: CallOutcome, job: &LeasedJob<Job>) -> CallOutcome {
         }
         result => result,
     }
+}
+
+/// Casework repeats its first reply under the same key, so an unclear reply
+/// never ends a withdrawal: the same command is sent again until Casework
+/// confirms, or the run limit ends the run. A definite failure after an
+/// unclear attempt does not settle that attempt.
+fn repeat_withdrawal(result: CallOutcome, uncertain: bool) -> CallOutcome {
+    match result {
+        CallOutcome::Retryable { code, retry_after } if uncertain => {
+            CallOutcome::UncertainRetryable { code, retry_after }
+        }
+        result => result,
+    }
+}
+
+/// A withdrawal that could not be sent now stays due.
+fn withdraw_later(code: &'static str, uncertain: bool) -> Sent<Detail> {
+    Sent {
+        outcome: SendOutcome::Transient { retry_after: None },
+        detail: Detail::failure(code, uncertain),
+    }
+}
+
+/// The office's answer in the reply to a withdrawal that came too late.
+/// `already-terminal` alone does not say who ended the request: after a change
+/// of the service identity Casework no longer recognizes the first attempt,
+/// and reports the run's own withdrawal as the terminal result.
+pub(crate) fn answer_before_withdrawal(reply: &Value) -> Option<&Value> {
+    (reply["outcome"] == "already-terminal" && reply["result"]["status"] != "cancelled")
+        .then(|| &reply["result"])
 }
 
 /// Whether the retry after `attempt` lands before the job's expiry whatever
@@ -588,6 +624,7 @@ impl Worker {
                 wait_for,
                 next,
                 on_timeout,
+                result_of,
                 ..
             } => {
                 let (Some(Step::Call { call, .. }), Some(accepted_value)) = (
@@ -758,13 +795,10 @@ impl Worker {
                 .await
                 .ok();
                 if let Some(CompletionObservation::Settled(value)) = &read {
-                    if !definition.workflow.review_follows_submission(
-                        job.key.part(),
+                    if !definition.workflow.accept_answer(
+                        definition.workflow.answer_step(job.key.part()),
                         value,
                         &payload.outputs,
-                    ) || !definition.workflow.record_review_identity(
-                        job.key.part(),
-                        value,
                         &mut payload.review_ids,
                     ) {
                         return Ok(held("invalid-response"));
@@ -868,7 +902,7 @@ impl Worker {
                             .then(|| (remaining.num_milliseconds() as u64).div_ceil(1000) as u32)
                     })
                     .map_or(recheck_seconds, |seconds| seconds.min(recheck_seconds));
-                Ok(wait_result(
+                let mut sent = wait_result(
                     completion_contract,
                     read,
                     next,
@@ -876,7 +910,11 @@ impl Worker {
                     on_service_deadline,
                     timed_out && final_read,
                     recheck_seconds,
-                ))
+                );
+                if sent.detail.output.is_some() {
+                    sent.detail.result_of.clone_from(result_of);
+                }
+                Ok(sent)
             }
             Step::Choose { cases, .. } => {
                 let value = match evaluate() {
@@ -918,6 +956,7 @@ impl Worker {
                     recheck_seconds: None,
                     follow: None,
                     hold_detail: None,
+                    result_of: None,
                 }))
             }
             Step::Call {
@@ -925,6 +964,7 @@ impl Worker {
                 next,
                 on_failure,
                 on_declared_refusal,
+                result_of,
                 ..
             } => {
                 // A recovery race or stale queue state cannot turn unknown
@@ -1255,15 +1295,23 @@ impl Worker {
                         }
                     }
                 }
+                let withdraws =
+                    request.operation == crate::protocol::Operation::CancelReviewRequest;
                 if !self
                     .store
                     .before_io(job, request.operation.has_dispatch_risk())
                     .await
                     .map_err(|_| DispatchError::Unavailable)?
                 {
+                    if withdraws {
+                        return Ok(withdraw_later("deadline-reached", job.job.uncertain));
+                    }
                     return Ok(failed("deadline-reached", job.job.uncertain));
                 }
                 let Some(budget) = job.remaining_budget(std::time::SystemTime::now()) else {
+                    if withdraws {
+                        return Ok(withdraw_later("attempt-timeout", job.job.uncertain));
+                    }
                     return Ok(failed(
                         "attempt-timeout",
                         request.operation.has_dispatch_risk() || job.job.uncertain,
@@ -1307,6 +1355,10 @@ impl Worker {
                 .await;
                 let result = match result {
                     Ok(result) => result,
+                    Err(_) if withdraws => CallOutcome::UncertainRetryable {
+                        code: "attempt-timeout".to_owned(),
+                        retry_after: None,
+                    },
                     Err(_) if request.operation.has_dispatch_risk() => CallOutcome::Uncertain {
                         code: "attempt-timeout".to_owned(),
                     },
@@ -1376,6 +1428,42 @@ impl Worker {
                         "invalid-response",
                         request.operation.has_dispatch_risk() || job.job.uncertain,
                     ));
+                }
+                if let (CallOutcome::Success(reply), Some(wait)) = (&result, result_of) {
+                    if let Some(answer) = answer_before_withdrawal(reply) {
+                        let Some(Step::WaitFor { wait_for, next, .. }) =
+                            definition.workflow.steps.get(wait)
+                        else {
+                            return Ok(failed("protected-state-invalid", true));
+                        };
+                        let contract = definition
+                            .completion_contract(wait_for)
+                            .map_err(|_| DispatchError::Unavailable)?;
+                        // The same proof and the same settlement as an answer
+                        // read at the wait. Its time is Casework's own.
+                        if !definition.workflow.accept_answer(
+                            wait,
+                            answer,
+                            &payload.outputs,
+                            &mut payload.review_ids,
+                        ) {
+                            return Ok(failed("invalid-response", true));
+                        }
+                        let mut sent = wait_result(
+                            contract,
+                            Some(CompletionObservation::Settled(answer.clone())),
+                            next,
+                            None,
+                            None,
+                            false,
+                            0,
+                        );
+                        if sent.detail.recovery_hold {
+                            return Ok(failed("invalid-response", true));
+                        }
+                        sent.detail.result_of = Some(wait.clone());
+                        return Ok(sent);
+                    }
                 }
                 let mut revision_read = None;
                 if let CallOutcome::Success(value) = &result {
@@ -1448,7 +1536,11 @@ impl Worker {
                                 *retry_after,
                             )
                     );
-                let result = retry_or_hold(result, job);
+                let result = if withdraws {
+                    repeat_withdrawal(result, job.job.uncertain)
+                } else {
+                    retry_or_hold(result, job)
+                };
                 if let Some(sent) =
                     read_proposal_blocked_hold(request.operation, &result, job.job.uncertain)
                 {

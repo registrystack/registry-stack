@@ -492,6 +492,54 @@ Timing out a wait never cancels downstream work in the owning product, and refus
 A `wait-for` declaring `onCancel` must directly follow its `completion.step` as its sole incoming transition (`coordinator.definition.wait` otherwise).
 See [Waits](../../operate/coordinator/#waits) for read floors, budgets, and cancellation timing.
 
+### Take a review request back
+
+When time is up, a run can withdraw its request and go on.
+The office may answer at the same moment, and Casework decides which came first.
+Name the wait in `resultOf` so that an earlier answer still counts:
+
+```yaml
+withdraw:
+  type: call
+  operation: cancel-review-request
+  input:
+    type: fields
+    fields:
+      request:
+        type: step
+        step: submit-review
+      reason:
+        type: literal
+        value: "No decision within fourteen days."
+  next: withdrawn
+  resultOf: await-review
+```
+
+| What came first | Where the run continues | What later steps can read |
+|---|---|---|
+| The office's answer | `next` of `await-review` | The answer, as the result of `await-review`, with the time Casework recorded it |
+| The withdrawal | `next` of `withdraw` | The reply, as the result of `withdraw`. `await-review` has no result |
+
+The answer passes the same checks as one read at the wait.
+It counts even if the office gave it after `timeoutSeconds`, as long as it came before the withdrawal.
+Without `resultOf`, both replies continue at `next` of the withdrawal, and only its own `/outcome` tells them apart.
+
+A second `wait-for` for the same request can also carry `resultOf`.
+Its answer is stored under the first wait, and the run continues at the second wait's own `next`.
+
+`coordinatorctl check` refuses `resultOf` (`coordinator.definition.result-of`) in these cases:
+
+- The step is not a withdrawal of a review request or a later wait for one.
+- It names a step that is not the first wait for that request's Casework result.
+- The step can run after the request was answered or withdrawn.
+- An `onCancel` route can reach the withdrawal. Give the cancel its own withdrawal without `resultOf`.
+- A correction asks for that review again. A withdrawal in such a procedure cannot use `resultOf` yet.
+
+{/* Evidence: crates/registry-coordinator/src/definition.rs result_of_findings, accept_answer;
+    crates/registry-coordinator/tests/wait_for_authoring.rs an_answer_that_came_before_the_withdrawal_counts_like_one_in_time,
+    result_of_is_refused_where_the_request_can_already_be_answered, an_operator_cancel_cannot_reach_a_withdrawal_that_may_continue_the_case;
+    crates/registry-coordinator/tests/withdrawal_native.rs an_approval_and_a_withdrawal_at_once_have_one_outcome_on_both_sides. */}
+
 {/* Evidence: crates/registry-coordinator/src/definition.rs graph_findings, wait_findings;
     crates/registry-coordinator/src/operations.rs MINIMUM_OBSERVATION_INTERVAL_SECONDS;
     crates/registry-coordinator/tests/wait_for_authoring.rs a_wait_with_on_cancel_must_directly_follow_the_call_it_observes. */}

@@ -1,0 +1,97 @@
+# One office decides alone, or two offices approve one after the other.
+apiVersion: id.registrystack.org/formats/casework/project/v1
+kind: CaseworkProject
+project:
+  id: application-reviews
+  version: "1"
+accessProfiles:
+  staff:
+    principalClaim: sub
+    requiredScopes: [casework:staff]
+    actsAs: staff
+  supervisor:
+    principalClaim: sub
+    requiredScopes: [casework:supervisor]
+    actsAs: supervisor
+  administrator:
+    principalClaim: sub
+    requiredScopes: [casework:admin]
+    actsAs: administrator
+  requester:
+    principalClaim: sub
+    requiredScopes: [casework:request]
+    actsAs: requester
+queues:
+  permits:
+    label: Permits office
+  finance:
+    label: Finance office
+reviewPolicies:
+  one-office:
+    version: "1"
+    purpose: approval
+    context:
+      mode: submitted
+    stages:
+      - id: decide
+        queue: permits
+        decidingProfiles: [staff]
+        excludeInitiator: false
+        requiredApprovals: 1
+    retention:
+      terminalRetentionDays: 90
+      accountabilityRetentionDays: 365
+    displaySchema:
+      type: object
+      additionalProperties: false
+      required: [applicationId, applicationVersion]
+      properties:
+        applicationId: {type: string, maxLength: 36}
+        applicationVersion: {type: string, maxLength: 64}
+    outcomes:
+      grant:
+        label: Grant the application
+        settlement: approved
+        reasonRequired: false
+        publicReason: none
+  two-offices:
+    version: "1"
+    purpose: approval
+    context:
+      mode: submitted
+    stages:
+      - id: decide
+        queue: permits
+        decidingProfiles: [staff]
+        excludeInitiator: false
+        requiredApprovals: 1
+      - id: confirm
+        queue: finance
+        decidingProfiles: [staff]
+        excludeInitiator: false
+        requiredApprovals: 1
+    retention:
+      terminalRetentionDays: 90
+      accountabilityRetentionDays: 365
+    displaySchema:
+      type: object
+      additionalProperties: false
+      required: [applicationId, applicationVersion]
+      properties:
+        applicationId: {type: string, maxLength: 36}
+        applicationVersion: {type: string, maxLength: 64}
+    outcomes:
+      grant:
+        label: Grant the application
+        settlement: approved
+        reasonRequired: false
+        publicReason: none
+trustedProducers:
+  coordinator:
+    profile: requester
+    issuer: https://identity.district.example.test
+    subject: coordinator
+    sourceNamespaces: [applications]
+    reviewPolicies: [one-office, two-offices]
+    retention:
+      receiptRetentionDays: 30

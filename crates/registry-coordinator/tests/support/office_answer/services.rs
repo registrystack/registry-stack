@@ -455,6 +455,7 @@ struct ProxyState {
     client: reqwest::Client,
     recorded_calls: Mutex<Vec<RecordedCaseworkCall>>,
     drop_next_create: AtomicBool,
+    drop_next_cancel: AtomicBool,
     dropped_create_tx: watch::Sender<Option<Uuid>>,
     // Retained so the watch channel never closes before a subscriber attaches.
     _dropped_create_rx: watch::Receiver<Option<Uuid>>,
@@ -479,6 +480,7 @@ impl CaseworkProxy {
             client,
             recorded_calls: Mutex::new(Vec::new()),
             drop_next_create: AtomicBool::new(false),
+            drop_next_cancel: AtomicBool::new(false),
             dropped_create_tx,
             _dropped_create_rx: dropped_create_rx,
             result_tamper: Mutex::new(ResultTamper::None),
@@ -507,6 +509,20 @@ impl CaseworkProxy {
     pub fn arm_drop_first_create_response(&self) {
         self.state.dropped_create_tx.send_replace(None);
         self.state.drop_next_create.store(true, Ordering::SeqCst);
+    }
+
+    /// Lose the reply to the next withdrawal after Casework has committed it.
+    #[allow(dead_code)]
+    pub fn arm_drop_next_cancel_response(&self) {
+        self.state.drop_next_cancel.store(true, Ordering::SeqCst);
+    }
+
+    #[allow(dead_code)]
+    pub fn cancel_calls(&self) -> Vec<RecordedCaseworkCall> {
+        self.recorded_calls()
+            .into_iter()
+            .filter(|call| call.method == "POST" && is_review_cancel_path(&call.path))
+            .collect()
     }
 
     pub async fn wait_for_dropped_create(&self, timeout: Duration) -> Uuid {
@@ -731,6 +747,19 @@ async fn proxy_request(
             StatusCode::SERVICE_UNAVAILABLE,
             [(CONTENT_TYPE, "text/plain")],
             "simulated dropped create response after upstream Casework commit",
+        )
+            .into_response();
+    }
+
+    if method == Method::POST
+        && is_review_cancel_path(&path)
+        && status == StatusCode::OK
+        && state.drop_next_cancel.swap(false, Ordering::SeqCst)
+    {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            [(CONTENT_TYPE, "text/plain")],
+            "simulated dropped cancel response after upstream Casework commit",
         )
             .into_response();
     }

@@ -661,6 +661,9 @@ pub enum Step {
         on_timeout: Option<String>,
         #[serde(rename = "onCancel", default, skip_serializing_if = "Option::is_none")]
         on_cancel: Option<String>,
+        /// The earlier wait for the same request that stores this answer.
+        #[serde(rename = "resultOf", default, skip_serializing_if = "Option::is_none")]
+        result_of: Option<String>,
     },
     Call {
         call: Call,
@@ -674,6 +677,9 @@ pub enum Step {
             skip_serializing_if = "Option::is_none"
         )]
         on_declared_refusal: Option<String>,
+        /// The wait that stores the answer when a withdrawal comes too late.
+        #[serde(rename = "resultOf", default, skip_serializing_if = "Option::is_none")]
+        result_of: Option<String>,
     },
     Choose {
         choose: Mapping,
@@ -744,6 +750,13 @@ impl Step {
             Self::Call { input, .. } => Some(input),
             Self::Choose { choose, .. } => Some(choose),
             Self::Finish { output, .. } => output.as_ref(),
+        }
+    }
+    /// The earlier wait whose result this step may deliver.
+    pub(crate) fn result_of(&self) -> Option<&str> {
+        match self {
+            Self::WaitFor { result_of, .. } | Self::Call { result_of, .. } => result_of.as_deref(),
+            _ => None,
         }
     }
 }
@@ -946,13 +959,77 @@ impl Workflow {
                 if !repeats && !self.completion_cutoffs.contains(wait) {
                     return false;
                 }
+                // A completed withdrawal closed the request, whichever reply
+                // it got. No correction repeats a withdrawal.
+                let withdrawn = self.steps.keys().any(|step| {
+                    self.withdraws(step) == Some(wait_for.step.as_str())
+                        && outputs.contains_key(step)
+                });
                 in_flight == Some(wait_for.step.as_str())
-                    || if self.correction_routes.is_empty() {
-                        outputs.contains_key(&wait_for.step) && !outputs.contains_key(wait)
-                    } else {
-                        identities.open_request(&wait_for.step).is_some()
-                    }
+                    || !withdrawn
+                        && if self.correction_routes.is_empty() {
+                            outputs.contains_key(&wait_for.step)
+                                && !outputs.contains_key(self.answer_step(wait))
+                        } else {
+                            identities.open_request(&wait_for.step).is_some()
+                        }
             })
+    }
+
+    /// The step that submitted the review request this step withdraws.
+    pub(crate) fn withdraws(&self, step: &str) -> Option<&str> {
+        let Step::Call {
+            call,
+            input: Mapping::Fields { fields },
+            ..
+        } = self.steps.get(step)?
+        else {
+            return None;
+        };
+        if call.operation != Operation::CancelReviewRequest {
+            return None;
+        }
+        match fields.get("request")? {
+            Member::Reference(Reference::Step { step, path: None }) => Some(step),
+            _ => None,
+        }
+    }
+
+    /// The step under whose name the answer this wait receives is stored.
+    pub(crate) fn answer_step<'a>(&'a self, wait: &'a str) -> &'a str {
+        self.steps
+            .get(wait)
+            .and_then(Step::result_of)
+            .unwrap_or(wait)
+    }
+
+    /// The one proof that a result answers the request of the wait `wait`,
+    /// whether that wait, a later wait or a withdrawal delivers it. It names
+    /// the accepted request, subject, policy version and submission, does not
+    /// predate the corrected record, and was not used before.
+    pub(crate) fn accept_answer(
+        &self,
+        wait: &str,
+        result: &Value,
+        outputs: &BTreeMap<String, Value>,
+        identities: &mut ReviewIdentities,
+    ) -> bool {
+        let Some(Step::WaitFor { wait_for, .. }) = self.steps.get(wait) else {
+            return false;
+        };
+        let correlated = !self.asks_review(&wait_for.step)
+            || outputs.get(&wait_for.step).is_some_and(|accepted| {
+                ["requestId", "subject", "policy", "submissionDigest"]
+                    .iter()
+                    .all(|member| {
+                        accepted
+                            .get(member)
+                            .is_some_and(|expected| result.get(member) == Some(expected))
+                    })
+            });
+        correlated
+            && self.review_follows_submission(wait, result, outputs)
+            && self.record_review_identity(wait, result, identities)
     }
 }
 
@@ -1379,6 +1456,7 @@ impl Definition {
                         call,
                         on_failure,
                         on_declared_refusal,
+                        result_of,
                         ..
                     } => {
                         item["connection"] = serde_json::json!(call.connection);
@@ -1397,18 +1475,25 @@ impl Definition {
                         if let Some(target) = on_declared_refusal {
                             item["onDeclaredRefusal"] = serde_json::json!(target);
                         }
+                        if let Some(wait) = result_of {
+                            item["resultOf"] = serde_json::json!(wait);
+                        }
                     }
                     Step::WaitFor {
                         wait_for,
                         timeout_seconds,
                         on_timeout,
                         on_cancel,
+                        result_of,
                         ..
                     } => {
                         item["completion"] = serde_json::json!(wait_for);
                         item["timeoutSeconds"] = serde_json::json!(timeout_seconds);
                         item["onTimeout"] = serde_json::json!(on_timeout);
                         item["onCancel"] = serde_json::json!(on_cancel);
+                        if let Some(wait) = result_of {
+                            item["resultOf"] = serde_json::json!(wait);
+                        }
                     }
                     Step::Choose { cases, .. } => {
                         item["cases"] = serde_json::json!(cases);
@@ -2014,8 +2099,20 @@ fn record_revision(value: &Value) -> Option<i64> {
 }
 
 impl Workflow {
-    fn edges(&self, name: &str) -> Vec<(&'static str, &str)> {
+    /// Every transition of a step, with those another step or a correction
+    /// window determines.
+    pub(crate) fn edges(&self, name: &str) -> Vec<(&'static str, &str)> {
         let mut edges = self.steps[name].edges();
+        // A withdrawal that comes too late continues where the wait would.
+        if let Step::Call {
+            result_of: Some(wait),
+            ..
+        } = &self.steps[name]
+        {
+            if let Some(Step::WaitFor { next, .. }) = self.steps.get(wait) {
+                edges.push(("resultOf", next));
+            }
+        }
         // The revision wait opens at the gateway. Its expiry leaves with
         // everything the last visit recorded, before a new read replaces it.
         if let Some(window) = self
@@ -3742,7 +3839,7 @@ fn acting_for_warnings(flow: &Workflow, document: &mut Document) {
             }
             _ => {}
         }
-        pending.extend(step.targets());
+        pending.extend(flow.edges(name).into_iter().map(|(_, next)| next));
     }
     for (name, step) in &flow.steps {
         let Step::Call {
@@ -3804,11 +3901,19 @@ fn reachable_from<'a>(flow: &'a Workflow, start: &'a str) -> BTreeSet<&'a str> {
     reachable
 }
 
-fn edge_output(step: &Step, member: &str) -> Option<OutputRoute> {
-    match (step, member) {
-        (Step::Call { .. }, "next") => Some(OutputRoute::CallSuccess),
-        (Step::Call { .. }, "onDeclaredRefusal") => Some(OutputRoute::DeclaredRefusal),
-        (Step::WaitFor { .. }, "next") => Some(OutputRoute::Completion),
+/// The output a transition carries, with the step whose name it is stored under.
+fn edge_output<'a>(
+    flow: &'a Workflow,
+    source: &'a str,
+    member: &str,
+) -> Option<(&'a str, OutputRoute)> {
+    match (&flow.steps[source], member) {
+        (Step::Call { .. }, "next") => Some((source, OutputRoute::CallSuccess)),
+        (Step::Call { .. }, "onDeclaredRefusal") => Some((source, OutputRoute::DeclaredRefusal)),
+        (Step::Call { result_of, .. }, "resultOf") => result_of
+            .as_deref()
+            .map(|wait| (wait, OutputRoute::Completion)),
+        (Step::WaitFor { .. }, "next") => Some((flow.answer_step(source), OutputRoute::Completion)),
         _ => None,
     }
 }
@@ -3842,8 +3947,8 @@ fn propagated_outputs<'a>(
             .into_iter()
             .map(|(source, member)| {
                 let mut carried = available[source].clone();
-                if let Some(route) = edge_output(&flow.steps[source], member) {
-                    carried.insert(source.to_owned(), route);
+                if let Some((producer, route)) = edge_output(flow, source, member) {
+                    carried.insert(producer.to_owned(), route);
                 }
                 carried
             })
@@ -3891,6 +3996,115 @@ pub(crate) fn output_routes(flow: &Workflow) -> BTreeMap<String, AvailableOutput
         .collect()
 }
 
+/// Why a step may not deliver the result of an earlier wait. The graph runs
+/// each step at most once, so the wait's result has one source on every route:
+/// no other step that could deliver it follows an answer or a withdrawal.
+fn result_of_findings(flow: &Workflow) -> Vec<CoordinatorError> {
+    let mut findings = Vec::new();
+    for (name, step) in &flow.steps {
+        let Some(wait) = step.result_of() else {
+            continue;
+        };
+        let mut refuse = |message: &str, action: &str| {
+            findings.push(authored(
+                "definition.result-of",
+                &format!("steps.{name}.resultOf"),
+                message,
+                action,
+            ));
+        };
+        if matches!(step, Step::Call { call, .. } if call.operation != Operation::CancelReviewRequest)
+        {
+            refuse(
+                "Only a withdrawal of a review request, or a later wait for it, can deliver the result of an earlier wait.",
+                "Remove resultOf, or use it on a casework.cancel-review-request/v1 call.",
+            );
+            continue;
+        }
+        let Some(Step::WaitFor {
+            wait_for,
+            next,
+            result_of: None,
+            ..
+        }) = flow.steps.get(wait).filter(|_| wait != name)
+        else {
+            refuse(
+                &format!(
+                    "resultOf names {wait}, which is not an earlier wait with a result of its own."
+                ),
+                "Name the first wait for the review result of this request.",
+            );
+            continue;
+        };
+        if !flow
+            .completion(wait_for)
+            .is_some_and(|completion| matches!(completion.kind, CompletionKind::CaseworkResult {}))
+        {
+            refuse(
+                &format!("Wait {wait} does not wait for a Casework review result."),
+                "Name a wait for the result of a casework.submit-review-request/v1 call.",
+            );
+            continue;
+        }
+        let same = match step {
+            Step::WaitFor {
+                wait_for: again, ..
+            } => again == wait_for,
+            _ => flow.withdraws(name) == Some(wait_for.step.as_str()),
+        };
+        if !same {
+            refuse(
+                &format!("Step {name} is about another review request than wait {wait}."),
+                &format!("Use the request that step {} submitted.", wait_for.step),
+            );
+            continue;
+        }
+        if let Some((gateway, _)) = flow.correction_routes.iter().find(|(gateway, read)| {
+            let steps = flow.correction_steps(gateway, read);
+            steps.contains(name.as_str()) || steps.contains(wait)
+        }) {
+            refuse(
+                &format!("The correction at {gateway} asks for the review of wait {wait} again, so resultOf cannot be used for it."),
+                "Remove resultOf and give the withdrawal its own next step, or remove the correction.",
+            );
+            continue;
+        }
+        if flow.steps.values().any(|other| {
+            matches!(other, Step::WaitFor { on_cancel: Some(target), .. }
+                if reachable_from(flow, target).contains(name.as_str()))
+        }) {
+            refuse(
+                &format!("An operator's cancel can reach step {name}, and an earlier answer would then continue the case."),
+                "Give onCancel its own withdrawal without resultOf.",
+            );
+            continue;
+        }
+        // The wait and every step that delivers its result.
+        let doors = flow
+            .steps
+            .iter()
+            .filter(|(door, step)| *door == wait || step.result_of() == Some(wait))
+            .collect::<Vec<_>>();
+        let settled = std::iter::once(next)
+            .chain(doors.iter().filter_map(|(_, step)| match step {
+                Step::Call { next, .. } | Step::WaitFor { next, .. } => Some(next),
+                _ => None,
+            }))
+            .flat_map(|next| reachable_from(flow, next))
+            .collect::<BTreeSet<_>>();
+        if let Some((door, _)) = doors
+            .iter()
+            .find(|(door, _)| settled.contains(door.as_str()))
+        {
+            refuse(
+                &format!("Step {door} can run after the request of wait {wait} was answered or withdrawn."),
+                &format!("Reach {door} only from routes on which {wait} has no answer and the request is still open."),
+            );
+        }
+    }
+    findings
+}
+
 fn graph_findings<'a>(
     flow: &'a Workflow,
     incoming: &Incoming<'a>,
@@ -3918,6 +4132,10 @@ fn graph_findings<'a>(
         {
             return vec![fail("definition.correction")];
         }
+    }
+    let misplaced = result_of_findings(flow);
+    if !misplaced.is_empty() {
+        return misplaced;
     }
     for (gateway, read) in &flow.correction_routes {
         if let Some(finding) = flow.correction_finding(gateway, read, incoming, functions) {
@@ -3962,6 +4180,7 @@ fn graph_findings<'a>(
                     next: String::new(),
                     on_failure: None,
                     on_declared_refusal: None,
+                    result_of: None,
                 };
                 if let Err(error) = crate::mapping_check::check_step(flow, name, &call, outputs) {
                     findings.push(error);

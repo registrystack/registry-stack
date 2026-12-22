@@ -179,6 +179,9 @@ pub(super) enum Binding {
         input: AuthoredMapping,
         /// Require this earlier BReg read's record and revision for an immediate Action.
         if_unchanged: Option<LocalId>,
+        /// On a review withdrawal, the wait that takes the office's answer when it came first.
+        #[serde(default)]
+        result_of: Option<LocalId>,
     },
     /// Observe a named completion inside a timer-bounded message subprocess.
     WaitFor {
@@ -187,6 +190,9 @@ pub(super) enum Binding {
         /// Inclusive completion time for a Casework decision.
         #[serde(default)]
         cutoff: Option<Cutoff>,
+        /// The earlier wait for the same review request that stores this answer.
+        #[serde(default)]
+        result_of: Option<LocalId>,
     },
     /// Wait for a higher submitted revision of the reviewed BReg record.
     WaitForRevision {
@@ -815,6 +821,7 @@ impl Graph {
                     call_as,
                     input,
                     if_unchanged,
+                    result_of,
                 },
             ) => {
                 children(node, &["incoming", "outgoing", "documentation"])?;
@@ -828,11 +835,19 @@ impl Graph {
                     next: next()?,
                     on_failure: routes.failure,
                     on_declared_refusal: routes.refusal,
+                    result_of,
                     label,
                     description,
                 }
             }
-            ("subProcess", Binding::WaitFor { completion, cutoff }) => {
+            (
+                "subProcess",
+                Binding::WaitFor {
+                    completion,
+                    cutoff,
+                    result_of,
+                },
+            ) => {
                 if cutoff.is_some() && workflow.process_id.is_none() {
                     return Err(CoordinatorError::new(
                         "procedure.cutoff",
@@ -881,6 +896,7 @@ impl Graph {
                     timeout_seconds,
                     on_timeout,
                     on_cancel: routes.cancel,
+                    result_of,
                     next: next()?,
                     label,
                     description,

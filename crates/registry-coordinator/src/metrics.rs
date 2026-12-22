@@ -47,8 +47,9 @@
 //! doctor report's run list is: runs in `attention` (split into those held
 //! because this version does not restore their retained definition and all
 //! others), runs that wait for restore review, whether the restore and
-//! admission holds are set, and the age of the oldest due pending job. A
-//! failed sample leaves all of them without samples for that scrape.
+//! admission holds are set, the age of the oldest due pending job, and the
+//! review withdrawals still repeated without a confirmation. A failed sample
+//! leaves all of them without samples for that scrape.
 //!
 //! Every counter is per process and starts from zero at each start; work done
 //! by `coordinatorctl` is a separate process and is recorded in the journal,
@@ -298,6 +299,9 @@ pub struct RunHolds {
     pub admissions_hold: bool,
     /// Seconds since the oldest pending job was due, or zero when none is.
     pub oldest_due_age_seconds: i64,
+    /// Withdrawals of a review request that are still sent again after the
+    /// attempts any other call gets.
+    pub withdrawals_unconfirmed: i64,
 }
 
 impl Metrics {
@@ -426,6 +430,20 @@ impl Metrics {
                 "coordinator_oldest_due_age_seconds",
                 &[],
                 holds.oldest_due_age_seconds,
+            )
+            .expect(DECLARATION);
+        }
+        out.header(
+            "coordinator_withdrawals_unconfirmed",
+            Some("Review withdrawals still sent again after ten attempts without a confirmation, sampled at scrape."),
+            MetricKind::Gauge,
+        )
+        .expect(DECLARATION);
+        if let Some(holds) = holds {
+            out.sample(
+                "coordinator_withdrawals_unconfirmed",
+                &[],
+                holds.withdrawals_unconfirmed,
             )
             .expect(DECLARATION);
         }
@@ -604,6 +622,7 @@ mod tests {
                 "coordinator_hold_active{hold=\"restore\"}",
                 "coordinator_hold_active{hold=\"admissions\"}",
                 "coordinator_oldest_due_age_seconds",
+                "coordinator_withdrawals_unconfirmed",
             ]
             .map(str::to_owned),
         );
@@ -667,6 +686,7 @@ mod tests {
                 restore_hold: true,
                 admissions_hold: false,
                 oldest_due_age_seconds: 90,
+                withdrawals_unconfirmed: 4,
             }),
         );
         let refusals_by_check: String = std::iter::once(
@@ -728,6 +748,9 @@ coordinator_hold_active{hold=\"admissions\"} 0
 # HELP coordinator_oldest_due_age_seconds Seconds since the oldest pending job was due, or 0 when none is overdue, sampled at scrape.
 # TYPE coordinator_oldest_due_age_seconds gauge
 coordinator_oldest_due_age_seconds 90
+# HELP coordinator_withdrawals_unconfirmed Review withdrawals still sent again after ten attempts without a confirmation, sampled at scrape.
+# TYPE coordinator_withdrawals_unconfirmed gauge
+coordinator_withdrawals_unconfirmed 4
 ";
         assert_eq!(text, format!("{head}{refusals_by_check}{tail}"));
     }
@@ -760,6 +783,7 @@ coordinator_oldest_due_age_seconds 90
             "coordinator_runs_restore_review_required",
             "coordinator_hold_active",
             "coordinator_oldest_due_age_seconds",
+            "coordinator_withdrawals_unconfirmed",
         ] {
             assert!(
                 unsampled.contains(&format!("# TYPE {name} gauge")),
