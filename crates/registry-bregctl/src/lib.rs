@@ -8442,6 +8442,11 @@ fn migration_rehearsal_failure(error: MigrationRehearsalError) -> FailureReport 
             "reviewedMigrations".to_owned(),
             SuggestedAction::CorrectPackageBuild,
         ),
+        MigrationRehearsalError::AccessReconciliation => (
+            "migration.rehearsal.access-reconciliation-failed",
+            "migrationPlan".to_owned(),
+            SuggestedAction::CorrectPackageBuild,
+        ),
     };
     let artifact = if matches!(error, MigrationRehearsalError::Database) {
         DiagnosticArtifact::SchemaTestDatabase

@@ -16,6 +16,7 @@
 //! - Generality: cooperative with member groups alongside organisational
 //!   units.
 //! - Writes in flight while an assignment ends or a unit moves.
+//! - Boundaries that a successor package adds, changes and removes.
 //! - Plan-shape checks at 1,000,000 rows for low-node, high-node, and root
 //!   callers using the repeated `uuid[]` parameter.
 
@@ -41,6 +42,22 @@ use registry_breg::compiler::{compile_project, CompileProfile};
 use registry_breg::contract::parse_project_json;
 use registry_breg::evidence_source::{
     export_evidence_source, EvidenceSourceAuthentication, EvidenceSourceOptions,
+};
+use registry_breg::migration::{
+    apply_verified_package, ActivationDeployment, ApplyPrecondition, ApplyRoles, ApplyTimeouts,
+    ApplyVerifiedPackageRequest,
+};
+use registry_breg::migration_plan::{
+    MigrationRehearsalReceipt, ReviewedChangeCover, ReviewedMigrationDescriptor,
+    ReviewedMigrationFile, ReviewedMigrationRecovery, ReviewedMigrationSource,
+};
+use registry_breg::package::{
+    compiled_registry_change_set, load_package, prepare_package, CompiledRegistryChangeClass,
+    PackageBuildRequest, PackageLoadContext, PackageMigrationPlanInput, PackageSourceFile,
+    VerifiedPackage,
+};
+use registry_breg::postgres::{
+    managed_schema_fingerprint, ExpectedManagedCatalog, ExpectedRegistryIdentity,
 };
 use registry_breg::{CompiledRegistry, DiagnosticSeverity};
 use serde_json::{json, Value};
@@ -4377,5 +4394,380 @@ async fn a_boundary_over_one_field_names_its_refusal_when_a_move_overtakes_the_w
     assert_eq!(refused.status, StatusCode::FORBIDDEN, "{}", refused.body);
     assert_eq!(refused.body["code"], "write.outside-boundary");
 
+    fixture.finish().await;
+}
+
+const JOURNEYS: &[u8] = br#"apiVersion: id.registrystack.org/formats/breg/journeys/v1
+kind: BRegJourneys
+journeys:
+  - id: org-unit-list
+    steps:
+      - id: list-org-units
+        recordType: org-unit
+        accessProfile: org-admin
+        claims: {sub: org-admin-user}
+        request: {type: list}
+        expect: {outcome: success, status: 200, count: 0}
+"#;
+
+/// [`officer_project`] before its registry had units in a tree, assignments,
+/// or a boundary that reads them.
+fn without_boundaries(mut project: Value) -> Value {
+    fn unbound(value: &mut Value) {
+        match value {
+            Value::Object(members) => {
+                if let Some(Value::Array(rows)) = members.get_mut("rowBoundaries") {
+                    rows.retain(|row| row.get("within").is_none());
+                    if rows.is_empty() {
+                        members["rowBoundaries"] = json!("unrestricted");
+                    }
+                }
+                members.values_mut().for_each(unbound);
+            }
+            Value::Array(items) => items.iter_mut().for_each(unbound),
+            _ => {}
+        }
+    }
+    unbound(&mut project["accessProfiles"]);
+    project
+}
+
+fn without_the_hierarchy(project: Value) -> Value {
+    let mut project = without_boundaries(project);
+    let types = project["recordTypes"].as_object_mut().unwrap();
+    types["org-unit"]
+        .as_object_mut()
+        .unwrap()
+        .remove("hierarchy");
+    types.remove("unit-assignment");
+    project["accessProfiles"]["org-admin"]["permissions"]["records"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|grant| grant["recordType"] != "unit-assignment");
+    project
+}
+
+async fn package(
+    project: &Value,
+    prior: Option<&VerifiedPackage>,
+) -> (VerifiedPackage, tempfile::TempDir) {
+    let bytes = serde_json::to_vec(project).unwrap();
+    let registry = compile_project(
+        &parse_project_json(&bytes).expect("project parses"),
+        &[],
+        CompileProfile::Production,
+    )
+    .expect("project compiles");
+    let fresh = TestDatabase::create(1).await;
+    let (client, task) = fresh.connect_migration().await;
+    registry_breg::postgres::install_compiled_schema(&client, &registry, &fresh.runtime_role)
+        .await
+        .expect("schema installs");
+    let schema_fingerprint = managed_schema_fingerprint(
+        &client,
+        &fresh.runtime_role,
+        &ExpectedManagedCatalog::compiled(&registry),
+    )
+    .await
+    .expect("fingerprint measures");
+    drop(client);
+    task.abort();
+    fresh.cleanup().await;
+
+    let migration_plan = prior.map_or(PackageMigrationPlanInput::InitialCompiledDdl, |prior| {
+        successor_plan(prior, &registry, &schema_fingerprint)
+    });
+    let prepared = prepare_package(PackageBuildRequest {
+        from_package_digest: prior.map(|prior| prior.package_digest().to_owned()),
+        compiler_source_revision: "within-chain".to_owned(),
+        schema_fingerprint,
+        project: PackageSourceFile {
+            path: "source/registry.yaml".to_owned(),
+            bytes,
+        },
+        modules: Vec::new(),
+        fixture_journeys: PackageSourceFile {
+            path: "tests/journeys.yaml".to_owned(),
+            bytes: JOURNEYS.to_vec(),
+        },
+        migration_plan,
+    })
+    .expect("package prepares");
+    let temp = tempfile::Builder::new()
+        .prefix("breg-within-pkg-")
+        .tempdir_in(std::env::temp_dir().canonicalize().unwrap())
+        .unwrap();
+    let root = temp.path().join("pkg");
+    prepared.publish_to_directory(&root).expect("publishes");
+    let context = PackageLoadContext {
+        posture: registry_platform_config::Posture::Production,
+    };
+    (load_package(&root, &context).expect("package loads"), temp)
+}
+
+/// The plan from `prior` to `next`, with a review that names every change of
+/// access and runs no step.
+fn successor_plan(
+    prior: &VerifiedPackage,
+    next: &CompiledRegistry,
+    final_schema_fingerprint: &str,
+) -> PackageMigrationPlanInput {
+    let canonical = |value: Value| {
+        registry_platform_canonical_json::canonicalize_json(&value).expect("canonical JSON")
+    };
+    let mut covers = compiled_registry_change_set(prior.registry(), next, prior.package_digest())
+        .changes
+        .iter()
+        .filter(|change| change.class != CompiledRegistryChangeClass::CompatibleAdditive)
+        .map(ReviewedChangeCover::from)
+        .collect::<Vec<_>>();
+    covers.sort();
+    covers.dedup();
+    let prior_registry = Box::new(prior.registry().clone());
+    if covers.is_empty() {
+        return PackageMigrationPlanInput::Successor { prior_registry };
+    }
+    let base = "modules/core/migrations/access-review";
+    let descriptor = ReviewedMigrationDescriptor {
+        id: "access-review".to_owned(),
+        change_class: CompiledRegistryChangeClass::AccessOrDisclosureChange,
+        covers,
+        open_work: Vec::new(),
+        recovery: ReviewedMigrationRecovery::ExactTargetResume,
+        history: None,
+        lock_timeout_ms: 10_000,
+        statement_timeout_ms: 60_000,
+        steps: Vec::new(),
+        pre_assertions: Vec::new(),
+        post_assertions: Vec::new(),
+        rehearsal_receipt_path: format!("{base}/rehearsal.json"),
+        backup_binding_path: None,
+    };
+    let descriptor_bytes = canonical(serde_json::to_value(&descriptor).unwrap());
+    let prior_schema_fingerprint = prior.manifest().schema_fingerprint.clone();
+    let receipt = MigrationRehearsalReceipt {
+        prior_package_digest: prior.package_digest().to_owned(),
+        prior_schema_fingerprint: prior_schema_fingerprint.clone(),
+        plan_sha256: registry_platform_config::sha256_uri(&descriptor_bytes),
+        sql_sha256: Vec::new(),
+        assertion_sha256: Vec::new(),
+        fixture_inventory: Vec::new(),
+        postgres_major: 17,
+        row_assertions: Vec::new(),
+        final_schema_fingerprint: final_schema_fingerprint.to_owned(),
+    };
+    PackageMigrationPlanInput::ReviewedSuccessor {
+        prior_registry,
+        prior_schema_fingerprint,
+        migrations: vec![ReviewedMigrationSource {
+            module_id: "core".to_owned(),
+            descriptor: ReviewedMigrationFile {
+                path: format!("{base}/descriptor.json"),
+                bytes: descriptor_bytes,
+            },
+            files: vec![ReviewedMigrationFile {
+                path: descriptor.rehearsal_receipt_path,
+                bytes: canonical(serde_json::to_value(&receipt).unwrap()),
+            }],
+        }],
+    }
+}
+
+/// Activate `package` and serve it. Activation itself compares the resulting
+/// catalog with a fresh install of the same registry.
+async fn activate(
+    database: TestDatabase,
+    package: &VerifiedPackage,
+    current: Option<&ExpectedRegistryIdentity>,
+) -> client_http::ClientFixture {
+    let identity = apply_verified_package(ApplyVerifiedPackageRequest::new(
+        &database.migration_config,
+        package,
+        ActivationDeployment::new("local", "within-instance", "within-database"),
+        current.map_or(ApplyPrecondition::InitialActivation, |current| {
+            ApplyPrecondition::Successor { current }
+        }),
+        ApplyRoles::new(&database.migration_role, &database.runtime_role),
+        ApplyTimeouts::new(Duration::from_secs(10), Duration::from_secs(30)).unwrap(),
+        database.activation_audit(),
+    ))
+    .await
+    .expect("package activates");
+    client_http::ClientFixture::from_activated(
+        database,
+        package.registry().clone(),
+        identity,
+        claims_for("admin-user", "org:admin"),
+    )
+    .await
+}
+
+/// What `alice` reaches of one dual case: a Record read, a Record write, an
+/// immediate Action and a Proposal, in that order.
+async fn alice_reaches(router: &mut axum::Router, dual: &str, target: &str) -> [bool; 4] {
+    let path = format!("/v1/records/dual-cases/{dual}");
+    let editor = claims_for("alice", "dual:write");
+    let read = call_api(
+        router,
+        editor.clone(),
+        "dual-editor",
+        Method::GET,
+        &path,
+        None,
+        None,
+    )
+    .await;
+    // An ETag names the profile that read the Record. A writer that cannot read
+    // it holds none, so the write is tried with the administrator's.
+    let etag = match &read.etag {
+        Some(etag) => etag.clone(),
+        None => call_api(
+            router,
+            claims_for("admin-user", "org:admin"),
+            "org-admin",
+            Method::GET,
+            &path,
+            None,
+            None,
+        )
+        .await
+        .etag
+        .expect("the administrator reads every case"),
+    };
+    let write = call_api(
+        router,
+        editor,
+        "dual-editor",
+        Method::PATCH,
+        &path,
+        Some(&etag),
+        Some(json!([{"op": "replace", "path": "/data/title", "value": "Renamed"}])),
+    )
+    .await;
+    let invoke = call_api(
+        router,
+        claims_for("alice", "dual:clerk"),
+        "dual-clerk",
+        Method::POST,
+        "/v1/actions/reassign-dual-case/target-conditions",
+        None,
+        Some(json!({"input": {"dual": dual}})),
+    )
+    .await;
+    let start = call_api(
+        router,
+        claims_for("alice", "dual:move"),
+        "dual-mover",
+        Method::POST,
+        "/v1/actions/move-dual-case/proposals",
+        None,
+        Some(json!({"input": {"dual": dual, "targetOrigin": target}})),
+    )
+    .await;
+    [read, write, invoke, start].map(|reply| {
+        // Anything else, such as 400, is a mistake of this test and not a
+        // refusal by the boundary.
+        assert!(
+            reply.status.is_success()
+                || [
+                    StatusCode::FORBIDDEN,
+                    StatusCode::NOT_FOUND,
+                    StatusCode::PRECONDITION_FAILED
+                ]
+                .contains(&reply.status),
+            "{} {}",
+            reply.status,
+            reply.body
+        );
+        reply.status.is_success()
+    })
+}
+
+#[tokio::test]
+async fn a_successor_adds_changes_and_removes_every_hierarchy_boundary() {
+    let mut bounded = officer_project();
+    bounded["package"] = json!({"sourceRevision": "within-chain"});
+    bounded["recordTypes"]["unit-assignment"]["fields"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id": "confirmed", "type": "boolean", "required": true, "classification": "internal"}));
+    for member in ["readableFields", "writableFields"] {
+        bounded["accessProfiles"]["org-admin"]["permissions"]["records"][1][member]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("confirmed"));
+    }
+    let mut changed = bounded.clone();
+    changed["recordTypes"]["unit-assignment"]["membership"]["active"] = json!("confirmed");
+    let removed = without_boundaries(bounded.clone());
+
+    let admin = claims_for("admin-user", "org:admin");
+    let (base, _base_dir) = package(&without_the_hierarchy(bounded.clone()), None).await;
+    let fixture = activate(TestDatabase::create(4).await, &base, None).await;
+    let mut router = registry_breg::api::router(fixture.service());
+    let mut unit = async |name: &str, parent: Option<&str>| {
+        let mut data = json!({"name": name});
+        if let Some(parent) = parent {
+            data["parentUnit"] = json!(parent);
+        }
+        create_record(&mut router, admin.clone(), "org-admin", "org-units", data)
+            .await
+            .0
+    };
+    let a = unit("A", None).await;
+    let a1 = unit("A1", Some(&a)).await;
+    let b = unit("B", None).await;
+    let inside = create_dual(&mut router, &admin, &a1, &a1).await;
+    let outside = create_dual(&mut router, &admin, &b, &b).await;
+    assert_eq!(alice_reaches(&mut router, &inside, &a).await, [true; 4]);
+    assert_eq!(alice_reaches(&mut router, &outside, &b).await, [true; 4]);
+
+    let (added, _added_dir) = package(&bounded, Some(&base)).await;
+    let fixture = activate(fixture.database, &added, Some(&fixture.identity)).await;
+    let mut router = registry_breg::api::router(fixture.service());
+    assert_eq!(alice_reaches(&mut router, &inside, &a).await, [false; 4]);
+    create_record(
+        &mut router,
+        admin.clone(),
+        "org-admin",
+        "unit-assignments",
+        json!({"unit": a, "subject": "alice", "active": true, "confirmed": false}),
+    )
+    .await;
+    assert_eq!(alice_reaches(&mut router, &inside, &a).await, [true; 4]);
+    assert_eq!(alice_reaches(&mut router, &outside, &b).await, [false; 4]);
+
+    // The assignment is active but not confirmed, so the new source field
+    // takes the reach away and a confirmed assignment to B gives another.
+    let (confirmed, _confirmed_dir) = package(&changed, Some(&added)).await;
+    let fixture = activate(fixture.database, &confirmed, Some(&fixture.identity)).await;
+    let mut router = registry_breg::api::router(fixture.service());
+    assert_eq!(alice_reaches(&mut router, &inside, &a).await, [false; 4]);
+    create_record(
+        &mut router,
+        admin.clone(),
+        "org-admin",
+        "unit-assignments",
+        json!({"unit": b, "subject": "alice", "active": false, "confirmed": true}),
+    )
+    .await;
+    assert_eq!(alice_reaches(&mut router, &outside, &b).await, [true; 4]);
+
+    let (unbounded, _unbounded_dir) = package(&removed, Some(&confirmed)).await;
+    let fixture = activate(fixture.database, &unbounded, Some(&fixture.identity)).await;
+    let mut router = registry_breg::api::router(fixture.service());
+    assert_eq!(alice_reaches(&mut router, &inside, &a).await, [true; 4]);
+    assert_eq!(alice_reaches(&mut router, &outside, &b).await, [true; 4]);
+    let left: i64 = fixture
+        .database
+        .admin
+        .query_one(
+            "SELECT count(*)::bigint FROM pg_catalog.pg_proc WHERE proname LIKE 'within\\_%' OR proname LIKE 'breg\\_within\\_%'",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(left, 0, "no helper of a removed boundary stays");
     fixture.finish().await;
 }
