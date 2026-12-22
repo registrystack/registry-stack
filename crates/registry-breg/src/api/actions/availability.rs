@@ -510,22 +510,20 @@ fn target_membership<'a>(
         .map_or(&[], Vec::as_slice)
 }
 
-/// Whether the caller's memberships admit a row the write would leave. The
-/// write tests the same keys under row locks, which a read-only transaction
-/// cannot take.
+/// Whether the caller's memberships admit a write that leaves a row as
+/// `after`. The write tests the same keys under row locks, which a read-only
+/// transaction cannot take.
 async fn memberships_admit(
     tx: &tokio_postgres::Transaction<'_>,
     profile: &str,
     memberships: &[crate::model::CompiledMembershipBoundary],
     record_id: Option<Uuid>,
-    row: &Map<String, Value>,
+    base: Option<&Map<String, Value>>,
+    after: &Map<String, Value>,
 ) -> Result<bool, AvailabilityReadError> {
-    match crate::mutation::probe_action_memberships(tx, profile, memberships, record_id, row).await
-    {
-        Ok(()) => Ok(true),
-        Err(crate::mutation::MutationError::MembershipPreconditionFailed) => Ok(false),
-        Err(_) => Err(AvailabilityReadError::Unavailable),
-    }
+    crate::mutation::action_write_stays_in_reach(tx, profile, memberships, record_id, base, after)
+        .await
+        .map_err(|_| AvailabilityReadError::Unavailable)
 }
 
 fn action_has_write_boundary(
@@ -1017,7 +1015,7 @@ fn collect_write_boundary_fields(
     for field in boundaries.iter().map(|boundary| boundary.field()).chain(
         memberships
             .iter()
-            .map(|membership| membership.field.as_str()),
+            .flat_map(crate::model::CompiledMembershipBoundary::target_fields),
     ) {
         if field != entity.canonical_id.id {
             fields.insert(field.to_owned());
@@ -1625,6 +1623,7 @@ async fn evaluate_stages_readonly(
             selected_profile,
             primary_memberships,
             Some(record_uuid),
+            Some(&obs.row_values),
             after_map,
         )
         .await?;
@@ -1669,7 +1668,7 @@ async fn evaluate_stages_readonly(
             raw_boundaries.iter().any(|b| b.field() == field.as_str())
                 || memberships
                     .iter()
-                    .any(|membership| membership.field == *field)
+                    .any(|membership| membership.target_fields().contains(&field.as_str()))
                 || disclosure.conditions().iter().any(|condition| {
                     matches!(condition.withhold, DisclosureWithhold::Record)
                         && condition.when.subjects().contains(field)
@@ -1681,7 +1680,7 @@ async fn evaluate_stages_readonly(
             .chain(
                 memberships
                     .iter()
-                    .map(|membership| membership.field.as_str()),
+                    .flat_map(crate::model::CompiledMembershipBoundary::target_fields),
             )
             .any(|field| {
                 field == create_entity.canonical_id.id
@@ -1722,8 +1721,15 @@ async fn evaluate_stages_readonly(
         let disclosure_withholds = disclosure
             .withholds_record_before_allocation(create_after_map)
             .map_err(|_| AvailabilityReadError::Unavailable)?;
-        let member =
-            memberships_admit(tx, selected_profile, memberships, None, create_after_map).await?;
+        let member = memberships_admit(
+            tx,
+            selected_profile,
+            memberships,
+            None,
+            None,
+            create_after_map,
+        )
+        .await?;
         if !boundary_ok || !member || disclosure_withholds {
             checked.push(AvailabilityStage::WriteBoundary);
             populate_never_run_stages(
