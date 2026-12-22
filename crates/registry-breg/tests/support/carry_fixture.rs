@@ -336,7 +336,7 @@ pub fn guarded_on(source: &Value, action: &str) -> Value {
     candidate["actions"][action]["commitGuards"]["targets"]
         .as_array_mut()
         .unwrap()
-        .push(json!({"input":"target","field":"jurisdiction","equals":"zone-a"}));
+        .push(json!({"input":"target","when":{"field":"jurisdiction","equals":"zone-a"}}));
     candidate
 }
 
