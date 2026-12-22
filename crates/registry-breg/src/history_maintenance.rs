@@ -81,7 +81,7 @@ impl From<PostgresKernelError> for HistoryMaintenanceError {
             | PostgresKernelError::RegistryUnavailable
             | PostgresKernelError::HistoryCoverageIncomplete
             | PostgresKernelError::RetainedLocalHooks(_)
-            | PostgresKernelError::RetainedHookBindings
+            | PostgresKernelError::RetainedHookBindings(_)
             | PostgresKernelError::ConflictingImportRuns
             | PostgresKernelError::IndexInvalid { .. }
             | PostgresKernelError::PreparedIndexMismatch { .. }

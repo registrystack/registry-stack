@@ -73,8 +73,9 @@
 
 - A hook delivery captured for a destination this deployment no longer has is
   blocked instead of spending its attempts and becoming a dead letter. It stays
-  pending and is sent nowhere. Startup and activation still refuse while such a
-  delivery is retained.
+  pending and is sent nowhere. Activation still refuses while such a delivery
+  is retained.
+
 - BREAKING: `blockedReason` names every block of an open Proposal, not only
   `package-changed`, and its schema accepts any kebab-case code of at most 64
   characters. Treat a reason you do not know as blocked, never as a decision.
@@ -107,6 +108,13 @@
   - An unfinished `local` hook delivery goes on when the new package keeps its
     program and principal, and gives that principal no new or changed
     permission or Action. Otherwise activation waits for it, as before.
+- BReg starts while deliveries wait for a changed or removed hook destination.
+  It holds them, logs `hook.deliveries.destination_blocked`, and serves
+  everything else. `bregctl doctor` names the destination
+  (`hook-delivery.blocked`) and `hook list` serves `blockedReason`. A new
+  `deliveryCeilings` value alone holds nothing. The refusal
+  `apply.hooks.retained-bindings` of `plan` and `apply` names the destination
+  and counts its deliveries. Retained `local` work without its program still refuses startup.
 - When Evidence moves to another configuration revision, an approved Proposal
   waits as `evidence-not-accepted`, staff act next, and one `proposal.blocked`
   event is sent. This now covers manual Apply too. The approval stands.
