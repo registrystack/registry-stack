@@ -43,6 +43,7 @@ signer:
 
 audit:
   path: /var/lib/registry-evidence/audit/evidence.jsonl
+  retentionDays: 90
 
 # `authority-activate` writes the committed state to this named volume. The
 # target must match compiled-authority.yaml. The serving service mounts the
