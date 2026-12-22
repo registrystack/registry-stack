@@ -569,6 +569,79 @@ async fn fixture_message_journey_writes_reads_and_moves_the_turn() {
     database.cleanup().await;
 }
 
+const FIELD_RULE_PROJECT_SOURCE: &[u8] =
+    include_bytes!("fixtures/field-rule-journeys/project.yaml");
+const FIELD_RULE_JOURNEY_SOURCE: &[u8] =
+    include_bytes!("fixtures/field-rule-journeys/journeys.yaml");
+
+/// Each refused step breaks a `requiredWhen` or `allowedWhen` rule, on a
+/// Record write, on an Action input or on the Record a Proposal patches. The runtime names the rule to a profile that reads
+/// its fields and withholds it from the others, and the journeys accept both.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn fixture_journeys_accept_the_real_conditional_rule_refusals() {
+    let compiled = compile_project(
+        &parse_project_yaml(FIELD_RULE_PROJECT_SOURCE).expect("field rule project parses"),
+        &[],
+        CompileProfile::Authoring,
+    )
+    .expect("field rule project compiles");
+    let schema_fingerprint = measure_compiled_schema_fingerprint(&compiled).await;
+    let package = package_fixture_with_modules(
+        FIELD_RULE_PROJECT_SOURCE,
+        &schema_fingerprint,
+        FIELD_RULE_JOURNEY_SOURCE,
+        Vec::new(),
+    );
+    let suite = validate_fixture_journeys(FIELD_RULE_JOURNEY_SOURCE, &compiled)
+        .expect("field rule journeys preflight");
+    let database = TestDatabase::create(8).await;
+    let idp = MockIdp::start().await;
+    let config_path = package.write_runtime_config(&database, &idp);
+    let config =
+        load_runtime_config(&config_path, DEVELOPMENT_POSTURE).expect("runtime config loads");
+    let prepared_database = prepare_schema_test_database_with_connection_configs_for_test(
+        &config,
+        &package.prepared,
+        &database.migration_config,
+        &database.runtime_config,
+    )
+    .await
+    .expect("database prepares");
+    let credentials = credential_bindings_for_tokens(
+        &suite,
+        [
+            ("record-rules", "create-without-reason"),
+            ("record-rules", "create-with-unneeded-reason"),
+            ("action-rules", "invoke-without-approver"),
+            ("action-rules", "invoke-without-reason"),
+            ("action-rules", "intake-without-reason"),
+            ("submit-rules", "create-early-note"),
+            ("submit-rules", "start-correction"),
+            ("submit-rules", "submit-unneeded-reason"),
+            ("submit-rules", "intake-start-correction"),
+            ("submit-rules", "intake-submit-unneeded-reason"),
+        ]
+        .map(|(journey, step)| (journey, step, clerk_token(&idp))),
+    );
+    let receipt = execute_schema_test(
+        prepared_database,
+        &config,
+        &package.prepared,
+        &suite,
+        credentials,
+    )
+    .await
+    .expect("every conditional rule refusal matches its step");
+    assert_eq!(
+        receipt.successful_journey_ids(),
+        ["action-rules", "record-rules", "submit-rules"]
+    );
+
+    idp.stop().await;
+    drop(package);
+    database.cleanup().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn fixture_test_runs_strict_journeys_through_the_real_postgres_router() {
     let database = TestDatabase::create(8).await;

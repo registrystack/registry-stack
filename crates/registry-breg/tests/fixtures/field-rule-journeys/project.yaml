@@ -1,0 +1,76 @@
+# Synthetic project for journeys that break a conditional field or input rule.
+apiVersion: id.registrystack.org/formats/breg/project/v1
+kind: BRegProject
+project: {id: journey-field-rules, version: '1', defaultLanguage: en, canonicalBaseIri: 'https://journey-field-rules.example.test'}
+package: {sourceRevision: fixture-project-source}
+datasets: {notes: {}}
+recordTypes:
+  note:
+    route: notes
+    primaryDataset: notes
+    mutationMode: mutable
+    classification: internal
+    fields:
+      - {id: kind, type: string, maximumLength: 16, required: true, classification: internal}
+      - id: late-reason
+        type: string
+        maximumLength: 64
+        classification: internal
+        requiredWhen: {field: kind, equals: late}
+        allowedWhen: {field: kind, equals: late}
+actions:
+  file-note:
+    execution: {mode: immediate}
+    inputs:
+      - {id: kind, type: string, maximumLength: 16, required: true, classification: internal}
+      - {id: given-reason, type: string, maximumLength: 64, classification: internal}
+      - id: approver-name
+        type: string
+        maximumLength: 64
+        classification: internal
+        requiredWhen: {field: kind, equals: late}
+    plan:
+      type: fixed
+      effects:
+        - {id: filed, target: {recordType: note}, operation: create, set: {kind: {fromInput: kind}, late-reason: {fromInput: given-reason}}}
+  # Writes the governed field and leaves out the field its rules test.
+  correct-reason:
+    execution:
+      mode: proposal
+      proposal:
+        review: {type: none}
+        application: {mode: manual}
+        retention: {mode: retain}
+    commitGuards: {targets: [{input: note, revision: unchanged}]}
+    inputs:
+      - {id: note, type: reference, target: note, required: true, classification: internal}
+      - {id: new-reason, type: string, maximumLength: 64, required: true, classification: internal}
+    plan:
+      type: fixed
+      effects:
+        - {id: corrected, target: {fromInput: note}, operation: patch, set: {late-reason: {fromInput: new-reason}}}
+accessProfiles:
+  clerk:
+    default: true
+    principalClaim: registry_principal
+    requiredPurposes: [note-handling]
+    requiredScopes: ['notes:file']
+    permissions:
+      records:
+        - {recordType: note, operations: [create, get], readableFields: [kind, late-reason], writableFields: [kind, late-reason], rowBoundaries: unrestricted}
+      actions:
+        - {action: file-note, operations: [invoke], targets: [{recordType: note, rowBoundaries: unrestricted}]}
+        - {action: correct-reason, operations: [start], targets: [{recordType: note, rowBoundaries: unrestricted}]}
+      proposals:
+        - {action: correct-reason, party: owner, operations: [get, submit], readableInputs: [note, new-reason], targets: [{recordType: note, rowBoundaries: unrestricted}]}
+  # Files notes and reads none.
+  intake:
+    principalClaim: registry_principal
+    requiredPurposes: [note-handling]
+    requiredScopes: ['notes:file']
+    permissions:
+      actions:
+        - {action: file-note, operations: [invoke], targets: [{recordType: note, rowBoundaries: unrestricted}]}
+        - {action: correct-reason, operations: [start], targets: [{recordType: note, rowBoundaries: unrestricted}]}
+      proposals:
+        - {action: correct-reason, party: owner, operations: [get, submit], readableInputs: [note, new-reason], targets: [{recordType: note, rowBoundaries: unrestricted}]}

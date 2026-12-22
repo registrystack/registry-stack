@@ -414,6 +414,7 @@ pub(super) fn validate_step(
         None,
         Some(&action.id),
         &profile.readable_fields,
+        &step.access_profile,
         registry,
     )?;
     Ok(ValidatedStep {
@@ -431,6 +432,8 @@ pub(super) fn validate_step(
         problem_bindings,
         capture: step.capture,
         capture_results: result_captures,
+        // A Proposal answer is matched on its own members alone.
+        hierarchy_move: None,
     })
 }
 
