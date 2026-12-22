@@ -1355,13 +1355,14 @@ impl<'a> ProductRunner<'a> {
             let bind = url.strip_prefix("http://").expect("local URL");
             let config = match product {
                 Product::Breg => {
-                    let (config, package) = self.activate_breg(
+                    let activated = self.activate_breg(
                         database.as_deref_mut().context(NEEDS_DATABASE)?,
                         &issuer,
                         entry,
                         &project,
                         bind,
-                    )?;
+                    );
+                    let (config, package) = self.explain_earlier_hook_address(activated)?;
                     if entry.id.is_none() {
                         breg_package = Some(package);
                     }
@@ -1427,9 +1428,13 @@ impl<'a> ProductRunner<'a> {
                 let (kind, command, reservation) = waiting_breg
                     .take()
                     .context("the BReg that feeds the Coordinator was not prepared")?;
+                self.start_breg_runtime(kind, command, reservation)?;
+            }
+            if product == Product::Breg {
+                self.start_breg_runtime(kind, command, reservation)?;
+            } else {
                 self.start_runtime(kind, command, reservation, "/ready")?;
             }
-            self.start_runtime(kind, command, reservation, "/ready")?;
             if fed {
                 if let Some(receiver) = &self.hook_receiver {
                     receiver.open();
@@ -1437,6 +1442,41 @@ impl<'a> ProductRunner<'a> {
             }
         }
         Ok(urls)
+    }
+
+    fn start_breg_runtime(
+        &mut self,
+        kind: RuntimeKind,
+        command: guard::Command,
+        reservation: TcpListener,
+    ) -> Result<()> {
+        let started = self.start_runtime(kind, command, reservation, "/ready");
+        self.explain_earlier_hook_address(started)?;
+        // BReg starts only when no kept delivery waits on an earlier address.
+        if let Some(file) = self.earlier_hook_address() {
+            fs::remove_file(&file)
+                .with_context(|| format!("cannot remove {}", file.display()))
+                .map_err(operational)?;
+        }
+        Ok(())
+    }
+
+    /// The port file of a project last run by an rstack whose BReg sent its
+    /// hooks to Coordinator directly.
+    fn earlier_hook_address(&self) -> Option<PathBuf> {
+        self.input
+            .project_state(self.root)
+            .map(|state| state.join("coordinator-event-port"))
+            .filter(|file| file.exists())
+    }
+
+    /// BReg refuses to start while it keeps a delivery for an address the run
+    /// no longer writes, so its refusal names the way out.
+    fn explain_earlier_hook_address<T>(&self, result: Result<T>) -> Result<T> {
+        if self.earlier_hook_address().is_none() {
+            return result;
+        }
+        result.with_context(|| format!("BReg did not start. An earlier rstack version last ran this project, and BReg may keep hook deliveries for the address that version used. Start the project unchanged with that version until they are delivered, then use this one. {CLEAN_START_HINT}"))
     }
 
     fn start_runtime(
@@ -3346,13 +3386,18 @@ impl<'a> ProductRunner<'a> {
             let state = self.product_state(&name);
             let listener = retained_loopback_listener(
                 state.as_deref(),
-                "breg-hook-port",
+                &format!("{name}-hook-port"),
                 "the BReg hook receiver",
                 "for the hook deliveries this project keeps",
             )
             .map_err(operational)?;
             let forwards = triggers.map(|triggers| triggers.urls()).unwrap_or_default();
-            Some(GatewayServer::start_hooks(listener, forwards)?)
+            let deliveries = state.map(|state| state.join(format!("{name}-hook-deliveries.jsonl")));
+            Some(GatewayServer::start_hooks(
+                listener,
+                forwards,
+                deliveries.as_deref(),
+            )?)
         } else {
             None
         };
@@ -5555,13 +5600,21 @@ fn copy_project(source: &Path, target: &Path) -> Result<()> {
 
 /// Copies what `coordinatorctl check` reads of the Coordinator `project` to
 /// the new directory `target`: the YAML files of its root and of `fixtures/`,
-/// and the assets its `workflow` declares.
+/// and the assets its `workflow` declares. The check refuses a directory
+/// inside `fixtures/`, so the copy keeps one there, empty.
 fn copy_coordinator_check_files(project: &Path, workflow: &Value, target: &Path) -> Result<()> {
-    fn copy_yaml_files(source: &Path, target: &Path) -> Result<()> {
+    fn copy_yaml_files(source: &Path, target: &Path, directories: bool) -> Result<()> {
         private_directory(target)?;
         for entry in fs::read_dir(source)? {
             let entry = entry?;
             let path = entry.path();
+            let kind = entry.file_type()?;
+            if kind.is_dir() {
+                if directories {
+                    private_directory(&target.join(entry.file_name()))?;
+                }
+                continue;
+            }
             if !matches!(
                 path.extension().and_then(|value| value.to_str()),
                 Some("yaml" | "yml")
@@ -5569,7 +5622,7 @@ fn copy_coordinator_check_files(project: &Path, workflow: &Value, target: &Path)
                 continue;
             }
             ensure!(
-                entry.file_type()?.is_file(),
+                kind.is_file(),
                 "the Coordinator project entry {} is not a regular file, so the run cannot check a copy of the project. Replace it with a regular file.",
                 path.display()
             );
@@ -5577,10 +5630,15 @@ fn copy_coordinator_check_files(project: &Path, workflow: &Value, target: &Path)
         }
         Ok(())
     }
-    copy_yaml_files(project, target)?;
+    copy_yaml_files(project, target, false)?;
     let fixtures = project.join("fixtures");
-    if fixtures.is_dir() {
-        copy_yaml_files(&fixtures, &target.join("fixtures"))?;
+    if let Ok(info) = fs::symlink_metadata(&fixtures) {
+        ensure!(
+            info.is_dir(),
+            "the Coordinator project entry {} is not a directory, so the run cannot check a copy of the project. Replace it with a directory of fixture files.",
+            fixtures.display()
+        );
+        copy_yaml_files(&fixtures, &target.join("fixtures"), true)?;
     }
     let root = project.canonicalize()?;
     for asset in ["contracts", "transforms"]
@@ -13164,6 +13222,36 @@ if [ \"$stage\" = check ] && [ -f \"$2/runtime.yaml\" ]; then
 fi
 ";
 
+    /// The check refuses a directory inside `fixtures/` and a `fixtures` that
+    /// is none, and only warns about a directory beside it.
+    #[test]
+    fn the_checked_copy_keeps_what_the_check_refuses() {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("project");
+        for directory in ["fixtures/nested", "fixtures/named.yaml", "notes.yaml"] {
+            fs::create_dir_all(project.join(directory)).unwrap();
+        }
+        fs::write(project.join("workflow.yaml"), "{}\n").unwrap();
+        fs::write(project.join("fixtures/notice.yaml"), "{}\n").unwrap();
+        fs::write(project.join("fixtures/nested/notice.yaml"), "{}\n").unwrap();
+        let copy = root.path().join("copy");
+        copy_coordinator_check_files(&project, &json!({}), &copy).unwrap();
+        for directory in ["fixtures/nested", "fixtures/named.yaml"] {
+            assert!(copy.join(directory).is_dir(), "{directory}");
+        }
+        assert!(copy.join("fixtures/notice.yaml").is_file());
+        assert!(!copy.join("notes.yaml").exists());
+
+        let linked = root.path().join("linked");
+        private_directory(&linked).unwrap();
+        std::os::unix::fs::symlink(project.join("fixtures"), linked.join("fixtures")).unwrap();
+        let refusal =
+            copy_coordinator_check_files(&linked, &json!({}), &root.path().join("linked-copy"))
+                .unwrap_err()
+                .to_string();
+        assert!(refusal.contains("is not a directory"), "{refusal}");
+    }
+
     #[test]
     fn a_coordinator_fed_by_the_run_breg_is_checked_with_a_key_entry_for_every_trigger() {
         let partner = "eventSources:
@@ -13540,6 +13628,70 @@ fi
         assert_eq!(recorded(scratch.path()), 1);
         bindings("unkept", &json!({"licence-created": matching}), false);
         assert_eq!(recorded(scratch.path()), 1);
+    }
+
+    #[test]
+    fn each_kept_breg_project_keeps_its_own_hook_address() {
+        let scratch = tempfile::tempdir().unwrap();
+        let project_key = crate::project_key(scratch.path(), scratch.path());
+        let hook = json!([{"destinationId": "licence-events", "owner": {"type": "record-type"},
+            "eventId": "licence-created-v1", "dataSchema": "urn:breg:event-schema:licence-created-v1",
+            "classificationCeiling": "internal", "attemptTimeoutMs": 2000, "maximumAttempts": 4}]);
+        let origins = |run: &str| {
+            let root = scratch.path().join(run);
+            private_directory(&root).unwrap();
+            let mut input = event_trigger_input(&root, &hook, &json!({}));
+            input.plan.products = serde_json::from_value(json!([
+                {"product": "breg", "id": "land", "project": ".", "audience": "land"},
+                {"product": "breg", "id": "water", "project": ".", "audience": "water"}
+            ]))
+            .unwrap();
+            input.project_key = Some(project_key.clone());
+            crate::ensure_private(input.project_state(&root).as_ref().unwrap(), true).unwrap();
+            let input = Arc::new(input);
+            let terminate = AtomicBool::new(false);
+            let mut runner = runner_with_context(input.clone(), &root, &terminate);
+            for entry in &input.plan.products {
+                runner.prepare_breg_project_hooks(entry, &root).unwrap();
+            }
+            runner
+                .project_breg_hooks
+                .values()
+                .map(|receiver| receiver.origin.clone())
+                .collect::<Vec<_>>()
+        };
+        let first = origins("first");
+        assert_eq!(first.len(), 2);
+        assert_ne!(first[0], first[1]);
+        assert_eq!(origins("second"), first);
+    }
+
+    /// A project last run by an rstack whose BReg reached Coordinator directly
+    /// may keep a delivery this run cannot bind.
+    #[test]
+    fn a_refused_start_names_the_recovery_for_an_earlier_hook_address() {
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path().join("run");
+        private_directory(&root).unwrap();
+        let mut input = breg_input(false);
+        input.project_key = Some(crate::project_key(scratch.path(), scratch.path()));
+        let state = input.project_state(&root).unwrap();
+        crate::ensure_private(&state, true).unwrap();
+        let terminate = AtomicBool::new(false);
+        let runner = runner_with_context(Arc::new(input), &root, &terminate);
+        let refuse = || {
+            let refused: Result<()> = Err(anyhow::anyhow!("not ready"));
+            format!(
+                "{:#}",
+                runner.explain_earlier_hook_address(refused).unwrap_err()
+            )
+        };
+        assert_eq!(refuse(), "not ready");
+        fs::write(state.join("coordinator-event-port"), "31006").unwrap();
+        let refusal = refuse();
+        for part in ["with that version", CLEAN_START_HINT, "not ready"] {
+            assert!(refusal.contains(part), "{refusal}");
+        }
     }
 
     fn walk_files(root: &Path) -> Vec<PathBuf> {
