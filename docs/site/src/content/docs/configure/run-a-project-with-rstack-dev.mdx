@@ -84,6 +84,7 @@ Use `rstack --format json dev status <run-id>` to get a `registry.rstack.dev.v1`
 
 - `runtimeConfigs` maps each product to the runtime configuration path generated for the run (for example `<run>/evidence-candidate/runtime.yaml` for `evidencectl request prepare --runtime-config`).
 - `bregHookSink` gives the loopback URL for reading captured BReg hooks (raw synthetic payloads and signatures).
+- `bregHookBindings` shows whether each BReg hook destination starts a Coordinator workflow or is captured, and lists the event triggers no hook starts (`unboundTriggers`, with the reason in `nearMisses`).
 - `sinks` maps each Registry Messaging provider to its loopback Mailpit (`smtp`) or mock gateway (`http`, with `GET /sent`) sink.
 - `hookSinks` gives `receivedUrl` for captured Document Store and Registry Scheduling webhook deliveries.
 
@@ -346,6 +347,19 @@ Set `issuer` and `externalJwksUri` to numeric loopback HTTP addresses with expli
 Tokens from an external issuer carry no development mark, so use an issuer trusted only by this run.
 Store fixture keys and `externalBreg.schemaTestHeaders` as `chmod 600` files under `fixture/` referenced via `secret:file/NAME`.
 Optional external bindings include `externalBreg.reviewAuthority`, `externalBreg.taskGrant`, and `externalScheduling.taskGrant` (with separate Casework status clients per product).
+
+### Start a Coordinator workflow from a BReg hook
+
+In a service with one BReg project and one Coordinator project, `rstack dev` connects each BReg hook destination to the Coordinator event trigger it matches. It generates the signing key and writes both sides, so you add no key or runtime file.
+
+- **Match:** every event the destination sends has the trigger's `eventType` and `dataSchema`. Use one hook per destination, and one transition per Proposal hook.
+- **Several destinations send the same event:** name the trigger after the destination that should start it. Without a match by name, the start is refused.
+- **One destination matches two triggers:** the start is refused and names both.
+- **No match:** the hook is captured. A destination listed in `externalBreg.hooks` goes to your receiver instead.
+
+{/* Evidence: crates/registry-rstack-dev/src/bindings.rs a_record_hook_and_a_proposal_transition_each_bind_their_trigger,
+    same_type_proposal_hooks_bind_the_destination_the_trigger_is_named_after, a_destination_matching_two_triggers_is_refused_naming_both;
+    products/platform/scripts/test-rstack-dev.py verify_event_delivery. */}
 
 ### Use a BReg hook receiver you run
 
