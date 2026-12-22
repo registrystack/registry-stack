@@ -2532,6 +2532,28 @@ async fn real_postgres_acting_for_proposal_oracle_messages_attachments_submissio
     );
     assert_eq!(avail_wrong["code"], "resource.not-found");
 
+    // An Action that opens a Proposal checks the party under its Proposal role.
+    for (party, status) in [(&org1, StatusCode::OK), (&org3, StatusCode::FORBIDDEN)] {
+        let (s, _, answer) = fixture
+            .send(
+                Method::POST,
+                "/v1/actions/propose-move/availability?accessProfile=member",
+                &member,
+                &[("registry-acting-for", party)],
+                Some(json!({
+                    "targetInput": "facility",
+                    "input": {"facility": fac1_id, "organization": org1}
+                })),
+            )
+            .await;
+        assert_eq!(s, status, "{answer}");
+        if status == StatusCode::OK {
+            assert_eq!(answer["availability"]["available"], true, "{answer}");
+        } else {
+            assert_eq!(answer["code"], "acting-for.not-held");
+        }
+    }
+
     // Start a Proposal under org1.
     let (s, headers, prop1) = fixture
         .send(

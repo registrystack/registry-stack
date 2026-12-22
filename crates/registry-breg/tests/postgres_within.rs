@@ -57,7 +57,7 @@ use registry_breg::package::{
     VerifiedPackage,
 };
 use registry_breg::postgres::{
-    managed_schema_fingerprint, ExpectedManagedCatalog, ExpectedRegistryIdentity,
+    managed_schema_fingerprint, ExpectedManagedCatalog, ExpectedRegistryIdentity, PolicyRoleKind,
 };
 use registry_breg::{CompiledRegistry, DiagnosticSeverity};
 use serde_json::{json, Value};
@@ -1342,6 +1342,7 @@ async fn within_million_row_plan_uses_boundary_index() {
     let registry = compile_value(org_within_project());
     let mut temp = TestDatabase::create(2).await;
     let (mig, mig_task) = temp.connect_migration().await;
+    temp.provision_policy_roles(&registry).await;
     registry_breg::postgres::install_compiled_schema(&mig, &registry, &temp.runtime_role)
         .await
         .expect("schema installs");
@@ -1457,7 +1458,11 @@ async fn within_million_row_plan_uses_boundary_index() {
         .await
         .expect("case-reader within policy exists")
         .get(0);
-    let runtime_role = temp.runtime_role.as_str().to_owned();
+    let reader_role = registry_breg::postgres::policy_role_name(
+        &temp.runtime_role,
+        PolicyRoleKind::Record,
+        "case-reader",
+    );
     for (caller, expect_count, require_index) in [
         ("low-caller", 10_000_i64, true),
         ("high-caller", 100_000_i64, true),
@@ -1465,12 +1470,13 @@ async fn within_million_row_plan_uses_boundary_index() {
     ] {
         let tx = temp.admin.transaction().await.expect("tx");
         tx.batch_execute(&format!(
-            "SET LOCAL ROLE \"{runtime_role}\"; \
+            "SET LOCAL ROLE \"{}\"; \
              SELECT set_config('registry.access_profile', 'case-reader', true), \
                     set_config('registry.principal', '{caller}', true), \
                     set_config('registry.purpose', '', true), \
                     set_config('registry.active_package_revision', '{pkg_rev}', true), \
-                    set_config('registry.row_boundaries', '[]', true)"
+                    set_config('registry.row_boundaries', '[]', true)",
+            reader_role.as_str()
         ))
         .await
         .expect("set context");
@@ -2752,8 +2758,8 @@ async fn a_wider_direct_grant_does_not_widen_an_action_or_a_proposal_in_the_data
         "phase": "application", "authorityOperation": "apply"
     })
     .to_string();
-    // The row policies of the direct grant admit all of these writes, so only
-    // the trigger holds the Action and the Proposal to their one listed field.
+    // No row policy applies to this connection, so only the trigger holds the
+    // Action and the Proposal to their one listed field.
     for (path, action, proposal) in [
         ("action", action.as_str(), ""),
         ("proposal", "", proposal.as_str()),
@@ -2777,6 +2783,207 @@ async fn a_wider_direct_grant_does_not_widen_an_action_or_a_proposal_in_the_data
     )
     .await;
     assert_eq!(direct.expect("the direct grant is unrestricted"), 1);
+
+    fixture.finish().await;
+}
+
+/// The service names one policy role for each write path, and the row policies
+/// of that role alone decide. With the settings that admit both the direct
+/// grant and the Action, the wider direct grant reaches every case under its
+/// Record role and lends nothing to the Action role, and no other role reaches
+/// a row.
+#[tokio::test]
+async fn each_policy_role_reaches_only_what_its_own_grant_admits() {
+    let registry = compile_value(wider_direct_grant_project());
+    let admin = claims_for("admin-user", "org:admin");
+    let fixture =
+        client_http::ClientFixture::start_with_pool(registry, admin.clone(), 4, |m| m).await;
+    let mut router = registry_breg::api::router(fixture.service());
+    let units = seed_units(&mut router, &admin).await;
+    let mut cases = Vec::new();
+    for (code, unit) in [("held", &units.a), ("foreign", &units.b)] {
+        cases.push(
+            create_record(
+                &mut router,
+                admin.clone(),
+                "org-admin",
+                "cases",
+                json!({
+                    "code": code, "title": code, "caseUnit": unit,
+                    "recordedOn": "2026-01-15", "active": true
+                }),
+            )
+            .await
+            .0,
+        );
+    }
+    let (held, foreign) = (&cases[0], &cases[1]);
+
+    let public_permissive: Vec<String> = fixture
+        .database
+        .admin
+        .query(
+            "SELECT tablename || '.' || policyname FROM pg_catalog.pg_policies
+              WHERE schemaname = 'registry_data' AND permissive = 'PERMISSIVE'
+                AND 'public' = ANY(roles)",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    assert_eq!(public_permissive, Vec::<String>::new());
+
+    let entity = &fixture.registry.entities()["case-record"];
+    let table = &entity.physical_table;
+    let unit_column = &entity.fields["case-unit"].physical_name;
+    let action = fixture
+        .registry
+        .actions()
+        .actions
+        .iter()
+        .find(|action| action.id == "reassign-case")
+        .unwrap();
+    let action_context = |record: &str| {
+        json!({
+            "version": 1,
+            "actionId": action.id,
+            "contractFingerprint": action.definition_revision,
+            "activePackageRevision": fixture.identity.activation_id,
+            "selectedAccessProfile": "case-officer",
+            "principal": "alice",
+            "purpose": null,
+            "effectIds": ["patch-case"],
+            "applicationId": Uuid::new_v4().to_string(),
+            "targetEntityId": "case-record",
+            "targetRecordId": record,
+            "operation": "patch",
+            "fields": ["case-unit"],
+            "expectedRevision": 1,
+            "lockOnly": false,
+            "targetRowBoundaries": []
+        })
+        .to_string()
+    };
+    let role = |kind, profile: &str| {
+        registry_breg::postgres::policy_role_name(&fixture.database.runtime_role, kind, profile)
+            .as_str()
+            .to_owned()
+    };
+    let login = "none".to_owned();
+    let record_role = role(PolicyRoleKind::Record, "case-officer");
+    let action_role = role(PolicyRoleKind::Action, "case-officer");
+    let proposal_role = role(PolicyRoleKind::Proposal, "case-officer");
+    let other_role = role(PolicyRoleKind::Record, "case-reader");
+
+    let mut client = fixture.pool.get_for_test().await.unwrap();
+    let transaction = client.transaction().await.unwrap();
+    transaction
+        .execute(
+            "SELECT set_config('registry.principal', 'alice', true),
+                    set_config('registry.access_profile', 'case-officer', true),
+                    set_config('registry.row_boundaries', '[]', true),
+                    set_config('registry.active_package_revision', $1, true)",
+            &[&fixture.identity.activation_id],
+        )
+        .await
+        .unwrap();
+    for (name, role, reaches_held, reaches_foreign) in [
+        ("record", &record_role, true, true),
+        ("action", &action_role, true, false),
+        ("proposal", &proposal_role, false, false),
+        ("another profile's record", &other_role, false, false),
+        ("login", &login, false, false),
+    ] {
+        for (record, reached) in [(held, reaches_held), (foreign, reaches_foreign)] {
+            transaction
+                .execute(
+                    "SELECT set_config('registry.immediate_action_target_context', $1, true),
+                            set_config('role', $2, true)",
+                    &[&action_context(record), role],
+                )
+                .await
+                .unwrap();
+            let visible: i64 = transaction
+                .query_one(
+                    &format!(
+                        "SELECT count(*) FROM registry_data.\"{table}\"
+                          WHERE record_id = $1::text::uuid"
+                    ),
+                    &[record],
+                )
+                .await
+                .unwrap()
+                .get(0);
+            assert_eq!(visible == 1, reached, "{name} role, record {record}");
+        }
+    }
+
+    let update = format!(
+        "UPDATE registry_data.\"{table}\" SET \"{unit_column}\" = $1::text::uuid
+          WHERE record_id = $2::text::uuid"
+    );
+    transaction
+        .execute(
+            "SELECT set_config('registry.immediate_action_target_context', $1, true),
+                    set_config('role', $2, true)",
+            &[&action_context(foreign), &action_role],
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        transaction
+            .execute(&update, &[&units.a1, foreign])
+            .await
+            .unwrap(),
+        0,
+        "the Action role reaches no case outside the caller's units"
+    );
+    transaction
+        .execute(
+            "SELECT set_config('registry.immediate_action_target_context', $1, true)",
+            &[&action_context(held)],
+        )
+        .await
+        .unwrap();
+    transaction.batch_execute("SAVEPOINT held").await.unwrap();
+    assert_eq!(
+        transaction
+            .execute(&update, &[&units.a1, held])
+            .await
+            .unwrap(),
+        1,
+        "the Action role moves a held case between held units"
+    );
+    transaction
+        .batch_execute("ROLLBACK TO SAVEPOINT held")
+        .await
+        .unwrap();
+    let refused = transaction
+        .execute(&update, &[&units.b, held])
+        .await
+        .expect_err("the Action role moves no case out of the caller's units");
+    assert_eq!(refused.as_db_error().unwrap().code().code(), "42501");
+    transaction
+        .batch_execute("ROLLBACK TO SAVEPOINT held")
+        .await
+        .unwrap();
+    for foreign_role in [
+        fixture.database.intruder_role.as_str().to_owned(),
+        format!("{action_role}x"),
+    ] {
+        transaction
+            .execute("SELECT set_config('role', $1, true)", &[&foreign_role])
+            .await
+            .expect_err("the login takes no role it was not granted");
+        transaction
+            .batch_execute("ROLLBACK TO SAVEPOINT held")
+            .await
+            .unwrap();
+    }
+    transaction.rollback().await.unwrap();
+    drop(client);
 
     fixture.finish().await;
 }
@@ -4460,6 +4667,7 @@ async fn package(
     .expect("project compiles");
     let fresh = TestDatabase::create(1).await;
     let (client, task) = fresh.connect_migration().await;
+    fresh.provision_policy_roles(&registry).await;
     registry_breg::postgres::install_compiled_schema(&client, &registry, &fresh.runtime_role)
         .await
         .expect("schema installs");
@@ -4597,6 +4805,7 @@ async fn apply(
     package: &VerifiedPackage,
     current: Option<&ExpectedRegistryIdentity>,
 ) -> Result<ExpectedRegistryIdentity, MigrationError> {
+    database.provision_policy_roles(package.registry()).await;
     apply_verified_package(ApplyVerifiedPackageRequest::new(
         &database.migration_config,
         package,

@@ -495,6 +495,19 @@ impl PostgresRecordMutationService {
             return Ok(());
         };
         let claims = strict_action_context(context, context.action_id())?;
+        // The probes of a Proposal Action are executable by its Proposal role
+        // alone.
+        let kind = if self
+            .registry
+            .actions()
+            .actions
+            .iter()
+            .any(|action| action.id == claims.action_id() && action.execution.is_proposal())
+        {
+            crate::generated_ddl::PolicyRoleKind::Proposal
+        } else {
+            crate::generated_ddl::PolicyRoleKind::Action
+        };
         let client = self
             .pool
             .get()
@@ -511,10 +524,7 @@ impl PostgresRecordMutationService {
         .await
         .map_err(|_| MutationError::Unavailable)?;
         guarded
-            .switch_policy_role(
-                crate::generated_ddl::PolicyRoleKind::Action,
-                claims.access_profile(),
-            )
+            .switch_policy_role(kind, claims.access_profile())
             .await
             .map_err(|_| MutationError::Unavailable)?;
         let held = super::verify_target_acting_for_held(

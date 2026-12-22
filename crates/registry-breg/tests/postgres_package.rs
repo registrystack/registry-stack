@@ -4137,6 +4137,7 @@ enum PlanChoice {
     Schema,
     SecondTable,
     ThirdTable,
+    AreaTables,
     HookSchema,
     HookSecondTable,
     TemporalSchema,
@@ -4144,7 +4145,7 @@ enum PlanChoice {
 
 fn predecessor_plan_choice(plan: PlanChoice) -> PlanChoice {
     match plan {
-        PlanChoice::Schema | PlanChoice::SecondTable => PlanChoice::Schema,
+        PlanChoice::Schema | PlanChoice::SecondTable | PlanChoice::AreaTables => PlanChoice::Schema,
         PlanChoice::ThirdTable => PlanChoice::SecondTable,
         PlanChoice::HookSchema => PlanChoice::HookSchema,
         PlanChoice::HookSecondTable => PlanChoice::HookSchema,
@@ -4454,13 +4455,18 @@ fn module_bytes(plan: PlanChoice) -> Vec<u8> {
     } else {
         ""
     };
+    let areas = if matches!(plan, PlanChoice::AreaTables) {
+        r#","area":{"primaryDataset":"neutral-registry","route":"areas","mutationMode":"mutable","hierarchy":{"parent":"parent"},"fields":[{"id":"parent","type":"reference","target":"area","classification":"internal"}]},"area-assignment":{"primaryDataset":"neutral-registry","route":"area-assignments","mutationMode":"mutable","membership":{"key":"area","principal":"subject","active":"active","profiles":["area-reader"]},"fields":[{"id":"area","type":"reference","target":"area","required":true,"classification":"internal"},{"id":"subject","type":"string","maximumLength":64,"required":true,"classification":"internal"},{"id":"active","type":"boolean","required":true,"classification":"internal"}]},"area-record":{"primaryDataset":"neutral-registry","route":"area-records","mutationMode":"mutable","fields":[{"id":"area","type":"reference","target":"area","required":true,"classification":"internal"}],"accessProfiles":{"area-reader":{"principalClaim":"principal","operations":["get","list"],"readableFields":["area"],"requiredScopes":["areas:read"],"rowBoundaries":[{"within":"area","fields":["area"],"membership":"area-assignment"}]}}}"#
+    } else {
+        ""
+    };
     let events = if matches!(plan, PlanChoice::HookSchema | PlanChoice::HookSecondTable) {
         r#","hooks":[{"phase":"after","id":"neutral-created-v1","trigger":"created","projection":["code"],"handler":{"type":"url","destinationId":"neutral-events"}}]"#
     } else {
         ""
     };
     format!(
-        r#"{{"apiVersion":"id.registrystack.org/formats/breg/module/v1","kind":"BRegModule","id":"core","version":"1","recordTypes":{{"neutral-record":{{"primaryDataset":"neutral-registry","route":"neutral-records","mutationMode":"create-only","fields":[{{"id":"code","type":"string","maximumLength":8,"classification":"internal"}}],"accessProfiles":{{"reader":{{"requiredScopes":"unrestricted","rowBoundaries":"unrestricted","principalClaim":"principal","operations":["get","list"],"readableFields":["code"]}}}}{events}}}{second}{third}}}}}"#
+        r#"{{"apiVersion":"id.registrystack.org/formats/breg/module/v1","kind":"BRegModule","id":"core","version":"1","recordTypes":{{"neutral-record":{{"primaryDataset":"neutral-registry","route":"neutral-records","mutationMode":"create-only","fields":[{{"id":"code","type":"string","maximumLength":8,"classification":"internal"}}],"accessProfiles":{{"reader":{{"requiredScopes":"unrestricted","rowBoundaries":"unrestricted","principalClaim":"principal","operations":["get","list"],"readableFields":["code"]}}}}{events}}}{second}{third}{areas}}}}}"#
     )
     .into_bytes()
 }

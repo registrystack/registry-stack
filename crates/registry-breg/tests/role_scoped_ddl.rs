@@ -32,6 +32,7 @@ const DELEGATED_ACCESS: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../products/breg/examples/delegated-access/registry.yaml"
 ));
+const AREA_ACCESS: &str = include_str!("fixtures/area-access.yaml");
 
 fn compile_facility() -> CompiledRegistry {
     let project = parse_project_yaml(FACILITY.as_bytes()).expect("valid facility yaml");
@@ -510,4 +511,77 @@ fn migration_plan_recreates_views_from_legacy_baseline_and_replaces_for_current_
                 && s.sql.starts_with("CREATE OR REPLACE VIEW registry_source.")),
         "expected CREATE OR REPLACE VIEW for additive field"
     );
+}
+
+/// A wider direct grant cannot widen an Action or a Proposal of the same
+/// profile, because no permissive policy on their targets serves two kinds of
+/// role, and none on any Record type serves every role.
+#[test]
+fn area_boundaries_of_each_write_path_serve_their_own_policy_role() {
+    let registry = compile_yaml(AREA_ACCESS);
+    let mut owner_policies = Vec::new();
+    for table in &registry.ddl().tables {
+        for policy in table.policies.iter().filter(|policy| policy.permissive) {
+            match &policy.applies_to {
+                // A profile's own probe reads the membership source under each
+                // role that calls the probe.
+                DdlPolicyRole::PolicyRoles(_) if table.entity_id == "assignment" => {}
+                DdlPolicyRole::PolicyRoles(keys) => {
+                    let kinds: BTreeSet<_> = keys.iter().map(|key| key.kind).collect();
+                    assert_eq!(kinds.len(), 1, "{} serves one kind of role", policy.name);
+                }
+                DdlPolicyRole::Owner => owner_policies.push(policy.name.as_str()),
+                other => panic!("{} on {} serves {other:?}", policy.name, table.entity_id),
+            }
+        }
+    }
+    assert!(
+        !owner_policies.is_empty(),
+        "the move count reads as its owner"
+    );
+    for name in owner_policies {
+        assert!(
+            !registry
+                .ddl()
+                .statements
+                .iter()
+                .any(|statement| statement.sql.contains(name)),
+            "{name} is not installed for every role"
+        );
+    }
+
+    let case = registry
+        .ddl()
+        .tables
+        .iter()
+        .find(|table| table.entity_id == "case")
+        .unwrap();
+    let update_expressions = |key: PolicyRoleKey| -> Vec<&str> {
+        case.policies
+            .iter()
+            .filter(|policy| policy.command == PolicyCommand::Update)
+            .filter(|policy| {
+                matches!(&policy.applies_to, DdlPolicyRole::PolicyRoles(keys) if keys.contains(&key))
+            })
+            .filter_map(|policy| policy.using_expression.as_deref())
+            .collect()
+    };
+    let direct = update_expressions(PolicyRoleKey::record("worker"));
+    assert!(!direct.is_empty());
+    for expression in direct {
+        assert!(!expression.contains("within_"), "{expression}");
+    }
+    for key in [
+        PolicyRoleKey::action("worker"),
+        PolicyRoleKey::proposal("worker"),
+    ] {
+        let governed = update_expressions(key.clone());
+        assert!(!governed.is_empty(), "{key:?} updates a case");
+        for expression in governed {
+            assert!(
+                expression.contains("registry_context.within_"),
+                "{key:?}: {expression}"
+            );
+        }
+    }
 }

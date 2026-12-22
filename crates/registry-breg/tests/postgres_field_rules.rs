@@ -152,6 +152,7 @@ async fn build_app(
     );
 
     let (migration, migration_task) = database.connect_migration().await;
+    database.provision_policy_roles(&compiled).await;
     install_compiled_schema(&migration, &compiled, &database.runtime_role)
         .await
         .expect("migration installs compiled schema");
@@ -1802,6 +1803,7 @@ async fn measure_fingerprint(
     registry: &registry_breg::CompiledRegistry,
 ) -> String {
     let (mut migration, task) = database.connect_migration().await;
+    database.provision_policy_roles(registry).await;
     let tx = migration
         .transaction()
         .await
@@ -2326,6 +2328,7 @@ async fn apply(
     package: &registry_breg::package::VerifiedPackage,
     precondition: ApplyPrecondition<'_>,
 ) -> Result<ExpectedRegistryIdentity, MigrationError> {
+    database.provision_policy_roles(package.registry()).await;
     apply_verified_package(ApplyVerifiedPackageRequest::new(
         &database.migration_config,
         package,

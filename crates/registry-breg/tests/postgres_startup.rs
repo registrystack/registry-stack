@@ -1902,6 +1902,7 @@ async fn readiness_and_restart_hold_while_a_recorded_index_builds() {
         let verified = load_package(&provisional.root, &provisional.context()).unwrap();
         let scratch = TestDatabase::create(1).await;
         let (migration, task) = scratch.connect_migration().await;
+        scratch.provision_policy_roles(verified.registry()).await;
         install_compiled_schema(&migration, verified.registry(), &scratch.runtime_role)
             .await
             .expect("successor schema installs");
