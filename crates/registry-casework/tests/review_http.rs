@@ -364,7 +364,10 @@ fn project(issuer: &str) -> CaseworkProject {
                     "type": "object",
                     "additionalProperties": false,
                     "required": ["answer"],
-                    "properties": {"answer": {"type": "string", "maxLength": 160}}
+                    "properties": {
+                        "answer": {"type": "string", "maxLength": 160},
+                        "answeredOn": {"type": "string", "format": "date"}
+                    }
                 })),
                 outcomes: vec![ReviewOutcomePolicy {
                     id: "found".to_owned(),
@@ -3114,6 +3117,78 @@ async fn the_inbox_marks_a_task_whose_source_thread_has_unread_party_messages() 
         threads.remove(&owner);
     }
     idp.stop().await;
+}
+
+#[tokio::test]
+async fn an_answer_with_an_impossible_date_is_refused_and_can_be_corrected_over_http() {
+    let idp = MockIdp::start().await;
+    let (app, _, _, _, _, _, database) = app_with_database(&idp).await;
+    let (created, task_id) = create_answer_task(&app, &database, &idp, "dated-answer").await;
+    let reviewer_token = reviewer_token(&idp);
+    claim_task_over_http(&app, task_id, &reviewer_token, "claim-dated-answer").await;
+    let answer = |answered_on: &str| {
+        json!({
+            "decision": {
+                "type": "answer",
+                "outcome": "found",
+                "result": {"answer": "The dated answer", "answeredOn": answered_on}
+            }
+        })
+    };
+
+    let refused = decide_task_over_http(
+        &app,
+        task_id,
+        &reviewer_token,
+        "decide-impossible-date",
+        &answer("2026-02-30"),
+    )
+    .await;
+    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+    for (header, expected) in [
+        (VALIDATION_PATH_HEADER, "$.result/answeredOn"),
+        (VALIDATION_REASON_HEADER, "schema-mismatch"),
+    ] {
+        assert_eq!(
+            refused
+                .headers()
+                .get(header)
+                .and_then(|value| value.to_str().ok()),
+            Some(expected)
+        );
+    }
+    let refused = to_bytes(refused.into_body(), 32 * 1024)
+        .await
+        .expect("bounded impossible-date problem");
+    assert!(!String::from_utf8_lossy(&refused).contains("2026-02-30"));
+
+    let task = database
+        .query_one(
+            "SELECT state,holder_subject FROM casework_review_tasks WHERE task_id=$1",
+            &[&task_id],
+        )
+        .await
+        .expect("task after the refused answer");
+    assert_eq!(task.get::<_, String>(0), "claimed");
+    assert_eq!(
+        task.get::<_, Option<String>>(1).as_deref(),
+        Some("reviewer")
+    );
+
+    let corrected = decide_task_over_http(
+        &app,
+        task_id,
+        &reviewer_token,
+        "decide-corrected-date",
+        &answer("2026-02-28"),
+    )
+    .await;
+    assert_eq!(corrected.status(), StatusCode::NO_CONTENT);
+    let result = review_result_over_http(&app, &idp, created.request_id).await;
+    assert_eq!(
+        result.result,
+        Some(json!({"answer": "The dated answer", "answeredOn": "2026-02-28"}))
+    );
 }
 
 #[tokio::test]

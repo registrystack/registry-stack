@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- BREAKING: Casework now refuses a result that does not match a `format` its
+  `resultSchema` declares, such as a `date` that is not a calendar date
+  written as `2026-12-21`. The refusal is `400` `request.invalid` with
+  `schema-mismatch` at the field, and the reviewer keeps the task. It also
+  refuses `resultConstraints` that offer a choice the declared format
+  refuses. Before, Casework recorded such a result and the producer had to
+  find the problem. The check applies to the next answer on an open review,
+  so correct any client that sends dates in another form before you upgrade.
 - BREAKING: `resubmission: resume-at-returning-stage` now resumes at the
   returning stage, and carries the earlier stages' approvals, only when every
   input the producer names as changed is in the policy's new `correctable`
