@@ -11,6 +11,7 @@
 //! `GET /sent` so a developer can look at what Messaging sent. It listens on
 //! loopback only and holds synthetic development data. It stops with the run.
 
+use super::hook_deliveries::{Handover, HookDeliveries};
 use anyhow::{ensure, Context, Result};
 use axum::{
     body::Bytes,
@@ -33,6 +34,7 @@ use std::{
     thread,
     time::{Duration, SystemTime},
 };
+use uuid::Uuid;
 use zeroize::Zeroizing;
 
 /// The header the gateway signs its delivery reports in, hex encoded.
@@ -120,11 +122,14 @@ impl GatewayServer {
     /// The receiver of a BReg's hook deliveries on `listener`. It passes the
     /// deliveries of each destination in `forwards` on to the Coordinator
     /// trigger URL given there, and captures every other destination's. Those
-    /// it passes on wait until [`Self::open`].
+    /// it passes on wait until [`Self::open`]. A project that keeps its
+    /// deliveries names in `kept` the record of the triggers they went to.
     pub(super) fn start_hooks(
         listener: TcpListener,
         forwards: BTreeMap<String, String>,
+        kept: Option<&std::path::Path>,
     ) -> Result<Self> {
+        let handed = kept.map(HookDeliveries::open).transpose()?.map(Mutex::new);
         let (open, opened) = tokio::sync::watch::channel(false);
         let client = registry_platform_httputil::try_reqwest_client_builder()?
             .no_proxy()
@@ -137,6 +142,7 @@ impl GatewayServer {
             .layer(DefaultBodyLimit::max(FORWARDED_BODY_LIMIT))
             .with_state(Arc::new(Hooks {
                 forwards,
+                handed,
                 opened,
                 client,
                 deliveries: Mutex::new(VecDeque::new()),
@@ -250,6 +256,7 @@ impl GatewayServer {
 struct Hooks {
     /// The Coordinator trigger URL each bound destination's deliveries go to.
     forwards: BTreeMap<String, String>,
+    handed: Option<Mutex<HookDeliveries>>,
     opened: tokio::sync::watch::Receiver<bool>,
     client: reqwest::Client,
     deliveries: Mutex<VecDeque<Value>>,
@@ -309,7 +316,7 @@ async fn receive_hook(
     body: Bytes,
 ) -> Response {
     if let Some(url) = hooks.forwards.get(&destination) {
-        return forward_hook(&hooks, url, headers, body).await;
+        return forward_hook(&hooks, &destination, url, headers, body).await;
     }
     if body.len() > HOOK_BODY_LIMIT {
         return StatusCode::PAYLOAD_TOO_LARGE.into_response();
@@ -320,11 +327,44 @@ async fn receive_hook(
 
 /// Passes a delivery on with its bytes and signature headers unchanged, so
 /// Coordinator verifies what BReg signed, and answers what Coordinator did.
-/// BReg retries whatever this does not deliver, under the same event ID.
-async fn forward_hook(hooks: &Hooks, url: &str, mut headers: HeaderMap, body: Bytes) -> Response {
+/// BReg retries whatever this does not deliver, under the same event ID. An
+/// event that an earlier trigger took, or may have taken, goes to no other.
+async fn forward_hook(
+    hooks: &Hooks,
+    destination: &str,
+    url: &str,
+    mut headers: HeaderMap,
+    body: Bytes,
+) -> Response {
     let mut opened = hooks.opened.clone();
     if opened.wait_for(|opened| *opened).await.is_err() {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    let trigger =
+        reqwest::Url::parse(url).map_or_else(|_| url.to_owned(), |url| url.path().to_owned());
+    // Coordinator refuses an event without a UUID, so it starts nothing.
+    let event = headers
+        .get("webhook-id")
+        .and_then(|id| Uuid::parse_str(id.to_str().ok()?).ok());
+    let handed = hooks.handed.as_ref().zip(event);
+    let mut first = false;
+    if let Some((handed, event)) = handed {
+        let handover = handed.lock().expect("hook delivery record lock").hand_over(
+            destination,
+            event,
+            &trigger,
+        );
+        match handover {
+            Ok(Handover::Send { first: unseen }) => first = unseen,
+            Ok(Handover::AlreadyTaken) => return StatusCode::NO_CONTENT.into_response(),
+            Ok(Handover::MayBeTaken(earlier)) => {
+                eprintln!(
+                    "hook delivery {event} of {destination} may have started a run through {earlier}, so it does not go to {trigger}. Restore the earlier trigger name to deliver it."
+                );
+                return refusal(StatusCode::CONFLICT, "hook.delivery.earlier-trigger");
+            }
+            Err(error) => return unrecorded(&error),
+        }
     }
     for name in [
         header::HOST,
@@ -335,7 +375,32 @@ async fn forward_hook(hooks: &Hooks, url: &str, mut headers: HeaderMap, body: By
         headers.remove(name);
     }
     let sent = hooks.client.post(url).headers(headers).body(body).send();
-    let Ok(answer) = sent.await else {
+    let answer = sent.await;
+    if let Some((handed, event)) = handed {
+        let mut handed = handed.lock().expect("hook delivery record lock");
+        let recorded = match &answer {
+            Ok(answer) if answer.status().is_success() => {
+                handed.accepted(destination, event, &trigger)
+            }
+            // A conflict means the trigger holds a run for this event, and an
+            // earlier attempt may have started one whatever this one says.
+            Ok(answer)
+                if first
+                    && answer.status().is_client_error()
+                    && answer.status() != StatusCode::CONFLICT =>
+            {
+                handed.released(destination, event, &trigger)
+            }
+            Err(error) if first && error.is_connect() => {
+                handed.released(destination, event, &trigger)
+            }
+            _ => Ok(()),
+        };
+        if let Err(error) = recorded {
+            return unrecorded(&error);
+        }
+    }
+    let Ok(answer) = answer else {
         return StatusCode::BAD_GATEWAY.into_response();
     };
     let status = answer.status();
@@ -377,6 +442,13 @@ fn record_hook(deliveries: &Mutex<VecDeque<Value>>, headers: HeaderMap, body: By
             |text| json!(text),
         ),
     }));
+}
+
+/// Without its record a delivery could start a second run later, so BReg keeps
+/// it.
+fn unrecorded(error: &anyhow::Error) -> Response {
+    eprintln!("cannot record a hook delivery: {error:#}");
+    StatusCode::SERVICE_UNAVAILABLE.into_response()
 }
 
 async fn list_hooks(State(hooks): State<Arc<Hooks>>) -> Json<Value> {
@@ -645,7 +717,7 @@ mod tests {
 
     fn hook_receiver(forwards: BTreeMap<String, String>) -> GatewayServer {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-        GatewayServer::start_hooks(listener, forwards).unwrap()
+        GatewayServer::start_hooks(listener, forwards, None).unwrap()
     }
 
     type Taken = Arc<Mutex<Vec<(HeaderMap, Bytes)>>>;
@@ -733,6 +805,86 @@ mod tests {
         // A Coordinator that is gone leaves the retry to BReg.
         drop(coordinator);
         assert_eq!(deliver(url, BODY).0, 502);
+    }
+
+    /// Coordinator recognises a repeated event under the trigger that took it,
+    /// so an event must never reach a second trigger after a rename.
+    #[test]
+    fn an_event_never_reaches_a_second_trigger_after_a_rename() {
+        const EVENT: &str = "0d4f4d0e-2f0a-4a57-9a51-6f1c1f6f0a01";
+        // A Coordinator that answers under /took, refuses under /refused, and
+        // takes the event but loses its answer under /lost.
+        let taken = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&taken);
+        let router = Router::new().route(
+            "/{case}/{trigger}",
+            post(
+                move |Path((case, trigger)): Path<(String, String)>| async move {
+                    seen.lock().unwrap().push(trigger.clone());
+                    match (case.as_str(), trigger.as_str()) {
+                        ("refused", "before") => StatusCode::UNAUTHORIZED,
+                        ("lost", "before") => StatusCode::SERVICE_UNAVAILABLE,
+                        _ => StatusCode::NO_CONTENT,
+                    }
+                },
+            ),
+        );
+        let coordinator = GatewayServer::start_router(router, "coordinator-stub").unwrap();
+        let unreachable = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let refused_origin = format!("http://{}", unreachable.local_addr().unwrap());
+        drop(unreachable);
+
+        // One client for all of them: building it costs far more than a send.
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let client = registry_platform_httputil::reqwest_client_builder()
+            .no_proxy()
+            .pool_max_idle_per_host(0)
+            .build()
+            .unwrap();
+
+        for (case, first, renamed, reached) in [
+            // It took the event and BReg missed the answer: BReg is told so.
+            ("took", 204, 204, vec!["before"]),
+            // Nobody knows whether it took the event: BReg keeps it.
+            ("lost", 503, 409, vec!["before"]),
+            // It did not take the event, so the renamed trigger may.
+            ("refused", 401, 204, vec!["before", "after"]),
+            ("unsent", 502, 204, vec!["after"]),
+        ] {
+            let kept = tempfile::tempdir().unwrap();
+            let kept = kept.path().join("breg-hook-deliveries.jsonl");
+            taken.lock().unwrap().clear();
+            let deliver = |trigger: &str| {
+                let origin = if case == "unsent" && trigger == "before" {
+                    &refused_origin
+                } else {
+                    &coordinator.origin
+                };
+                let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+                let forwards = BTreeMap::from([(
+                    "applications".to_owned(),
+                    format!("{origin}/{case}/{trigger}"),
+                )]);
+                let receiver = GatewayServer::start_hooks(listener, forwards, Some(&kept)).unwrap();
+                receiver.open();
+                let request = client
+                    .post(format!("{}/events/applications", receiver.origin))
+                    .header("webhook-id", EVENT)
+                    .body("{}");
+                runtime.block_on(request.send()).unwrap().status().as_u16()
+            };
+            assert_eq!(deliver("before"), first, "{case}");
+            assert_eq!(deliver("after"), renamed, "{case} after the rename");
+            assert_eq!(*taken.lock().unwrap(), reached, "{case}");
+            if case == "lost" {
+                // Restoring the name lets Coordinator recognise the event.
+                assert_eq!(deliver("before"), 503);
+                assert_eq!(*taken.lock().unwrap(), ["before", "before"]);
+            }
+        }
     }
 
     #[test]
