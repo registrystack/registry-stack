@@ -5250,14 +5250,8 @@ pub(crate) fn action_profile_discloses_derived_rules(
         let profile = entity.access_profiles.get(access_profile);
         for field in entity.fields.values() {
             for (_, expr) in field.field_rules() {
-                let readable = profile.is_some_and(|p| {
-                    (p.operations.contains(&Operation::Get)
-                        || p.operations.contains(&Operation::List))
-                        && p.readable_fields.contains(&field.id)
-                        && expr
-                            .subjects()
-                            .iter()
-                            .all(|s| p.readable_fields.contains(s))
+                let readable = profile.is_some_and(|profile| {
+                    crate::predicate::profile_reads_field_rule(profile, &field.id, expr)
                 });
                 if !readable {
                     return false;
@@ -5545,6 +5539,11 @@ enum ConstraintDisclosure<'a> {
     ProposalApplication,
 }
 
+/// The physical name prefix the compiler gives every declared constraint. Of
+/// those, only `compare`, `int-range` and `vocabulary` are stored as a CHECK:
+/// a unique or temporal constraint fails with its own SQLSTATE.
+const DECLARED_CONSTRAINT_PREFIX: &str = "breg_c_";
+
 fn map_field_database_error(
     error: tokio_postgres::Error,
     entity: &CompiledEntity,
@@ -5612,8 +5611,9 @@ fn map_field_database_error(
                             disclosure,
                             Some(ConstraintDisclosure::DeclaredFields {
                                 readable_fields, ..
-                            }) if readable_fields.contains(&field.id)
-                                && expr.subjects().iter().all(|s| readable_fields.contains(s))
+                            }) if crate::predicate::field_rule_is_readable(
+                                readable_fields, &field.id, expr
+                            )
                         );
                         let failure = if disclose_rule {
                             let api_name = entity.api_field_name(&field.id).unwrap_or(&field.id);
@@ -5721,6 +5721,14 @@ fn map_field_database_error(
                         }));
                     }
                 }
+            } else if constraint.starts_with(DECLARED_CONSTRAINT_PREFIX) {
+                // An Action or Proposal write names no rule, as `requiredWhen`
+                // above does not.
+                return MutationError::FieldRuleFailed(Box::new(FieldRuleFailure {
+                    field_path: None,
+                    rule: None,
+                    constraint: None,
+                }));
             }
         }
     }

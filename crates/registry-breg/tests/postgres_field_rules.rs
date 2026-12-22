@@ -1075,6 +1075,283 @@ async fn write_only_intake_action_and_proposal_withhold_rule_and_controlling_fie
     database.cleanup().await;
 }
 
+/// A Record type whose rules are declared `constraints`, written only through
+/// an immediate Action and a manual Proposal.
+fn window_project_json() -> Value {
+    let mut project = person_project_json(false);
+    project["vocabularies"]["window-statuses"] = json!({ "values": ["open", "closed", "held"] });
+    project["recordTypes"]["window"] = json!({
+        "primaryDataset": "people",
+        "route": "windows",
+        "mutationMode": "mutable",
+        "classification": "internal",
+        "constraints": [
+            { "id": "chronological", "type": "compare", "left": "opens", "operator": "less-than-or-equal", "right": "closes" },
+            { "id": "bounded-score", "type": "int-range", "field": "score", "minimum": 0, "maximum": 10 },
+            { "type": "vocabulary", "field": "status", "values": ["open", "closed"] },
+            { "id": "unique-label", "type": "unique", "fields": ["label"] }
+        ],
+        "fields": [
+            { "id": "jurisdiction", "type": "string", "maximumLength": 32, "required": true, "classification": "internal" },
+            { "id": "label", "type": "string", "maximumLength": 32, "required": true, "classification": "internal" },
+            { "id": "opens", "type": "int64", "required": true, "classification": "internal" },
+            { "id": "closes", "type": "int64", "required": true, "classification": "internal" },
+            { "id": "score", "type": "int64", "required": true, "classification": "internal" },
+            { "id": "status", "type": "vocabulary-code", "vocabulary": "window-statuses", "required": true, "classification": "internal" }
+        ]
+    });
+    let fields = [
+        "jurisdiction",
+        "label",
+        "opens",
+        "closes",
+        "score",
+        "status",
+    ];
+    let set: serde_json::Map<String, Value> = fields
+        .iter()
+        .map(|field| ((*field).to_owned(), json!({ "fromInput": field })))
+        .collect();
+    let immediate = json!({
+        "execution": { "mode": "immediate" },
+        "inputs": project["recordTypes"]["window"]["fields"].clone(),
+        "plan": {
+            "type": "fixed",
+            "effects": [{
+                "id": "create-window",
+                "operation": "create",
+                "target": { "recordType": "window" },
+                "set": set
+            }]
+        }
+    });
+    let mut proposal = immediate.clone();
+    proposal["execution"] = json!({
+        "mode": "proposal",
+        "proposal": {
+            "review": { "type": "none" },
+            "application": { "mode": "manual" },
+            "retention": { "mode": "operator-erase" }
+        }
+    });
+    project["actions"]["open-window"] = immediate;
+    project["actions"]["propose-window"] = proposal;
+    let targets = json!([{
+        "recordType": "window",
+        "rowBoundaries": [{ "field": "jurisdiction", "claim": "jurisdiction", "operator": "equals" }]
+    }]);
+    project["accessProfiles"]["window-clerk"] = json!({
+        "principalClaim": "registry_principal",
+        "requiredScopes": ["windows:write"],
+        "requiredPurposes": ["case-management"],
+        "permissions": {
+            "actions": [
+                { "action": "open-window", "operations": ["invoke"], "targets": targets },
+                { "action": "propose-window", "operations": ["start"], "targets": targets }
+            ],
+            "proposals": [{
+                "action": "propose-window",
+                "operations": ["get", "edit", "submit", "cancel", "apply"],
+                "party": "owner",
+                "readableInputs": fields,
+                "writableInputs": fields,
+                "targets": targets
+            }]
+        }
+    });
+    project
+}
+
+async fn post_as_window_clerk(
+    app: &axum::Router,
+    path: &str,
+    key: &str,
+    if_match: Option<&str>,
+    body: &Value,
+) -> Resp {
+    let mut headers = vec![
+        ("content-type", "application/json"),
+        ("idempotency-key", key),
+    ];
+    headers.extend(if_match.map(|etag| ("if-match", etag)));
+    read_resp(
+        send(
+            app,
+            Method::POST,
+            &format!("{path}?accessProfile=window-clerk"),
+            claims_with_scopes("zone-a", &["windows:write"]),
+            &headers,
+            serde_json::to_vec(body).unwrap(),
+        )
+        .await,
+    )
+    .await
+}
+
+/// Start and submit a Proposal for `input`. Returns the Apply path, ETag and
+/// body.
+async fn submit_window_proposal(
+    app: &axum::Router,
+    key: &str,
+    input: &Value,
+) -> (String, String, Value) {
+    let started = post_as_window_clerk(
+        app,
+        "/v1/actions/propose-window/proposals",
+        &format!("{key}-start"),
+        None,
+        &json!({ "input": input }),
+    )
+    .await;
+    assert_eq!(started.status, StatusCode::CREATED, "{}", started.body);
+    let id = started.body["id"].as_str().expect("proposal id").to_owned();
+    let submitted = post_as_window_clerk(
+        app,
+        &format!("/v1/proposals/{id}/submit"),
+        &format!("{key}-submit"),
+        Some(&started.etag.expect("start returns ETag")),
+        &json!({}),
+    )
+    .await;
+    assert_eq!(submitted.status, StatusCode::OK, "{}", submitted.body);
+    (
+        format!("/v1/proposals/{id}/apply"),
+        submitted.etag.expect("submit returns ETag"),
+        json!({
+            "submissionVersion": submitted.body["submissionVersion"],
+            "effectDigest": submitted.body["effectDigest"]
+        }),
+    )
+}
+
+fn assert_bare_field_rule_problem(resp: &Resp, forbidden_substrings: &[&str]) {
+    assert_eq!(
+        resp.status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "{}",
+        resp.body
+    );
+    assert_eq!(resp.body["code"], "field.rule-failed", "{}", resp.body);
+    for member in ["fieldPath", "rule", "constraint"] {
+        assert!(resp.body.get(member).is_none(), "{member}: {}", resp.body);
+    }
+    let rendered = serde_json::to_string(&resp.body).unwrap();
+    for forbidden in forbidden_substrings {
+        assert!(
+            !rendered.contains(forbidden),
+            "problem body must not leak `{forbidden}`: {rendered}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn declared_constraints_answer_a_bare_rule_failure_at_invoke_and_apply() {
+    let database = TestDatabase::create(8).await;
+    let (app, pool, _, _, _) =
+        build_app(&database, window_project_json(), "field-rules-pg", false).await;
+    let window = |label: &str, member: &str, value: Value| {
+        let mut input = json!({
+            "jurisdiction": "zone-a", "label": label,
+            "opens": 1, "closes": 5, "score": 3, "status": "open"
+        });
+        input[member] = value;
+        input
+    };
+
+    for (rule, member, value, forbidden) in [
+        (
+            "compare",
+            "opens",
+            json!(98_765),
+            ["chronological", "opens", "closes", "98765"],
+        ),
+        (
+            "int-range",
+            "score",
+            json!(98_765),
+            ["bounded-score", "score", "int-range", "98765"],
+        ),
+        (
+            "vocabulary",
+            "status",
+            json!("held"),
+            ["window-statuses", "held", "vocabulary", "breg_c_"],
+        ),
+    ] {
+        let input = window(rule, member, value);
+        // The refusal is not stored, so the same key is refused again.
+        for _ in 0..2 {
+            let invoked = post_as_window_clerk(
+                &app,
+                "/v1/actions/open-window",
+                &format!("{rule}-invoke"),
+                None,
+                &json!({ "input": input }),
+            )
+            .await;
+            assert_bare_field_rule_problem(&invoked, &forbidden);
+        }
+
+        let (path, etag, body) = submit_window_proposal(&app, rule, &input).await;
+        // The refusal leaves the Proposal as submitted, under any key.
+        for key in ["first", "first", "second"] {
+            let applied = post_as_window_clerk(
+                &app,
+                &path,
+                &format!("{rule}-apply-{key}"),
+                Some(&etag),
+                &body,
+            )
+            .await;
+            assert_bare_field_rule_problem(&applied, &forbidden);
+        }
+    }
+
+    // A state that meets every rule is written on both paths, and a duplicate
+    // stays a conflict on both.
+    let invoked = window("invoked", "score", json!(3));
+    let first = post_as_window_clerk(
+        &app,
+        "/v1/actions/open-window",
+        "valid-invoke",
+        None,
+        &json!({ "input": invoked }),
+    )
+    .await;
+    assert!(first.status.is_success(), "{}", first.body);
+    let duplicate = post_as_window_clerk(
+        &app,
+        "/v1/actions/open-window",
+        "duplicate-invoke",
+        None,
+        &json!({ "input": invoked }),
+    )
+    .await;
+    assert_eq!(duplicate.status, StatusCode::CONFLICT, "{}", duplicate.body);
+    assert_eq!(duplicate.body["code"], "mutation.conflict");
+
+    let applied = window("applied", "score", json!(3));
+    let (path, etag, body) = submit_window_proposal(&app, "valid", &applied).await;
+    let (duplicate_path, duplicate_etag, duplicate_body) =
+        submit_window_proposal(&app, "duplicate", &applied).await;
+    let first = post_as_window_clerk(&app, &path, "valid-apply", Some(&etag), &body).await;
+    assert_eq!(first.status, StatusCode::OK, "{}", first.body);
+    let duplicate = post_as_window_clerk(
+        &app,
+        &duplicate_path,
+        "duplicate-apply",
+        Some(&duplicate_etag),
+        &duplicate_body,
+    )
+    .await;
+    assert_eq!(duplicate.status, StatusCode::CONFLICT, "{}", duplicate.body);
+    assert_eq!(duplicate.body["code"], "mutation.conflict");
+
+    drop(app);
+    drop(pool);
+    database.cleanup().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn action_input_today_rules_are_enforced_at_invoke() {
     let database = TestDatabase::create(8).await;

@@ -6876,13 +6876,7 @@ async fn check_proposal_candidate_field_rules(
         .access_profiles
         .get(access_profile)
         .is_some_and(|profile| {
-            (profile.operations.contains(&Operation::Get)
-                || profile.operations.contains(&Operation::List))
-                && profile.readable_fields.contains(&field.id)
-                && expr
-                    .subjects()
-                    .iter()
-                    .all(|s| profile.readable_fields.contains(s))
+            crate::predicate::profile_reads_field_rule(profile, &field.id, expr)
         });
 
     let failure = if disclose_rule {
