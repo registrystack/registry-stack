@@ -246,10 +246,17 @@ Every pull request should make the review path clear:
   and `apply`. The operator path is the same: retain the previous database
   and audit journal, rebuild the BReg package with the current `bregctl test`
   and `bregctl package`, and apply the current package to a fresh database.
-- Before 1.0, a release normally reads only the state its immediate predecessor
-  wrote. Operators upgrade one release at a time, subject to the explicit
-  fresh baselines and product exceptions.
-  v0.40.0 starts fresh: it
+- A release reads the state every release since the last declared upgrade stop
+  wrote. Before 1.0 every release is a stop, so operators upgrade one release
+  at a time, subject to the explicit fresh baselines and product exceptions.
+  From 1.0, any 1.x upgrades to any later 1.y, with a stop at most every four
+  minor releases.
+- A stored item that an open case depends on, such as a submission, a review or
+  a run, names its format inside itself. Keep its reader until the next stop.
+  At the stop, the upgrade converts open items of the old format without loss,
+  or `plan` names the ones it cannot convert, with a count and a way on. A
+  finished item needs only a reader that can show it.
+- v0.40.0 starts fresh: it
   does not upgrade state v0.39.0 wrote in place. It refuses a configuration
   file that keeps a retired key or `apiVersion` and names the replacement
   (`config.removed-key`, `config.retired-api-version`), refuses a BReg or
@@ -262,7 +269,7 @@ Every pull request should make the review path clear:
   the previous release could have written to a database, package,
   configuration file, or local state readable. Do not add code that reads,
   upgrades, or refuses by name the state of an older release.
-  Remove such code in the release after the one that needed it, with a BREAKING entry in
+  Remove such code in the release after the stop that needed it, with a BREAKING entry in
   the product changelog. The removed-key and retired-`apiVersion` tables of
   the configuration conventions are the one standing exception: CFG-CHANGE-2
   in [`CONFIG-CONVENTIONS.md`](products/platform/CONFIG-CONVENTIONS.md) keeps
