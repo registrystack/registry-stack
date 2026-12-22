@@ -961,6 +961,8 @@ Then rebuild the BReg package and pair again. A Casework-only schema change stil
 digest. Check, test, and package the successor, then plan and apply with its new pin and
 confirm status. If the plan reports blocked reviews, for example for an earlier initiator claim, see
 [Resolve blocked open work](../../casework/#resolve-blocked-open-work).
+Change the claim that identifies a person only when no value of the new claim can name another
+person under the old one, because Casework compares stored values with current ones.
 Rerun Casework JSON report producers with the matching tools and update their consumers,
 including `rstack dev facts`. See [Plan, apply, and serve Casework](../../casework/#plan-apply-and-serve).
 
