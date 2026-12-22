@@ -106,8 +106,12 @@ reviewPolicies:
       - id: answer
         queue: decisions
         decidingProfiles: [staff]
+        excludeInitiator: false
         requiredApprovals: 1
 ```
+
+Write `excludeInitiator` at every stage. If you leave it out, the person who asked for the review can
+decide it, and `check` warns.
 
 A [ReviewPolicy](../../reference/glossary/#review-policy) sets `purpose`, ordered `stages`,
 `displaySchema`, `outcomes` (`settlement`, private reason requirement, and `publicReason`:
@@ -520,6 +524,8 @@ caseworkctl provider add ./review --posture development --breg-project ./facilit
 - Bind the generated human reviewer client ID before applying, keep the status service limited to
   `get-review-status` for that Action, and replace `.test` placeholders for production (where
   explicit admitted OAuth clients are required). Pass `--package-output` to package immediately.
+- The paths in `runtime.example.yaml` are deployment placeholders. With `--package-output`,
+  `package.root` names the directory you chose, so replace it before you commit the file.
 
 {/* Evidence: crates/registry-caseworkctl/src/provider_add.rs, write_yaml, breg-changes-needed,
     ReviewContextBounds; crates/registry-casework/src/config.rs, UNRESTRICTED_CLIENTS;

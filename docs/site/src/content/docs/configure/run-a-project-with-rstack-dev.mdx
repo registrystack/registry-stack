@@ -700,6 +700,7 @@ The sender posts to `/api/webhooks/functions/<id>` for `standard-webhooks`, or t
   The token in the URL is the secret. Keep that URL out of tickets and logs.
 
 For `rstack dev`, give the webhook secret a value under `preview.secrets` in `dev.yaml` as `secret:file/<file>`, with an owner-only file in `fixture/` beside `dev.yaml`.
+A service that only receives webhooks needs the [whole `preview` block](#preview-a-browser-service) too: `page`, either `actors` or `actor` with `breg`, `ui` in `service.yaml`, and `issuer: run`.
 The run hands it to Session alone, and no function sees it in `ctx.secrets`.
 Without a value, `rstack dev` refuses with `Function <id> names webhook secret <name>, which has no development value.`
 To add a webhook function or change which secret it names, stop the run and start it again.
