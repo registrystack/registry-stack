@@ -327,7 +327,9 @@ entries:
       - {path: crates/registry-scheduling/tests/postgres_commitments.rs, name: hook_delivery_sends_the_canonical_event_audits_egress_and_refuses_proposals}
       - {path: crates/registry-scheduling/tests/postgres_commitments.rs, name: hook_delivery_audit_failure_prevents_egress}
       - {path: crates/registry-scheduling/tests/postgres_commitments.rs, name: hook_delivery_stops_once_the_activation_record_names_another_package}
-      - {path: crates/registry-scheduling/tests/postgres_commitments.rs, name: changed_retained_hook_destination_binding_is_refused}
+      - {path: crates/registry-scheduling/tests/postgres_commitments.rs, name: a_changed_hook_destination_blocks_retained_deliveries_and_sends_them_nowhere}
+      - {path: crates/registry-scheduling/tests/postgres_commitments.rs, name: a_changed_hook_delivery_budget_still_sends_what_was_captured_before_it}
+      - {path: crates/registry-schedulingctl/tests/activation_postgres.rs, name: activation_reports_retained_hook_deliveries_a_changed_destination_blocks}
   - id: SCHEDULING-SEC-25
     tests:
       - {path: crates/registry-scheduling-core/src/policy.rs, name: a_reduction_below_standing_commitments_is_rejected_with_its_deficit}

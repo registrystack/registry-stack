@@ -125,12 +125,14 @@ See [Scheduling task grants](../scheduling-task-grants/#grant-status) for runtim
 ### Hook destinations
 
 `destinations.hooks.<id>` (at most 128 bindings) binds every policy hook destination to a fixed URL (no query/fragment, HTTPS or loopback HTTP by default, with `transport: private-network-plaintext` and canonical private `allowedPrivateCidrs` as an explicit production setting), distinct 32 to 64 byte `hmacSha256KeyRef` (and optional `previousHmacSha256KeyRef`), `attemptTimeoutMilliseconds` (default 5000, 100..10000), and `maximumAttempts` (default 8, 1..20).
-Startup refuses if a policy hook or retained undelivered event lacks its binding.
+Startup refuses if a policy hook lacks its binding.
+A retained event is pinned to the recipient it was captured for (destination ID, URL, current key reference, transport and ranges). If that recipient changes, the event is [blocked](../../operate/scheduling/#change-a-hook-destination), not sent. A changed timeout or attempt count applies to new events only.
 See [Receive signed deliveries](../delivery-signing/) and [observer trust requirements](../../security/scheduling/#deployment-posture).
 
 {/* Evidence: crates/registry-scheduling/src/config.rs AuditConfig, ReminderDestinationConfig, DestinationsConfig;
     crates/registry-scheduling/src/audit.rs; crates/registry-scheduling/src/service.rs commitment.unfinished;
-    crates/registry-platform-hooks/src/delivery/url_binding.rs. */}
+    crates/registry-platform-hooks/src/delivery/url_binding.rs;
+    crates/registry-platform-hooks/src/delivery/binding.rs, BlockedDeliveries. */}
 
 ## Retention
 

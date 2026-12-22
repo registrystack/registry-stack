@@ -89,6 +89,14 @@ fn observer_policy(policy: &str) -> String {
     )
 }
 
+/// The binding digest v0.60.0 stored for a delivery captured for
+/// `http://127.0.0.1:9/appointment-events` under the default budget and the
+/// key reference `secret:env/SCHEDULING_ACTIVATION_RETAINED_HOOK_KEY`. It is
+/// written here and never computed, so a build that records or reads those
+/// rows differently fails.
+const BINDING_CAPTURED_BY_V0600: &str =
+    "sha256:379625e6aa7c85b9e4599fdba3ca68e008e90fd4fe4fe3bf9400ba19823881fc";
+
 /// A static key set, so the runtime starts without reaching an issuer.
 const JWKS: &str = r#"{"keys":[{"kty":"RSA","kid":"one","n":"AQAB","e":"AQAB"}]}"#;
 
@@ -761,7 +769,7 @@ async fn apply_records_one_row_per_activation_and_a_previous_package_is_a_new_ro
 }
 
 #[tokio::test]
-async fn successor_activation_checks_retained_hook_bindings_on_the_version_100_baseline() {
+async fn activation_reports_retained_hook_deliveries_a_changed_destination_blocks() {
     let deployment = Deployment::single("activation_hook").await;
     let initial_policy = observer_policy(POLICY);
     let successor_policy = observer_policy(&successor_policy());
@@ -780,24 +788,31 @@ async fn successor_activation_checks_retained_hook_bindings_on_the_version_100_b
         &successor_package,
         ConfigOptions::default(),
     );
-    let changed_config =
-        deployment.config("changed.yaml", &changed_package, ConfigOptions::default());
-    let hook_secret = format!("{}_HOOK_CANARY", deployment.audit_secret);
-    std::env::set_var(&hook_secret, "canary-hook-signing-key-material".repeat(2));
+    let changed_bind = free_loopback_address();
+    let changed_config = deployment.config(
+        "changed.yaml",
+        &changed_package,
+        ConfigOptions {
+            bind: &changed_bind,
+            ..ConfigOptions::default()
+        },
+    );
+    let hook_secret = "SCHEDULING_ACTIVATION_RETAINED_HOOK_KEY";
+    std::env::set_var(hook_secret, "canary-hook-signing-key-material".repeat(2));
     add_hook_destination(
         &initial_config,
         "http://127.0.0.1:9/appointment-events",
-        &hook_secret,
+        hook_secret,
     );
     add_hook_destination(
         &successor_config,
         "http://127.0.0.1:9/appointment-events",
-        &hook_secret,
+        hook_secret,
     );
     add_hook_destination(
         &changed_config,
         "http://127.0.0.1:9/changed-appointment-events",
-        &hook_secret,
+        hook_secret,
     );
 
     let initial = apply(&initial_config).expect("the initial package activates");
@@ -838,7 +853,7 @@ async fn successor_activation_checks_retained_hook_bindings_on_the_version_100_b
             package_digest: loaded.package_digest.clone(),
             scheduling_id: loaded.policy.project.id.to_string(),
             policy_revision,
-            policy_digest,
+            policy_digest: policy_digest.clone(),
         },
         deployment.schema.clone(),
         Duration::from_secs(2 * 24 * 60 * 60),
@@ -886,66 +901,67 @@ async fn successor_activation_checks_retained_hook_bindings_on_the_version_100_b
         .commit()
         .await
         .expect("the retained hook delivery commits");
+    let binding: String = deployment
+        .admin
+        .query_one(
+            &format!(
+                "SELECT destination_binding_digest FROM {}.registry_webhook_deliveries",
+                deployment.schema
+            ),
+            &[],
+        )
+        .await
+        .expect("the retained delivery is readable")
+        .get(0);
+    assert_eq!(
+        binding, BINDING_CAPTURED_BY_V0600,
+        "the retained row is the one v0.60.0 stored"
+    );
 
     let allowed_plan = plan(&successor_config);
     assert_eq!(allowed_plan["retainedHookBindings"], "verified");
+    assert_eq!(allowed_plan["blockedHookDeliveries"], serde_json::json!([]));
     assert_eq!(allowed_plan["refusals"], serde_json::json!([]));
     assert_eq!(allowed_plan["changesPending"], true);
     let allowed = apply(&successor_config).expect("the unchanged binding stays deliverable");
     assert_eq!(allowed["applyOrder"], 2);
+    assert_eq!(allowed["blockedHookDeliveries"], serde_json::json!([]));
 
-    let before = deployment
+    // A changed recipient is reported with its reason and refuses neither
+    // the activation nor startup.
+    let blocked = serde_json::json!([{
+        "reason": "destination-binding-refused",
+        "destinationId": "appointment-events",
+        "deliveryId": "confirmed-observer",
+        "policyDigest": policy_digest,
+        "unfinished": 1,
+        "deadLettered": 0,
+    }]);
+    let blocked_plan = plan(&changed_config);
+    assert_eq!(blocked_plan["retainedHookBindings"], "blocked");
+    assert_eq!(blocked_plan["blockedHookDeliveries"], blocked);
+    assert_eq!(blocked_plan["refusals"], serde_json::json!([]));
+    assert_eq!(blocked_plan["changesPending"], true);
+    let applied = apply(&changed_config).expect("a blocked delivery does not refuse apply");
+    assert_eq!(applied["applyOrder"], 3);
+    assert_eq!(applied["blockedHookDeliveries"], blocked);
+    assert_serves(&changed_config, &changed_bind).await;
+
+    let state = deployment
         .admin
         .query_one(
             &format!(
-                "SELECT policy_revision, policy_digest, \
-                 (SELECT count(*) FROM {}.scheduling_activations) \
-                 FROM {}.scheduling_meta WHERE singleton",
-                deployment.schema, deployment.schema
+                "SELECT state, attempt FROM {}.registry_webhook_delivery_state",
+                deployment.schema
             ),
             &[],
         )
         .await
-        .expect("the accepted successor state is readable");
-    let before_revision: i64 = before.get(0);
-    let before_digest: String = before.get(1);
-    let before_activations: i64 = before.get(2);
+        .expect("the blocked delivery is retained");
+    assert_eq!(state.get::<_, String>(0), "pending");
+    assert_eq!(state.get::<_, i16>(1), 0);
 
-    let refused_plan = plan(&changed_config);
-    assert_eq!(refused_plan["retainedHookBindings"], "refused");
-    assert_eq!(refused_plan["changesPending"], false);
-    let refusals = refused_plan["refusals"]
-        .as_array()
-        .expect("the plan refusals are an array");
-    assert_eq!(refusals.len(), 1, "{refused_plan}");
-    assert_eq!(
-        refusals[0]["code"],
-        "schedulingctl.activation.retained-hook-bindings"
-    );
-    let refusal = refusal(apply(&changed_config));
-    assert!(
-        refusal.contains("cannot deliver every retained hook event"),
-        "{refusal}"
-    );
-
-    let after = deployment
-        .admin
-        .query_one(
-            &format!(
-                "SELECT policy_revision, policy_digest, \
-                 (SELECT count(*) FROM {}.scheduling_activations) \
-                 FROM {}.scheduling_meta WHERE singleton",
-                deployment.schema, deployment.schema
-            ),
-            &[],
-        )
-        .await
-        .expect("the refused successor state is readable");
-    assert_eq!(after.get::<_, i64>(0), before_revision);
-    assert_eq!(after.get::<_, String>(1), before_digest);
-    assert_eq!(after.get::<_, i64>(2), before_activations);
-
-    std::env::remove_var(&hook_secret);
+    std::env::remove_var(hook_secret);
     deployment.drop().await;
 }
 
@@ -1628,6 +1644,46 @@ async fn startup_refuses_a_database_the_ledger_does_not_name_for_this_package() 
     deployment.drop().await;
 }
 
+/// A loopback address no listener held a moment ago.
+fn free_loopback_address() -> String {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .to_string()
+}
+
+/// Start the service from `config` and require it to report ready on `bind`.
+async fn assert_serves(config: &Path, bind: &str) {
+    let server = tokio::spawn({
+        let config = config.to_path_buf();
+        async move {
+            registry_scheduling::runtime::serve_from_path(
+                &config,
+                registry_scheduling::config::DEFAULT_POSTURE,
+            )
+            .await
+        }
+    });
+    let mut ready = None;
+    for _ in 0..300 {
+        if server.is_finished() {
+            break;
+        }
+        ready = http_status(bind, "/ready").await;
+        if ready == Some(200) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    if server.is_finished() {
+        let outcome = server.await.expect("the server task does not panic");
+        panic!("the service stopped instead of serving: {outcome:?}");
+    }
+    assert_eq!(ready, Some(200), "the service never reported ready");
+    server.abort();
+}
+
 /// Read one HTTP status code from `GET path`, or none when nothing answers.
 async fn http_status(address: &str, path: &str) -> Option<u16> {
     let mut stream = tokio::net::TcpStream::connect(address).await.ok()?;
@@ -1648,12 +1704,7 @@ async fn http_status(address: &str, path: &str) -> Option<u16> {
 async fn split_roles_deny_the_runtime_a_ledger_write_and_the_service_still_serves() {
     let deployment = Deployment::split("activation_split").await;
     let package = deployment.package("package", POLICY);
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    let bind = format!("127.0.0.1:{port}");
+    let bind = free_loopback_address();
     let config = deployment.config(
         "runtime.yaml",
         &package,
@@ -1696,33 +1747,7 @@ async fn split_roles_deny_the_runtime_a_ledger_write_and_the_service_still_serve
     assert_eq!(deployment.ledger_rows().await, 1);
 
     // The service starts under the runtime credential and serves.
-    let server = tokio::spawn({
-        let config = config.clone();
-        async move {
-            registry_scheduling::runtime::serve_from_path(
-                &config,
-                registry_scheduling::config::DEFAULT_POSTURE,
-            )
-            .await
-        }
-    });
-    let mut ready = None;
-    for _ in 0..300 {
-        if server.is_finished() {
-            break;
-        }
-        ready = http_status(&bind, "/ready").await;
-        if ready == Some(200) {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    if server.is_finished() {
-        let outcome = server.await.expect("the server task does not panic");
-        panic!("the service stopped instead of serving: {outcome:?}");
-    }
-    assert_eq!(ready, Some(200), "the service never reported ready");
-    server.abort();
+    assert_serves(&config, &bind).await;
     assert_eq!(
         deployment.ledger_rows().await,
         1,

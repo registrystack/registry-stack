@@ -287,10 +287,10 @@ pub enum StoreError {
         "the runtime role {0} no longer holds every grant `schedulingctl apply` issues it; run `schedulingctl apply --runtime-config FILE` to reissue them"
     )]
     RuntimeGrantsMissing(String),
-    /// A retained hook event could not be proven deliverable under the
-    /// destination binding it was captured for.
+    /// The retained hook deliveries could not be compared with the
+    /// candidate's destinations.
     #[error(
-        "the candidate policy cannot deliver every retained hook event under the destination binding it was captured for, or the retained deliveries could not be read; keep those destinations declared and unchanged until their deliveries drain"
+        "the retained hook deliveries could not be compared with the candidate's hook destinations: the candidate's hooks did not activate, the deliveries could not be read, or one of them names a handler Scheduling does not run"
     )]
     RetainedHookBindings,
     /// The hook half of the terminal dispatch retention pass failed. The
