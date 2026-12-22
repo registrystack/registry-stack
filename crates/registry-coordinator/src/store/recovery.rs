@@ -785,6 +785,18 @@ impl Store {
         actor: &Actor,
         reason: &CoordinatorReason,
     ) -> Result<()> {
+        self.retry_same_owned_if(run, binding, actor, reason, None)
+            .await
+    }
+
+    pub(crate) async fn retry_same_owned_if(
+        &self,
+        run: Uuid,
+        binding: &str,
+        actor: &Actor,
+        reason: &CoordinatorReason,
+        expected: Option<&ExpectedRetry>,
+    ) -> Result<()> {
         validate_reason(reason, false)?;
         self.audited("retry-same", actor, Some(run), Some(reason), async {
             let mut client = self.client().await.map_err(unavailable)?;
@@ -794,7 +806,7 @@ impl Store {
             drop(client);
             let mut owned = self.clone();
             owned.replay_actor = Some(actor.clone());
-            owned.retry_same(run, binding).await
+            owned.retry_same_if(run, binding, expected).await
         })
         .await
     }

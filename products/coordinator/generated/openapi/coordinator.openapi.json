@@ -924,6 +924,60 @@
           }
         ]
       },
+      "RetrySame": {
+        "additionalProperties": false,
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "reasonCode": {
+                  "const": "other"
+                }
+              },
+              "required": [
+                "reasonCode"
+              ]
+            },
+            "then": {
+              "required": [
+                "operatorReference"
+              ]
+            }
+          }
+        ],
+        "properties": {
+          "expected": {
+            "additionalProperties": false,
+            "description": "Confirm the current step and its generation from inspection. A mismatch refuses the retry with 409 retry.refused.",
+            "properties": {
+              "generation": {
+                "format": "int64",
+                "minimum": 1,
+                "type": "integer"
+              },
+              "step": {
+                "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                "type": "string"
+              }
+            },
+            "required": [
+              "step",
+              "generation"
+            ],
+            "type": "object"
+          },
+          "operatorReference": {
+            "$ref": "#/components/schemas/OperatorReference"
+          },
+          "reasonCode": {
+            "$ref": "#/components/schemas/ReasonCode"
+          }
+        },
+        "required": [
+          "reasonCode"
+        ],
+        "type": "object"
+      },
       "RetryScheduled": {
         "properties": {
           "runId": {
@@ -1048,6 +1102,11 @@
                 ]
               },
               "retryAllowed": {
+                "description": "Whether the current run state permits retry, independently of the caller.",
+                "type": "boolean"
+              },
+              "retryAuthorized": {
+                "description": "Whether the caller has retry-same authority for this workflow. Older servers may omit this field. Require true before offering a retry. The request checks authority again.",
                 "type": "boolean"
               }
             },
@@ -5866,7 +5925,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/Reason"
+                "$ref": "#/components/schemas/RetrySame"
               }
             }
           },

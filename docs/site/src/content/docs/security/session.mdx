@@ -21,6 +21,7 @@ standards_referenced: []
 - **Gateway mediation**: on signed-in routes, Envoy queries Session's unauthenticated check listener (reachable only from Envoy), attaches the module's audience-bound bearer token, and strips cookies. Page upstreams receive neither cookies nor bearer tokens. An exact root page applies its check only to `/`. On Casework modules, checks refuse `Registry-Source-Profile` and strip `Registry-Source-Authorization` unless configured under `sourceReads`.
 - **Sign-in, renewal, and posture**: sign-in uses PKCE, state, nonce, single-use callbacks, and audience verification across every required module before opening a session. Access-token and renewed ID-token `sub` must match the signed-in person (mismatches end the session and revoke refresh tokens). Production refuses `registry_posture: development` tokens at sign-in and renewal. Development adds `Registry-Posture: development` on every listener.
 - **Cross-site protection**: module and function requests with `Sec-Fetch-Site: cross-site` or `same-site` (including sibling subdomains) are refused on every method. Writes require the exact page header and same-origin checks.
+- **Modules behind functions**: with `directBrowserAccess: false`, Session refuses every direct request to a module before looking up the session or renewing a token. The module's sign-in kinds still determine token audiences and which callers a declared `asCaller` function can represent. Product grants still apply. Session refuses a second module that gives the same sign-in kind direct access to an overlapping path on the same cluster, comparing `upstream.prefixRewrite` (or the module prefix) at segment boundaries. It cannot see distinct cluster names or routes outside Session that reach the same data (obligation 11).
 - **Call IDs and errors**: Session's own refusals pass through with status and `Retry-After` (unreachable checks return `session.unavailable`). External `Registry-Call-Id` appears only on signed-in page function answers/refusals and post-authentication machine/Coordinator function answers/refusals (`session.coordinator-run-headers`, `session.coordinator-timeout`, capacity `session.rate-limited`), never on public routes, unknown paths, ordinary modules, or gateway refusals.
 
 {/* Evidence: products/platform/generated/session-runtime/session-runtime.schema.json;
@@ -28,6 +29,8 @@ standards_referenced: []
     crates/registry-session/src/public.rs cookie;
     crates/registry-session/src/check.rs Checker, Decision, same_origin_page_call, decide_route, public_function_call,
     a_request_another_site_started_to_a_module_is_refused_for_every_method, the_entry_rule_holds_for_every_method;
+    crates/registry-session/src/config.rs direct_browser_alias_findings, a_direct_route_cannot_overlap_a_restricted_target_for_the_same_sign_in;
+    crates/registry-session/tests/functions.rs a_module_can_refuse_direct_browser_calls_and_still_serve_the_same_caller;
     crates/registry-session/src/check/machine_door.rs machine_admission;
     crates/registry-session/src/gateway.rs routes, service_route_rules, CALL_STRIP_LUA, PUBLIC_ROUTE_LUA;
     crates/registry-session/src/config.rs preview_root, a_hosted_root_page_is_exact_and_keeps_the_other_routes;
@@ -231,6 +234,7 @@ Secret files follow [Secret files](../hardening-checklist/#secret-files) (use `m
 8. **Use a top-level form POST to `/session/sign-out`** and treat local and IdP sign-out as separate outcomes.
 9. **Keep Envoy access logs free of credentials and queries**: use literal + stream-stat formats, disable router logs and tracing on managers serving public routes, and exclude public request details from function logs.
 10. **Run function hosts outside the Session/Envoy network namespace**: `passCheckListener` must stay loopback (unreachable by function hosts), and `gateway.internalDoors.functions` must be a non-loopback Unix socket or isolated network shared only with function hosts. In a deployed function host, function code runs in the host's process and is not sandboxed, so deploy only function code you have reviewed.
+11. **Check every route to a module that sets `directBrowserAccess: false`**: confirm that no other cluster name or route outside Session exposes the same data, and review the inputs, operations and response fields of each function that calls it.
 
 {/* Evidence: crates/registry-session/src/config.rs RuntimeConfig, SESSION_COOKIE, DEVELOPMENT_LOOPBACK;
     crates/registry-session/src/gateway/verify.rs verify_assembled, verify_chain, credential_logs,

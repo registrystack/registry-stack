@@ -112,8 +112,18 @@ Key configuration rules:
   `documents` may share `audience: person` in the hosted generator, and `rstack dev` supports Base Registry Engine (BReg)
   only, other products need a dedicated audience URI, moving a module to its own audience adds one
   browser hop for native sign-in or one exchange for external sign-in). Set `signIns: []` on a
-  service-only module reached only via `asService`. Pages choose one mode (`signIn: <kind>` or
+  service-only module reached only via `asService`. An empty list excludes every signed-in person,
+  both directly and through an `asCaller` function. Pages choose one mode (`signIn: <kind>` or
   `public: true` for unsigned `GET`/`HEAD`).
+- To keep a module's calls behind a function, limit the function to the operations and fields the
+  page needs, list the module in its `asCaller`, then set `directBrowserAccess: false` on the module.
+  Keep the permitted kinds in `signIns`. Direct page calls then answer `403 session.refused`, even
+  without a session. Omitting the key keeps direct calls open to admitted kinds. Run `check` with
+  the Session binary you will deploy: one that reports `config.unknown-key` needs upgrading first.
+  In an `rstack dev` preview that uses your Session file, keep `sub` in `me.claims`: the preview uses
+  it to tell apart people who share a sign-in when they call functions over restricted modules. A
+  preview service that names no Session file generates its own modules, so
+  `directBrowserAccess: false` does not apply there.
 - Prefixes with a trailing `/` match descendants only, without a trailing `/` they match the exact
   path and segment-boundary descendants (`path_separated_prefix`). `/a/b` and `/a/b/` collide, and
   prefixes at or under `/session` are refused. To serve a signed-in page at `/`, set `match: exact`
@@ -127,7 +137,8 @@ Key configuration rules:
 
 {/* Evidence: crates/registry-session/src/config.rs; crates/registry-session/src/runtime.rs;
     crates/registry-session/src/cookies.rs; crates/registry-platform-config/src/session_functions.rs;
-    crates/registry-session/src/gateway.rs;
+    crates/registry-session/src/gateway.rs; crates/registry-session/src/check.rs decide_route;
+    crates/registry-session/tests/functions.rs a_module_can_refuse_direct_browser_calls_and_still_serve_the_same_caller;
     crates/registry-session/tests/public.rs; crates/registry-session/tests/binary.rs. */}
 
 ### Set up the Session database
@@ -324,6 +335,10 @@ registry-session --runtime-config /etc/registry-session/runtime.yaml gateway env
   --verify-assembled /etc/envoy/envoy.json
 envoy --mode validate --config-path /etc/envoy/envoy.json
 ```
+
+The route inventory lists the sign-ins that can call each module directly, so a module with
+`directBrowserAccess: false` has an empty `signIns` list. `--checked-route` refuses that module.
+Check the runtime file for the kinds it still admits through functions.
 
 The generated TLS listener offers the hybrid key exchange `X25519MLKEM768` first, so it needs a
 standard Envoy build that has that group. Regenerate the file after an upgrade:

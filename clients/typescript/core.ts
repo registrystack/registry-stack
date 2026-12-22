@@ -130,6 +130,8 @@ export interface Operation {
   requestMediaTypes?: string[]
   commaQuery?: string[]
   nonEmptyQuery?: string[]
+  /** Optional body fields that narrow a write: JSON must not drop one the caller named. */
+  keptBodyFields?: string[]
   problemValidators?: Record<string, (value: unknown, headers: Headers) => boolean>
   tracedProblems?: string[]
   emptyRefusals?: readonly (404 | 410)[]
@@ -875,7 +877,20 @@ export class Transport {
           // The signature covers these exact bytes, so they are sent as given.
           if (!(values.body instanceof Uint8Array)) throw new InputError('Signed request body must be the signed bytes')
           body = Uint8Array.from(values.body)
-        } else if (!declared.includes('*/*') && isJsonMedia(mediaType(content))) body = JSON.stringify(values.body)
+        } else if (!declared.includes('*/*') && isJsonMedia(mediaType(content))) {
+          const json = JSON.stringify(values.body)
+          const kept = operation.keptBodyFields
+          if (kept) {
+            const given = Object(values.body)
+            const sent = Object(json === undefined ? undefined : JSON.parse(json))
+            for (const field of kept) {
+              if (field in given && !Object.hasOwn(sent, field)) {
+                throw new InputError('Request body field ' + field + ' has no JSON value. Omit it or give it a value')
+              }
+            }
+          }
+          body = json
+        }
         else if (typeof values.body === 'string') body = values.body
         else if (values.body instanceof Uint8Array) body = Uint8Array.from(values.body)
         // A Blob, including a File, cannot change after it is made, so it is sent as given.

@@ -116,6 +116,10 @@ test('only search-excluded builds disable Pagefind output', () => {
   assert.match(configSource, /pagefind:\s*!isSearchExcludedBuild/);
 });
 
+test('OpenAPI pages share the class attribute for scoped styles in both archive trees', () => {
+  assert.match(configSource, /scopedStyleStrategy:\s*['"]class['"]/);
+});
+
 test('released archive builds ignore the mutable released pointer', () => {
   const context = resolveDocsetBuildContext(docsets, {
     DOCS_DOCSET: 'v0.8.4',

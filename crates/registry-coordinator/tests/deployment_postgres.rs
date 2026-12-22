@@ -9160,6 +9160,330 @@ async fn access_profile_roles_and_workflow_grants_enforce_every_route_boundary()
     f.stop().await;
 }
 
+#[tokio::test]
+async fn retry_confirmation_is_workflow_authorized_and_fenced_to_the_inspected_job() {
+    let mut f = TwoFlowFixture::start().await;
+    f.workflow_profiles.get_mut(DELAYED).unwrap().2 = vec!["operator-a".into()];
+    let delayed = f.pin(&f.delayed_project, "retry-delayed");
+    let (_, runtime, workflows) = f.runtime("retry.yaml", json!([delayed]));
+    let migration = deployment::open_ctl(&runtime, true).await.unwrap();
+    deployment::apply(&migration, &runtime, &workflows, &[], None)
+        .await
+        .unwrap();
+    let (origin, server) = serve_runtime(&runtime, &workflows).await;
+    let http = reqwest::Client::new();
+    let producer = f.token("producer-a", "owner-a", "coordinator:start");
+    let reader = f.token("operator", "operator", "coordinator:operate");
+    let operator = f.token("operator-a", "operator-a", "coordinator:operate");
+    let input = json!({
+        "applicationId": "00000000-0000-4000-8000-000000000001",
+        "sendAfter": (Utc::now() + chrono::Duration::minutes(20)).to_rfc3339(),
+    });
+    let (status, body) = start_run(&http, &origin, &producer, "retry-1", DELAYED, input).await;
+    assert_eq!(status, 200, "{body}");
+    let run: Uuid = body["runId"].as_str().unwrap().parse().unwrap();
+    let inspect = async |caller: &str| {
+        http.get(format!("{origin}/v1/runs/{run}/inspect"))
+            .bearer_auth(caller)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()
+    };
+    let retry = |caller: &str, body: &Value| {
+        http.post(format!("{origin}/v1/runs/{run}/retry-same"))
+            .bearer_auth(caller)
+            .json(body)
+            .send()
+    };
+    let pending = inspect(&operator).await;
+    assert_eq!(pending["recovery"]["retryAuthorized"], true);
+    assert_eq!(pending["recovery"]["retryAllowed"], false);
+    fixture_job_state(&f.admin, &f.namespace, run, "dead-lettered", false).await;
+    let held = inspect(&reader).await;
+    assert_eq!(held["recovery"]["retryAuthorized"], false);
+    assert_eq!(held["recovery"]["retryAllowed"], true);
+    let held = inspect(&operator).await;
+    assert_eq!(held["recovery"]["retryAuthorized"], true);
+    assert_eq!(held["recovery"]["retryAllowed"], true);
+    let step = &held["run"]["step"];
+    fn current_job(inspection: &Value) -> &Value {
+        inspection["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|job| job["step"] == inspection["run"]["step"])
+            .expect("the inspected run has a current job")
+    }
+    let generation = current_job(&held)["generation"].as_i64().unwrap();
+    let confirmed = json!({"reasonCode":"receiver-recovered","operatorReference":"OPS-31",
+        "expected":{"step":step,"generation":generation}});
+    let denied = retry(&reader, &confirmed).await.unwrap();
+    assert_eq!(denied.status(), 403);
+    let positional = json!(["receiver-recovered", "OPS-31", confirmed["expected"]]);
+    let response = retry(&operator, &positional).await.unwrap();
+    assert_eq!(response.status(), 400);
+    assert_eq!(
+        response.json::<Value>().await.unwrap()["code"],
+        "request.invalid"
+    );
+    for expected in [
+        Value::Null,
+        json!([step, generation]),
+        json!({"step":step}),
+        json!({"generation":generation}),
+        json!({"step":step,"generation":0}),
+        json!({"step":step,"generation":generation,"extra":true}),
+    ] {
+        let malformed = json!({"reasonCode":"receiver-recovered","expected":expected});
+        let response = retry(&operator, &malformed).await.unwrap();
+        assert_eq!(response.status(), 400);
+        assert_eq!(
+            response.json::<Value>().await.unwrap()["code"],
+            "request.invalid"
+        );
+    }
+    let mut wrong = confirmed.clone();
+    wrong["expected"]["step"] = json!("another-step");
+    let stale = retry(&operator, &wrong).await.unwrap();
+    assert_eq!(stale.status(), 409);
+    assert_eq!(
+        stale.json::<Value>().await.unwrap()["code"],
+        "retry.refused"
+    );
+
+    // Two confirmations of one held job can schedule just one generation.
+    let (left, right) = tokio::join!(retry(&operator, &confirmed), retry(&operator, &confirmed));
+    let mut responses = [left.unwrap(), right.unwrap()];
+    responses.sort_by_key(|r| r.status());
+    let [accepted, refused] = responses;
+    assert_eq!(accepted.status(), 200);
+    assert_eq!(
+        accepted.json::<Value>().await.unwrap()["status"],
+        "retry-scheduled"
+    );
+    assert_eq!(refused.status(), 409);
+    assert_eq!(
+        refused.json::<Value>().await.unwrap()["code"],
+        "retry.refused"
+    );
+    let current = inspect(&operator).await;
+    assert_eq!(current_job(&current)["generation"], generation + 1);
+    assert_eq!(current_job(&current)["state"], "pending");
+
+    // Even when the same step is held again, its previous confirmation is stale.
+    fixture_job_state(&f.admin, &f.namespace, run, "dead-lettered", false).await;
+    let stale = retry(&operator, &confirmed).await.unwrap();
+    assert_eq!(stale.status(), 409);
+    assert_eq!(
+        stale.json::<Value>().await.unwrap()["code"],
+        "retry.refused"
+    );
+    let current = inspect(&operator).await;
+    assert_eq!(current_job(&current)["generation"], generation + 1);
+    assert_eq!(current_job(&current)["state"], "dead-lettered");
+    let legacy = retry(&operator, &json!({"reasonCode":"receiver-recovered"}))
+        .await
+        .unwrap();
+    assert_eq!(legacy.status(), 200);
+    let audit = fs::read_to_string(f.root_path.join("audit.jsonl")).unwrap();
+    assert!(!audit.contains("another-step"));
+    let records = audit
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter(|entry| entry["record"]["action"] == "retry-same")
+        .collect::<Vec<_>>();
+    let requests = records
+        .iter()
+        .filter(|entry| {
+            entry["phase"] == "request"
+                && entry["record"]["operatorReference"] == "OPS-31"
+                && entry["record"]["reasonCode"] == "receiver-recovered"
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        requests.len(),
+        4,
+        "both stale and accepted requests are audited"
+    );
+    let mut outcomes = Vec::new();
+    for request in requests {
+        let mut answers = records.iter().filter(|entry| {
+            entry["phase"] == "response" && entry["correlation"] == request["correlation"]
+        });
+        let answer = answers.next().expect("each request has an audit response");
+        assert!(answers.next().is_none());
+        outcomes.push(answer["record"]["outcome"].as_str().unwrap());
+    }
+    outcomes.sort_unstable();
+    assert_eq!(outcomes, ["accepted", "unknown", "unknown", "unknown"]);
+    server.abort();
+    drop(migration);
+    f.stop().await;
+}
+
+/// Every new step starts at generation 1, so a confirmation of an earlier step
+/// can carry the same generation as the current job. The step fences it when
+/// the run advanced before the request, and the replay lock fences it when the
+/// run advances after the request's own check.
+#[tokio::test]
+async fn retry_confirmation_never_reschedules_a_step_the_run_advanced_to() {
+    // Hold `step` as the run's current job, as a settled `previous` would.
+    async fn advance(
+        client: &impl tokio_postgres::GenericClient,
+        namespace: &str,
+        run: Uuid,
+        previous: &str,
+        step: &str,
+    ) {
+        let added = client
+            .execute(
+                &format!(
+                    "INSERT INTO {namespace}.jobs
+                     SELECT (jsonb_populate_record(job, jsonb_build_object('step', $3::text, 'generation', 1))).*
+                     FROM {namespace}.jobs job WHERE run_id=$1 AND step=$2"
+                ),
+                &[&run, &previous, &step],
+            )
+            .await
+            .unwrap();
+        assert_eq!(added, 1);
+        let moved = client
+            .execute(
+                &format!("UPDATE {namespace}.runs SET step=$2 WHERE run_id=$1"),
+                &[&run, &step],
+            )
+            .await
+            .unwrap();
+        assert_eq!(moved, 1);
+    }
+
+    let mut f = TwoFlowFixture::start().await;
+    f.workflow_profiles.get_mut(DELAYED).unwrap().2 = vec!["operator-a".into()];
+    let delayed = f.pin(&f.delayed_project, "retry-advanced");
+    let (_, runtime, workflows) = f.runtime("retry-advanced.yaml", json!([delayed]));
+    let migration = deployment::open_ctl(&runtime, true).await.unwrap();
+    deployment::apply(&migration, &runtime, &workflows, &[], None)
+        .await
+        .unwrap();
+    let (origin, server) = serve_runtime(&runtime, &workflows).await;
+    let http = reqwest::Client::new();
+    let producer = f.token("producer-a", "owner-a", "coordinator:start");
+    let operator = f.token("operator-a", "operator-a", "coordinator:operate");
+    let input = json!({
+        "applicationId": "00000000-0000-4000-8000-000000000001",
+        "sendAfter": (Utc::now() + chrono::Duration::minutes(20)).to_rfc3339(),
+    });
+    let (status, body) = start_run(&http, &origin, &producer, "advance-1", DELAYED, input).await;
+    assert_eq!(status, 200, "{body}");
+    let run: Uuid = body["runId"].as_str().unwrap().parse().unwrap();
+    let retry = |step: &str| {
+        http.post(format!("{origin}/v1/runs/{run}/retry-same"))
+            .bearer_auth(&operator)
+            .json(&json!({"reasonCode":"receiver-recovered",
+                "expected":{"step":step,"generation":1}}))
+            .send()
+    };
+    let refused = async |response: reqwest::Response| {
+        assert_eq!(response.status(), 409);
+        assert_eq!(
+            response.json::<Value>().await.unwrap()["code"],
+            "retry.refused"
+        );
+    };
+    let jobs = async |f: &TwoFlowFixture| -> Vec<(String, i64, String)> {
+        f.admin
+            .query(
+                &format!(
+                    "SELECT step,generation,state FROM {}.jobs WHERE run_id=$1 ORDER BY step",
+                    f.namespace
+                ),
+                &[&run],
+            )
+            .await
+            .unwrap()
+            .iter()
+            .map(|row| (row.get(0), row.get(1), row.get(2)))
+            .collect()
+    };
+    let job = |step: &str, state: &str| (step.to_owned(), 1_i64, state.to_owned());
+
+    // The earlier job stays replayable on its own, so only the current step
+    // tells the two confirmations apart.
+    fixture_job_state(&f.admin, &f.namespace, run, "dead-lettered", false).await;
+    advance(&f.admin, &f.namespace, run, "due", "read-application").await;
+    refused(retry("due").await.unwrap()).await;
+    assert_eq!(
+        jobs(&f).await,
+        [
+            job("due", "dead-lettered"),
+            job("read-application", "dead-lettered")
+        ]
+    );
+
+    // Hold the job so the request passes its own check and waits for the
+    // replay lock. Then settle it and advance the run before releasing it.
+    let namespace = f.namespace.clone();
+    let lock = f.admin.transaction().await.unwrap();
+    lock.execute(
+        &format!(
+            "SELECT 1 FROM {namespace}.jobs WHERE run_id=$1 AND step='read-application' FOR UPDATE"
+        ),
+        &[&run],
+    )
+    .await
+    .unwrap();
+    let holder: i32 = lock
+        .query_one("SELECT pg_backend_pid()", &[])
+        .await
+        .unwrap()
+        .get(0);
+    let waiting = tokio::spawn(retry("read-application"));
+    tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        while !lock
+            .query_one(
+                "SELECT EXISTS(SELECT 1 FROM pg_locks WHERE NOT granted AND $1=ANY(pg_blocking_pids(pid)))",
+                &[&holder],
+            )
+            .await
+            .unwrap()
+            .get::<_, bool>(0)
+        {
+            assert!(!waiting.is_finished(), "the retry never reached the lock");
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the retry waits for the locked job");
+    advance(&lock, &namespace, run, "read-application", "notify").await;
+    lock.execute(
+        &format!(
+            "UPDATE {namespace}.jobs SET state='delivered',delivered_at=clock_timestamp(),dead_lettered_at=NULL
+             WHERE run_id=$1 AND step='read-application'"
+        ),
+        &[&run],
+    )
+    .await
+    .unwrap();
+    lock.commit().await.unwrap();
+    refused(waiting.await.unwrap().unwrap()).await;
+    assert_eq!(
+        jobs(&f).await,
+        [
+            job("due", "dead-lettered"),
+            job("notify", "dead-lettered"),
+            job("read-application", "delivered")
+        ]
+    );
+    server.abort();
+    drop(migration);
+    f.stop().await;
+}
+
 /// Invalid operator reason codes, malformed operator references, and missing
 /// required operator references answer 400 `request.reason-invalid` with a
 /// JSON Pointer and value-free `detail` naming the failing member without

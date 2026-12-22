@@ -2,6 +2,7 @@ import {
   CoordinatorClient,
   CoordinatorClientError,
   type CoordinatorOutcome,
+  type ExpectedRetry,
   type RetryScheduled,
   type RunInspection,
   type RunList,
@@ -47,12 +48,19 @@ const retried: Promise<CoordinatorOutcome<RetryScheduled>> = client.retrySame(
   '0f8c2a51-6d3e-4b7a-9c10-2e5f7a8b9c0d',
   { reasonCode: 'receiver-recovered' },
 )
+const expectedRetry: ExpectedRetry = { step: 'read-record', generation: 1 }
+const conditionalRetry: Promise<CoordinatorOutcome<RetryScheduled>> = client.retrySameIf(
+  'header.payload.signature',
+  '0f8c2a51-6d3e-4b7a-9c10-2e5f7a8b9c0d',
+  { reasonCode: 'receiver-recovered' },
+  expectedRetry,
+)
 const cancelled: Promise<CoordinatorOutcome<RunStatus>> = client.cancel(
   'header.payload.signature',
   '0f8c2a51-6d3e-4b7a-9c10-2e5f7a8b9c0d',
   { reasonCode: 'request-withdrawn', operatorReference: 'INC-1042' },
 )
-void [started, status, inspected, reconciled, listed, attention, followed, retried, cancelled]
+void [started, status, inspected, reconciled, listed, attention, followed, retried, conditionalRetry, cancelled]
 
 declare const run: RunStatus
 declare const step: StepStatus
@@ -70,6 +78,9 @@ const submissionVersion: number | undefined = wait.lastObservation?.submissionVe
 const requestLink: string | undefined = wait.requestLink
 const mutationUncertain: RetryBlockReason = 'mutation-uncertain'
 void [turn, submissionVersion, requestLink, mutationUncertain]
+declare const inspection: RunInspection
+const retryAuthorized: boolean | undefined = inspection.recovery.retryAuthorized
+void retryAuthorized
 // @ts-expect-error a turn filter is one of party, official or nobody
 client.list('header.payload.signature', 20, null, null, null, null, 'someone')
 // @ts-expect-error an outcome filter is a name, not a list of names

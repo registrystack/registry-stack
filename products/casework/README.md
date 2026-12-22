@@ -178,13 +178,12 @@ returned the same producer's latest round for that subject and policy, only if
 that round settled changes-requested. A later approved, rejected, cancelled or
 still-open round starts at the first stage. Casework reads the stage of the settling decision. Casework resumes
 within the earlier request's result retention, and starts later resubmissions
-at the first stage. A removed stage also falls back to the first stage. Casework resumes
+at the first stage. Any revision of the policy also starts at the first stage. Casework resumes
 only when every input the producer names in `changedInputs` is in the policy's
 `correctable` list. The earlier stages' approvals then carry to the corrected
 version, each recorded with the request it was given on, the digest approved and
 the digest carried to. A change to any other input, a request without
-`changedInputs`, or a policy without `correctable` starts at the first stage. A
-round that was itself resumed resumes only under the same policy revision. An
+`changedInputs`, or a policy without `correctable` starts at the first stage. An
 approval is not carried to a request its own approver initiated on a stage that
 excludes the initiator. The subject clock starts fresh.
 

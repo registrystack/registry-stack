@@ -14725,11 +14725,16 @@ async fn c2_sod2_advisory_reasons_stay_hidden_from_earlier_round_reviewers() {
     }
 }
 
-#[tokio::test]
-async fn c2_sod2_an_erased_later_round_stops_an_older_round_resuming() {
-    let fixture = fixture().await;
-    let older = c2_resumption_service(&fixture);
-    // A later revision of the same policy keeps terminal results for less time.
+/// Round 1 returns at stage 1 under a policy that keeps results for 90 days.
+/// Round 2 is cancelled under a revision that keeps results for 30 days and
+/// accountability for `accountability_days`. Forty days then pass and expired
+/// rows are erased. Returns the older service, the shorter one and both rounds.
+async fn c2_expired_later_round(
+    fixture: &Fixture,
+    label: &str,
+    accountability_days: u32,
+) -> (CaseworkService, CaseworkService, Uuid, Uuid) {
+    let older = c2_resumption_service(fixture);
     let mut project = asks_project(true, true);
     project.project = ProjectIdentity::new("review-test".parse().unwrap(), "asks-2".to_owned());
     let policy = &mut project.review_policies[0];
@@ -14737,26 +14742,30 @@ async fn c2_sod2_an_erased_later_round_stops_an_older_round_resuming() {
     policy.resubmission = ReviewResubmissionPolicy::ResumeAtReturningStage;
     policy.correctable = vec!["name".into()];
     policy.retention.terminal_retention_days = 30;
+    policy.retention.accountability_retention_days = accountability_days;
     let shorter = CaseworkService::new(fixture.store.clone(), project, Vec::new()).unwrap();
-
-    // Round 1 (90-day results) returns at stage 1.
-    let first = c2_returning_stage_round(&fixture, &older, "erased-later").await;
-    // Round 2 (30-day results) resumes at stage 1 and is rejected.
-    let second = c2_sod2_round(&fixture, &shorter, "erased-later", 2).await;
-    assert_eq!(c2_sod2_active_stage(&fixture, second).await, 1);
-    c2_sod2_claim_and_decide(
-        &shorter,
-        &fixture.reviewer_b,
-        task_id(&fixture, second, 1).await,
-        c2_sod2_reject("rejected in the later round"),
-        "erased-later-2",
-    )
-    .await;
-    // Forty days pass: round 2's results expire, round 1's do not.
+    let first = c2_returning_stage_round(fixture, &older, label).await;
+    let second = c2_sod2_round(fixture, &shorter, label, 2).await;
+    let mut subject = request(label, "ref").subject;
+    subject.version = "2".into();
+    subject.digest = ContentDigest::for_bytes(format!("{label}-2").as_bytes());
+    shorter
+        .cancel_review_request(
+            &fixture.producer,
+            second,
+            ReviewCancelRequest {
+                subject,
+                reason: "No longer needed".into(),
+            },
+            &format!("cancel-{label}-2"),
+        )
+        .await
+        .unwrap();
     for statement in [
         "UPDATE casework_review_requests SET created_at=created_at-interval '40 days',
              terminal_at=terminal_at-interval '40 days',
-             result_available_until=result_available_until-interval '40 days'
+             result_available_until=result_available_until-interval '40 days',
+             accountability_retained_until=accountability_retained_until-interval '40 days'
          WHERE request_id=ANY($1)",
         "UPDATE casework_review_results SET completed_at=completed_at-interval '40 days',
              available_until=available_until-interval '40 days'
@@ -14772,138 +14781,128 @@ async fn c2_sod2_an_erased_later_round_stops_an_older_round_resuming() {
             .unwrap();
     }
     shorter.erase_expired_reviews().await.unwrap();
-    for (request_id, erased) in [(first, false), (second, true)] {
-        let row = fixture
-            .database
-            .query_one(
-                "SELECT result_erased_at IS NOT NULL FROM casework_review_requests
-                 WHERE request_id=$1",
-                &[&request_id],
-            )
-            .await
-            .unwrap();
-        assert_eq!(row.get::<_, bool>(0), erased);
-    }
-    // The latest round was rejected, so round 3 starts at the first stage even
-    // though round 1 is still retained.
-    let third = c2_sod2_round(&fixture, &shorter, "erased-later", 3).await;
-    assert_eq!(c2_sod2_active_stage(&fixture, third).await, 0);
+    assert_eq!(
+        c2_result_erased(fixture, first).await,
+        Some(false),
+        "round 1 is still retained"
+    );
+    (older, shorter, first, second)
 }
 
-/// A resumption service for one revision of the policy with the given stage
-/// order. `primary` keeps its asks; every other stage excludes previous-stage
-/// reviewers.
-fn c2_sod3_revision(fixture: &Fixture, version: &str, stage_ids: &[&str]) -> CaseworkService {
+/// Whether a request's result was erased, or None once its row is deleted.
+async fn c2_result_erased(fixture: &Fixture, request_id: Uuid) -> Option<bool> {
+    fixture
+        .database
+        .query_opt(
+            "SELECT result_erased_at IS NOT NULL FROM casework_review_requests
+             WHERE request_id=$1",
+            &[&request_id],
+        )
+        .await
+        .unwrap()
+        .map(|row| row.get(0))
+}
+
+#[tokio::test]
+async fn c2_sod2_an_erased_later_round_stops_an_older_round_resuming() {
+    // Round 3 returns to round 1's policy revision, so only the erased later
+    // round stops it from resuming round 1.
+    let fixture = fixture().await;
+    let (older, _, _, second) = c2_expired_later_round(&fixture, "erased-later", 365).await;
+    assert_eq!(c2_result_erased(&fixture, second).await, Some(true));
+    let third = c2_sod2_round(&fixture, &older, "erased-later", 3).await;
+    c2_assert_restarted(&fixture, third, "erased later round").await;
+}
+
+#[tokio::test]
+async fn c2_a_deleted_later_round_does_not_let_an_older_round_resume() {
+    // The producer names what changed since round 2. Round 2's row is gone,
+    // so round 1 looks like the latest round, and what changed between rounds
+    // 1 and 2 is named nowhere. Round 1 must not carry its approvals.
+    let fixture = fixture().await;
+    let (_, shorter, _, second) = c2_expired_later_round(&fixture, "deleted-later", 30).await;
+    assert_eq!(c2_result_erased(&fixture, second).await, None);
+    let third = c2_sod2_round(&fixture, &shorter, "deleted-later", 3).await;
+    c2_assert_restarted(&fixture, third, "deleted later round").await;
+}
+
+/// A three-stage resuming policy under revision `version`, after `revise`.
+fn c2_revision(
+    fixture: &Fixture,
+    version: &str,
+    revise: impl FnOnce(&mut ReviewPolicy),
+) -> CaseworkService {
     let mut project = asks_project(true, true);
     project.project = ProjectIdentity::new("review-test".parse().unwrap(), version.to_owned());
     let policy = &mut project.review_policies[0];
     policy.version = version.to_owned();
     policy.resubmission = ReviewResubmissionPolicy::ResumeAtReturningStage;
     policy.correctable = vec!["name".into()];
-    let (primary, later) = (policy.stages[0].clone(), policy.stages[1].clone());
-    policy.stages = stage_ids
-        .iter()
-        .map(|id| {
-            let mut stage = if *id == "primary" {
-                primary.clone()
-            } else {
-                later.clone()
-            };
-            stage.id = (*id).to_owned();
-            stage
-        })
-        .collect();
+    let mut tertiary = policy.stages[1].clone();
+    tertiary.id = "tertiary".into();
+    policy.stages.push(tertiary);
+    revise(policy);
     CaseworkService::new(fixture.store.clone(), project, Vec::new()).unwrap()
 }
 
 #[tokio::test]
-async fn c2_sod3_resumption_needs_the_same_stages_up_to_the_returning_stage() {
-    // Round 1 under [primary, secondary, tertiary] returns at tertiary. A
-    // revision that moves tertiary first starts the resubmission at the first
-    // stage, so earlier-round stage positions never under-exclude.
-    let fixture = fixture().await;
-    let earlier = c2_sod3_revision(&fixture, "order-1", &["primary", "secondary", "tertiary"]);
-    let reviewer_c = c2_sod2_member(&fixture, "reviewer-c").await;
-    let (first, primary, _) = claimed_for_asks(&fixture, &earlier, "reordered").await;
-    earlier
-        .decide_review_task(
-            &fixture.reviewer_a,
-            primary,
-            ReviewTaskDecisionRequest {
-                decision: c2_sod2_approve(),
+async fn c2_any_revised_policy_restarts_a_returned_round() {
+    // reviewer_a approves stage 0 and reviewer_b returns at stage 1. Those
+    // decisions met the first revision's rules, which a later revision may
+    // have tightened, so a correctable change resumes only under the first.
+    type Revise = fn(&mut ReviewPolicy);
+    let cases: [(&str, &str, Revise, bool); 5] = [
+        ("same-revision", "revision-1", |_| {}, true),
+        ("version-only", "revision-2", |_| {}, false),
+        (
+            "raised-approvals",
+            "revision-2",
+            |policy| policy.stages[0].required_approvals = 2,
+            false,
+        ),
+        (
+            "reordered-stages",
+            "revision-2",
+            |policy| policy.stages.rotate_right(1),
+            false,
+        ),
+        (
+            "added-stage",
+            "revision-2",
+            |policy| {
+                let mut extra = policy.stages[1].clone();
+                extra.id = "extra".into();
+                policy.stages.push(extra);
             },
-            None,
-            "",
-            2,
-            "decide-reordered-primary",
-        )
-        .await
-        .unwrap();
-    c2_sod2_claim_and_decide(
-        &earlier,
-        &fixture.reviewer_b,
-        task_id(&fixture, first, 1).await,
-        c2_sod2_approve(),
-        "reordered-secondary",
-    )
-    .await;
-    c2_sod2_claim_and_decide(
-        &earlier,
-        &reviewer_c,
-        task_id(&fixture, first, 2).await,
-        c2_sod2_return(),
-        "reordered-tertiary",
-    )
-    .await;
-    let reordered = c2_sod3_revision(&fixture, "order-2", &["tertiary", "primary", "secondary"]);
-    let second = c2_sod2_round(&fixture, &reordered, "reordered", 2).await;
-    assert_eq!(c2_sod2_active_stage(&fixture, second).await, 0);
-    let history: i64 = fixture
-        .database
-        .query_one(
-            "SELECT count(*) FROM casework_review_history
-             WHERE request_id=$1 AND kind='review-resumed-at-stage'",
-            &[&second],
-        )
-        .await
-        .unwrap()
-        .get(0);
-    assert_eq!(history, 0);
-    let prior: i64 = fixture
-        .database
-        .query_one(
-            "SELECT count(*) FROM casework_review_prior_stage_reviewers WHERE request_id=$1",
-            &[&second],
-        )
-        .await
-        .unwrap()
-        .get(0);
-    assert_eq!(prior, 0);
-}
-
-#[tokio::test]
-async fn c2_sod3_stages_added_or_reordered_above_the_returning_stage_still_resume() {
-    for (label, later_order) in [
-        (
-            "added-above",
-            &["primary", "secondary", "tertiary", "quaternary", "extra"][..],
+            false,
         ),
-        (
-            "reordered-above",
-            &["primary", "secondary", "quaternary", "tertiary"][..],
-        ),
-    ] {
+    ];
+    for (label, version, revise, resumes) in cases {
         let fixture = fixture().await;
-        let earlier = c2_sod3_revision(
-            &fixture,
-            "above-1",
-            &["primary", "secondary", "tertiary", "quaternary"],
-        );
-        // reviewer_a approves primary, reviewer_b returns at secondary.
+        let earlier = c2_revision(&fixture, "revision-1", |_| {});
         c2_returning_stage_round(&fixture, &earlier, label).await;
-        let revised = c2_sod3_revision(&fixture, "above-2", later_order);
-        let resumed = c2_sod2_round(&fixture, &revised, label, 2).await;
-        assert_eq!(c2_sod2_active_stage(&fixture, resumed).await, 1, "{label}");
+        let next = c2_revision(&fixture, version, revise);
+        let second = c2_sod2_round(&fixture, &next, label, 2).await;
+        if resumes {
+            assert_eq!(c2_sod2_active_stage(&fixture, second).await, 1, "{label}");
+        } else {
+            let raised = label == "raised-approvals";
+            assert_eq!(c2_sod2_active_stage(&fixture, second).await, 0, "{label}");
+            assert!(
+                c2_carried_approvals(&fixture, second).await.is_empty(),
+                "{label}"
+            );
+            let tasks: i64 = fixture
+                .database
+                .query_one(
+                    "SELECT count(*) FROM casework_review_tasks WHERE request_id=$1",
+                    &[&second],
+                )
+                .await
+                .unwrap()
+                .get(0);
+            assert_eq!(tasks, if raised { 2 } else { 1 }, "{label}");
+        }
     }
 }
 
@@ -15509,26 +15508,12 @@ fn c2_correctable_revision(
     CaseworkService::new(fixture.store.clone(), project, Vec::new()).unwrap()
 }
 
-#[tokio::test]
-async fn c2_a_revised_policy_restarts_a_round_that_carried_approvals_under_the_old_one() {
-    c2_revised_policy_after_a_carrying_round(false).await;
-}
-
-#[tokio::test]
-async fn c2_a_revised_policy_restarts_a_round_resumed_before_carried_approvals_were_recorded() {
-    // A round resumed by an earlier release skipped the stages below the
-    // returning stage but recorded no carried approvals. It still recorded
-    // its earlier-stage reviewers, so it counts as a resumed round.
-    c2_revised_policy_after_a_carrying_round(true).await;
-}
-
 /// Round 1 under v1 (name and address correctable): reviewer_a approves
 /// stage 0 and reviewer_b returns at stage 1. Round 2 changes only the
 /// address, resumes at stage 1 and carries reviewer_a's approval.
-/// reviewer_c approves stage 1 and reviewer_d returns at stage 2. With
-/// `pre_upgrade`, round 2's carried approvals are removed, as a round resumed
-/// before they were recorded would have none.
-async fn c2_revised_policy_after_a_carrying_round(pre_upgrade: bool) {
+/// reviewer_c approves stage 1 and reviewer_d returns at stage 2.
+#[tokio::test]
+async fn c2_a_revised_policy_restarts_a_round_that_carried_approvals_under_the_old_one() {
     let fixture = fixture().await;
     let wide = c2_correctable_revision(&fixture, "narrow-1", &["name", "address"]);
     let reviewer_c = c2_sod2_member(&fixture, "reviewer-c").await;
@@ -15553,16 +15538,6 @@ async fn c2_revised_policy_after_a_carrying_round(pre_upgrade: bool) {
             .collect::<Vec<_>>(),
         [("reviewer-a".to_owned(), first)]
     );
-    if pre_upgrade {
-        fixture
-            .database
-            .execute(
-                "DELETE FROM casework_review_carried_approvals WHERE request_id=$1",
-                &[&second],
-            )
-            .await
-            .unwrap();
-    }
     c2_sod2_claim_and_decide(
         &wide,
         &reviewer_c,

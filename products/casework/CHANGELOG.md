@@ -19,9 +19,9 @@
   `0205_review_carried_approvals.sql` adds the table that records them. Run
   `caseworkctl apply --runtime-config FILE` to apply it, and confirm schema
   version `205` with `caseworkctl status --runtime-config FILE` before
-  restarting. A round that was itself resumed resumes only under the
-  same policy revision, so removing an input from `correctable` takes effect
-  at once. An approval is not carried to a request its own approver
+  restarting. A returned review resumes only under the policy revision it
+  was returned under. Any revision restarts it once, so a tighter rule takes
+  effect at once. An approval is not carried to a request its own approver
   initiated on a stage that excludes the initiator: that review starts at
   the first stage.
 - `caseworkctl explain` reports each policy's correctable inputs, what a

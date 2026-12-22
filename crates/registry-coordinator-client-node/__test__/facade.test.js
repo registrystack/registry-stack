@@ -321,6 +321,28 @@ test('inspect and reconcile preserve consistent recovery decisions and reject co
   }
 });
 
+test('inspect preserves optional retry authority and refuses null', async (context) => {
+  let document;
+  const { baseUrl, requests } = await serve(context, () => ({ status: 200, document }));
+  const { CoordinatorClient } = require('../client');
+  const client = new CoordinatorClient({ baseUrl });
+
+  for (const [present, retryAuthorized] of [[false, undefined], [true, false], [true, true]]) {
+    const recovery = { ...INSPECTION.recovery };
+    if (present) recovery.retryAuthorized = retryAuthorized;
+    document = { ...INSPECTION, recovery };
+    assert.deepEqual(await client.inspect('token', RUN_ID), { kind: 'complete', value: document });
+  }
+
+  document = { ...INSPECTION, recovery: { ...INSPECTION.recovery, retryAuthorized: null } };
+  await assert.rejects(client.inspect('token', RUN_ID), (error) => {
+    assert.equal(error.kind, 'protocol');
+    assert.equal(error.protocolFailure, 'body');
+    return true;
+  });
+  assert.equal(requests.length, 4);
+});
+
 test('inspect and reconcile validate wait budgets and preserve exhausted waits', async (context) => {
   let document;
   const { baseUrl, requests } = await serve(context, () => ({ status: 200, document }));
@@ -532,6 +554,41 @@ test('list, retrySame, and cancel use only their exact routes and carry no key',
   assert.deepEqual(JSON.parse(requests[1].body), REASON_RECOVERED);
   assert.deepEqual(JSON.parse(requests[2].body), REASON_WITHDRAWN);
   for (const sent of requests) assert.equal(sent.headers['idempotency-key'], undefined);
+});
+
+test('retrySameIf sends the expected step and generation exactly once', async (context) => {
+  const { baseUrl, requests } = await serve(context, () => ({ status: 200, document: RETRY_SCHEDULED }));
+  const { CoordinatorClient, CoordinatorClientError } = require('../client');
+  const client = new CoordinatorClient({ baseUrl });
+  const expected = { step: 'read-record', generation: 7 };
+
+  assert.deepEqual(
+    await client.retrySameIf('retry-secret', RUN_ID, REASON_RECOVERED, expected),
+    { kind: 'complete', value: RETRY_SCHEDULED },
+  );
+  assert.equal(requests.length, 1);
+  assert.deepEqual(JSON.parse(requests[0].body), { ...REASON_RECOVERED, expected });
+
+  for (const invalid of [
+    null,
+    ['read-record', 7],
+    { step: 'read-record' },
+    { generation: 7 },
+    { step: '', generation: 1 },
+    { step: 'has space', generation: 1 },
+    { step: 's'.repeat(65), generation: 1 },
+    { step: 'read-record', generation: 0 },
+    { step: 'read-record', generation: -1 },
+    { step: 'read-record', generation: 1.5 },
+    { step: 'read-record', generation: Number.MAX_SAFE_INTEGER + 1 },
+    { step: 'read-record', generation: 1, extra: true },
+  ]) {
+    await assert.rejects(
+      async () => client.retrySameIf('retry-secret', RUN_ID, REASON_RECOVERED, invalid),
+      (error) => error instanceof CoordinatorClientError && error.kind === 'invalid-request',
+    );
+  }
+  assert.equal(requests.length, 1);
 });
 
 test('a list limit outside one to one hundred fails before I/O', async (context) => {

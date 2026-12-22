@@ -299,6 +299,10 @@ pub struct OperationIdentity {
 #[serde(rename_all = "camelCase", try_from = "RecoveryStatusDocument")]
 pub struct RecoveryStatus {
     pub retry_allowed: bool,
+    /// Whether this caller currently has recovery authority. Absent when an
+    /// older Coordinator does not report caller-specific authority.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_authorized: Option<bool>,
     pub reason: Option<RetryBlockReason>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub operation: Option<OperationIdentity>,
@@ -308,6 +312,8 @@ pub struct RecoveryStatus {
 #[serde(rename_all = "camelCase")]
 struct RecoveryStatusDocument {
     retry_allowed: bool,
+    #[serde(default, deserialize_with = "optional_boolean")]
+    retry_authorized: Option<bool>,
     reason: Option<RetryBlockReason>,
     operation: Option<OperationIdentity>,
 }
@@ -321,10 +327,19 @@ impl TryFrom<RecoveryStatusDocument> for RecoveryStatus {
         }
         Ok(Self {
             retry_allowed: document.retry_allowed,
+            retry_authorized: document.retry_authorized,
             reason: document.reason,
             operation: document.operation,
         })
     }
+}
+
+// Only omission represents a legacy Coordinator. JSON null is not an
+// authority decision and must not silently become absence.
+fn optional_boolean<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<bool>, D::Error> {
+    bool::deserialize(deserializer).map(Some)
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -640,6 +655,30 @@ pub struct RetryScheduled {
     pub run_id: Uuid,
     /// Always `retry-scheduled`; any other answer is refused as a protocol failure.
     pub status: String,
+}
+
+/// The exact inspected step and generation a conditional same-command retry
+/// must still match when Coordinator accepts it.
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct ExpectedRetry {
+    pub step: String,
+    pub generation: i64,
+}
+
+// Both native bindings decode this input. A derived decoder alone also accepts
+// a positional array, which does not name the fields being confirmed.
+impl<'de> Deserialize<'de> for ExpectedRetry {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(remote = "ExpectedRetry", deny_unknown_fields)]
+        struct Fields {
+            step: String,
+            generation: i64,
+        }
+
+        let fields = serde_json::Map::deserialize(deserializer)?;
+        Fields::deserialize(fields).map_err(serde::de::Error::custom)
+    }
 }
 
 // Inputs and authored outputs can carry protected source values. Debug is

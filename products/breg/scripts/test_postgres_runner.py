@@ -376,6 +376,9 @@ class PostgresRunnerTests(unittest.TestCase):
             self.assertTrue(inventory)
             inventories.append(inventory)
             union += inventory
+            # Build the runtime without schema once, alongside the native MCP journeys.
+            runtime_calls = [call for call in calls if "runtime,tooling" in call]
+            self.assertEqual(int(lane == "postgres:2/4"), len(runtime_calls), lane)
             # The real bregctl and Evidence builds, operator journey, filtered
             # commands, and three-target Evidence proof stay on the first
             # shard; the others neither build nor run them.

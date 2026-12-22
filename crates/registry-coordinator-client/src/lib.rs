@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Bounded server-side Coordinator admissions, progress and original-receipt recovery.
 //!
-//! `list`, `status`, `inspect`, `reconcile`, `retry_same` and `cancel` send
-//! exactly one request; `retry_same` and `cancel` take no idempotency key, so
-//! the client never resends them. `start` resends an admission whose outcome
-//! is unknown under the caller's same key and body, at most
+//! `list`, `status`, `inspect`, `reconcile`, `retry_same`, `retry_same_if` and
+//! `cancel` send exactly one request; the retry methods and `cancel` take no
+//! idempotency key, so the client never resends them. `start` resends an
+//! admission whose outcome is unknown under the caller's same key and body, at most
 //! `CoordinatorClientConfig::with_maximum_mutation_retries` times. The caller
 //! chooses the key and, after an error whose outcome is unknown, must retain
 //! the same verified issuer, subject, client, workflow, input and key to recover.
@@ -15,6 +15,11 @@
 //! retries or replaces the product command. The operator routes (doctor,
 //! holds, execution recovery and retention) are not part of this client;
 //! `coordinatorctl` owns them.
+//! `retry_same_if` binds acceptance to the exact inspected step and positive
+//! generation supplied by the caller. `retry_same` remains available for
+//! callers that do not supply that freshness check. Inspection preserves the
+//! optional caller-specific `recovery.retry_authorized` value, while absence
+//! remains compatible with an older Coordinator.
 //!
 //! Every Coordinator refusal is an RFC 9457 `application/problem+json`
 //! document with required `type`, `title`, `status`, `detail`, `code` and
@@ -39,10 +44,11 @@ pub use client::{CoordinatorClient, CoordinatorComplete};
 pub use config::CoordinatorClientConfig;
 pub use error::{CoordinatorClientError, CoordinatorProtocolFailure};
 pub use model::{
-    CoordinatorReason, CoordinatorReasonCode, EffectKind, EffectState, EffectStatus, HoldDetail,
-    KeyRequirement, LastObservation, OperationIdentity, ProposalTurn, RecoverySemantics,
-    RecoveryStatus, RetryBlockReason, RetryScheduled, RunInspection, RunList, RunListQuery,
-    RunListState, RunStatus, StartRunRequest, StepStatus, WaitStatus, WorkflowContract,
+    CoordinatorReason, CoordinatorReasonCode, EffectKind, EffectState, EffectStatus, ExpectedRetry,
+    HoldDetail, KeyRequirement, LastObservation, OperationIdentity, ProposalTurn,
+    RecoverySemantics, RecoveryStatus, RetryBlockReason, RetryScheduled, RunInspection, RunList,
+    RunListQuery, RunListState, RunStatus, StartRunRequest, StepStatus, WaitStatus,
+    WorkflowContract,
 };
 pub use registry_platform_audit::operator_reason::{
     reason_code, InvalidOperatorReference, MissingOperatorReference, OperatorReason,
