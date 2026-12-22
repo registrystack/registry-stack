@@ -440,6 +440,12 @@ pub struct ReviewCreateRequest {
     )]
     #[cfg_attr(feature = "schema", schemars(with = "String", length(min = 1, max = MAXIMUM_TITLE_BYTES), regex(pattern = r"^[^\u0000-\u001F\u007F-\u009F]+$"), extend("x-maximum-utf8-bytes" = MAXIMUM_TITLE_BYTES)))]
     pub title: Option<String>,
+    /// When the producer's work was first submitted for review. A corrected
+    /// version keeps it, so the provider can order its queue by it. It is the
+    /// producer's word: a provider bounds it by its own receipt time and
+    /// starts no deadline from it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_submitted_at: Option<DateTime<Utc>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub initiator: Option<HumanIdentity>,
     /// On a resubmission, the names of the inputs whose values differ from
@@ -1085,6 +1091,7 @@ mod tests {
             },
             requester_reference: "source-request-7".to_owned(),
             title: None,
+            first_submitted_at: None,
             initiator: Some(HumanIdentity {
                 issuer: "https://issuer.example".to_owned(),
                 principal_claim: "registry_principal".to_owned(),
@@ -1166,6 +1173,29 @@ mod tests {
             let mut request = original.clone();
             request.changed_inputs = Some(invalid);
             assert_eq!(request.check(), Err(ProtocolError::ChangedInputs));
+        }
+    }
+
+    #[test]
+    fn the_first_submission_time_is_optional_and_binds_the_submission() {
+        let original = request();
+        let body = serde_json::to_value(&original).unwrap();
+        assert!(
+            body.get("firstSubmittedAt").is_none(),
+            "a request without the time keeps its digest"
+        );
+        let mut timed = body.clone();
+        timed["firstSubmittedAt"] = json!("2026-01-05T08:00:00.123456Z");
+        let parsed: ReviewCreateRequest = serde_json::from_value(timed.clone()).unwrap();
+        parsed.check().unwrap();
+        assert_eq!(serde_json::to_value(&parsed).unwrap(), timed);
+        assert_ne!(
+            submission_digest("producer", "source", &original).unwrap(),
+            submission_digest("producer", "source", &parsed).unwrap()
+        );
+        for invalid in [json!("yesterday"), json!(""), json!(17)] {
+            timed["firstSubmittedAt"] = invalid;
+            assert!(serde_json::from_value::<ReviewCreateRequest>(timed.clone()).is_err());
         }
     }
 
