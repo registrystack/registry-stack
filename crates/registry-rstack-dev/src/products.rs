@@ -756,7 +756,9 @@ pub(super) struct ProductRunner<'a> {
     /// The mock gateway Messaging's `http` providers send to, stopped with the
     /// run.
     gateway: Option<GatewayServer>,
-    hook_sink: Option<GatewayServer>,
+    /// Where the run's BReg sends its hooks. It passes a destination bound to
+    /// a Coordinator trigger on and captures the others.
+    hook_receiver: Option<GatewayServer>,
     signed_hook_sinks: BTreeMap<String, GatewayServer>,
     project_breg_hooks: BTreeMap<String, GatewayServer>,
     /// The run's BReg hook destinations matched to the Coordinator's event
@@ -945,7 +947,7 @@ impl<'a> ProductRunner<'a> {
             review_door: None,
             journey_session: None,
             gateway: None,
-            hook_sink: None,
+            hook_receiver: None,
             signed_hook_sinks: BTreeMap::new(),
             project_breg_hooks: BTreeMap::new(),
             breg_event_triggers: None,
@@ -1091,8 +1093,8 @@ impl<'a> ProductRunner<'a> {
     /// feeds its event triggers and the authored runtime.yaml leaves some
     /// without a key entry. The run writes those entries, so the copy's
     /// runtime.yaml adds them as [`super::bindings::check_runtime_text`]
-    /// describes. The copy holds what the check reads: the root files,
-    /// `fixtures/` and the directories the workflow names.
+    /// describes. The copy holds what the check reads: the YAML files of the
+    /// project root and of `fixtures/`, and the assets the workflow declares.
     fn coordinator_check_copy(
         &self,
         entry: &plan::ProductPlan,
@@ -1117,31 +1119,12 @@ impl<'a> ProductRunner<'a> {
         let Some(text) = super::bindings::check_runtime_text(&text, &runtime, &workflow)? else {
             return Ok(None);
         };
-        let mut named = BTreeSet::new();
-        workflow_path_heads(&workflow, &mut named);
         let copy = tempfile::Builder::new()
             .prefix("coordinator-check-")
             .tempdir_in(self.root)?;
-        copy_tree(
-            project,
-            &copy.path().join("project"),
-            "Coordinator",
-            &|name, info| {
-                let read = name == "fixtures"
-                    || named.contains(name)
-                    || name.ends_with(".yaml")
-                    || name.ends_with(".yml");
-                if info.is_dir() {
-                    return Ok(name == "fixtures" || named.contains(name));
-                }
-                ensure!(
-                    info.is_file() || !read,
-                    "the Coordinator project entry {name} is not a regular file or directory, so the run cannot check a copy of the project. Replace it with a regular file or directory."
-                );
-                Ok(info.is_file())
-            },
-        )?;
-        write_private(&copy.path().join("project/runtime.yaml"), text.as_bytes())?;
+        let target = copy.path().join("project");
+        copy_coordinator_check_files(project, &workflow, &target)?;
+        write_private(&target.join("runtime.yaml"), text.as_bytes())?;
         Ok(Some(copy))
     }
 
@@ -1348,6 +1331,16 @@ impl<'a> ProductRunner<'a> {
             &urls,
         )?);
         let mut breg_package = None;
+        // A BReg that feeds the run's Coordinator starts right before it, once
+        // every slower product is up. It resumes kept deliveries as it starts,
+        // and each has only a few attempts, which last longer than a product
+        // has to become ready. It starts first because Coordinator resumes
+        // kept workflows, whose calls BReg must answer.
+        let feeds_coordinator = self
+            .breg_event_triggers
+            .as_ref()
+            .is_some_and(super::bindings::BregEventTriggers::feeds);
+        let mut waiting_breg = None;
         let input = self.input.clone();
         let identity_client = input
             .session_binary
@@ -1424,7 +1417,24 @@ impl<'a> ProductRunner<'a> {
                     id: id.as_str().to_owned(),
                     name,
                 });
+            let feeding = feeds_coordinator && entry.id.is_none();
+            if feeding && product == Product::Breg {
+                waiting_breg = Some((kind, command, reservation));
+                continue;
+            }
+            let fed = feeding && product == Product::Coordinator;
+            if fed {
+                let (kind, command, reservation) = waiting_breg
+                    .take()
+                    .context("the BReg that feeds the Coordinator was not prepared")?;
+                self.start_runtime(kind, command, reservation, "/ready")?;
+            }
             self.start_runtime(kind, command, reservation, "/ready")?;
+            if fed {
+                if let Some(receiver) = &self.hook_receiver {
+                    receiver.open();
+                }
+            }
         }
         Ok(urls)
     }
@@ -3328,12 +3338,21 @@ impl<'a> ProductRunner<'a> {
             .breg_event_triggers
             .as_ref()
             .filter(|_| entry.id.is_none());
-        let sink = if external_hooks.is_none()
-            && destinations
-                .keys()
-                .any(|id| triggers.is_none_or(|triggers| triggers.receiver(id).is_none()))
-        {
-            Some(GatewayServer::start_hooks()?)
+        // BReg refuses to start while a retained delivery waits on a binding
+        // the run no longer writes, and a binding holds the address. So BReg
+        // sends every hook to one receiver at an address the project keeps,
+        // whether or not a Coordinator trigger takes it in this run.
+        let receiver = if external_hooks.is_none() {
+            let state = self.product_state(&name);
+            let listener = retained_loopback_listener(
+                state.as_deref(),
+                "breg-hook-port",
+                "the BReg hook receiver",
+                "for the hook deliveries this project keeps",
+            )
+            .map_err(operational)?;
+            let forwards = triggers.map(|triggers| triggers.urls()).unwrap_or_default();
+            Some(GatewayServer::start_hooks(listener, forwards)?)
         } else {
             None
         };
@@ -3349,21 +3368,12 @@ impl<'a> ProductRunner<'a> {
                     self.secret(&file, &key)?,
                 )
             } else {
-                // A bound destination signs with its own key, which the
+                // Each destination signs with its own key, which the
                 // Coordinator trigger it feeds verifies.
-                let (origin, path) = match triggers.and_then(|triggers| triggers.receiver(&id)) {
-                    Some((origin, path)) => (origin.to_owned(), path),
-                    None => (
-                        sink.as_ref()
-                            .expect("internal hook receiver")
-                            .origin
-                            .clone(),
-                        "/events".to_owned(),
-                    ),
-                };
+                let receiver = receiver.as_ref().expect("internal hook receiver");
                 (
-                    origin,
-                    path,
+                    receiver.origin.clone(),
+                    format!("/events/{id}"),
                     self.retained_secret(&name, &file, random_secret()?.as_bytes())?,
                 )
             };
@@ -3390,11 +3400,12 @@ impl<'a> ProductRunner<'a> {
             &serde_json::to_vec(&hooks)?,
         )?;
         if let Some(id) = &entry.id {
-            if let Some(sink) = sink {
-                self.project_breg_hooks.insert(id.as_str().to_owned(), sink);
+            if let Some(receiver) = receiver {
+                self.project_breg_hooks
+                    .insert(id.as_str().to_owned(), receiver);
             }
         } else {
-            self.hook_sink = sink;
+            self.hook_receiver = receiver;
         }
         Ok(())
     }
@@ -3428,32 +3439,14 @@ impl<'a> ProductRunner<'a> {
         (!self.breg_client_declarations.is_empty()).then(|| json!(self.breg_client_declarations))
     }
 
-    /// A loopback listener for each product in the plan, in plan order. A
-    /// kept project keeps its Coordinator's port when the run's BReg hooks
-    /// feed its event triggers: BReg binds each retained delivery to its
-    /// receiver's address and refuses to start while one waits on an address
-    /// the run no longer serves.
+    /// A loopback listener for each product in the plan, in plan order.
     fn reserve_product_listeners(&self) -> Result<Vec<TcpListener>> {
-        let input = self.input.clone();
-        let fed = self
-            .breg_fed_coordinator(&input)?
-            .map(|(_, coordinator, _)| coordinator);
         self.input
             .plan
             .products
             .iter()
-            .map(|entry| match &fed {
-                Some(coordinator) if coordinator.key() == entry.key() => {
-                    retained_loopback_listener(
-                        self.product_state(&entry.resource_name()).as_deref(),
-                        "coordinator-event-port",
-                        "the Coordinator event route",
-                        "for the BReg hook deliveries this project keeps",
-                    )
-                }
-                _ => Ok(TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?),
-            })
-            .collect::<Result<_>>()
+            .map(|_| TcpListener::bind((Ipv4Addr::LOCALHOST, 0)))
+            .collect::<std::io::Result<_>>()
             .context("reserve loopback listeners")
             .map_err(operational)
     }
@@ -3531,7 +3524,11 @@ impl<'a> ProductRunner<'a> {
     /// the capture sink.
     pub(super) fn breg_hook_bindings_report(&self) -> Option<Value> {
         self.breg_event_triggers.as_ref().map(|triggers| {
-            triggers.report(self.hook_sink.as_ref().map(|sink| sink.origin.as_str()))
+            triggers.report(
+                self.hook_receiver
+                    .as_ref()
+                    .map(|receiver| receiver.origin.as_str()),
+            )
         })
     }
 
@@ -3554,13 +3551,21 @@ impl<'a> ProductRunner<'a> {
             .context("bregctl explain events did not return an event inventory")
     }
 
+    /// The receiver, when it captures a destination no trigger takes.
     pub(super) fn breg_hook_report(&self) -> Option<Value> {
-        self.hook_sink.as_ref().map(|sink| {
-            json!({
-                "origin": sink.origin,
-                "receivedUrl": format!("{}/received", sink.origin),
+        self.hook_receiver
+            .as_ref()
+            .filter(|_| {
+                self.breg_event_triggers
+                    .as_ref()
+                    .is_none_or(super::bindings::BregEventTriggers::captures)
             })
-        })
+            .map(|receiver| {
+                json!({
+                    "origin": receiver.origin,
+                    "receivedUrl": format!("{}/received", receiver.origin),
+                })
+            })
     }
 
     pub(super) fn signed_hook_reports(&self) -> serde_json::Map<String, Value> {
@@ -4760,7 +4765,7 @@ impl<'a> ProductRunner<'a> {
         drop(self.jwks.take());
         self.coordinator_issuers.clear();
         drop(self.gateway.take());
-        drop(self.hook_sink.take());
+        drop(self.hook_receiver.take());
         self.signed_hook_sinks.clear();
         self.project_breg_hooks.clear();
         self.breg_event_triggers = None;
@@ -5502,54 +5507,16 @@ fn random_secret() -> Result<zeroize::Zeroizing<String>> {
 /// users can read. Copied files are writable so provider pairing can update
 /// them in place.
 fn copy_project(source: &Path, target: &Path) -> Result<()> {
-    copy_tree(source, target, "Casework", &|_, _| Ok(true))
-}
-
-/// The first segment of each relative path the workflow names, as a
-/// Transform source or an `asset:` reference, so a check copy keeps the
-/// directories it reads.
-fn workflow_path_heads(value: &Value, heads: &mut BTreeSet<String>) {
-    match value {
-        Value::String(text) => {
-            let path = Path::new(text.strip_prefix("asset:").unwrap_or(text));
-            if let Some(std::path::Component::Normal(head)) = path.components().next() {
-                if path
-                    .components()
-                    .all(|part| matches!(part, std::path::Component::Normal(_)))
-                {
-                    heads.insert(head.to_string_lossy().into_owned());
-                }
-            }
-        }
-        Value::Array(values) => values
-            .iter()
-            .for_each(|value| workflow_path_heads(value, heads)),
-        Value::Object(members) => members
-            .values()
-            .for_each(|value| workflow_path_heads(value, heads)),
-        _ => {}
-    }
-}
-
-/// Chooses, by name and metadata, whether to copy an entry of a project root.
-type KeepEntry<'a> = &'a dyn Fn(&str, &fs::Metadata) -> Result<bool>;
-
-/// Copies the `product` project at `source` to the new directory `target`
-/// within the limits of a development copy, with owner-only permissions.
-/// `keep` chooses which entries of the project root to copy.
-fn copy_tree(source: &Path, target: &Path, product: &str, keep: KeepEntry) -> Result<()> {
     fn copy_dir(
         source: &Path,
         target: &Path,
-        product: &str,
-        keep: Option<KeepEntry>,
         depth: usize,
         count: &mut usize,
         bytes: &mut u64,
     ) -> Result<()> {
         ensure!(
             depth <= 16,
-            "{product} project directories exceed the depth limit"
+            "Casework project directories exceed the depth limit"
         );
         super::private_directory(target)?;
         for entry in fs::read_dir(source)? {
@@ -5557,37 +5524,24 @@ fn copy_tree(source: &Path, target: &Path, product: &str, keep: KeepEntry) -> Re
             if entry.file_name() == ".git" {
                 continue;
             }
-            let info = fs::symlink_metadata(entry.path())?;
-            if let Some(keep) = keep {
-                if !keep(&entry.file_name().to_string_lossy(), &info)? {
-                    continue;
-                }
-            }
             *count += 1;
             ensure!(
                 *count <= 256,
-                "{product} project exceeds the file count limit"
+                "Casework project exceeds the file count limit"
             );
+            let info = fs::symlink_metadata(entry.path())?;
             let destination = target.join(entry.file_name());
             if info.is_dir() {
-                copy_dir(
-                    &entry.path(),
-                    &destination,
-                    product,
-                    None,
-                    depth + 1,
-                    count,
-                    bytes,
-                )?;
+                copy_dir(&entry.path(), &destination, depth + 1, count, bytes)?;
             } else {
                 ensure!(
                     info.is_file(),
-                    "{product} project contains a symlink or non-file entry"
+                    "Casework project contains a symlink or non-file entry"
                 );
                 *bytes = bytes.saturating_add(info.len());
                 ensure!(
                     *bytes <= 32 * 1024 * 1024,
-                    "{product} project exceeds the copy size limit"
+                    "Casework project exceeds the copy size limit"
                 );
                 fs::copy(entry.path(), &destination)?;
                 let owner_only = 0o600 | (info.permissions().mode() & 0o100);
@@ -5596,7 +5550,64 @@ fn copy_tree(source: &Path, target: &Path, product: &str, keep: KeepEntry) -> Re
         }
         Ok(())
     }
-    copy_dir(source, target, product, Some(keep), 0, &mut 0, &mut 0)
+    copy_dir(source, target, 0, &mut 0, &mut 0)
+}
+
+/// Copies what `coordinatorctl check` reads of the Coordinator `project` to
+/// the new directory `target`: the YAML files of its root and of `fixtures/`,
+/// and the assets its `workflow` declares.
+fn copy_coordinator_check_files(project: &Path, workflow: &Value, target: &Path) -> Result<()> {
+    fn copy_yaml_files(source: &Path, target: &Path) -> Result<()> {
+        private_directory(target)?;
+        for entry in fs::read_dir(source)? {
+            let entry = entry?;
+            let path = entry.path();
+            if !matches!(
+                path.extension().and_then(|value| value.to_str()),
+                Some("yaml" | "yml")
+            ) {
+                continue;
+            }
+            ensure!(
+                entry.file_type()?.is_file(),
+                "the Coordinator project entry {} is not a regular file, so the run cannot check a copy of the project. Replace it with a regular file.",
+                path.display()
+            );
+            fs::copy(&path, target.join(entry.file_name()))?;
+        }
+        Ok(())
+    }
+    copy_yaml_files(project, target)?;
+    let fixtures = project.join("fixtures");
+    if fixtures.is_dir() {
+        copy_yaml_files(&fixtures, &target.join("fixtures"))?;
+    }
+    let root = project.canonicalize()?;
+    for asset in ["contracts", "transforms"]
+        .iter()
+        .filter_map(|member| workflow[member].as_object())
+        .flat_map(serde_json::Map::values)
+        .filter_map(|declared| declared["source"].as_str())
+    {
+        let relative = Path::new(asset);
+        // The check reports an asset it cannot read, at the entry naming it.
+        let Ok(source) = root.join(relative).canonicalize() else {
+            continue;
+        };
+        let destination = target.join(relative);
+        if !relative
+            .components()
+            .all(|part| matches!(part, std::path::Component::Normal(_)))
+            || !source.starts_with(&root)
+            || !source.is_file()
+            || destination.exists()
+        {
+            continue;
+        }
+        fs::create_dir_all(destination.parent().context("asset has no directory")?)?;
+        fs::copy(&source, &destination)?;
+    }
+    Ok(())
 }
 
 pub(super) struct ProductInspection {
@@ -12883,7 +12894,7 @@ INVENTORY
         ] {
             let binding = &hooks[id];
             assert_eq!(binding["origin"], origin);
-            assert_eq!(binding["path"], "/events");
+            assert_eq!(binding["path"], format!("/events/{id}"));
             assert_eq!(binding["networkProfile"], "loopback-http");
             assert_eq!(binding["classificationCeiling"], ceiling);
             assert_eq!(
@@ -13054,8 +13065,10 @@ INVENTORY
                 "dev-0123456789abcdef0123456789abcdef-breg"
             );
             let binding = &breg["destinations"]["hooks"][&destination];
-            assert_eq!(binding["origin"], "http://127.0.0.1:31006", "{destination}");
-            assert_eq!(binding["path"], format!("/v1/events/notices/{trigger}"));
+            // BReg sends to the run's hook receiver, never to a trigger's own
+            // URL, so a changed trigger leaves the binding as it was.
+            assert_ne!(binding["origin"], "http://127.0.0.1:31006", "{destination}");
+            assert_eq!(binding["path"], format!("/events/{destination}"));
             assert!(runner.breg_hook_report().is_none(), "nothing is captured");
             let coordinator =
                 coordinator_config(&runner, root.path(), &root.path().join("package")).unwrap();
@@ -13191,6 +13204,9 @@ fi
                 serde_json::from_slice(&fs::read(root.path().join("workflow.yaml")).unwrap())
                     .unwrap();
             workflow["transforms"] = json!({"route": {"source": "transforms/route.rhai"}});
+            workflow["contracts"] = json!({"licence": {"source": "contracts/licence.json"}});
+            workflow["workflow"]["steps"] =
+                json!({"finished": {"type": "finish", "outcome": "sent"}});
             fs::write(
                 root.path().join("workflow.yaml"),
                 serde_json::to_vec(&workflow).unwrap(),
@@ -13198,13 +13214,25 @@ fi
             .unwrap();
             for (path, bytes) in [
                 ("transforms/route.rhai", "fn route() { \"send\" }\n"),
+                ("contracts/licence.json", "{}\n"),
                 ("fixtures/notice.yaml", "kind: CoordinatorFixture\n"),
                 (".coordinator/state", "runtime custody\n"),
+                // Neither a trigger's source alias nor an outcome names a
+                // file, and no asset names the rest.
+                ("registry/export.csv", "a,b\n"),
+                ("sent/archive.csv", "a,b\n"),
+                ("transforms/node_modules/readme.md", "unread\n"),
+                ("export.csv", "a,b\n"),
             ] {
                 let path = root.path().join(path);
                 fs::create_dir_all(path.parent().unwrap()).unwrap();
                 fs::write(path, bytes).unwrap();
             }
+            std::os::unix::fs::symlink(
+                root.path().join("export.csv"),
+                root.path().join("registry/latest.csv"),
+            )
+            .unwrap();
             for product in [Product::Breg, Product::Coordinator] {
                 let tool = root.path().join(format!("{}-ctl", product.name()));
                 crate::write_executable_fixture(&tool, RECORDING_CTL).unwrap();
@@ -13240,6 +13268,7 @@ fi
                 "./runtime.yaml",
                 "./registry.yaml",
                 "./transforms/route.rhai",
+                "./contracts/licence.json",
                 "./fixtures/notice.yaml",
             ] {
                 assert!(
@@ -13247,7 +13276,15 @@ fi
                     "{case}: {file}\n{files}"
                 );
             }
-            for skipped in ["./.coordinator/", "./package/", "./run/"] {
+            for skipped in [
+                "./.coordinator/",
+                "./package/",
+                "./run/",
+                "./registry/",
+                "./sent/",
+                "./transforms/node_modules/",
+                "./export.csv",
+            ] {
                 assert!(
                     !files.lines().any(|line| line.starts_with(skipped)),
                     "{case}: {skipped}\n{files}"
@@ -13389,7 +13426,7 @@ fi
             .breg_hook_report()
             .expect("the unmatched hook is captured");
         assert_eq!(hooks["audit"]["origin"], sink["origin"]);
-        assert_eq!(hooks["audit"]["path"], "/events");
+        assert_eq!(hooks["audit"]["path"], "/events/audit");
         let first = fs::read(root.path().join("breg-hook-licence-events")).unwrap();
         let second = fs::read(root.path().join("breg-hook-applications")).unwrap();
         assert!(first.len() >= 32 && second.len() >= 32);
@@ -13434,68 +13471,75 @@ fi
         );
     }
 
-    /// BReg binds each retained delivery to its receiver's address and
-    /// refuses to start while one waits on an address the run no longer
-    /// serves, so a kept project keeps the Coordinator port its hooks reach.
+    /// BReg binds each retained delivery to its destination's address and key
+    /// and refuses to start while one waits on a binding the run no longer
+    /// writes, so a kept project writes the same binding whatever its
+    /// Coordinator triggers become.
     #[test]
-    fn a_kept_project_keeps_the_coordinator_port_its_breg_hooks_deliver_to() {
+    fn a_kept_project_keeps_its_hook_bindings_when_its_triggers_change() {
         let scratch = tempfile::tempdir().unwrap();
         let project_key = crate::project_key(scratch.path(), scratch.path());
-        let mut ports = Vec::new();
-        let mut state = None;
-        for run in ["first", "second"] {
+        let hook = json!([{"destinationId": "licence-events", "owner": {"type": "record-type"},
+            "eventId": "licence-created-v1", "dataSchema": "urn:breg:event-schema:licence-created-v1",
+            "classificationCeiling": "internal", "attemptTimeoutMs": 2000, "maximumAttempts": 4}]);
+        let matching = json!({"source": "registry", "eventType": "licence-created-v1",
+            "dataSchema": "urn:breg:event-schema:licence-created-v1"});
+        let other = json!({"source": "registry", "eventType": "licence-renewed-v1",
+            "dataSchema": "urn:breg:event-schema:licence-renewed-v1"});
+        let bindings = |run: &str, triggers: &Value, kept: bool| {
             let root = scratch.path().join(run);
             private_directory(&root).unwrap();
-            let mut input = event_trigger_input(
-                &root,
-                &json!([{"destinationId": "licence-events", "owner": {"type": "record-type"},
-                    "eventId": "licence-created-v1", "dataSchema": "urn:breg:event-schema:licence-created-v1"}]),
-                &json!({"licence-created": {"source": "registry", "eventType": "licence-created-v1",
-                    "dataSchema": "urn:breg:event-schema:licence-created-v1"}}),
-            );
-            input.project_key = Some(project_key.clone());
-            state = input.project_state(&root);
-            crate::ensure_private(state.as_ref().unwrap(), true).unwrap();
-            let coordinator = input
-                .plan
-                .products
-                .iter()
-                .position(|entry| entry.product == Product::Coordinator)
-                .unwrap();
+            let mut input = event_trigger_input(&root, &hook, triggers);
+            if kept {
+                input.project_key = Some(project_key.clone());
+                crate::ensure_private(input.project_state(&root).as_ref().unwrap(), true).unwrap();
+            }
             let terminate = AtomicBool::new(false);
-            let runner = runner_with_context(Arc::new(input), &root, &terminate);
-            let listeners = runner.reserve_product_listeners().unwrap();
-            ports.push(listeners[coordinator].local_addr().unwrap().port());
+            let mut runner = runner_with_context(Arc::new(input), &root, &terminate);
+            runner
+                .plan_breg_event_triggers(&event_trigger_origins())
+                .unwrap();
+            runner.prepare_breg_hooks(&root).unwrap();
+            let bindings: Value =
+                serde_json::from_slice(&fs::read(root.join("breg-hook-bindings.json")).unwrap())
+                    .unwrap();
+            let report = runner.breg_hook_bindings_report();
+            (
+                bindings,
+                report,
+                fs::read(root.join("breg-hook-licence-events")).unwrap(),
+            )
+        };
+        let (first, report, key) = bindings("first", &json!({"licence-created": matching}), true);
+        assert_eq!(
+            report.unwrap()["destinations"]["licence-events"]["trigger"],
+            "licence-created"
+        );
+        for (run, triggers, delivered) in [
+            ("renamed", json!({"issued": matching}), json!("issued")),
+            ("unmatched", json!({"renewed": other}), Value::Null),
+            ("removed", json!({}), Value::Null),
+        ] {
+            let (kept, report, kept_key) = bindings(run, &triggers, true);
+            assert_eq!(kept, first, "{run}");
+            assert_eq!(kept_key, key, "{run}");
+            assert_eq!(
+                report.unwrap_or_default()["destinations"]["licence-events"]["trigger"],
+                delivered,
+                "{run}"
+            );
         }
-        assert_eq!(ports[0], ports[1], "the kept project's Coordinator port");
-        assert_eq!(
-            fs::read_to_string(state.unwrap().join("coordinator-event-port")).unwrap(),
-            ports[0].to_string()
-        );
 
-        // A run that keeps nothing reserves a port and records none.
-        let root = scratch.path().join("unkept");
-        private_directory(&root).unwrap();
-        let input = event_trigger_input(
-            &root,
-            &json!([{"destinationId": "licence-events", "owner": {"type": "record-type"},
-                "eventId": "licence-created-v1", "dataSchema": "urn:breg:event-schema:licence-created-v1"}]),
-            &json!({"licence-created": {"source": "registry", "eventType": "licence-created-v1",
-                "dataSchema": "urn:breg:event-schema:licence-created-v1"}}),
-        );
-        assert_eq!(input.project_key, None);
-        let terminate = AtomicBool::new(false);
-        let runner = runner_with_context(Arc::new(input), &root, &terminate);
-        assert_eq!(runner.reserve_product_listeners().unwrap().len(), 2);
-        let recorded: Vec<PathBuf> = walk_files(scratch.path())
-            .into_iter()
-            .filter(|path| path.ends_with("coordinator-event-port"))
-            .collect();
-        assert_eq!(
-            recorded.len(),
-            1,
-            "only the kept project records its port: {recorded:?}"
-        );
+        // A run that keeps nothing records no port.
+        let recorded = |root: &Path| {
+            walk_files(root)
+                .into_iter()
+                .filter(|path| path.ends_with("breg-hook-port"))
+                .count()
+        };
+        assert_eq!(recorded(scratch.path()), 1);
+        bindings("unkept", &json!({"licence-created": matching}), false);
+        assert_eq!(recorded(scratch.path()), 1);
     }
 
     fn walk_files(root: &Path) -> Vec<PathBuf> {
