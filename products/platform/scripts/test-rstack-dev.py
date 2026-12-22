@@ -3376,14 +3376,17 @@ def verify_hook_delivery(root, bin_dir):
                 "destination": "contact-events", "event": uncertain, "state": "sent",
                 "trigger": "/v1/events/notices/contact-created", "at": int(time.time()),
             }) + "\n")
-        # Without its trigger the event has nowhere to go. BReg keeps it, and
-        # the refusal says how to deliver it.
+        # Without its trigger the event has nowhere to go. BReg starts, holds
+        # it and sends it nowhere.
         write_triggers({"registration": "registrations"})
-        refused = dev(bin_dir, env, checkout, "start", ".", expected=1)
-        assert "Restore the trigger" in refused["error"]["message"], refused
+        held = dev(bin_dir, env, checkout, "start", ".")
+        run = held["run_id"]
+        settles_at(run, held, before)
+        dev(bin_dir, env, checkout, "stop", run)
+        eventually(lambda: not live_runs(state), "the run did not end", timeout=120)
         write_triggers({"contact-created": "contact-events", "registration": "registrations"})
-        # A changed registry is refused earlier, while the run applies its
-        # package, with the same recovery.
+        # A changed registry is refused while the run applies its package, and
+        # the refusal says how to deliver the event.
         registry_file = checkout / "registry/registry.yaml"
         kept_registry = registry_file.read_text()
         for change in ("removed hook", "edited projection"):

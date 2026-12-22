@@ -19,9 +19,10 @@
   started at once, as in a restore. If you copied the example, add
   `depends_on: {postgres: {condition: service_healthy}}` to `session`.
 - `rstack dev` starts Coordinator workflows from the BReg hooks of the same
-  project, and keeps undelivered events over a restart. It refuses to start
-  while BReg keeps an event for a trigger or hook that you removed or changed,
-  and the refusal says how to settle the event.
+  project, and keeps undelivered events over a restart. BReg holds an
+  event whose trigger you removed until you restore it. `rstack dev start`
+  refuses while BReg keeps an event for a hook that you removed or changed, and
+  says how to settle the event.
 - Set `directBrowserAccess: false` on a Registry Session module to keep
   product calls behind a declared `asCaller` function. The module's sign-in
   restrictions and the product's permissions still apply. Existing
