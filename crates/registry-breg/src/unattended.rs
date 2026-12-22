@@ -398,8 +398,8 @@ fn unexplained_model_reasons(
 
 /// Removes an added optional field from the comparison, but only a plain one.
 /// A field that generates its value, plays a valid-time role, references
-/// another Record type, carries a pattern or a lookup stays in, so the model
-/// difference is named instead of excused.
+/// another Record type, carries a pattern, a conditional rule or a lookup
+/// stays in, so the model difference is named instead of excused.
 fn remove_added_field(model: &mut Value, record_type: &str, field: &str) {
     let entry = format!(
         "/recordTypes/{}/fields/{}",
@@ -407,9 +407,16 @@ fn remove_added_field(model: &mut Value, record_type: &str, field: &str) {
         pointer_token(field)
     );
     let plain = model.pointer(&entry).is_some_and(|entry| {
-        ["generate", "validTimeRole", "relationship", "pattern"]
-            .iter()
-            .all(|member| entry.get(member).is_none_or(Value::is_null))
+        [
+            "generate",
+            "validTimeRole",
+            "relationship",
+            "pattern",
+            "requiredWhen",
+            "allowedWhen",
+        ]
+        .iter()
+        .all(|member| entry.get(member).is_none_or(Value::is_null))
             && entry
                 .pointer("/encryption/blindIndex")
                 .is_none_or(Value::is_null)
@@ -570,6 +577,10 @@ fn change_reason(
         Code::FieldAddedOptional
         | Code::FieldVocabularyCodesAdded
         | Code::FieldLengthWidened
+        | Code::FieldRequiredWhenAdded
+        | Code::FieldRequiredWhenChanged
+        | Code::FieldAllowedWhenAdded
+        | Code::FieldAllowedWhenChanged
         | Code::ConstraintAdded
         | Code::IndexAdded => locks_or_rewrites_a_table(candidate.registry(), change).then(|| {
             UnattendedReason::new(
@@ -625,6 +636,8 @@ fn change_reason(
         | Code::FieldPatternAdded
         | Code::FieldPatternChanged
         | Code::FieldPatternRemoved
+        | Code::FieldRequiredWhenRemoved
+        | Code::FieldAllowedWhenRemoved
         | Code::FieldEncryptionChanged
         | Code::FieldLookupChanged
         | Code::FieldClassificationChanged

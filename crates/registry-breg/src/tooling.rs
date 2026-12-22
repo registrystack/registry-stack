@@ -101,7 +101,11 @@ fn classify_change(
         | Code::IndexAdded
         | Code::FieldAddedOptional
         | Code::FieldVocabularyCodesAdded
-        | Code::FieldLengthWidened => {
+        | Code::FieldLengthWidened
+        | Code::FieldRequiredWhenAdded
+        | Code::FieldRequiredWhenChanged
+        | Code::FieldAllowedWhenAdded
+        | Code::FieldAllowedWhenChanged => {
             if locks_or_rewrites_a_table(candidate, change) {
                 DiffClassification::LockOrRewriteRisk
             } else {
@@ -191,7 +195,13 @@ pub(crate) fn locks_or_rewrites_a_table(
 
     match change.code {
         Code::ConstraintAdded | Code::IndexAdded => true,
-        // The column arrives empty, yet its CHECK or pattern constraint is
+        // A rule is a CHECK constraint validated against every row. Removing
+        // one only drops the constraint.
+        Code::FieldRequiredWhenAdded
+        | Code::FieldRequiredWhenChanged
+        | Code::FieldAllowedWhenAdded
+        | Code::FieldAllowedWhenChanged => true,
+        // The column arrives empty, yet its CHECK, pattern or rule constraint is
         // validated against every row, a unique lookup or a spatial
         // projection builds its index without CONCURRENTLY, and a reference
         // validates its foreign key.
@@ -205,6 +215,8 @@ pub(crate) fn locks_or_rewrites_a_table(
             .is_none_or(|(entity, field)| {
                 crate::generated_ddl::added_column_has_check(field)
                     || field.pattern.is_some()
+                    || field.required_when.is_some()
+                    || field.allowed_when.is_some()
                     || crate::package::field_requires_unique_lookup_index(field)
                     || matches!(
                         field.field_type,
@@ -1014,6 +1026,71 @@ mod tests {
             assert!(
                 crate::package::change_set_to_applicable_migration_plan(&changes).is_ok(),
                 "event disclosure review does not require reviewed migration SQL"
+            );
+        }
+    }
+
+    #[test]
+    fn a_conditional_rule_locks_its_table_when_it_arrives_and_not_when_it_leaves() {
+        let with_note = |rule: &str| {
+            compiled(
+                "1",
+                "internal",
+                &format!(
+                    r#",{{"id":"status","type":"string","maximumLength":16,"classification":"internal"}},{{"id":"note","type":"string","maximumLength":16,"classification":"internal"{rule}}}"#
+                ),
+                "",
+                "principal",
+            )
+        };
+        let without = with_note("");
+        for (keyword, [added, changed, removed]) in [
+            (
+                "requiredWhen",
+                [
+                    CompiledRegistryChangeCode::FieldRequiredWhenAdded,
+                    CompiledRegistryChangeCode::FieldRequiredWhenChanged,
+                    CompiledRegistryChangeCode::FieldRequiredWhenRemoved,
+                ],
+            ),
+            (
+                "allowedWhen",
+                [
+                    CompiledRegistryChangeCode::FieldAllowedWhenAdded,
+                    CompiledRegistryChangeCode::FieldAllowedWhenChanged,
+                    CompiledRegistryChangeCode::FieldAllowedWhenRemoved,
+                ],
+            ),
+        ] {
+            let ruled = |value: &str| {
+                with_note(&format!(
+                    r#","{keyword}":{{"field":"status","equals":"{value}"}}"#
+                ))
+            };
+            let (open, closed) = (ruled("open"), ruled("closed"));
+            assert_class(
+                &without,
+                &open,
+                added,
+                DiffClassification::LockOrRewriteRisk,
+            );
+            assert_class(
+                &open,
+                &closed,
+                changed,
+                DiffClassification::LockOrRewriteRisk,
+            );
+            assert_class(
+                &open,
+                &without,
+                removed,
+                DiffClassification::CompatibleAdditive,
+            );
+            assert_class(
+                &compiled("1", "internal", "", "", "principal"),
+                &open,
+                CompiledRegistryChangeCode::FieldAddedOptional,
+                DiffClassification::LockOrRewriteRisk,
             );
         }
     }

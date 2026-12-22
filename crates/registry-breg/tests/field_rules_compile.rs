@@ -113,6 +113,86 @@ fn find_field_mut<'a>(project: &'a mut Value, field_id: &str) -> &'a mut Value {
         .unwrap_or_else(|| panic!("field `{field_id}` present"))
 }
 
+/// The change set names each rule edit on its own field, and the plan applies
+/// it by dropping and adding that rule's constraint.
+#[cfg(feature = "runtime")]
+#[test]
+fn change_set_names_each_added_changed_and_removed_rule() {
+    use registry_breg::package::{
+        change_set_to_applicable_migration_plan, compiled_registry_change_set,
+        CompiledRegistryChangeClass, CompiledRegistryChangeCode as Code,
+        CompiledRegistryChangeTargetKind,
+    };
+    let prior = "sha256:1111111111111111111111111111111111111111111111111111111111111111";
+    for (keyword, kind, [added, changed, removed]) in [
+        (
+            "requiredWhen",
+            "required-when",
+            [
+                Code::FieldRequiredWhenAdded,
+                Code::FieldRequiredWhenChanged,
+                Code::FieldRequiredWhenRemoved,
+            ],
+        ),
+        (
+            "allowedWhen",
+            "allowed-when",
+            [
+                Code::FieldAllowedWhenAdded,
+                Code::FieldAllowedWhenChanged,
+                Code::FieldAllowedWhenRemoved,
+            ],
+        ),
+    ] {
+        let compile = |value: Option<&str>| {
+            let mut project = base_person_project();
+            let spouse = find_field_mut(&mut project, "spouse-name")
+                .as_object_mut()
+                .expect("field is an object");
+            spouse.remove(keyword);
+            if let Some(value) = value {
+                spouse.insert(
+                    keyword.to_owned(),
+                    json!({ "field": "marital-status", "equals": value }),
+                );
+            }
+            compile_value(&project).expect("fixture compiles")
+        };
+        let without = compile(None);
+        let married = compile(Some("married"));
+        let widowed = compile(Some("widowed"));
+        let add = format!("entity.person.field.spouse-name.rule.{kind}");
+        let drop = format!("{add}.drop");
+        for (previous, candidate, code, expected) in [
+            (&without, &married, added, vec![add.clone()]),
+            (&married, &widowed, changed, vec![drop.clone(), add.clone()]),
+            (&married, &without, removed, vec![drop.clone()]),
+        ] {
+            let change_set = compiled_registry_change_set(previous, candidate, prior);
+            let [change] = change_set.changes.as_slice() else {
+                panic!("expected only {code:?}, got {:?}", change_set.changes);
+            };
+            assert_eq!(change.code, code);
+            assert_eq!(
+                change.class,
+                CompiledRegistryChangeClass::CompatibleAdditive
+            );
+            assert_eq!(change.target.kind, CompiledRegistryChangeTargetKind::Field);
+            assert_eq!(change.target.record_type_id.as_deref(), Some("person"));
+            assert_eq!(change.target.member_id.as_deref(), Some("spouse-name"));
+            let plan = change_set_to_applicable_migration_plan(&change_set)
+                .expect("a rule change needs no reviewed migration");
+            let rule_statements: Vec<&str> = plan
+                .statements
+                .iter()
+                .map(|statement| statement.id.as_str())
+                .filter(|id| id.contains(".rule."))
+                .collect();
+            assert_eq!(rule_statements, expected, "{code:?}");
+        }
+    }
+}
+
 fn json_artifact(registry: &CompiledRegistry, path: &str) -> Value {
     let artifact = registry
         .artifacts()

@@ -95,6 +95,12 @@ pub fn open_work_code_bucket(code: CompiledRegistryChangeCode) -> OpenWorkCodeBu
         | Code::FieldPatternAdded
         | Code::FieldPatternChanged
         | Code::FieldPatternRemoved
+        | Code::FieldRequiredWhenAdded
+        | Code::FieldRequiredWhenChanged
+        | Code::FieldRequiredWhenRemoved
+        | Code::FieldAllowedWhenAdded
+        | Code::FieldAllowedWhenChanged
+        | Code::FieldAllowedWhenRemoved
         | Code::FieldEncryptionChanged
         | Code::FieldLookupChanged
         | Code::FieldClassificationChanged

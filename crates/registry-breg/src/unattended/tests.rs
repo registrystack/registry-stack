@@ -17,6 +17,46 @@ const OTHER_FINGERPRINT: &str =
 const LAST_CONTACT_FIELD: &str =
     "        maximumLength: 40\n        classification: internal\n\nactions:";
 
+/// The example with two optional fields no grant writes, the second under
+/// `rule`.
+fn with_extension(source: &str, rule: &str) -> String {
+    with_field(
+        source,
+        &format!(
+            "      - id: phone\n        type: string\n        maximumLength: 40\n        classification: internal\n      - id: extension\n        type: string\n        maximumLength: 8\n        classification: internal\n{rule}"
+        ),
+    )
+}
+
+#[test]
+fn a_conditional_field_rule_change_needs_a_person() {
+    let minimal = without_proposal_action(MINIMAL);
+    for rule in ["requiredWhen", "allowedWhen"] {
+        let without = with_extension(&minimal, "");
+        let when_set = with_extension(
+            &minimal,
+            &format!("        {rule}: {{field: phone, isNull: false}}\n"),
+        );
+        let when_empty = with_extension(
+            &minimal,
+            &format!("        {rule}: {{field: phone, isNull: true}}\n"),
+        );
+        for (name, active, candidate, code) in [
+            ("added", &without, &when_set, LOCK_OR_REWRITE_RISK),
+            ("changed", &when_set, &when_empty, LOCK_OR_REWRITE_RISK),
+            ("removed", &when_set, &without, UNCLASSIFIED_CHANGE),
+        ] {
+            let parent = tempfile::tempdir().unwrap();
+            let reasons = successor_reasons_from(parent.path(), active, candidate);
+            assert_eq!(codes(&reasons), [code], "{rule} {name}: {reasons:?}");
+            assert_eq!(
+                reasons[0].path, "migration.changeCounts.compatibleAdditive",
+                "the listed change accounts for the rule: {reasons:?}"
+            );
+        }
+    }
+}
+
 fn context() -> PackageLoadContext {
     PackageLoadContext {
         posture: registry_platform_config::Posture::Development,
@@ -489,6 +529,7 @@ fn lock_or_rewrite_risk_agrees_with_the_diff_classification() {
             "        maximumLength: 40\n        classification: internal\n    indexes:\n      - id: by-jurisdiction\n        fields: [jurisdiction]\n\nactions:",
         ),
         with_optional_field(MINIMAL),
+        with_extension(MINIMAL, "        allowedWhen: {field: phone, isNull: false}\n"),
     ] {
         let root = parent.path().join(format!("{}", successor.len()));
         std::fs::create_dir(&root).unwrap();

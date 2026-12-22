@@ -439,6 +439,12 @@ pub enum CompiledRegistryChangeCode {
     FieldPatternAdded,
     FieldPatternChanged,
     FieldPatternRemoved,
+    FieldRequiredWhenAdded,
+    FieldRequiredWhenChanged,
+    FieldRequiredWhenRemoved,
+    FieldAllowedWhenAdded,
+    FieldAllowedWhenChanged,
+    FieldAllowedWhenRemoved,
     FieldEncryptionChanged,
     FieldLookupChanged,
     FieldClassificationChanged,
@@ -2313,6 +2319,48 @@ fn compare_fields(
             push_change(
                 changes,
                 class,
+                code,
+                target(
+                    CompiledRegistryChangeTargetKind::Field,
+                    Some(entity_id),
+                    Some(field_id.as_str()),
+                ),
+            );
+        }
+        // The compiler drops and adds a rule's constraint itself, and activation
+        // refuses a new or changed rule that stored Records break, so no
+        // direction needs a reviewed migration.
+        for (before, after, [added, changed, removed]) in [
+            (
+                &previous_field.required_when,
+                &candidate_field.required_when,
+                [
+                    CompiledRegistryChangeCode::FieldRequiredWhenAdded,
+                    CompiledRegistryChangeCode::FieldRequiredWhenChanged,
+                    CompiledRegistryChangeCode::FieldRequiredWhenRemoved,
+                ],
+            ),
+            (
+                &previous_field.allowed_when,
+                &candidate_field.allowed_when,
+                [
+                    CompiledRegistryChangeCode::FieldAllowedWhenAdded,
+                    CompiledRegistryChangeCode::FieldAllowedWhenChanged,
+                    CompiledRegistryChangeCode::FieldAllowedWhenRemoved,
+                ],
+            ),
+        ] {
+            if before == after {
+                continue;
+            }
+            let code = match (before, after) {
+                (None, _) => added,
+                (Some(_), Some(_)) => changed,
+                (Some(_), None) => removed,
+            };
+            push_change(
+                changes,
+                CompiledRegistryChangeClass::CompatibleAdditive,
                 code,
                 target(
                     CompiledRegistryChangeTargetKind::Field,
