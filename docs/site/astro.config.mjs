@@ -526,6 +526,9 @@ export default defineConfig({
   site: 'https://docs.registrystack.org',
   base,
   trailingSlash: 'always',
+  // OpenAPI pages repeat millions of scoped elements across both archive trees.
+  // Reuse class attributes to keep the bundle within the extraction limit.
+  scopedStyleStrategy: 'class',
   markdown: {
     // remarkDocsetProducts keeps or removes the <DocsetProduct> regions of
     // shared MDX pages for the products this docset publishes.
