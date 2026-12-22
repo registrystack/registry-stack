@@ -143,6 +143,7 @@ export type DocumentsProblemCode =
   | 'document.content-type-not-allowed'
   | 'document.too-large'
   | 'idempotency.expired'
+  | 'idempotency.key-invalid'
   | 'idempotency.key-reused'
   | 'mandate.refused'
   | 'mandate.unavailable'

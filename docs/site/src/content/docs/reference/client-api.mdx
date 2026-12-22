@@ -905,7 +905,7 @@ Rust and Python use `snake_case`, and Node.js uses `camelCase`.
 | Method | Arguments | Returns |
 | --- | --- | --- |
 | `health`, `ready` | None | Empty value (`ready` raises `service.unavailable` when not ready) |
-| `submit` | Bearer token, idempotency key (1 to 128 ASCII chars), submission | `MessageReceipt` (`id`, `status`, `links`) |
+| `submit` | Bearer token, idempotency key (1 to 256 visible ASCII chars), submission | `MessageReceipt` (`id`, `status`, `links`) |
 | [`message_receipt` / `messageReceipt`](#unknown-outcomes-and-the-same-key-retry) | Current bearer token, original key and submission | Retained `MessageReceipt` without sending a message |
 | `message` | Bearer token, message UUID | `MessageView` (`status`, `dispatch`, `report`, `attempts`, `links`, with `to` redacted) |
 | `cancel` | Bearer token, message UUID | Updated `MessageView` (refuses once dispatch started or terminal) |

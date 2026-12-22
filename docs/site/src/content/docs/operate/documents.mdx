@@ -725,7 +725,7 @@ Use a [ticket ID](../breg/#operator-references-across-breg-commands) without per
 It is required for `incident` and `other` and optional for other reasons. On an unknown outcome, retry with the same `--idempotency-key` and body, and
 re-read the item if you receive `409 operator.generation-mismatch`. Over HTTP, `POST`
 `{expectedGeneration, reasonCode, operatorReference}` to the item's path plus `/replay` or
-`/discard` with an `Idempotency-Key` header (1 to 128 visible ASCII characters). Free-text reason
+`/discard` with an `Idempotency-Key` header (1 to 256 visible ASCII characters). Free-text reason
 fields are rejected with `422 request.unprocessable`.
 
 | `--reason-code` | Use for |

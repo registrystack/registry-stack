@@ -25,6 +25,10 @@ const PINS: &[(&str, &str)] = &[
         "0103_unerased_payload_index.sql",
         "d6e4c6b5072c0b53cbe630a71d662dd6ca626b19965633983eff70089ce7a81e",
     ),
+    (
+        "0104_idempotency_key_length.sql",
+        "733db02da5d4c0519bedf8b75af3125192567175417b2810a7b4618b35dae803",
+    ),
 ];
 
 #[test]

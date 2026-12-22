@@ -216,10 +216,11 @@ const RECOVERABLE_ACTION_PROBLEMS: [ProblemCode; 17] = join(
     [],
 );
 /// An erasure discard is refused once the caller may act on the job.
-const ERASURE_DISCARD_PROBLEMS: [ProblemCode; 12] = join(
+const ERASURE_DISCARD_PROBLEMS: [ProblemCode; 13] = join(
     CALLER,
     JSON_BODY,
     [
+        ProblemCode::IdempotencyKeyInvalid,
         ProblemCode::OperatorErasureDiscardRefused,
         ProblemCode::ResourceNotFound,
     ],

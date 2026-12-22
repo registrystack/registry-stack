@@ -247,13 +247,13 @@ async fn concurrent_migrators_apply_each_version_once_and_both_succeed() {
     a.expect("the first concurrent migration");
     b.expect("the second concurrent migration");
     c.expect("the third concurrent migration");
-    assert_eq!(applied_versions(&isolated).await, [100, 101, 102, 103]);
+    assert_eq!(applied_versions(&isolated).await, [100, 101, 102, 103, 104]);
 
     first
         .migrate()
         .await
         .expect("a repeated migration applies nothing");
-    assert_eq!(applied_versions(&isolated).await, [100, 101, 102, 103]);
+    assert_eq!(applied_versions(&isolated).await, [100, 101, 102, 103, 104]);
 
     let runtime =
         PostgresStore::connect_runtime(&config, &secrets, None, None).expect("a runtime store");
@@ -367,7 +367,7 @@ async fn a_version_100_database_migrates_forward_keeps_its_queue_and_refuses_a_l
     );
 
     store.migrate().await.expect("version 100 migrates forward");
-    assert_eq!(applied_versions(&isolated).await, [100, 101, 102, 103]);
+    assert_eq!(applied_versions(&isolated).await, [100, 101, 102, 103, 104]);
     let queued = isolated
         .admin
         .query_one(
@@ -441,9 +441,9 @@ async fn apply_migrates_a_version_100_database_forward_and_keeps_its_queue() {
     let applied = apply_activation(&config, &ApplyRequest::default())
         .await
         .expect("messagingctl apply migrates version 100 forward");
-    assert_eq!(applied.schema_versions_applied, [101, 102, 103]);
+    assert_eq!(applied.schema_versions_applied, [101, 102, 103, 104]);
     assert!(applied.recorded);
-    assert_eq!(applied_versions(&isolated).await, [100, 101, 102, 103]);
+    assert_eq!(applied_versions(&isolated).await, [100, 101, 102, 103, 104]);
     let queued = isolated
         .admin
         .query_one(
@@ -691,7 +691,7 @@ fn static_jwks() -> String {
 
 /// The audit block that writes the journal to a file under `root`.
 fn file_audit(root: &Path) -> serde_json::Value {
-    json!({"path": root.join("audit").join("messaging.jsonl")})
+    json!({"path": root.join("audit").join("messaging.jsonl"), "retentionDays": 90})
 }
 
 fn write_runtime(

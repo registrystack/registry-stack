@@ -297,9 +297,10 @@ Configure `audit` in `runtime.yaml` (`destination: file` by default, or `stdout`
 audit:
   hashKeyRef: secret:file/audit-key
   path: /var/log/breg/audit.jsonl
+  retentionDays: 90
 ```
 
-Files rotate at `rotateBytes` (default 100 MiB) and expire sealed segments after `retentionDays` (default 90).
+Files rotate at `rotateBytes` (default 100 MiB) and expire sealed segments after `retentionDays` (1 to 36,500, required for `destination: file`).
 Give each runtime instance its own path, collect the operator sibling file (`audit.bregctl.jsonl`) alongside the server stream, never edit active files, and ship sealed segments to append-only storage before expiry (database backups exclude audit files).
 See [Audit retention](../retention-and-persistent-state/#audit-retention) for stall and torn-line recovery, [Base Registry Engine retention](../retention-and-persistent-state/#base-registry-engine-retention) for entry pairing, and [Monitor and recover](../breg-monitor/#troubleshooting) for lock or refusal troubleshooting.
 

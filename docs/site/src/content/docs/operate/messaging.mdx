@@ -209,7 +209,7 @@ Preview with `plan` (runtime credential, read-only), activate with `apply` (migr
 transactional schema migration + `identity.databaseId` binding + runtime grants), check `status`,
 and start `serve`.
 Run `apply` for pending migrations even when the package digest is unchanged.
-For v0.61.0, let senders drain before building the index. Confirm schema version `103` with `status` before restarting.
+Let senders drain before migrating. Confirm schema version `104` with `status` before restarting.
 
 {/* Evidence: crates/registry-messaging/src/store.rs, MIGRATIONS, crates/registry-messaging/src/activation.rs,
     crates/registry-messagingctl/src/lib.rs, schemaVersion. */}

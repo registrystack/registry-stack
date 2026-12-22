@@ -65,7 +65,7 @@ capacity, and imported changes preserve existing commitments.
 The client keeps service configuration, but never a bearer token. Supply it
 explicitly on each call. `create_hold`, `create_appointment`,
 `reschedule_appointment`, and `cancel_appointment` require the idempotency key
-chosen by the caller, 1 to 128 visible ASCII characters; the binding refuses
+chosen by the caller, 1 to 256 visible ASCII characters; the binding refuses
 any other key before a request is sent, and never invents or replaces a key.
 Offering selectors, hold and appointment identifiers, cursors, page limits,
 external references, and instants are checked before a request is sent;

@@ -144,6 +144,7 @@ impl Breg {
                 "authentication":{"oidc":{"issuers":{"primary":{
                     "issuer":issuer.issuer(),"audience":BREG_AUDIENCE,"allowedAlgorithm":"ES256","accessTokenType":"at+jwt",
                     "scopeClaim":"scope","scopeSeparator":" ","allowedClients":[READER_CLIENT,OPERATOR_CLIENT,REGISTRAR_CLIENT,AUTHOR_CLIENT,HUMAN_CLIENT,SOURCE_CLIENT,STATUS_CLIENT],
+                    "assertionIssuers":{SOURCE_CLIENT:[issuer.issuer()]},
                     "maximumTokenLifetimeSeconds":3600,"leewayMilliseconds":0,"jwksSource":{"type":"static","documentRef":"secret:file/jwks"}
                 }}},"authorityClaims":{"principal":"registry_principal","purpose":"registry_purpose","trustedActors":{"casework-source-reader":"00000000-0000-4000-8000-0000000000c7"}}},
                 "audit":{"hashKeyRef":"secret:file/audit-key","path":root.join("audit/breg.jsonl"), "retentionDays": 90},

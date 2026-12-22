@@ -171,8 +171,7 @@ request.
 
 ### Registry Render
 
-Render sends a correlation key with each rendering or sealing request. Supply
-`idempotencyKey` to use your own key. Sealing requires a deployment that mounts
+Render requests carry no `Idempotency-Key`. Sealing requires a deployment that mounts
 the seal route and a credential authorized for the document's seal.
 
 ```ts

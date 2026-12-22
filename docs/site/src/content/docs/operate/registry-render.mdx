@@ -141,8 +141,8 @@ curl -s -X POST http://127.0.0.1:8080/v1/render/<document-type> \
 
 PDF answers include `x-registry-pdf-digest`, `x-registry-data-digest`, `x-registry-warning-count`,
 and `x-registry-document-version`. `Accept: application/json` returns `pdfDigest`, `dataDigest`,
-`documentVersion`, `warnings`, and `pdfBase64`. `Idempotency-Key` is echoed for correlation only
-(rendering is deterministic, clients do not auto-retry on transport uncertainty). Validate payloads
+`documentVersion`, `warnings`, and `pdfBase64`. Render takes no `Idempotency-Key`: rendering is
+deterministic, and clients do not auto-retry on transport uncertainty. Validate payloads
 offline with `registry-render validate --bundle <package> --type <document-type> --data <file>`.
 Problems follow RFC 9457 with `Cache-Control: no-store`: `data-invalid`/`unknown-document` (400),
 `unauthorized` (401), forbidden scope (403), `body-too-large` (413), `render-timeout` (504), and
@@ -426,8 +426,7 @@ unauthenticated Prometheus text at `GET /metrics` on that socket only:
 Entries follow `render.registrystack.org/audit/v1` with `eventId`, `time`, `phase`, `posture`,
 `correlation`, and value-free `record` (versions, hashes, caller details, outcome). A render or
 seal writes a `request` before work starts and a `response` before sending the answer, paired by
-the server's `correlation`. The caller's optional `Idempotency-Key` supplies
-`record.correlationId` and can repeat. Schema rejection during rendering still writes both, and a
+the server's `correlation`. Schema rejection during rendering still writes both, and a
 call dropped after it starts records `unfinished`. If a request or response write fails, Render
 withholds the document and returns `503 render.audit-failed`. Restore the audit destination before
 retrying.

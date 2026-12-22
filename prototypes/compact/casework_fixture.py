@@ -160,6 +160,7 @@ def casework_fixture(root: Path, binaries: Path, database_url: str, runtime_url:
             "audit": {
                 "hashKeyRef": "secret:file/audit-key",
                 "path": str(root / "audit.ndjson"),
+                "retentionDays": 90,
             },
             "authentication": {"oidc": {"issuers": {"main": main}}},
         }

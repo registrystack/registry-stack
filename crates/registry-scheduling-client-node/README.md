@@ -5,7 +5,7 @@ v0.40.0. Install `@registrystack/client-node` for v0.49.0 and later.
 
 Every operation accepts a bearer token for that call. `createHold`,
 `createAppointment`, `rescheduleAppointment`, and `cancelAppointment` require a
-caller-chosen idempotency key of 1 to 128 visible ASCII characters and refuse
+caller-chosen idempotency key of 1 to 256 visible ASCII characters and refuse
 any other key before a request is sent. Offering selectors, hold and
 appointment identifiers, cursors, page limits, external references, and
 instants are checked before a request is sent; instants are RFC 3339 text,

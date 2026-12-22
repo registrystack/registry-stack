@@ -3785,6 +3785,7 @@
                         "code": {
                           "enum": [
                             "call-context.invalid",
+                            "idempotency.key-invalid",
                             "request.invalid"
                           ]
                         }
@@ -3794,7 +3795,7 @@
                 }
               }
             },
-            "description": "A problem: call-context.invalid, request.invalid."
+            "description": "A problem: call-context.invalid, idempotency.key-invalid, request.invalid."
           },
           "401": {
             "content": {

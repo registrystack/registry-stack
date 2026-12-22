@@ -487,7 +487,8 @@ mod tests {
         let validator = jsonschema::JSONSchema::compile(&audit).unwrap();
         let key = "secret:env/AUDIT_HASH_KEY";
         for accepted in [
-            serde_json::json!({"hashKeyRef": key, "path": "/var/lib/scheduling/audit.jsonl"}),
+            serde_json::json!({"hashKeyRef": key, "path": "/var/lib/scheduling/audit.jsonl",
+                "retentionDays": 90}),
             serde_json::json!({"hashKeyRef": key, "destination": "file", "path": "/audit.jsonl",
                 "rotateBytes": 1_048_576, "retentionDays": 1}),
             serde_json::json!({"hashKeyRef": key, "destination": "stdout"}),
@@ -500,10 +501,11 @@ mod tests {
         }
         for refused in [
             serde_json::json!({"hashKeyRef": key}),
+            serde_json::json!({"hashKeyRef": key, "path": "/audit.jsonl"}),
             // The reader refuses an explicit null (CFG-EMPTY-1).
-            serde_json::json!({"hashKeyRef": key, "path": null}),
+            serde_json::json!({"hashKeyRef": key, "path": null, "retentionDays": 1}),
             serde_json::json!({"hashKeyRef": key, "destination": "stdout", "path": null}),
-            serde_json::json!({"hashKeyRef": key, "path": "audit.jsonl"}),
+            serde_json::json!({"hashKeyRef": key, "path": "audit.jsonl", "retentionDays": 1}),
             serde_json::json!({"hashKeyRef": key, "path": "/audit.jsonl", "retentionDays": 0}),
             serde_json::json!({"hashKeyRef": key, "path": "/audit.jsonl", "retainDays": 1}),
             serde_json::json!({"hashKeyRef": key, "destination": "stdout", "path": "/audit.jsonl"}),

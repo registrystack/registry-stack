@@ -20,7 +20,8 @@
       "description": "The audit journal: where the platform audit writer appends its entries\nand the key its keyed references use. The members and their meaning are\nthe ones every Registry Stack runtime writes under `audit`.",
       "else": {
         "required": [
-          "path"
+          "path",
+          "retentionDays"
         ]
       },
       "if": {
@@ -56,7 +57,7 @@
           "type": "string"
         },
         "retentionDays": {
-          "description": "Days a rotated file is retained, accepted only with the `file`\ndestination. Omitted, a rotated file is retained for 90 days.",
+          "description": "Days a rotated file is retained; required for, and accepted only with,\nthe `file` destination.",
           "format": "uint32",
           "maximum": 36500,
           "minimum": 1,
@@ -373,7 +374,7 @@
         "attemptTimeoutMilliseconds": {
           "description": "A finite attempt-timeout override in milliseconds. Evidence may raise\nor lower its pack default under the acquisition's remaining deadline;\nfacade and job admit only a lower value within their ten-second policy.",
           "format": "uint64",
-          "maximum": 18446744073709551615,
+          "maximum": 300000,
           "minimum": 1,
           "type": "integer"
         },
