@@ -750,6 +750,131 @@ async fn native_submit_with_an_empty_action_label_omits_the_review_title() {
     native_current_source_approval_pattern(ApprovalPattern::SingleReviewer, 23, Some("")).await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_exchanged_source_token_reads_context_only_where_breg_admits_its_authority() {
+    const AUTHORITY: &str = "https://people.example.test";
+    for (index, breg_authorities, admitted) in [
+        (24, BTreeMap::new(), false),
+        (
+            25,
+            BTreeMap::from([(
+                "casework-human".to_owned(),
+                vec!["https://other.example.test".to_owned()],
+            )]),
+            false,
+        ),
+        (
+            26,
+            BTreeMap::from([("casework-human".to_owned(), vec![AUTHORITY.to_owned()])]),
+            true,
+        ),
+    ] {
+        exchanged_source_token_journey(index, breg_authorities, AUTHORITY, admitted).await;
+    }
+}
+
+async fn exchanged_source_token_journey(
+    index: u8,
+    breg_authorities: BTreeMap<String, Vec<String>>,
+    authority: &str,
+    admitted: bool,
+) {
+    let mut source = canonical_source();
+    source["actions"]["correct-address"]["execution"]["proposal"]["reviewContext"]["fields"] =
+        json!({"currentAddressLine":{"type":"record","input":"facility","field":"address-line"}});
+    let reviewer = &mut source["accessProfiles"]["proposal-reviewer"];
+    reviewer["permissions"]["proposals"][0]["readableContextFields"] =
+        json!(["currentAddressLine"]);
+    reviewer["permissions"]["records"][0]["readableFields"] = json!(["address-line"]);
+    let journey = start_current_source_with_breg_authorities(
+        source,
+        "correct-address",
+        ApprovalPattern::SingleReviewer,
+        breg_authorities,
+    )
+    .await;
+    let (_, proposal) =
+        start_proposal(&journey.fixture, &journey.breg_url, &journey.idp, index).await;
+    assert!(
+        registry_breg::review_store::run_review_authority_once_for_test(
+            &journey.fixture.pool,
+            &journey.authorities,
+            &journey.fixture.mutations,
+        )
+        .await
+        .unwrap()
+    );
+    let direct = journey.human("reviewer-one", "casework:staff");
+    let exchanged = journey.idp.mint_token(json!({
+        "aud": BREG_AUDIENCE, "sub": "reviewer-one", "azp": "casework-human",
+        "registry_principal": "reviewer-one", "scope": "registry:proposal:review",
+        "registry_actor_kind": "human", "jurisdiction": "zone-a",
+        "registry_purpose": "facility-review", "registry_assertion_issuer": authority,
+    }));
+    let tasks = pattern_tasks(&journey.casework_url, &direct, "staff", "reviews").await;
+    assert_eq!(tasks.len(), 1);
+    let http = registry_platform_httputil::reqwest_client();
+    let breg_context = journey
+        .breg_url
+        .join(&format!("v1/proposals/{}/review-context", proposal.id()))
+        .unwrap();
+    let casework_context = journey
+        .casework_url
+        .join(&format!(
+            "v1/review-tasks/{}/context",
+            tasks[0]["taskId"].as_str().unwrap()
+        ))
+        .unwrap();
+    let read_breg = |token: &str| {
+        http.get(breg_context.clone())
+            .bearer_auth(token)
+            .query(&[("accessProfile", "proposal-reviewer")])
+    };
+    let read_casework = |source_token: &str| {
+        http.get(casework_context.clone())
+            .bearer_auth(&direct.0)
+            .query(&[("accessProfile", "staff")])
+            .header(
+                "registry-source-authorization",
+                format!("Bearer {source_token}"),
+            )
+            .header("registry-source-profile", "proposal-reviewer")
+    };
+
+    // The same person's direct token reads both, so only the assertion
+    // authority separates it from the exchanged token.
+    for request in [read_breg(&direct.1), read_casework(&direct.1)] {
+        let visible = request.send().await.unwrap();
+        assert_eq!(visible.status(), StatusCode::OK);
+        assert!(visible.text().await.unwrap().contains("1 Main Road"));
+    }
+
+    let breg = read_breg(&exchanged).send().await.unwrap();
+    let breg_status = breg.status();
+    let breg_body = breg.text().await.unwrap();
+    let casework = read_casework(&exchanged).send().await.unwrap();
+    let casework_status = casework.status();
+    let casework_body = casework.text().await.unwrap();
+    if admitted {
+        assert_eq!(breg_status, StatusCode::OK, "{breg_body}");
+        assert_eq!(casework_status, StatusCode::OK, "{casework_body}");
+        let context: Value = serde_json::from_str(&casework_body).unwrap();
+        assert_eq!(
+            context["context"]["projection"]["display"],
+            json!({"currentAddressLine":"1 Main Road"}),
+        );
+    } else {
+        assert_eq!(breg_status, StatusCode::UNAUTHORIZED, "{breg_body}");
+        assert_eq!(casework_status, StatusCode::NOT_FOUND, "{casework_body}");
+        for body in [&breg_body, &casework_body] {
+            for withheld in ["1 Main Road", "currentAddressLine", authority] {
+                assert!(!body.contains(withheld), "{body}");
+            }
+        }
+    }
+    journey.finish().await;
+}
+
 struct CurrentSourceJourney {
     idp: MockIdp,
     fixture: client_http::ClientFixture,
@@ -766,9 +891,20 @@ struct CurrentSourceJourney {
 }
 
 async fn start_current_source(
+    source: Value,
+    action_id: &str,
+    pattern: ApprovalPattern,
+) -> CurrentSourceJourney {
+    start_current_source_with_breg_authorities(source, action_id, pattern, BTreeMap::new()).await
+}
+
+/// Start both services with BReg's `assertionIssuers`. Casework never lists an
+/// authority of its own.
+async fn start_current_source_with_breg_authorities(
     mut source: Value,
     action_id: &str,
     pattern: ApprovalPattern,
+    breg_assertion_issuers: BTreeMap<String, Vec<String>>,
 ) -> CurrentSourceJourney {
     let idp = MockIdp::start().await;
     let scratch = tempfile::tempdir().unwrap();
@@ -800,6 +936,7 @@ async fn start_current_source(
         "registrar-client".into(),
         "author-client".into(),
     ];
+    verifier.assertion_issuers = breg_assertion_issuers;
     let authenticator = RegistryAuthenticator::new(
         &fixture.registry,
         verifier,
