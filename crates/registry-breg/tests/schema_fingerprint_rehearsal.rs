@@ -66,6 +66,7 @@ const SOURCE_REVISION: &str = "rehearsal-source-revision";
 // `evaluation-contract-retired`, and the `review-ended` blocked reason. The
 // blocked-detail constraint admits identifier-allocation-changed
 // even in registries that do not generate identifiers.
+// The Proposal state row carries the time of its first submission.
 // Even without configured hooks, the fingerprint includes the definition of
 // prune_terminal_hook_deliveries and its owner's EXECUTE privilege.
 // The statistical release header carries the code lists column and its

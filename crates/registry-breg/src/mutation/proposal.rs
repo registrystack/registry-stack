@@ -5199,6 +5199,9 @@ impl MutationTransaction {
             "actionRevision":document.current_action_revision(),"submissionVersion":document.header.submission_version,
             "revision":document.header.workflow_revision,"state":document.header.state,
             "createdAt":document.created_at,"links":{}});
+        if let Some(first) = &document.first_submitted_at {
+            value["firstSubmittedAt"] = json!(first);
+        }
         // The revision the submission was frozen under stays readable.
         if document.current_action_revision() != document.action_revision {
             value["submittedActionRevision"] = json!(document.action_revision);
@@ -7877,6 +7880,7 @@ mod disclosure_tests {
             ask_open: false,
             party_message_unread: false,
             created_at: "2026-10-14T00:00:00Z".to_owned(),
+            first_submitted_at: None,
             header: crate::proposal_store::ProposalWorkflowHeader {
                 owner_reference: "owner".to_owned(),
                 state: "draft".to_owned(),

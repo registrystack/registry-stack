@@ -1337,6 +1337,14 @@ test('the attachments view says whether a slot can be uploaded to and downloaded
   assert.deepEqual(flags, [[true, false], [true, true], [false, true]])
 })
 
+test('proposalFromServed keeps when the Proposal was first submitted and any blocked reason', () => {
+  const doc = fixture('proposal-sent-back')
+  assert.equal(proposalFromServed(doc).firstSubmittedAt, undefined)
+  const held = proposalFromServed({ ...doc, firstSubmittedAt: '2026-01-05T08:00:00.000000Z', blockedReason: 'not-known-yet' })
+  assert.equal(held.firstSubmittedAt, '2026-01-05T08:00:00.000000Z')
+  assert.equal(held.blockedReason, 'not-known-yet')
+})
+
 test('proposalFromServed gives the same Proposal the commands do', async () => {
   const doc = fixture('proposal-sent-back')
   const { commands } = register({ [`GET ${P}`]: () => ok(doc) })

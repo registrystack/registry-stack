@@ -2418,6 +2418,8 @@ pub(crate) async fn enqueue_submission(
         "breg:{registry_id}:{action_id}:{proposal_id}:{}",
         proposal.version().get()
     );
+    let first_submitted_at =
+        crate::proposal_store::first_submitted_at(transaction, action_id, proposal_id).await?;
     let (changed_inputs, compared_submission_digest) = changed_inputs_since_accepted_review(
         transaction,
         registry,
@@ -2440,6 +2442,7 @@ pub(crate) async fn enqueue_submission(
         },
         requester_reference: requester_reference.to_owned(),
         title: title.filter(|title| !title.is_empty()).map(str::to_owned),
+        first_submitted_at,
         initiator: initiator.cloned(),
         changed_inputs,
         compared_submission_digest,
@@ -4134,6 +4137,7 @@ mod tests {
             },
             requester_reference: "proposal-reference".to_owned(),
             title: None,
+            first_submitted_at: None,
             initiator: None,
             changed_inputs: None,
             compared_submission_digest: None,

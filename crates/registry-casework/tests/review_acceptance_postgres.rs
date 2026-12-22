@@ -298,6 +298,7 @@ impl Fixture {
                 }
             },
             result_constraints: None,
+            first_submitted_at: None,
         }
     }
     async fn create(&self, id: &str) -> ReviewRequestAccepted {
