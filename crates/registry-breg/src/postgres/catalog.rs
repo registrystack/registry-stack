@@ -1674,14 +1674,16 @@ async fn verify_catalog(
     runtime_role: &SqlIdentifier,
     unfinished: UnfinishedIndexes,
 ) -> Result<()> {
+    // Ownership comes first: the migration role cannot read the index ledger
+    // of a schema it does not own.
+    verify_managed_owners_for_catalog(client, migration_role, runtime_role, expected_catalog)
+        .await?;
     super::prepared_indexes::verify_managed_indexes_valid(
         client,
         &expected_catalog.declared_indexes,
         unfinished,
     )
     .await?;
-    verify_managed_owners_for_catalog(client, migration_role, runtime_role, expected_catalog)
-        .await?;
     verify_closed_ambient_catalog(client, expected_catalog).await?;
     verify_exact_acl(
         client,
@@ -2468,14 +2470,14 @@ pub async fn managed_schema_fingerprint(
     expected_catalog: &ExpectedManagedCatalog,
 ) -> Result<String> {
     let migration_role = current_role(client).await?;
+    verify_managed_owners_for_catalog(client, &migration_role, runtime_role, expected_catalog)
+        .await?;
     super::prepared_indexes::verify_managed_indexes_valid(
         client,
         &expected_catalog.declared_indexes,
         UnfinishedIndexes::Refuse,
     )
     .await?;
-    verify_managed_owners_for_catalog(client, &migration_role, runtime_role, expected_catalog)
-        .await?;
     verify_closed_ambient_catalog(client, expected_catalog).await?;
     verify_exact_acl(
         client,

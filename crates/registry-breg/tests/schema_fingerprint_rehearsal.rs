@@ -69,8 +69,10 @@ const SOURCE_REVISION: &str = "rehearsal-source-revision";
 // prune_terminal_hook_deliveries and its owner's EXECUTE privilege.
 // The statistical release header carries the code lists column and its
 // object check.
+// The fingerprint also includes the ledger of indexes prepared before an
+// activation.
 const PORTABLE_SCHEMA_FINGERPRINT: &str =
-    "sha256:75159e4214f2de0a5f97c26b2c9639bad1c8c3fd3e7f0272b849669ad2e6e0e1";
+    "sha256:327a2ec2438b0f6f2d3fc8abd2a304e79651138eef6f7ff9cfcf238fc46aa0dd";
 const FIXTURE_JOURNEYS: &[u8] = br#"apiVersion: id.registrystack.org/formats/breg/journeys/v1
 kind: BRegJourneys
 journeys: []
