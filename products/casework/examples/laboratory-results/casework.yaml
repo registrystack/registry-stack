@@ -34,6 +34,8 @@ reviewPolicies:
         queue: laboratory
         decidingProfiles: [laboratory-staff]
         requiredApprovals: 1
+        # The requesting system names no initiator, so there is nobody to exclude.
+        excludeInitiator: false
     retention:
       terminalRetentionDays: 90
       accountabilityRetentionDays: 365
