@@ -1,0 +1,540 @@
+// SPDX-License-Identifier: Apache-2.0
+//! The connection to the document store that keeps the files of review
+//! results. Casework reserves, reads and removes documents under its own
+//! service account, as their custodian; no caller credential is ever sent.
+
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
+use std::time::Duration;
+
+use axum::body::{Body, Bytes, HttpBody};
+use registry_casework_core::{
+    ContentDigest, ReviewResultFile, ReviewTaskFileStatus, MAXIMUM_RESULT_FILE_BYTES,
+};
+use registry_documents_client::{
+    BearerToken, CustodianRef, Digest, DocumentAction, DocumentStatus, DocumentVersionView,
+    DocumentsClient, DocumentsClientConfig, DocumentsClientError, DocumentsProtocolFailure,
+    ExternalId, ProblemCode, ReservationView, ReserveDocumentRequest, UploadBody,
+};
+use registry_platform_config::{Posture, SecretResolver};
+use registry_platform_crypto::PrivateJwk;
+use registry_platform_httputil::client::{ServiceBaseUrl, TokenError, TokenProvider};
+use registry_platform_httputil::{
+    valid_resource_uri, validate_requested_scopes, PeerPolicy, PrivateKeyJwt, PrivateKeyJwtConfig,
+};
+use reqwest::Url;
+use serde::Deserialize;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use uuid::Uuid;
+
+const TOKEN_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(30);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long an opening waits for memory before it answers "try again".
+const DOWNLOAD_WAIT: Duration = Duration::from_secs(10);
+/// The file bytes all openings together hold in memory. A file is held whole
+/// so that nothing is sent before its digest is checked.
+const DOWNLOAD_MEMORY_MEBIBYTES: u32 = 128;
+const MEBIBYTE: u64 = 1024 * 1024;
+const CHUNK_BYTES: usize = 64 * 1024;
+
+/// The Document Store that keeps the files review results name.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DocumentStoreConfig {
+    /// The Document Store's base URL.
+    #[serde(deserialize_with = "registry_casework_core::typed::url")]
+    #[cfg_attr(feature = "schema", schemars(with = "registry_platform_yaml::Url"))]
+    pub base_url: String,
+    /// The Document Store policy the files are held under.
+    #[cfg_attr(feature = "schema", schemars(with = "registry_platform_yaml::LocalId"))]
+    pub policy_id: registry_platform_yaml::LocalId,
+    /// The subject the Document Store knows this Casework service by. Casework
+    /// sends no file unless the Document Store names this service as the
+    /// custodian.
+    pub custodian_subject: ExternalId,
+    /// The token endpoint that issues Casework's Document Store token.
+    #[serde(deserialize_with = "registry_casework_core::typed::url")]
+    #[cfg_attr(feature = "schema", schemars(with = "registry_platform_yaml::Url"))]
+    pub token_endpoint: String,
+    /// The OAuth client identifier of this Casework service.
+    #[serde(deserialize_with = "crate::config::secret_reference")]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "registry_platform_config::SecretReference")
+    )]
+    pub client_id_ref: String,
+    /// The private JWK that signs the client assertion.
+    #[serde(deserialize_with = "crate::config::secret_reference")]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "registry_platform_config::SecretReference")
+    )]
+    pub client_assertion_key_ref: String,
+    /// The audience of the client assertion.
+    pub client_assertion_audience: String,
+    /// The resource indicator to request, when the issuer needs one.
+    #[serde(default)]
+    pub resource: Option<String>,
+    /// The scopes to request, when the issuer needs them named.
+    #[serde(default)]
+    pub scopes: Option<Vec<String>>,
+}
+
+impl DocumentStoreConfig {
+    /// Refuse what building the connection would refuse, at the member that
+    /// breaks the rule and without resolving a secret.
+    pub(crate) fn check_offline(&self) -> Result<(), (&'static str, String)> {
+        let base_url = Url::parse(&self.base_url)
+            .map_err(|_| ("baseUrl", "the service base URL must be a URL".to_owned()))?;
+        ServiceBaseUrl::new(base_url).map_err(|error| ("baseUrl", error.to_string()))?;
+        let endpoint = Url::parse(&self.token_endpoint).map_err(|_| {
+            (
+                "tokenEndpoint",
+                "the token endpoint must be a URL".to_owned(),
+            )
+        })?;
+        PrivateKeyJwtConfig::check_identity(&endpoint, "offline-check", "offline-check")
+            .map_err(|error| ("tokenEndpoint", token_rule(error)))?;
+        PrivateKeyJwtConfig::check_identity(
+            &endpoint,
+            "offline-check",
+            &self.client_assertion_audience,
+        )
+        .map_err(|error| ("clientAssertionAudience", token_rule(error)))?;
+        if self
+            .resource
+            .as_deref()
+            .is_some_and(|resource| !valid_resource_uri(resource))
+        {
+            return Err((
+                "resource",
+                "the resource must be one absolute URI without a fragment or userinfo".to_owned(),
+            ));
+        }
+        if let Some(scopes) = &self.scopes {
+            validate_requested_scopes(scopes).map_err(|error| ("scopes", token_rule(error)))?;
+        }
+        Ok(())
+    }
+}
+
+fn token_rule(error: TokenError) -> String {
+    match error {
+        TokenError::Configuration { reason } => reason.to_owned(),
+        other => other.to_string(),
+    }
+}
+
+/// Why the document store did not do what Casework asked.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
+pub enum DocumentStoreError {
+    /// No usable answer. Nothing is known to have changed, so the same call
+    /// may be repeated.
+    #[error("the document store is unavailable")]
+    Unavailable,
+    /// The document policy or the content check on arrival refuses the file.
+    #[error("the document store does not accept the file")]
+    NotAccepted,
+    /// The reservation lapsed or the document is not known.
+    #[error("the document store no longer holds the document")]
+    Gone,
+    /// The version exists but is not released now.
+    #[error("the document store does not release the file")]
+    NotReleased,
+}
+
+/// A reservation the document store holds for one file.
+#[derive(Debug)]
+pub(crate) struct Reservation {
+    pub(crate) file: ReviewResultFile,
+    pub(crate) status: ReviewTaskFileStatus,
+    view: ReservationView,
+}
+
+impl Reservation {
+    /// Whether the reserved version is ready, or can still get there by
+    /// sending its content or waiting for its check.
+    pub(crate) fn can_become_ready(&self) -> bool {
+        match self.status {
+            ReviewTaskFileStatus::AwaitingContent => {
+                chrono::DateTime::parse_from_rfc3339(&self.view.upload_expires_at)
+                    .is_ok_and(|expires_at| expires_at > chrono::Utc::now())
+            }
+            ReviewTaskFileStatus::Pending | ReviewTaskFileStatus::Ready => true,
+            ReviewTaskFileStatus::Rejected | ReviewTaskFileStatus::Unavailable => false,
+        }
+    }
+}
+
+/// The document store, reached under Casework's own service account.
+pub struct DocumentStore {
+    client: DocumentsClient,
+    tokens: Arc<dyn TokenProvider>,
+    policy_id: String,
+    custodian: ExternalId,
+    downloads: Arc<Semaphore>,
+}
+
+impl std::fmt::Debug for DocumentStore {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("DocumentStore")
+            .field("policy_id", &self.policy_id)
+            .finish_non_exhaustive()
+    }
+}
+
+impl DocumentStore {
+    /// A connection over an already built client and token source.
+    pub fn new(
+        base_url: Url,
+        peer_policy: PeerPolicy,
+        tokens: Arc<dyn TokenProvider>,
+        policy_id: impl Into<String>,
+        custodian: ExternalId,
+    ) -> Result<Self, DocumentStoreError> {
+        let client = DocumentsClient::new(
+            DocumentsClientConfig::new(base_url, peer_policy)
+                .with_connect_timeout(CONNECT_TIMEOUT)
+                .with_maximum_download_bytes(MAXIMUM_RESULT_FILE_BYTES),
+        )
+        .map_err(|_| DocumentStoreError::Unavailable)?;
+        Ok(Self {
+            client,
+            tokens,
+            policy_id: policy_id.into(),
+            custodian,
+            downloads: Arc::new(Semaphore::new(DOWNLOAD_MEMORY_MEBIBYTES as usize)),
+        })
+    }
+
+    /// Build the configured connection without contacting the service. The
+    /// error names the member to correct and never a value.
+    pub(crate) fn from_config(
+        config: &DocumentStoreConfig,
+        secrets: &SecretResolver,
+        posture: Posture,
+    ) -> Result<Self, &'static str> {
+        config.check_offline().map_err(|(member, _)| member)?;
+        let client_id = secrets
+            .resolve(&config.client_id_ref)
+            .map_err(|_| "clientIdRef")?;
+        let client_id = std::str::from_utf8(client_id.expose_secret())
+            .ok()
+            .filter(|value| (1..=512).contains(&value.len()))
+            .ok_or("clientIdRef")?;
+        let key = secrets
+            .resolve(&config.client_assertion_key_ref)
+            .map_err(|_| "clientAssertionKeyRef")?;
+        let key = std::str::from_utf8(key.expose_secret())
+            .ok()
+            .and_then(|key| PrivateJwk::parse(key).ok())
+            .ok_or("clientAssertionKeyRef")?;
+        let endpoint = Url::parse(&config.token_endpoint).map_err(|_| "tokenEndpoint")?;
+        let mut token = PrivateKeyJwtConfig::new(endpoint, client_id, key)
+            .with_attempt_timeout(TOKEN_ATTEMPT_TIMEOUT)
+            .with_connect_timeout(CONNECT_TIMEOUT)
+            .with_audience(&config.client_assertion_audience);
+        if let Some(resource) = &config.resource {
+            token = token.with_resource(resource);
+        }
+        if let Some(scopes) = &config.scopes {
+            token = token.with_scopes(scopes.clone());
+        }
+        let tokens = PrivateKeyJwt::new(token).map_err(|_| "tokenEndpoint")?;
+        Self::new(
+            Url::parse(&config.base_url).map_err(|_| "baseUrl")?,
+            PeerPolicy::from_posture(posture),
+            Arc::new(tokens),
+            config.policy_id.as_str(),
+            config.custodian_subject.clone(),
+        )
+        .map_err(|_| "baseUrl")
+    }
+
+    async fn token(&self) -> Result<BearerToken, DocumentStoreError> {
+        self.tokens.bearer_token().await.map_err(|error| {
+            tracing::warn!(
+                kind = error.kind(),
+                "Casework could not obtain its document store token"
+            );
+            DocumentStoreError::Unavailable
+        })
+    }
+
+    /// The client of one call, carrying the request's trace when there is one.
+    fn client(&self) -> DocumentsClient {
+        let trace = crate::http::REQUEST_TRACE.try_with(Clone::clone).ok();
+        self.client.with_trace_context(trace.as_ref())
+    }
+
+    /// Reserve a place for one file, or find the reservation `file_id`
+    /// already made. No byte is sent unless the answer lets Casework remove
+    /// the document: only the custodian can, so a wrong `custodianSubject`
+    /// is refused here instead of giving the file to someone else.
+    pub(crate) async fn reserve(
+        &self,
+        file_id: Uuid,
+        media_type: &str,
+        length: u64,
+        digest: &ContentDigest,
+    ) -> Result<Reservation, DocumentStoreError> {
+        let request = ReserveDocumentRequest {
+            policy_id: self.policy_id.clone(),
+            custodian: Some(CustodianRef {
+                subject: self.custodian.clone(),
+            }),
+            expected_digest: stored_digest(digest)?,
+            length,
+            media_type: media_type.to_owned(),
+            issuing_institution: None,
+            label: None,
+            party: None,
+        };
+        let view = self
+            .client()
+            .reserve_document(&self.token().await?, &file_id.to_string(), &request)
+            .await
+            .map_err(|error| refused("reserve", &error))?
+            .value;
+        let status = task_file_status(view.document.version.status);
+        let removable = view
+            .document
+            .actions
+            .contains(&DocumentAction::RequestErasure);
+        if !removable && status == ReviewTaskFileStatus::AwaitingContent {
+            tracing::error!(
+                "the document store does not name Casework as the custodian; no file was sent. \
+                 Set documentStore.custodianSubject to the subject of Casework's own service account"
+            );
+            return Err(DocumentStoreError::Unavailable);
+        }
+        let file = ReviewResultFile {
+            document_id: identifier(&view.document.id)?,
+            version_id: identifier(&view.document.version.id)?,
+            digest: digest.clone(),
+            media_type: media_type.to_owned(),
+            length,
+        };
+        if !names_version(&view.document.version, &file) {
+            tracing::error!("the document store reserved another file than the one asked for");
+            return Err(DocumentStoreError::Unavailable);
+        }
+        Ok(Reservation { file, status, view })
+    }
+
+    /// Stream the reserved content. The document store checks its length and
+    /// digest and keeps nothing that differs.
+    pub(crate) async fn send(
+        &self,
+        reservation: &Reservation,
+        content: Body,
+    ) -> Result<ReviewTaskFileStatus, DocumentStoreError> {
+        let view = self
+            .client()
+            .upload_content(
+                &self.token().await?,
+                &reservation.view,
+                UploadBody::wrap(RelayedBody(Mutex::new(content))),
+            )
+            .await
+            .map_err(|error| refused("upload", &error))?
+            .value;
+        Ok(task_file_status(view.version.status))
+    }
+
+    /// Where the exact version `file` names stands now. A document the store
+    /// does not know, or one that holds another version, is unavailable.
+    pub(crate) async fn status(
+        &self,
+        file: &ReviewResultFile,
+    ) -> Result<ReviewTaskFileStatus, DocumentStoreError> {
+        let view = match self
+            .client()
+            .document(&self.token().await?, &file.document_id.to_string())
+            .await
+            .map_err(|error| refused("read", &error))
+        {
+            Ok(view) => view.value,
+            Err(DocumentStoreError::Gone) => return Ok(ReviewTaskFileStatus::Unavailable),
+            Err(error) => return Err(error),
+        };
+        if !names_version(&view.version, file) {
+            tracing::error!("the document store holds another version than the one Casework named");
+            return Ok(ReviewTaskFileStatus::Unavailable);
+        }
+        Ok(task_file_status(view.version.status))
+    }
+
+    /// The whole file, after its length and digest are checked. Nothing is
+    /// returned when either differs.
+    pub(crate) async fn open(
+        &self,
+        file: &ReviewResultFile,
+    ) -> Result<OpenedFile, DocumentStoreError> {
+        let mebibytes = u32::try_from(file.length.div_ceil(MEBIBYTE))
+            .unwrap_or(DOWNLOAD_MEMORY_MEBIBYTES)
+            .clamp(1, DOWNLOAD_MEMORY_MEBIBYTES);
+        let memory = tokio::time::timeout(
+            DOWNLOAD_WAIT,
+            Arc::clone(&self.downloads).acquire_many_owned(mebibytes),
+        )
+        .await
+        .map_err(|_| {
+            tracing::warn!("too many files are being opened at once; the caller may try again");
+            DocumentStoreError::Unavailable
+        })?
+        .map_err(|_| DocumentStoreError::Unavailable)?;
+        let content = self
+            .client()
+            .download_content(
+                &self.token().await?,
+                &file.document_id.to_string(),
+                &file.version_id.to_string(),
+                &stored_digest(&file.digest)?,
+            )
+            .await
+            .map_err(|error| refused("open", &error))?
+            .value;
+        if content.bytes.len() as u64 != file.length {
+            tracing::error!("the document store returned a file of another length");
+            return Err(DocumentStoreError::Unavailable);
+        }
+        Ok(OpenedFile {
+            media_type: file.media_type.clone(),
+            bytes: content.bytes.into(),
+            memory,
+        })
+    }
+
+    /// Ask for a document's removal. Asking twice is one removal. The store
+    /// keeps the record of a removed document, so one it does not know is not
+    /// a removed one: Casework may be calling it under another account.
+    pub(crate) async fn erase(&self, document_id: Uuid) -> Result<(), DocumentStoreError> {
+        self.client()
+            .request_erasure(&self.token().await?, &document_id.to_string())
+            .await
+            .map_err(|error| refused("remove", &error))?;
+        Ok(())
+    }
+}
+
+/// A checked file on its way to one reader. Its share of the memory limit is
+/// returned when the last byte is handed over.
+#[derive(Debug)]
+pub struct OpenedFile {
+    pub media_type: String,
+    bytes: Bytes,
+    memory: OwnedSemaphorePermit,
+}
+
+impl OpenedFile {
+    #[must_use]
+    pub fn length(&self) -> usize {
+        self.bytes.len()
+    }
+
+    pub fn into_body(self) -> Body {
+        let Self { bytes, memory, .. } = self;
+        Body::from_stream(futures::stream::unfold(
+            (bytes, memory),
+            |(mut bytes, memory)| async move {
+                if bytes.is_empty() {
+                    return None;
+                }
+                let chunk = bytes.split_to(bytes.len().min(CHUNK_BYTES));
+                Some((Ok::<_, std::convert::Infallible>(chunk), (bytes, memory)))
+            },
+        ))
+    }
+}
+
+/// An incoming request body sent on as it arrives. The lock is never waited
+/// for; it only makes the body shareable, as the HTTP client requires.
+struct RelayedBody(Mutex<Body>);
+
+impl HttpBody for RelayedBody {
+    type Data = Bytes;
+    type Error = axum::Error;
+
+    fn poll_frame(
+        self: Pin<&mut Self>,
+        context: &mut Context<'_>,
+    ) -> Poll<Option<Result<http_body::Frame<Bytes>, axum::Error>>> {
+        let body = self
+            .get_mut()
+            .0
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Pin::new(body).poll_frame(context)
+    }
+}
+
+fn identifier(value: &str) -> Result<Uuid, DocumentStoreError> {
+    Uuid::parse_str(value).map_err(|_| DocumentStoreError::Unavailable)
+}
+
+fn stored_digest(digest: &ContentDigest) -> Result<Digest, DocumentStoreError> {
+    Digest::new(digest.as_str()).map_err(|_| DocumentStoreError::Unavailable)
+}
+
+fn names_version(version: &DocumentVersionView, file: &ReviewResultFile) -> bool {
+    version.id == file.version_id.to_string()
+        && version.expected_digest.as_str() == file.digest.as_str()
+        && version.media_type == file.media_type
+        && version.length == file.length
+}
+
+fn task_file_status(status: DocumentStatus) -> ReviewTaskFileStatus {
+    match status {
+        DocumentStatus::AwaitingContent => ReviewTaskFileStatus::AwaitingContent,
+        DocumentStatus::Pending => ReviewTaskFileStatus::Pending,
+        DocumentStatus::Ready => ReviewTaskFileStatus::Ready,
+        DocumentStatus::Rejected => ReviewTaskFileStatus::Rejected,
+        DocumentStatus::Suspended | DocumentStatus::ErasurePending | DocumentStatus::Erased => {
+            ReviewTaskFileStatus::Unavailable
+        }
+    }
+}
+
+/// What a refused call means to a person holding a file. Whatever only an
+/// operator can correct is logged by its code and answered as unavailable.
+fn refused(operation: &'static str, error: &DocumentsClientError) -> DocumentStoreError {
+    if let DocumentsClientError::Problem { code, .. } = error {
+        match code {
+            ProblemCode::DocumentContentTypeNotAllowed
+            | ProblemCode::DocumentTooLarge
+            | ProblemCode::RequestBodyTooLarge
+            | ProblemCode::UploadContentTypeMismatch
+            | ProblemCode::UploadDigestMismatch
+            | ProblemCode::UploadLengthMismatch => return DocumentStoreError::NotAccepted,
+            ProblemCode::ResourceNotFound
+            | ProblemCode::IdempotencyExpired
+            | ProblemCode::UploadExpired => {
+                tracing::warn!(
+                    operation,
+                    code = code.code(),
+                    "the document store no longer has it"
+                );
+                return DocumentStoreError::Gone;
+            }
+            ProblemCode::DocumentVersionNotReleasable => return DocumentStoreError::NotReleased,
+            _ => {}
+        }
+    }
+    if let DocumentsClientError::Protocol {
+        failure: DocumentsProtocolFailure::ContentDigest,
+        ..
+    } = error
+    {
+        tracing::error!(
+            "the document store returned bytes that do not match the file's digest; \
+             nothing was released"
+        );
+    } else {
+        tracing::warn!(operation, error = %error, "a document store call did not succeed");
+    }
+    DocumentStoreError::Unavailable
+}

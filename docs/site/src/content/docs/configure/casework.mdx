@@ -149,6 +149,59 @@ submissions with `review.policy-mismatch` once the digest changes.
     crates/registry-casework/tests/review_http.rs,
     an_answer_with_an_impossible_date_is_refused_and_can_be_corrected_over_http. */}
 
+### Return a file with the result
+
+An answer can carry one file, such as a laboratory report. Mark the property that holds it with
+`x-registry-file` and state what you accept:
+
+```yaml
+        report:
+          title: Report
+          x-registry-file:
+            mediaTypes: [application/pdf]
+            maximumBytes: 10485760
+```
+
+The property sits directly under `resultSchema.properties`. A policy accepts one file, up to 64 MiB,
+and only when its `purpose` is `answer`. The bytes stay in Document Store, and the result names one
+exact version with `documentId`, `versionId`, `digest`, `mediaType` and `length`.
+
+This needs a second service and a content verifier that Registry Stack does not ship. Read
+[Connect a Document Store](../../operate/casework/#connect-a-document-store) before you choose it.
+`caseworkctl check --runtime-config` refuses such a policy when the runtime file has no
+`documentStore`. Policies without a file need neither.
+
+A staff application makes these calls with the reviewer's own Casework token:
+
+1. Claim the task.
+2. Send the file with `PUT /v1/review-tasks/{taskId}/file`. State `Content-Type`, `Content-Length`
+   and `Registry-Content-Digest: sha256:<hex>`. After a lost reply, send the same file again. Another
+   file replaces the first.
+3. Read `GET /v1/review-tasks/{taskId}/file` until `status` is `ready`. On `rejected`, ask for another
+   file.
+4. If the person wants to look at it, open `GET /v1/review-tasks/{taskId}/file/content`. `DELETE` on
+   the `file` path removes it.
+5. Send the decision with the `file` object from step 3 as the value of the marked property.
+
+The producer reads the result, then opens `GET /v1/review-requests/{requestId}/result/file`. Only the
+person who holds the task and the producer can open the file. Everyone else gets the answer for a file
+that does not exist.
+
+The file belongs to the case. If another person takes over the task, they can open the file, replace it
+or settle with it. History shows who attached it and who decided.
+
+The [laboratory report example](https://github.com/registrystack/registry-stack/tree/main/products/casework/examples/laboratory-report)
+has the policy, the runtime file and the Document Store project.
+
+{/* Evidence: crates/registry-casework-core/src/review_file.rs, result_file_rule, MAXIMUM_RESULT_FILE_BYTES;
+    crates/registry-casework/src/http/files.rs; crates/registry-casework/src/review/files.rs, readable_file;
+    crates/registry-casework/src/config.rs, missing_document_store;
+    crates/registry-casework/tests/review_files_postgres.rs,
+    the_requester_opens_the_exact_report_the_laboratory_attached_and_nobody_else_does,
+    only_the_current_holder_reads_changes_or_settles_with_the_file,
+    a_lost_reply_or_an_outage_leaves_a_case_the_person_continues;
+    products/casework/scripts/report-file-journey.py. */}
+
 ## Give the stage a deadline
 
 A stage [clock](../../reference/glossary/#clock) counts working days on a

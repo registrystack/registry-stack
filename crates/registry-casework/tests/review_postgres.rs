@@ -1141,6 +1141,7 @@ async fn configured_completion_worker_retries_a_development_response() {
                 package_digest: package.digest(),
                 project: package.project(),
                 providers: &[],
+                document_store: false,
             },
             &registry_casework::ApplyRequest::default(),
         )
@@ -3183,6 +3184,7 @@ async fn activation_plan_refuses_a_package_that_drops_the_producer_of_an_in_flig
         package_digest: &digest,
         project: &renamed,
         providers: &[],
+        document_store: false,
     };
 
     let plan = fixture

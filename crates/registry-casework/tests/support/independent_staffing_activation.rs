@@ -165,6 +165,7 @@ async fn activation_plan(
             package_digest: &format!("sha256:{}", "a".repeat(64)),
             project: &project,
             providers: &providers,
+            document_store: false,
         })
         .await
         .unwrap()
@@ -183,6 +184,7 @@ async fn assert_activation_refused(
         package_digest: &format!("sha256:{}", "a".repeat(64)),
         project: &project,
         providers: &providers,
+        document_store: false,
     };
     let plan = f.store.plan_activation(&candidate).await.unwrap();
     assert!(

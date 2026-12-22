@@ -25,8 +25,8 @@ pub(crate) fn refusal_recorder() -> Arc<RefusalRecorder> {
 /// part leaves out only its own series.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Readings {
-    /// The open requests, open tasks and due tasks.
-    review: Option<[i64; 3]>,
+    /// The open requests, open tasks, due tasks and waiting file deletions.
+    review: Option<[i64; 4]>,
     completions: Option<CompletionBacklog>,
 }
 
@@ -144,17 +144,17 @@ impl MetricsState {
     }
 }
 
-/// The open requests, open tasks and due tasks, read in one read-only
+/// The open requests, open tasks, due tasks and waiting file deletions, read in one read-only
 /// transaction bounded by the scrape deadline.
 async fn read_review_counts(
     store: &PostgresStore,
     deadline: ScrapeDeadline,
-) -> Result<[i64; 3], String> {
+) -> Result<[i64; 4], String> {
     let mut client = store.sample_client().await?;
     let transaction = begin_sample(&mut client, deadline).await?;
     let row = transaction
         .query_one(
-            "SELECT (SELECT count(*) FROM casework_review_requests WHERE lifecycle='reviewing'),(SELECT count(*) FROM casework_review_tasks WHERE state IN('open','claimed')),(SELECT count(*) FROM casework_review_tasks WHERE state IN('open','claimed') AND deadline_at<=now())",
+            "SELECT (SELECT count(*) FROM casework_review_requests WHERE lifecycle='reviewing'),(SELECT count(*) FROM casework_review_tasks WHERE state IN('open','claimed')),(SELECT count(*) FROM casework_review_tasks WHERE state IN('open','claimed') AND deadline_at<=now()),(SELECT count(*) FROM casework_review_file_erasures)",
             &[],
         )
         .await
@@ -163,7 +163,7 @@ async fn read_review_counts(
         .commit()
         .await
         .map_err(|error| database_error_class(&error))?;
-    Ok([row.get(0), row.get(1), row.get(2)])
+    Ok([row.get(0), row.get(1), row.get(2), row.get(3)])
 }
 
 /// The error class of a driver error: never its text, which can carry query
@@ -250,6 +250,7 @@ fn render(readings: Readings, failures: &SampleFailures, refusals: &RefusalRecor
             "casework_open_review_requests",
             "casework_open_review_tasks",
             "casework_due_review_tasks",
+            "casework_pending_file_deletions",
         ]
         .into_iter()
         .zip(review)
@@ -349,7 +350,8 @@ mod tests {
     const REVIEW: &str = "# TYPE casework_database_up gauge\ncasework_database_up 1\n\
              # TYPE casework_open_review_requests gauge\ncasework_open_review_requests 4\n\
              # TYPE casework_open_review_tasks gauge\ncasework_open_review_tasks 9\n\
-             # TYPE casework_due_review_tasks gauge\ncasework_due_review_tasks 2\n";
+             # TYPE casework_due_review_tasks gauge\ncasework_due_review_tasks 2\n\
+             # TYPE casework_pending_file_deletions gauge\ncasework_pending_file_deletions 5\n";
     const COMPLETIONS: &str = "# HELP casework_completion_deliveries Review completion deliveries not yet delivered, by state, sampled at scrape.\n\
              # TYPE casework_completion_deliveries gauge\n\
              casework_completion_deliveries{state=\"pending\"} 1\n\
@@ -367,7 +369,7 @@ mod tests {
     #[test]
     fn the_scrape_is_byte_stable() {
         let readings = Readings {
-            review: Some([4, 9, 2]),
+            review: Some([4, 9, 2, 5]),
             completions: Some(backlog()),
         };
         let refusals = refusal_series(None);
@@ -406,7 +408,7 @@ mod tests {
     #[test]
     fn a_failed_backlog_leaves_out_only_the_completion_series() {
         let readings = Readings {
-            review: Some([4, 9, 2]),
+            review: Some([4, 9, 2, 5]),
             completions: None,
         };
         let failures = SampleFailures::default();
@@ -476,7 +478,7 @@ mod tests {
         let deadline = ScrapeDeadline::from(std::time::Instant::now());
         let review = failures
             .sample(SampleKind::Review, deadline, async {
-                Ok::<_, String>([4, 9, 2])
+                Ok::<_, String>([4, 9, 2, 5])
             })
             .await;
         let completions = failures
@@ -484,7 +486,7 @@ mod tests {
                 Err::<CompletionBacklog, _>("the statement timed out".to_owned())
             })
             .await;
-        assert_eq!(review, Some([4, 9, 2]));
+        assert_eq!(review, Some([4, 9, 2, 5]));
         assert_eq!(completions, None);
         assert_eq!(failures.count(SampleKind::Review), 0);
         assert_eq!(failures.count(SampleKind::CompletionBacklog), 1);
@@ -500,7 +502,7 @@ mod tests {
             .sample(
                 SampleKind::Review,
                 deadline,
-                std::future::pending::<Result<[i64; 3], String>>(),
+                std::future::pending::<Result<[i64; 4], String>>(),
             )
             .await;
         let completions = failures

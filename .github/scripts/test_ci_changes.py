@@ -2727,6 +2727,9 @@ class CiChangesTest(unittest.TestCase):
             ("crates/registry-bregctl/src/examples.rs", ("breg_contracts", "casework_postgres")),
             ("products/casework/scripts/test-backup-restore.sh", ("casework_postgres",)),
             ("crates/registry-casework/src/activation.rs", ("casework_postgres",)),
+            ("products/casework/scripts/report-file-journey.py", ("casework_postgres",)),
+            ("crates/registry-documents/src/service.rs", ("casework_postgres",)),
+            ("crates/registry-documentsctl/src/lib.rs", ("casework_postgres",)),
         ):
             outputs = classify(self.workspace, (path,))
             for output in outputs_required:
@@ -3497,6 +3500,7 @@ class CiChangesTest(unittest.TestCase):
             "review_migration_postgres",
             "review_directory_postgres",
             "review_postgres",
+            "review_files_postgres",
             "review_http",
             "review_payment_fixture_postgres",
             "breg_review_journey",

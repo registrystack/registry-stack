@@ -1,5 +1,6 @@
 mod ask_clocks;
 mod asks;
+pub(crate) mod files;
 mod inbox;
 mod maintenance;
 pub(crate) mod operator;
@@ -9,6 +10,7 @@ use asks::close_open_asks;
 use chrono::{DateTime, TimeDelta, Utc};
 use deadpool_postgres::GenericClient;
 use deadpool_postgres::Transaction;
+pub use files::NewReviewFile;
 use registry_casework_core::*;
 use registry_platform_authcommon::FailedCheck;
 use serde::{Deserialize, Serialize};
@@ -185,6 +187,16 @@ pub enum ReviewRuntimeError {
     ReviewAskProducerUnsupported,
     #[error("the task is not at the active stage of a request under review")]
     ReviewAskTaskInactive,
+    #[error("the result names a file that is not the one on this task")]
+    FileNotAttached,
+    #[error("the document store does not release the file")]
+    FileNotReady,
+    #[error("the review policy or the document store does not accept the file")]
+    FileNotAccepted,
+    #[error("the document store is unavailable")]
+    FileStoreUnavailable,
+    #[error("this deployment connects no document store")]
+    FileStoreNotConfigured,
     #[error("the review task must be held by the caller")]
     TaskNotHeld,
     #[error("the caller initiated this review and its stage excludes them")]
@@ -1715,11 +1727,15 @@ impl CaseworkService {
             .map_err(ReviewRuntimeError::Validation)?;
         self.preflight_review_source(actor, task_id, false, source_profile_id, token)
             .await?;
+        let file = self
+            .check_named_file(actor, task_id, &request.decision)
+            .await?;
         self.store
             .decide_review_task(
                 actor,
                 task_id,
                 request.decision,
+                file,
                 expected_revision,
                 idempotency_key,
             )
@@ -5234,6 +5250,7 @@ impl PostgresStore {
         actor: &ActorContext,
         task_id: Uuid,
         decision_kind: DecisionKind,
+        file: files::NamedFile,
         expected_revision: i64,
         idempotency_key: &str,
     ) -> Result<ReviewTransition, ReviewRuntimeError> {
@@ -5366,6 +5383,7 @@ impl PostgresStore {
                 .map_err(map_review_decision_error)?;
         let (decision_name, outcome, result, reason, public_reason) =
             decision_columns(&decision.decision);
+        files::ensure_named_file(&transaction, &record, task_id, result.as_ref(), file).await?;
         let decision_id = Uuid::new_v4();
         transaction
             .execute(
@@ -6020,6 +6038,7 @@ async fn settle_review(
         ));
     let retained_until = available_until;
     let status_name = result_status_name(status);
+    files::release_unnamed_files(transaction, record, result.as_ref()).await?;
     transaction
         .execute(
             "UPDATE casework_review_accountability

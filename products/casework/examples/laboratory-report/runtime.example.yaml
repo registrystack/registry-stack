@@ -1,0 +1,41 @@
+apiVersion: id.registrystack.org/formats/casework/runtime/v1
+kind: CaseworkRuntimeConfig
+identity:
+  databaseId: casework-laboratory-report
+package:
+  root: /srv/registry-casework/package
+listener:
+  bind: 127.0.0.1:8100
+  tlsTermination: loopback-plaintext
+  networkExposure: private-address
+secretProviders:
+  file:
+    root: /run/secrets/registry-casework
+database:
+  runtimeUrlRef: secret:file/runtime-database-url
+  migrationUrlRef: secret:file/migration-database-url
+authentication:
+  oidc:
+    issuers:
+      main:
+        issuer: https://identity.laboratory.example.test
+        audience: urn:example:casework
+        allowedClients: [casework-client, certification-office]
+audit:
+  path: /var/lib/registry-casework/audit.ndjson
+  hashKeyRef: secret:file/casework-audit-key
+# The Document Store that keeps the reports. A policy with an x-registry-file
+# marker needs this block; every other policy runs without it.
+documentStore:
+  baseUrl: https://documents.laboratory.example.test
+  # The policy in document-store/documents.yaml.
+  policyId: case-files
+  # The subject of Casework's own service account, as the issuer names it.
+  # Casework sends no file to a store that names another custodian.
+  custodianSubject: laboratory-casework
+  tokenEndpoint: https://identity.laboratory.example.test/oauth2/token
+  clientAssertionAudience: https://identity.laboratory.example.test
+  resource: urn:example:documents
+  scopes: [documents:custody]
+  clientIdRef: secret:file/document-store-client-id
+  clientAssertionKeyRef: secret:file/document-store-client-key

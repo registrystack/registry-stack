@@ -784,8 +784,26 @@ pub async fn serve_from_path_until(
                 .next()
                 .expect("completion target refusal")
         })?;
+    let document_store = config
+        .document_store
+        .as_ref()
+        .map(|binding| crate::DocumentStore::from_config(binding, &secrets, declared.posture))
+        .transpose()
+        .map_err(|member| crate::RuntimeConfigError::InvalidDocumentStore {
+            member,
+            reason: "the value it names could not be read or used".to_owned(),
+        })
+        .map_err(configuration_refusal)?;
+    if let Some(missing) = config.missing_document_store(project) {
+        tracing::error!(
+            reason = %missing,
+            "cases that need a file cannot be settled with one, and files cannot be opened, until \
+             documentStore is configured; every other case is served"
+        );
+    }
     let service = CaseworkService::new(store.clone(), project.clone(), providers)?
         .with_task_authority(task_authority)
+        .with_document_store(document_store)
         .with_completion_destinations(targets.keys().cloned());
     let completion_worker = review_completion_worker(store.clone(), targets).await?;
 
@@ -819,6 +837,12 @@ pub async fn serve_from_path_until(
                 .await
             {
                 tracing::warn!(error = %error, "Casework review clock pass did not complete");
+            }
+            if stop.requested() {
+                return;
+            }
+            if let Err(error) = worker_service.erase_released_review_files().await {
+                tracing::warn!(error = %error, "Casework file deletion pass did not complete");
             }
             retention_ticks = (retention_ticks + 1) % 30;
             if retention_ticks == 0 {

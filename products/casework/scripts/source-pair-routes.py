@@ -47,6 +47,9 @@ def json_body(operation: dict) -> bool:
     if body is None:
         return False
     content = set(body.get("content", {}))
+    # The one body that is a file and not a document.
+    if operation["operationId"] == "attachReviewTaskFile" and content == {"*/*"}:
+        return False
     if content != {"application/json"}:
         raise ValueError(
             f"{operation['operationId']}: a source-pair body must be application/json only, "

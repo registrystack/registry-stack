@@ -18,7 +18,7 @@ use uuid::Uuid;
 /// Every schema version, in the order it is applied. The baseline is
 /// version [`BASELINE_SCHEMA_VERSION`], above every version an earlier
 /// release applied; each later migration takes the next number.
-pub(crate) const MIGRATIONS: [(i64, &str); 6] = [
+pub(crate) const MIGRATIONS: [(i64, &str); 7] = [
     (200, include_str!("../migrations/0200_reviews.sql")),
     (
         201,
@@ -37,6 +37,7 @@ pub(crate) const MIGRATIONS: [(i64, &str); 6] = [
         205,
         include_str!("../migrations/0205_review_carried_approvals.sql"),
     ),
+    (206, include_str!("../migrations/0206_review_files.sql")),
 ];
 /// The baseline schema version. A ledger holding any version below it was
 /// left by an earlier pre-1.0 release, which this release refuses by name:
@@ -1007,12 +1008,12 @@ mod schema_version_tests {
             }
         }
         assert!(refuse_unsupported_schema(&[]).is_ok());
-        assert!(refuse_unsupported_schema(&[200, 201, 202, 203, 204, 205]).is_ok());
+        assert!(refuse_unsupported_schema(&[200, 201, 202, 203, 204, 205, 206]).is_ok());
         assert!(matches!(
-            refuse_unsupported_schema(&[200, 201, 202, 203, 204, 205, 206]),
+            refuse_unsupported_schema(&[200, 201, 202, 203, 204, 205, 206, 207]),
             Err(StoreError::SchemaNewer {
-                found: 206,
-                supported: 205
+                found: 207,
+                supported: 206
             })
         ));
     }

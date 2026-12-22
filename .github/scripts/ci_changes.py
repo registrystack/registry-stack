@@ -2181,11 +2181,13 @@ def classify(
         # The Casework task approval journey drives the stock issuer through
         # Evidence, BReg, and the Scheduling authorization probe, so it runs on
         # every input of the BReg product gate and of the Scheduling runtime.
+        # The report file journey drives the Document Store programs.
         "casework_postgres": (integration or "registry-platform-activation" in affected)
         and (
             bool(affected & CASEWORK_PACKAGES)
             or breg_contracts
             or "registry-scheduling" in affected
+            or bool(affected & {"registry-documents", "registry-documentsctl"})
         ),
         "scheduling_postgres": (
             integration or "registry-platform-activation" in affected

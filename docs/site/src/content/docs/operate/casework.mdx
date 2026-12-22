@@ -146,6 +146,50 @@ If `caseworkctl provider add` reports `casework.provider-add.human-principal-cla
     crates/registry-caseworkctl/src/provider_add.rs, human-principal-claim-ambiguous,
     trustedInitiatorPrincipalClaim, ambiguous_human_claim_refuses_before_writing_a_project. */}
 
+### Connect a Document Store
+
+You need this only when a policy [returns a file with the result](../../configure/casework/#return-a-file-with-the-result).
+It adds real work for your office:
+
+- [Document Store](../documents/), which is Beta, with its own PostgreSQL, S3-compatible storage, secrets, audit and backups.
+- A content verifier, required in production. Registry Stack does not ship one. A verifier you already run for BReg attachments works here if it accepts the same file types.
+- An OAuth client for Casework. Document Store records that service account as the custodian of every file.
+
+```yaml
+documentStore:
+  baseUrl: https://documents.example.test
+  policyId: case-files
+  custodianSubject: casework-service
+  tokenEndpoint: https://identity.example.test/oauth2/token
+  clientAssertionAudience: https://identity.example.test
+  resource: urn:example:documents
+  scopes: [documents:custody]
+  clientIdRef: secret:file/document-store-client-id
+  clientAssertionKeyRef: secret:file/document-store-client-key
+```
+
+Start from the [Document Store project](https://github.com/registrystack/registry-stack/tree/main/products/casework/examples/laboratory-report/document-store)
+in the laboratory report example. Its policy must accept at least the file types and sizes your review policies accept.
+It must also name a person profile. Give that profile's client to no application, because a report has no person recorded.
+
+Casework relays every upload and opening, so no person needs a Document Store login and none receives a grant.
+If Document Store names another custodian, Casework sends no bytes.
+A proxy in front of Casework must allow bodies as large as your files and pass `Registry-Content-Digest` through.
+The gateway of `rstack dev` does neither, so call Casework directly when you try uploads in development.
+
+Casework starts without Document Store, and starts while it is down. Other cases are served.
+A case that needs the file answers `503` with `review.file-store-not-configured` or `review.file-store-unavailable` and keeps its draft and its file.
+`caseworkctl plan` and `apply` refuse a runtime file without `documentStore` while cases or deletions still need it, and state how many.
+
+{/* Evidence: crates/registry-casework/src/document_store.rs, DocumentStoreConfig, reserve;
+    crates/registry-casework/src/activation.rs, documentStore;
+    clients/typescript/preview/gateway.mjs, proxy;
+    crates/registry-casework/tests/review_files_postgres.rs,
+    casework_sends_no_byte_to_a_store_that_names_another_custodian,
+    a_start_without_the_store_serves_every_case_that_needs_no_file,
+    plan_and_apply_refuse_to_drop_the_store_while_a_case_needs_it;
+    products/casework/examples/laboratory-report/{runtime.example.yaml,document-store/documents.yaml}. */}
+
 ## Provision PostgreSQL
 
 Database URLs follow `database.transport`: `verified-tls` (default) accepts omitted/`require`/`verify-full` with optional `database.caBundleRef` and refuses `verify-ca`, while `loopback-plaintext` accepts omitted/`disable` on loopback hosts only and refuses `require`/`verify-full`.
@@ -275,6 +319,7 @@ metricsListener:
 | `casework_due_review_tasks` | gauge | none |
 | `casework_completion_deliveries` | gauge | `state`: `pending`, `retrying`, `leased`, `unknown`, `dead-lettered`, `expired` |
 | `casework_completion_oldest_undelivered_age_seconds` | gauge | none |
+| `casework_pending_file_deletions` | gauge | none |
 | `casework_metrics_sample_failures_total` | counter | `sample`: `review`, `completion-backlog` |
 | `casework_request_refusals_total` | counter | `check`: failed check, every value published at zero |
 
@@ -382,6 +427,9 @@ If startup reports stranded pinned reviews after apply, plan and reapply the pre
 | `review.policy-mismatch` on admission | Reconcile the producer's policy pin with the deployed policy |
 | Current-source task concealed or unavailable | Read the `request refused` log line for the call. `failed_check=source-authority` means the source refused or hid the subject for that reviewer: check the reviewer's source profile and the source's own access rules. `failed_check=visibility` means Casework hid it: check the task's queue, holding, and the reviewer's role. The caller gets the same answer in both cases. Never use the status credential for human display |
 | `review.query-too-broad` | Narrow queue or subject, lower page limit, review `inbox` budgets, or split a caseload move |
+| `review.file-store-unavailable` or `review.file-store-not-configured` | Check Document Store, its token endpoint and `documentStore`. The case and its file are unchanged, so the reviewer can try again |
+| `review.file-not-ready` when opening a result's file | The result still names it. After you replace the content verifier, Document Store checks every version again, so wait for that to finish. Otherwise [replay the stuck verification](../documents/#recover-stuck-work) |
+| `casework_pending_file_deletions` stays above zero | Read the Casework log for file deletions that were not accepted. See [Files of a result](../casework-retention/#files-of-a-result) |
 | `precondition.failed` | Re-read the task or directory and take a fresh preview where required |
 | `service.unavailable` and `/ready` returns `503` | Repair database or audit path, space, or permissions, restart, and retry interrupted writes with the original key |
 

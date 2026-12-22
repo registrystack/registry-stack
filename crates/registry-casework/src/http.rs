@@ -20,8 +20,8 @@ use registry_platform_authcommon::{
 };
 use registry_platform_httpsec::refusal_detail::name_failed_check;
 use registry_platform_httpsec::{
-    normalize_framework_rejection, request_body_limit_default, security_headers, CspBuilder,
-    FrameworkRejection, ProblemBody, TraceContext,
+    normalize_framework_rejection, request_body_limit, security_headers, CspBuilder,
+    FrameworkRejection, ProblemBody, TraceContext, DEFAULT_REQUEST_BODY_LIMIT_BYTES,
 };
 use registry_platform_httputil::probe::{HEALTH_BODY, HEALTH_PATH, READY_PATH};
 use registry_platform_oidc::call_context::{
@@ -214,6 +214,7 @@ impl HttpContract {
     }
 }
 
+mod files;
 pub(crate) mod source_credentials;
 use source_credentials::RequestState;
 
@@ -247,6 +248,10 @@ pub fn router_with_recorder(state: HttpState, recorder: Arc<RefusalRecorder>) ->
         .route(
             "/v1/review-requests/{request_id}/result",
             get(get_review_result),
+        )
+        .route(
+            "/v1/review-requests/{request_id}/result/file",
+            get(files::open_review_result_file),
         )
         .route(
             "/v1/review-requests/{request_id}/cancel",
@@ -401,8 +406,9 @@ pub fn router_with_recorder(state: HttpState, recorder: Arc<RefusalRecorder>) ->
             review,
             HttpContract::Review,
             Some(state.clone()),
-            recorder,
+            Arc::clone(&recorder),
         ))
+        .merge(files::upload_edge(state.clone(), recorder))
         .with_state(state)
 }
 
@@ -439,6 +445,25 @@ fn contract_edge<S>(
 where
     S: Clone + Send + Sync + 'static,
 {
+    bounded_contract_edge(
+        router,
+        contract,
+        source_state,
+        recorder,
+        DEFAULT_REQUEST_BODY_LIMIT_BYTES,
+    )
+}
+
+fn bounded_contract_edge<S>(
+    router: Router<S>,
+    contract: HttpContract,
+    source_state: Option<HttpState>,
+    recorder: Arc<RefusalRecorder>,
+    body_limit_bytes: usize,
+) -> Router<S>
+where
+    S: Clone + Send + Sync + 'static,
+{
     let posture = source_state
         .as_ref()
         .map_or(registry_platform_config::Posture::Production, |state| {
@@ -461,7 +486,7 @@ where
     router
         .layer(middleware::from_fn_with_state(recorder, record_refusals))
         .layer(name_failed_check(posture))
-        .layer(request_body_limit_default())
+        .layer(request_body_limit(body_limit_bytes))
         .layer(middleware::from_fn(move |request, next| {
             http_boundary(contract, request, next)
         }))
@@ -2331,6 +2356,11 @@ pub enum HttpError {
     ReviewResultExpired,
     ReviewSubmissionConflict,
     ReviewTaskNotHeld,
+    ReviewFileNotAttached,
+    ReviewFileNotReady,
+    ReviewFileNotAccepted,
+    ReviewFileStoreUnavailable,
+    ReviewFileStoreNotConfigured,
     ReviewPolicyMismatch,
     ReviewQueryTooBroad,
     CursorInvalid,
@@ -2408,6 +2438,11 @@ impl From<ReviewRuntimeError> for HttpError {
             ReviewRuntimeError::SubmissionConflict => Self::ReviewSubmissionConflict,
             ReviewRuntimeError::ResultExpired => Self::ReviewResultExpired,
             ReviewRuntimeError::TaskNotHeld => Self::ReviewTaskNotHeld,
+            ReviewRuntimeError::FileNotAttached => Self::ReviewFileNotAttached,
+            ReviewRuntimeError::FileNotReady => Self::ReviewFileNotReady,
+            ReviewRuntimeError::FileNotAccepted => Self::ReviewFileNotAccepted,
+            ReviewRuntimeError::FileStoreUnavailable => Self::ReviewFileStoreUnavailable,
+            ReviewRuntimeError::FileStoreNotConfigured => Self::ReviewFileStoreNotConfigured,
             ReviewRuntimeError::ReviewAskAlreadyOpen => Self::ReviewAskAlreadyOpen,
             ReviewRuntimeError::ReviewAskAnswerRequired => Self::ReviewAskAnswerRequired,
             ReviewRuntimeError::ReviewAskLimitReached => Self::ReviewAskLimitReached,
@@ -2537,6 +2572,11 @@ impl HttpError {
             | Self::ReviewResultExpired
             | Self::ReviewSubmissionConflict
             | Self::ReviewTaskNotHeld
+            | Self::ReviewFileNotAttached
+            | Self::ReviewFileNotReady
+            | Self::ReviewFileNotAccepted
+            | Self::ReviewFileStoreUnavailable
+            | Self::ReviewFileStoreNotConfigured
             | Self::ReviewPolicyMismatch
             | Self::ReviewQueryTooBroad
             | Self::CursorInvalid
@@ -2626,6 +2666,11 @@ impl HttpError {
             Self::ReviewResultExpired => ProblemCode::ReviewResultExpired,
             Self::ReviewSubmissionConflict => ProblemCode::ReviewSubmissionConflict,
             Self::ReviewTaskNotHeld => ProblemCode::ReviewTaskNotHeld,
+            Self::ReviewFileNotAttached => ProblemCode::ReviewFileNotAttached,
+            Self::ReviewFileNotReady => ProblemCode::ReviewFileNotReady,
+            Self::ReviewFileNotAccepted => ProblemCode::ReviewFileNotAccepted,
+            Self::ReviewFileStoreUnavailable => ProblemCode::ReviewFileStoreUnavailable,
+            Self::ReviewFileStoreNotConfigured => ProblemCode::ReviewFileStoreNotConfigured,
             Self::ReviewPolicyMismatch => ProblemCode::ReviewPolicyMismatch,
             Self::ReviewQueryTooBroad => ProblemCode::ReviewQueryTooBroad,
             Self::CursorInvalid => ProblemCode::CursorInvalid,

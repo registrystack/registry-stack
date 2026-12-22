@@ -38,6 +38,7 @@ clap.workspace = true
 deadpool-postgres.workspace = true
 futures.workspace = true
 http.workspace = true
+http-body.workspace = true
 jsonwebtoken.workspace = true
 registry-casework-core.workspace = true
 registry-casework-breg.workspace = true
@@ -56,6 +57,7 @@ registry-platform-metrics.workspace = true
 registry-platform-yaml.workspace = true
 reqwest.workspace = true
 registry-breg = { workspace = true, optional = true }
+registry-documents-client.workspace = true
 rustls.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -102,6 +104,11 @@ required-features = ["postgres-test"]
 [[test]]
 name = "review_postgres"
 path = "tests/review_postgres.rs"
+required-features = ["postgres-test"]
+
+[[test]]
+name = "review_files_postgres"
+path = "tests/review_files_postgres.rs"
 required-features = ["postgres-test"]
 
 [[test]]

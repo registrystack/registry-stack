@@ -21,6 +21,8 @@ offer asks with and without an answer deadline, and how a stage can require an
 answer before approval.
 The [laboratory results example](examples/laboratory-results/README.md) returns
 findings, a measurement and a date with an answer.
+The [laboratory report example](examples/laboratory-report/README.md) also
+returns the report file, which needs a Document Store.
 
 ## Start a development run
 

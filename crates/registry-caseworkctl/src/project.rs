@@ -1139,6 +1139,7 @@ impl ActivationInputs {
             package_digest: self.package.digest(),
             project: self.package.project(),
             providers,
+            document_store: self.config.document_store.is_some(),
         }
     }
 }

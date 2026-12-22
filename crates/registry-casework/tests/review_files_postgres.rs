@@ -1,0 +1,1160 @@
+// SPDX-License-Identifier: Apache-2.0
+//! The file a review result names, over the real router, real tokens and real
+//! PostgreSQL: who may attach, settle with and open it, what every failure
+//! leaves behind, and when it is removed. The case is the maintained
+//! `laboratory-report` example.
+#![cfg(feature = "postgres-test")]
+
+#[path = "support/document_store.rs"]
+mod document_store;
+
+use std::sync::{Arc, Mutex};
+
+use axum::body::{to_bytes, Body};
+use axum::http::{Request, StatusCode};
+use document_store::{digest, FakeDocuments};
+use registry_casework::{
+    router, ActivationCandidate, ActivationError, ApplyRequest, AuditCapture, CaseworkAudit,
+    CaseworkAuthenticator, CaseworkIssuerVerifier, CaseworkService, DatabaseConfig, HttpState,
+    PostgresStore,
+};
+use registry_casework_core::CaseworkProject;
+use registry_platform_config::{
+    DatabaseTransport, DeclaredPosture, Gated, Posture, PostureReport, PostureSource,
+    SecretProvider, SecretResolver,
+};
+use registry_platform_httputil::FetchUrlPolicy;
+use registry_platform_oidc::{DeclaredKinds, JwksFetcher, JwksFetcherConfig};
+use registry_platform_testing::{oidc_verifier_config, MockIdp};
+use serde_json::{json, Value};
+use tokio_postgres::NoTls;
+use tower::ServiceExt as _;
+use tracing::instrument::WithSubscriber as _;
+use uuid::Uuid;
+
+const AUDIENCE: &str = "urn:test:casework-files";
+const PROJECT: &str =
+    include_str!("../../../products/casework/examples/laboratory-report/casework.yaml");
+const REPORT: &[u8] = b"%PDF-1.7 synthetic seed test report";
+const OTHER_REPORT: &[u8] = b"%PDF-1.7 another synthetic report";
+
+#[derive(Clone, Default)]
+struct Logs(Arc<Mutex<Vec<u8>>>);
+impl std::io::Write for Logs {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+impl Logs {
+    fn text(&self) -> String {
+        String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
+    }
+}
+
+/// The example, with a second requester that is trusted for the same policy.
+fn project(issuer: &str) -> CaseworkProject {
+    let example = CaseworkProject::from_slice(PROJECT.as_bytes()).expect("the example parses");
+    let mut value = serde_json::to_value(&example).unwrap();
+    value["trustedProducers"]["requester"]["issuer"] = json!(issuer);
+    let mut other = value["trustedProducers"]["requester"].clone();
+    other["subject"] = json!("other-requester");
+    value["trustedProducers"]["other-requester"] = other;
+    let project = CaseworkProject::from_slice(&serde_json::to_vec(&value).unwrap()).unwrap();
+    project.check().expect("the example is valid");
+    project
+}
+
+struct Answer {
+    status: StatusCode,
+    headers: axum::http::HeaderMap,
+    body: Vec<u8>,
+}
+impl Answer {
+    fn json(&self) -> Value {
+        serde_json::from_slice(&self.body)
+            .unwrap_or_else(|_| panic!("a JSON body: {}", String::from_utf8_lossy(&self.body)))
+    }
+    #[track_caller]
+    fn ok(self) -> Self {
+        assert!(
+            self.status.is_success(),
+            "{}: {}",
+            self.status,
+            String::from_utf8_lossy(&self.body)
+        );
+        self
+    }
+    #[track_caller]
+    fn refused(&self, status: u16, code: &str) {
+        let problem = self.json();
+        assert_eq!(
+            (self.status.as_u16(), problem["code"].as_str()),
+            (status, Some(code)),
+            "{problem}"
+        );
+    }
+}
+
+struct Fixture {
+    idp: MockIdp,
+    app: axum::Router,
+    service: CaseworkService,
+    store: PostgresStore,
+    project: CaseworkProject,
+    documents: FakeDocuments,
+    audit: AuditCapture,
+    db: tokio_postgres::Client,
+}
+
+impl Fixture {
+    async fn new() -> Self {
+        let base = std::env::var("CASEWORK_REVIEW_TEST_DATABASE_URL")
+            .expect("CASEWORK_REVIEW_TEST_DATABASE_URL names a disposable database");
+        let schema = format!("review_files_{}", Uuid::new_v4().simple());
+        let (admin, connection) = tokio_postgres::connect(&base, NoTls).await.unwrap();
+        tokio::spawn(async move { connection.await.unwrap() });
+        admin
+            .batch_execute(&format!("CREATE SCHEMA {schema}"))
+            .await
+            .unwrap();
+        let separator = if base.contains('?') { '&' } else { '?' };
+        let scoped = format!("{base}{separator}options=-csearch_path%3D{schema}");
+        let variable = format!("CASEWORK_FILES_{}", Uuid::new_v4().simple()).to_uppercase();
+        std::env::set_var(&variable, &scoped);
+        let secrets = SecretResolver::new([SecretProvider::Environment], "/private/tmp").unwrap();
+        let config = DatabaseConfig {
+            runtime_url_ref: format!("secret:env/{variable}"),
+            migration_url_ref: format!("secret:env/{variable}"),
+            ca_bundle_ref: None,
+            transport: Some(Gated::everywhere(DatabaseTransport::LoopbackPlaintext).unwrap()),
+        };
+        let (audit, capture) = CaseworkAudit::capture();
+        PostgresStore::connect_migration(&config, &secrets, None)
+            .unwrap()
+            .with_audit(audit.clone())
+            .migrate()
+            .await
+            .unwrap();
+        let store = PostgresStore::connect_runtime(&config, &secrets, None)
+            .unwrap()
+            .with_audit(audit);
+        let (db, connection) = tokio_postgres::connect(&scoped, NoTls).await.unwrap();
+        tokio::spawn(async move { connection.await.unwrap() });
+        let idp = MockIdp::start().await;
+        db.batch_execute(
+            "INSERT INTO casework_teams(team_id,revision) VALUES('laboratory',1);
+             INSERT INTO casework_queue_service(queue_id,team_id,revision)
+             VALUES('laboratory','laboratory',1);",
+        )
+        .await
+        .unwrap();
+        for (subject, kind) in [
+            ("analyst", "staff"),
+            ("colleague", "staff"),
+            ("lead", "supervisor"),
+        ] {
+            db.execute(
+                "INSERT INTO casework_memberships(team_id,issuer,subject,membership_kind)
+                 VALUES('laboratory',$1,$2,$3)",
+                &[&idp.issuer(), &subject, &kind],
+            )
+            .await
+            .unwrap();
+        }
+        let project = project(&idp.issuer());
+        let documents = FakeDocuments::default();
+        let service = CaseworkService::new(store.clone(), project.clone(), [])
+            .unwrap()
+            .with_document_store(Some(documents.connect().await));
+        let app = Self::router(&idp, &service, &project);
+        Self {
+            idp,
+            app,
+            service,
+            store,
+            project,
+            documents,
+            audit: capture,
+            db,
+        }
+    }
+
+    fn router(idp: &MockIdp, service: &CaseworkService, project: &CaseworkProject) -> axum::Router {
+        let verifier = CaseworkIssuerVerifier {
+            id: "main".to_owned(),
+            verifier: oidc_verifier_config(idp.issuer(), vec![AUDIENCE.to_owned()]),
+            keys: Arc::new(JwksFetcher::new_with_fetch_url_policy(
+                idp.jwks_uri(),
+                JwksFetcherConfig::defaults(),
+                FetchUrlPolicy::https_or_loopback(),
+            )),
+            declared: DeclaredKinds::None,
+            access_profiles: None,
+        };
+        router(HttpState {
+            posture: PostureReport::new(DeclaredPosture {
+                posture: Posture::Production,
+                source: PostureSource::Flag,
+            }),
+            service: service.clone(),
+            authenticator: Arc::new(
+                CaseworkAuthenticator::new(project, vec![verifier]).expect("the issuer set"),
+            ),
+            project: Arc::new(project.clone()),
+        })
+    }
+
+    /// The same deployment, started again without the `documentStore` block.
+    fn without_document_store(&mut self) {
+        self.service = CaseworkService::new(self.store.clone(), self.project.clone(), []).unwrap();
+        self.app = Self::router(&self.idp, &self.service, &self.project);
+    }
+
+    fn token(&self, who: &str) -> String {
+        let (scope, kind) = match who {
+            "requester" | "other-requester" => ("casework:request", "service"),
+            "lead" => ("casework:supervisor", "human"),
+            _ => ("casework:staff", "human"),
+        };
+        self.idp.mint_token(json!({
+            "aud": AUDIENCE, "sub": who, "scope": scope, "registry_actor_kind": kind
+        }))
+    }
+
+    async fn call(
+        &self,
+        who: &str,
+        method: &str,
+        path: &str,
+        extra: &[(&str, String)],
+        body: Body,
+    ) -> Answer {
+        let mut request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header("authorization", format!("Bearer {}", self.token(who)));
+        for (name, value) in extra {
+            request = request.header(*name, value);
+        }
+        let response = self
+            .app
+            .clone()
+            .oneshot(request.body(body).unwrap())
+            .await
+            .unwrap();
+        Answer {
+            status: response.status(),
+            headers: response.headers().clone(),
+            body: to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap()
+                .to_vec(),
+        }
+    }
+
+    async fn get(&self, who: &str, path: &str) -> Answer {
+        self.call(who, "GET", path, &[], Body::empty()).await
+    }
+
+    async fn send(&self, who: &str, path: &str, revision: Option<i64>, body: Value) -> Answer {
+        let mut headers = vec![
+            ("content-type", "application/json".to_owned()),
+            ("idempotency-key", Uuid::new_v4().to_string()),
+        ];
+        headers.extend(revision.map(|revision| ("if-match", format!("\"{revision}\""))));
+        let body = if body.is_null() {
+            Body::empty()
+        } else {
+            Body::from(body.to_string())
+        };
+        self.call(who, "POST", path, &headers, body).await
+    }
+
+    /// A case the requester sent, and its task.
+    async fn case(&self, reference: &str) -> (Uuid, Uuid) {
+        let accepted = self
+            .send(
+                "requester",
+                "/v1/review-requests",
+                None,
+                json!({
+                    "policy": {"id": "seed-tests"},
+                    "subject": subject(reference),
+                    "requesterReference": reference,
+                    "context": {"mode": "submitted",
+                                "snapshot": {"lot": "lot-0008", "samplingVisit": "visit-2"}}
+                }),
+            )
+            .await
+            .ok()
+            .json();
+        let request: Uuid = serde_json::from_value(accepted["requestId"].clone()).unwrap();
+        let task = self
+            .db
+            .query_one(
+                "SELECT task_id FROM casework_review_tasks WHERE request_id=$1",
+                &[&request],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        (request, task)
+    }
+
+    async fn revision(&self, task: Uuid) -> i64 {
+        self.db
+            .query_one(
+                "SELECT revision FROM casework_review_tasks WHERE task_id=$1",
+                &[&task],
+            )
+            .await
+            .unwrap()
+            .get(0)
+    }
+
+    async fn request_of(&self, task: Uuid) -> Uuid {
+        self.db
+            .query_one(
+                "SELECT request_id FROM casework_review_tasks WHERE task_id=$1",
+                &[&task],
+            )
+            .await
+            .unwrap()
+            .get(0)
+    }
+
+    async fn claim(&self, who: &str, task: Uuid) {
+        let revision = self.revision(task).await;
+        self.send(
+            who,
+            &format!("/v1/review-tasks/{task}/claim"),
+            Some(revision),
+            Value::Null,
+        )
+        .await
+        .ok();
+    }
+
+    async fn release(&self, who: &str, task: Uuid) {
+        let revision = self.revision(task).await;
+        self.send(
+            who,
+            &format!("/v1/review-tasks/{task}/release"),
+            Some(revision),
+            Value::Null,
+        )
+        .await
+        .ok();
+    }
+
+    /// A case the analyst holds.
+    async fn held(&self, reference: &str) -> (Uuid, Uuid) {
+        let (request, task) = self.case(reference).await;
+        self.claim("analyst", task).await;
+        (request, task)
+    }
+
+    async fn attach(&self, who: &str, task: Uuid, bytes: &[u8]) -> Answer {
+        self.attach_as(who, task, bytes, "application/pdf", &digest(bytes))
+            .await
+    }
+
+    async fn attach_as(
+        &self,
+        who: &str,
+        task: Uuid,
+        bytes: &[u8],
+        media_type: &str,
+        digest: &str,
+    ) -> Answer {
+        self.call(
+            who,
+            "PUT",
+            &format!("/v1/review-tasks/{task}/file"),
+            &[
+                ("content-type", media_type.to_owned()),
+                ("content-length", bytes.len().to_string()),
+                ("registry-content-digest", digest.to_owned()),
+            ],
+            Body::from(bytes.to_vec()),
+        )
+        .await
+    }
+
+    async fn settle(&self, who: &str, task: Uuid, report: &Value) -> Answer {
+        let revision = self.revision(task).await;
+        self.send(
+            who,
+            &format!("/v1/review-tasks/{task}/decisions"),
+            Some(revision),
+            decision(report),
+        )
+        .await
+    }
+
+    async fn could_not_test(&self, task: Uuid) {
+        let revision = self.revision(task).await;
+        self.send(
+            "analyst",
+            &format!("/v1/review-tasks/{task}/decisions"),
+            Some(revision),
+            json!({"decision": {"type": "answer", "outcome": "could-not-test",
+                                "publicReason": "The sample arrived damaged."}}),
+        )
+        .await
+        .ok();
+    }
+
+    /// How many files are kept and how many removals wait.
+    async fn files(&self) -> (i64, i64) {
+        let row = self
+            .db
+            .query_one(
+                "SELECT (SELECT count(*) FROM casework_review_files),
+                        (SELECT count(*) FROM casework_review_file_erasures)",
+                &[],
+            )
+            .await
+            .unwrap();
+        (row.get(0), row.get(1))
+    }
+
+    /// The openings the audit holds as released. A refused opening leaves a
+    /// response without an event.
+    fn released(&self) -> Vec<Value> {
+        self.audit
+            .responses("review-file-opened")
+            .into_iter()
+            .filter(|record| record["eventId"].is_string())
+            .collect()
+    }
+
+    /// Make every waiting removal due.
+    async fn retry_removals_now(&self) {
+        self.db
+            .execute(
+                "UPDATE casework_review_file_erasures SET next_attempt_at=now()",
+                &[],
+            )
+            .await
+            .unwrap();
+    }
+
+    async fn expire(&self, request: Uuid) {
+        self.db
+            .execute(
+                "UPDATE casework_review_requests
+                    SET terminal_at=now()-interval '2 seconds',
+                        result_available_until=now()-interval '1 second'
+                  WHERE request_id=$1",
+                &[&request],
+            )
+            .await
+            .unwrap();
+    }
+}
+
+fn subject(reference: &str) -> Value {
+    json!({"source": "seed-certification", "type": "seed-lot", "id": reference,
+           "version": "1", "digest": digest(reference.as_bytes())})
+}
+
+fn decision(report: &Value) -> Value {
+    json!({"decision": {"type": "answer", "outcome": "tested", "result": {
+        "cleaning": "passed", "germination": "failed", "moisturePercent": 11.5,
+        "testedOn": "2026-10-20", "reportNumber": "LAB-0042", "report": report}}})
+}
+
+fn document_id(file: &Value) -> Uuid {
+    serde_json::from_value(file["documentId"].clone()).unwrap()
+}
+
+fn file_path(task: Uuid) -> String {
+    format!("/v1/review-tasks/{task}/file")
+}
+
+fn content_path(task: Uuid) -> String {
+    format!("/v1/review-tasks/{task}/file/content")
+}
+
+fn result_path(request: Uuid) -> String {
+    format!("/v1/review-requests/{request}/result/file")
+}
+
+#[tokio::test]
+async fn the_requester_opens_the_exact_report_the_laboratory_attached_and_nobody_else_does() {
+    let f = Fixture::new().await;
+    let (request, task) = f.held("lot-a").await;
+    let attached = f.attach("analyst", task, REPORT).await.ok().json();
+    assert_eq!(attached["status"], "ready");
+    assert_eq!(attached["file"]["digest"], digest(REPORT));
+    assert_eq!(attached["file"]["mediaType"], "application/pdf");
+    assert_eq!(attached["file"]["length"], REPORT.len());
+    assert_eq!(
+        f.get("analyst", &file_path(task)).await.ok().json(),
+        attached
+    );
+    assert_eq!(
+        f.get("analyst", &content_path(task)).await.ok().body,
+        REPORT
+    );
+
+    // Before the case is settled its sender reads no file.
+    f.get("requester", &result_path(request))
+        .await
+        .refused(404, "request.not-found");
+    f.settle("analyst", task, &attached["file"]).await.ok();
+
+    let result = f
+        .get(
+            "requester",
+            &format!("/v1/review-requests/{request}/result"),
+        )
+        .await
+        .ok()
+        .json();
+    assert_eq!(result["result"]["report"], attached["file"]);
+    assert_eq!(result["result"]["reportNumber"], "LAB-0042");
+    let opened = f.get("requester", &result_path(request)).await.ok();
+    assert_eq!(opened.body, REPORT);
+    assert_eq!(opened.headers["content-type"], "application/pdf");
+    assert_eq!(opened.headers["content-disposition"], "attachment");
+    assert_eq!(opened.headers["cache-control"], "no-store");
+    assert_eq!(opened.headers["x-content-type-options"], "nosniff");
+
+    // Everybody else gets one answer, the one an unknown case gets.
+    let unknown = f.get("other-requester", &result_path(Uuid::new_v4())).await;
+    let forbidden = f.get("other-requester", &result_path(request)).await;
+    let without_trace = |answer: &Answer| {
+        let mut body = answer.json();
+        body.as_object_mut().unwrap().remove("traceId");
+        (answer.status, body)
+    };
+    assert_eq!(without_trace(&unknown), without_trace(&forbidden));
+    for who in ["analyst", "colleague", "lead"] {
+        let settled = f.get(who, &content_path(task)).await;
+        let unknown = f.get(who, &content_path(Uuid::new_v4())).await;
+        assert_eq!(settled.status, 404, "{who}");
+        assert_eq!(without_trace(&settled), without_trace(&unknown), "{who}");
+    }
+
+    // Each release is in the audit once, without the document in clear.
+    let releases = f.released();
+    assert_eq!(releases.len(), 2, "{releases:?}");
+    let audit = serde_json::to_string(&f.audit.entries()).unwrap();
+    for canary in [
+        attached["file"]["documentId"].as_str().unwrap(),
+        attached["file"]["versionId"].as_str().unwrap(),
+        attached["file"]["digest"].as_str().unwrap(),
+        "LAB-0042",
+    ] {
+        assert!(!audit.contains(canary), "the audit holds {canary}");
+    }
+    for release in &releases {
+        assert!(release["documentPseudonym"].is_string(), "{release}");
+        assert!(release["documentVersionPseudonym"].is_string(), "{release}");
+    }
+    assert_eq!(f.files().await, (1, 0), "the named file is kept");
+}
+
+#[tokio::test]
+async fn only_the_current_holder_reads_changes_or_settles_with_the_file() {
+    let f = Fixture::new().await;
+    let (_, task) = f.held("lot-holder").await;
+    let file = f.attach("analyst", task, REPORT).await.ok().json()["file"].clone();
+    // A colleague sees the task and not its file. A supervisor who may not
+    // decide sees neither.
+    for (who, status, code) in [
+        ("colleague", 409, "review.task-not-held"),
+        ("lead", 404, "request.not-found"),
+    ] {
+        f.get(who, &file_path(task))
+            .await
+            .refused(404, "request.not-found");
+        f.get(who, &content_path(task))
+            .await
+            .refused(404, "request.not-found");
+        f.attach(who, task, OTHER_REPORT)
+            .await
+            .refused(status, code);
+        f.call(who, "DELETE", &file_path(task), &[], Body::empty())
+            .await
+            .refused(status, code);
+    }
+    f.get("requester", &content_path(task))
+        .await
+        .refused(403, "profile.not-authorized");
+
+    // The file stays with the case: the next holder opens it before settling,
+    // and the person who let go reads nothing more.
+    f.release("analyst", task).await;
+    f.get("analyst", &content_path(task))
+        .await
+        .refused(404, "request.not-found");
+    f.claim("colleague", task).await;
+    assert_eq!(
+        f.get("colleague", &content_path(task)).await.ok().body,
+        REPORT
+    );
+    f.settle("colleague", task, &file).await.ok();
+    let actors: Vec<(String, String)> =
+        f.db.query(
+            "SELECT kind,actor_ref FROM casework_review_history
+              WHERE task_id=$1 AND kind IN('task-file-attached','review-decided')
+              ORDER BY occurred_at",
+            &[&task],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| (row.get(0), row.get(1)))
+        .collect();
+    assert_eq!(actors.len(), 2, "{actors:?}");
+    assert_ne!(
+        actors[0].1, actors[1].1,
+        "the history tells who attached the file from who settled"
+    );
+}
+
+#[tokio::test]
+async fn a_result_names_only_the_ready_file_on_its_own_task() {
+    let f = Fixture::new().await;
+    let (_, other_task) = f.held("lot-other").await;
+    let elsewhere = f
+        .attach("analyst", other_task, OTHER_REPORT)
+        .await
+        .ok()
+        .json()["file"]
+        .clone();
+    let (_, task) = f.held("lot-own").await;
+
+    // Nothing attached, and a file of another case.
+    f.settle("analyst", task, &elsewhere)
+        .await
+        .refused(409, "review.file-not-attached");
+    let file = f.attach("analyst", task, REPORT).await.ok().json()["file"].clone();
+    f.settle("analyst", task, &elsewhere)
+        .await
+        .refused(409, "review.file-not-attached");
+    // Each value of the reference is compared, not only the document.
+    for (member, value) in [
+        ("versionId", json!(Uuid::new_v4())),
+        ("digest", json!(digest(OTHER_REPORT))),
+        ("length", json!(REPORT.len() + 1)),
+    ] {
+        let mut changed = file.clone();
+        changed[member] = value;
+        f.settle("analyst", task, &changed)
+            .await
+            .refused(409, "review.file-not-attached");
+    }
+    // A checked file only.
+    for status in [
+        "awaiting-content",
+        "pending",
+        "rejected",
+        "suspended",
+        "erased",
+    ] {
+        f.documents.set_status(document_id(&file), status);
+        f.settle("analyst", task, &file)
+            .await
+            .refused(409, "review.file-not-ready");
+    }
+    f.documents.set_status(document_id(&file), "ready");
+
+    // A replaced file cannot be named, and its removal is listed at once.
+    let replacement = f.attach("analyst", task, OTHER_REPORT).await.ok().json()["file"].clone();
+    assert_eq!(f.files().await, (2, 1));
+    f.settle("analyst", task, &file)
+        .await
+        .refused(409, "review.file-not-attached");
+    f.settle("analyst", task, &replacement).await.ok();
+    assert_eq!(f.service.erase_released_review_files().await.unwrap(), 1);
+    assert_eq!(f.documents.status(document_id(&file)), "erased");
+    assert_eq!(f.documents.status(document_id(&replacement)), "ready");
+}
+
+#[tokio::test]
+async fn a_file_the_policy_or_the_store_does_not_accept_changes_nothing() {
+    let f = Fixture::new().await;
+    let (_, task) = f.held("lot-refused").await;
+    f.attach_as("analyst", task, REPORT, "text/html", &digest(REPORT))
+        .await
+        .refused(422, "review.file-not-accepted");
+    for headers in [
+        vec![("content-type", "application/pdf".to_owned())],
+        vec![
+            ("content-type", "application/pdf".to_owned()),
+            ("content-length", "0".to_owned()),
+            ("registry-content-digest", digest(b"")),
+        ],
+        vec![
+            ("content-type", "application/pdf".to_owned()),
+            ("content-length", REPORT.len().to_string()),
+            ("registry-content-digest", "not-a-digest".to_owned()),
+        ],
+    ] {
+        f.call("analyst", "PUT", &file_path(task), &headers, Body::empty())
+            .await
+            .refused(400, "request.invalid");
+    }
+    // Eleven mebibytes are over this policy's limit but under the route's.
+    let large = vec![0_u8; 11 * 1024 * 1024];
+    f.attach("analyst", task, &large)
+        .await
+        .refused(422, "review.file-not-accepted");
+    assert_eq!(f.files().await, (0, 0));
+    f.documents.with(|inner| {
+        assert!(inner.calls.is_empty(), "{:?}", inner.calls);
+    });
+
+    // Bytes that differ from their digest are never kept, and the person can
+    // send the right ones to the same place.
+    f.attach_as(
+        "analyst",
+        task,
+        OTHER_REPORT,
+        "application/pdf",
+        &digest(REPORT),
+    )
+    .await
+    .refused(422, "review.file-not-accepted");
+    // The route still limits every other body to one mebibyte.
+    let draft = format!("/v1/review-tasks/{task}/draft");
+    f.call(
+        "analyst",
+        "PUT",
+        &draft,
+        &[("content-type", "application/json".to_owned())],
+        Body::from(vec![b' '; 2 * 1024 * 1024]),
+    )
+    .await
+    .refused(413, "request.body-too-large");
+}
+
+#[tokio::test]
+async fn a_lost_reply_or_an_outage_leaves_a_case_the_person_continues() {
+    let f = Fixture::new().await;
+    let (request, task) = f.held("lot-outage").await;
+
+    // The store is down before anything is reserved.
+    f.documents.with(|inner| inner.controls.down = true);
+    f.attach("analyst", task, REPORT)
+        .await
+        .refused(503, "review.file-store-unavailable");
+    assert_eq!(f.files().await, (0, 0));
+
+    // The bytes arrive and the reply is lost. Sending the file again finds the
+    // same document and sends nothing twice.
+    f.documents.with(|inner| {
+        inner.controls.down = false;
+        inner.controls.lose_upload_reply = true;
+    });
+    f.attach("analyst", task, REPORT)
+        .await
+        .refused(503, "review.file-store-unavailable");
+    f.documents
+        .with(|inner| inner.controls.lose_upload_reply = false);
+    let found = f.get("analyst", &file_path(task)).await.ok().json();
+    assert_eq!(found["status"], "ready");
+    let again = f.attach("analyst", task, REPORT).await.ok().json();
+    assert_eq!(again, found);
+    f.documents.with(|inner| {
+        assert_eq!(inner.documents.len(), 1);
+        let uploads = inner.calls.iter().filter(|call| **call == "upload").count();
+        assert_eq!(uploads, 1);
+    });
+
+    // An outage while settling changes nothing; the case settles afterwards.
+    f.documents.with(|inner| inner.controls.down = true);
+    f.settle("analyst", task, &found["file"])
+        .await
+        .refused(503, "review.file-store-unavailable");
+    f.documents.with(|inner| inner.controls.down = false);
+    let revision = f.revision(task).await;
+    let path = format!("/v1/review-tasks/{task}/decisions");
+    let headers = [
+        ("content-type", "application/json".to_owned()),
+        ("idempotency-key", "settle-lot-outage".to_owned()),
+        ("if-match", format!("\"{revision}\"")),
+    ];
+    let body = decision(&found["file"]).to_string();
+    let settled = f
+        .call("analyst", "POST", &path, &headers, Body::from(body.clone()))
+        .await
+        .ok();
+    assert_eq!(settled.status, 204);
+    // A repeat of a decision whose reply was lost is answered while the store
+    // is down.
+    f.documents.with(|inner| inner.controls.down = true);
+    let repeated = f
+        .call("analyst", "POST", &path, &headers, Body::from(body))
+        .await;
+    assert_eq!(repeated.status, 204);
+    f.get("requester", &result_path(request))
+        .await
+        .refused(503, "review.file-store-unavailable");
+    f.documents.with(|inner| inner.controls.down = false);
+    f.get("requester", &result_path(request)).await.ok();
+}
+
+#[tokio::test]
+async fn an_opening_the_store_refuses_or_alters_releases_no_byte() {
+    let f = Fixture::new().await;
+    let (request, task) = f.held("lot-altered").await;
+    let file = f.attach("analyst", task, REPORT).await.ok().json()["file"].clone();
+    f.settle("analyst", task, &file).await.ok();
+
+    // The verifier was replaced after the case was settled: the result still
+    // names the file, and opening is refused with what the reader can do.
+    f.documents.set_status(document_id(&file), "suspended");
+    let refused = f.get("requester", &result_path(request)).await;
+    refused.refused(409, "review.file-not-ready");
+    assert!(
+        refused.json()["detail"]
+            .as_str()
+            .unwrap()
+            .contains("try again later"),
+        "{}",
+        refused.json()
+    );
+    assert_eq!(
+        f.get(
+            "requester",
+            &format!("/v1/review-requests/{request}/result")
+        )
+        .await
+        .ok()
+        .json()["result"]["report"],
+        file
+    );
+    f.documents.set_status(document_id(&file), "ready");
+
+    let logs = Logs::default();
+    let writer = logs.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer(move || writer.clone())
+        .finish();
+    // One byte differs, at the same length.
+    let mut altered = REPORT.to_vec();
+    altered[10] ^= 1;
+    f.documents
+        .with(|inner| inner.controls.substitute = Some(altered.clone()));
+    let refused = f
+        .get("requester", &result_path(request))
+        .with_subscriber(subscriber)
+        .await;
+    refused.refused(503, "review.file-store-unavailable");
+    assert!(
+        logs.text().contains("do not match the file's digest"),
+        "{}",
+        logs.text()
+    );
+    assert!(f.released().is_empty());
+    f.documents.with(|inner| inner.controls.substitute = None);
+    assert_eq!(
+        f.get("requester", &result_path(request)).await.ok().body,
+        REPORT
+    );
+}
+
+#[tokio::test]
+async fn casework_sends_no_byte_to_a_store_that_names_another_custodian() {
+    let f = Fixture::new().await;
+    let (_, task) = f.held("lot-custodian").await;
+    f.documents
+        .with(|inner| inner.controls.another_custodian = true);
+    f.attach("analyst", task, REPORT)
+        .await
+        .refused(503, "review.file-store-unavailable");
+    assert_eq!(f.files().await, (0, 0));
+    f.documents
+        .with(|inner| assert_eq!(inner.calls, ["reserve"]));
+}
+
+#[tokio::test]
+async fn a_file_no_result_names_is_removed_however_the_case_ends() {
+    let f = Fixture::new().await;
+    // Taken off again, settled without it, and cancelled.
+    let (_, removed) = f.held("lot-removed").await;
+    let one = f.attach("analyst", removed, REPORT).await.ok().json()["file"].clone();
+    for _ in 0..2 {
+        let answer = f
+            .call("analyst", "DELETE", &file_path(removed), &[], Body::empty())
+            .await;
+        assert_eq!(answer.status, 204, "taking it off twice is one state");
+    }
+    f.get("analyst", &file_path(removed))
+        .await
+        .refused(404, "request.not-found");
+    let (_, unnamed) = f.held("lot-unnamed").await;
+    let two = f.attach("analyst", unnamed, REPORT).await.ok().json()["file"].clone();
+    f.could_not_test(unnamed).await;
+    let (cancelled, task) = f.held("lot-cancelled").await;
+    let three = f.attach("analyst", task, REPORT).await.ok().json()["file"].clone();
+    f.send(
+        "requester",
+        &format!("/v1/review-requests/{cancelled}/cancel"),
+        None,
+        json!({"subject": subject("lot-cancelled"), "reason": "No longer needed"}),
+    )
+    .await
+    .ok();
+    assert_eq!(f.files().await, (0, 3));
+    f.get("requester", &result_path(cancelled))
+        .await
+        .refused(404, "request.not-found");
+
+    // A store that is down keeps every removal listed and counted.
+    f.documents.with(|inner| inner.controls.down = true);
+    assert_eq!(f.service.erase_released_review_files().await.unwrap(), 0);
+    assert_eq!(f.files().await, (0, 3));
+    let metrics = registry_casework::scrape_for_test(
+        f.store.clone(),
+        registry_platform_metrics::ScrapeDeadline::from(std::time::Instant::now()),
+    )
+    .await;
+    assert!(
+        metrics.contains("\ncasework_pending_file_deletions 3\n"),
+        "{metrics}"
+    );
+    // Not due again yet, then due.
+    f.documents.with(|inner| inner.controls.down = false);
+    assert_eq!(f.service.erase_released_review_files().await.unwrap(), 0);
+    f.retry_removals_now().await;
+    // A store that does not know a document has not removed it: Casework may
+    // be calling it under another account.
+    let hidden = f
+        .documents
+        .with(|inner| inner.documents.remove(&document_id(&one)).unwrap());
+    assert_eq!(f.service.erase_released_review_files().await.unwrap(), 2);
+    assert_eq!(f.files().await, (0, 1));
+    f.documents
+        .with(|inner| inner.documents.insert(document_id(&one), hidden));
+    f.retry_removals_now().await;
+    assert_eq!(f.service.erase_released_review_files().await.unwrap(), 1);
+    assert_eq!(f.files().await, (0, 0));
+    for file in [one, two, three] {
+        assert_eq!(f.documents.status(document_id(&file)), "erased");
+    }
+}
+
+#[tokio::test]
+async fn an_erased_result_takes_its_file_and_a_waiting_removal_names_no_one() {
+    let f = Fixture::new().await;
+    let (request, task) = f.held("lot-erased").await;
+    let file = f.attach("analyst", task, REPORT).await.ok().json()["file"].clone();
+    f.settle("analyst", task, &file).await.ok();
+    assert_eq!(f.service.erase_expired_reviews().await.unwrap(), 0);
+    assert_eq!(f.files().await, (1, 0), "a kept result keeps its file");
+
+    f.expire(request).await;
+    f.get("requester", &result_path(request))
+        .await
+        .refused(410, "review.result-expired");
+    f.service.erase_expired_reviews().await.unwrap();
+    assert_eq!(f.files().await, (0, 1));
+
+    // The removal waits because the store is down. What is stored, logged,
+    // counted and audited for it names neither the case nor a person.
+    let before = f.audit.entries().len();
+    let logs = Logs::default();
+    let writer = logs.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_max_level(tracing::Level::TRACE)
+        .with_writer(move || writer.clone())
+        .finish();
+    f.documents.with(|inner| inner.controls.down = true);
+    f.service
+        .erase_released_review_files()
+        .with_subscriber(subscriber)
+        .await
+        .unwrap();
+    let waiting: String =
+        f.db.query_one(
+            "SELECT string_agg(row_to_json(e)::text,'') FROM casework_review_file_erasures e",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let metrics = registry_casework::scrape_for_test(
+        f.store.clone(),
+        registry_platform_metrics::ScrapeDeadline::from(std::time::Instant::now()),
+    )
+    .await;
+    f.documents.with(|inner| inner.controls.down = false);
+    f.retry_removals_now().await;
+    f.service.erase_released_review_files().await.unwrap();
+    let audited = serde_json::to_string(&f.audit.entries()[before..]).unwrap();
+    assert!(logs.text().contains("waiting=1"), "{}", logs.text());
+    for (place, text) in [
+        ("the waiting row", waiting),
+        ("the log", logs.text()),
+        ("the metrics", metrics),
+        ("the audit", audited),
+    ] {
+        for canary in [
+            request.to_string(),
+            task.to_string(),
+            "analyst".to_owned(),
+            "lot-erased".to_owned(),
+            digest(REPORT),
+            f.idp.issuer().to_owned(),
+        ] {
+            assert!(!text.contains(&canary), "{place} holds {canary}: {text}");
+        }
+    }
+    assert_eq!(f.documents.status(document_id(&file)), "erased");
+}
+
+#[tokio::test]
+async fn a_start_without_the_store_serves_every_case_that_needs_no_file() {
+    let mut f = Fixture::new().await;
+    let (request, task) = f.held("lot-before").await;
+    let file = f.attach("analyst", task, REPORT).await.ok().json()["file"].clone();
+    f.settle("analyst", task, &file).await.ok();
+    let (_, open) = f.held("lot-open").await;
+    f.without_document_store();
+
+    f.get("requester", &result_path(request))
+        .await
+        .refused(503, "review.file-store-not-configured");
+    f.get(
+        "requester",
+        &format!("/v1/review-requests/{request}/result"),
+    )
+    .await
+    .ok();
+    f.attach("analyst", open, REPORT)
+        .await
+        .refused(503, "review.file-store-not-configured");
+    f.could_not_test(open).await;
+    let (_, later) = f.held("lot-later").await;
+    f.could_not_test(later).await;
+    f.expire(request).await;
+    f.service.erase_expired_reviews().await.unwrap();
+    assert_eq!(f.service.erase_released_review_files().await.unwrap(), 0);
+    assert_eq!(f.files().await, (0, 1), "the removal stays listed");
+}
+
+#[tokio::test]
+async fn plan_and_apply_refuse_to_drop_the_store_while_a_case_needs_it() {
+    let f = Fixture::new().await;
+    // The package that no longer asks for a file. Cases stored under the
+    // earlier one still do.
+    let mut plain = f.project.clone();
+    let schema = plain.review_policies[0].result_schema.as_mut().unwrap();
+    schema["properties"]
+        .as_object_mut()
+        .unwrap()
+        .remove("report");
+    schema["required"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|name| name != "report");
+    plain.review_policies[0].version = "2".to_owned();
+    plain.check().unwrap();
+    let digest = digest(b"package");
+    let candidate = |project, document_store| ActivationCandidate {
+        posture: Posture::Production,
+        database_id: "review-files-test",
+        package_digest: &digest,
+        project,
+        providers: &[],
+        document_store,
+    };
+    let refusals = |plan: registry_casework::ActivationPlan| {
+        plan.refusals
+            .into_iter()
+            .map(|refusal| (refusal.code, refusal.path, refusal.message))
+            .collect::<Vec<_>>()
+    };
+    let store_refusal = |refusals: Vec<(String, String, String)>| {
+        let [(code, path, message)] = refusals.as_slice() else {
+            panic!("one refusal: {refusals:?}");
+        };
+        assert_eq!(code, "casework.activation.document-store-missing");
+        assert_eq!(path, "runtime.yaml:/documentStore");
+        assert!(message.contains("Add the block"), "{message}");
+        message.clone()
+    };
+
+    // A package that asks for a file needs the block even in a new database.
+    let asked = f
+        .store
+        .plan_activation(&candidate(&f.project, false))
+        .await
+        .unwrap();
+    let message = store_refusal(refusals(asked));
+    assert!(message.contains("review policy seed-tests"), "{message}");
+    let connected = f
+        .store
+        .plan_activation(&candidate(&f.project, true))
+        .await
+        .unwrap();
+    assert_eq!(refusals(connected), []);
+
+    // One open case, one settled with its file, one removal that waits.
+    let (_, settled) = f.held("lot-settled").await;
+    let file = f.attach("analyst", settled, REPORT).await.ok().json()["file"].clone();
+    f.settle("analyst", settled, &file).await.ok();
+    let (_, open) = f.held("lot-still-open").await;
+    f.attach("analyst", open, REPORT).await.ok();
+    f.attach("analyst", open, OTHER_REPORT).await.ok();
+    let dropped = f
+        .store
+        .plan_activation(&candidate(&plain, false))
+        .await
+        .unwrap();
+    let message = store_refusal(refusals(dropped));
+    assert!(
+        message.contains(
+            "1 open case(s) ask for a file, 1 settled case(s) name one and 1 file deletion(s) are waiting"
+        ),
+        "{message}"
+    );
+    match f
+        .store
+        .apply_activation(
+            "casework_runtime",
+            &candidate(&plain, false),
+            &ApplyRequest::default(),
+        )
+        .await
+    {
+        Err(ActivationError::Refused(refused)) => {
+            assert_eq!(
+                refused[0].code,
+                "casework.activation.document-store-missing"
+            );
+        }
+        other => panic!("apply refuses: {other:?}"),
+    }
+    let kept = f
+        .store
+        .plan_activation(&candidate(&plain, true))
+        .await
+        .unwrap();
+    assert_eq!(refusals(kept), []);
+
+    // Nothing needs it any more, so the block may go.
+    f.could_not_test(open).await;
+    f.expire(f.request_of(settled).await).await;
+    f.service.erase_expired_reviews().await.unwrap();
+    f.service.erase_released_review_files().await.unwrap();
+    assert_eq!(f.files().await, (0, 0));
+    let free = f
+        .store
+        .plan_activation(&candidate(&plain, false))
+        .await
+        .unwrap();
+    assert_eq!(refusals(free), []);
+}

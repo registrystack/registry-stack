@@ -51,6 +51,7 @@ async fn a_review_stored_by_an_earlier_release_is_refused_naming_the_removed_mem
         package_digest: "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         project: &project,
         providers: &[],
+        document_store: false,
     };
     let refusal = f.store.plan_activation(&candidate).await.unwrap_err();
     let text = refusal.to_string();
@@ -94,6 +95,7 @@ async fn a_decided_review_stored_by_an_earlier_release_refuses_activation() {
         package_digest: "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         project: &project,
         providers: &[],
+        document_store: false,
     };
     let refusal = f.store.plan_activation(&candidate).await.unwrap_err();
     let text = refusal.to_string();
@@ -232,6 +234,7 @@ async fn accepted_plain_policy_does_not_pin_another_policys_optional_provider_ca
         package_digest: "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         project: &project,
         providers: &[&provider],
+        document_store: false,
     };
     let plan = f.store.plan_activation(&candidate).await.unwrap();
     assert!(plan.refusals.is_empty(), "{:?}", plan.refusals);
@@ -296,6 +299,7 @@ async fn assignment_roles_stay_pinned_and_activation_refuses_changed_deciding_au
         package_digest: "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         project: &changed,
         providers: &[],
+        document_store: false,
     };
     assert!(f
         .store

@@ -741,6 +741,8 @@ fn published_audit_record(
         ("queueId", "queuePseudonym"),
         ("reviewRequestId", "reviewRequestPseudonym"),
         ("completionEventId", "completionEventPseudonym"),
+        ("documentId", "documentPseudonym"),
+        ("documentVersionId", "documentVersionPseudonym"),
     ] {
         if let Some(value) = raw.get(field) {
             let value = value.as_str().ok_or(())?;

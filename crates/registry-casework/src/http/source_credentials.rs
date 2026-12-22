@@ -89,16 +89,23 @@ fn target(method: &Method, path: &str) -> Option<Target> {
         return None;
     }
     let suffix = parts.get(4).copied().unwrap_or("");
+    if parts[2] == "review-tasks" && parts[4..] == ["file", "content"] && method == Method::GET {
+        return Some(Target::Task {
+            id,
+            kind: TaskTargetKind::Other,
+        });
+    }
     if parts[2] == "review-tasks" && parts.len() <= 5 {
         let kind = if method == Method::GET && suffix.is_empty() {
             Some(TaskTargetKind::Read)
         } else if method == Method::POST && suffix == "assign" {
             Some(TaskTargetKind::Assign)
         } else if (method == Method::GET
-            && ["context", "draft", "task-templates", "task-grants"].contains(&suffix))
+            && ["context", "draft", "file", "task-templates", "task-grants"].contains(&suffix))
             || (method == Method::POST
                 && ["claim", "delegate", "decisions", "asks", "task-grants"].contains(&suffix))
-            || ((method == Method::PUT || method == Method::DELETE) && suffix == "draft")
+            || ((method == Method::PUT || method == Method::DELETE)
+                && ["draft", "file"].contains(&suffix))
         {
             Some(TaskTargetKind::Other)
         } else {
@@ -627,7 +634,7 @@ mod tests {
                 "duplicate shape {key:?}"
             );
         }
-        assert_eq!(listed.len(), 25);
+        assert_eq!(listed.len(), 29);
 
         let id = "00000000-0000-4000-8000-000000000001";
         let mut operations = 0;

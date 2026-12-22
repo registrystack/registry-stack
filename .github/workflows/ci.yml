@@ -1306,11 +1306,11 @@ jobs:
     timeout-minutes: 30
     strategy:
       fail-fast: false
-      # The offline adopter proof and the database runtime journeys are
-      # independent gates, so they run as parallel parts instead of one
-      # serial job; both keep their own build of the authoring tools.
+      # The offline adopter proof, the database runtime journeys and the
+      # report file journey are independent gates, so they run as parallel
+      # parts instead of one serial job; each keeps its own build.
       matrix:
-        part: [offline, runtime]
+        part: [offline, runtime, report-file]
     services:
       postgres:
         image: docker.io/library/postgres:17.11@sha256:67f41722b7a8cbdb868a44a4995c846eddfdc2973bccb291ce937dce88ad5675
@@ -1343,6 +1343,19 @@ jobs:
       - name: Build the operator binaries together for the runtime journeys
         if: matrix.part == 'runtime'
         run: cargo build --locked -p registry-casework -p registry-caseworkctl -p registry-bregctl
+      - name: Build the programs of the report file journey
+        if: matrix.part == 'report-file'
+        run: cargo build --locked --bins -p registry-casework -p registry-caseworkctl -p registry-documents -p registry-documentsctl
+      - name: Attach, settle and open a report through Casework and Document Store
+        if: matrix.part == 'report-file'
+        # Drives both services as separate processes against PostgreSQL and
+        # S3-compatible object storage containers the script owns.
+        env:
+          CASEWORK_BIN: ${{ github.workspace }}/target/debug/casework
+          CASEWORKCTL_BIN: ${{ github.workspace }}/target/debug/caseworkctl
+          DOCUMENTS_BIN: ${{ github.workspace }}/target/debug/documents
+          DOCUMENTSCTL_BIN: ${{ github.workspace }}/target/debug/documentsctl
+        run: python3 products/casework/scripts/report-file-journey.py
       - name: Verify Casework product contracts and offline authoring journeys
         if: matrix.part == 'offline'
         env:
@@ -1388,6 +1401,7 @@ jobs:
             --test review_migration_postgres \
             --test review_directory_postgres \
             --test review_postgres \
+            --test review_files_postgres \
             --test review_http \
             --test review_payment_fixture_postgres \
             --test breg_review_journey \

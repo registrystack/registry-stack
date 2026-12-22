@@ -596,6 +596,61 @@
       "pattern": "^sha256:[0-9a-f]{64}$",
       "type": "string"
     },
+    "DocumentStoreConfig": {
+      "additionalProperties": false,
+      "description": "The Document Store that keeps the files review results name.",
+      "properties": {
+        "baseUrl": {
+          "$ref": "#/$defs/Url",
+          "description": "The Document Store's base URL."
+        },
+        "clientAssertionAudience": {
+          "description": "The audience of the client assertion.",
+          "type": "string"
+        },
+        "clientAssertionKeyRef": {
+          "$ref": "#/$defs/SecretReference",
+          "description": "The private JWK that signs the client assertion."
+        },
+        "clientIdRef": {
+          "$ref": "#/$defs/SecretReference",
+          "description": "The OAuth client identifier of this Casework service."
+        },
+        "custodianSubject": {
+          "$ref": "#/$defs/ExternalId",
+          "description": "The subject the Document Store knows this Casework service by. Casework\nsends no file unless the Document Store names this service as the\ncustodian."
+        },
+        "policyId": {
+          "$ref": "#/$defs/LocalId",
+          "description": "The Document Store policy the files are held under."
+        },
+        "resource": {
+          "description": "The resource indicator to request, when the issuer needs one.",
+          "type": "string"
+        },
+        "scopes": {
+          "description": "The scopes to request, when the issuer needs them named.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "tokenEndpoint": {
+          "$ref": "#/$defs/Url",
+          "description": "The token endpoint that issues Casework's Document Store token."
+        }
+      },
+      "required": [
+        "baseUrl",
+        "policyId",
+        "custodianSubject",
+        "tokenEndpoint",
+        "clientIdRef",
+        "clientAssertionKeyRef",
+        "clientAssertionAudience"
+      ],
+      "type": "object"
+    },
     "EnvironmentSecretProviderConfig": {
       "additionalProperties": false,
       "description": "The environment secret provider. It takes no settings.",
@@ -1446,6 +1501,10 @@
     "destinations": {
       "$ref": "#/$defs/DestinationsConfig",
       "description": "Outbound destinations, keyed by the destination id a review producer\nnames in `casework.yaml`."
+    },
+    "documentStore": {
+      "$ref": "#/$defs/DocumentStoreConfig",
+      "description": "The Document Store that keeps the files of review results. Required\nonly when a review policy's `resultSchema` asks for a file."
     },
     "identity": {
       "$ref": "#/$defs/IdentityConfig"

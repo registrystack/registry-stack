@@ -4,6 +4,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{HoldingSummary, IssuerPrincipal, Page, TeamRecord};
 
+/// The digest of a review file sent with it, as `sha256:` and 64 hex digits.
+pub const CONTENT_DIGEST_HEADER: &str = "registry-content-digest";
 pub const SOURCE_PROFILE_HEADER: &str = "registry-source-profile";
 /// A separate, invocation-local human credential for the pinned source provider.
 pub const SOURCE_AUTHORIZATION_HEADER: &str = "registry-source-authorization";

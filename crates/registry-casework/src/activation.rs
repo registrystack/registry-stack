@@ -115,6 +115,8 @@ pub struct ActivationCandidate<'a> {
     pub project: &'a CaseworkProject,
     /// The read-only context providers built from the package and runtime bindings.
     pub providers: &'a [&'a dyn ReviewContextProvider],
+    /// Whether the runtime file connects a Document Store.
+    pub document_store: bool,
 }
 
 /// Operator-supplied references an activation records.
@@ -278,6 +280,17 @@ impl ActivationRefusal {
                 "the runtime role can write the activation ledger through code that runs as \
                  the migration role; {}",
                 stray_authority_fix(statements)
+            ),
+        )
+    }
+
+    fn document_store_missing(needs: String) -> Self {
+        Self::new(
+            "document-store-missing",
+            "runtime.yaml:/documentStore",
+            format!(
+                "{needs}, and the runtime file has no documentStore block. Add the block, or keep \
+                 it until no case needs it"
             ),
         )
     }
@@ -953,6 +966,19 @@ async fn analyze(
             refusals.push(ActivationRefusal::posture_mismatch(active.posture));
         }
     }
+    if !candidate.document_store {
+        if let Some(policy) = candidate
+            .project
+            .review_policies
+            .iter()
+            .find(|policy| policy.result_file().is_some())
+        {
+            refusals.push(ActivationRefusal::document_store_missing(format!(
+                "review policy {} asks for a file in its result",
+                policy.id
+            )));
+        }
+    }
     for refusal in pending_migration_refusals(transaction, &pending_schema_versions).await? {
         refusals.push(ActivationRefusal::new(
             migration_refusal_code(&refusal).expect("a destructive-migration refusal"),
@@ -1046,6 +1072,22 @@ async fn evaluate_effects(
             "refused"
         }
     };
+    if !candidate.document_store {
+        let waiting = inventory
+            .reviews
+            .iter()
+            .filter(|group| group.policy.result_file().is_some())
+            .map(|group| group.reviews)
+            .sum::<u64>();
+        let kept = crate::review::files::kept_files(transaction).await?;
+        if waiting + kept.cases + kept.erasures > 0 {
+            refusals.push(ActivationRefusal::document_store_missing(format!(
+                "{waiting} open case(s) ask for a file, {} settled case(s) name one and {} \
+                 file deletion(s) are waiting",
+                kept.cases, kept.erasures
+            )));
+        }
+    }
     let mut task_templates = Vec::new();
     let mut configured = BTreeSet::new();
     let stored: BTreeMap<(String, String), (Value, bool)> = transaction

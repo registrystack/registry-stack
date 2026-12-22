@@ -27,6 +27,9 @@ def metadata(edges: dict[str, list[str]]) -> dict:
         "coordinator": "registry-coordinator",
         "coordinator-client": "registry-coordinator-client",
         "stack-client": "registry-stack-client",
+        "documents-client": "registry-documents-client",
+        "documents-core": "registry-documents-core",
+        "documents": "registry-documents",
         "serde": "serde",
     }
     return {
@@ -44,6 +47,29 @@ def metadata(edges: dict[str, list[str]]) -> dict:
 
 
 class DependencyDirectionTests(unittest.TestCase):
+    def test_only_the_runtime_and_its_cli_reach_the_document_store_client(self):
+        documents = {"documents-client": ["documents-core"], "documents-core": ["serde"], "serde": []}
+        graph = metadata({"runtime": ["documents-client"], "ctl": ["runtime"], "client": ["serde"], **documents})
+        self.assertEqual(MODULE.violations(graph), [])
+        for start, name in (
+            ("core", "registry-casework-core"),
+            ("client", "registry-casework-client"),
+            ("review-client", "registry-review-client"),
+            ("adapter", "registry-casework-breg"),
+        ):
+            with self.subTest(start):
+                failures = MODULE.violations(metadata({start: ["documents-client"], **documents}))
+                self.assertIn(
+                    f"{name} transitively depends on Document Store package(s): registry-documents-client",
+                    failures,
+                )
+
+    def test_the_document_store_runtime_and_core_are_out_of_reach(self):
+        for package in ("documents", "documents-core"):
+            with self.subTest(package):
+                failures = "\n".join(MODULE.violations(metadata({"runtime": [package], package: ["serde"], "serde": []})))
+                self.assertIn("registry-casework transitively depends on Document Store", failures)
+
     def test_intended_adapter_direction_is_accepted(self):
         graph = metadata(
             {

@@ -10,6 +10,21 @@
   refuses. Before, Casework recorded such a result and the producer had to
   find the problem. The check applies to the next answer on an open review,
   so correct any client that sends dates in another form before you upgrade.
+- An answer can return one file, such as a laboratory report. Mark a
+  `resultSchema` property with `x-registry-file` and connect a Document Store
+  with the new `documentStore` runtime block. The reviewer attaches the file
+  to the task they hold, and the producer opens that exact version with the
+  result. Nobody else can. Policies without a file need no Document Store and
+  keep their digest. Production also needs a content verifier, which Registry
+  Stack does not ship. The new routes are
+  `/v1/review-tasks/{taskId}/file`, `/v1/review-tasks/{taskId}/file/content`
+  and `/v1/review-requests/{requestId}/result/file`, and the Rust, Node.js and
+  Python clients cover them. See
+  `products/casework/examples/laboratory-report`.
+- BREAKING: Apply schema version 206 even with an unchanged package.
+  Migration `0206_review_files.sql` adds two empty tables. Run
+  `caseworkctl apply --runtime-config FILE`, and confirm schema version `206`
+  with `caseworkctl status --runtime-config FILE` before restarting.
 - BREAKING: `resubmission: resume-at-returning-stage` now resumes at the
   returning stage, and carries the earlier stages' approvals, only when every
   input the producer names as changed is in the policy's new `correctable`

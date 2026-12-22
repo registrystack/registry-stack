@@ -153,6 +153,11 @@ pub(crate) fn result_file_rule(
     Ok(rule)
 }
 
+/// The file rule of a policy's `resultSchema`, if it has one.
+pub(crate) fn declared_result_file(result_schema: Option<&Value>) -> Option<ResultFileRule> {
+    result_schema.and_then(|schema| result_file_rule(schema).ok().flatten())
+}
+
 /// The first marker anywhere in `schema`, for a schema that may hold none.
 pub(crate) fn first_file_marker(schema: &Value) -> Option<String> {
     let mut found = Vec::new();

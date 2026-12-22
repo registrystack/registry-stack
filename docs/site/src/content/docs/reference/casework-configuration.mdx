@@ -176,6 +176,14 @@ Human current-source calls must send `Registry-Source-Authorization: Bearer <sou
     crates/registry-casework-client-node/src/lib.rs human_source_credential_contract;
     crates/registry-casework-client-py/src/lib.rs human_source_credential_contract. */}
 
+## Document Store
+
+`documentStore` connects the [Document Store](../../operate/casework/#connect-a-document-store) that keeps the files of review results. Leave it out when no policy returns a file.
+`policyId` names the Document Store policy the files are held under. `custodianSubject` is the subject of Casework's own service account there, and Casework sends no file to a store that names another custodian.
+`tokenEndpoint`, `clientAssertionAudience`, `clientIdRef`, `clientAssertionKeyRef`, `resource` and `scopes` obtain Casework's token as they do for a context provider.
+
+{/* Evidence: crates/registry-casework/src/document_store.rs, DocumentStoreConfig. */}
+
 ## Review completion destinations
 
 `destinations.hooks.<id>` binds each producer's `completion.destinationId` using the shared URL hook block (`url`, optional `transport` and `allowedPrivateCidrs`, distinct 32 to 64 byte `hmacSha256KeyRef` and optional `previousHmacSha256KeyRef`, `attemptTimeoutMilliseconds`, `maximumAttempts`).

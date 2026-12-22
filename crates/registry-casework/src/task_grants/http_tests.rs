@@ -648,6 +648,7 @@ async fn development_runtime_marks_probes_audit_and_task_assertions() {
                 package_digest: verified.digest(),
                 project: verified.project(),
                 providers: &[],
+                document_store: false,
             },
             &ApplyRequest::default(),
         )

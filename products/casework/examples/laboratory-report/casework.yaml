@@ -1,0 +1,111 @@
+apiVersion: id.registrystack.org/formats/casework/project/v1
+kind: CaseworkProject
+project:
+  id: laboratory-report
+  version: "1"
+accessProfiles:
+  laboratory-staff:
+    principalClaim: sub
+    requiredScopes: [casework:staff]
+    actsAs: staff
+  supervisor:
+    principalClaim: sub
+    requiredScopes: [casework:supervisor]
+    actsAs: supervisor
+  administrator:
+    principalClaim: sub
+    requiredScopes: [casework:admin]
+    actsAs: administrator
+  requester:
+    principalClaim: sub
+    requiredScopes: [casework:request]
+    actsAs: requester
+queues:
+  laboratory:
+    label: Seed tests to carry out
+reviewPolicies:
+  seed-tests:
+    version: "1"
+    purpose: answer
+    context:
+      mode: submitted
+    stages:
+      - id: test
+        queue: laboratory
+        decidingProfiles: [laboratory-staff]
+        requiredApprovals: 1
+        # The requesting system names no initiator, so there is nobody to exclude.
+        excludeInitiator: false
+    retention:
+      terminalRetentionDays: 90
+      accountabilityRetentionDays: 365
+    displaySchema:
+      type: object
+      additionalProperties: false
+      required: [lot, samplingVisit]
+      properties:
+        lot:
+          title: Seed lot
+          type: string
+          maxLength: 64
+        samplingVisit:
+          title: Sampling visit
+          type: string
+          maxLength: 64
+    # The values the laboratory returns. The requester reads them with the
+    # result until terminalRetentionDays ends.
+    resultSchema:
+      type: object
+      additionalProperties: false
+      required: [cleaning, germination, moisturePercent, testedOn, reportNumber, report]
+      properties:
+        cleaning:
+          title: Cleaning test
+          type: string
+          enum: [passed, failed]
+        germination:
+          title: Germination test
+          type: string
+          enum: [passed, failed]
+        moisturePercent:
+          title: Moisture (%)
+          type: number
+          minimum: 0
+          maximum: 100
+        testedOn:
+          title: Date of test
+          type: string
+          format: date
+        reportNumber:
+          title: Report number
+          type: string
+          minLength: 1
+          maxLength: 64
+        # The report itself stays in the Document Store that documentStore in
+        # the runtime configuration names. The result carries its reference.
+        report:
+          title: Report
+          x-registry-file:
+            mediaTypes: [application/pdf]
+            maximumBytes: 10485760
+    outcomes:
+      tested:
+        label: Test completed
+        settlement: answered
+        reasonRequired: false
+        publicReason: none
+        resultRequired: true
+      could-not-test:
+        label: Could not test
+        settlement: answered
+        reasonRequired: false
+        publicReason: required
+trustedProducers:
+  requester:
+    profile: requester
+    issuer: https://identity.laboratory.example.test
+    subject: requester
+    sourceNamespaces: [seed-certification]
+    reviewPolicies: [seed-tests]
+    retention:
+      receiptRetentionDays: 30

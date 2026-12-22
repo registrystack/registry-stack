@@ -2265,7 +2265,7 @@
                 "const": "request.body-too-large"
               },
               "detail": {
-                "const": "The request body exceeds the one MiB limit."
+                "const": "The request body exceeds the limit of this route: 64 MiB for a review file, one MiB everywhere else."
               },
               "status": {
                 "const": 413
@@ -2691,6 +2691,136 @@
               },
               "type": {
                 "const": "https://id.registrystack.org/problems/registry-casework/review/distinct-approver-required"
+              }
+            }
+          }
+        ]
+      },
+      "ProblemReviewFileNotAccepted": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Problem"
+          },
+          {
+            "properties": {
+              "code": {
+                "const": "review.file-not-accepted"
+              },
+              "detail": {
+                "const": "The review policy takes no file of this type or size, or the bytes do not match the length and digest sent with them. Choose a file the policy accepts and send it again."
+              },
+              "status": {
+                "const": 422
+              },
+              "title": {
+                "const": "Review file not accepted"
+              },
+              "type": {
+                "const": "https://id.registrystack.org/problems/registry-casework/review/file-not-accepted"
+              }
+            }
+          }
+        ]
+      },
+      "ProblemReviewFileNotAttached": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Problem"
+          },
+          {
+            "properties": {
+              "code": {
+                "const": "review.file-not-attached"
+              },
+              "detail": {
+                "const": "The result names a file other than the one attached to this review task. Read the task's file and send its values unchanged, or attach the file again."
+              },
+              "status": {
+                "const": 409
+              },
+              "title": {
+                "const": "Review file not attached"
+              },
+              "type": {
+                "const": "https://id.registrystack.org/problems/registry-casework/review/file-not-attached"
+              }
+            }
+          }
+        ]
+      },
+      "ProblemReviewFileNotReady": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Problem"
+          },
+          {
+            "properties": {
+              "code": {
+                "const": "review.file-not-ready"
+              },
+              "detail": {
+                "const": "The document store does not release this file now. Before deciding, wait until the file reads as ready, or attach another file if it was rejected. When opening the file of a result, try again later: the result still names it, and the operator can have it checked again."
+              },
+              "status": {
+                "const": 409
+              },
+              "title": {
+                "const": "Review file not ready"
+              },
+              "type": {
+                "const": "https://id.registrystack.org/problems/registry-casework/review/file-not-ready"
+              }
+            }
+          }
+        ]
+      },
+      "ProblemReviewFileStoreNotConfigured": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Problem"
+          },
+          {
+            "properties": {
+              "code": {
+                "const": "review.file-store-not-configured"
+              },
+              "detail": {
+                "const": "This deployment connects no document store, so it cannot take, check or open files. Ask the operator to add documentStore to the Casework runtime configuration."
+              },
+              "status": {
+                "const": 503
+              },
+              "title": {
+                "const": "Document store not configured"
+              },
+              "type": {
+                "const": "https://id.registrystack.org/problems/registry-casework/review/file-store-not-configured"
+              }
+            }
+          }
+        ]
+      },
+      "ProblemReviewFileStoreUnavailable": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Problem"
+          },
+          {
+            "properties": {
+              "code": {
+                "const": "review.file-store-unavailable"
+              },
+              "detail": {
+                "const": "The document store gave no usable answer. The case and its file are unchanged. Try again. If it continues, ask the operator to read the Casework log."
+              },
+              "status": {
+                "const": 503
+              },
+              "title": {
+                "const": "Document store unavailable"
+              },
+              "type": {
+                "const": "https://id.registrystack.org/problems/registry-casework/review/file-store-unavailable"
               }
             }
           }
@@ -5065,6 +5195,40 @@
         ],
         "type": "object"
       },
+      "ReviewResultFile": {
+        "additionalProperties": false,
+        "description": "One exact file version, as a result names it.",
+        "properties": {
+          "digest": {
+            "$ref": "#/components/schemas/ContentDigest"
+          },
+          "documentId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "length": {
+            "description": "The exact content length in bytes.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "mediaType": {
+            "type": "string"
+          },
+          "versionId": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "documentId",
+          "versionId",
+          "digest",
+          "mediaType",
+          "length"
+        ],
+        "type": "object"
+      },
       "ReviewResultStatus": {
         "enum": [
           "approved",
@@ -5693,6 +5857,53 @@
           "body"
         ],
         "type": "object"
+      },
+      "ReviewTaskFile": {
+        "additionalProperties": false,
+        "description": "The file on a held review task: the reference a result repeats, and where\nthat exact version stands now.",
+        "properties": {
+          "file": {
+            "$ref": "#/components/schemas/ReviewResultFile"
+          },
+          "status": {
+            "$ref": "#/components/schemas/ReviewTaskFileStatus"
+          }
+        },
+        "required": [
+          "file",
+          "status"
+        ],
+        "type": "object"
+      },
+      "ReviewTaskFileStatus": {
+        "description": "Where the file on a held review task stands in the document store.",
+        "oneOf": [
+          {
+            "const": "awaiting-content",
+            "description": "No content arrived yet. Send the same file again.",
+            "type": "string"
+          },
+          {
+            "const": "pending",
+            "description": "The content is being checked.",
+            "type": "string"
+          },
+          {
+            "const": "ready",
+            "description": "Checked. The result may name it.",
+            "type": "string"
+          },
+          {
+            "const": "rejected",
+            "description": "The content check refused it. Attach another file.",
+            "type": "string"
+          },
+          {
+            "const": "unavailable",
+            "description": "The document store does not release it at the moment.",
+            "type": "string"
+          }
+        ]
       },
       "ReviewTaskMarker": {
         "description": "What an ask of the applicant means for the task that made it.",
@@ -19293,6 +19504,324 @@
         "summary": "Get review result"
       }
     },
+    "/v1/review-requests/{requestId}/result/file": {
+      "get": {
+        "operationId": "openReviewResultFile",
+        "parameters": [
+          {
+            "description": "",
+            "in": "header",
+            "name": "traceparent",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional governed access profile selector. When omitted, Casework selects the sole admitting profile for this route, or the route's default profile when several admit.",
+            "in": "query",
+            "name": "accessProfile",
+            "required": false,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9._:-]+$",
+              "type": "string",
+              "x-maximum-utf8-bytes": 128
+            }
+          },
+          {
+            "description": "",
+            "in": "path",
+            "name": "requestId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {}
+            },
+            "description": "The exact bytes of the file, under the media type its reference names.",
+            "headers": {
+              "Content-Disposition": {
+                "description": "Always a download, without a file name.",
+                "schema": {
+                  "const": "attachment"
+                }
+              },
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemCallContextInvalid"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemRequestInvalid"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceProfileNotApplicable"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceProfileRequired"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Problem: access-profile.ambiguous, call-context.invalid, request.invalid, source-profile.not-applicable, source-profile.required",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemAuthenticationRefused"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceAuthorizationRequired"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Problem: authentication.refused, source-authorization.required",
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "const": "Bearer"
+                }
+              },
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemActingForUnsupported"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemOperationNotAuthorized"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemProfileNotAuthorized"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemProfileNotHuman"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Problem: acting-for.unsupported, operation.not-authorized, profile.not-authorized, profile.not-human",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemRequestNotFound"
+                }
+              }
+            },
+            "description": "Problem: request.not-found",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemReviewFileNotAttached"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemReviewFileNotReady"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Problem: review.file-not-attached, review.file-not-ready",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "410": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemReviewResultExpired"
+                }
+              }
+            },
+            "description": "Problem: review.result-expired",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemRequestBodyTooLarge"
+                }
+              }
+            },
+            "description": "Problem: request.body-too-large",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "415": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemRequestUnsupportedMediaType"
+                }
+              }
+            },
+            "description": "Problem: request.unsupported-media-type",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemRequestUnprocessable"
+                }
+              }
+            },
+            "description": "Problem: request.unprocessable",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemRuntimeFailure"
+                }
+              }
+            },
+            "description": "Problem: runtime.failure",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "502": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceBadGateway"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceVersionMismatch"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceVersionUnavailable"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Problem: source.bad-gateway, source.version-mismatch, source.version-unavailable",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemReviewFileStoreNotConfigured"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemReviewFileStoreUnavailable"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Problem: review.file-store-not-configured, review.file-store-unavailable, service.unavailable",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Open review result file"
+      }
+    },
     "/v1/review-results": {
       "get": {
         "operationId": "listReviewResults",
@@ -23906,6 +24435,12 @@
                       "$ref": "#/components/schemas/ProblemReviewAskAnswerRequired"
                     },
                     {
+                      "$ref": "#/components/schemas/ProblemReviewFileNotAttached"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemReviewFileNotReady"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemReviewPolicyMismatch"
                     },
                     {
@@ -23918,7 +24453,7 @@
                 }
               }
             },
-            "description": "Problem: idempotency.key-reused, review.ask-answer-required, review.policy-mismatch, review.submission-conflict, review.task-not-held",
+            "description": "Problem: idempotency.key-reused, review.ask-answer-required, review.file-not-attached, review.file-not-ready, review.policy-mismatch, review.submission-conflict, review.task-not-held",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -24098,11 +24633,21 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemReviewFileStoreNotConfigured"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemReviewFileStoreUnavailable"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                    }
+                  ]
                 }
               }
             },
-            "description": "Problem: service.unavailable",
+            "description": "Problem: review.file-store-not-configured, review.file-store-unavailable, service.unavailable",
             "headers": {
               "Retry-After": {
                 "schema": {
@@ -25746,6 +26291,1331 @@
           }
         ],
         "summary": "Save review decision draft"
+      }
+    },
+    "/v1/review-tasks/{taskId}/file": {
+      "delete": {
+        "operationId": "removeReviewTaskFile",
+        "parameters": [
+          {
+            "description": "",
+            "in": "header",
+            "name": "traceparent",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional governed access profile selector. When omitted, Casework selects the sole admitting profile for this route, or the route's default profile when several admit.",
+            "in": "query",
+            "name": "accessProfile",
+            "required": false,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9._:-]+$",
+              "type": "string",
+              "x-maximum-utf8-bytes": 128
+            }
+          },
+          {
+            "description": "In pair mode, current-source lists, open work, source context, task mutations and new notes use the human caller's source-valid profile and credential. In session mode Casework uses the provider's configured source profile. Retained terminal task and history reads use Casework authority. Submitted context requires no provider.",
+            "in": "header",
+            "name": "registry-source-profile",
+            "required": false,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9._:-]+$",
+              "type": "string",
+              "x-maximum-utf8-bytes": 128
+            }
+          },
+          {
+            "description": "Required in pair mode for a human read of a current source, alongside Registry-Source-Profile. Both credentials must independently verify as the same direct human for their own scalar audience. Casework refuses this header in session mode.",
+            "in": "header",
+            "name": "registry-source-authorization",
+            "required": false,
+            "schema": {
+              "maxLength": 131079,
+              "minLength": 1,
+              "type": "string",
+              "writeOnly": true
+            }
+          },
+          {
+            "description": "",
+            "in": "path",
+            "name": "taskId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Success",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemCallContextInvalid"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemRequestInvalid"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceProfileNotApplicable"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceProfileRequired"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Problem: access-profile.ambiguous, call-context.invalid, request.invalid, source-profile.not-applicable, source-profile.required",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemAuthenticationRefused"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceAuthorizationRequired"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Problem: authentication.refused, source-authorization.required",
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "const": "Bearer"
+                }
+              },
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemActingForUnsupported"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemOperationNotAuthorized"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemProfileNotAuthorized"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemProfileNotHuman"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Problem: acting-for.unsupported, operation.not-authorized, profile.not-authorized, profile.not-human",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemRequestNotFound"
+                }
+              }
+            },
+            "description": "Problem: request.not-found",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemReviewTaskNotHeld"
+                }
+              }
+            },
+            "description": "Problem: review.task-not-held",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "410": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemReviewResultExpired"
+                }
+              }
+            },
+            "description": "Problem: review.result-expired",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemRequestBodyTooLarge"
+                }
+              }
+            },
+            "description": "Problem: request.body-too-large",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "415": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemRequestUnsupportedMediaType"
+                }
+              }
+            },
+            "description": "Problem: request.unsupported-media-type",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemRequestUnprocessable"
+                }
+              }
+            },
+            "description": "Problem: request.unprocessable",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemRuntimeFailure"
+                }
+              }
+            },
+            "description": "Problem: runtime.failure",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "502": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceBadGateway"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceVersionMismatch"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceVersionUnavailable"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Problem: source.bad-gateway, source.version-mismatch, source.version-unavailable",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                }
+              }
+            },
+            "description": "Problem: service.unavailable",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Remove review task file"
+      },
+      "get": {
+        "operationId": "getReviewTaskFile",
+        "parameters": [
+          {
+            "description": "",
+            "in": "header",
+            "name": "traceparent",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional governed access profile selector. When omitted, Casework selects the sole admitting profile for this route, or the route's default profile when several admit.",
+            "in": "query",
+            "name": "accessProfile",
+            "required": false,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9._:-]+$",
+              "type": "string",
+              "x-maximum-utf8-bytes": 128
+            }
+          },
+          {
+            "description": "In pair mode, current-source lists, open work, source context, task mutations and new notes use the human caller's source-valid profile and credential. In session mode Casework uses the provider's configured source profile. Retained terminal task and history reads use Casework authority. Submitted context requires no provider.",
+            "in": "header",
+            "name": "registry-source-profile",
+            "required": false,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9._:-]+$",
+              "type": "string",
+              "x-maximum-utf8-bytes": 128
+            }
+          },
+          {
+            "description": "Required in pair mode for a human read of a current source, alongside Registry-Source-Profile. Both credentials must independently verify as the same direct human for their own scalar audience. Casework refuses this header in session mode.",
+            "in": "header",
+            "name": "registry-source-authorization",
+            "required": false,
+            "schema": {
+              "maxLength": 131079,
+              "minLength": 1,
+              "type": "string",
+              "writeOnly": true
+            }
+          },
+          {
+            "description": "",
+            "in": "path",
+            "name": "taskId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewTaskFile"
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemCallContextInvalid"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemRequestInvalid"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceProfileNotApplicable"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceProfileRequired"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Problem: access-profile.ambiguous, call-context.invalid, request.invalid, source-profile.not-applicable, source-profile.required",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemAuthenticationRefused"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceAuthorizationRequired"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Problem: authentication.refused, source-authorization.required",
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "const": "Bearer"
+                }
+              },
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemActingForUnsupported"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemOperationNotAuthorized"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemProfileNotAuthorized"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemProfileNotHuman"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Problem: acting-for.unsupported, operation.not-authorized, profile.not-authorized, profile.not-human",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemRequestNotFound"
+                }
+              }
+            },
+            "description": "Problem: request.not-found",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemRequestBodyTooLarge"
+                }
+              }
+            },
+            "description": "Problem: request.body-too-large",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "415": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemRequestUnsupportedMediaType"
+                }
+              }
+            },
+            "description": "Problem: request.unsupported-media-type",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemRequestUnprocessable"
+                }
+              }
+            },
+            "description": "Problem: request.unprocessable",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemRuntimeFailure"
+                }
+              }
+            },
+            "description": "Problem: runtime.failure",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "502": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceBadGateway"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceVersionMismatch"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceVersionUnavailable"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Problem: source.bad-gateway, source.version-mismatch, source.version-unavailable",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemReviewFileStoreNotConfigured"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemReviewFileStoreUnavailable"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Problem: review.file-store-not-configured, review.file-store-unavailable, service.unavailable",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Get review task file"
+      },
+      "put": {
+        "description": "Repeating the same file is safe and continues an upload whose reply was lost. Another file replaces the attached one.",
+        "operationId": "attachReviewTaskFile",
+        "parameters": [
+          {
+            "description": "",
+            "in": "header",
+            "name": "traceparent",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional governed access profile selector. When omitted, Casework selects the sole admitting profile for this route, or the route's default profile when several admit.",
+            "in": "query",
+            "name": "accessProfile",
+            "required": false,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9._:-]+$",
+              "type": "string",
+              "x-maximum-utf8-bytes": 128
+            }
+          },
+          {
+            "description": "In pair mode, current-source lists, open work, source context, task mutations and new notes use the human caller's source-valid profile and credential. In session mode Casework uses the provider's configured source profile. Retained terminal task and history reads use Casework authority. Submitted context requires no provider.",
+            "in": "header",
+            "name": "registry-source-profile",
+            "required": false,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9._:-]+$",
+              "type": "string",
+              "x-maximum-utf8-bytes": 128
+            }
+          },
+          {
+            "description": "Required in pair mode for a human read of a current source, alongside Registry-Source-Profile. Both credentials must independently verify as the same direct human for their own scalar audience. Casework refuses this header in session mode.",
+            "in": "header",
+            "name": "registry-source-authorization",
+            "required": false,
+            "schema": {
+              "maxLength": 131079,
+              "minLength": 1,
+              "type": "string",
+              "writeOnly": true
+            }
+          },
+          {
+            "description": "",
+            "in": "path",
+            "name": "taskId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The exact size of the file in bytes. A chunked upload is refused.",
+            "in": "header",
+            "name": "Content-Length",
+            "required": true,
+            "schema": {
+              "maximum": 67108864,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "SHA-256 of the file. Casework refuses bytes that do not match it.",
+            "in": "header",
+            "name": "Registry-Content-Digest",
+            "required": true,
+            "schema": {
+              "pattern": "^sha256:[0-9a-f]{64}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "*/*": {}
+          },
+          "description": "The bytes of the file. Content-Type is one media type the review policy accepts for its file.",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewTaskFile"
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemCallContextInvalid"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemRequestInvalid"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceProfileNotApplicable"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceProfileRequired"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Problem: access-profile.ambiguous, call-context.invalid, request.invalid, source-profile.not-applicable, source-profile.required",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemAuthenticationRefused"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceAuthorizationRequired"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Problem: authentication.refused, source-authorization.required",
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "const": "Bearer"
+                }
+              },
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemActingForUnsupported"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemOperationNotAuthorized"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemProfileNotAuthorized"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemProfileNotHuman"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Problem: acting-for.unsupported, operation.not-authorized, profile.not-authorized, profile.not-human",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemRequestNotFound"
+                }
+              }
+            },
+            "description": "Problem: request.not-found",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemReviewFileNotAttached"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemReviewFileNotReady"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemReviewTaskNotHeld"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Problem: review.file-not-attached, review.file-not-ready, review.task-not-held",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "410": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemReviewResultExpired"
+                }
+              }
+            },
+            "description": "Problem: review.result-expired",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemRequestBodyTooLarge"
+                }
+              }
+            },
+            "description": "Problem: request.body-too-large",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "415": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemRequestUnsupportedMediaType"
+                }
+              }
+            },
+            "description": "Problem: request.unsupported-media-type",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemRequestUnprocessable"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemReviewFileNotAccepted"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Problem: request.unprocessable, review.file-not-accepted",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemRuntimeFailure"
+                }
+              }
+            },
+            "description": "Problem: runtime.failure",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "502": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceBadGateway"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceVersionMismatch"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceVersionUnavailable"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Problem: source.bad-gateway, source.version-mismatch, source.version-unavailable",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemReviewFileStoreNotConfigured"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemReviewFileStoreUnavailable"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Problem: review.file-store-not-configured, review.file-store-unavailable, service.unavailable",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Attach review task file"
+      }
+    },
+    "/v1/review-tasks/{taskId}/file/content": {
+      "get": {
+        "operationId": "openReviewTaskFile",
+        "parameters": [
+          {
+            "description": "",
+            "in": "header",
+            "name": "traceparent",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional governed access profile selector. When omitted, Casework selects the sole admitting profile for this route, or the route's default profile when several admit.",
+            "in": "query",
+            "name": "accessProfile",
+            "required": false,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9._:-]+$",
+              "type": "string",
+              "x-maximum-utf8-bytes": 128
+            }
+          },
+          {
+            "description": "In pair mode, current-source lists, open work, source context, task mutations and new notes use the human caller's source-valid profile and credential. In session mode Casework uses the provider's configured source profile. Retained terminal task and history reads use Casework authority. Submitted context requires no provider.",
+            "in": "header",
+            "name": "registry-source-profile",
+            "required": false,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9._:-]+$",
+              "type": "string",
+              "x-maximum-utf8-bytes": 128
+            }
+          },
+          {
+            "description": "Required in pair mode for a human read of a current source, alongside Registry-Source-Profile. Both credentials must independently verify as the same direct human for their own scalar audience. Casework refuses this header in session mode.",
+            "in": "header",
+            "name": "registry-source-authorization",
+            "required": false,
+            "schema": {
+              "maxLength": 131079,
+              "minLength": 1,
+              "type": "string",
+              "writeOnly": true
+            }
+          },
+          {
+            "description": "",
+            "in": "path",
+            "name": "taskId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {}
+            },
+            "description": "The exact bytes of the file, under the media type its reference names.",
+            "headers": {
+              "Content-Disposition": {
+                "description": "Always a download, without a file name.",
+                "schema": {
+                  "const": "attachment"
+                }
+              },
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemCallContextInvalid"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemRequestInvalid"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceProfileNotApplicable"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceProfileRequired"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Problem: access-profile.ambiguous, call-context.invalid, request.invalid, source-profile.not-applicable, source-profile.required",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemAuthenticationRefused"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceAuthorizationRequired"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Problem: authentication.refused, source-authorization.required",
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "const": "Bearer"
+                }
+              },
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemActingForUnsupported"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemOperationNotAuthorized"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemProfileNotAuthorized"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemProfileNotHuman"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Problem: acting-for.unsupported, operation.not-authorized, profile.not-authorized, profile.not-human",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemRequestNotFound"
+                }
+              }
+            },
+            "description": "Problem: request.not-found",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemReviewFileNotAttached"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemReviewFileNotReady"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Problem: review.file-not-attached, review.file-not-ready",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemRequestBodyTooLarge"
+                }
+              }
+            },
+            "description": "Problem: request.body-too-large",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "415": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemRequestUnsupportedMediaType"
+                }
+              }
+            },
+            "description": "Problem: request.unsupported-media-type",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemRequestUnprocessable"
+                }
+              }
+            },
+            "description": "Problem: request.unprocessable",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemRuntimeFailure"
+                }
+              }
+            },
+            "description": "Problem: runtime.failure",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "502": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceBadGateway"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceVersionMismatch"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceVersionUnavailable"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Problem: source.bad-gateway, source.version-mismatch, source.version-unavailable",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemReviewFileStoreNotConfigured"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemReviewFileStoreUnavailable"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Problem: review.file-store-not-configured, review.file-store-unavailable, service.unavailable",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Open review task file"
       }
     },
     "/v1/review-tasks/{taskId}/release": {

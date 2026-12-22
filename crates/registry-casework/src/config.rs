@@ -358,6 +358,10 @@ pub struct RuntimeConfig {
         )
     )]
     pub context_providers: BTreeMap<String, registry_casework_breg::BregBinding>,
+    /// The Document Store that keeps the files of review results. Required
+    /// only when a review policy's `resultSchema` asks for a file.
+    #[serde(default)]
+    pub document_store: Option<crate::document_store::DocumentStoreConfig>,
     /// Outbound destinations, keyed by the destination id a review producer
     /// names in `casework.yaml`.
     #[serde(default)]
@@ -413,7 +417,7 @@ pub struct IdentityConfig {
 /// A secret reference, `secret:env/NAME` or `secret:file/name` (CFG-SEC-1),
 /// kept as written. The reader refuses any other spelling at its position
 /// without repeating it.
-fn secret_reference<'de, D>(deserializer: D) -> Result<String, D::Error>
+pub(crate) fn secret_reference<'de, D>(deserializer: D) -> Result<String, D::Error>
 where
     D: Deserializer<'de>,
 {
@@ -1073,6 +1077,16 @@ impl RuntimeConfig {
                 authority.signing_key_ref.as_str(),
             ));
         }
+        if let Some(store) = &self.document_store {
+            references.push((
+                "documentStore.clientIdRef".to_owned(),
+                store.client_id_ref.as_str(),
+            ));
+            references.push((
+                "documentStore.clientAssertionKeyRef".to_owned(),
+                store.client_assertion_key_ref.as_str(),
+            ));
+        }
         references
     }
 
@@ -1465,6 +1479,33 @@ impl RuntimeConfig {
                 reason: refusal.reason,
             });
         }
+    }
+
+    fn check_document_store(&self, findings: &mut Vec<RuntimeConfigError>) {
+        if let Some(Err((member, reason))) = self
+            .document_store
+            .as_ref()
+            .map(crate::document_store::DocumentStoreConfig::check_offline)
+        {
+            findings.push(RuntimeConfigError::InvalidDocumentStore { member, reason });
+        }
+    }
+
+    /// A policy that asks for a file needs somewhere to keep it. `check`,
+    /// `plan` and `apply` refuse the pair. A start does not: it serves every
+    /// other case and blocks only the ones that need a file.
+    #[must_use]
+    pub fn missing_document_store(&self, project: &CaseworkProject) -> Option<RuntimeConfigError> {
+        if self.document_store.is_some() {
+            return None;
+        }
+        project
+            .review_policies
+            .iter()
+            .find(|policy| policy.result_file().is_some())
+            .map(|policy| RuntimeConfigError::MissingDocumentStore {
+                policy: policy.id.clone(),
+            })
     }
 
     fn check_principal_claims(
@@ -2020,6 +2061,7 @@ const FILE_RULES: &[FileRule] = &[
     RuntimeConfig::check_database,
     RuntimeConfig::check_review_completion_destinations,
     RuntimeConfig::check_context_providers,
+    RuntimeConfig::check_document_store,
 ];
 
 /// The rules a runtime file satisfies against the project it binds.
@@ -2436,6 +2478,9 @@ pub fn check_runtime(
             loaded
                 .config
                 .findings(project)
+                .into_iter()
+                .chain(project.and_then(|project| loaded.config.missing_document_store(project)))
+                .collect::<Vec<_>>()
                 .iter()
                 .filter(|finding| positioned_here(finding))
                 .filter(|finding| !reads_deferred_value(&check, finding))
@@ -2616,6 +2661,9 @@ fn stand_in_for(pointer: &str) -> &'static str {
         | ["taskAuthority", "statusClients", _]
         | ["contextProviders", _, "baseUrl" | "tokenEndpoint" | "clientAssertionAudience" | "resource"]
         | ["destinations", "hooks", _, "url"] => "https://deferred.invalid",
+        ["documentStore", "baseUrl" | "tokenEndpoint" | "clientAssertionAudience" | "resource"] => {
+            "https://deferred.invalid"
+        }
         ["destinations", "hooks", _, "transport"] => "verified-tls",
         ["contextProviders", _, "humanSourceAuthentication", "audience"] => {
             "https://deferred-human-source.invalid"
@@ -4725,6 +4773,93 @@ mod tests {
         ));
     }
 
+    fn document_store_block() -> serde_json::Value {
+        json!({
+            "baseUrl": "https://documents.example.test",
+            "policyId": "case-files",
+            "custodianSubject": "casework-service",
+            "tokenEndpoint": "https://identity.example.test/token",
+            "clientIdRef": "secret:file/documents-client-id",
+            "clientAssertionKeyRef": "secret:file/documents-client-key",
+            "clientAssertionAudience": "https://identity.example.test/token",
+        })
+    }
+
+    #[test]
+    fn a_policy_that_asks_for_a_file_needs_a_document_store() {
+        let temp =
+            tempfile::tempdir_in(std::fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
+        #[allow(
+            clippy::disallowed_methods,
+            reason = "Mutate this maintained fixture before exercising the governed operator loader."
+        )]
+        let mut operator: serde_json::Value = serde_norway::from_str(include_str!(
+            "../../../products/casework/examples/canonical-review/runtime.example.yaml"
+        ))
+        .unwrap();
+        operator["contextProviders"] = json!({});
+        let load = |example: &str| {
+            CaseworkProject::load(format!(
+                "{}/../../products/casework/examples/{example}/casework.yaml",
+                env!("CARGO_MANIFEST_DIR")
+            ))
+            .unwrap()
+        };
+        let (report, plain) = (load("laboratory-report"), load("laboratory-results"));
+
+        let config = read_operator(&operator, temp.path());
+        assert!(config.missing_document_store(&plain).is_none());
+        let missing = config.missing_document_store(&report).unwrap();
+        assert_eq!(missing.code(), "casework.runtime.missing-document-store");
+        assert_eq!(missing.pointer(), "/documentStore");
+        assert!(missing.to_string().contains("seed-tests"), "{missing}");
+        assert!(missing.suggested_action().contains("documentStore"));
+
+        operator["documentStore"] = document_store_block();
+        let config = read_operator(&operator, temp.path());
+        assert!(config.missing_document_store(&report).is_none());
+        let references = config.direct_secret_references();
+        for expected in [
+            (
+                "documentStore.clientIdRef",
+                "secret:file/documents-client-id",
+            ),
+            (
+                "documentStore.clientAssertionKeyRef",
+                "secret:file/documents-client-key",
+            ),
+        ] {
+            assert!(
+                references
+                    .iter()
+                    .any(|(path, value)| (path.as_str(), *value) == expected),
+                "{references:?}"
+            );
+        }
+
+        for (member, value) in [
+            ("baseUrl", json!("https://documents.example.test/?tenant=1")),
+            (
+                "tokenEndpoint",
+                json!("https://identity.example.test/token#part"),
+            ),
+            ("clientAssertionAudience", json!("")),
+            ("resource", json!("not a uri")),
+            ("scopes", json!(["two words"])),
+        ] {
+            let mut broken = operator.clone();
+            broken["documentStore"][member] = value;
+            let findings = read_operator(&broken, temp.path()).findings(None);
+            assert!(
+                findings.iter().any(|finding| {
+                    finding.code() == "casework.runtime.invalid-document-store"
+                        && finding.pointer() == format!("/documentStore/{member}")
+                }),
+                "{member}: {findings:?}"
+            );
+        }
+    }
+
     /// A second issuer entry, `partners`, with only its required members.
     fn partners_entry() -> serde_json::Value {
         json!({
@@ -5924,6 +6059,13 @@ pub enum RuntimeConfigError {
         "destinations.hooks must configure every destination casework.yaml trustedProducers.PRODUCER_ID.completion.destinationId names"
     )]
     UnconfiguredReviewCompletionDestination,
+    #[error("documentStore.{member} is invalid: {reason}")]
+    InvalidDocumentStore {
+        member: &'static str,
+        reason: String,
+    },
+    #[error("review policy {policy} asks for a file in its result, and this runtime file connects no Document Store to keep it")]
+    MissingDocumentStore { policy: String },
     #[error(transparent)]
     DatabaseTransport(DatabaseTransportError),
     #[error(transparent)]
@@ -5974,6 +6116,7 @@ impl RuntimeConfigError {
             Self::InvalidContextProviders => "contextProviders",
             Self::MissingTaskStatusClient { .. } => "taskAuthority.statusClients",
             Self::UnconfiguredReviewCompletionDestination => "destinations.hooks",
+            Self::MissingDocumentStore { .. } => "documentStore",
             Self::PackageDigest(_) => "package.expectedDigest",
             // Located by `pointer` itself.
             Self::Load(_)
@@ -5986,6 +6129,7 @@ impl RuntimeConfigError {
             | Self::OidcJwksSecret { .. }
             | Self::BindingSecret { .. }
             | Self::InvalidContextProvider { .. }
+            | Self::InvalidDocumentStore { .. }
             | Self::InvalidTaskAuthority { .. }
             | Self::InvalidDelegatedStaffReader { .. }
             | Self::MissingIdentity
@@ -6016,6 +6160,7 @@ impl RuntimeConfigError {
             | Self::InvalidContextProvider { pointer, .. }
             | Self::InvalidTaskAuthority { pointer, .. }
             | Self::InvalidDelegatedStaffReader { pointer, .. } => pointer.clone(),
+            Self::InvalidDocumentStore { member, .. } => pointer_to(&["documentStore", member]),
             Self::MissingIdentity => "/identity".to_owned(),
             Self::IssuerSet(diagnostic) | Self::HookDestination(diagnostic) => {
                 diagnostic.path.clone()
@@ -6104,6 +6249,8 @@ impl RuntimeConfigError {
             Self::InvalidAuditDestination(_) => "casework.runtime.invalid-audit",
             Self::InvalidContextProviders => "casework.runtime.context-providers-mismatch",
             Self::InvalidContextProvider { .. } => "casework.runtime.invalid-context-provider",
+            Self::InvalidDocumentStore { .. } => "casework.runtime.invalid-document-store",
+            Self::MissingDocumentStore { .. } => "casework.runtime.missing-document-store",
             Self::UnconfiguredReviewCompletionDestination => {
                 "casework.runtime.unconfigured-review-completion-destination"
             }
@@ -6193,6 +6340,12 @@ impl RuntimeConfigError {
             Self::InvalidAuditDestination(error) => audit_action(error),
             Self::InvalidContextProviders => {
                 "Remove the unrecognized contextProviders key, or declare its deploymentRef in casework.yaml. Omitted providers remain unavailable to their current-source reviews."
+            }
+            Self::InvalidDocumentStore { .. } => {
+                "Correct the documentStore member so it meets the rule the message names."
+            }
+            Self::MissingDocumentStore { .. } => {
+                "Add the documentStore block that connects Casework to a Document Store, or remove x-registry-file from the policy's resultSchema."
             }
             Self::InvalidContextProvider { .. } => {
                 "Correct the context provider member so it meets the rule the message names."

@@ -327,6 +327,56 @@
       "jsonBody": true
     },
     {
+      "operationId": "removeReviewTaskFile",
+      "method": "DELETE",
+      "path": "/v1/review-tasks/{taskId}/file",
+      "query": [
+        "accessProfile"
+      ],
+      "headers": [
+        "traceparent"
+      ],
+      "jsonBody": false
+    },
+    {
+      "operationId": "getReviewTaskFile",
+      "method": "GET",
+      "path": "/v1/review-tasks/{taskId}/file",
+      "query": [
+        "accessProfile"
+      ],
+      "headers": [
+        "traceparent"
+      ],
+      "jsonBody": false
+    },
+    {
+      "operationId": "attachReviewTaskFile",
+      "method": "PUT",
+      "path": "/v1/review-tasks/{taskId}/file",
+      "query": [
+        "accessProfile"
+      ],
+      "headers": [
+        "content-length",
+        "registry-content-digest",
+        "traceparent"
+      ],
+      "jsonBody": false
+    },
+    {
+      "operationId": "openReviewTaskFile",
+      "method": "GET",
+      "path": "/v1/review-tasks/{taskId}/file/content",
+      "query": [
+        "accessProfile"
+      ],
+      "headers": [
+        "traceparent"
+      ],
+      "jsonBody": false
+    },
+    {
       "operationId": "listReviewTaskGrants",
       "method": "GET",
       "path": "/v1/review-tasks/{taskId}/task-grants",

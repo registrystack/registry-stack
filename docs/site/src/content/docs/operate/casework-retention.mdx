@@ -91,6 +91,44 @@ Then all of it is deleted.
     crates/registry-casework/src/review.rs, casework_review_submission_reservations lookups and
     the stored idempotency response lookup. */}
 
+## Files of a result
+
+A [file a result names](../../configure/casework/#return-a-file-with-the-result) lives as long as the
+result, until `terminalRetentionDays` ends. If the requesting office needs it longer, set a longer
+period or have its system keep a copy.
+
+Casework asks Document Store to delete a file no result needs:
+
+| What happens | The file |
+| --- | --- |
+| The reviewer releases the task | Stays with the case for the next holder |
+| The reviewer attaches another file, or removes it | The earlier file is deleted |
+| The task settles without naming the file | Deleted |
+| The request is cancelled or superseded | Deleted |
+| The result is erased | Deleted |
+
+The transaction that ends the need for a file also lists the deletion, so a restart loses none.
+Casework repeats the request, at intervals of up to an hour, until Document Store accepts it.
+The waiting list holds the document identifier and nothing about the case or the person.
+`casework_pending_file_deletions` counts what waits. After Document Store accepts, it removes the bytes
+once its own `cleanupGraceHours` pass.
+
+Restore both services to the same point where you can. Otherwise compare them afterwards:
+
+- After you restore Document Store, it may not know a document that Casework asks it to delete, so
+  that deletion keeps waiting. It may also hold a document again that Casework had already deleted.
+- After you restore Casework, it does not know files attached after the backup.
+
+`GET /v1/documents` with Casework's Document Store account lists what it placed there. Remove each
+document that is in neither `casework_review_files` nor `casework_review_file_erasures` with
+`POST /v1/documents/{documentId}/erasure`.
+
+{/* Evidence: crates/registry-casework/src/review/files.rs, release_files, claim_file_erasures, erase_released_review_files;
+    crates/registry-casework/migrations/0206_review_files.sql;
+    crates/registry-casework/src/metrics.rs, casework_pending_file_deletions;
+    crates/registry-casework/tests/review_files_postgres.rs, a_file_no_result_names_is_removed_however_the_case_ends,
+    an_erased_result_takes_its_file_and_a_waiting_removal_names_no_one. */}
+
 ## Recover before the result window closes
 
 The result carries its own deadline, `availableUntil`: its settlement time plus

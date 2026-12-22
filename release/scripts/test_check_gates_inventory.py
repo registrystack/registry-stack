@@ -904,6 +904,11 @@ class GateInventoryTest(unittest.TestCase):
                 "Casework logical backup and restore",
             ),
             (
+                "run: python3 products/casework/scripts/report-file-journey.py",
+                "run: true # Casework report file journey disabled",
+                "Casework report file journey",
+            ),
+            (
                 "if: matrix.name == 'casework'\n        run: products/casework/scripts/check-schemas.sh",
                 "if: matrix.name == 'casework'\n        run: true # Casework schema drift disabled",
                 "Casework generated schema drift check",
@@ -914,6 +919,7 @@ class GateInventoryTest(unittest.TestCase):
                 "            --test review_migration_postgres \\\n"
                 "            --test review_directory_postgres \\\n"
                 "            --test review_postgres \\\n"
+                "            --test review_files_postgres \\\n"
                 "            --test review_http \\\n"
                 "            --test review_payment_fixture_postgres \\\n"
                 "            --test breg_review_journey \\\n"

@@ -344,12 +344,17 @@ REQUIRED_GATES: tuple[tuple[str, str], ...] = (
         '"$caseworkctl_bin" --format json test "$project"',
     ),
     (
+        "Casework report file journey",
+        "run: python3 products/casework/scripts/report-file-journey.py",
+    ),
+    (
         "Casework current review transaction aggregate",
         "\n          cargo test --locked -p registry-casework --features postgres-test \\\n"
         "            --test review_acceptance_postgres \\\n"
         "            --test review_migration_postgres \\\n"
         "            --test review_directory_postgres \\\n"
         "            --test review_postgres \\\n"
+        "            --test review_files_postgres \\\n"
         "            --test review_http \\\n"
         "            --test review_payment_fixture_postgres \\\n"
         "            --test breg_review_journey \\\n"

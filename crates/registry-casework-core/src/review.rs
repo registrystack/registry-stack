@@ -12,7 +12,7 @@ use thiserror::Error;
 use uuid::Uuid;
 
 use crate::finding::{ConfigFinding, Findings, IDENTIFIER_ACTION, IDENTIFIER_MESSAGE};
-use crate::review_file::{first_file_marker, result_file_rule};
+use crate::review_file::{declared_result_file, first_file_marker, result_file_rule};
 use crate::{ClockPolicy, InvalidResultFile, IssuerPrincipal, ResultFileRule, RESULT_FILE_KEYWORD};
 
 pub const MAXIMUM_REVIEW_POLICIES: usize = 64;
@@ -983,6 +983,13 @@ impl ReviewPolicy {
         out
     }
 
+    /// The file this policy's result may name, or none for a policy without
+    /// one.
+    #[must_use]
+    pub fn result_file(&self) -> Option<ResultFileRule> {
+        declared_result_file(self.result_schema.as_ref())
+    }
+
     /// A file marker Casework would not read is refused, so an author never
     /// believes a file is asked for or checked when it is not.
     fn file_findings(&self, findings: &mut Findings) {
@@ -1206,9 +1213,7 @@ impl ReviewPolicyClosure {
     /// one.
     #[must_use]
     pub fn result_file(&self) -> Option<ResultFileRule> {
-        self.result_schema
-            .as_ref()
-            .and_then(|schema| result_file_rule(schema).ok().flatten())
+        declared_result_file(self.result_schema.as_ref())
     }
 
     pub fn validate_result_constraints(
