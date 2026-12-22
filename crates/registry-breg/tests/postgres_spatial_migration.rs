@@ -2271,12 +2271,20 @@ async fn assert_spatial_candidate_view_owner(
         .find(|view| view.id == "entity.site.spatial-candidates")
         .expect("compiled spatial registry has a candidate-ID view");
     let qualified_view = format!("{}.{}", quote(&view.schema), quote(&view.name));
+    let policy_roles: Vec<String> =
+        registry_breg::postgres::required_policy_roles(registry, &database.runtime_role)
+            .values()
+            .map(|role| role.as_str().to_owned())
+            .collect();
     let row = database
         .admin
         .query_one(
             "SELECT owner.rolname,
                     pg_catalog.has_table_privilege($1, $2, 'SELECT'),
-                    pg_catalog.pg_has_role($1, $3, 'MEMBER')
+                    pg_catalog.pg_has_role($1, $3, 'MEMBER'),
+                    ARRAY(SELECT role
+                            FROM pg_catalog.unnest($6::text[]) AS role
+                           WHERE pg_catalog.has_table_privilege(role, $2, 'SELECT'))
                FROM pg_catalog.pg_class c
                JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
                JOIN pg_catalog.pg_roles owner ON owner.oid = c.relowner
@@ -2288,13 +2296,17 @@ async fn assert_spatial_candidate_view_owner(
                 &bbox_role.as_str(),
                 &view.schema,
                 &view.name,
+                &policy_roles,
             ],
         )
         .await
         .expect("candidate-ID view ownership reads");
     assert_eq!(row.get::<_, String>(0), bbox_role.as_str());
-    assert!(row.get::<_, bool>(1));
+    // The view reads as its owner, so the login alone may not read it. A bbox
+    // query reads it under the policy role of its profile.
+    assert!(!row.get::<_, bool>(1));
     assert!(!row.get::<_, bool>(2));
+    assert!(!row.get::<_, Vec<String>>(3).is_empty());
 }
 
 async fn assert_spatial_startup_accepts_exact_identity(
