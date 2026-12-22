@@ -5201,9 +5201,16 @@ fn blocked_open_work(project: &str, applied: &Value) -> Result<Option<Value>> {
     }))
 }
 
+/// The refusal of an unchanged Casework project, which leaves the run ready.
+const CASEWORK_ALREADY_ACTIVE: &str = "casework.activation.already-active";
+
 /// The open work one `caseworkctl apply` report says it blocked, or `None` when
-/// it blocked nothing.
+/// it blocked nothing. An unchanged project activates nothing, so its refusal
+/// carries no counts.
 fn blocked_casework(applied: &Value) -> Result<Option<Value>> {
+    if only_refusal(applied, CASEWORK_ALREADY_ACTIVE) {
+        return Ok(None);
+    }
     let count = |kind: &str| {
         applied["effects"]["openWork"][kind]["blocked"]
             .as_u64()
@@ -5247,7 +5254,7 @@ fn run_logged_tool(
     let status = wait_for_guarded_tool(&mut child, active)?;
     if stage == "apply" && !status.success() {
         let unchanged = match product {
-            "casework" => Some("casework.activation.already-active"),
+            "casework" => Some(CASEWORK_ALREADY_ACTIVE),
             "scheduling" => Some("schedulingctl.activation.package-already-active"),
             _ => None,
         };
@@ -15061,6 +15068,15 @@ printf '%s' '{"ok":true,"explanation":{"deliveries":[{"destinationId":"declared"
         assert_eq!(blocked_casework(&applied(0, 0)).unwrap(), None);
         // A report without the counts is refused, never read as nothing blocked.
         assert!(blocked_casework(&json!({"effects": {}})).is_err());
+        // An unchanged project is refused as already active. The run goes on,
+        // and that report has no counts because nothing was activated.
+        let refused =
+            |code: &str| json!({"ok": false, "diagnostics": [{"severity": "error", "code": code}]});
+        assert_eq!(
+            blocked_casework(&refused("casework.activation.already-active")).unwrap(),
+            None
+        );
+        assert!(blocked_casework(&refused("casework.activation.schema-newer")).is_err());
     }
 
     #[test]
