@@ -1337,7 +1337,7 @@ impl CompiledRecipients {
 }
 
 /// Resolved stored-column inputs for one current membership or `within` predicate.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CompiledMembershipBoundary {
     pub field: String,

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+#![cfg(feature = "runtime")]
 
 use std::collections::BTreeSet;
 
@@ -579,9 +580,95 @@ fn area_boundaries_of_each_write_path_serve_their_own_policy_role() {
         assert!(!governed.is_empty(), "{key:?} updates a case");
         for expression in governed {
             assert!(
-                expression.contains("registry_context.within_"),
+                expression.contains("registry_context.\"within_target_"),
                 "{key:?}: {expression}"
             );
         }
+    }
+}
+
+/// A policy that serves several Proposal steps holds the boundary of each of
+/// them. Two steps whose boundaries differ in the listed fields, or in how
+/// they match the same membership, therefore keep separate policies.
+#[test]
+fn each_proposal_step_keeps_the_boundary_its_own_grant_declares() {
+    const START: &str = "operations: [start]
+          targets:
+            - recordType: case
+              rowBoundaries:
+                - { within: unit, fields: [unit], membership: assignment }";
+    assert_eq!(AREA_ACCESS.matches(START).count(), 1);
+    let two_fields = AREA_ACCESS.replace(
+        "- { id: unit, type: reference, target: unit, required: true, classification: internal }
+actions:",
+        "- { id: unit, type: reference, target: unit, required: true, classification: internal }
+      - { id: origin, type: reference, target: unit, required: false, classification: internal }
+actions:",
+    );
+    assert_ne!(two_fields, AREA_ACCESS);
+
+    for (name, project, start, start_reads, start_misses) in [
+        (
+            "one more field",
+            two_fields.as_str(),
+            "{ within: unit, fields: [unit, origin], membership: assignment }",
+            vec!["within_target_", "f_case_origin_"],
+            vec![],
+        ),
+        (
+            "exact membership",
+            AREA_ACCESS,
+            "{ field: unit, membership: assignment }",
+            vec!["membership_target_"],
+            vec!["within_target_"],
+        ),
+    ] {
+        let widened = START.replace(
+            "{ within: unit, fields: [unit], membership: assignment }",
+            start,
+        );
+        let registry = compile_yaml(&project.replace(START, &widened));
+        let case = registry
+            .ddl()
+            .tables
+            .iter()
+            .find(|table| table.entity_id == "case")
+            .unwrap();
+        let proposal = PolicyRoleKey::proposal("worker");
+        let (mut start_policies, mut other_policies) = (0, 0);
+        for policy in case.policies.iter().filter(|policy| {
+            matches!(&policy.applies_to, DdlPolicyRole::PolicyRoles(keys) if keys.contains(&proposal))
+        }) {
+            for expression in [&policy.using_expression, &policy.check_expression]
+                .into_iter()
+                .flatten()
+                .filter(|expression| expression.as_str() != "false")
+            {
+                if expression.contains("'start'") {
+                    start_policies += 1;
+                    for part in &start_reads {
+                        assert!(expression.contains(part), "{name} {}: {expression}", policy.name);
+                    }
+                    for part in &start_misses {
+                        assert!(!expression.contains(part), "{name} {}: {expression}", policy.name);
+                    }
+                    for step in ["'submit'", "'apply'"] {
+                        assert!(!expression.contains(step), "{name} {}: {expression}", policy.name);
+                    }
+                } else {
+                    other_policies += 1;
+                    assert!(
+                        expression.contains("within_target_"),
+                        "{name} {}: {expression}",
+                        policy.name
+                    );
+                    for part in ["f_case_origin_", "membership_target_"] {
+                        assert!(!expression.contains(part), "{name} {}: {expression}", policy.name);
+                    }
+                }
+            }
+        }
+        assert!(start_policies > 0, "{name}: Start reads its target");
+        assert!(other_policies > 0, "{name}: the lifecycle reads its target");
     }
 }
