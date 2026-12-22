@@ -2695,8 +2695,6 @@ fn route_admits_any_profile(
     }
 }
 
-/// Whether an immediate Action invoke by a profile the document describes may
-/// be refused as outside what the profile may write.
 /// Whether the Action, by its declared effects or its handler, may create or
 /// patch a Record type that satisfies `predicate`.
 fn action_writes_record_type(
@@ -2732,14 +2730,37 @@ fn action_may_fail_field_rule(
     action: &CompiledAction,
     entities: &BTreeMap<String, CompiledEntity>,
 ) -> bool {
+    action_input_may_fail_field_rule(action)
+        || action_writes_record_type(action, entities, record_may_fail_field_rule)
+}
+
+fn action_input_may_fail_field_rule(action: &CompiledAction) -> bool {
     action.inputs.iter().any(|input| {
         input.required_when.is_some()
             || input.allowed_when.is_some()
             || input.derived_required_when.is_some()
             || input.derived_allowed_when.is_some()
-    }) || action_writes_record_type(action, entities, record_may_fail_field_rule)
+    })
 }
 
+/// Whether Proposal Submit may refuse the Action by a rule. It checks the
+/// conditional rules of the inputs and of the candidate Records, and leaves
+/// patterns and declared constraints to Apply.
+fn submit_may_fail_field_rule(
+    action: &CompiledAction,
+    entities: &BTreeMap<String, CompiledEntity>,
+) -> bool {
+    action_input_may_fail_field_rule(action)
+        || action_writes_record_type(action, entities, |entity| {
+            entity
+                .fields
+                .values()
+                .any(|field| field.field_rules().next().is_some())
+        })
+}
+
+/// Whether an immediate Action invoke by a profile the document describes may
+/// be refused as outside what the profile may write.
 fn invoke_may_refuse_write(
     route: &CompiledActionRoute,
     action: &CompiledAction,
@@ -11574,8 +11595,7 @@ accessProfiles:
     #[test]
     fn static_openapi_lists_field_rule_and_hierarchy_refusals_on_every_write_that_can_answer_them()
     {
-        let document = compile_yaml_openapi(
-            r#"
+        let source = r#"
 apiVersion: id.registrystack.org/formats/breg/project/v1
 kind: BRegProject
 project: {id: write-refusals, version: "1", defaultLanguage: en, canonicalBaseIri: https://write-refusals.example.test, timezone: UTC}
@@ -11646,11 +11666,11 @@ accessProfiles:
         - {action: rename-unit, operations: [start], targets: [{recordType: unit, rowBoundaries: unrestricted}]}
       proposals:
         - {action: rename-unit, party: owner, operations: [get, submit, apply], readableInputs: [unit, name, reason], targets: [{recordType: unit, rowBoundaries: unrestricted}]}
-"#,
-        );
+"#;
+        let document = compile_yaml_openapi(source);
         // A Record route names its codes as examples, an Action route in its
         // schema.
-        let codes = |path: &str, method: &str, status: &str| {
+        let codes_in = |document: &Value, path: &str, method: &str, status: &str| {
             let content = &document["paths"][path][method]["responses"][status]["content"]
                 ["application/problem+json"];
             let listed = content["schema"]["allOf"][1]["properties"]["code"]["enum"]
@@ -11665,6 +11685,8 @@ accessProfiles:
                 .map(|example| example["value"]["code"].as_str().expect("code").to_owned());
             listed.chain(shown).collect::<BTreeSet<_>>()
         };
+        let codes =
+            |path: &str, method: &str, status: &str| codes_in(&document, path, method, status);
         let rule = BTreeSet::from(["field.rule-failed".to_owned()]);
         let hierarchy = [
             "hierarchy.cycle",
@@ -11691,6 +11713,22 @@ accessProfiles:
         assert!(document["paths"]["/v1/records/remarks"]["post"]["responses"]["201"].is_object());
         assert!(codes("/v1/records/remarks", "post", "422").is_empty());
         assert!(codes("/v1/records/units/{record_id}", "get", "422").is_empty());
+
+        // Submit leaves a stored pattern to Apply.
+        let stored = compile_yaml_openapi(&source.replace(
+            ", allowedWhen: {field: name, isNull: false}",
+            ", pattern: '^[A-Z]+$'",
+        ));
+        let lifecycle = |operation: &str| {
+            codes_in(
+                &stored,
+                &format!("/v1/proposals/{{proposal_id}}/{operation}"),
+                "post",
+                "422",
+            )
+        };
+        assert_eq!(lifecycle("apply"), rule);
+        assert!(!lifecycle("submit").contains("field.rule-failed"));
     }
 
     #[test]

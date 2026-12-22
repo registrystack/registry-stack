@@ -1110,7 +1110,8 @@ struct FixtureProblemBindings {
     /// write, or a conditional field rule a Proposal Submit, may name in a
     /// `field.rule-failed`, keyed by Record type and constraint id, with the
     /// exact members the runtime adds. It is bound only when the step's
-    /// profile reads every field it references.
+    /// profile reads every field it references. A stored pattern is bound for
+    /// every write, whatever the profile reads.
     row_local_constraints: BTreeMap<(String, String), RowLocalConstraintBinding>,
     /// Each `(fieldPath, rule)` an Action may answer for a conditional rule
     /// that one of its inputs breaks. The rule is absent when it comes from a
@@ -4118,6 +4119,24 @@ fn compile_problem_bindings(
         }
     }
     if expectation.problem_code.as_deref() == Some("field.rule-failed")
+        && bindings.pattern_field.is_none()
+    {
+        for entity in written_entities(request, entity_id, action)
+            .into_iter()
+            .filter_map(|id| registry.entities().get(id))
+        {
+            // The runtime names a stored pattern to every caller, so this does
+            // not depend on the fields the profile reads.
+            for field in entity
+                .fields
+                .values()
+                .filter(|field| field.pattern.is_some())
+            {
+                bind_field_rule(&mut bindings, entity, field, "pattern");
+            }
+        }
+    }
+    if expectation.problem_code.as_deref() == Some("field.rule-failed")
         && matches!(
             request,
             ActionSource::Invoke { .. }
@@ -4178,6 +4197,35 @@ fn compile_problem_bindings(
         }
     }
     Ok(bindings)
+}
+
+/// The Record types PostgreSQL may refuse a write of in this step: a direct
+/// write, an immediate Action or a Proposal Apply. Submit writes none.
+fn written_entities<'a>(
+    request: &ActionSource,
+    entity_id: Option<&'a str>,
+    action: Option<&'a CompiledAction>,
+) -> BTreeSet<&'a str> {
+    match request {
+        ActionSource::Invoke { .. }
+        | ActionSource::Proposal {
+            operation: proposals::ProposalJourneyOperation::Apply,
+            ..
+        } => action
+            .into_iter()
+            .flat_map(|action| &action.target_uses)
+            .filter(|target| matches!(target.operation, Operation::Create | Operation::Patch))
+            .map(|target| target.entity_id.as_str())
+            .collect(),
+        _ if matches!(
+            request.operation(),
+            Operation::Create | Operation::Patch | Operation::Batch
+        ) =>
+        {
+            entity_id.into_iter().collect()
+        }
+        _ => BTreeSet::new(),
+    }
 }
 
 fn row_local_constraint_binding(
@@ -10671,6 +10719,41 @@ journeys:
             .unwrap()
             .extend(members.as_object().unwrap().clone());
         problem
+    }
+
+    #[test]
+    fn a_stored_pattern_problem_matches_every_write_and_no_submit() {
+        let suite = field_rule_suite();
+        let named = |field: &str| {
+            field_rule_problem(json!({
+                "fieldPath": "/shelfMark",
+                "rule": "pattern",
+                "constraint": {
+                    "recordType": "note",
+                    "constraintId": format!("{field}.pattern"),
+                    "field": field,
+                },
+            }))
+        };
+        let answer = |step: &str, document: &Value| {
+            assert_response(
+                suite_step(&suite, step),
+                StatusCode::UNPROCESSABLE_ENTITY,
+                document,
+            )
+        };
+        for step in ["create-bad-mark", "invoke-bad-mark", "apply-bad-mark"] {
+            assert_eq!(answer(step, &named("shelf-mark")), Ok(()), "{step}");
+            assert_eq!(
+                answer(step, &named("kind")),
+                Err(FixtureError::ExpectationMismatch),
+                "{step}"
+            );
+        }
+        assert_eq!(
+            answer("submit-unneeded-reason", &named("shelf-mark")),
+            Err(FixtureError::ExpectationMismatch)
+        );
     }
 
     #[test]

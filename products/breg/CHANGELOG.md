@@ -143,8 +143,8 @@
   gone. The report `apiVersion` stays the same, so update strict readers.
 - `bregctl test` accepts a correct `422 field.rule-failed` answer from a
   `requiredWhen` or `allowedWhen` rule, on a Record write, an Action input
-  and a Proposal Submit. A journey can also expect `409 hierarchy.cycle`,
-  `hierarchy.too-deep` and `hierarchy.move-too-large`.
+  and a Proposal Submit, and from a stored `pattern` on every write. A journey
+  can also expect `409 hierarchy.too-deep` on a Create.
 - `bregctl migration draft` covers a changed membership boundary and an added,
   changed or removed `hierarchy`. A reviewed migration of these needs no
   authored SQL, because BReg generates it. Before, a package that changed

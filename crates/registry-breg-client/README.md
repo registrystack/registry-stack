@@ -363,7 +363,7 @@ rule answers `422 field.rule-failed`. `rule()` names the closed rule kind
 `vocabulary`), and `field_rule_constraint()` returns a `BRegFieldRuleConstraint`
 with bounded `recordType` and `constraintId`, and `field` or `left`/`right`.
 The server omits `fieldPath`, `rule` and the constraint if any referenced field
-is unreadable. Unique and temporal non-overlap conflicts remain a generic
+is unreadable, except for `pattern`, which always names its field. Unique and temporal non-overlap conflicts remain a generic
 `409 mutation.conflict`. A v0.60.x server answers `compare`, `int-range` and
 `vocabulary` violations with that `409` instead, and `constraint()` exposes them
 as a `BRegConstraintViolation` with a closed `constraintKind`. Node.js exposes

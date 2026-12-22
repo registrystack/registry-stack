@@ -18,12 +18,14 @@ recordTypes:
         classification: internal
         requiredWhen: {field: kind, equals: late}
         allowedWhen: {field: kind, equals: late}
+      - {id: shelf-mark, type: string, maximumLength: 16, classification: internal, pattern: '^[A-Z]{2}[0-9]+$'}
 actions:
   file-note:
     execution: {mode: immediate}
     inputs:
       - {id: kind, type: string, maximumLength: 16, required: true, classification: internal}
       - {id: given-reason, type: string, maximumLength: 64, classification: internal}
+      - {id: shelf-mark, type: string, maximumLength: 16, classification: internal}
       - id: approver-name
         type: string
         maximumLength: 64
@@ -32,7 +34,7 @@ actions:
     plan:
       type: fixed
       effects:
-        - {id: filed, target: {recordType: note}, operation: create, set: {kind: {fromInput: kind}, late-reason: {fromInput: given-reason}}}
+        - {id: filed, target: {recordType: note}, operation: create, set: {kind: {fromInput: kind}, late-reason: {fromInput: given-reason}, shelf-mark: {fromInput: shelf-mark}}}
   # Writes the governed field and leaves out the field its rules test.
   correct-reason:
     execution:
@@ -45,10 +47,11 @@ actions:
     inputs:
       - {id: note, type: reference, target: note, required: true, classification: internal}
       - {id: new-reason, type: string, maximumLength: 64, required: true, classification: internal}
+      - {id: new-shelf-mark, type: string, maximumLength: 16, classification: internal}
     plan:
       type: fixed
       effects:
-        - {id: corrected, target: {fromInput: note}, operation: patch, set: {late-reason: {fromInput: new-reason}}}
+        - {id: corrected, target: {fromInput: note}, operation: patch, set: {late-reason: {fromInput: new-reason}, shelf-mark: {fromInput: new-shelf-mark}}}
 accessProfiles:
   clerk:
     default: true
@@ -57,12 +60,12 @@ accessProfiles:
     requiredScopes: ['notes:file']
     permissions:
       records:
-        - {recordType: note, operations: [create, get], readableFields: [kind, late-reason], writableFields: [kind, late-reason], rowBoundaries: unrestricted}
+        - {recordType: note, operations: [create, get], readableFields: [kind, late-reason], writableFields: [kind, late-reason, shelf-mark], rowBoundaries: unrestricted}
       actions:
         - {action: file-note, operations: [invoke], targets: [{recordType: note, rowBoundaries: unrestricted}]}
         - {action: correct-reason, operations: [start], targets: [{recordType: note, rowBoundaries: unrestricted}]}
       proposals:
-        - {action: correct-reason, party: owner, operations: [get, submit], readableInputs: [note, new-reason], targets: [{recordType: note, rowBoundaries: unrestricted}]}
+        - {action: correct-reason, party: owner, operations: [get, submit, apply], readableInputs: [note, new-reason, new-shelf-mark], targets: [{recordType: note, rowBoundaries: unrestricted}]}
   # Files notes and reads none.
   intake:
     principalClaim: registry_principal
@@ -73,4 +76,4 @@ accessProfiles:
         - {action: file-note, operations: [invoke], targets: [{recordType: note, rowBoundaries: unrestricted}]}
         - {action: correct-reason, operations: [start], targets: [{recordType: note, rowBoundaries: unrestricted}]}
       proposals:
-        - {action: correct-reason, party: owner, operations: [get, submit], readableInputs: [note, new-reason], targets: [{recordType: note, rowBoundaries: unrestricted}]}
+        - {action: correct-reason, party: owner, operations: [get, submit], readableInputs: [note, new-reason, new-shelf-mark], targets: [{recordType: note, rowBoundaries: unrestricted}]}

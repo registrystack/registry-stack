@@ -71,3 +71,45 @@ journeys:
         claims: {principal: synthetic-clerk, scopes: ['notes:file'], purpose: note-handling}
         request: {type: proposal, transition: submit, proposalCapture: intake-draft}
         expect: {outcome: refusal, status: 422, problemCode: field.rule-failed}
+  # The clerk writes the shelf mark and does not read it. Its pattern is named anyway.
+  - id: pattern-rules
+    steps:
+      - id: create-bad-mark
+        recordType: note
+        accessProfile: clerk
+        claims: {principal: synthetic-clerk, scopes: ['notes:file'], purpose: note-handling}
+        request: {type: create, data: {kind: early, shelfMark: bad}}
+        expect: {outcome: refusal, status: 422, problemCode: field.rule-failed}
+      - id: invoke-bad-mark
+        action: file-note
+        accessProfile: clerk
+        claims: {principal: synthetic-clerk, scopes: ['notes:file'], purpose: note-handling}
+        request: {type: invoke, input: {kind: early, shelfMark: bad}}
+        expect: {outcome: refusal, status: 422, problemCode: field.rule-failed}
+      - id: create-late-note
+        recordType: note
+        accessProfile: clerk
+        claims: {principal: synthetic-clerk, scopes: ['notes:file'], purpose: note-handling}
+        request: {type: create, data: {kind: late, lateReason: Storm}}
+        expect: {outcome: success, status: 201}
+        capture: late-note
+      - id: start-bad-mark
+        action: correct-reason
+        accessProfile: clerk
+        claims: {principal: synthetic-clerk, scopes: ['notes:file'], purpose: note-handling}
+        request: {type: proposal, transition: start, input: {note: {recordCapture: late-note}, newReason: Rain, newShelfMark: bad}}
+        expect: {outcome: success, status: 201, fields: {state: draft}}
+        capture: mark-draft
+      - id: submit-bad-mark
+        action: correct-reason
+        accessProfile: clerk
+        claims: {principal: synthetic-clerk, scopes: ['notes:file'], purpose: note-handling}
+        request: {type: proposal, transition: submit, proposalCapture: mark-draft}
+        expect: {outcome: success, status: 200}
+        capture: mark-submitted
+      - id: apply-bad-mark
+        action: correct-reason
+        accessProfile: clerk
+        claims: {principal: synthetic-clerk, scopes: ['notes:file'], purpose: note-handling}
+        request: {type: proposal, transition: apply, proposalCapture: mark-submitted}
+        expect: {outcome: refusal, status: 422, problemCode: field.rule-failed}
