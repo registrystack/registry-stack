@@ -19544,7 +19544,12 @@
         "responses": {
           "200": {
             "content": {
-              "*/*": {}
+              "*/*": {
+                "schema": {
+                  "contentMediaType": "application/octet-stream",
+                  "type": "string"
+                }
+              }
             },
             "description": "The exact bytes of the file, under the media type its reference names.",
             "headers": {
@@ -24256,7 +24261,12 @@
         "responses": {
           "200": {
             "content": {
-              "*/*": {}
+              "*/*": {
+                "schema": {
+                  "contentMediaType": "application/octet-stream",
+                  "type": "string"
+                }
+              }
             },
             "description": "The exact bytes of the file, under the media type its reference names.",
             "headers": {
@@ -27301,17 +27311,6 @@
             }
           },
           {
-            "description": "The exact size of the file in bytes. A chunked upload is refused.",
-            "in": "header",
-            "name": "Content-Length",
-            "required": true,
-            "schema": {
-              "maximum": 67108864,
-              "minimum": 1,
-              "type": "integer"
-            }
-          },
-          {
             "description": "SHA-256 of the file. Casework refuses bytes that do not match it.",
             "in": "header",
             "name": "Registry-Content-Digest",
@@ -27324,9 +27323,14 @@
         ],
         "requestBody": {
           "content": {
-            "*/*": {}
+            "*/*": {
+              "schema": {
+                "contentMediaType": "application/octet-stream",
+                "type": "string"
+              }
+            }
           },
-          "description": "The bytes of the file. Content-Type is one media type the review policy accepts for its file.",
+          "description": "The bytes of the file. Content-Type is one media type the review policy accepts for its file. Content-Length states its exact size, 64 MiB at most, and a chunked upload is refused.",
           "required": true
         },
         "responses": {
@@ -27683,7 +27687,12 @@
         "responses": {
           "200": {
             "content": {
-              "*/*": {}
+              "*/*": {
+                "schema": {
+                  "contentMediaType": "application/octet-stream",
+                  "type": "string"
+                }
+              }
             },
             "description": "The exact bytes of the file, under the media type its reference names.",
             "headers": {

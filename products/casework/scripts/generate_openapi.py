@@ -114,6 +114,7 @@ ENDPOINTS = [
     Endpoint("GET","/v1/directory/holidays/{id}/revisions/{revision}","getHolidayRevision","HolidaySetDocument"),
 ]
 ROUTES = {endpoint.path for endpoint in ENDPOINTS}
+FILE_BYTES = {"type": "string", "contentMediaType": "application/octet-stream"}
 EMPTY_RESPONSE_DESCRIPTIONS = {
     "getReviewResult": {
         "202": "The review result is pending.",
@@ -344,12 +345,11 @@ def document(contract: dict, wire: dict) -> dict:
         if endpoint.revision:parameters.append(parameter("If-Match","header",{"type":"string","pattern":'^"[1-9][0-9]*"$' if endpoint.revision=="positive" else '^"(?:0|[1-9][0-9]*)"$'},True,"Quoted current revision."))
         if endpoint.idempotency:parameters.append(parameter("Idempotency-Key","header",{"type":"string","minLength":1,"maxLength":128,"pattern":"^[!-~]+$"},True,"Retain this exact key and request bytes for explicit recovery."))
         if endpoint.upload:
-            parameters.append(parameter("Content-Length","header",{"type":"integer","minimum":1,"maximum":67108864},True,"The exact size of the file in bytes. A chunked upload is refused."))
             parameters.append(parameter("Registry-Content-Digest","header",{"type":"string","pattern":"^sha256:[0-9a-f]{64}$"},True,"SHA-256 of the file. Casework refuses bytes that do not match it."))
         responses={str(status):response(endpoint.response if status in (200,201) else None) for status in op["successStatuses"]}
         if endpoint.download:
             responses["200"]["description"]="The exact bytes of the file, under the media type its reference names."
-            responses["200"]["content"]={"*/*":{}}
+            responses["200"]["content"]={"*/*":{"schema":FILE_BYTES}}
             responses["200"]["headers"]["Content-Disposition"]={"description":"Always a download, without a file name.","schema":{"const":"attachment"}}
         for status, description in EMPTY_RESPONSE_DESCRIPTIONS.get(endpoint.operation_id, {}).items():
             if status in responses:
@@ -372,7 +372,7 @@ def document(contract: dict, wire: dict) -> dict:
             if endpoint.body not in schemas:raise ValueError(f"missing Rust body DTO {endpoint.body}")
             operation["requestBody"]={"required":True,"content":{"application/json":{"schema":ref(endpoint.body)}}}
         if endpoint.upload:
-            operation["requestBody"]={"required":True,"description":"The bytes of the file. Content-Type is one media type the review policy accepts for its file.","content":{"*/*":{}}}
+            operation["requestBody"]={"required":True,"description":"The bytes of the file. Content-Type is one media type the review policy accepts for its file. Content-Length states its exact size, 64 MiB at most, and a chunked upload is refused.","content":{"*/*":{"schema":FILE_BYTES}}}
             operation["description"]="Repeating the same file is safe and continues an upload whose reply was lost. Another file replaces the attached one."
         if endpoint.response and endpoint.response not in schemas:raise ValueError(f"missing Rust success DTO {endpoint.response}")
         if endpoint.idempotency:operation["description"]="Recovery repeats the exact request and caller-supplied idempotency key. Clients do not retry mutations implicitly."
