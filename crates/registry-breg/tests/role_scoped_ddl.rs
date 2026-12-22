@@ -587,6 +587,48 @@ fn area_boundaries_of_each_write_path_serve_their_own_policy_role() {
     }
 }
 
+/// The runtime login reads no closure row, so it counts a moved subtree through
+/// a function of the closure's owner, which answers only for a node the
+/// transaction moved.
+#[test]
+fn a_moved_subtree_is_counted_by_the_closure_owner() {
+    let registry = compile_yaml(AREA_ACCESS);
+    let name = registry_breg::hierarchy::moved_nodes_function_name("unit");
+    let functions: Vec<_> = registry
+        .ddl()
+        .functions
+        .iter()
+        .filter(|function| function.name == name)
+        .collect();
+    let [function] = functions.as_slice() else {
+        panic!("one function counts the moved nodes: {functions:?}");
+    };
+    assert!(function.runtime_execute);
+    assert_eq!(function.arguments, "uuid");
+
+    let created: Vec<_> = registry
+        .ddl()
+        .statements
+        .iter()
+        .filter(|statement| {
+            statement.kind == DdlStatementKind::Function && statement.sql.contains(&name)
+        })
+        .collect();
+    assert_eq!(created.len(), 1);
+    let sql = &created[0].sql;
+    assert!(
+        sql.contains("SECURITY DEFINER SET search_path = pg_catalog"),
+        "{sql}"
+    );
+    let guard = sql
+        .find("requires a moved node from this transaction")
+        .expect("the function refuses a node this transaction did not move");
+    let read = sql
+        .find(&registry_breg::hierarchy::closure_table_name("unit"))
+        .expect("the function reads the closure");
+    assert!(guard < read, "{sql}");
+}
+
 /// A policy that serves several Proposal steps holds the boundary of each of
 /// them. Two steps whose boundaries differ in the listed fields, or in how
 /// they match the same membership, therefore keep separate policies.
