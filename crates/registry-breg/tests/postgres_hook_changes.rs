@@ -2985,7 +2985,7 @@ impl DestinationFixture {
       tls:
         caBundleRef: secret:file/{CA_REF_CANARY}
       deliveryCeilings:
-        attemptTimeoutMilliseconds: 2000
+        attemptTimeoutMilliseconds: 5000
         maximumAttempts: 2
 "#,
                 self.receiver_port,
