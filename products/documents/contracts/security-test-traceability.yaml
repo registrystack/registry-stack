@@ -372,7 +372,8 @@ entries:
       - {path: crates/registry-documents/tests/postgres_hooks.rs, name: startup_reports_invalid_hook_key_bytes_after_the_offline_reference_check}
       - {path: crates/registry-documents/tests/postgres_hooks.rs, name: startup_reports_an_empty_hook_key_file}
       - {path: crates/registry-documents/tests/postgres_hooks.rs, name: startup_refuses_a_project_hook_whose_destination_is_not_bound}
-      - {path: crates/registry-documents/tests/postgres_hooks.rs, name: a_destination_changed_under_a_pending_delivery_refuses_startup_until_it_drains}
+      - {path: crates/registry-documents/tests/postgres_hooks.rs, name: a_destination_changed_under_a_pending_delivery_is_blocked_and_startup_serves}
+      - {path: crates/registry-documents/tests/postgres_hooks.rs, name: a_changed_delivery_budget_still_sends_what_was_captured_before_it}
       - {path: crates/registry-documents/src/hooks_tests.rs, name: activation_refuses_a_hook_whose_destination_is_not_bound}
       - {path: crates/registry-documents/src/hooks_tests.rs, name: activation_refuses_a_signing_secret_it_cannot_resolve}
       - {path: crates/registry-documents/src/hooks_tests.rs, name: hook_destination_binding_digests_are_pinned}

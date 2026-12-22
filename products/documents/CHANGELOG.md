@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- A changed hook destination no longer refuses startup. A hook delivery
+  already captured for another URL, key reference, transport or private range
+  under the same destination id, or for a removed destination, is blocked. It
+  stays pending, spends no attempt and is never sent to the new recipient.
+  Startup logs each blocked group as `hooks.delivery.retained_blocked` with the
+  reason `destination-binding-refused`. A replay of a dead letter for the old
+  recipient answers `503` until that recipient is configured again, and a
+  discard still works. A changed `attemptTimeoutMilliseconds` or
+  `maximumAttempts` applies to later events and blocks nothing. Deliveries
+  captured by v0.60.0 are read the same way (#3420).
 - BREAKING: Drain Document Store and apply migrations 103 and 104 together.
   Migration `0104_verification_job_part.sql` records each
   finalized version's current verification job part on

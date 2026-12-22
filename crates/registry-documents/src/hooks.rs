@@ -32,11 +32,11 @@ use registry_platform_config::{
 use registry_platform_dispatch::postgres::PooledClient;
 use registry_platform_hooks::delivery::{
     activate_url_hook_destinations, hook_audit_entry, insert_delivery,
-    ActivatedUrlHookDestinations, DeliveryAuditOutcome, DeliveryAuditRecord, DeliveryCapture,
-    DeliveryConfig, DeliveryConnection, DeliveryError, DeliveryOperationalEvent, DeliveryOutcome,
-    DeliverySeams, DeliveryService, DeliveryWorker, HookHandlerBinding, NoLocalHandler,
-    ProposalApplication, ProposalOutcome, ProposalReceiptRecovery, SharedUrlDestination,
-    UrlHookActivationError,
+    ActivatedUrlHookDestinations, BlockedDeliveries, DeliveryAuditOutcome, DeliveryAuditRecord,
+    DeliveryCapture, DeliveryConfig, DeliveryConnection, DeliveryError, DeliveryOperationalEvent,
+    DeliveryOutcome, DeliverySeams, DeliveryService, DeliveryWorker, HookHandlerBinding,
+    NoLocalHandler, ProposalApplication, ProposalOutcome, ProposalReceiptRecovery,
+    SharedUrlDestination, UrlHookActivationError,
 };
 use registry_platform_hooks::{
     exponential_retry_delays_ms, validate_hooks, BoundedText, Causation, EnvelopeLimits,
@@ -1100,9 +1100,13 @@ impl HookDeliveryService {
         }
     }
 
-    pub async fn verify_retained_bindings(&self) -> Result<(), DeliveryError> {
+    /// Retained deliveries captured for a recipient the active destinations
+    /// do not have. The worker leaves them pending and sends them nowhere, so
+    /// they are reported and refuse nothing. A delivery that names a local
+    /// handler is an error, because the Document Store runs none.
+    pub async fn blocked_destinations(&self) -> Result<Vec<BlockedDeliveries>, DeliveryError> {
         self.inner
-            .verify_retained_bindings()
+            .blocked_destinations()
             .await
             .map_err(|_| DeliveryError::Unavailable)
     }

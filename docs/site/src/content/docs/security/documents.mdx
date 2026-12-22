@@ -220,7 +220,7 @@ Secret files follow [Secret files](../hardening-checklist/#secret-files) (use `m
 - **`DOCUMENTS-RES-17` (trusted declared OIDC)**: declared issuer/JWKS URIs are trusted, and development `allowInsecureHttp: true` enables key substitution (obligation 13, [Token issuer and key endpoints](../#token-issuer-and-key-endpoints)). Related: `DOCUMENTS-SEC-10`.
 - **`DOCUMENTS-RES-18` (read-only operator sees `403`)**: attempting replay/discard on a readable item outside `recoveryProfiles` returns `403 profile.not-authorized` (item already visible). Related: `DOCUMENTS-SEC-57`, `58`.
 - **`DOCUMENTS-RES-19` (replayed hook reflects capture time)**: receivers must deduplicate by event ID and fetch current API state. Related: `DOCUMENTS-SEC-48` to `53`, `58`.
-- **`DOCUMENTS-RES-20` (dead letter pins destination binding)**: startup refuses changed/removed destinations while dead-lettered payloads remain ([Move a hook](../../operate/documents/#move-a-hook)). Related: `DOCUMENTS-SEC-48` to `53`.
+- **`DOCUMENTS-RES-20` (changed recipient blocks captured deliveries)**: changing or removing a destination holds back the deliveries captured for it and never sends them to the new one. Startup logs them, but the operator API lists them as `pending` without the reason, and a pending one cannot be discarded ([Move a hook](../../operate/documents/#move-a-hook)). Related: `DOCUMENTS-SEC-48` to `53`.
 - **`DOCUMENTS-RES-21` (unindexed operator list scans)**: cost grows with policy history. Use `state`/`limit` and watch queue gauges. Related: `DOCUMENTS-SEC-57`.
 - **`DOCUMENTS-RES-22` (discarded verification is silent)**: no event fires on discard. Notify owning systems out of band (obligation 16). Related: `DOCUMENTS-SEC-58`, `59`.
 - **`DOCUMENTS-RES-23` (cleartext `operatorReference`)**: grammar permits short personal IDs that enter immutable audit in clear (obligation 15). Related: `DOCUMENTS-SEC-58`.
@@ -241,7 +241,7 @@ Secret files follow [Secret files](../hardening-checklist/#secret-files) (use `m
     crates/registry-documents/src/hooks.rs expiresAt, Issued, payload_expires_at;
     crates/registry-documents/tests/postgres_hooks.rs grant_issue_and_revoke_each_capture_one_event_and_repeats_capture_none,
     the_cleanup_pass_prunes_terminal_hook_metadata_only_past_the_retention_horizon,
-    a_destination_changed_under_a_pending_delivery_refuses_startup_until_it_drains;
+    a_destination_changed_under_a_pending_delivery_is_blocked_and_startup_serves;
     crates/registry-documents/src/erasure.rs prune_hook_deliveries;
     crates/registry-documents/tests/postgres_s3.rs the_orphan_sweep_erases_only_old_uncommitted_objects;
     crates/registry-documentsctl/src/lib.rs init_reports_the_files_it_wrote_and_refuses_an_existing_directory;
