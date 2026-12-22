@@ -1280,7 +1280,10 @@ async fn move_summary_filters_response_counts_audits_all_and_tombstone_keeps_clo
         hm["records"].get("case-file").is_none(),
         "one file is sealed from the writer, so the count is not told: {hm}"
     );
-    assert!(hm["closureRows"].as_u64().unwrap() > 0);
+    assert!(
+        hm.get("closureRows").is_none(),
+        "the pairs rewritten give the depth above the node: {hm}"
+    );
 
     // Terminal audit entry carries ALL referencing counts (both budget-item=2 and audit-note=3).
     let audited = fixture
@@ -1289,6 +1292,12 @@ async fn move_summary_filters_response_counts_audits_all_and_tombstone_keeps_clo
         .into_iter()
         .find(|e| e["record"].get("hierarchyMove").is_some())
         .expect("terminal audit entry carries hierarchyMove");
+    assert!(
+        audited["record"]["hierarchyMove"]["closureRows"]
+            .as_u64()
+            .unwrap()
+            > 0
+    );
     assert_eq!(
         audited["record"]["hierarchyMove"]["records"]["budget-item"],
         2

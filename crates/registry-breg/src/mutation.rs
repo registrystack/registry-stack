@@ -2540,7 +2540,7 @@ impl MutationTransaction {
         &self,
         request: &MutationRequest<'_>,
         current: &CurrentRow,
-        hierarchy_move: Option<&crate::hierarchy::HierarchyMoveSummary>,
+        hierarchy_move: Option<&crate::hierarchy::HierarchyMoveAnswer>,
     ) -> Result<HeldResponse, MutationError> {
         let data = response_data(
             &request.plan.entity,

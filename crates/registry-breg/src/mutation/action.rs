@@ -4091,7 +4091,7 @@ fn action_held_response(
     claims: &ActionClaimContext,
     application_id: Uuid,
     results: &[ActionEffectResult],
-    hierarchy_move: Option<&crate::hierarchy::HierarchyMoveSummary>,
+    hierarchy_move: Option<&crate::hierarchy::HierarchyMoveAnswer>,
 ) -> Result<HeldResponse, MutationError> {
     let allowed = claims.result_effects();
     let result_body = results
