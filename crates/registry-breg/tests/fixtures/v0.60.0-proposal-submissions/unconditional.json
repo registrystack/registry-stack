@@ -1,0 +1,149 @@
+{
+  "proposals": {
+    "registry_proposal_application_jobs": [],
+    "registry_proposal_applications": [],
+    "registry_proposal_results": [],
+    "registry_proposal_review_results": [],
+    "registry_proposal_review_submissions": [],
+    "registry_proposal_state": [
+      {
+        "acting_for_party": null,
+        "action_id": "correct-name",
+        "action_revision": "sha256:0e1ec7275f893885423ec251fc6ff44019bc4b9c090b623a478142e803994abf",
+        "action_title": null,
+        "blocked_reason": null,
+        "created_at": "2026-12-22T07:25:42.553128+00:00",
+        "detail_erased_at": null,
+        "input": {
+          "minimum": 5,
+          "target": "26329dde-d88f-4958-a7ad-abad701995e5",
+          "value": "After"
+        },
+        "input_targets": [
+          [
+            "target",
+            "26329dde-d88f-4958-a7ad-abad701995e5"
+          ]
+        ],
+        "official_read_position": 0,
+        "owner_reference": "sha256:001da5c76cbb53bf24c4ead8d4c92b2782dcbab15aa26395ce9fcf6cfe95fce1",
+        "party_read_position": 0,
+        "party_refusal_binding": null,
+        "party_scope": null,
+        "proposal_id": "32d7c84c-2e37-41d4-803d-75f902ae1efb",
+        "state": "submitted",
+        "subject_reference": null,
+        "submission_version": 1,
+        "updated_at": "2026-12-22T07:25:44.319862+00:00",
+        "workflow_revision": 2
+      }
+    ],
+    "registry_proposal_submissions": [
+      {
+        "action_id": "correct-name",
+        "contract_fingerprint": "sha256:0e1ec7275f893885423ec251fc6ff44019bc4b9c090b623a478142e803994abf",
+        "created_at": "2026-12-22T07:25:44.319862+00:00",
+        "effect_digest": "sha256:0929da7b7dec84381876aa978adf87d30c4134578c238246f47717e85f73d151",
+        "erased_at": null,
+        "input_revision": 1,
+        "proposal_id": "32d7c84c-2e37-41d4-803d-75f902ae1efb",
+        "snapshot": {
+          "applicationPolicy": {
+            "mode": "manual"
+          },
+          "combinedSnapshotBytes": 494,
+          "contractFingerprint": "sha256:0e1ec7275f893885423ec251fc6ff44019bc4b9c090b623a478142e803994abf",
+          "effectDigest": "sha256:0929da7b7dec84381876aa978adf87d30c4134578c238246f47717e85f73d151",
+          "effects": [
+            {
+              "fieldChanges": [
+                {
+                  "after": {
+                    "kind": "present",
+                    "value": "After"
+                  },
+                  "before": {
+                    "kind": "present",
+                    "value": "Before"
+                  },
+                  "field": "name"
+                }
+              ],
+              "id": "name",
+              "operation": "patch",
+              "target": {
+                "base_revision": 1,
+                "entity_id": "target",
+                "kind": "existing",
+                "record_id": "26329dde-d88f-4958-a7ad-abad701995e5"
+              }
+            }
+          ],
+          "inputRevision": 1,
+          "inputTargets": [
+            {
+              "recordId": "26329dde-d88f-4958-a7ad-abad701995e5",
+              "recordType": "target"
+            }
+          ],
+          "inputs": {
+            "minimum": 5,
+            "target": "26329dde-d88f-4958-a7ad-abad701995e5",
+            "value": "After"
+          },
+          "originatingPackage": "14ef6154-0185-432c-8aa0-d4102f9accea",
+          "planningBinding": {
+            "abiIdentifier": "registry.action-plan/v1",
+            "kind": "declarative"
+          },
+          "reviewRequirement": {
+            "type": "none"
+          },
+          "submissionVersion": 1,
+          "submittedAt": "2026-12-22T07:25:44.601189+00:00",
+          "submittedBy": "hmac-sha256:2ae0dc68ae1ab81ff2152a18b4205cd5d926a77549b79ef8dcf7de34ce6e2b41",
+          "submittedProfile": "clerk"
+        },
+        "submission_version": 1
+      }
+    ],
+    "registry_proposal_targets": [
+      {
+        "action_id": "correct-name",
+        "after_snapshot": {
+          "capacity": 10,
+          "jurisdiction": "zone-a",
+          "name": "After",
+          "status": "open"
+        },
+        "base_snapshot": {
+          "capacity": 10,
+          "jurisdiction": "zone-a",
+          "name": "Before",
+          "status": "open"
+        },
+        "erased_at": null,
+        "expected_revision": 1,
+        "operation": "patch",
+        "proposal_id": "32d7c84c-2e37-41d4-803d-75f902ae1efb",
+        "submission_version": 1,
+        "target_entity_id": "target",
+        "target_record_id": "26329dde-d88f-4958-a7ad-abad701995e5"
+      }
+    ]
+  },
+  "records": [
+    {
+      "active_package_revision": "14ef6154-0185-432c-8aa0-d4102f9accea",
+      "breg_f_target_capacity_cc7eed5f38cff367": 10,
+      "breg_f_target_jurisdiction_40970e4a489befab": "zone-a",
+      "breg_f_target_name_ec9be896a5b633c5": "Before",
+      "breg_f_target_status_bad24ef92a5febad": "open",
+      "created_at": "2026-12-22T07:25:41.609211+00:00",
+      "record_id": "26329dde-d88f-4958-a7ad-abad701995e5",
+      "record_lifecycle": "active",
+      "record_revision": 1,
+      "updated_at": "2026-12-22T07:25:41.609211+00:00"
+    }
+  ]
+}

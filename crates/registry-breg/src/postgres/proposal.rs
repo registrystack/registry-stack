@@ -297,6 +297,9 @@ impl PostgresRecordMutationService {
             return Ok(false);
         };
         let result = async {
+            // A submission this release cannot evaluate is refused before any
+            // authority or Evidence is asked for.
+            frozen.evaluable()?;
             let authority = {
                 let mut client = tokio::time::timeout_at(deadline, self.pool.get())
                     .await
@@ -2320,7 +2323,7 @@ fn frozen_evidence_revision_changed(
     action_id: &str,
     frozen: &crate::proposal_workflow::ProposalSnapshot,
 ) -> bool {
-    let Some(guards) = frozen.application_preconditions() else {
+    let Ok(Some(guards)) = frozen.application_preconditions() else {
         return false;
     };
     registry

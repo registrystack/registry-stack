@@ -1426,6 +1426,7 @@ impl MutationTransaction {
                 let frozen = workflow
                     .current_proposal()
                     .ok_or(MutationError::PreconditionFailed)?;
+                let preconditions = frozen.application_preconditions()?;
                 let revision = frozen
                     .effects()
                     .iter()
@@ -1443,7 +1444,7 @@ impl MutationTransaction {
                             .map(|revision| revision.get())
                     })
                     .or_else(|| {
-                        frozen.application_preconditions().and_then(|guards| {
+                        preconditions.and_then(|guards| {
                             guards
                                 .targets
                                 .iter()
@@ -1664,6 +1665,8 @@ impl MutationTransaction {
         let proposal = workflow
             .current_proposal()
             .ok_or(MutationError::PreconditionFailed)?;
+        // Before the admission checks, which would answer a generic refusal.
+        let preconditions = proposal.application_preconditions()?;
         if crate::proposal_retention::submission_admission(tx, &self.expected, action, id, proposal)
             .await?
             .is_none()
@@ -1721,7 +1724,7 @@ impl MutationTransaction {
             .commit()
             .await
             .map_err(|_| MutationError::Unavailable)?;
-        let evidence = if let Some(guards) = proposal.application_preconditions() {
+        let evidence = if let Some(guards) = preconditions {
             let records = guards
                 .targets
                 .iter()
@@ -1972,6 +1975,19 @@ impl MutationTransaction {
                 // blocked reason or revision change could look recoverable.
                 if workflow.state() == crate::proposal_workflow::ProposalState::Rejected {
                     return Err(MutationError::ProposalRejected);
+                }
+                // Apply evaluates the frozen submission and Retry schedules
+                // that evaluation, so both refuse one this release cannot
+                // evaluate. No other command does.
+                if workflow.state() == ProposalState::Submitted
+                    && matches!(
+                        operation,
+                        ProposalOperation::Apply | ProposalOperation::Retry
+                    )
+                {
+                    if let Some(frozen) = workflow.current_proposal() {
+                        frozen.evaluable()?;
+                    }
                 }
                 if workflow.state() == ProposalState::Submitted
                     && matches!(
@@ -3851,10 +3867,7 @@ impl MutationTransaction {
         admission: Option<crate::proposal_retention::SubmissionAdmission>,
         trusted_now: time::OffsetDateTime,
     ) -> Result<(), MutationError> {
-        if !frozen.requires_current_evaluation_contract() {
-            return Err(MutationError::ProposalEvaluationContractRetired);
-        }
-        let preconditions = frozen.application_preconditions();
+        let preconditions = frozen.application_preconditions()?;
         admit_frozen_rules(
             admission,
             preconditions
@@ -5207,6 +5220,11 @@ impl MutationTransaction {
                 ),
                 None => false,
             };
+        let retired_submission = document.header.state == "submitted"
+            && workflow
+                .as_ref()
+                .and_then(|workflow| workflow.current_proposal())
+                .is_some_and(|frozen| frozen.evaluable().is_err());
         let operations = [
             ("self", ProposalOperation::Get),
             ("edit", ProposalOperation::Edit),
@@ -5260,7 +5278,15 @@ impl MutationTransaction {
             {
                 continue;
             }
+            // Apply and Retry answer `410` for a submission this release cannot
+            // evaluate, so neither is offered.
+            let retired = retired_submission
+                && matches!(
+                    operation,
+                    ProposalOperation::Apply | ProposalOperation::Retry
+                );
             let available = match operation {
+                _ if retired => false,
                 ProposalOperation::Get => true,
                 ProposalOperation::Edit => {
                     document.header.state == "draft" && document.blocked_reason.is_none()
@@ -5342,6 +5368,8 @@ impl MutationTransaction {
             };
             let refusal = if available {
                 None
+            } else if retired {
+                Some(LinkRefusal::WrongState)
             } else {
                 if document.header.state == "applied" {
                     Some(LinkRefusal::AlreadyApplied)
@@ -5831,7 +5859,7 @@ fn frozen_scope(
             );
         }
     }
-    if let Some(guards) = frozen.application_preconditions() {
+    if let Some(guards) = frozen.application_preconditions()? {
         for target in &guards.targets {
             targets.insert(
                 (
@@ -6202,12 +6230,11 @@ fn automatic_evidence_refusal(
     match failure.recovery_class() {
         EvidenceRecoveryClass::NotSatisfied => Some(ApplicationRefusal::Revise),
         EvidenceRecoveryClass::NotAccepted
-            if frozen.application_preconditions().is_some_and(|guards| {
-                crate::commit_evidence::configuration_revision_changed(
-                    &guards.evidence,
-                    &action.commit_evidence,
-                )
-            }) =>
+            if matches!(frozen.application_preconditions(), Ok(Some(guards))
+            if crate::commit_evidence::configuration_revision_changed(
+                &guards.evidence,
+                &action.commit_evidence,
+            )) =>
         {
             Some(ApplicationRefusal::EvidenceRevisionChanged)
         }
@@ -6221,7 +6248,7 @@ fn verify_proposal_evidence(
     admission: Option<crate::proposal_retention::SubmissionAdmission>,
     acquisitions: &[crate::action_evidence_client::VerifiedAcquisition],
 ) -> Result<(), MutationError> {
-    let preconditions = frozen.application_preconditions();
+    let preconditions = frozen.application_preconditions()?;
     let guards = admitted_evidence_guards(action, preconditions, admission)?;
     let timestamps = frozen_evidence_timestamp_inputs(action, preconditions)?;
     crate::commit_evidence::verify(

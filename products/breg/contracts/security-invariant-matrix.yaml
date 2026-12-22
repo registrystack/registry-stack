@@ -549,7 +549,7 @@ invariants:
     state: enforced
     targetWave: W5
     threat: A Proposal submission created without the current evaluation contract is applied under mismatched predicate or field-rule semantics.
-    enforcementPoint: proposal_workflow.rs refuses Apply for any submission lacking the current evaluation contract before applying effects.
+    enforcementPoint: proposal_workflow.rs keeps commit rules frozen under another evaluation contract unread and answers an error to any caller that asks to evaluate them, and mutation/proposal.rs refuses Apply for any submission lacking the current evaluation contract before applying effects.
     refusal: Return `410 proposal.evaluation-contract-retired` without mutating target Records or advancing Proposal state.
     negativeId: BREG-NEG-323
     negativeTest: {path: crates/registry-breg/tests/postgres_proposal_guard_failure.rs, name: proposal_apply_refuses_retired_or_missing_evaluation_contract}

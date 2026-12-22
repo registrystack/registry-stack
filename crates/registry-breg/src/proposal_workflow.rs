@@ -1005,6 +1005,9 @@ impl PreparedProposal {
     ) -> Result<ProposalSnapshot, WorkflowError> {
         validate_attachment_manifest(&self.attachments)?;
         validate_frozen_submit_guards(&self.submit_guards)?;
+        let application_preconditions = self
+            .application_preconditions
+            .map(StoredPreconditions::Frozen);
         let effect_digest = proposal_digest(ProposalDigestInput {
             inputs: &self.inputs,
             input_targets: &self.input_targets,
@@ -1019,7 +1022,7 @@ impl PreparedProposal {
             application_policy: &self.application_policy,
             system_grant_revision: self.system_grant_revision.as_deref(),
             attachments: &self.attachments,
-            application_preconditions: self.application_preconditions.as_ref(),
+            application_preconditions: application_preconditions.as_ref(),
             evaluation_contract: Some(CURRENT_EVALUATION_CONTRACT),
         })?;
         Ok(ProposalSnapshot {
@@ -1035,7 +1038,7 @@ impl PreparedProposal {
             review_requirement: self.review_requirement,
             application_policy: self.application_policy,
             system_grant_revision: self.system_grant_revision,
-            application_preconditions: self.application_preconditions,
+            application_preconditions,
             effect_digest,
             attachments: self.attachments,
             submitted_by: context.actor,
@@ -1070,7 +1073,7 @@ pub struct ProposalSnapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     system_grant_revision: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    application_preconditions: Option<FrozenApplicationPreconditions>,
+    application_preconditions: Option<StoredPreconditions>,
     effect_digest: ProposalDigest,
     submitted_by: TrustedActorRef,
     submitted_at: TrustedTimestamp,
@@ -1100,13 +1103,68 @@ pub struct ProposalSnapshot {
 /// (including baseline `None`) are refused with `410 proposal.evaluation-contract-retired`.
 pub const CURRENT_EVALUATION_CONTRACT: u32 = 1;
 
+/// The commit rules a stored submission was frozen with.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged, from = "FrozenApplicationPreconditions")]
+enum StoredPreconditions {
+    Frozen(FrozenApplicationPreconditions),
+    /// Rules frozen under another evaluation contract, exactly as stored. The
+    /// effect digest binds them, a later save compares them with the stored
+    /// submission, and nothing may evaluate them.
+    Retired(Value),
+}
+
+impl From<FrozenApplicationPreconditions> for StoredPreconditions {
+    fn from(preconditions: FrozenApplicationPreconditions) -> Self {
+        Self::Frozen(preconditions)
+    }
+}
+
+/// The submission was frozen under an evaluation contract this release does
+/// not evaluate.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RetiredEvaluationContract;
+
 impl ProposalSnapshot {
+    /// Read a stored submission. Commit rules frozen under another evaluation
+    /// contract are kept unread, so the submission can be shown and cancelled
+    /// while [`Self::application_preconditions`] refuses to evaluate it.
+    pub fn from_stored(mut stored: Value) -> Result<Self, WorkflowError> {
+        let current = stored.get("evaluationContract").and_then(Value::as_u64)
+            == Some(u64::from(CURRENT_EVALUATION_CONTRACT));
+        let retired = if current {
+            None
+        } else {
+            stored
+                .as_object_mut()
+                .and_then(|snapshot| snapshot.remove("applicationPreconditions"))
+        };
+        let mut snapshot: Self =
+            serde_json::from_value(stored).map_err(|_| WorkflowError::InvalidRestoredState)?;
+        if let Some(retired) = retired {
+            snapshot.application_preconditions = Some(StoredPreconditions::Retired(retired));
+        }
+        Ok(snapshot)
+    }
+
     pub fn evaluation_contract(&self) -> Option<u32> {
         self.evaluation_contract
     }
 
-    pub fn requires_current_evaluation_contract(&self) -> bool {
-        self.evaluation_contract == Some(CURRENT_EVALUATION_CONTRACT)
+    /// Whether this release may evaluate the submission: it was frozen under
+    /// the current evaluation contract and its commit rules are readable.
+    /// Everything that applies a submission, or offers or schedules that, asks
+    /// here, directly or through [`Self::application_preconditions`].
+    pub fn evaluable(&self) -> Result<(), RetiredEvaluationContract> {
+        if self.evaluation_contract != Some(CURRENT_EVALUATION_CONTRACT)
+            || matches!(
+                self.application_preconditions,
+                Some(StoredPreconditions::Retired(_))
+            )
+        {
+            return Err(RetiredEvaluationContract);
+        }
+        Ok(())
     }
 
     #[cfg(feature = "postgres-test")]
@@ -1191,8 +1249,18 @@ impl ProposalSnapshot {
         self.system_grant_revision.as_deref()
     }
 
-    pub fn application_preconditions(&self) -> Option<&FrozenApplicationPreconditions> {
-        self.application_preconditions.as_ref()
+    /// The commit rules Apply evaluates, or `None` when the submission froze
+    /// none. A submission that is not [`Self::evaluable`] answers an error, so
+    /// no caller can take it for one without rules.
+    pub fn application_preconditions(
+        &self,
+    ) -> Result<Option<&FrozenApplicationPreconditions>, RetiredEvaluationContract> {
+        self.evaluable()?;
+        match &self.application_preconditions {
+            None => Ok(None),
+            Some(StoredPreconditions::Frozen(preconditions)) => Ok(Some(preconditions)),
+            Some(StoredPreconditions::Retired(_)) => Err(RetiredEvaluationContract),
+        }
     }
 
     pub fn submitted_by(&self) -> &TrustedActorRef {
@@ -1254,7 +1322,9 @@ impl ProposalSnapshot {
             if self.planning_binding.is_none() {
                 return Err(WorkflowError::InvalidRestoredState);
             }
-            preconditions.validate()?;
+            if let StoredPreconditions::Frozen(preconditions) = preconditions {
+                preconditions.validate()?;
+            }
         }
         validate_effects(&self.effects, self.combined_snapshot_bytes)?;
         self.effect_digest.validate()?;
@@ -2808,7 +2878,7 @@ struct ProposalDigestInput<'a> {
     review_requirement: &'a FrozenReviewRequirement,
     application_policy: &'a crate::model::CompiledProposalApplication,
     system_grant_revision: Option<&'a str>,
-    application_preconditions: Option<&'a FrozenApplicationPreconditions>,
+    application_preconditions: Option<&'a StoredPreconditions>,
     evaluation_contract: Option<u32>,
 }
 
@@ -3290,6 +3360,71 @@ mod source_owned_review_tests {
             .is_none());
     }
 
+    /// Submissions stored by v0.60.0 keep their commit rules in a form this
+    /// release does not evaluate. They restore whole under their own digest,
+    /// and the rules answer an error, never "no rules".
+    #[test]
+    fn v060_submissions_restore_whole_with_their_rules_unread() {
+        for (fixture, count) in [
+            (
+                include_str!("../tests/fixtures/v0.60.0-proposal-submissions/guarded.json"),
+                3,
+            ),
+            (
+                include_str!("../tests/fixtures/v0.60.0-proposal-submissions/rejected.json"),
+                1,
+            ),
+            (
+                include_str!(
+                    "../tests/fixtures/v0.60.0-proposal-submissions/automatic-evidence.json"
+                ),
+                1,
+            ),
+        ] {
+            let fixture: Value = serde_json::from_str(fixture).unwrap();
+            let rows = fixture["proposals"]["registry_proposal_submissions"]
+                .as_array()
+                .unwrap();
+            assert_eq!(rows.len(), count);
+            for row in rows {
+                let stored = &row["snapshot"];
+                assert!(stored.get("evaluationContract").is_none());
+                let key = ProposalKey::new(
+                    entity(row["action_id"].as_str().unwrap()),
+                    record(row["proposal_id"].as_str().unwrap()),
+                );
+                let mut snapshot = ProposalSnapshot::from_stored(stored.clone()).unwrap();
+                snapshot.validate_restored(&key).unwrap();
+                assert_eq!(
+                    snapshot.effect_digest().as_str(),
+                    row["effect_digest"].as_str().unwrap()
+                );
+                assert_eq!(&serde_json::to_value(&snapshot).unwrap(), stored);
+                assert_eq!(
+                    snapshot.application_preconditions().err(),
+                    Some(RetiredEvaluationContract)
+                );
+                // The rules refuse on their own, whatever the number says.
+                snapshot.evaluation_contract = Some(CURRENT_EVALUATION_CONTRACT);
+                assert!(snapshot.application_preconditions().is_err());
+            }
+        }
+    }
+
+    /// Rules this release cannot read are left unread only for another
+    /// evaluation contract. Under the current one they are damage.
+    #[test]
+    fn a_current_submission_with_unreadable_rules_does_not_restore() {
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../tests/fixtures/v0.60.0-proposal-submissions/guarded.json"
+        ))
+        .unwrap();
+        let mut stored =
+            fixture["proposals"]["registry_proposal_submissions"][0]["snapshot"].clone();
+        stored["evaluationContract"] = json!(CURRENT_EVALUATION_CONTRACT);
+        assert!(ProposalSnapshot::from_stored(stored).is_err());
+    }
+
     /// The evaluation contract is bound by the effect digest. Submit freezes
     /// the current contract (`evaluationContract: 1`), and snapshots written
     /// without it or with another value are retired at Apply.
@@ -3308,7 +3443,7 @@ mod source_owned_review_tests {
             baseline.evaluation_contract(),
             Some(CURRENT_EVALUATION_CONTRACT)
         );
-        assert!(baseline.requires_current_evaluation_contract());
+        assert!(baseline.evaluable().is_ok());
         let stored = serde_json::to_value(baseline).unwrap();
         assert_eq!(
             stored["evaluationContract"],
@@ -3317,7 +3452,7 @@ mod source_owned_review_tests {
 
         let mut retired_absent: ProposalSnapshot = serde_json::from_value(stored.clone()).unwrap();
         retired_absent.evaluation_contract = None;
-        assert!(!retired_absent.requires_current_evaluation_contract());
+        assert!(retired_absent.evaluable().is_err());
         assert_eq!(
             retired_absent.verify_digest(&key),
             Err(WorkflowError::DigestMismatch),
@@ -3326,7 +3461,7 @@ mod source_owned_review_tests {
 
         let mut retired_other: ProposalSnapshot = serde_json::from_value(stored).unwrap();
         retired_other.evaluation_contract = Some(CURRENT_EVALUATION_CONTRACT + 1);
-        assert!(!retired_other.requires_current_evaluation_contract());
+        assert!(retired_other.evaluable().is_err());
         assert_eq!(
             retired_other.verify_digest(&key),
             Err(WorkflowError::DigestMismatch),
@@ -3559,10 +3694,12 @@ mod source_owned_review_tests {
             .verify_digest(submitted.key())
             .expect("digest verifies");
         let mut tampered = snapshot.clone();
-        tampered
-            .application_preconditions
-            .as_mut()
-            .expect("preconditions")
+        let Some(StoredPreconditions::Frozen(preconditions)) =
+            tampered.application_preconditions.as_mut()
+        else {
+            panic!("preconditions");
+        };
+        preconditions
             .input_values
             .insert("valid-through".to_owned(), json!("2099-01-01"));
         assert_eq!(
@@ -3615,11 +3752,12 @@ mod source_owned_review_tests {
             .verify_digest(submitted.key())
             .expect("digest verifies");
         let mut stripped = snapshot.clone();
-        stripped
-            .application_preconditions
-            .as_mut()
-            .expect("preconditions")
-            .evidence_timestamp_inputs = None;
+        let Some(StoredPreconditions::Frozen(preconditions)) =
+            stripped.application_preconditions.as_mut()
+        else {
+            panic!("preconditions");
+        };
+        preconditions.evidence_timestamp_inputs = None;
         assert_eq!(
             stripped.verify_digest(submitted.key()),
             Err(WorkflowError::DigestMismatch)

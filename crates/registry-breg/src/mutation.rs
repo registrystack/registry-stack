@@ -2922,6 +2922,12 @@ pub enum MutationError {
     PackagePinMismatch(registry_platform_config::blocks::PackageDigestMismatch),
 }
 
+impl From<crate::proposal_workflow::RetiredEvaluationContract> for MutationError {
+    fn from(_: crate::proposal_workflow::RetiredEvaluationContract) -> Self {
+        Self::ProposalEvaluationContractRetired
+    }
+}
+
 impl From<crate::acting_for::PartyScopeViolation> for MutationError {
     fn from(error: crate::acting_for::PartyScopeViolation) -> Self {
         match error {

@@ -2354,7 +2354,7 @@ async fn changed_inputs_since_accepted_review(
     for row in rows {
         let Some(snapshot) = row
             .get::<_, Option<Value>>(0)
-            .and_then(|snapshot| serde_json::from_value::<ProposalSnapshot>(snapshot).ok())
+            .and_then(|snapshot| ProposalSnapshot::from_stored(snapshot).ok())
         else {
             return Ok(None);
         };

@@ -260,7 +260,10 @@ impl ProposalAuthority {
                 reads.insert((target.entity_id().as_str().to_owned(), id));
             }
         }
-        if let Some(guards) = frozen.application_preconditions() {
+        if let Some(guards) = frozen
+            .application_preconditions()
+            .map_err(|_| invalid_context())?
+        {
             for target in &guards.targets {
                 reads.insert((
                     target.entity_id.clone(),
