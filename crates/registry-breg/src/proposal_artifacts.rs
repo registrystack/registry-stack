@@ -178,7 +178,7 @@ pub(crate) fn append_proposal_openapi(
                 }
             }
             if permitted(ProposalOperation::Submit) {
-                if action_may_fail_field_rule(action, entities) {
+                if submit_may_fail_field_rule(action, entities) {
                     submit_problems.insert(ProblemCode::FieldRuleFailed);
                 }
                 for (slot, definition) in &proposal.attachments {

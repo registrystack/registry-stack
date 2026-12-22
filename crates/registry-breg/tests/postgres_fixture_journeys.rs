@@ -620,6 +620,12 @@ async fn fixture_journeys_accept_the_real_conditional_rule_refusals() {
             ("submit-rules", "submit-unneeded-reason"),
             ("submit-rules", "intake-start-correction"),
             ("submit-rules", "intake-submit-unneeded-reason"),
+            ("pattern-rules", "create-bad-mark"),
+            ("pattern-rules", "invoke-bad-mark"),
+            ("pattern-rules", "create-late-note"),
+            ("pattern-rules", "start-bad-mark"),
+            ("pattern-rules", "submit-bad-mark"),
+            ("pattern-rules", "apply-bad-mark"),
         ]
         .map(|(journey, step)| (journey, step, clerk_token(&idp))),
     );
@@ -634,7 +640,12 @@ async fn fixture_journeys_accept_the_real_conditional_rule_refusals() {
     .expect("every conditional rule refusal matches its step");
     assert_eq!(
         receipt.successful_journey_ids(),
-        ["action-rules", "record-rules", "submit-rules"]
+        [
+            "action-rules",
+            "pattern-rules",
+            "record-rules",
+            "submit-rules"
+        ]
     );
 
     idp.stop().await;

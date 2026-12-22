@@ -3462,6 +3462,84 @@ async fn unique_effect_conflict_is_terminal_and_consumes_one_attempt() {
     harness.database.cleanup().await;
 }
 
+/// A timer has no caller to correct the tree, so a hierarchy that refuses its
+/// write settles the occurrence instead of failing every worker iteration.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hierarchy_that_refuses_a_timer_write_settles_the_occurrence() {
+    const DEEPEST: &str = "00000000-0000-0000-0000-00000000000c";
+    let mut source = timer_project_source();
+    source["recordTypes"]["unit"] = json!({
+        "primaryDataset":"services","route":"units","mutationMode":"mutable",
+        "hierarchy":{"parent":"parent"},
+        "fields":[
+            {"id":"jurisdiction","type":"string","required":true,"maximumLength":32,"classification":"internal"},
+            {"id":"parent","type":"reference","target":"unit","classification":"internal"}
+        ]
+    });
+    source["recordTypes"]["service"]["timers"][0]["input"] = json!({"parent":{"value":DEEPEST}});
+    source["actions"]["activate-service"]["inputs"] = json!([
+        {"id":"parent","type":"reference","target":"unit","required":true,"classification":"internal"}
+    ]);
+    source["actions"]["activate-service"]["plan"]["effects"] = json!([{
+        "id":"opened","target":{"recordType":"unit"},"operation":"create",
+        "set":{"jurisdiction":{"value":"zone-a"},"parent":{"fromInput":"parent"}}
+    }]);
+    source["accessProfiles"]["service-editor"]["permissions"]["records"]
+        .as_array_mut()
+        .expect("record grants are an array")
+        .push(json!({
+            "recordType":"unit","operations":["get"],
+            "readableFields":["jurisdiction","parent"],"writableFields":[],
+            "rowBoundaries":[{"field":"jurisdiction","claim":"jurisdiction","operator":"equals"}]
+        }));
+    let harness =
+        timer_outcome_harness(compile_registry(source), "record-timer-tree-depth", 0x67).await;
+    let unit = &harness.registry.entities()["unit"];
+    // A root and twelve levels below it, the deepest tree a hierarchy keeps.
+    harness
+        .database
+        .admin
+        .execute(
+            &format!(
+                "INSERT INTO registry_data.\"{}\"
+                    (record_id, active_package_revision, \"{}\", \"{}\")
+                 SELECT ('00000000-0000-0000-0000-' || lpad(to_hex(n), 12, '0'))::uuid, 'v1', 'zone-a',
+                        CASE WHEN n > 0
+                             THEN ('00000000-0000-0000-0000-' || lpad(to_hex(n - 1), 12, '0'))::uuid END
+                   FROM generate_series(0, 12) AS n",
+                unit.physical_table,
+                unit.fields["jurisdiction"].physical_name,
+                unit.fields["parent"].physical_name,
+            ),
+            &[],
+        )
+        .await
+        .expect("the deepest allowed tree is stored");
+    let created = create_outcome_service(
+        &harness,
+        "tree-depth-anchor",
+        "scheduled",
+        Utc::now() - chrono::Duration::seconds(1),
+        None,
+        None,
+    )
+    .await;
+    let record_id = response_id(&created);
+    let occurrence_id = timer_occurrence(&harness.database, &record_id).await;
+
+    assert_eq!(
+        harness
+            .worker(Duration::from_secs(2))
+            .run_once()
+            .await
+            .expect("a refused hierarchy write settles normally"),
+        1
+    );
+    assert_terminal_timer_outcome(&harness, occurrence_id, "refused", 1, "effect-conflict").await;
+    assert_timer_refusal_audit(&harness.database);
+    harness.database.cleanup().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn window_expiring_after_claim_is_missed_without_an_attempt() {
     let harness =

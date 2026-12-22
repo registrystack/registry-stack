@@ -156,7 +156,8 @@ Installation checks stored patterns, but PostgreSQL first evaluates an input pat
 For a write that violates a stored pattern or another row-local field rule (`requiredWhen`, `allowedWhen`, `compare`, `int-range`, or `vocabulary`), expect `outcome: refusal`,
 `status: 422`, and `problemCode: field.rule-failed`.
 A direct write adds `fieldPath`, `rule`, and `constraint` when the caller may read every field referenced by the rule.
-An immediate Action or a Proposal Apply refused by a rule stored on the Record leaves them out, except that a pattern still names its field.
+An immediate Action or a Proposal Apply refused by a rule stored on the Record leaves them out.
+A stored pattern is the exception: each of these writes always names its field.
 Reserve `409 mutation.conflict` for uniqueness, temporal non-overlap, reference, and concurrency conflicts.
 
 To make a field conditionally required or restricted, add `requiredWhen` or `allowedWhen` using the unified predicate grammar (`allOf`, `anyOf`, `not`, and leaf field tests).
