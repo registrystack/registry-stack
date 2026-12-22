@@ -727,7 +727,7 @@ async fn an_action_with_attachments_can_check_its_target_before_invocation() {
         clerk("zone-a"),
         request(
             "/v1/actions/register/availability",
-            json!({"targetInput":"programme","input":{"programme":programme.to_string()}}),
+            json!({"targetInput":"programme","input":register_input(programme)}),
         ),
     )
     .await;
@@ -738,6 +738,10 @@ async fn an_action_with_attachments_can_check_its_target_before_invocation() {
         availability.json()
     );
     assert_eq!(availability.json()["availability"]["available"], true);
+    assert_eq!(
+        availability.json()["availability"]["notChecked"]["attachments"],
+        "dry-run"
+    );
 
     let conditions = send(
         &fixture,

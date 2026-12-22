@@ -771,6 +771,7 @@ pub struct HierarchyMoveAnswer {
     pub records: std::collections::BTreeMap<String, u64>,
 }
 
+#[cfg(feature = "runtime")]
 impl HierarchyMoveAnswer {
     fn add(&mut self, other: Self) {
         self.moved_nodes = self.moved_nodes.saturating_add(other.moved_nodes);
@@ -778,6 +779,7 @@ impl HierarchyMoveAnswer {
     }
 }
 
+#[cfg(feature = "runtime")]
 fn add_record_counts(
     totals: &mut std::collections::BTreeMap<String, u64>,
     records: std::collections::BTreeMap<String, u64>,
@@ -788,6 +790,7 @@ fn add_record_counts(
     }
 }
 
+#[cfg(feature = "runtime")]
 impl HierarchyMoveSummary {
     fn add(&mut self, other: Self) {
         self.moved_nodes = self.moved_nodes.saturating_add(other.moved_nodes);

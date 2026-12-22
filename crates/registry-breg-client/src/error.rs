@@ -182,6 +182,9 @@ pub enum BRegProblemCode {
     CallContextRequired,
     ExternalViewIncomplete,
     FieldRuleFailed,
+    HierarchyCycle,
+    HierarchyMoveTooLarge,
+    HierarchyTooDeep,
     IdempotencyConflict,
     IdempotencyExpired,
     IngestionChunkMismatch,
@@ -232,7 +235,7 @@ pub enum BRegProblemCode {
 }
 
 impl BRegProblemCode {
-    pub const ALL: [Self; 68] = [
+    pub const ALL: [Self; 71] = [
         Self::AccessProfileAmbiguous,
         Self::ActingForNotHeld,
         Self::ActingForTargetOutsideParty,
@@ -254,6 +257,9 @@ impl BRegProblemCode {
         Self::CallContextRequired,
         Self::ExternalViewIncomplete,
         Self::FieldRuleFailed,
+        Self::HierarchyCycle,
+        Self::HierarchyMoveTooLarge,
+        Self::HierarchyTooDeep,
         Self::IdempotencyConflict,
         Self::IdempotencyExpired,
         Self::IngestionChunkMismatch,
@@ -327,6 +333,9 @@ impl BRegProblemCode {
             Self::CallContextRequired => "call-context.required",
             Self::ExternalViewIncomplete => "external-view.incomplete",
             Self::FieldRuleFailed => "field.rule-failed",
+            Self::HierarchyCycle => "hierarchy.cycle",
+            Self::HierarchyMoveTooLarge => "hierarchy.move-too-large",
+            Self::HierarchyTooDeep => "hierarchy.too-deep",
             Self::IdempotencyConflict => "idempotency.key-reused",
             Self::IdempotencyExpired => "idempotency.expired",
             Self::IngestionChunkMismatch => "ingestion.chunk-mismatch",
@@ -409,6 +418,9 @@ impl BRegProblemCode {
             Self::AttachmentSlotWriteOnce
             | Self::AttachmentLimitReached
             | Self::AttachmentVerificationPending
+            | Self::HierarchyCycle
+            | Self::HierarchyMoveTooLarge
+            | Self::HierarchyTooDeep
             | Self::IdempotencyConflict
             | Self::IngestionChunkMismatch
             | Self::IngestionRunBlocked
@@ -534,6 +546,11 @@ impl BRegProblemCode {
                 "The external view's indexed coverage is incomplete for this request."
             }
             Self::FieldRuleFailed => "A field rule was not satisfied.",
+            Self::HierarchyCycle => "The write would create a cycle in the hierarchy.",
+            Self::HierarchyMoveTooLarge => {
+                "The write would rewrite more closure rows than the limit allows."
+            }
+            Self::HierarchyTooDeep => "The write would exceed the maximum hierarchy depth.",
             Self::IdempotencyConflict => "The idempotency key is bound to another request.",
             Self::IdempotencyExpired => {
                 "The held response of the idempotency key expired; the key stays spent."
