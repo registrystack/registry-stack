@@ -1,0 +1,195 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/coordinator/fixture/fixture.v1.schema.json
+apiVersion: id.registrystack.org/formats/coordinator/fixture/v1
+kind: CoordinatorFixture
+id: operator-cancels-inspection
+admittedAt: 2026-10-31T09:00:00Z
+input:
+  seedGrowerId: FSN0000123
+  contractFarmerId: FSN0000456
+  paddyLandId: 4-2-09-020/005/P/79899
+  cropId: 01/01/001
+  cropVarietyId: 01/01/001/BG-352
+  seedHandlerId: SA/CMB/0001
+  seedFarmId: SF/0500
+  productionContextId: CESP-26/27Maha-001
+  agricultureSeason: 26/27 Maha
+  queryDate: 2026-10-31
+replies:
+  find-grower:
+  - type: success
+    value:
+      recordId: 00000000-0000-4000-8000-000000000001
+      revisionId: '1'
+      domainData:
+        farmerId: FSN0000123
+      provenance:
+        recordId: 00000000-0000-4000-8000-000000000001
+        revisionId: '1'
+        observedAt: 2026-10-31T09:00:00Z
+  find-contract:
+  - type: success
+    value:
+      recordId: 00000000-0000-4000-8000-000000000002
+      revisionId: '1'
+      domainData:
+        farmerId: FSN0000456
+      provenance:
+        recordId: 00000000-0000-4000-8000-000000000002
+        revisionId: '1'
+        observedAt: 2026-10-31T09:00:00Z
+  find-land:
+  - type: success
+    value:
+      recordId: 00000000-0000-4000-8000-000000000003
+      revisionId: '1'
+      domainData:
+        paddyLandId: 4-2-09-020/005/P/79899
+        cultivatorAuthority: DAD
+        cultivatorRegistry: farmer
+        cultivatorScheme: dad-farmer-id
+        cultivatorValue: FSN0000123
+      provenance:
+        recordId: 00000000-0000-4000-8000-000000000003
+        revisionId: '1'
+        observedAt: 2026-10-31T09:00:00Z
+  find-crop:
+  - type: success
+    value:
+      recordId: 00000000-0000-4000-8000-000000000004
+      revisionId: '1'
+      domainData:
+        cropId: 01/01/001
+        name: Paddy
+        cropType: cereal
+      provenance:
+        recordId: 00000000-0000-4000-8000-000000000004
+        revisionId: '1'
+        observedAt: 2026-10-31T09:00:00Z
+  find-variety:
+  - type: success
+    value:
+      recordId: 00000000-0000-4000-8000-000000000005
+      revisionId: '1'
+      domainData:
+        cropVarietyId: 01/01/001/BG-352
+        cropId: 00000000-0000-4000-8000-000000000004
+        name: BG-352
+      provenance:
+        recordId: 00000000-0000-4000-8000-000000000005
+        revisionId: '1'
+        observedAt: 2026-10-31T09:00:00Z
+  find-handler:
+  - type: success
+    value:
+      recordId: 00000000-0000-4000-8000-000000000006
+      revisionId: '1'
+      domainData:
+        seedHandlerId: SA/CMB/0001
+        seedHandlerType: producer
+      provenance:
+        recordId: 00000000-0000-4000-8000-000000000006
+        revisionId: '1'
+        observedAt: 2026-10-31T09:00:00Z
+  find-farm:
+  - type: success
+    value:
+      recordId: 00000000-0000-4000-8000-000000000007
+      revisionId: '1'
+      domainData:
+        seedFarmId: SF/0500
+        farmerAuthority: DAD
+        farmerRegistry: farmer
+        farmerScheme: dad-farmer-id
+        farmerValue: FSN0000123
+        landAuthority: DAD
+        landRegistry: paddy-land
+        landScheme: dad-plr-number
+        landValue: 4-2-09-020/005/P/79899
+      provenance:
+        recordId: 00000000-0000-4000-8000-000000000007
+        revisionId: '1'
+        observedAt: 2026-10-31T09:00:00Z
+  find-context:
+  - type: success
+    value:
+      recordId: 00000000-0000-4000-8000-000000000008
+      revisionId: '1'
+      domainData:
+        establishmentId: CESP-26/27Maha-001
+        seedFarmId: 00000000-0000-4000-8000-000000000007
+        agricultureSeason: 26/27 Maha
+        effectiveFrom: 2026-09-01
+        effectiveThrough: 2027-03-31
+        seedClass: certified
+        seedGrowerAuthority: DAD
+        seedGrowerRegistry: farmer
+        seedGrowerScheme: dad-farmer-id
+        seedGrowerValue: FSN0000123
+        seedGrowerSourceRevision: '1'
+        seedGrowerObservedAt: 2026-10-29T09:00:00Z
+        contractFarmerAuthority: DAD
+        contractFarmerRegistry: farmer
+        contractFarmerScheme: dad-farmer-id
+        contractFarmerValue: FSN0000456
+        contractFarmerSourceRevision: '1'
+        contractFarmerObservedAt: 2026-10-29T09:00:00Z
+        landAuthority: DAD
+        landRegistry: paddy-land
+        landScheme: dad-plr-number
+        landValue: 4-2-09-020/005/P/79899
+        landSourceRevision: '1'
+        landObservedAt: 2026-10-29T09:00:00Z
+        cropAuthority: DOA
+        cropRegistry: crop
+        cropScheme: doa-crop-id
+        cropValue: 01/01/001
+        cropSourceRevision: '1'
+        cropObservedAt: 2026-10-29T09:00:00Z
+        cropVarietyAuthority: DOA
+        cropVarietyRegistry: crop
+        cropVarietyScheme: doa-crop-variety-id
+        cropVarietyValue: 01/01/001/BG-352
+        cropVarietySourceRevision: '1'
+        cropVarietyObservedAt: 2026-10-29T09:00:00Z
+      provenance:
+        recordId: 00000000-0000-4000-8000-000000000008
+        revisionId: '1'
+        observedAt: 2026-10-31T09:00:00Z
+  start-inspection:
+  - type: success
+    value:
+      proposalId: 00000000-0000-4000-8000-000000000201
+      actionId: propose-seed-field-inspection
+      actionRevision: sha256:11fa7fc64b457ee7d524ef669bbe0eb2a431da39ddc69c48c6f76e5ec5964ffc
+      submissionVersion: 1
+      state: draft
+  withdraw-inspection-cancelled:
+  - type: success
+    value:
+      proposalId: 00000000-0000-4000-8000-000000000201
+      actionId: propose-seed-field-inspection
+      actionRevision: sha256:11fa7fc64b457ee7d524ef669bbe0eb2a431da39ddc69c48c6f76e5ec5964ffc
+      submissionVersion: 1
+      state: cancelled
+expect:
+  path:
+  - find-grower
+  - find-contract
+  - find-land
+  - find-crop
+  - find-variety
+  - find-handler
+  - find-farm
+  - find-context
+  - validate-chain
+  - start-inspection
+  - inspection-settled
+  - withdraw-inspection-cancelled
+  - run-cancelled
+  state: completed
+  outcome:
+    type: named
+    value: run-cancelled
+waits:
+  inspection-settled:
+    type: cancel

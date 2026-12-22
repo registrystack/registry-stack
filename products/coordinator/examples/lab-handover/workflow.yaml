@@ -1,0 +1,331 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/coordinator/project/project.v1.schema.json
+apiVersion: id.registrystack.org/formats/coordinator/project/v1
+kind: CoordinatorProject
+project:
+  id: lab-handover
+  version: "1"
+  label: Hand over the laboratory findings for an assigned seed lot
+
+types:
+  assignment-response:
+    type: object
+    additionalProperties: false
+    required: [status, body]
+    properties:
+      status: {type: integer, const: 200}
+      body:
+        type: object
+        additionalProperties: false
+        required: [application, revision, report, state]
+        properties:
+          application: {type: string, minLength: 1, maxLength: 64}
+          revision: {type: string, minLength: 1, maxLength: 64}
+          report: {type: string, const: assignment}
+          state: {type: string, enum: [pending, recorded, refused]}
+          lot: {type: string, minLength: 1, maxLength: 64}
+          assignment: {type: string, minLength: 1, maxLength: 64}
+          visit: {type: string, minLength: 1, maxLength: 64}
+          finding: {type: string, enum: [assigned, unassigned]}
+          category: {type: string, enum: [original, renewal]}
+  national-response:
+    type: object
+    additionalProperties: false
+    required: [status, body]
+    properties:
+      status: {type: integer, const: 200}
+      body:
+        type: object
+        additionalProperties: false
+        required: [application, revision, report, state, lot]
+        properties:
+          application: {type: string, minLength: 1, maxLength: 64}
+          revision: {type: string, minLength: 1, maxLength: 64}
+          report: {type: string, const: laboratory}
+          state: {type: string, enum: [pending, recorded, refused]}
+          lot: {type: string, minLength: 1, maxLength: 64}
+          assignment: {type: string, minLength: 1, maxLength: 64}
+          visit: {type: string, minLength: 1, maxLength: 64}
+          cleaning: {type: string, enum: [passed, failed]}
+          germination: {type: string, enum: [passed, failed]}
+  district-response:
+    type: object
+    additionalProperties: false
+    required: [status, body]
+    properties:
+      status: {type: integer, const: 200}
+      body:
+        type: object
+        additionalProperties: false
+        required: [application, revision, report, state, lot]
+        properties:
+          application: {type: string, minLength: 1, maxLength: 64}
+          revision: {type: string, minLength: 1, maxLength: 64}
+          report: {type: string, const: laboratory}
+          state: {type: string, enum: [pending, recorded, refused]}
+          lot: {type: string, minLength: 1, maxLength: 64}
+          assignment: {type: string, minLength: 1, maxLength: 64}
+          visit: {type: string, minLength: 1, maxLength: 64}
+          cleaning: {type: string, enum: ["P", "F"]}
+          germination: {type: string, enum: ["P", "F"]}
+  report-observation:
+    oneOf:
+      - type: object
+        additionalProperties: false
+        required: [state]
+        properties:
+          state: {type: string, const: pending}
+      - type: object
+        additionalProperties: false
+        required: [state, result]
+        properties:
+          state: {type: string, const: complete}
+          result:
+            type: object
+            additionalProperties: false
+            required: [finding]
+            properties:
+              finding: {type: string, minLength: 1, maxLength: 32}
+              lot: {type: string, minLength: 1, maxLength: 64}
+              assignment: {type: string, minLength: 1, maxLength: 64}
+              visit: {type: string, minLength: 1, maxLength: 64}
+              category: {type: string, enum: [original, renewal]}
+      - type: object
+        additionalProperties: false
+        required: [state, code]
+        properties:
+          state: {type: string, const: refused}
+          code: {type: string, enum: [report-refused]}
+
+transforms:
+  observe-assignment:
+    runtime: rhai
+    source: functions.rhai
+    entrypoint: observe_assignment
+    inputs:
+      command: {operationInput: read-assignment}
+      response: {operationOutput: read-assignment}
+    output: {typeRef: report-observation}
+  observe-national:
+    runtime: rhai
+    source: functions.rhai
+    entrypoint: observe_national
+    inputs:
+      command: {operationInput: read-national}
+      response: {operationOutput: read-national}
+    output: {typeRef: report-observation}
+  observe-district:
+    runtime: rhai
+    source: functions.rhai
+    entrypoint: observe_district
+    inputs:
+      command: {operationInput: read-district}
+      response: {operationOutput: read-district}
+    output: {typeRef: report-observation}
+
+operations:
+  read-assignment:
+    uses: external.get/v1
+    connection: assignment
+    responseSchema: {typeRef: assignment-response}
+    completions:
+      report:
+        type: bounded-poll
+        interpret: observe-assignment
+        intervalSeconds: 3600
+  read-national:
+    uses: external.get/v1
+    connection: national
+    responseSchema: {typeRef: national-response}
+    completions:
+      report:
+        type: bounded-poll
+        interpret: observe-national
+        intervalSeconds: 3600
+  read-district:
+    uses: external.get/v1
+    connection: district
+    responseSchema: {typeRef: district-response}
+    completions:
+      report:
+        type: bounded-poll
+        interpret: observe-district
+        intervalSeconds: 3600
+
+workflow:
+  input:
+    type: object
+    additionalProperties: false
+    required: [application, revision]
+    properties:
+      application: {type: string, minLength: 1, maxLength: 64}
+      revision: {type: string, minLength: 1, maxLength: 64}
+  deadlineSeconds: 2592000
+  procedure: procedure.bpmn
+  processId: LabHandover
+  workLists:
+    certification: {label: Certification office}
+  deadlineFollowUp: {office: certification, work: Check any outstanding report}
+  activities:
+    assign-lot:
+      kind: check-report
+      label: Find the assigned lot
+      elements: [read-assignment, await-assignment, assignment-state, assignment-finding]
+      outputs:
+        lot: {onExit: assigned}
+    select-lab:
+      kind: action
+      elements: [select-lab]
+    national-check:
+      kind: check-report
+      label: Check both tests at the national laboratory
+      elements: [read-national, await-national, national-state, national-finding]
+      subject: {step: await-assignment, output: lot}
+      pack:
+        publisher: example-seed-network
+        id: seed-lab
+        version: "1.0.0"
+        digest: sha256:bc171bc60d5ecb697f4cc58a750f5e8b26a473ed0c32cfdd25c20dcea1a1575c
+        activity: check-laboratory
+      outputs:
+        passed-tests: {onExit: satisfactory}
+    district-check:
+      kind: check-report
+      label: Check both tests at the district laboratory
+      elements: [read-district, await-district, district-state, district-finding]
+      subject: {step: await-assignment, output: lot}
+      pack:
+        publisher: example-seed-network
+        id: seed-lab
+        version: "1.0.0"
+        digest: sha256:bc171bc60d5ecb697f4cc58a750f5e8b26a473ed0c32cfdd25c20dcea1a1575c
+        activity: check-laboratory
+      outputs:
+        passed-tests: {onExit: satisfactory}
+  bindings:
+    read-assignment:
+      type: call
+      operation: read-assignment
+      input:
+        type: fields
+        fields:
+          path: {type: literal, value: seed/reports}
+          query:
+            type: fields
+            fields:
+              application: {type: input, path: /application}
+              revision: {type: input, path: /revision}
+              report: {type: literal, value: assignment}
+    await-assignment:
+      type: wait-for
+      completion: {step: read-assignment, name: report}
+    assignment-state:
+      type: choose
+      choose: {type: step, step: await-assignment, path: /state}
+      expected: complete
+    assignment-finding:
+      type: choose
+      choose: {type: step, step: await-assignment, path: /result/finding}
+
+    select-lab:
+      type: choose
+      choose: {type: step, step: await-assignment, path: /result/category}
+
+    read-national:
+      type: call
+      operation: read-national
+      input:
+        type: fields
+        fields:
+          path: {type: literal, value: seed/reports}
+          query:
+            type: fields
+            fields:
+              application: {type: input, path: /application}
+              revision: {type: input, path: /revision}
+              report: {type: literal, value: laboratory}
+              lot: {type: step, step: await-assignment, path: /result/lot}
+    await-national:
+      type: wait-for
+      completion: {step: read-national, name: report}
+    national-state:
+      type: choose
+      choose: {type: step, step: await-national, path: /state}
+      expected: complete
+    national-finding:
+      type: choose
+      choose: {type: step, step: await-national, path: /result/finding}
+    read-district:
+      type: call
+      operation: read-district
+      input:
+        type: fields
+        fields:
+          path: {type: literal, value: seed/reports}
+          query:
+            type: fields
+            fields:
+              application: {type: input, path: /application}
+              revision: {type: input, path: /revision}
+              report: {type: literal, value: laboratory}
+              lot: {type: step, step: await-assignment, path: /result/lot}
+    await-district:
+      type: wait-for
+      completion: {step: read-district, name: report}
+    district-state:
+      type: choose
+      choose: {type: step, step: await-district, path: /state}
+      expected: complete
+    district-finding:
+      type: choose
+      choose: {type: step, step: await-district, path: /result/finding}
+
+    assignment-unassigned:
+      type: finish
+      outcome: unassigned
+      followUp: {office: certification, work: Obtain the lot assignment}
+    assignment-withheld:
+      type: finish
+      outcome: withheld
+      followUp: {office: certification, work: Check report access with the source owner}
+    assignment-expired:
+      type: finish
+      outcome: expired
+      followUp: {office: certification, work: Follow up on the outstanding report}
+    national-satisfactory:
+      type: finish
+      outcome: satisfactory
+      followUp: {office: certification, work: Pass the laboratory findings to the review officer}
+    national-adverse:
+      type: finish
+      outcome: adverse
+      followUp: {office: certification, work: Review the failed test with the lot officer}
+    national-withheld:
+      type: finish
+      outcome: withheld
+      followUp: {office: certification, work: Check report access with the source owner}
+    national-expired:
+      type: finish
+      outcome: expired
+      followUp: {office: certification, work: Follow up on the outstanding report}
+    district-satisfactory:
+      type: finish
+      outcome: satisfactory
+      followUp: {office: certification, work: Pass the laboratory findings to the review officer}
+    district-adverse:
+      type: finish
+      outcome: adverse
+      followUp: {office: certification, work: Review the failed test with the lot officer}
+    district-withheld:
+      type: finish
+      outcome: withheld
+      followUp: {office: certification, work: Check report access with the source owner}
+    district-expired:
+      type: finish
+      outcome: expired
+      followUp: {office: certification, work: Follow up on the outstanding report}
+  outcomes:
+    satisfactory: {type: "null"}
+    adverse: {type: "null"}
+    withheld: {type: "null"}
+    expired: {type: "null"}
+    unassigned: {type: "null"}

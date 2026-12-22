@@ -1,0 +1,710 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/coordinator/project/project.v1.schema.json
+apiVersion: id.registrystack.org/formats/coordinator/project/v1
+kind: CoordinatorProject
+project:
+  id: c02-seed-certification
+  version: "1"
+  label: Coordinate seed production and certification
+types:
+  c02-input:
+    type: object
+    additionalProperties: false
+    required: [seedGrowerId, contractFarmerId, paddyLandId, cropId, cropVarietyId, seedHandlerId, seedFarmId, productionContextId, agricultureSeason, queryDate]
+    properties:
+      seedGrowerId: {type: string, minLength: 1, maxLength: 160}
+      contractFarmerId: {type: string, minLength: 1, maxLength: 160}
+      paddyLandId: {type: string, minLength: 1, maxLength: 160}
+      cropId: {type: string, minLength: 1, maxLength: 160}
+      cropVarietyId: {type: string, minLength: 1, maxLength: 160}
+      seedHandlerId: {type: string, minLength: 1, maxLength: 160}
+      seedFarmId: {type: string, minLength: 1, maxLength: 160}
+      productionContextId: {type: string, minLength: 1, maxLength: 160}
+      agricultureSeason: {type: string, minLength: 1, maxLength: 160}
+      queryDate: {type: string, format: date}
+contracts:
+  seed-certification:
+    type: breg
+    source: generated/seed-certification.actions.json
+  seed-farms:
+    type: breg
+    source: generated/seed-farms.actions.json
+transforms:
+  validate-chain:
+    runtime: rhai
+    source: functions.rhai
+    entrypoint: prepare_route
+    inputs:
+      input: {typeRef: c02-input}
+      grower: {operationOutput: find-grower}
+      contract: {operationOutput: find-contract}
+      land: {operationOutput: find-land}
+      crop: {operationOutput: find-crop}
+      variety: {operationOutput: find-variety}
+      handler: {operationOutput: find-handler}
+      farm: {operationOutput: find-farm}
+      context: {operationOutput: find-context}
+    output: {type: string, enum: [valid, invalid]}
+  # Cross-record comparisons require the verified context and source revisions.
+  check-inspection:
+    runtime: rhai
+    source: functions.rhai
+    entrypoint: inspection_route
+    inputs:
+      context: {operationOutput: find-context}
+      inspection: {operationOutput: find-inspection}
+    output: {type: string, enum: [matched, unmatched]}
+  check-lot-dates:
+    runtime: rhai
+    source: functions.rhai
+    entrypoint: lot_dates_route
+    inputs:
+      context: {operationOutput: find-context}
+      inspection: {operationOutput: find-inspection}
+      lot: {operationOutput: find-lot}
+    output: {type: string, enum: [consistent, inconsistent]}
+  check-decision-dates:
+    runtime: rhai
+    source: functions.rhai
+    entrypoint: decision_dates_route
+    inputs:
+      review: {operationOutput: find-review}
+      decision: {operationOutput: find-decision}
+    output: {type: string, enum: [consistent, inconsistent]}
+operations:
+  find-grower: {uses: breg.lookup-record/v1, connection: farmer}
+  find-contract: {uses: breg.lookup-record/v1, connection: farmer}
+  find-land: {uses: breg.lookup-record/v1, connection: paddy-master}
+  find-crop: {uses: breg.lookup-record/v1, connection: crop}
+  find-variety: {uses: breg.lookup-record/v1, connection: crop}
+  find-handler: {uses: breg.lookup-record/v1, connection: seed-stakeholders}
+  find-farm: {uses: breg.lookup-record/v1, connection: seed-farms}
+  find-context: {uses: breg.lookup-record/v1, connection: seed-farms}
+  start-inspection:
+    uses: breg.start-proposal/v1
+    connection: c02-certification
+    action: {contract: seed-certification, id: propose-seed-field-inspection}
+  withdraw-inspection:
+    uses: breg.cancel-proposal/v1
+    connection: c02-certification
+    action: {contract: seed-certification, id: propose-seed-field-inspection}
+  find-inspection: {uses: breg.lookup-record/v1, connection: c02-certification}
+  start-lot:
+    uses: breg.start-proposal/v1
+    connection: c02-lot
+    action: {contract: seed-farms, id: propose-seed-lot-assignment}
+  withdraw-lot:
+    uses: breg.cancel-proposal/v1
+    connection: c02-lot
+    action: {contract: seed-farms, id: propose-seed-lot-assignment}
+  find-lot: {uses: breg.lookup-record/v1, connection: c02-lot}
+  start-labs:
+    uses: breg.start-proposal/v1
+    connection: c02-certification
+    action: {contract: seed-certification, id: propose-seed-lab-observations}
+  withdraw-labs:
+    uses: breg.cancel-proposal/v1
+    connection: c02-certification
+    action: {contract: seed-certification, id: propose-seed-lab-observations}
+  find-cleaning: {uses: breg.lookup-record/v1, connection: c02-certification}
+  find-germination: {uses: breg.lookup-record/v1, connection: c02-certification}
+  start-review:
+    uses: breg.start-proposal/v1
+    connection: c02-certification
+    action: {contract: seed-certification, id: propose-seed-certification-review}
+  withdraw-review:
+    uses: breg.cancel-proposal/v1
+    connection: c02-certification
+    action: {contract: seed-certification, id: propose-seed-certification-review}
+  find-review: {uses: breg.lookup-record/v1, connection: c02-certification}
+  start-decision:
+    uses: breg.start-proposal/v1
+    connection: c02-certification
+    action: {contract: seed-certification, id: propose-seed-certification-decision}
+  withdraw-decision:
+    uses: breg.cancel-proposal/v1
+    connection: c02-certification
+    action: {contract: seed-certification, id: propose-seed-certification-decision}
+  find-decision: {uses: breg.lookup-record/v1, connection: c02-certification}
+workflow:
+  input: {typeRef: c02-input}
+  # One growing season: the inspection, lot, laboratory, review and decision
+  # steps each wait up to 90 days for a person.
+  deadlineSeconds: 31536000
+  procedure: procedure.bpmn
+  processId: SeedProduction
+  workLists:
+    certification-office: {label: Certification office}
+  deadlineFollowUp:
+    office: certification-office
+    work: Check the status of any outstanding proposal in its register before taking further action.
+  activities:
+    find-grower: {kind: action, stage: Check production records, elements: [find-grower]}
+    find-contract: {kind: action, stage: Check production records, elements: [find-contract]}
+    find-land: {kind: action, stage: Check production records, elements: [find-land]}
+    find-crop: {kind: action, stage: Check production records, elements: [find-crop]}
+    find-variety: {kind: action, stage: Check production records, elements: [find-variety]}
+    find-handler: {kind: action, stage: Check production records, elements: [find-handler]}
+    find-farm: {kind: action, stage: Check production records, elements: [find-farm]}
+    find-context: {kind: action, stage: Check production records, elements: [find-context]}
+    validate-chain: {kind: action, stage: Check production records, elements: [validate-chain]}
+    start-inspection: {kind: prepare-proposal, label: Prepare and follow the field inspection, stage: Inspect the field, elements: [start-inspection, inspection-settled, inspection-route]}
+    find-inspection: {kind: action, stage: Inspect the field, elements: [find-inspection]}
+    inspection-passed: {kind: action, stage: Inspect the field, elements: [inspection-passed]}
+    start-lot: {kind: prepare-proposal, label: Prepare and follow the lot assignment, stage: Assign the lot, elements: [start-lot, lot-settled, lot-route]}
+    find-lot: {kind: action, stage: Assign the lot, elements: [find-lot]}
+    lot-dates: {kind: action, stage: Assign the lot, elements: [lot-dates]}
+    start-labs: {kind: prepare-proposal, label: Prepare and follow the laboratory submission, stage: Test the seed, elements: [start-labs, labs-settled, labs-route]}
+    find-cleaning: {kind: action, stage: Test the seed, elements: [find-cleaning]}
+    find-germination: {kind: action, stage: Test the seed, elements: [find-germination]}
+    labs-accepted: {kind: action, stage: Test the seed, elements: [labs-accepted]}
+    start-review: {kind: prepare-proposal, label: Prepare and follow the certification review, stage: Review evidence, elements: [start-review, review-settled, review-route]}
+    find-review: {kind: action, stage: Review evidence, elements: [find-review]}
+    review-rules: {kind: action, stage: Review evidence, elements: [review-rules]}
+    review-supports: {kind: action, stage: Review evidence, elements: [review-supports]}
+    start-decision: {kind: prepare-proposal, label: Prepare and follow the formal decision, stage: Record a decision, elements: [start-decision, decision-settled, decision-route]}
+    find-decision: {kind: action, stage: Record a decision, elements: [find-decision]}
+    decision-rules: {kind: action, stage: Record a decision, elements: [decision-rules]}
+    decision-dates: {kind: action, stage: Record a decision, elements: [decision-dates]}
+    decision-status: {kind: action, stage: Record a decision, elements: [decision-status]}
+    withdraw-inspection-late: {kind: action, stage: Inspect the field, elements: [withdraw-inspection-late]}
+    withdraw-inspection-cancelled: {kind: action, stage: Inspect the field, elements: [withdraw-inspection-cancelled]}
+    withdraw-lot-late: {kind: action, stage: Assign the lot, elements: [withdraw-lot-late]}
+    withdraw-lot-cancelled: {kind: action, stage: Assign the lot, elements: [withdraw-lot-cancelled]}
+    withdraw-labs-late: {kind: action, stage: Test the seed, elements: [withdraw-labs-late]}
+    withdraw-labs-cancelled: {kind: action, stage: Test the seed, elements: [withdraw-labs-cancelled]}
+    withdraw-review-late: {kind: action, stage: Review evidence, elements: [withdraw-review-late]}
+    withdraw-review-cancelled: {kind: action, stage: Review evidence, elements: [withdraw-review-cancelled]}
+    withdraw-decision-late: {kind: action, stage: Record a decision, elements: [withdraw-decision-late]}
+    withdraw-decision-cancelled: {kind: action, stage: Record a decision, elements: [withdraw-decision-cancelled]}
+    certified: {kind: finish, stage: Record a decision, elements: [certified]}
+    not-certified: {kind: finish, stage: Record a decision, elements: [not-certified]}
+    inspection-failed: {kind: finish, stage: Inspect the field, elements: [inspection-failed]}
+    lot-dates-inconsistent: {kind: finish, stage: Assign the lot, elements: [lot-dates-inconsistent]}
+    laboratory-not-accepted: {kind: finish, stage: Test the seed, elements: [laboratory-not-accepted]}
+    review-rule-mismatch: {kind: finish, stage: Review evidence, elements: [review-rule-mismatch]}
+    review-not-supporting: {kind: finish, stage: Review evidence, elements: [review-not-supporting]}
+    decision-rule-mismatch: {kind: finish, stage: Record a decision, elements: [decision-rule-mismatch]}
+    decision-dates-inconsistent: {kind: finish, stage: Record a decision, elements: [decision-dates-inconsistent]}
+    step-rejected: {kind: finish, stage: Record a decision, elements: [step-rejected]}
+    step-withdrawn: {kind: finish, stage: Record a decision, elements: [step-withdrawn]}
+    no-response: {kind: finish, stage: Record a decision, elements: [no-response]}
+    run-cancelled: {kind: finish, stage: Record a decision, elements: [run-cancelled]}
+    invalid: {kind: finish, stage: Check production records, elements: [invalid]}
+    unresolved: {kind: finish, stage: Check production records, elements: [unresolved]}
+  bindings:
+    # Check the production records.
+    find-grower:
+      type: call
+      operation: find-grower
+      input:
+        type: fields
+        fields:
+          entity: {type: literal, value: farmer-registrations}
+          selector: {type: literal, value: by-farmer-id}
+          values: {type: fields, fields: {farmerId: {type: input, path: /seedGrowerId}}}
+    find-contract:
+      type: call
+      operation: find-contract
+      input:
+        type: fields
+        fields:
+          entity: {type: literal, value: farmer-registrations}
+          selector: {type: literal, value: by-farmer-id}
+          values: {type: fields, fields: {farmerId: {type: input, path: /contractFarmerId}}}
+    find-land:
+      type: call
+      operation: find-land
+      input:
+        type: fields
+        fields:
+          entity: {type: literal, value: paddy-lands}
+          selector: {type: literal, value: by-paddy-land-id}
+          values: {type: fields, fields: {paddyLandId: {type: input, path: /paddyLandId}}}
+    find-crop:
+      type: call
+      operation: find-crop
+      input:
+        type: fields
+        fields:
+          entity: {type: literal, value: crops}
+          selector: {type: literal, value: by-crop-id}
+          values: {type: fields, fields: {cropId: {type: input, path: /cropId}}}
+    find-variety:
+      type: call
+      operation: find-variety
+      input:
+        type: fields
+        fields:
+          entity: {type: literal, value: crop-varieties}
+          selector: {type: literal, value: by-crop-variety-id}
+          values: {type: fields, fields: {cropVarietyId: {type: input, path: /cropVarietyId}}}
+    find-handler:
+      type: call
+      operation: find-handler
+      input:
+        type: fields
+        fields:
+          entity: {type: literal, value: seed-handler-registrations}
+          selector: {type: literal, value: by-seed-handler-id}
+          values: {type: fields, fields: {seedHandlerId: {type: input, path: /seedHandlerId}}}
+    find-farm:
+      type: call
+      operation: find-farm
+      input:
+        type: fields
+        fields:
+          entity: {type: literal, value: seed-farms}
+          selector: {type: literal, value: by-seed-farm-id}
+          values: {type: fields, fields: {seedFarmId: {type: input, path: /seedFarmId}}}
+    find-context:
+      type: call
+      operation: find-context
+      input:
+        type: fields
+        fields:
+          entity: {type: literal, value: seed-production-contexts}
+          selector: {type: literal, value: by-establishment-id}
+          values: {type: fields, fields: {establishmentId: {type: input, path: /productionContextId}}}
+    validate-chain:
+      type: choose
+      choose:
+        type: transform
+        transform: validate-chain
+        inputs:
+          input: {type: input}
+          grower: {type: step, step: find-grower}
+          contract: {type: step, step: find-contract}
+          land: {type: step, step: find-land}
+          crop: {type: step, step: find-crop}
+          variety: {type: step, step: find-variety}
+          handler: {type: step, step: find-handler}
+          farm: {type: step, step: find-farm}
+          context: {type: step, step: find-context}
+
+    # Phase 2: field inspection (SCS inspector) -----------------------------
+    start-inspection:
+      type: call
+      operation: start-inspection
+      input:
+        type: fields
+        fields:
+          input:
+            type: fields
+            fields:
+              productionContextValue: {type: input, path: /productionContextId}
+              productionContextSourceRevision: {type: step, step: find-context, path: /revisionId}
+              productionContextObservedAt: {type: step, step: find-context, path: /provenance/observedAt}
+    inspection-settled:
+      type: wait-for
+      completion: {step: start-inspection, name: proposal}
+    inspection-route:
+      type: choose
+      choose: {type: step, step: inspection-settled, path: /outcome}
+    find-inspection:
+      type: call
+      operation: find-inspection
+      input:
+        type: fields
+        fields:
+          entity: {type: literal, value: seed-field-inspection-observations}
+          selector: {type: literal, value: by-ffir-id}
+          values: {type: fields, fields: {ffirId: {type: step, step: inspection-settled, path: /input/ffirId}}}
+    inspection-passed:
+      type: choose
+      choose:
+        type: transform
+        transform: check-inspection
+        inputs:
+          context: {type: step, step: find-context}
+          inspection: {type: step, step: find-inspection}
+
+    # Phase 3: lot assignment (SPMDC officer) -------------------------------
+    start-lot:
+      type: call
+      operation: start-lot
+      input:
+        type: fields
+        fields:
+          input:
+            type: fields
+            fields:
+              stewardAuthority: {type: literal, value: SPMDC}
+              productionContextId: {type: step, step: find-context, path: /recordId}
+              sourceAuthority: {type: literal, value: SCS}
+              sourceRevision: {type: literal, value: scs-lot-register-2026-1}
+              fieldInspectionAuthority: {type: literal, value: SCS}
+              fieldInspectionRegistry: {type: literal, value: seed-certification}
+              fieldInspectionScheme: {type: literal, value: scs-ffir-id}
+              fieldInspectionValue: {type: step, step: find-inspection, path: /domainData/ffirId}
+              fieldInspectionSourceRevision: {type: step, step: find-inspection, path: /revisionId}
+              fieldInspectionObservedAt: {type: step, step: find-inspection, path: /provenance/observedAt}
+              fieldInspectionDate: {type: step, step: find-inspection, path: /domainData/inspectionDate}
+    lot-settled:
+      type: wait-for
+      completion: {step: start-lot, name: proposal}
+    lot-route:
+      type: choose
+      choose: {type: step, step: lot-settled, path: /outcome}
+    find-lot:
+      type: call
+      operation: find-lot
+      input:
+        type: fields
+        fields:
+          entity: {type: literal, value: seed-lots}
+          selector: {type: literal, value: by-lot-number}
+          values: {type: fields, fields: {lotNumber: {type: step, step: lot-settled, path: /input/lotNumber}}}
+    lot-dates:
+      type: choose
+      choose:
+        type: transform
+        transform: check-lot-dates
+        inputs:
+          context: {type: step, step: find-context}
+          inspection: {type: step, step: find-inspection}
+          lot: {type: step, step: find-lot}
+
+    # Phase 4: laboratory results (SCS laboratory) --------------------------
+    start-labs:
+      type: call
+      operation: start-labs
+      input:
+        type: fields
+        fields:
+          input:
+            type: fields
+            fields:
+              seedLotValue: {type: step, step: find-lot, path: /domainData/lotNumber}
+              seedLotSourceRevision: {type: step, step: find-lot, path: /revisionId}
+    labs-settled:
+      type: wait-for
+      completion: {step: start-labs, name: proposal}
+    labs-route:
+      type: choose
+      choose: {type: step, step: labs-settled, path: /outcome}
+    find-cleaning:
+      type: call
+      operation: find-cleaning
+      input:
+        type: fields
+        fields:
+          entity: {type: literal, value: seed-lab-observations}
+          selector: {type: literal, value: by-observation-id}
+          values: {type: fields, fields: {observationId: {type: step, step: labs-settled, path: /input/cleaningObservationId}}}
+    find-germination:
+      type: call
+      operation: find-germination
+      input:
+        type: fields
+        fields:
+          entity: {type: literal, value: seed-lab-observations}
+          selector: {type: literal, value: by-observation-id}
+          values: {type: fields, fields: {observationId: {type: step, step: labs-settled, path: /input/germinationObservationId}}}
+    labs-accepted:
+      type: choose
+      choose:
+        type: compare
+        all:
+          - {value: {type: step, step: find-cleaning, path: /domainData/testType}, equals: cleaning}
+          - {value: {type: step, step: find-cleaning, path: /domainData/labStatus}, equals: accepted}
+          - {value: {type: step, step: find-germination, path: /domainData/testType}, equals: germination}
+          - {value: {type: step, step: find-germination, path: /domainData/labStatus}, equals: accepted}
+
+    # Phase 5a: certification review (SCS reviewer) -------------------------
+    start-review:
+      type: call
+      operation: start-review
+      input:
+        type: fields
+        fields:
+          input:
+            type: fields
+            fields:
+              seedLotValue: {type: step, step: find-lot, path: /domainData/lotNumber}
+              seedLotSourceRevision: {type: step, step: find-lot, path: /revisionId}
+              cleaningObservationId: {type: step, step: find-cleaning, path: /recordId}
+              cleaningObservationRevision: {type: step, step: find-cleaning, path: /revisionId}
+              cleaningObservationReadAt: {type: step, step: find-cleaning, path: /provenance/observedAt}
+              germinationObservationId: {type: step, step: find-germination, path: /recordId}
+              germinationObservationRevision: {type: step, step: find-germination, path: /revisionId}
+              germinationObservationReadAt: {type: step, step: find-germination, path: /provenance/observedAt}
+    review-settled:
+      type: wait-for
+      completion: {step: start-review, name: proposal}
+    review-route:
+      type: choose
+      choose: {type: step, step: review-settled, path: /outcome}
+    find-review:
+      type: call
+      operation: find-review
+      input:
+        type: fields
+        fields:
+          entity: {type: literal, value: seed-certification-reviews}
+          selector: {type: literal, value: by-review-id}
+          values: {type: fields, fields: {reviewId: {type: step, step: review-settled, path: /input/reviewId}}}
+    review-rules:
+      type: choose
+      choose:
+        type: compare
+        all:
+          - {value: {type: step, step: find-review, path: /domainData/ruleVersion}, equals: demo-seed-review-1}
+    review-supports:
+      type: choose
+      choose:
+        type: compare
+        all:
+          - {value: {type: step, step: find-review, path: /domainData/reviewOutcome}, equals: accepted-support}
+
+    # Phase 5b: certification decision (SCS decision officer) ---------------
+    start-decision:
+      type: call
+      operation: start-decision
+      input:
+        type: fields
+        fields:
+          input:
+            type: fields
+            fields:
+              fieldInspectionObservationId: {type: step, step: find-inspection, path: /recordId}
+              fieldInspectionObservationRevision: {type: step, step: find-inspection, path: /revisionId}
+              fieldInspectionObservationReadAt: {type: step, step: find-inspection, path: /provenance/observedAt}
+              seedHandlerValue: {type: input, path: /seedHandlerId}
+              seedHandlerSourceRevision: {type: step, step: find-handler, path: /revisionId}
+              seedFarmValue: {type: input, path: /seedFarmId}
+              seedFarmSourceRevision: {type: step, step: find-farm, path: /revisionId}
+              productionContextValue: {type: input, path: /productionContextId}
+              productionContextSourceRevision: {type: step, step: find-context, path: /revisionId}
+              seedLotValue: {type: step, step: find-lot, path: /domainData/lotNumber}
+              seedLotSourceRevision: {type: step, step: find-lot, path: /revisionId}
+              cropValue: {type: input, path: /cropId}
+              cropSourceRevision: {type: step, step: find-crop, path: /revisionId}
+              cropVarietyValue: {type: input, path: /cropVarietyId}
+              cropVarietySourceRevision: {type: step, step: find-variety, path: /revisionId}
+              reviewId: {type: step, step: find-review, path: /recordId}
+              reviewRevision: {type: step, step: find-review, path: /revisionId}
+              reviewReadAt: {type: step, step: find-review, path: /provenance/observedAt}
+              inputsObservedAt: {type: step, step: find-context, path: /provenance/observedAt}
+    decision-settled:
+      type: wait-for
+      completion: {step: start-decision, name: proposal}
+    decision-route:
+      type: choose
+      choose: {type: step, step: decision-settled, path: /outcome}
+    find-decision:
+      type: call
+      operation: find-decision
+      input:
+        type: fields
+        fields:
+          entity: {type: literal, value: seed-certification-decisions}
+          selector: {type: literal, value: by-decision-id}
+          values: {type: fields, fields: {decisionId: {type: step, step: decision-settled, path: /input/decisionId}}}
+    # Check both the rules and dates before reporting either decision.
+    decision-rules:
+      type: choose
+      choose:
+        type: compare
+        all:
+          - {value: {type: step, step: find-decision, path: /domainData/ruleVersion}, equals: demo-seed-certification-1}
+    decision-dates:
+      type: choose
+      choose:
+        type: transform
+        transform: check-decision-dates
+        inputs:
+          review: {type: step, step: find-review}
+          decision: {type: step, step: find-decision}
+    decision-status:
+      type: choose
+      choose: {type: step, step: find-decision, path: /domainData/certificationStatus}
+
+    # Withdrawals: one pair per human step ----------------------------------
+    withdraw-inspection-late:
+      type: call
+      operation: withdraw-inspection
+      input: {type: fields, fields: {proposalId: {type: step, step: start-inspection, path: /proposalId}}}
+    withdraw-inspection-cancelled:
+      type: call
+      operation: withdraw-inspection
+      input: {type: fields, fields: {proposalId: {type: step, step: start-inspection, path: /proposalId}}}
+    withdraw-lot-late:
+      type: call
+      operation: withdraw-lot
+      input: {type: fields, fields: {proposalId: {type: step, step: start-lot, path: /proposalId}}}
+    withdraw-lot-cancelled:
+      type: call
+      operation: withdraw-lot
+      input: {type: fields, fields: {proposalId: {type: step, step: start-lot, path: /proposalId}}}
+    withdraw-labs-late:
+      type: call
+      operation: withdraw-labs
+      input: {type: fields, fields: {proposalId: {type: step, step: start-labs, path: /proposalId}}}
+    withdraw-labs-cancelled:
+      type: call
+      operation: withdraw-labs
+      input: {type: fields, fields: {proposalId: {type: step, step: start-labs, path: /proposalId}}}
+    withdraw-review-late:
+      type: call
+      operation: withdraw-review
+      input: {type: fields, fields: {proposalId: {type: step, step: start-review, path: /proposalId}}}
+    withdraw-review-cancelled:
+      type: call
+      operation: withdraw-review
+      input: {type: fields, fields: {proposalId: {type: step, step: start-review, path: /proposalId}}}
+    withdraw-decision-late:
+      type: call
+      operation: withdraw-decision
+      input: {type: fields, fields: {proposalId: {type: step, step: start-decision, path: /proposalId}}}
+    withdraw-decision-cancelled:
+      type: call
+      operation: withdraw-decision
+      input: {type: fields, fields: {proposalId: {type: step, step: start-decision, path: /proposalId}}}
+
+    # Finishes --------------------------------------------------------------
+    # Both decision outcomes carry the same eight provenance references.
+    certified:
+      type: finish
+      outcome: certified
+      output:
+        type: fields
+        fields:
+          grower: {type: step, step: find-grower, path: /provenance}
+          crop: {type: step, step: find-crop, path: /provenance}
+          lot: {type: step, step: find-lot, path: /provenance}
+          inspection: {type: step, step: find-inspection, path: /provenance}
+          cleaning: {type: step, step: find-cleaning, path: /provenance}
+          germination: {type: step, step: find-germination, path: /provenance}
+          review: {type: step, step: find-review, path: /provenance}
+          decision: {type: step, step: find-decision, path: /provenance}
+    not-certified:
+      type: finish
+      outcome: not-certified
+      output:
+        type: fields
+        fields:
+          grower: {type: step, step: find-grower, path: /provenance}
+          crop: {type: step, step: find-crop, path: /provenance}
+          lot: {type: step, step: find-lot, path: /provenance}
+          inspection: {type: step, step: find-inspection, path: /provenance}
+          cleaning: {type: step, step: find-cleaning, path: /provenance}
+          germination: {type: step, step: find-germination, path: /provenance}
+          review: {type: step, step: find-review, path: /provenance}
+          decision: {type: step, step: find-decision, path: /provenance}
+    inspection-failed:
+      type: finish
+      outcome: inspection-failed
+      output:
+        type: fields
+        fields:
+          inspection: {type: step, step: find-inspection, path: /provenance}
+    lot-dates-inconsistent:
+      type: finish
+      outcome: lot-dates-inconsistent
+      output: {type: fields, fields: {lot: {type: step, step: find-lot, path: /provenance}}}
+    laboratory-not-accepted:
+      type: finish
+      outcome: laboratory-not-accepted
+      output:
+        type: fields
+        fields:
+          cleaning: {type: step, step: find-cleaning, path: /provenance}
+          germination: {type: step, step: find-germination, path: /provenance}
+    review-rule-mismatch:
+      type: finish
+      outcome: review-rule-mismatch
+      output: {type: fields, fields: {review: {type: step, step: find-review, path: /provenance}}}
+    review-not-supporting:
+      type: finish
+      outcome: review-not-supporting
+      output: {type: fields, fields: {review: {type: step, step: find-review, path: /provenance}}}
+    decision-rule-mismatch:
+      type: finish
+      outcome: decision-rule-mismatch
+      output: {type: fields, fields: {decision: {type: step, step: find-decision, path: /provenance}}}
+    decision-dates-inconsistent:
+      type: finish
+      outcome: decision-dates-inconsistent
+      output:
+        type: fields
+        fields:
+          review: {type: step, step: find-review, path: /provenance}
+          decision: {type: step, step: find-decision, path: /provenance}
+    step-rejected:
+      type: finish
+      outcome: step-rejected
+    step-withdrawn:
+      type: finish
+      outcome: step-withdrawn
+    no-response:
+      type: finish
+      outcome: no-response-in-time
+    run-cancelled:
+      type: finish
+      outcome: run-cancelled
+    invalid:
+      type: finish
+      outcome: source-context-invalid
+    unresolved:
+      type: finish
+      outcome: source-unresolved
+      followUp:
+        office: certification-office
+        work: Check the reference with the source owner without inferring why it was unresolved.
+  outcomes:
+    certified:
+      type: object
+      additionalProperties: false
+      required: [grower, crop, lot, inspection, cleaning, germination, review, decision]
+      properties:
+        grower: {type: object}
+        crop: {type: object}
+        lot: {type: object}
+        inspection: {type: object}
+        cleaning: {type: object}
+        germination: {type: object}
+        review: {type: object}
+        decision: {type: object}
+    not-certified:
+      type: object
+      additionalProperties: false
+      required: [grower, crop, lot, inspection, cleaning, germination, review, decision]
+      properties:
+        grower: {type: object}
+        crop: {type: object}
+        lot: {type: object}
+        inspection: {type: object}
+        cleaning: {type: object}
+        germination: {type: object}
+        review: {type: object}
+        decision: {type: object}
+    inspection-failed:
+      type: object
+      additionalProperties: false
+      required: [inspection]
+      properties:
+        inspection: {type: object}
+    lot-dates-inconsistent: {type: object, additionalProperties: false, required: [lot], properties: {lot: {type: object}}}
+    laboratory-not-accepted:
+      type: object
+      additionalProperties: false
+      required: [cleaning, germination]
+      properties:
+        cleaning: {type: object}
+        germination: {type: object}
+    review-rule-mismatch: {type: object, additionalProperties: false, required: [review], properties: {review: {type: object}}}
+    review-not-supporting: {type: object, additionalProperties: false, required: [review], properties: {review: {type: object}}}
+    decision-rule-mismatch: {type: object, additionalProperties: false, required: [decision], properties: {decision: {type: object}}}
+    decision-dates-inconsistent:
+      type: object
+      additionalProperties: false
+      required: [review, decision]
+      properties:
+        review: {type: object}
+        decision: {type: object}
+    step-rejected: {type: "null"}
+    step-withdrawn: {type: "null"}
+    no-response-in-time: {type: "null"}
+    run-cancelled: {type: "null"}
+    source-context-invalid: {type: "null"}
+    source-unresolved: {type: "null"}

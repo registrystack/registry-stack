@@ -3494,6 +3494,242 @@ async fn under_institutional_custody_the_named_person_has_no_standing_without_a_
     );
 }
 
+/// Under `institutional-custody`, a custodian's grant releases only the
+/// approved version to the named reader, recovers cleanly when the audit
+/// response entry fails after commit, and ends access on revocation while
+/// the custodian retains the approved bytes.
+#[tokio::test]
+async fn institutional_custody_recovers_one_grant_for_the_reviewed_copy() {
+    let deployment = access_deployment().await;
+    let verifier = FakeVerifier::new("binding-a", APPROVE);
+    let (prepared, api) = start(&deployment, &verifier).await;
+
+    let original_pdf = pdf(900, 71);
+    let (original_doc, original_version) = ready_under(
+        &prepared,
+        &api,
+        "institutional-custody",
+        CITIZEN.subject,
+        &original_pdf,
+    )
+    .await;
+    let approved_pdf = pdf(1200, 72);
+    let (approved_doc, approved_version) = ready_under(
+        &prepared,
+        &api,
+        "institutional-custody",
+        CITIZEN.subject,
+        &approved_pdf,
+    )
+    .await;
+    assert_ne!(original_pdf, approved_pdf);
+    assert_ne!(original_doc, approved_doc);
+    assert_ne!(original_version, approved_version);
+
+    for caller in [READER, STRANGER, CITIZEN] {
+        api.read(caller, &original_doc)
+            .await
+            .assert_problem(ProblemCode::ResourceNotFound);
+        api.download(caller, &original_doc, &original_version)
+            .await
+            .assert_problem(ProblemCode::ResourceNotFound);
+        api.read(caller, &approved_doc)
+            .await
+            .assert_problem(ProblemCode::ResourceNotFound);
+        api.download(caller, &approved_doc, &approved_version)
+            .await
+            .assert_problem(ProblemCode::ResourceNotFound);
+    }
+    for reader in [READER, STRANGER] {
+        assert_eq!(
+            api.get(reader, "/v1/document-grants").await.json()["items"],
+            json!([])
+        );
+    }
+
+    // Lose the response after commit by failing the second audit line.
+    drop(api);
+    let kept = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let failing = prepared.with_audit(failing_audit(Box::new(FirstLineSink {
+        kept: kept.clone(),
+    })));
+    Api::new(&failing)
+        .grant_with_key(
+            APP,
+            "disclosure-grant-1",
+            &approved_doc,
+            &approved_version,
+            READER.subject,
+            None,
+        )
+        .await
+        .assert_problem(ProblemCode::ServiceUnavailable);
+    drop(failing);
+
+    let journal = String::from_utf8(kept.lock().unwrap().clone()).unwrap();
+    let entries = journal.lines().collect::<Vec<_>>();
+    assert_eq!(entries.len(), 1, "{journal}");
+    let entry: serde_json::Value = serde_json::from_str(entries[0]).unwrap();
+    assert_eq!(entry["record"]["event"], "documents.grant-issue");
+    assert!(entry["record"]["outcome"].is_null(), "{entry}");
+    let count: i64 = deployment
+        .scalar("SELECT count(*) FROM documents_grants")
+        .await;
+    assert_eq!(count, 1, "the committed grant stands");
+    let committed_grant: String = deployment
+        .scalar("SELECT grant_id::text FROM documents_grants")
+        .await;
+
+    let (_restarted, api) = start(&deployment, &verifier).await;
+    let retried = api
+        .grant_with_key(
+            APP,
+            "disclosure-grant-1",
+            &approved_doc,
+            &approved_version,
+            READER.subject,
+            None,
+        )
+        .await;
+    assert_eq!(
+        retried.status,
+        201,
+        "{}",
+        String::from_utf8_lossy(&retried.body)
+    );
+    let view = retried.json();
+    assert_eq!(view["id"], committed_grant.as_str());
+    assert_eq!(view["state"], "active");
+    assert_eq!(view["versionId"], approved_version.as_str());
+    assert_eq!(view["grantee"]["subject"], READER.subject);
+    assert_eq!(view["grantee"]["kind"], "human");
+    let still: i64 = deployment
+        .scalar("SELECT count(*) FROM documents_grants")
+        .await;
+    assert_eq!(still, 1, "the retry made nothing new");
+
+    api.grant_with_key(
+        APP,
+        "disclosure-grant-1",
+        &approved_doc,
+        &approved_version,
+        STRANGER.subject,
+        Some(2),
+    )
+    .await
+    .assert_problem(ProblemCode::IdempotencyKeyReused);
+    api.grant_with_key(
+        OTHER_APP,
+        "disclosure-grant-1",
+        &approved_doc,
+        &approved_version,
+        READER.subject,
+        None,
+    )
+    .await
+    .assert_problem(ProblemCode::ResourceNotFound);
+
+    // The named reader sees and downloads only the approved version.
+    let listed = api.get(READER, "/v1/document-grants").await;
+    assert_eq!(listed.status, 200);
+    let items = listed.json()["items"].as_array().unwrap().clone();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["id"], committed_grant.as_str());
+    assert_eq!(items[0]["documentId"], approved_doc.as_str());
+    assert_eq!(items[0]["versionId"], approved_version.as_str());
+
+    let seen = api.read(READER, &approved_doc).await;
+    assert_eq!(seen.status, 200);
+    assert_eq!(seen.json()["actions"], json!(["download"]));
+
+    let released = api.download(READER, &approved_doc, &approved_version).await;
+    assert_eq!(released.status, 200);
+    assert_eq!(released.body, approved_pdf);
+    assert_eq!(released.headers["content-type"], PDF);
+    assert_eq!(released.headers["content-disposition"], "attachment");
+    assert_eq!(released.headers["cache-control"], "no-store");
+
+    api.read(READER, &original_doc)
+        .await
+        .assert_problem(ProblemCode::ResourceNotFound);
+    api.download(READER, &original_doc, &original_version)
+        .await
+        .assert_problem(ProblemCode::ResourceNotFound);
+    api.download(READER, &approved_doc, &original_version)
+        .await
+        .assert_problem(ProblemCode::ResourceNotFound);
+
+    api.read(STRANGER, &approved_doc)
+        .await
+        .assert_problem(ProblemCode::ResourceNotFound);
+    api.download(STRANGER, &approved_doc, &approved_version)
+        .await
+        .assert_problem(ProblemCode::ResourceNotFound);
+    assert_eq!(
+        api.get(STRANGER, "/v1/document-grants").await.json()["items"],
+        json!([])
+    );
+
+    api.read(CITIZEN, &approved_doc)
+        .await
+        .assert_problem(ProblemCode::ResourceNotFound);
+    api.download(CITIZEN, &approved_doc, &approved_version)
+        .await
+        .assert_problem(ProblemCode::ResourceNotFound);
+
+    // Revocation by the custodian ends the reader's access without
+    // losing the custodian's own copy.
+    api.revoke(READER, &committed_grant)
+        .await
+        .assert_problem(ProblemCode::ProfileNotAuthorized);
+    let revoked = api.revoke(APP, &committed_grant).await;
+    assert_eq!(
+        revoked.status,
+        200,
+        "{}",
+        String::from_utf8_lossy(&revoked.body)
+    );
+    assert_eq!(revoked.json()["state"], "revoked");
+    let revoked_again = api.revoke(APP, &committed_grant).await;
+    assert_eq!(revoked_again.status, 200);
+    assert_eq!(revoked_again.json(), revoked.json());
+
+    api.read(READER, &approved_doc)
+        .await
+        .assert_problem(ProblemCode::ResourceNotFound);
+    api.download(READER, &approved_doc, &approved_version)
+        .await
+        .assert_problem(ProblemCode::ResourceNotFound);
+    assert_eq!(
+        api.get(READER, "/v1/document-grants").await.json()["items"],
+        json!([])
+    );
+
+    let replayed = api
+        .grant_with_key(
+            APP,
+            "disclosure-grant-1",
+            &approved_doc,
+            &approved_version,
+            READER.subject,
+            None,
+        )
+        .await;
+    assert_eq!(replayed.json()["id"], committed_grant.as_str());
+    assert_eq!(replayed.json()["state"], "revoked");
+    let after_revoke: i64 = deployment
+        .scalar("SELECT count(*) FROM documents_grants")
+        .await;
+    assert_eq!(after_revoke, 1);
+    api.download(READER, &approved_doc, &approved_version)
+        .await
+        .assert_problem(ProblemCode::ResourceNotFound);
+
+    let custodian_copy = api.download(APP, &approved_doc, &approved_version).await;
+    assert_eq!(custodian_copy.status, 200);
+    assert_eq!(custodian_copy.body, approved_pdf);
+}
+
 /// The reserving system sees a document it placed for a person but holds
 /// no grant authority on it and is not released its content: it is answered
 /// `profile.not-authorized`, never the not-found a stranger gets.

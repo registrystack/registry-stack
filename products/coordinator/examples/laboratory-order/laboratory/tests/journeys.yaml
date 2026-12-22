@@ -1,0 +1,21 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/breg/journeys/journeys.v1.schema.json
+apiVersion: id.registrystack.org/formats/breg/journeys/v1
+kind: BRegJourneys
+journeys:
+  - id: no-report-before-an-order
+    steps:
+      - id: list-reports
+        recordType: laboratory-report
+        accessProfile: laboratory-bench
+        claims:
+          principal: synthetic-bench
+          scopes: ["laboratory:record"]
+          actorKind: service
+          requesterClient: laboratory-bench
+          directClaims: {}
+        request:
+          type: list
+        expect:
+          outcome: success
+          status: 200
+          count: 0

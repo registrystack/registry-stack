@@ -1,0 +1,35 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/coordinator/fixture/fixture.v1.schema.json
+apiVersion: id.registrystack.org/formats/coordinator/fixture/v1
+kind: CoordinatorFixture
+id: district-expired
+admittedAt: "2026-10-14T00:00:00Z"
+input: {application: seed-21, revision: rev-3}
+replies: {}
+waits:
+  await-assignment:
+    type: observations
+    responses:
+      - status: 200
+        body: {application: seed-21, revision: rev-3, report: assignment, state: recorded, finding: assigned, category: renewal, lot: lot-8, assignment: assignment-8, visit: visit-2}
+  await-district:
+    type: observations
+    finalReadAt: "2026-10-16T00:00:00Z"
+    responses:
+      - status: 200
+        body: {application: seed-21, revision: rev-3, report: laboratory, lot: lot-8, state: pending}
+      - status: 200
+        body: {application: seed-21, revision: rev-3, report: laboratory, lot: lot-8, state: pending}
+expect:
+  path:
+    - read-assignment
+    - await-assignment
+    - assignment-state
+    - assignment-finding
+    - select-lab
+    - read-district
+    - await-district
+    - district-expired
+  state: completed
+  outcome: {type: named, value: expired}
+  followUp: certification
+  workflowElapsedSeconds: 172800

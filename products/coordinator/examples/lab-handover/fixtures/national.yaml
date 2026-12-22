@@ -1,0 +1,33 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/coordinator/fixture/fixture.v1.schema.json
+apiVersion: id.registrystack.org/formats/coordinator/fixture/v1
+kind: CoordinatorFixture
+id: national
+admittedAt: "2026-10-14T00:00:00Z"
+input: {application: seed-21, revision: rev-3}
+replies: {}
+waits:
+  await-assignment:
+    type: observations
+    responses:
+      - status: 200
+        body: {application: seed-21, revision: rev-3, report: assignment, state: recorded, finding: assigned, category: original, lot: lot-8, assignment: assignment-8, visit: visit-2}
+  await-national:
+    type: observations
+    responses:
+      - status: 200
+        body: {application: seed-21, revision: rev-3, report: laboratory, lot: lot-8, state: recorded, assignment: assignment-8, visit: visit-2, cleaning: passed, germination: passed}
+expect:
+  path:
+    - read-assignment
+    - await-assignment
+    - assignment-state
+    - assignment-finding
+    - select-lab
+    - read-national
+    - await-national
+    - national-state
+    - national-finding
+    - national-satisfactory
+  state: completed
+  outcome: {type: named, value: satisfactory}
+  followUp: certification

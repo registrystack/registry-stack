@@ -1,0 +1,307 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+  xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:di="http://www.omg.org/spec/DD/20100524/DI"
+  xmlns:dc="http://www.omg.org/spec/DD/20100524/DC" xmlns:rs="https://id.registrystack.org/formats/coordinator/procedure/v1"
+  targetNamespace="https://id.registrystack.org/formats/coordinator/procedure/v1">
+  <bpmn:message id="read-assignment.report" name="Lot assignment report"/>
+  <bpmn:message id="read-national.report" name="National laboratory report"/>
+  <bpmn:message id="read-district.report" name="District laboratory report"/>
+  <bpmn:process id="LabHandover" isExecutable="true">
+    <bpmn:startEvent id="begin">
+      <bpmn:outgoing>flow-1</bpmn:outgoing>
+    </bpmn:startEvent>
+    <bpmn:serviceTask id="read-assignment" name="Read the lot assignment" rs:responsible="Lot officer" rs:subject="Application revision" rs:disclosure="Application, revision and report kind">
+      <bpmn:incoming>flow-1</bpmn:incoming><bpmn:outgoing>flow-2</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:subProcess id="await-assignment" name="Wait for a confirmed assignment" rs:responsible="Lot officer" rs:subject="Application revision" rs:confirms="The source identifies the lot, assignment reference and application category.">
+      <bpmn:incoming>flow-2</bpmn:incoming><bpmn:outgoing>flow-3</bpmn:outgoing>
+      <bpmn:startEvent id="start-assignment"><bpmn:outgoing>listen-assignment</bpmn:outgoing></bpmn:startEvent>
+      <bpmn:intermediateCatchEvent id="response-assignment">
+        <bpmn:incoming>listen-assignment</bpmn:incoming><bpmn:outgoing>return-assignment</bpmn:outgoing>
+        <bpmn:messageEventDefinition messageRef="read-assignment.report"/>
+      </bpmn:intermediateCatchEvent>
+      <bpmn:endEvent id="received-assignment"><bpmn:incoming>return-assignment</bpmn:incoming></bpmn:endEvent>
+      <bpmn:sequenceFlow id="listen-assignment" sourceRef="start-assignment" targetRef="response-assignment"/>
+      <bpmn:sequenceFlow id="return-assignment" sourceRef="response-assignment" targetRef="received-assignment"/>
+    </bpmn:subProcess>
+    <bpmn:boundaryEvent id="limit-assignment" attachedToRef="await-assignment" cancelActivity="true">
+      <bpmn:outgoing>flow-4</bpmn:outgoing>
+      <bpmn:timerEventDefinition><bpmn:timeDuration>P3D</bpmn:timeDuration></bpmn:timerEventDefinition>
+    </bpmn:boundaryEvent>
+    <bpmn:exclusiveGateway id="assignment-state" name="Report released?">
+      <bpmn:incoming>flow-3</bpmn:incoming><bpmn:outgoing>flow-5</bpmn:outgoing><bpmn:outgoing>flow-6</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:exclusiveGateway id="assignment-finding" name="Lot assigned?">
+      <bpmn:incoming>flow-5</bpmn:incoming><bpmn:outgoing>flow-7</bpmn:outgoing><bpmn:outgoing>flow-8</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:endEvent id="assignment-expired" name="Assignment pending after 3 days">
+      <bpmn:incoming>flow-4</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:endEvent id="assignment-withheld" name="Release withheld">
+      <bpmn:incoming>flow-6</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:endEvent id="assignment-unassigned" name="No lot assigned">
+      <bpmn:incoming>flow-8</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:exclusiveGateway id="select-lab" name="Application category?" rs:responsible="Assignment service" rs:subject="Application revision">
+      <bpmn:incoming>flow-7</bpmn:incoming><bpmn:outgoing>flow-9</bpmn:outgoing><bpmn:outgoing>flow-10</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:serviceTask id="read-national" name="Read the national laboratory report" rs:responsible="National laboratory" rs:subject="Assigned seed lot" rs:disclosure="Application, revision, report kind and assigned lot">
+      <bpmn:incoming>flow-9</bpmn:incoming><bpmn:outgoing>flow-11</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:subProcess id="await-national" name="Wait for both national test results" rs:responsible="National laboratory" rs:subject="Assigned seed lot" rs:confirms="Both results belong to this assignment.">
+      <bpmn:incoming>flow-11</bpmn:incoming><bpmn:outgoing>flow-12</bpmn:outgoing>
+      <bpmn:startEvent id="start-national"><bpmn:outgoing>listen-national</bpmn:outgoing></bpmn:startEvent>
+      <bpmn:intermediateCatchEvent id="response-national">
+        <bpmn:incoming>listen-national</bpmn:incoming><bpmn:outgoing>return-national</bpmn:outgoing>
+        <bpmn:messageEventDefinition messageRef="read-national.report"/>
+      </bpmn:intermediateCatchEvent>
+      <bpmn:endEvent id="received-national"><bpmn:incoming>return-national</bpmn:incoming></bpmn:endEvent>
+      <bpmn:sequenceFlow id="listen-national" sourceRef="start-national" targetRef="response-national"/>
+      <bpmn:sequenceFlow id="return-national" sourceRef="response-national" targetRef="received-national"/>
+    </bpmn:subProcess>
+    <bpmn:boundaryEvent id="limit-national" attachedToRef="await-national" cancelActivity="true">
+      <bpmn:outgoing>flow-13</bpmn:outgoing>
+      <bpmn:timerEventDefinition><bpmn:timeDuration>P3D</bpmn:timeDuration></bpmn:timerEventDefinition>
+    </bpmn:boundaryEvent>
+    <bpmn:exclusiveGateway id="national-state" name="National report released?">
+      <bpmn:incoming>flow-12</bpmn:incoming><bpmn:outgoing>flow-14</bpmn:outgoing><bpmn:outgoing>flow-15</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:exclusiveGateway id="national-finding" name="Both national tests passed?">
+      <bpmn:incoming>flow-14</bpmn:incoming><bpmn:outgoing>flow-16</bpmn:outgoing><bpmn:outgoing>flow-17</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:endEvent id="national-expired" name="Pending after 3 days">
+      <bpmn:incoming>flow-13</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:endEvent id="national-withheld" name="National report withheld">
+      <bpmn:incoming>flow-15</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:endEvent id="national-adverse" name="Failed national test">
+      <bpmn:incoming>flow-17</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:endEvent id="national-satisfactory" name="National results ready for review">
+      <bpmn:incoming>flow-16</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:serviceTask id="read-district" name="Read the district laboratory report" rs:responsible="District laboratory" rs:subject="Assigned seed lot" rs:disclosure="Application, revision, report kind and assigned lot">
+      <bpmn:incoming>flow-10</bpmn:incoming><bpmn:outgoing>flow-18</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:subProcess id="await-district" name="Wait for both district test results" rs:responsible="District laboratory" rs:subject="Assigned seed lot" rs:confirms="Both results belong to this assignment.">
+      <bpmn:incoming>flow-18</bpmn:incoming><bpmn:outgoing>flow-19</bpmn:outgoing>
+      <bpmn:startEvent id="start-district"><bpmn:outgoing>listen-district</bpmn:outgoing></bpmn:startEvent>
+      <bpmn:intermediateCatchEvent id="response-district">
+        <bpmn:incoming>listen-district</bpmn:incoming><bpmn:outgoing>return-district</bpmn:outgoing>
+        <bpmn:messageEventDefinition messageRef="read-district.report"/>
+      </bpmn:intermediateCatchEvent>
+      <bpmn:endEvent id="received-district"><bpmn:incoming>return-district</bpmn:incoming></bpmn:endEvent>
+      <bpmn:sequenceFlow id="listen-district" sourceRef="start-district" targetRef="response-district"/>
+      <bpmn:sequenceFlow id="return-district" sourceRef="response-district" targetRef="received-district"/>
+    </bpmn:subProcess>
+    <bpmn:boundaryEvent id="limit-district" attachedToRef="await-district" cancelActivity="true">
+      <bpmn:outgoing>flow-20</bpmn:outgoing>
+      <bpmn:timerEventDefinition><bpmn:timeDuration>P2D</bpmn:timeDuration></bpmn:timerEventDefinition>
+    </bpmn:boundaryEvent>
+    <bpmn:exclusiveGateway id="district-state" name="District report released?">
+      <bpmn:incoming>flow-19</bpmn:incoming><bpmn:outgoing>flow-21</bpmn:outgoing><bpmn:outgoing>flow-22</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:exclusiveGateway id="district-finding" name="Both district tests passed?">
+      <bpmn:incoming>flow-21</bpmn:incoming><bpmn:outgoing>flow-23</bpmn:outgoing><bpmn:outgoing>flow-24</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:endEvent id="district-expired" name="Pending after 2 days">
+      <bpmn:incoming>flow-20</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:endEvent id="district-withheld" name="District report withheld">
+      <bpmn:incoming>flow-22</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:endEvent id="district-adverse" name="Failed district test">
+      <bpmn:incoming>flow-24</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:endEvent id="district-satisfactory" name="District results ready for review">
+      <bpmn:incoming>flow-23</bpmn:incoming>
+    </bpmn:endEvent>
+
+    <bpmn:sequenceFlow id="flow-1" sourceRef="begin" targetRef="read-assignment"/>
+    <bpmn:sequenceFlow id="flow-2" sourceRef="read-assignment" targetRef="await-assignment"/>
+    <bpmn:sequenceFlow id="flow-3" sourceRef="await-assignment" targetRef="assignment-state"/>
+    <bpmn:sequenceFlow id="flow-4" sourceRef="limit-assignment" targetRef="assignment-expired"/>
+    <bpmn:sequenceFlow id="flow-5" sourceRef="assignment-state" targetRef="assignment-finding" name="complete"><bpmn:conditionExpression>complete</bpmn:conditionExpression></bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="flow-6" sourceRef="assignment-state" targetRef="assignment-withheld" name="refused"><bpmn:conditionExpression>refused</bpmn:conditionExpression></bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="flow-7" sourceRef="assignment-finding" targetRef="select-lab" name="assigned"><bpmn:conditionExpression>assigned</bpmn:conditionExpression></bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="flow-8" sourceRef="assignment-finding" targetRef="assignment-unassigned" name="unassigned"><bpmn:conditionExpression>unassigned</bpmn:conditionExpression></bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="flow-9" sourceRef="select-lab" targetRef="read-national" name="original"><bpmn:conditionExpression>original</bpmn:conditionExpression></bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="flow-10" sourceRef="select-lab" targetRef="read-district" name="renewal"><bpmn:conditionExpression>renewal</bpmn:conditionExpression></bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="flow-11" sourceRef="read-national" targetRef="await-national"/>
+    <bpmn:sequenceFlow id="flow-12" sourceRef="await-national" targetRef="national-state"/>
+    <bpmn:sequenceFlow id="flow-13" sourceRef="limit-national" targetRef="national-expired"/>
+    <bpmn:sequenceFlow id="flow-14" sourceRef="national-state" targetRef="national-finding" name="complete"><bpmn:conditionExpression>complete</bpmn:conditionExpression></bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="flow-15" sourceRef="national-state" targetRef="national-withheld" name="refused"><bpmn:conditionExpression>refused</bpmn:conditionExpression></bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="flow-16" sourceRef="national-finding" targetRef="national-satisfactory" name="satisfactory"><bpmn:conditionExpression>satisfactory</bpmn:conditionExpression></bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="flow-17" sourceRef="national-finding" targetRef="national-adverse" name="adverse"><bpmn:conditionExpression>adverse</bpmn:conditionExpression></bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="flow-18" sourceRef="read-district" targetRef="await-district"/>
+    <bpmn:sequenceFlow id="flow-19" sourceRef="await-district" targetRef="district-state"/>
+    <bpmn:sequenceFlow id="flow-20" sourceRef="limit-district" targetRef="district-expired"/>
+    <bpmn:sequenceFlow id="flow-21" sourceRef="district-state" targetRef="district-finding" name="complete"><bpmn:conditionExpression>complete</bpmn:conditionExpression></bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="flow-22" sourceRef="district-state" targetRef="district-withheld" name="refused"><bpmn:conditionExpression>refused</bpmn:conditionExpression></bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="flow-23" sourceRef="district-finding" targetRef="district-satisfactory" name="satisfactory"><bpmn:conditionExpression>satisfactory</bpmn:conditionExpression></bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="flow-24" sourceRef="district-finding" targetRef="district-adverse" name="adverse"><bpmn:conditionExpression>adverse</bpmn:conditionExpression></bpmn:sequenceFlow>
+  </bpmn:process>
+  <bpmndi:BPMNDiagram id="diagram">
+    <bpmndi:BPMNPlane id="plane" bpmnElement="LabHandover">
+      <bpmndi:BPMNShape id="shape-begin" bpmnElement="begin">
+        <dc:Bounds x="27" y="337" width="36" height="36"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="shape-read-assignment" bpmnElement="read-assignment">
+        <dc:Bounds x="122.5" y="311" width="145" height="88"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="shape-await-assignment" bpmnElement="await-assignment">
+        <dc:Bounds x="334.5" y="311" width="145" height="88"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="shape-limit-assignment" bpmnElement="limit-assignment">
+        <dc:Bounds x="389" y="381" width="36" height="36"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="shape-assignment-state" bpmnElement="assignment-state" isMarkerVisible="true">
+        <dc:Bounds x="570" y="330" width="50" height="50"/><bpmndi:BPMNLabel><dc:Bounds x="530" y="294" width="130" height="32"/></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="shape-assignment-finding" bpmnElement="assignment-finding" isMarkerVisible="true">
+        <dc:Bounds x="755" y="330" width="50" height="50"/><bpmndi:BPMNLabel><dc:Bounds x="715" y="294" width="130" height="32"/></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="shape-assignment-expired" bpmnElement="assignment-expired">
+        <dc:Bounds x="389" y="492" width="36" height="36"/><bpmndi:BPMNLabel><dc:Bounds x="342" y="540" width="130" height="32"/></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="shape-assignment-withheld" bpmnElement="assignment-withheld">
+        <dc:Bounds x="577" y="492" width="36" height="36"/><bpmndi:BPMNLabel><dc:Bounds x="530" y="540" width="130" height="32"/></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="shape-assignment-unassigned" bpmnElement="assignment-unassigned">
+        <dc:Bounds x="762" y="492" width="36" height="36"/><bpmndi:BPMNLabel><dc:Bounds x="715" y="540" width="130" height="32"/></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="shape-select-lab" bpmnElement="select-lab" isMarkerVisible="true">
+        <dc:Bounds x="928" y="330" width="50" height="50"/><bpmndi:BPMNLabel><dc:Bounds x="984" y="341" width="130" height="32"/></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="shape-read-national" bpmnElement="read-national">
+        <dc:Bounds x="1077.5" y="101" width="145" height="88"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="shape-await-national" bpmnElement="await-national">
+        <dc:Bounds x="1289.5" y="101" width="145" height="88"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="shape-limit-national" bpmnElement="limit-national">
+        <dc:Bounds x="1344" y="171" width="36" height="36"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="shape-national-state" bpmnElement="national-state" isMarkerVisible="true">
+        <dc:Bounds x="1525" y="120" width="50" height="50"/><bpmndi:BPMNLabel><dc:Bounds x="1485" y="84" width="130" height="32"/></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="shape-national-finding" bpmnElement="national-finding" isMarkerVisible="true">
+        <dc:Bounds x="1710" y="120" width="50" height="50"/><bpmndi:BPMNLabel><dc:Bounds x="1670" y="84" width="130" height="32"/></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="shape-national-expired" bpmnElement="national-expired">
+        <dc:Bounds x="1344" y="282" width="36" height="36"/><bpmndi:BPMNLabel><dc:Bounds x="1297" y="330" width="130" height="32"/></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="shape-national-withheld" bpmnElement="national-withheld">
+        <dc:Bounds x="1532" y="282" width="36" height="36"/><bpmndi:BPMNLabel><dc:Bounds x="1485" y="330" width="130" height="32"/></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="shape-national-adverse" bpmnElement="national-adverse">
+        <dc:Bounds x="1717" y="282" width="36" height="36"/><bpmndi:BPMNLabel><dc:Bounds x="1670" y="330" width="130" height="32"/></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="shape-national-satisfactory" bpmnElement="national-satisfactory">
+        <dc:Bounds x="1903" y="127" width="36" height="36"/><bpmndi:BPMNLabel><dc:Bounds x="1856" y="175" width="130" height="32"/></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="shape-read-district" bpmnElement="read-district">
+        <dc:Bounds x="1077.5" y="521" width="145" height="88"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="shape-await-district" bpmnElement="await-district">
+        <dc:Bounds x="1289.5" y="521" width="145" height="88"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="shape-limit-district" bpmnElement="limit-district">
+        <dc:Bounds x="1344" y="591" width="36" height="36"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="shape-district-state" bpmnElement="district-state" isMarkerVisible="true">
+        <dc:Bounds x="1525" y="540" width="50" height="50"/><bpmndi:BPMNLabel><dc:Bounds x="1485" y="504" width="130" height="32"/></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="shape-district-finding" bpmnElement="district-finding" isMarkerVisible="true">
+        <dc:Bounds x="1710" y="540" width="50" height="50"/><bpmndi:BPMNLabel><dc:Bounds x="1670" y="504" width="130" height="32"/></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="shape-district-expired" bpmnElement="district-expired">
+        <dc:Bounds x="1344" y="702" width="36" height="36"/><bpmndi:BPMNLabel><dc:Bounds x="1297" y="750" width="130" height="32"/></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="shape-district-withheld" bpmnElement="district-withheld">
+        <dc:Bounds x="1532" y="702" width="36" height="36"/><bpmndi:BPMNLabel><dc:Bounds x="1485" y="750" width="130" height="32"/></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="shape-district-adverse" bpmnElement="district-adverse">
+        <dc:Bounds x="1717" y="702" width="36" height="36"/><bpmndi:BPMNLabel><dc:Bounds x="1670" y="750" width="130" height="32"/></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="shape-district-satisfactory" bpmnElement="district-satisfactory">
+        <dc:Bounds x="1903" y="547" width="36" height="36"/><bpmndi:BPMNLabel><dc:Bounds x="1856" y="595" width="130" height="32"/></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="edge-flow-1" bpmnElement="flow-1">
+        <di:waypoint x="63" y="355"/><di:waypoint x="122.5" y="355"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="edge-flow-2" bpmnElement="flow-2">
+        <di:waypoint x="267.5" y="355"/><di:waypoint x="334.5" y="355"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="edge-flow-3" bpmnElement="flow-3">
+        <di:waypoint x="479.5" y="355"/><di:waypoint x="570" y="355"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="edge-flow-4" bpmnElement="flow-4">
+        <di:waypoint x="407" y="417"/><di:waypoint x="407" y="492"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="edge-flow-5" bpmnElement="flow-5">
+        <di:waypoint x="620" y="355"/><di:waypoint x="755" y="355"/><bpmndi:BPMNLabel><dc:Bounds x="635" y="325" width="105" height="32"/></bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="edge-flow-6" bpmnElement="flow-6">
+        <di:waypoint x="595" y="380"/><di:waypoint x="595" y="492"/><bpmndi:BPMNLabel><dc:Bounds x="603" y="423" width="90" height="32"/></bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="edge-flow-7" bpmnElement="flow-7">
+        <di:waypoint x="805" y="355"/><di:waypoint x="928" y="355"/><bpmndi:BPMNLabel><dc:Bounds x="814" y="325" width="105" height="32"/></bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="edge-flow-8" bpmnElement="flow-8">
+        <di:waypoint x="780" y="380"/><di:waypoint x="780" y="492"/><bpmndi:BPMNLabel><dc:Bounds x="788" y="423" width="90" height="32"/></bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="edge-flow-9" bpmnElement="flow-9">
+        <di:waypoint x="953" y="330"/><di:waypoint x="953" y="145"/><di:waypoint x="1077.5" y="145"/><bpmndi:BPMNLabel><dc:Bounds x="967" y="115" width="90" height="32"/></bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="edge-flow-10" bpmnElement="flow-10">
+        <di:waypoint x="953" y="380"/><di:waypoint x="953" y="565"/><di:waypoint x="1077.5" y="565"/><bpmndi:BPMNLabel><dc:Bounds x="967" y="535" width="90" height="32"/></bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="edge-flow-11" bpmnElement="flow-11">
+        <di:waypoint x="1222.5" y="145"/><di:waypoint x="1289.5" y="145"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="edge-flow-12" bpmnElement="flow-12">
+        <di:waypoint x="1434.5" y="145"/><di:waypoint x="1525" y="145"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="edge-flow-13" bpmnElement="flow-13">
+        <di:waypoint x="1362" y="207"/><di:waypoint x="1362" y="282"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="edge-flow-14" bpmnElement="flow-14">
+        <di:waypoint x="1575" y="145"/><di:waypoint x="1710" y="145"/><bpmndi:BPMNLabel><dc:Bounds x="1590" y="115" width="105" height="32"/></bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="edge-flow-15" bpmnElement="flow-15">
+        <di:waypoint x="1550" y="170"/><di:waypoint x="1550" y="282"/><bpmndi:BPMNLabel><dc:Bounds x="1558" y="213" width="90" height="32"/></bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="edge-flow-16" bpmnElement="flow-16">
+        <di:waypoint x="1760" y="145"/><di:waypoint x="1903" y="145"/><bpmndi:BPMNLabel><dc:Bounds x="1775.5" y="115" width="105" height="32"/></bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="edge-flow-17" bpmnElement="flow-17">
+        <di:waypoint x="1735" y="170"/><di:waypoint x="1735" y="282"/><bpmndi:BPMNLabel><dc:Bounds x="1743" y="213" width="90" height="32"/></bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="edge-flow-18" bpmnElement="flow-18">
+        <di:waypoint x="1222.5" y="565"/><di:waypoint x="1289.5" y="565"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="edge-flow-19" bpmnElement="flow-19">
+        <di:waypoint x="1434.5" y="565"/><di:waypoint x="1525" y="565"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="edge-flow-20" bpmnElement="flow-20">
+        <di:waypoint x="1362" y="627"/><di:waypoint x="1362" y="702"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="edge-flow-21" bpmnElement="flow-21">
+        <di:waypoint x="1575" y="565"/><di:waypoint x="1710" y="565"/><bpmndi:BPMNLabel><dc:Bounds x="1590" y="535" width="105" height="32"/></bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="edge-flow-22" bpmnElement="flow-22">
+        <di:waypoint x="1550" y="590"/><di:waypoint x="1550" y="702"/><bpmndi:BPMNLabel><dc:Bounds x="1558" y="633" width="90" height="32"/></bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="edge-flow-23" bpmnElement="flow-23">
+        <di:waypoint x="1760" y="565"/><di:waypoint x="1903" y="565"/><bpmndi:BPMNLabel><dc:Bounds x="1775.5" y="535" width="105" height="32"/></bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="edge-flow-24" bpmnElement="flow-24">
+        <di:waypoint x="1735" y="590"/><di:waypoint x="1735" y="702"/><bpmndi:BPMNLabel><dc:Bounds x="1743" y="633" width="90" height="32"/></bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+</bpmn:definitions>

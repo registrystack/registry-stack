@@ -1,0 +1,414 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/coordinator/fixture/fixture.v1.schema.json
+apiVersion: id.registrystack.org/formats/coordinator/fixture/v1
+kind: CoordinatorFixture
+id: decided-not-certified
+admittedAt: 2026-10-31T09:00:00Z
+input:
+  seedGrowerId: FSN0000123
+  contractFarmerId: FSN0000456
+  paddyLandId: 4-2-09-020/005/P/79899
+  cropId: 01/01/001
+  cropVarietyId: 01/01/001/BG-352
+  seedHandlerId: SA/CMB/0001
+  seedFarmId: SF/0500
+  productionContextId: CESP-26/27Maha-001
+  agricultureSeason: 26/27 Maha
+  queryDate: 2026-10-31
+replies:
+  find-grower:
+  - type: success
+    value:
+      recordId: 00000000-0000-4000-8000-000000000001
+      revisionId: '1'
+      domainData:
+        farmerId: FSN0000123
+      provenance:
+        recordId: 00000000-0000-4000-8000-000000000001
+        revisionId: '1'
+        observedAt: 2026-10-31T09:00:00Z
+  find-contract:
+  - type: success
+    value:
+      recordId: 00000000-0000-4000-8000-000000000002
+      revisionId: '1'
+      domainData:
+        farmerId: FSN0000456
+      provenance:
+        recordId: 00000000-0000-4000-8000-000000000002
+        revisionId: '1'
+        observedAt: 2026-10-31T09:00:00Z
+  find-land:
+  - type: success
+    value:
+      recordId: 00000000-0000-4000-8000-000000000003
+      revisionId: '1'
+      domainData:
+        paddyLandId: 4-2-09-020/005/P/79899
+        cultivatorAuthority: DAD
+        cultivatorRegistry: farmer
+        cultivatorScheme: dad-farmer-id
+        cultivatorValue: FSN0000123
+      provenance:
+        recordId: 00000000-0000-4000-8000-000000000003
+        revisionId: '1'
+        observedAt: 2026-10-31T09:00:00Z
+  find-crop:
+  - type: success
+    value:
+      recordId: 00000000-0000-4000-8000-000000000004
+      revisionId: '1'
+      domainData:
+        cropId: 01/01/001
+        name: Paddy
+        cropType: cereal
+      provenance:
+        recordId: 00000000-0000-4000-8000-000000000004
+        revisionId: '1'
+        observedAt: 2026-10-31T09:00:00Z
+  find-variety:
+  - type: success
+    value:
+      recordId: 00000000-0000-4000-8000-000000000005
+      revisionId: '1'
+      domainData:
+        cropVarietyId: 01/01/001/BG-352
+        cropId: 00000000-0000-4000-8000-000000000004
+        name: BG-352
+      provenance:
+        recordId: 00000000-0000-4000-8000-000000000005
+        revisionId: '1'
+        observedAt: 2026-10-31T09:00:00Z
+  find-handler:
+  - type: success
+    value:
+      recordId: 00000000-0000-4000-8000-000000000006
+      revisionId: '1'
+      domainData:
+        seedHandlerId: SA/CMB/0001
+        seedHandlerType: producer
+      provenance:
+        recordId: 00000000-0000-4000-8000-000000000006
+        revisionId: '1'
+        observedAt: 2026-10-31T09:00:00Z
+  find-farm:
+  - type: success
+    value:
+      recordId: 00000000-0000-4000-8000-000000000007
+      revisionId: '1'
+      domainData:
+        seedFarmId: SF/0500
+        farmerAuthority: DAD
+        farmerRegistry: farmer
+        farmerScheme: dad-farmer-id
+        farmerValue: FSN0000123
+        landAuthority: DAD
+        landRegistry: paddy-land
+        landScheme: dad-plr-number
+        landValue: 4-2-09-020/005/P/79899
+      provenance:
+        recordId: 00000000-0000-4000-8000-000000000007
+        revisionId: '1'
+        observedAt: 2026-10-31T09:00:00Z
+  find-context:
+  - type: success
+    value:
+      recordId: 00000000-0000-4000-8000-000000000008
+      revisionId: '1'
+      domainData:
+        establishmentId: CESP-26/27Maha-001
+        seedFarmId: 00000000-0000-4000-8000-000000000007
+        agricultureSeason: 26/27 Maha
+        effectiveFrom: 2026-09-01
+        effectiveThrough: 2027-03-31
+        seedClass: certified
+        seedGrowerAuthority: DAD
+        seedGrowerRegistry: farmer
+        seedGrowerScheme: dad-farmer-id
+        seedGrowerValue: FSN0000123
+        seedGrowerSourceRevision: '1'
+        seedGrowerObservedAt: 2026-10-29T09:00:00Z
+        contractFarmerAuthority: DAD
+        contractFarmerRegistry: farmer
+        contractFarmerScheme: dad-farmer-id
+        contractFarmerValue: FSN0000456
+        contractFarmerSourceRevision: '1'
+        contractFarmerObservedAt: 2026-10-29T09:00:00Z
+        landAuthority: DAD
+        landRegistry: paddy-land
+        landScheme: dad-plr-number
+        landValue: 4-2-09-020/005/P/79899
+        landSourceRevision: '1'
+        landObservedAt: 2026-10-29T09:00:00Z
+        cropAuthority: DOA
+        cropRegistry: crop
+        cropScheme: doa-crop-id
+        cropValue: 01/01/001
+        cropSourceRevision: '1'
+        cropObservedAt: 2026-10-29T09:00:00Z
+        cropVarietyAuthority: DOA
+        cropVarietyRegistry: crop
+        cropVarietyScheme: doa-crop-variety-id
+        cropVarietyValue: 01/01/001/BG-352
+        cropVarietySourceRevision: '1'
+        cropVarietyObservedAt: 2026-10-29T09:00:00Z
+      provenance:
+        recordId: 00000000-0000-4000-8000-000000000008
+        revisionId: '1'
+        observedAt: 2026-10-31T09:00:00Z
+  start-inspection:
+  - type: success
+    value:
+      proposalId: 00000000-0000-4000-8000-000000000201
+      actionId: propose-seed-field-inspection
+      actionRevision: sha256:11fa7fc64b457ee7d524ef669bbe0eb2a431da39ddc69c48c6f76e5ec5964ffc
+      submissionVersion: 1
+      state: draft
+  find-inspection:
+  - type: success
+    value:
+      recordId: 00000000-0000-4000-8000-000000000301
+      revisionId: ffir-rev-1
+      domainData:
+        stewardAuthority: SCS
+        ffirId: FFIR-2026-0001
+        productionContextValue: CESP-26/27Maha-001
+        productionContextSourceRevision: '1'
+        inspectionDate: '2026-11-02'
+        inspectionResult: passed
+        sourceAuthority: SCS
+        sourceRevision: ffir-src-1
+        observedAt: '2026-11-02T10:00:00Z'
+      provenance:
+        recordId: 00000000-0000-4000-8000-000000000301
+        revisionId: ffir-rev-1
+        observedAt: '2026-11-03T09:00:00Z'
+  start-lot:
+  - type: success
+    value:
+      proposalId: 00000000-0000-4000-8000-000000000202
+      actionId: propose-seed-lot-assignment
+      actionRevision: sha256:454bb61e87a7ccec43dfe928b4e747f6f8e89250f3258c0fafbd60514b74a53f
+      submissionVersion: 1
+      state: draft
+  find-lot:
+  - type: success
+    value:
+      recordId: 00000000-0000-4000-8000-000000000302
+      revisionId: lot-rev-1
+      domainData:
+        lotNumber: LOT-2026-0001
+        productionContextId: 00000000-0000-4000-8000-000000000008
+        assignedOn: '2026-11-05'
+        fieldInspectionValue: FFIR-2026-0001
+        fieldInspectionSourceRevision: ffir-rev-1
+        fieldInspectionResult: passed
+        fieldInspectionDate: '2026-11-02'
+      provenance:
+        recordId: 00000000-0000-4000-8000-000000000302
+        revisionId: lot-rev-1
+        observedAt: '2026-11-06T09:00:00Z'
+  start-labs:
+  - type: success
+    value:
+      proposalId: 00000000-0000-4000-8000-000000000203
+      actionId: propose-seed-lab-observations
+      actionRevision: sha256:b84d466216b07822b0d5e6e425ed097e6edf5c39f7782998da2d7e41e15b956b
+      submissionVersion: 1
+      state: draft
+  find-cleaning:
+  - type: success
+    value:
+      recordId: 00000000-0000-4000-8000-000000000303
+      revisionId: clean-rev-1
+      domainData:
+        observationId: OBS-CLEAN-0001
+        labStatus: accepted
+        testType: cleaning
+      provenance:
+        recordId: 00000000-0000-4000-8000-000000000303
+        revisionId: clean-rev-1
+        observedAt: '2026-12-01T09:00:00Z'
+  find-germination:
+  - type: success
+    value:
+      recordId: 00000000-0000-4000-8000-000000000304
+      revisionId: germ-rev-1
+      domainData:
+        observationId: OBS-GERM-0001
+        labStatus: accepted
+        testType: germination
+      provenance:
+        recordId: 00000000-0000-4000-8000-000000000304
+        revisionId: germ-rev-1
+        observedAt: '2026-12-01T09:00:01Z'
+  start-review:
+  - type: success
+    value:
+      proposalId: 00000000-0000-4000-8000-000000000204
+      actionId: propose-seed-certification-review
+      actionRevision: sha256:b3655b9edaa7de87e050cb6ab27b9a722eb8188679aa09aa1cf20c770d031c30
+      submissionVersion: 1
+      state: draft
+  find-review:
+  - type: success
+    value:
+      recordId: 00000000-0000-4000-8000-000000000305
+      revisionId: review-rev-1
+      domainData:
+        reviewId: REV-2026-0001
+        reviewOutcome: accepted-support
+        ruleVersion: demo-seed-review-1
+        completedOn: '2026-11-10'
+      provenance:
+        recordId: 00000000-0000-4000-8000-000000000305
+        revisionId: review-rev-1
+        observedAt: '2026-12-10T09:00:00Z'
+  start-decision:
+  - type: success
+    value:
+      proposalId: 00000000-0000-4000-8000-000000000205
+      actionId: propose-seed-certification-decision
+      actionRevision: sha256:1909a82b6273a0e5f8fa6ebc36e71104a88b493cbd0a1fab41fcf66f172305a2
+      submissionVersion: 1
+      state: draft
+  find-decision:
+  - type: success
+    value:
+      recordId: 00000000-0000-4000-8000-000000000306
+      revisionId: decision-rev-1
+      domainData:
+        decisionId: DEC-2026-0001
+        certificationStatus: not-certified
+        ruleVersion: demo-seed-certification-1
+        decidedOn: '2026-11-12'
+        effectiveFrom: '2026-11-12'
+      provenance:
+        recordId: 00000000-0000-4000-8000-000000000306
+        revisionId: decision-rev-1
+        observedAt: '2026-12-20T09:00:00Z'
+expect:
+  path:
+  - find-grower
+  - find-contract
+  - find-land
+  - find-crop
+  - find-variety
+  - find-handler
+  - find-farm
+  - find-context
+  - validate-chain
+  - start-inspection
+  - inspection-settled
+  - inspection-route
+  - find-inspection
+  - inspection-passed
+  - start-lot
+  - lot-settled
+  - lot-route
+  - find-lot
+  - lot-dates
+  - start-labs
+  - labs-settled
+  - labs-route
+  - find-cleaning
+  - find-germination
+  - labs-accepted
+  - start-review
+  - review-settled
+  - review-route
+  - find-review
+  - review-rules
+  - review-supports
+  - start-decision
+  - decision-settled
+  - decision-route
+  - find-decision
+  - decision-rules
+  - decision-dates
+  - decision-status
+  - not-certified
+  state: completed
+  outcome:
+    type: named
+    value: not-certified
+  output:
+    grower:
+      recordId: 00000000-0000-4000-8000-000000000001
+      revisionId: '1'
+      observedAt: 2026-10-31T09:00:00Z
+    crop:
+      recordId: 00000000-0000-4000-8000-000000000004
+      revisionId: '1'
+      observedAt: 2026-10-31T09:00:00Z
+    lot:
+      recordId: 00000000-0000-4000-8000-000000000302
+      revisionId: lot-rev-1
+      observedAt: '2026-11-06T09:00:00Z'
+    inspection:
+      recordId: 00000000-0000-4000-8000-000000000301
+      revisionId: ffir-rev-1
+      observedAt: '2026-11-03T09:00:00Z'
+    cleaning:
+      recordId: 00000000-0000-4000-8000-000000000303
+      revisionId: clean-rev-1
+      observedAt: '2026-12-01T09:00:00Z'
+    germination:
+      recordId: 00000000-0000-4000-8000-000000000304
+      revisionId: germ-rev-1
+      observedAt: '2026-12-01T09:00:01Z'
+    review:
+      recordId: 00000000-0000-4000-8000-000000000305
+      revisionId: review-rev-1
+      observedAt: '2026-12-10T09:00:00Z'
+    decision:
+      recordId: 00000000-0000-4000-8000-000000000306
+      revisionId: decision-rev-1
+      observedAt: '2026-12-20T09:00:00Z'
+waits:
+  inspection-settled:
+    type: event
+    value:
+      outcome: applied
+      proposalId: 00000000-0000-4000-8000-000000000201
+      submissionVersion: 1
+      actionRevision: sha256:11fa7fc64b457ee7d524ef669bbe0eb2a431da39ddc69c48c6f76e5ec5964ffc
+      input:
+        ffirId: FFIR-2026-0001
+        inspectionResult: passed
+  lot-settled:
+    type: event
+    value:
+      outcome: applied
+      proposalId: 00000000-0000-4000-8000-000000000202
+      submissionVersion: 1
+      actionRevision: sha256:454bb61e87a7ccec43dfe928b4e747f6f8e89250f3258c0fafbd60514b74a53f
+      input:
+        lotNumber: LOT-2026-0001
+  labs-settled:
+    type: event
+    value:
+      outcome: applied
+      proposalId: 00000000-0000-4000-8000-000000000203
+      submissionVersion: 1
+      actionRevision: sha256:b84d466216b07822b0d5e6e425ed097e6edf5c39f7782998da2d7e41e15b956b
+      input:
+        cleaningObservationId: OBS-CLEAN-0001
+        germinationObservationId: OBS-GERM-0001
+  review-settled:
+    type: event
+    value:
+      outcome: applied
+      proposalId: 00000000-0000-4000-8000-000000000204
+      submissionVersion: 1
+      actionRevision: sha256:b3655b9edaa7de87e050cb6ab27b9a722eb8188679aa09aa1cf20c770d031c30
+      input:
+        reviewId: REV-2026-0001
+  decision-settled:
+    type: event
+    value:
+      outcome: applied
+      proposalId: 00000000-0000-4000-8000-000000000205
+      submissionVersion: 1
+      actionRevision: sha256:1909a82b6273a0e5f8fa6ebc36e71104a88b493cbd0a1fab41fcf66f172305a2
+      input:
+        decisionId: DEC-2026-0001

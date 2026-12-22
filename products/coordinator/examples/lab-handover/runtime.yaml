@@ -1,0 +1,85 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/coordinator/runtime/runtime.v1.schema.json
+apiVersion: id.registrystack.org/formats/coordinator/runtime/v1
+kind: CoordinatorRuntimeConfig
+secretProviders:
+  environment: {}
+database:
+  runtimeUrlRef: secret:env/COORDINATOR_TEST_DATABASE_URL
+  migrationUrlRef: secret:env/COORDINATOR_TEST_DATABASE_URL
+namespace: coordinator_lab_handover
+connections:
+  assignment:
+    type: external-http
+    baseUrl: http://127.0.0.1:9010/
+    paths: [seed/reports]
+    queryParameters: [application, revision, report]
+    responseSchema:
+      type: object
+      additionalProperties: false
+      required: [status, body]
+      properties:
+        status: {type: integer, const: 200}
+        body:
+          type: object
+          additionalProperties: false
+          required: [application, revision, report, state]
+          properties:
+            application: {type: string, minLength: 1, maxLength: 64}
+            revision: {type: string, minLength: 1, maxLength: 64}
+            report: {type: string, const: assignment}
+            state: {type: string, enum: [pending, recorded, refused]}
+            lot: {type: string, minLength: 1, maxLength: 64}
+            assignment: {type: string, minLength: 1, maxLength: 64}
+            visit: {type: string, minLength: 1, maxLength: 64}
+            finding: {type: string, enum: [assigned, unassigned]}
+            category: {type: string, enum: [original, renewal]}
+  national:
+    type: external-http
+    baseUrl: http://127.0.0.1:9011/
+    paths: [seed/reports]
+    queryParameters: [application, revision, report, lot]
+    responseSchema:
+      type: object
+      additionalProperties: false
+      required: [status, body]
+      properties:
+        status: {type: integer, const: 200}
+        body:
+          type: object
+          additionalProperties: false
+          required: [application, revision, report, state, lot]
+          properties:
+            application: {type: string, minLength: 1, maxLength: 64}
+            revision: {type: string, minLength: 1, maxLength: 64}
+            report: {type: string, const: laboratory}
+            state: {type: string, enum: [pending, recorded, refused]}
+            lot: {type: string, minLength: 1, maxLength: 64}
+            assignment: {type: string, minLength: 1, maxLength: 64}
+            visit: {type: string, minLength: 1, maxLength: 64}
+            cleaning: {type: string, enum: [passed, failed]}
+            germination: {type: string, enum: [passed, failed]}
+  district:
+    type: external-http
+    baseUrl: http://127.0.0.1:9012/
+    paths: [seed/reports]
+    queryParameters: [application, revision, report, lot]
+    responseSchema:
+      type: object
+      additionalProperties: false
+      required: [status, body]
+      properties:
+        status: {type: integer, const: 200}
+        body:
+          type: object
+          additionalProperties: false
+          required: [application, revision, report, state, lot]
+          properties:
+            application: {type: string, minLength: 1, maxLength: 64}
+            revision: {type: string, minLength: 1, maxLength: 64}
+            report: {type: string, const: laboratory}
+            state: {type: string, enum: [pending, recorded, refused]}
+            lot: {type: string, minLength: 1, maxLength: 64}
+            assignment: {type: string, minLength: 1, maxLength: 64}
+            visit: {type: string, minLength: 1, maxLength: 64}
+            cleaning: {type: string, enum: ["P", "F"]}
+            germination: {type: string, enum: ["P", "F"]}
