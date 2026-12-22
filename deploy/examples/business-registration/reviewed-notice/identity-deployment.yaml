@@ -48,3 +48,6 @@ clients:
   - id: coordinator-notices
     publicJwksFile: clients/coordinator-notices.jwks.json
     roles: [notice-sender]
+  - id: coordinator-operations
+    publicJwksFile: clients/coordinator-operations.jwks.json
+    roles: [operations]

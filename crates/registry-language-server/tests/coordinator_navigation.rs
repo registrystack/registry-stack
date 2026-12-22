@@ -206,6 +206,102 @@ expect:
 }
 
 #[test]
+fn bpmn_bindings_resolve_local_references_and_report_missing_names() {
+    let workflow = r#"
+apiVersion: id.registrystack.org/formats/coordinator/project/v1
+kind: CoordinatorProject
+operations:
+  <|alias|>lookup: {uses: external.get/v1, connection: register}
+workflow:
+  procedure: <|diagram|>procedure.bpmn
+  workLists:
+    <|office|>desk: {label: Review desk}
+  activities:
+    <|activity|>first: {kind: action, elements: [<|entry|>read]}
+    second:
+      kind: action
+      elements: [check]
+      requires: [{activity: <|prior|>first, output: approved}]
+  bindings:
+    <|read|>read:
+      type: call
+      operation: <|operation|>lookup
+      input: {type: literal, value: {step: external, operation: unknown}}
+    check:
+      type: call
+      operation: lookup
+      input: {type: fields, fields: {result: {type: step, step: <|input|>read}}}
+    <|wait|>await-result:
+      type: wait-for
+      completion: {step: <|missing-call|>missing, name: result}
+    done:
+      type: finish
+      outcome: <|missing-outcome|>absent
+      followUp: {office: <|missing-office|>absent, work: Check the request.}
+"#;
+    let fixture = r#"
+replies:
+  <|reply|>read: [{type: success, value: {step: external}}]
+waits:
+  <|event|>await-result: {type: timeout}
+expect:
+  path: [read, check, await-result, <|revisit|>read, <|missing-step|>first]
+  reminders: [{step: <|reminder|>await-result, visit: 1, status: accepted}]
+  followUp: <|follow-up|>desk
+"#;
+    let case = "fixtures/correction.yaml";
+    let project = Project::new(&[
+        file("workflow.yaml", workflow),
+        file("procedure.bpmn", "<definitions/>"),
+        file(case, fixture),
+    ]);
+    let index = ProjectIndex::load_product(project.root(), ProductKind::Coordinator).unwrap();
+    for (source, name, target) in [
+        (case, "reply", "read"),
+        (case, "event", "wait"),
+        (case, "revisit", "read"),
+        (case, "reminder", "wait"),
+        (case, "follow-up", "office"),
+        ("workflow.yaml", "entry", "read"),
+        ("workflow.yaml", "prior", "activity"),
+        ("workflow.yaml", "operation", "alias"),
+        ("workflow.yaml", "input", "read"),
+    ] {
+        let found = index.definitions_at(&project.path(source), project.cursor(source, name));
+        assert_eq!(found.len(), 1, "{name}");
+        assert_eq!(found[0].path, project.path("workflow.yaml"));
+        assert_eq!(
+            found[0].range.start,
+            project.cursor("workflow.yaml", target)
+        );
+    }
+    assert_eq!(
+        index.definitions_at(
+            &project.path("workflow.yaml"),
+            project.cursor("workflow.yaml", "diagram")
+        )[0]
+        .path,
+        project.path("procedure.bpmn")
+    );
+    assert_eq!(index.diagnostics().len(), 4, "{:?}", index.diagnostics());
+    for (source, mark) in [
+        (case, "missing-step"),
+        ("workflow.yaml", "missing-call"),
+        ("workflow.yaml", "missing-outcome"),
+        ("workflow.yaml", "missing-office"),
+    ] {
+        assert!(
+            index
+                .diagnostics()
+                .iter()
+                .any(|item| item.path == project.path(source)
+                    && item.range.start == project.cursor(source, mark)),
+            "{mark}"
+        );
+    }
+}
+
+#[test]
 fn every_maintained_coordinator_workflow_has_no_invented_missing_local_references() {
     let examples =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../products/coordinator/examples");
@@ -228,8 +324,8 @@ fn every_maintained_coordinator_workflow_has_no_invented_missing_local_reference
         count += 1;
     }
     assert_eq!(
-        count, 13,
-        "cover every maintained Coordinator workflow, including payments"
+        count, 21,
+        "cover every maintained Coordinator workflow, including BPMN and payments"
     );
 }
 

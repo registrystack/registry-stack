@@ -1292,14 +1292,14 @@ class CoordinatorJourneyDeployment(unittest.TestCase):
             self.assertEqual(actual["connections"], yaml.safe_load(original)["connections"])
             deployment = actual["deployment"]
             self.assertNotIn("packages", deployment)
-            self.assertEqual(deployment["operatorProfiles"], [])
-            self.assertEqual(deployment["recoveryProfiles"], [])
+            self.assertEqual(deployment["operatorProfiles"], ["coordinator-operator"])
+            self.assertEqual(deployment["recoveryProfiles"], ["coordinator-operator"])
             self.assertEqual(
                 deployment["workflows"]["delayed-follow-up"]["startingProfiles"],
                 ["coordinator-producer"],
             )
-            self.assertEqual(deployment["workflows"]["delayed-follow-up"]["operatorProfiles"], [])
-            self.assertEqual(deployment["workflows"]["delayed-follow-up"]["recoveryProfiles"], [])
+            self.assertEqual(deployment["workflows"]["delayed-follow-up"]["operatorProfiles"], ["coordinator-operator"])
+            self.assertEqual(deployment["workflows"]["delayed-follow-up"]["recoveryProfiles"], ["coordinator-operator"])
             auth = deployment["authentication"]
             self.assertEqual(auth["issuers"]["main"]["allowedClients"], "from-access-profiles")
             self.assertEqual(auth["accessProfiles"]["coordinator-producer"]["actsAs"], "requester")

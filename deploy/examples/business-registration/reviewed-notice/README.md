@@ -16,7 +16,7 @@ The service is
 [`products/coordinator/examples/reviewed-notice-service`](../../../../products/coordinator/examples/reviewed-notice-service/).
 Its `service.yaml` names the roles. The runner generates the issuer from that
 file with `rstack identity generate thunderid`, so the reviewer, the queue
-administrator and the four machine clients exist because the service declares
+administrator and the five machine clients exist because the service declares
 them, not because the recipe lists them.
 
 ## What runs
@@ -302,8 +302,8 @@ node "$RECIPE/merge-thunderid-deployment.mjs" "$YAML_MODULE" "$REFERENCE_CONFIG/
 ```
 
 Casework's trusted producer takes the issuer and the review-producer subject
-from the identity receipt, and Coordinator's `intake-starter` profile admits
-the intake client's subject:
+from the identity receipt. Coordinator's `intake-starter` and `operations`
+profiles admit the subjects of the intake and operations clients:
 
 ```bash
 node --input-type=module - "$YAML_MODULE" "$REFERENCE_CONFIG" "$generated" "$WORK/projects/casework/casework.yaml" <<'JS'
@@ -327,6 +327,7 @@ writeFileSync(casework, stringify(policy))
 const runtimePath = join(config, 'coordinator/admin/runtime.yaml')
 const runtime = read(runtimePath)
 runtime.deployment.authentication.accessProfiles['intake-starter'].subjects = [machine('application-intake')]
+runtime.deployment.authentication.accessProfiles.operations.subjects = [machine('coordinator-operations')]
 writeFileSync(runtimePath, stringify(runtime))
 JS
 tool /opt/native/caseworkctl package "$WORK/projects/casework" --posture production \
@@ -334,24 +335,14 @@ tool /opt/native/caseworkctl package "$WORK/projects/casework" --posture product
 ```
 
 The workflow pins the review policy digest that `caseworkctl check` reports
-for that exact Casework project, trusted producer included. The Coordinator
-runtime then pins the workflow's package digest:
+for that exact Casework project, trusted producer included. The fixtures name
+the same digest, because Coordinator refuses to package a workflow whose
+fixtures show a receipt for another policy. The Coordinator runtime then pins
+the workflow's package digest:
 
 ```bash
 tool /opt/native/caseworkctl check "$WORK/projects/casework" --format json >"$WORK/casework-check.json"
-node --input-type=module - "$WORK/casework-check.json" "$WORK/projects/reviewed-notice/functions.rhai" <<'JS'
-import { readFileSync, writeFileSync } from 'node:fs'
-const [report, functions] = process.argv.slice(2)
-const bindings = JSON.parse(readFileSync(report, 'utf8')).policyBindings ?? []
-const binding = bindings.find(item => item.id === 'application-review')
-if (binding?.version !== '1' || !/^sha256:[0-9a-f]{64}$/.test(binding.digest ?? '')) {
-  throw new Error('Casework did not report the application-review policy binding.')
-}
-const pattern = /policy:\s*#\{id:\s*"application-review",\s*version:\s*"1",\s*digest:\s*"sha256:[0-9a-f]{64}"\}/g
-const source = readFileSync(functions, 'utf8')
-if ((source.match(pattern) ?? []).length !== 1) throw new Error('The workflow must hold one review policy binding.')
-writeFileSync(functions, source.replace(pattern, `policy: #{id: "application-review", version: "1", digest: "${binding.digest}"}`))
-JS
+node "$RECIPE/reviewed-notice/bind-review-policy.mjs" "$WORK/casework-check.json" "$WORK/projects/reviewed-notice"
 tool /opt/native/coordinatorctl --format json package "$WORK/projects/reviewed-notice" \
   --output "$REFERENCE_CONFIG/coordinator/admin/package" >"$WORK/coordinator-package.json"
 coordinator_digest=$(jq -er '.packageDigest | select(test("^sha256:[a-f0-9]{64}$"))' "$WORK/coordinator-package.json")
@@ -404,7 +395,7 @@ for agent in "$generated/registry-schema/agents/"*.yaml; do
   agent_mounts+=(--volume "$agent:/opt/thunderid/bootstrap/$index-registry-agent.yaml:ro")
   index=$((index + 1))
 done
-# Expect exactly four generated machine clients: stop here if index is not 84.
+# Expect exactly five generated machine clients: stop here if index is not 85.
 printf '%s\n' "$index"
 sudo chown -R 10001:10001 "$generated/registry-schema"
 sudo chmod -R u=rwX,go= "$generated/registry-schema"
@@ -474,6 +465,13 @@ application and starts its run, or reads a run's state:
 "${run[@]}" --no-deps intake start 'Example Applicant' applicant@example.invalid 300
 "${run[@]}" --no-deps intake status "$RUN_ID"
 ```
+
+When a run stops at its deadline, Coordinator keeps the work it leaves for the
+review office until an operator records how the office finished it. The
+`coordinator-operations` client reads and closes that work. Its key is
+`operations/key.json`. Give the key only to your operations tool, and run that
+tool beside `intake`, in the machine clients' namespace. This overlay has no
+such tool.
 
 The instance keeps its state in the project volumes `postgres-data`,
 `issuer-certs` and `issuer-secrets`, and in `REFERENCE_CONFIG`, which holds
@@ -556,8 +554,8 @@ The service projects stay deployment-neutral. The runner fills in what only
 the deployment knows:
 
 - Casework's trusted producer takes the issuer and the review-producer subject
-  from the identity receipt, and Coordinator's intake profile takes the intake
-  client's subject.
+  from the identity receipt. Coordinator's intake and operations profiles take
+  the subjects of their clients.
 - The workflow's review policy binding takes the digest `caseworkctl check`
   reports for that exact Casework project, trusted producer included, and the
   Coordinator runtime pins the resulting package digest.

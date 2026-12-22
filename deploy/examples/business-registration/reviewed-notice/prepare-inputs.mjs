@@ -56,13 +56,15 @@ await chmod(join(root, 'thunderid/bootstrap.yaml'), 0o600)
 // Machine clients: ThunderID holds each public key; the private key stays with
 // the one process that signs the client's assertions.
 const clientKeys = {}
-for (const id of ['application-intake', 'coordinator-application-reader', 'coordinator-review-producer', 'coordinator-notices']) {
+for (const id of ['application-intake', 'coordinator-application-reader', 'coordinator-review-producer', 'coordinator-notices',
+  'coordinator-operations']) {
   const pair = generateKeyPairSync('ec', { namedCurve: 'P-256' })
   const metadata = { kid: id, alg: 'ES256', use: 'sig' }
   await write(`identity/clients/${id}.jwks.json`, JSON.stringify({ keys: [{ ...pair.publicKey.export({ format: 'jwk' }), ...metadata }] }))
   clientKeys[id] = JSON.stringify({ ...pair.privateKey.export({ format: 'jwk' }), ...metadata })
 }
 await write('intake/key.json', clientKeys['application-intake'])
+await write('operations/key.json', clientKeys['coordinator-operations'])
 
 // Product runtime files. The admin copy carries the migration and
 // administrator URLs; the runner stages only the serving secrets for runtime.

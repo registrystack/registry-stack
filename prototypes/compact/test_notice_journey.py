@@ -67,6 +67,9 @@ class Notice(unittest.TestCase):
             binding["digest"],
             (service.service.parent / "coordinator/functions.rhai").read_text(),
         )
+        project = service.service.parent / "coordinator"
+        workflow = yaml.safe_load((project / "workflow.yaml").read_text())["workflow"]
+        self.assertTrue((project / workflow["procedure"]).is_file())
         self.assertEqual(runtime["messaging"]["providers"]["mail-relay"]["port"], 1234)
         self.assertEqual(
             runtime["casework"]["destinations"]["hooks"]["coordinator"]["url"],

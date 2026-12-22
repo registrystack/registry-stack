@@ -10,6 +10,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from uuid import uuid4
+from xml.etree import ElementTree
 
 import yaml
 
@@ -50,20 +51,22 @@ def example():
 
 class PermitTest(TestCase):
     def test_project_uses_only_a_dedicated_grant_and_review_outcomes(self):
-        workflow = yaml.safe_load(
-            (
-                probe.PROJECT.parents[2]
-                / "coordinator/examples/reviewed-notice/workflow.yaml"
-            ).read_text()
-        )
-        steps = workflow["workflow"]["steps"]
-        self.assertEqual(steps["decide"]["cases"]["approved"], "read-for-notice")
-        self.assertEqual(steps["read-for-notice"]["next"], "verify-notice")
-        self.assertEqual(steps["verify-notice"]["cases"]["send"], "notify")
-        self.assertEqual(steps["notify"]["next"], "notice-accepted")
+        example = probe.PROJECT.parents[2] / "coordinator/examples/reviewed-notice"
+        workflow = yaml.safe_load((example / "workflow.yaml").read_text())["workflow"]
+        # The diagram holds the routes. The bindings hold each ending's outcome.
+        routes = {
+            (flow.get("sourceRef"), flow.get("name")): flow.get("targetRef")
+            for flow in ElementTree.parse(example / workflow["procedure"]).iterfind(
+                ".//{http://www.omg.org/spec/BPMN/20100524/MODEL}sequenceFlow"
+            )
+        }
+        self.assertEqual(routes["decide", "approved"], "read-for-notice")
+        self.assertEqual(routes["read-for-notice", None], "verify-notice")
+        self.assertEqual(routes["verify-notice", "send"], "notify")
+        self.assertEqual(routes["notify", None], "notice-accepted")
         choices = [
-            steps[name]["outcome"]
-            for name in ("notice-accepted", steps["decide"]["cases"]["rejected"])
+            workflow["bindings"][name]["outcome"]
+            for name in ("notice-accepted", routes["decide", "rejected"])
         ]
         with TemporaryDirectory() as temp:
             authority = yaml.safe_load(

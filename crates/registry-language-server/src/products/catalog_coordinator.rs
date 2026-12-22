@@ -10,6 +10,9 @@ const DECLARATIONS: &[N] = &[
     N::global("contracts/$key", "Coordinator contract import"),
     N::global("operations/$key", "Coordinator Operation"),
     N::global("workflow/steps/$key", "Coordinator Step"),
+    N::global("workflow/bindings/$key", "Coordinator Step"),
+    N::global("workflow/activities/$key", "Coordinator activity"),
+    N::global("workflow/workLists/$key", "Coordinator work list"),
     N::global("workflow/outcomes/$key", "Coordinator outcome"),
     N::global("workflow/eventTriggers/$key", "Coordinator event trigger"),
 ];
@@ -24,6 +27,22 @@ const REFERENCES: &[N] = &[
     N::global("workflow/steps/*/completion/step", "Coordinator Step"),
     N::global("workflow/steps/*/operation", "Coordinator Operation"),
     N::global("workflow/steps/*/outcome", "Coordinator outcome"),
+    N::global("workflow/bindings/*/completion/step", "Coordinator Step"),
+    N::global("workflow/bindings/*/read", "Coordinator Step"),
+    N::global("workflow/bindings/*/request", "Coordinator Step"),
+    N::global("workflow/bindings/*/operation", "Coordinator Operation"),
+    N::global("workflow/bindings/*/outcome", "Coordinator outcome"),
+    N::global(
+        "workflow/bindings/*/followUp/office",
+        "Coordinator work list",
+    ),
+    N::global("workflow/deadlineFollowUp/office", "Coordinator work list"),
+    N::global("workflow/activities/*/elements/*", "Coordinator Step"),
+    N::global("workflow/activities/*/subject/step", "Coordinator Step"),
+    N::global(
+        "workflow/activities/*/requires/*/activity",
+        "Coordinator activity",
+    ),
     N::global("workflow/review/outcomes/$key", "Coordinator outcome"),
     N::global(
         "operations/*/action/contract",
@@ -34,105 +53,6 @@ const REFERENCES: &[N] = &[
         "Coordinator Transform",
     ),
     N::global("operations/*/interpret", "Coordinator Transform"),
-    // Mapping inputs and fields hold References, so literal JSON payloads are never walked.
-    N {
-        only_when: Some(("type", "transform")),
-        ..N::global("workflow/steps/*/input/transform", "Coordinator Transform")
-    },
-    N {
-        only_when: Some(("type", "step")),
-        ..N::global("workflow/steps/*/input/step", "Coordinator Step")
-    },
-    N {
-        only_when: Some(("type", "step")),
-        ..N::global("workflow/steps/*/input/inputs/*/step", "Coordinator Step")
-    },
-    N {
-        only_when: Some(("type", "step")),
-        ..N::global("workflow/steps/*/input/fields/*/step", "Coordinator Step")
-    },
-    N {
-        only_when: Some(("type", "transform")),
-        ..N::global("workflow/steps/*/choose/transform", "Coordinator Transform")
-    },
-    N {
-        only_when: Some(("type", "step")),
-        ..N::global("workflow/steps/*/choose/step", "Coordinator Step")
-    },
-    N {
-        only_when: Some(("type", "step")),
-        ..N::global("workflow/steps/*/choose/inputs/*/step", "Coordinator Step")
-    },
-    N {
-        only_when: Some(("type", "step")),
-        ..N::global("workflow/steps/*/choose/fields/*/step", "Coordinator Step")
-    },
-    N {
-        only_when: Some(("type", "transform")),
-        ..N::global(
-            "workflow/steps/*/waitUntil/transform",
-            "Coordinator Transform",
-        )
-    },
-    N {
-        only_when: Some(("type", "step")),
-        ..N::global("workflow/steps/*/waitUntil/step", "Coordinator Step")
-    },
-    N {
-        only_when: Some(("type", "step")),
-        ..N::global(
-            "workflow/steps/*/waitUntil/inputs/*/step",
-            "Coordinator Step",
-        )
-    },
-    N {
-        only_when: Some(("type", "step")),
-        ..N::global(
-            "workflow/steps/*/waitUntil/fields/*/step",
-            "Coordinator Step",
-        )
-    },
-    N {
-        only_when: Some(("type", "transform")),
-        ..N::global("workflow/steps/*/output/transform", "Coordinator Transform")
-    },
-    N {
-        only_when: Some(("type", "step")),
-        ..N::global("workflow/steps/*/output/step", "Coordinator Step")
-    },
-    N {
-        only_when: Some(("type", "step")),
-        ..N::global("workflow/steps/*/output/inputs/*/step", "Coordinator Step")
-    },
-    N {
-        only_when: Some(("type", "step")),
-        ..N::global("workflow/steps/*/output/fields/*/step", "Coordinator Step")
-    },
-    N {
-        only_when: Some(("type", "transform")),
-        ..N::global(
-            "workflow/eventTriggers/*/input/transform",
-            "Coordinator Transform",
-        )
-    },
-    N {
-        only_when: Some(("type", "step")),
-        ..N::global("workflow/eventTriggers/*/input/step", "Coordinator Step")
-    },
-    N {
-        only_when: Some(("type", "step")),
-        ..N::global(
-            "workflow/eventTriggers/*/input/inputs/*/step",
-            "Coordinator Step",
-        )
-    },
-    N {
-        only_when: Some(("type", "step")),
-        ..N::global(
-            "workflow/eventTriggers/*/input/fields/*/step",
-            "Coordinator Step",
-        )
-    },
     // Whole-schema reference positions only. Nested JSON Schema is left to its own tools.
     N::global("types/*/typeRef", "Coordinator type"),
     N::global("types/*/operationInput", "Coordinator Operation"),
@@ -237,11 +157,38 @@ const REFERENCES: &[N] = &[
     ),
 ];
 
+// Inline steps and BPMN bindings use the same typed mappings. Only follow
+// References in their declared positions, never keys inside literal payloads.
+macro_rules! mapping_references {
+    ($($path:literal),+ $(,)?) => {
+        &[$(
+            N {
+                only_when: Some(("type", "transform")),
+                ..N::global(concat!($path, "/transform"), "Coordinator Transform")
+            },
+            N {
+                only_when: Some(("type", "step")),
+                ..N::global(concat!($path, "/step"), "Coordinator Step")
+            },
+            N {
+                only_when: Some(("type", "step")),
+                ..N::global(concat!($path, "/inputs/*/step"), "Coordinator Step")
+            },
+            N {
+                only_when: Some(("type", "step")),
+                ..N::global(concat!($path, "/fields/*/step"), "Coordinator Step")
+            },
+        )+]
+    };
+}
+
 const FIXTURE_REFERENCES: &[N] = &[
     N::global("replies/$key", "Coordinator Step"),
     N::global("recovery/$key", "Coordinator Step"),
     N::global("waits/$key", "Coordinator Step"),
     N::global("expect/path/*", "Coordinator Step"),
+    N::global("expect/reminders/*/step", "Coordinator Step"),
+    N::global("expect/followUp", "Coordinator work list"),
     N {
         only_when: Some(("type", "named")),
         ..N::global("expect/outcome/value", "Coordinator outcome")
@@ -257,7 +204,24 @@ pub(super) const DOCUMENTS: &[DocumentRules] = &[
         files: &[
             FileRule::root("transforms/*/source", false),
             FileRule::root("contracts/*/source", false),
+            FileRule::root("workflow/procedure", false),
         ],
+    },
+    DocumentRules {
+        pattern: "workflow.yaml",
+        declarations: &[],
+        references: mapping_references!(
+            "workflow/steps/*/input",
+            "workflow/steps/*/choose",
+            "workflow/steps/*/waitUntil",
+            "workflow/steps/*/output",
+            "workflow/bindings/*/input",
+            "workflow/bindings/*/choose",
+            "workflow/bindings/*/waitUntil",
+            "workflow/bindings/*/output",
+            "workflow/eventTriggers/*/input",
+        ),
+        files: &[],
     },
     DocumentRules {
         pattern: "fixtures/*.yaml",
