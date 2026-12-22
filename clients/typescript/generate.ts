@@ -895,8 +895,10 @@ export function generate(source: string, settings: Settings = {}): string {
           const props = schema.properties ?? {}
           if (breg && operation['x-registry-routeKind'] === 'availability') {
             for (const variant of props.availability?.oneOf ?? []) {
-              const reason = variant.properties?.reason?.const
-              if (typeof reason === 'string') availabilityReasons.add(reason)
+              const schema = variant.properties?.reason
+              for (const reason of schema?.enum ?? [schema?.const]) {
+                if (typeof reason === 'string') availabilityReasons.add(reason)
+              }
             }
           }
           const items = props.items ? 'items' : props.runs ? 'runs' : undefined

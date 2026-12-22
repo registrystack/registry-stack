@@ -927,8 +927,9 @@ const check = await registry.facility.available('register-facility', { operatorI
 if (check.missingInputs) highlight(check.missingInputs)
 ```
 
-When the register supplies a `guardReason`, the helper returns it and uses the
-matching label from your `guardLabels` before falling back to the words table.
+When the register names a refused guard in the answer's `code`, the helper
+returns it as `guardReason` and uses the matching label from your `guardLabels`
+before falling back to the words table.
 
 For `list` and `read`, generated types follow the response schema's required
 fields. A `domainData` field can be absent when the access profile does not

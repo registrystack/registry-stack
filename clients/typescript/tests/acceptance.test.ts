@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { clientSentences, pages, type Page } from '../core.ts'
+import { clientFallbackSentence, clientSentences, pages, type Page } from '../core.ts'
 import {
   createRegistryClient as facility, type FacilityProposal, type ProposalListRow, type ProposalSlot, type ProposalStatus,
 } from '../generated/services/breg-facility-documents-casework-evidence.ts'
@@ -27,24 +27,31 @@ test('generated invoke fills an undefined profile and preserves an explicit prof
 
 test('the register module exports its published profiles and availability reasons', () => {
   assert.deepEqual(minimalContract.profiles, ['directory-editor'])
-  assert.deepEqual(Object.keys(minimalContract.reasons).sort(), ['guard-not-satisfied', 'input-required', 'not-disclosed'])
+  assert.deepEqual(Object.keys(minimalContract.reasons).sort(), ['external-call', 'guard-not-satisfied', 'input-required', 'input-rule-failed', 'not-disclosed', 'outside-boundary', 'plan-refused', 'record-rule-failed'])
+  for (const [code, text] of Object.entries(minimalContract.reasons)) assert.notEqual(text, clientFallbackSentence, code)
   assert.equal(minimalContract.reasons['not-disclosed'], 'It is unclear whether this action is available.')
 })
 
+const stages = { checked: ['authority'], notChecked: {} }
+
 for (const { answer, reason, requestInput, options, extra } of [
-  { answer: { available: true, observedRevision: 1 }, reason: 'Available.', requestInput: input },
-  { answer: { available: false, observedRevision: 1, reason: 'guard-not-satisfied', recovery: 'none', guardLabel: 'Untrusted text' },
+  { answer: { available: true, observedRevision: 1, ...stages }, reason: 'Available.', requestInput: input },
+  { answer: { available: false, observedRevision: 1, reason: 'guard-not-satisfied', label: 'Untrusted text', ...stages },
     reason: 'The action is not possible in the current state.', requestInput: input },
-  { answer: { available: false, observedRevision: 1, reason: 'guard-not-satisfied', recovery: 'none',
-      guardLabel: 'Untrusted text', guardReason: 'contact-inactive' },
+  { answer: { available: false, observedRevision: 1, reason: 'guard-not-satisfied', code: 'contact-inactive',
+      label: 'Untrusted text', ...stages },
     reason: 'Only active contacts can be edited.', requestInput: input,
     options: { guardLabels: { 'contact-inactive': 'Only active contacts can be edited.' },
       clientSentences: { 'availability.guard-not-satisfied': 'Generic refusal.' } },
     extra: { guardReason: 'contact-inactive' } },
-  { answer: { available: null, observedRevision: 1, reason: 'input-required', recovery: 'correct-input', missingInputs: ['email'] },
+  { answer: { available: false, observedRevision: 1, reason: 'plan-refused', code: 'contact-inactive',
+      label: 'Untrusted text', ...stages },
+    reason: 'The action would be refused.', requestInput: input,
+    options: { guardLabels: { 'contact-inactive': 'Only active contacts can be edited.' } } },
+  { answer: { available: null, observedRevision: 1, reason: 'input-required', missingInputs: ['email'], ...stages },
     reason: 'Complete the required fields to check whether this action is available.',
     requestInput: { contactId }, extra: { missingInputs: ['email'] } },
-  { answer: { available: null, observedRevision: null, reason: 'not-disclosed', recovery: 'none' },
+  { answer: { available: null, observedRevision: null, reason: 'not-disclosed', ...stages },
     reason: 'Ask your supervisor.', requestInput: { contactId },
     options: { clientSentences: { 'availability.not-disclosed': 'Ask your supervisor.' } } },
 ]) {
