@@ -173,6 +173,9 @@ pub enum ProposalLinkRefusal {
     TargetOutsideParty,
     TransferRefused,
     PackageChanged,
+    /// The package changed an Action nobody can start any more, so Rebase
+    /// leads nowhere.
+    ActionClosed,
     DependencyOutage,
     InvalidInput,
     ReviseInput,
@@ -198,6 +201,7 @@ impl ProposalLinkRefusal {
         Self::TargetOutsideParty,
         Self::TransferRefused,
         Self::PackageChanged,
+        Self::ActionClosed,
         Self::DependencyOutage,
         Self::InvalidInput,
         Self::ReviseInput,
@@ -225,6 +229,7 @@ impl ProposalLinkRefusal {
             Self::TransferRefused => (Reason::TransferRefused, Recovery::Cancel),
             Self::TargetChanged => (Reason::StaleRevision, Recovery::Rebase),
             Self::PackageChanged => (Reason::PackageChanged, Recovery::Rebase),
+            Self::ActionClosed => (Reason::PackageChanged, Recovery::Cancel),
             Self::DependencyOutage => (Reason::DependencyOutage, Recovery::Retry),
             Self::InvalidInput => (Reason::InvalidInput, Recovery::CorrectInput),
             Self::ReviseInput => (Reason::InvalidInput, Recovery::Revise),

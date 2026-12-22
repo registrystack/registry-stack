@@ -1791,6 +1791,7 @@ export const availabilityMessages: Readonly<Record<string, string>> = {
   'review-ended': 'The review has ended.',
   'stale-revision': 'This is no longer possible for this application.',
   'package-changed': 'The form for this application has changed. Update it to the current form first.',
+  'package-changed-cancel': 'The form for this application has changed, and the application cannot be updated to it. It can only be cancelled.',
   'attachment-required': 'A required document is missing. Add it before sending.',
   'rebase-refused': 'This application could not be applied as it stands. Update it to the current form, then send it again.',
   'dependency-outage': 'A service this depends on is unavailable. Try again later.',
@@ -1863,6 +1864,12 @@ export const clientSentences: Readonly<Record<string, string>> = {
   'client.invalid-timeout': developerSentence,
 }
 
+/** The `availabilityMessages` key for a served reason. A changed form that names Cancel cannot be updated any more. */
+export function availabilityKey(reason: unknown, recovery: unknown): string | undefined {
+  if (typeof reason !== 'string' || !Object.hasOwn(availabilityMessages, reason)) return undefined
+  return reason === 'package-changed' && recovery === 'cancel' ? 'package-changed-cancel' : reason
+}
+
 /**
  * The sentence for `key`: the programme's own non-empty replacement, else the default table. A key the table lacks gets
  * the fallback sentence, which the programme may replace under `client.fallback`.
@@ -1920,8 +1927,8 @@ export function describeError(error: unknown, options: DescribeOptions = {}): st
   if (error.raisedByClient && error.code?.startsWith('client.')) {
     // A step the register no longer offers shows the sentence for the served reason when it is one of the fixed
     // availability reasons. Any other reason, and any `client.` key, keeps the step's own sentence.
-    const reason = error.code === 'client.command-unavailable' ? error.problem?.['reason'] : undefined
-    return sentence(typeof reason === 'string' && Object.hasOwn(availabilityMessages, reason) ? reason : error.code, options)
+    const served = error.code === 'client.command-unavailable' ? error.problem : undefined
+    return sentence(availabilityKey(served?.['reason'], served?.['recovery']) ?? error.code, options)
   }
   if (error.outcomeUnknown) return 'The change may or may not have been made, so check before trying again.'
   if (error.kind === 'refused' && error.code === 'action.guard-failed') {

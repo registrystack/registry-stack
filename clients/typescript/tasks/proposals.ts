@@ -1,4 +1,4 @@
-import { RegistryError, availabilityMessages, sentence, type DescribeOptions, type JsonValue } from '../core.ts'
+import { RegistryError, availabilityKey, availabilityMessages, sentence, type DescribeOptions, type JsonValue } from '../core.ts'
 import { canonical, clientError, derivedKey, downloadedBlob, refusal as refuse, resolveFileType, sha256Hex, type ProgressCallback } from './shared.ts'
 
 export type JsonObject = Record<string, JsonValue>
@@ -70,7 +70,7 @@ export interface ServedApplicationStatus {
   automaticRetry?: { attempts: number; maximumAttempts: number; scheduled: boolean }
   mode: 'automatic' | 'manual'
   reason?: 'package-changed' | 'dependency-outage' | 'evidence-not-accepted' | 'lease-expired' | 'application-refused' | 'attempts-exhausted' | 'identifier-exhausted'
-  recovery?: 'retry' | 'rebase' | 'revise' | 'correct-input'
+  recovery?: 'retry' | 'rebase' | 'revise' | 'correct-input' | 'cancel'
   state: 'awaiting-review' | 'pending' | 'applying' | 'blocked' | 'applied' | 'cancelled' | 'rejected'
 }
 
@@ -256,7 +256,7 @@ function digestOf(value: string): string {
 }
 
 function unavailable(words: Words, reason: string, recovery?: string): Availability {
-  const key = Object.hasOwn(availabilityMessages, reason) ? reason : 'unavailable'
+  const key = availabilityKey(reason, recovery) ?? 'unavailable'
   return { available: false, reason, ...(recovery === undefined ? {} : { recovery }), message: sentence(key, words) }
 }
 
