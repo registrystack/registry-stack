@@ -496,7 +496,7 @@ See [Gate reads on consent](../breg-consent/).
 
 ## Withhold a record while a condition holds
 
-Declare up to 8 `disclosureConditions` on a Record type to withhold rows, history, or named fields from every non-exempt profile while 1 to 4 `when` predicates (`field-equals`, `field-in`, `field-is-null`, `field-is-not-null` on unencrypted stored fields) match the Record's current state:
+Declare up to 8 `disclosureConditions` on a Record type to withhold rows, history, or named fields from every non-exempt profile while the `when` predicate over unencrypted stored fields matches the Record's current state:
 
 ```yaml
 recordTypes:
@@ -504,16 +504,14 @@ recordTypes:
     disclosureConditions:
       sealed-case:
         when:
-          - type: field-equals
-            field: sealed
-            value: true
+          field: sealed
+          equals: true
         withhold: record
         exemptProfiles: [registrar]
       hide-notes:
         when:
-          - type: field-in
-            field: status
-            values: [closed, archived]
+          field: status
+          in: [closed, archived]
         withhold: fields
         fields: [notes]
         exemptProfiles: [registrar, auditor]

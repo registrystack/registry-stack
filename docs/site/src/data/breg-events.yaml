@@ -1,6 +1,6 @@
 - id: triggers
   title: Trigger and condition compatibility
-  columns: [Trigger, changed, beforeEquals, afterEquals, Projected snapshot]
+  columns: [Trigger, changed, before, after, Projected snapshot]
   rows:
     - ['`created`', 'Not allowed', 'Not allowed', 'Allowed', 'After']
     - ['`patched`', 'Allowed', 'Allowed', 'Allowed', 'After']
