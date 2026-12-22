@@ -2456,6 +2456,79 @@ async fn create_person(app: &axum::Router, key: &str, data: Value) -> Resp {
     .await
 }
 
+/// PostgreSQL lets `.` match a line break and ECMAScript does not. The served
+/// schema may not refuse a value the server accepts, so it leaves the pattern
+/// to the server and says so.
+#[tokio::test]
+async fn a_value_the_server_accepts_is_never_refused_by_the_served_schema() {
+    let database = TestDatabase::create(8).await;
+    let mut project = person_project_json(false);
+    project["recordTypes"]["person"]["fields"]
+        .as_array_mut()
+        .expect("person fields")
+        .push(json!({
+            "id": "note", "type": "text", "maximumLength": 80,
+            "classification": "internal", "pattern": "^.{1,40}$"
+        }));
+    let grant = &mut project["accessProfiles"]["registrar"]["permissions"]["records"][0];
+    for list in ["readableFields", "writableFields"] {
+        grant[list].as_array_mut().expect(list).push(json!("note"));
+    }
+    let (app, pool, compiled, _, _) = build_app(&database, project, "field-rules-pg", false).await;
+
+    let two_lines = "first line\nsecond line";
+    let created = read_resp(
+        send(
+            &app,
+            Method::POST,
+            "/v1/records/people",
+            claims_with_scopes("zone-a", &["records:write"]),
+            &[
+                ("content-type", "application/json"),
+                ("idempotency-key", "two-lines"),
+            ],
+            serde_json::to_vec(&json!({
+                "data": { "jurisdiction": "zone-a", "note": two_lines }
+            }))
+            .expect("body serializes"),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+
+    let artifact = compiled
+        .artifacts()
+        .entries()
+        .values()
+        .find(|artifact| artifact.path == "generated/schemas/person.schema.json")
+        .expect("the person schema is served");
+    let schema: Value = serde_json::from_slice(&artifact.bytes).expect("the schema is JSON");
+    let note = jsonschema::JSONSchema::options()
+        .with_draft(jsonschema::Draft::Draft202012)
+        .compile(&schema["properties"]["note"])
+        .expect("the note schema compiles");
+    assert!(
+        note.is_valid(&json!(two_lines)),
+        "{}",
+        schema["properties"]["note"]
+    );
+    assert!(
+        !note.is_valid(&json!("x".repeat(81))),
+        "the schema still bounds the note"
+    );
+    assert!(
+        schema["x-registry-serverChecked"]
+            .as_array()
+            .is_some_and(|rules| rules.contains(&json!("note.pattern"))),
+        "{schema}"
+    );
+
+    drop(app);
+    drop(pool);
+    database.cleanup().await;
+}
+
 async fn get_person(app: &axum::Router, record_id: &str) -> Resp {
     read_resp(
         send(
