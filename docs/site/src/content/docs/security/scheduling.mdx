@@ -102,7 +102,7 @@ Secret files follow [Secret files](../hardening-checklist/#secret-files) (use `m
 7. **Set `taskGrantStatus` explicitly**, listing at least one authority whenever deferred grants are accepted (`SCHEDULING-RES-02`).
 8. **Scope `appointment.read` and `appointmentReadProfiles` narrowly** (`SCHEDULING-RES-01`, `03`).
 9. **Ship both runtime and `schedulingctl` audit streams** to append-only storage. If `apply` exits `3` (`schedulingctl.activation.applied-unaudited`), the package is active: restore audit and confirm via `schedulingctl status`.
-10. **Set retention windows from policy** (7-day owner/receipt and 90-day audit defaults are placeholders, `SCHEDULING-DEF-06`).
+10. **Set retention windows from policy** (the 7-day owner and receipt defaults are placeholders, `SCHEDULING-DEF-06`). When audit writes to a file, set `audit.retentionDays` (1 to 36500). It has no default, and Scheduling does not start without it.
 11. **Enforce ingress request rate limits** (`SCHEDULING-RES-06`).
 12. **Deduplicate hooks and reminders by `webhook-id`** (`SCHEDULING-RES-07`).
 13. **Deploy pre-1.0 schema upgrades onto a fresh database**.
@@ -116,6 +116,7 @@ Secret files follow [Secret files](../hardening-checklist/#secret-files) (use `m
     crates/registry-scheduling/tests/plaintext_config.rs runtime_refuses_the_retired_plaintext_key;
     crates/registry-scheduling/src/http.rs request_body_limit_default, without_hsts, no-store;
     crates/registry-scheduling/src/store/activation.rs TriggerPrivilege;
+    crates/registry-platform-audit/src/writer.rs MissingRetainDays;
     crates/registry-schedulingctl/src/lib.rs schedulingctl.activation.applied-unaudited;
     crates/registry-schedulingctl/tests/activation_postgres.rs
     an_apply_whose_response_audit_entry_is_refused_reports_it_applied_unaudited;

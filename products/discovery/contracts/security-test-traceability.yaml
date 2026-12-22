@@ -160,6 +160,14 @@
         {"path": "crates/registry-discoveryctl/tests/dcat_and_dsp.rs", "name": "dsp_pagination_two_pages_and_negative_link_cases"},
         {"path": "crates/registry-discovery-client/src/client.rs", "name": "client_diagnostics_never_log_request_values"}
       ]
+    },
+    {
+      "id": "sec-listener-tls-posture",
+      "negativeTest": "listener-without-a-private-tls-posture-is-refused",
+      "testId": "discovery_runtime::listener_tls_posture",
+      "tests": [
+        {"path": "crates/registry-discovery/src/runtime_config.rs", "name": "listener_enforces_private_listener_tls_posture"}
+      ]
     }
   ]
 }

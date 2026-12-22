@@ -15,7 +15,7 @@ This page states Registry Render's authentication refusal boundary and accepted 
 
 ## Authentication and refusal recording
 
-Production requires OIDC under `authentication.oidc.issuers` with explicit `allowedClients` (`act`, `may_act`, and `cnf` return `401`, denied callers `403`, unavailable JWKS `503`).
+Production requires OIDC under `authentication.oidc.issuers` with explicit `allowedClients` (`act`, `may_act`, and `cnf` return `401`, denied callers `403`, unavailable JWKS `503`). If the issuer puts `registry_assertion_issuer` in tokens it issues through an exchange, list each exchange client and the values it may present under that entry's `assertionIssuers`. Without the setting, Render answers `401` to every token carrying the claim. Tokens without it are unaffected.
 
 The bearer determines access. [Session's signed call context](../../reference/render-configuration/#verify-session-call-context) adds audit attribution without granting permissions. The same checks apply to document inventory, rendering, and sealing when enabled:
 
@@ -24,7 +24,7 @@ The bearer determines access. [Session's signed call context](../../reference/re
 3. Render returns `403 acting-for.unsupported` for either `Registry-Acting-For` or `Registry-Acting-For-Actor`, even without a verifier or with the loopback development key.
 4. A verified context naming a party without either header returns `400 call-context.invalid`.
 
-Neither context nor party refusals send a Bearer challenge. Render keeps the credential fingerprint in `record.caller`, uses no audit hash key, and omits `principalPseudonym` and `clientPseudonym`. The [audit context](../../operate/registry-render/#keep-the-audit-file) contains no token, raw identity, or party reference.
+Neither context nor party refusals send a Bearer challenge. Render keeps the credential fingerprint in `record.caller`, uses no audit hash key, and omits `principalPseudonym` and `clientPseudonym`. The [audit context](../../operate/registry-render/#keep-the-audit-file) contains no token, raw identity, or party reference. When audit writes to a file, set `audit.retentionDays` (1 to 36500). Render does not start without it.
 
 Access refusals, including invalid call context and unsupported party headers, increment `render_request_refusals_total{check}` across 45 closed checks (served on private `metricsListener` when configured, otherwise inspect the log and audit entries, see [Refused requests](../#refused-requests)). The rate-limited `request refused` log line carries `failed_check` and the response trace ID. If Render cannot record an access refusal, it returns an audit failure and does not count the original refusal. The [early body checks](../../operate/registry-render/#keep-the-audit-file) keep their original response. Secret files follow [Secret files](../hardening-checklist/#secret-files) (use `mountPolicy: compose-native` only in dedicated single-identity containers).
 
@@ -36,7 +36,9 @@ Access refusals, including invalid call context and unsupported party headers, i
     crates/registry-platform-audit/src/call_context.rs, CallContextAudit. */}
 
 {/* Evidence: products/render/schemas/runtime.schema.json;
-    crates/registry-render/src/auth.rs, verifier_failure, a_delegated_token_is_refused;
+    crates/registry-render/src/auth.rs, verifier_failure, a_delegated_token_is_refused,
+    an_exchanged_token_is_refused_when_assertion_issuers_is_omitted;
+    crates/registry-platform-audit/src/writer.rs, MissingRetainDays;
     crates/registry-render/src/auth/token_characterisation.rs;
     crates/registry-render/src/server.rs refuse_access, refuse_oversized_bodies, record_refusals,
     each_refusal_is_counted_and_logged_under_its_check,
