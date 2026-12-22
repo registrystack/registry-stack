@@ -70,7 +70,7 @@ class DiscoveryDistributionSmokeTests(unittest.TestCase):
 
                 project = self.root / version
                 self.smoke._write_project(project, "https://provider.example/catalog.jsonld", format_version)
-                self.smoke._write_runtime_config(project / "runtime.yaml", self.root, 12345, format_version)
+                self.smoke._write_runtime_config(project / "runtime.yaml", self.root, 12345, version)
                 for path, format_name in (
                     ("origins.yaml", "origins"),
                     ("mappings/adult-status.yaml", "evidence-mapping"),
@@ -179,6 +179,28 @@ class DiscoveryDistributionSmokeTests(unittest.TestCase):
         )
         self.assertEqual(result["ok"], True)
         self.assertEqual(result["discoveryVersion"], product_version)
+
+    def test_runtime_config_declares_tls_termination_from_the_release_that_requires_it(
+        self,
+    ) -> None:
+        # Discovery 0.60 refuses the unknown member, and 0.61 refuses its absence.
+        for version, declared in (
+            ("0.60.0", False),
+            ("0.60.9", False),
+            ("0.61.0-rc.1", True),
+            ("0.61.0", True),
+        ):
+            with self.subTest(version=version):
+                path = self.root / f"runtime-{version}.yaml"
+                self.smoke._write_runtime_config(path, self.root, 12345, version)
+                listener = (
+                    path.read_text(encoding="utf-8")
+                    .partition("listener:\n")[2]
+                    .partition("package:\n")[0]
+                )
+                self.assertEqual(
+                    "  tlsTermination: loopback-plaintext\n" in listener, declared
+                )
 
     def test_run_smoke_selects_discoveryctl_project_argv_by_version(self) -> None:
         cases = (

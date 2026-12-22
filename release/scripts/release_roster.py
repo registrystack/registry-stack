@@ -13,6 +13,8 @@ its existing image and operator CLI. Both additions start in v0.38.0.
 ``DISCOVERY_POSITIONAL_PROJECT_INTRODUCED`` names the first release whose
 ``discoveryctl check`` and ``discoveryctl package`` take ``PROJECT``
 positionally instead of ``--project``.
+``DISCOVERY_TLS_TERMINATION_INTRODUCED`` names the first release whose
+``discovery`` runtime file requires ``listener.tlsTermination``.
 
 ``RELAY_RETIREMENT_RELEASE`` is the first numbered release that omits Relay.
 Historical numbered releases keep their original Relay inventory; current and
@@ -127,6 +129,10 @@ DISCOVERYCTL_FIRST_RELEASE: tuple[int, int, int] | None = (0, 38, 0)
 # The first release whose `discoveryctl check` and `discoveryctl package` take
 # `PROJECT` positionally instead of `--project` (CFG-CLI-1).
 DISCOVERY_POSITIONAL_PROJECT_INTRODUCED: tuple[int, int, int] = (0, 60, 0)
+
+# The first release whose Discovery runtime file requires
+# `listener.tlsTermination`. Earlier releases refuse the unknown member.
+DISCOVERY_TLS_TERMINATION_INTRODUCED: tuple[int, int, int] = (0, 61, 0)
 
 SCHEDULING_BINARY_FIRST_RELEASE: tuple[int, int, int] | None = (0, 38, 0)
 

@@ -539,12 +539,20 @@ def _available_port() -> int:
     return int(port)
 
 
-def _write_runtime_config(path: Path, package: Path, port: int, format_version: str) -> None:
+def _write_runtime_config(path: Path, package: Path, port: int, product_version: str) -> None:
+    tls_termination = (
+        "  tlsTermination: loopback-plaintext\n"
+        if _release_version(product_version)
+        >= release_roster.DISCOVERY_TLS_TERMINATION_INTRODUCED
+        else ""
+    )
     path.write_text(
-        f"apiVersion: id.registrystack.org/formats/discovery/runtime/{format_version}\n"
+        "apiVersion: id.registrystack.org/formats/discovery/runtime/"
+        f"{_catalog_format_version(product_version)}\n"
         "kind: DiscoveryRuntimeConfig\n"
         "listener:\n"
         f"  bind: 127.0.0.1:{port}\n"
+        f"{tls_termination}"
         "  requestTimeoutMilliseconds: 10000\n"
         "package:\n"
         f"  root: {package.resolve()}\n"
@@ -687,7 +695,7 @@ def run_smoke(args: argparse.Namespace) -> dict[str, object]:
         )
         port = _available_port()
         runtime_config = scratch / "runtime.yaml"
-        _write_runtime_config(runtime_config, package, port, format_version)
+        _write_runtime_config(runtime_config, package, port, product_version)
         _run_checked(
             [
                 str(discoveryctl),
