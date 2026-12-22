@@ -255,7 +255,7 @@ async fn partial_vocabulary_population_matches_the_authorized_list_count() {
         ),
     );
     let claims = partial_text_claims();
-    let population = "startswith(permitType,'a')";
+    let population = "permitType in ('air-emissions')";
     let period_filter = format!(
         "{population} and validFrom ge '{}' and validFrom lt '{}'",
         period.start, period.end
@@ -293,7 +293,7 @@ async fn partial_vocabulary_population_matches_the_authorized_list_count() {
     .await;
     assert_eq!(
         statistics["dataset"]["population"],
-        r#"{"field":"permit-type","startsWith":"a"}"#
+        r#"{"field":"permit-type","in":["air-emissions"]}"#
     );
     let total = &statistics_tables::total_cells(&statistics)[0];
     assert_eq!(total["value"], counted["count"]);
@@ -749,7 +749,7 @@ fn partial_text_registry() -> registry_breg::CompiledRegistry {
             }],"datasets":[{"dataset":"monthly-air-permits","operations":["read-live"]}]}
         }},
         "vocabularies":{"permit-type": {"values":["air-emissions","water-discharge"]}, "administrative-boundary": {"values":["north-district","south-district"]}},
-        "statisticalDatasets":{"monthly-air-permits": {"recordType":"permit","population":{"field":"permit-type","startsWith":"a"},
+        "statisticalDatasets":{"monthly-air-permits": {"recordType":"permit","population":{"field":"permit-type","in":["air-emissions"]},
             "period":{"type":"flow","field":"valid-from","granularity":"month","firstPeriod":"2025-01"},
             "dimensions":["administrative-boundary"],
             "disclosure":{"type":"minimum-count-and-rounding","minimumCount":3,"roundingBase":2,"contributor":{"type":"each-record"}}
