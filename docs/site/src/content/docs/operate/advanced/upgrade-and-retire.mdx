@@ -267,7 +267,8 @@ Then use the v0.61.0 tools for each service you run.
    Settle reviews that need the old context. A v0.60.x submission has no stored context revision.
 4. For existing and possible new blocks, grant Get on the Action and grant Cancel with Get or List.
    Cover stored input targets and bind destinations for `blocked` events.
-   [Test on a disposable database](../../breg-changes/#test-and-package-the-successor).
+   Provision a disposable database with `bregctl provision PROJECT --baseline-package BASELINE`, then
+   [test on it](../../breg-changes/#test-and-package-the-successor).
    Package with that receipt and the same `--baseline-package`.
    Only pass `--reviewed-migrations` to `test` and `package` if you have a reviewed migration. Use the same directory for both.
    Time the `index-added` changes on the restored copy. This activation builds every added index while it stops reads and writes across the registry.
@@ -305,7 +306,8 @@ If a client or test expects 400 `request.invalid` when a direct write needs a Pr
     products/adapter/packs/breg-records/scripts/not-found.rhai, is_rejected_request,
     crates/registry-adapter/src/custody.rs, should_release_resume_after_failure. */}
 
-1. Keep the BReg runtime file on the original package through [plan and apply](../../breg-changes/#activate-the-successor).
+1. [Provision the policy roles](#upgrade-a-retained-breg-database) with `--package` naming the successor. `plan` and `apply` refuse without them.
+   Keep the BReg runtime file on the original package through [plan and apply](../../breg-changes/#activate-the-successor).
    Pass the successor **package digest** from `bregctl package` as `--expected-digest` to both commands.
    Look for **Open submitted Proposals by Action** in `bregctl plan`. The command omits this section when nothing is affected, even if submitted Proposals remain on an unchanged Action.
    Only `bregctl apply` checks live targets, so it can find more blocks.
@@ -410,15 +412,17 @@ Handle `409 booking.duplicate-active` when confirming an arrival-window hold. Th
 ## Upgrade a retained BReg database
 
 When upgrading to role-scoped row-level security policies and source-view `record_revision`
-(`__registry$record_revision`), follow this exact order so the existing deployment keeps serving
-throughout preparation:
+(`__registry$record_revision`), follow this exact order. The existing deployment keeps serving
+through step 1. Activation is not a rolling change: stop every `breg` replica of the previous
+release before step 2 and start none of them afterwards.
 
 1. Run `bregctl provision --runtime-config FILE --admin-url-file ADMIN_URL --package SUCCESSOR_PACKAGE`
    with the new release's `bregctl` to create derived per-profile policy roles
    (`<runtime>__p_<16 hex>` or `breg_p_<16 hex>`) granted to the runtime login with
    `INHERIT FALSE, SET TRUE, ADMIN FALSE`. The existing deployment keeps serving unchanged.
-2. Pause callers, keep `FILE` on the original package, and apply the successor package atomically
-   with `bregctl plan` and `bregctl apply` from the new release. Activation replaces policies,
+2. Pause callers, stop every running `breg` and [back up the database](../back-up-and-restore/).
+   Keep `FILE` on the original package, and apply the successor package atomically with
+   `bregctl plan` and `bregctl apply` from the new release. Activation replaces policies,
    grants, and source views (exposing `__registry$record_revision` on `registry_source` views) and
    records `role-scoped` as the database `policy_layout`. When `actionRevision` is unchanged, open
    Proposals need no carry row and no resubmission.

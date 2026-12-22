@@ -6414,6 +6414,15 @@
               "environment": null
             },
             {
+              "display": "--baseline-package <ABSOLUTE_DIRECTORY>",
+              "description": "Absolute directory of the package the PROJECT follows; also plans the roles and PostGIS steps that package needs, so `bregctl test --baseline-package` can rehearse over it. A symbolic link at any component of this path is refused.",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
               "display": "--format <FORMAT>",
               "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
               "always_required": false,
@@ -6439,6 +6448,13 @@
             }
           ],
           "constraints": [
+            {
+              "kind": "requires-all",
+              "when": "--baseline-package <ABSOLUTE_DIRECTORY>",
+              "arguments": [
+                "<PROJECT>"
+              ]
+            },
             {
               "kind": "mutually-exclusive",
               "when": null,

@@ -704,6 +704,283 @@ async fn a_role_change_moves_spatial_candidate_views_to_the_serving_bbox_role() 
     database.cleanup().await;
 }
 
+/// The bbox role, not the migration role, owns each spatial candidate view.
+/// Retiring a profile that never reads the view still activates.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_split_role_bbox_registry_retires_a_profile_that_never_queried_bbox() {
+    assert_successor_narrows_profile(
+        RoleMode::Split,
+        Variant::WithBboxAuditor,
+        Variant::WithBbox,
+        "auditor",
+    )
+    .await;
+}
+
+/// Retiring a bbox profile revokes its role's grant on the candidate view,
+/// which only the view's owner can revoke, while another profile keeps using
+/// the view.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_split_role_bbox_registry_retires_a_bbox_profile() {
+    assert_successor_narrows_profile(
+        RoleMode::Split,
+        Variant::WithBboxMapper,
+        Variant::WithBbox,
+        "mapper",
+    )
+    .await;
+}
+
+/// The shared login of a single-role registry holds `SELECT` on the candidate
+/// view without owning it, so its own `REVOKE` there only warns.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_single_role_bbox_registry_retires_a_bbox_profile() {
+    assert_successor_narrows_profile(
+        RoleMode::Single,
+        Variant::WithBboxMapper,
+        Variant::WithBbox,
+        "mapper",
+    )
+    .await;
+}
+
+/// A profile the successor keeps without its bbox query loses the candidate
+/// view while another profile keeps it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_kept_profile_that_loses_bbox_keeps_no_candidate_view_grant() {
+    assert_successor_narrows_profile(
+        RoleMode::Split,
+        Variant::WithBboxMapper,
+        Variant::WithBboxMapperNoBbox,
+        "mapper",
+    )
+    .await;
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum RoleMode {
+    Split,
+    Single,
+}
+
+/// Activates `prior`, then `successor`, which removes `profile` or its bbox
+/// query, and holds the profile's record role to the grants the successor
+/// declares: none for a retired profile, and none on a candidate view for a
+/// kept one. The bbox role keeps the view, and the runtime role never joins
+/// the bbox role in split mode.
+async fn assert_successor_narrows_profile(
+    mode: RoleMode,
+    prior: Variant,
+    successor: Variant,
+    profile: &str,
+) {
+    let database = TestDatabase::create(2).await;
+    let runtime_role = match mode {
+        RoleMode::Split => &database.runtime_role,
+        RoleMode::Single => &database.migration_role,
+    };
+    let prior_registry = compile_variant(prior);
+    let successor_registry = compile_variant(successor);
+    let mut bbox_roles = vec![provision_postgis_prerequisites(
+        &database.admin,
+        &database.migration_role,
+        &database.runtime_role,
+    )
+    .await
+    .expect("administrator provisions PostGIS for the split runtime role")];
+    // The fingerprint names role positions rather than role names, so the
+    // split measurement binds both modes.
+    let prior_fingerprint = initial_fingerprint(&database, &prior_registry).await;
+    let successor_fingerprint = initial_fingerprint(&database, &successor_registry).await;
+    if mode == RoleMode::Single {
+        bbox_roles.push(
+            provision_postgis_prerequisites(&database.admin, runtime_role, runtime_role)
+                .await
+                .expect("administrator provisions PostGIS for the shared login"),
+        );
+    }
+    let serving_bbox_role = bbox_roles.last().expect("a bbox role is provisioned");
+    // Only the prior package's roles are provisioned; the successor adds none.
+    registry_breg::postgres::provision_policy_roles(
+        &database.admin,
+        runtime_role,
+        &registry_breg::postgres::required_policy_roles(&prior_registry, runtime_role),
+    )
+    .await
+    .expect("administrator provisions the prior package's policy roles");
+    let activate = |package, precondition| {
+        apply_verified_package(ApplyVerifiedPackageRequest::new(
+            &database.migration_config,
+            package,
+            ActivationDeployment::new("local", INSTANCE, DATABASE),
+            precondition,
+            ApplyRoles::new(&database.migration_role, runtime_role),
+            ApplyTimeouts::new(Duration::from_secs(1), Duration::from_secs(5))
+                .expect("test timeouts are bounded"),
+            database.activation_audit(),
+        ))
+    };
+
+    let prior_package = publish_and_load(
+        prepare_package(build_request(
+            prior,
+            None,
+            &prior_fingerprint,
+            PackageMigrationPlanInput::InitialCompiledDdl,
+        ))
+        .expect("prior bbox package prepares"),
+        local_context(),
+    );
+    let active = activate(
+        &prior_package.verified,
+        ApplyPrecondition::InitialActivation,
+    )
+    .await
+    .expect("prior bbox package activates");
+    let role = registry_breg::postgres::policy_role_name(
+        runtime_role,
+        registry_breg::postgres::PolicyRoleKind::Record,
+        profile,
+    );
+    let candidate_view = format!(
+        "registry_context.{}",
+        prior_registry
+            .ddl()
+            .views
+            .iter()
+            .find(|view| view.name.starts_with("breg_spcand_"))
+            .expect("the prior registry declares a candidate view")
+            .name
+    );
+    let before = role_privileges(&database, &role).await;
+    assert!(
+        !before.is_empty(),
+        "the prior package grants the profile role"
+    );
+    assert_eq!(
+        before.contains(&format!("{candidate_view}: SELECT")),
+        matches!(prior, Variant::WithBboxMapper),
+        "only a bbox profile reads the candidate view: {before:?}"
+    );
+
+    let successor_package = reviewed_successor_package(
+        successor,
+        &active,
+        &prior_registry,
+        &successor_registry,
+        &successor_fingerprint,
+    );
+    let successor_active = activate(
+        &successor_package.verified,
+        ApplyPrecondition::Successor { current: &active },
+    )
+    .await
+    .expect("the successor that narrows the profile activates");
+    assert_ready_target(&database, &successor_active).await;
+
+    let after = role_privileges(&database, &role).await;
+    if matches!(successor, Variant::WithBboxMapperNoBbox) {
+        assert!(!after.is_empty(), "the kept profile role still reads");
+        assert!(
+            !after.iter().any(|held| held.starts_with(&candidate_view)),
+            "the kept profile role reads no candidate view: {after:?}"
+        );
+    } else {
+        assert_eq!(
+            after,
+            Vec::<String>::new(),
+            "the retired role holds nothing"
+        );
+    }
+    assert_eq!(
+        candidate_view_owners(&database, &successor_registry).await,
+        vec![serving_bbox_role.as_str().to_owned()],
+        "the candidate view keeps its bbox owner"
+    );
+    let reader = registry_breg::postgres::policy_role_name(
+        runtime_role,
+        registry_breg::postgres::PolicyRoleKind::Record,
+        "reader",
+    );
+    assert!(
+        role_privileges(&database, &reader)
+            .await
+            .contains(&format!("{candidate_view}: SELECT")),
+        "the kept bbox profile still reads the candidate view"
+    );
+    if mode == RoleMode::Split {
+        let runtime_joins_bbox: bool = database
+            .admin
+            .query_one(
+                "SELECT pg_catalog.pg_has_role($1::text, $2::text, 'MEMBER')",
+                &[&runtime_role.as_str(), &serving_bbox_role.as_str()],
+            )
+            .await
+            .expect("role membership reads")
+            .get(0);
+        assert!(
+            !runtime_joins_bbox,
+            "the runtime role stays outside the bbox role"
+        );
+        assert_spatial_startup_accepts_exact_identity(
+            &database,
+            &successor_package,
+            &successor_active,
+        )
+        .await;
+    }
+
+    for bbox_role in &bbox_roles {
+        cleanup_bbox_role(&database, bbox_role).await;
+    }
+    database.cleanup().await;
+}
+
+/// Every privilege `role` holds on the managed schemas, their relations,
+/// columns, and routines, one `object: PRIVILEGE` entry each.
+async fn role_privileges(database: &TestDatabase, role: &SqlIdentifier) -> Vec<String> {
+    database
+        .admin
+        .query(
+            "WITH held AS (
+                 SELECT namespace.nspname::text AS object, acl.privilege_type, acl.grantee,
+                        namespace.nspname
+                   FROM pg_catalog.pg_namespace AS namespace
+                  CROSS JOIN LATERAL aclexplode(namespace.nspacl) AS acl
+                 UNION ALL
+                 SELECT namespace.nspname || '.' || class.relname, acl.privilege_type,
+                        acl.grantee, namespace.nspname
+                   FROM pg_catalog.pg_class AS class
+                   JOIN pg_catalog.pg_namespace AS namespace ON namespace.oid = class.relnamespace
+                  CROSS JOIN LATERAL aclexplode(class.relacl) AS acl
+                 UNION ALL
+                 SELECT namespace.nspname || '.' || class.relname || '.' || attribute.attname,
+                        acl.privilege_type, acl.grantee, namespace.nspname
+                   FROM pg_catalog.pg_attribute AS attribute
+                   JOIN pg_catalog.pg_class AS class ON class.oid = attribute.attrelid
+                   JOIN pg_catalog.pg_namespace AS namespace ON namespace.oid = class.relnamespace
+                  CROSS JOIN LATERAL aclexplode(attribute.attacl) AS acl
+                 UNION ALL
+                 SELECT namespace.nspname || '.' || routine.proname, acl.privilege_type,
+                        acl.grantee, namespace.nspname
+                   FROM pg_catalog.pg_proc AS routine
+                   JOIN pg_catalog.pg_namespace AS namespace ON namespace.oid = routine.pronamespace
+                  CROSS JOIN LATERAL aclexplode(routine.proacl) AS acl
+             )
+             SELECT object || ': ' || privilege_type
+               FROM held
+              WHERE nspname = ANY($2)
+                AND grantee = to_regrole($1)
+              ORDER BY 1",
+            &[&role.as_str(), &MANAGED_SCHEMAS.as_slice()],
+        )
+        .await
+        .expect("the role's privileges read")
+        .iter()
+        .map(|row| row.get(0))
+        .collect()
+}
+
 async fn candidate_view_owners(
     database: &TestDatabase,
     registry: &CompiledRegistry,
@@ -785,7 +1062,24 @@ enum Variant {
     PolygonNoBbox,
     PolygonWithBbox,
     WithBbox,
+    WithBboxAuditor,
+    WithBboxMapper,
+    WithBboxMapperNoBbox,
     WithBboxLegacyRemoved,
+}
+
+impl Variant {
+    /// A point registry whose `reader` profile answers bbox queries.
+    fn reader_bbox(self) -> bool {
+        matches!(
+            self,
+            Self::WithBbox
+                | Self::WithBboxAuditor
+                | Self::WithBboxMapper
+                | Self::WithBboxMapperNoBbox
+                | Self::WithBboxLegacyRemoved
+        )
+    }
 }
 
 struct PublishedPackage {
@@ -889,10 +1183,7 @@ fn project_bytes(digest: &str) -> Vec<u8> {
 }
 
 fn module_bytes(variant: Variant) -> Vec<u8> {
-    let point = if matches!(
-        variant,
-        Variant::NoBbox | Variant::WithBbox | Variant::WithBboxLegacyRemoved
-    ) {
+    let point = if matches!(variant, Variant::NoBbox) || variant.reader_bbox() {
         r#", {"id":"location","type":"crs84-point","precision":6,"required":true,"classification":"internal"}"#
     } else {
         ""
@@ -911,7 +1202,12 @@ fn module_bytes(variant: Variant) -> Vec<u8> {
     };
     let (geometry_field, geometry_access) = match variant {
         Variant::NoGeometry => ("", ""),
-        Variant::NoBbox | Variant::WithBbox | Variant::WithBboxLegacyRemoved => (
+        Variant::NoBbox
+        | Variant::WithBbox
+        | Variant::WithBboxAuditor
+        | Variant::WithBboxMapper
+        | Variant::WithBboxMapperNoBbox
+        | Variant::WithBboxLegacyRemoved => (
             r#", "geojson":{"geometryField":"location"}"#,
             r#", "location""#,
         ),
@@ -923,21 +1219,31 @@ fn module_bytes(variant: Variant) -> Vec<u8> {
             r#", "boundary""#,
         ),
     };
-    let spatial_queries = if matches!(
-        variant,
-        Variant::WithBbox | Variant::WithBboxLegacyRemoved | Variant::PolygonWithBbox
-    ) {
-        r#","spatialQueries":{"bbox":{"maximumLongitudeSpanDegrees":0.5,"maximumLatitudeSpanDegrees":0.25}}"#
+    let bbox_grant = r#","spatialQueries":{"bbox":{"maximumLongitudeSpanDegrees":0.5,"maximumLatitudeSpanDegrees":0.25}}"#;
+    let spatial_queries = if matches!(variant, Variant::PolygonWithBbox) || variant.reader_bbox() {
+        bbox_grant
     } else {
         ""
     };
+    let second_profile = match variant {
+        Variant::WithBboxAuditor => Some(("auditor", "")),
+        Variant::WithBboxMapper => Some(("mapper", bbox_grant)),
+        Variant::WithBboxMapperNoBbox => Some(("mapper", "")),
+        _ => None,
+    }
+    .map(|(id, spatial_queries)| {
+        format!(
+            r#","{id}":{{"requiredScopes":["records:{id}"],"rowBoundaries":"unrestricted","principalClaim":"principal","operations":["get","list"],"readableFields":["code"{geometry_access}]{spatial_queries}}}"#
+        )
+    })
+    .unwrap_or_default();
     let legacy = if matches!(variant, Variant::WithBboxLegacyRemoved) {
         ""
     } else {
         r#",{"id":"legacy","type":"string","maximumLength":16,"classification":"internal"}"#
     };
     format!(
-        r#"{{"apiVersion":"id.registrystack.org/formats/breg/module/v1","kind":"BRegModule","id":"core","version":"1","recordTypes":{{"site":{{"primaryDataset":"spatial-migration-registry","route":"sites","mutationMode":"mutable","classification":"internal","fields":[{{"id":"code","type":"string","maximumLength":16,"required":true,"classification":"internal"}}{point}{legacy}{polygon}]{geometry_field},"accessProfiles":{{"reader":{{"requiredScopes":["records:write"],"rowBoundaries":"unrestricted","principalClaim":"principal","operations":["get","list","create","patch"],"readableFields":["code"{geometry_access}],"writableFields":["code"{geometry_access}]{spatial_queries}}}}}}}}}}}"#
+        r#"{{"apiVersion":"id.registrystack.org/formats/breg/module/v1","kind":"BRegModule","id":"core","version":"1","recordTypes":{{"site":{{"primaryDataset":"spatial-migration-registry","route":"sites","mutationMode":"mutable","classification":"internal","fields":[{{"id":"code","type":"string","maximumLength":16,"required":true,"classification":"internal"}}{point}{legacy}{polygon}]{geometry_field},"accessProfiles":{{"reader":{{"requiredScopes":["records:write"],"rowBoundaries":"unrestricted","principalClaim":"principal","operations":["get","list","create","patch"],"readableFields":["code"{geometry_access}],"writableFields":["code"{geometry_access}]{spatial_queries}}}{second_profile}}}}}}}}}"#
     )
     .into_bytes()
 }
