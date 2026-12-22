@@ -91,7 +91,8 @@ export interface ServedProposal {
   revision: number
   links: Record<string, ServedLink>
   attachments?: Record<string, ServedSlot>
-  blockedReason?: 'package-changed'
+  /** Why the open Proposal is blocked. The register may add reasons: treat one you do not know as blocked. */
+  blockedReason?: string
   actionRevision: string
   application?: ServedApplication
   applicationStatus?: ServedApplicationStatus
@@ -135,7 +136,8 @@ export interface Proposal<Action extends string = string> {
   handoffRefusal?: ServedProposal['handoffRefusal']
   applicationStatus?: ServedApplicationStatus
   application?: ServedApplication
-  blockedReason?: 'package-changed'
+  /** Why the open Proposal is blocked. The register may add reasons: treat one you do not know as blocked. */
+  blockedReason?: string
   input?: JsonObject
   targets?: ProposalTarget[]
   attachments: Record<string, AttachmentView>

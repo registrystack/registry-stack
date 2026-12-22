@@ -799,7 +799,7 @@ impl BRegProposal {
             || self
                 .blocked_reason
                 .as_deref()
-                .is_some_and(|reason| reason != "package-changed")
+                .is_some_and(|reason| !blocked_reason_code(reason))
             || self
                 .created_at
                 .as_deref()
@@ -1087,6 +1087,8 @@ impl BRegProposal {
     pub const fn state(&self) -> BRegProposalState {
         self.state
     }
+    /// Why this open Proposal is blocked. The register may add reasons, so
+    /// treat one you do not know as blocked too.
     pub fn blocked_reason(&self) -> Option<&str> {
         self.blocked_reason.as_deref()
     }
@@ -2784,6 +2786,18 @@ fn valid_verification_status(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 64
         && value.bytes().all(|byte| (0x21..=0x7e).contains(&byte))
+}
+/// The register's blocked reasons are an open vocabulary: any kebab-case code
+/// of at most 64 bytes.
+fn blocked_reason_code(value: &str) -> bool {
+    value.len() <= 64
+        && value.starts_with(|first: char| first.is_ascii_lowercase())
+        && value.split('-').all(|word| {
+            !word.is_empty()
+                && word
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
+        })
 }
 fn digest(value: &str) -> bool {
     value.strip_prefix("sha256:").is_some_and(|hex| {
@@ -4484,6 +4498,47 @@ mod tests {
             value["applicationStatus"]["state"] = json!("pending");
             assert!(BRegProposal::from_slice(&serde_json::to_vec(&value).unwrap()).is_err());
         }
+    }
+
+    /// The register can name a block this client has never heard of, and a
+    /// caller must still learn that the Proposal is blocked.
+    #[test]
+    fn a_blocked_reason_is_read_when_well_formed_and_refused_otherwise() {
+        let served = |reason: Value| {
+            let mut value = application_status_document("awaiting-review", "manual");
+            value["blockedReason"] = reason;
+            BRegProposal::from_slice(&serde_json::to_vec(&value).unwrap())
+        };
+        let longest = "a".repeat(64);
+        for reason in [
+            "package-changed",
+            "review-ended",
+            "a-reason-from-a-later-release",
+            "step-2",
+            &longest,
+        ] {
+            assert_eq!(
+                served(json!(reason)).unwrap().blocked_reason(),
+                Some(reason)
+            );
+        }
+        let too_long = "a".repeat(65);
+        for reason in [
+            "",
+            "-",
+            "2-step",
+            "Package-Changed",
+            "package_changed",
+            "package changed",
+            "package--changed",
+            "package-changed-",
+            "package-changed\n",
+            "bloqu\u{e9}",
+            &too_long,
+        ] {
+            assert!(served(json!(reason)).is_err(), "{reason:?}");
+        }
+        assert!(served(json!(1)).is_err());
     }
 
     #[test]
