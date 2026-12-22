@@ -1089,8 +1089,8 @@ pub enum ProposalRecoveryGap {
         can_resubmit: bool,
     },
     /// The candidate removes a Record type these drafts name as an input
-    /// target. Nobody could end them afterwards: activation never blocks a
-    /// draft and an operator cancels only a blocked Proposal.
+    /// target. Their requesters could not end them afterwards, because
+    /// activation never blocks a draft and no grant can name the type.
     DraftRecordTypeRemoved { record_type: String },
 }
 

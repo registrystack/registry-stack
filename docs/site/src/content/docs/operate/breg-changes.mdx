@@ -470,29 +470,39 @@ bregctl review-recovery retry-application --runtime-config /etc/breg/runtime.yam
     crates/registry-breg/tests/postgres_proposal_human_recovery.rs;
     crates/registry-bregctl/src/review_recovery.rs. */}
 
-### Cancel a blocked Proposal as an operator
+### Cancel a Proposal as an operator
 
-When the requester cannot act, for example because the Action has left the package or no
-caller holds Cancel, an operator can end a blocked submitted Proposal from stored state alone.
+When the requester cannot act, for example because no caller holds Cancel, an operator can end a
+blocked submitted Proposal from stored state alone. To retire an Action, first activate a package
+that removes its Start grants. Open work continues, and the operator can then also end drafts and
+unblocked submissions, so the package that removes the Action activates once none is open.
 The command needs the migration role, an absolute `--runtime-config`, a working audit journal and
 an `--operator-reference` that follows the `bregctl apply` grammar. It loads no target Record and
 uses no caller authority:
 
-```sh test-skip="needs the reader's production database and a blocked Proposal"
+```sh test-skip="needs the reader's production database and an open Proposal"
 bregctl review-recovery cancel-proposal --runtime-config /etc/breg/runtime.yaml \
   --action-id <action> --proposal-id <proposal-id> --operator-reference CHG-1042
 ```
 
 In one transaction it cancels the Proposal (its revision advances), withdraws an open Review,
 closes its application jobs and records a `cancelled` lifecycle event with authority kind
-`operator`. The audit journal keeps only a keyed hash of the operator reference. A Proposal that is
-not blocked, still a draft, already ended or absent is refused with
+`operator`. The audit journal keeps only a keyed hash of the operator reference. An unblocked
+Proposal whose Action still has a Start grant, or one that has ended or is absent, is refused with
 `review-recovery.proposal.ineligible` or `review-recovery.proposal.not-found`, and nothing changes.
+
+To close an Action to new work, remove its last Start grant and activate that package. `bregctl
+check` reports `breg.proposal.start-grant-missing`. Open Proposals continue: they keep their Review,
+and Submit, Revise, Apply and Cancel work as their own grants allow. Rebase needs a Start grant, so a
+Proposal that a later package blocks can then only be cancelled. When none is open, you can remove
+the Action.
 
 {/* Evidence: crates/registry-breg/src/review_recovery.rs cancel_proposal, cancellation_refusal;
     crates/registry-bregctl/src/review_recovery.rs cancel_proposal;
     crates/registry-breg/tests/support/review_go_live.rs operator_cancels_a_package_blocked_proposal_from_stored_state,
-    operator_cancel_refuses_an_unblocked_or_draft_proposal_and_changes_nothing,
+    operator_cancel_refuses_work_on_an_action_open_to_new_work_and_changes_nothing,
+    an_operator_closes_an_action_ends_its_open_work_and_removes_it,
+    an_action_closed_to_new_work_refuses_starts_and_keeps_its_open_proposals,
     operator_cancels_a_blocked_proposal_whose_action_left_the_active_package. */}
 
 ## Resubmit or close a review the authority lost

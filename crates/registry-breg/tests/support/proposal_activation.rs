@@ -696,6 +696,33 @@ pub async fn activate_unverified(
     (package, active)
 }
 
+/// Apply an already published successor over the active package's verified
+/// archive and answer the refusal when there is one.
+pub async fn apply(
+    fixture: &ClientFixture,
+    current: &ExpectedRegistryIdentity,
+    archive: &PublishedPackage,
+    successor: &registry_breg::package::VerifiedPackage,
+) -> Result<ExpectedRegistryIdentity, registry_breg::migration::MigrationError> {
+    let predecessor = archive.predecessor();
+    apply_verified_package(
+        ApplyVerifiedPackageRequest::new(
+            &fixture.database.migration_config,
+            successor,
+            ActivationDeployment::new("local", "proposal-activation-test", &current.database_id),
+            ApplyPrecondition::Successor { current },
+            ApplyRoles::new(
+                &fixture.database.migration_role,
+                &fixture.database.runtime_role,
+            ),
+            ApplyTimeouts::new(Duration::from_secs(2), Duration::from_secs(10)).unwrap(),
+            fixture.database.activation_audit(),
+        )
+        .with_verified_predecessor(&predecessor),
+    )
+    .await
+}
+
 /// What the activation request binds as the active package's model.
 enum Predecessor<'a> {
     None,
