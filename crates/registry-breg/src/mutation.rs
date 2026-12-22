@@ -54,9 +54,9 @@ use uuid::Uuid;
 use crate::action_evidence_client::EvidenceRecoveryClass;
 use crate::artifacts::event_data_schema_binding;
 use crate::audit::{
-    action_terminal_entry, begin_action_pre_io_audit, begin_pre_io_audit, profile_is_keyed,
-    record_action_pre_io_audit, record_pre_io_audit, terminal_entry, PreIoAudit, PreIoAuditKind,
-    RegistryAudit, RegistryAuditError, TerminalAudit, TerminalAuditOutcome,
+    action_terminal_entry, batch_terminal_entry, begin_action_pre_io_audit, begin_pre_io_audit,
+    profile_is_keyed, record_action_pre_io_audit, record_pre_io_audit, terminal_entry, PreIoAudit,
+    PreIoAuditKind, RegistryAudit, RegistryAuditError, TerminalAudit, TerminalAuditOutcome,
 };
 use crate::compiler::{
     event_classification_ceiling, HOOK_ATTEMPT_TIMEOUT_MS, HOOK_BACKOFF_MULTIPLIER,
@@ -2346,7 +2346,7 @@ impl MutationTransaction {
             )]),
         )?;
         fault.fail_at(MutationFaultPoint::BeforeTerminalAudit)?;
-        let entry = terminal_entry(
+        let entry = batch_terminal_entry(
             self.audit.profile(),
             TerminalAudit {
                 context: request.claims.audit_context().cloned(),
@@ -2370,6 +2370,7 @@ impl MutationTransaction {
                 hierarchy_move: hierarchy_moves.audited,
                 correlation: request.correlation.clone(),
             },
+            &binding.request_reference,
         )?;
         fault.fail_at(MutationFaultPoint::BeforeIdempotency)?;
         insert_result(
