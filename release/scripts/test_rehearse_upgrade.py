@@ -889,6 +889,7 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
         rows_after: dict[str, int] | None = None,
         audit_after: int = 50,
         final_draft_revision: str | None = None,
+        apply_refusal: tuple[int, dict[str, str], dict[str, Any]] | None = None,
     ) -> Iterator[dict[str, Any]]:
         predecessor_digest = "sha256:" + "a" * 64
         successor_digest = "sha256:" + "b" * 64
@@ -947,6 +948,9 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
         opened = self.open_proposal_documents()
         proposals = {}
         proposal_calls = []
+        # BReg from v0.61.0 does not apply a submission an earlier release froze.
+        retired = (MODULE.parse_version(from_version) < (0, 61, 0)
+                   <= MODULE.parse_version(candidate_version.removesuffix("-dev")))
 
         def http(method, url, *, headers, body=None):
             if "/v1/proposals/" in url:
@@ -969,6 +973,8 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
                 if operation == "edit":
                     self.assertNotEqual(body["input"], current["input"])
                     current["input"] = body["input"]
+                elif operation == "apply" and retired:
+                    return apply_refusal or (410, {}, {"code": "proposal.evaluation-contract-retired"})
                 elif operation == "apply":
                     links = [{"recordType": "contact", "recordId": "applied-contact"}]
                     current.update(state="applied", application={**body, "resultLinks": links})
@@ -1258,13 +1264,36 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
                 self.assertTrue(breg["releaseOnly"])
                 self.assertEqual(breg["recordsRetained"], 1)
                 self.assertEqual(breg["scopedSequenceAllocations"], 3)
-                self.assertEqual(len(run["proposal_calls"]), 12)
-                self.assertIn(("GET", "applied-contact"), run["proposal_calls"])
                 self.assertEqual(breg["openProposalsRetained"], 2)
-                self.assertEqual(breg["proposalsAppliedAfterUpgrade"], 1)
+                if workspace_version == "0.61.0":
+                    self.assertEqual(len(run["proposal_calls"]), 13)
+                    self.assertNotIn(("GET", "applied-contact"), run["proposal_calls"])
+                    self.assertIn(("POST", "submitted/cancel"), run["proposal_calls"])
+                    self.assertEqual(breg["retiredProposalsRefused"], 1)
+                    self.assertEqual(breg["retiredProposalsCancelled"], 1)
+                    self.assertNotIn("proposalsAppliedAfterUpgrade", breg)
+                else:
+                    self.assertEqual(len(run["proposal_calls"]), 12)
+                    self.assertIn(("GET", "applied-contact"), run["proposal_calls"])
+                    self.assertEqual(breg["proposalsAppliedAfterUpgrade"], 1)
+                    self.assertNotIn("retiredProposalsRefused", breg)
                 self.assertEqual(breg["draftProposalsSubmittedAfterUpgrade"], 1)
                 self.assertIs(breg["proposalActionRevisionChanged"], False)
                 self.assertEqual(breg["modelChanges"], 1 if workspace_version == "0.61.0" else 0)
+
+    def test_rehearsal_requires_the_refusal_of_a_retired_submission(self) -> None:
+        for label, refusal, pattern in (
+            ("applied", (200, {}, {"state": "applied"}), "BReg retired Proposal apply returned 200, expected"),
+            ("other problem", (410, {}, {"code": "proposal.gone"}),
+             "refused the retired submission with 'proposal.gone'"),
+        ):
+            with self.subTest(label), self.mocked_breg_rehearsal(
+                    workspace_version="0.61.0", candidate_version="0.61.0-dev",
+                    apply_refusal=refusal) as run:
+                self.assertEqual(run["status"], 1)
+                self.assertIn(pattern, run["stderr"])
+                self.assertNotIn(("POST", "submitted/cancel"), run["proposal_calls"])
+                self.assertNotIn("breg", run["document"])
 
     def test_rehearsal_refuses_an_activation_that_drops_rows_before_the_candidate_serves(self) -> None:
         with self.mocked_breg_rehearsal(rows_after={"public.contact": 2}) as run:
@@ -1331,7 +1360,8 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
             with self.subTest(label), unittest.mock.patch.object(MODULE, "breg_proposal", side_effect=reads), \
                     unittest.mock.patch.object(MODULE, "breg_proposal_transition") as transition:
                 with self.assertRaisesRegex(Error, pattern):
-                    MODULE.finish_breg_proposals("http://fixture", {}, opened, action_changed=True)
+                    MODULE.finish_breg_proposals("http://fixture", {}, opened, action_changed=True,
+                                                 submission_retired=False)
                 transition.assert_not_called()
 
     def test_invalid_action_revisions_stop_recovery_before_any_write(self) -> None:
@@ -1356,7 +1386,8 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
                     unittest.mock.patch.object(MODULE, "breg_proposal", side_effect=reads), \
                     unittest.mock.patch.object(MODULE, "breg_proposal_transition") as transition:
                 with self.assertRaisesRegex(Error, "actionRevision"):
-                    MODULE.finish_breg_proposals("http://fixture", {}, opened, action_changed=True)
+                    MODULE.finish_breg_proposals("http://fixture", {}, opened, action_changed=True,
+                                                 submission_retired=False)
                 transition.assert_not_called()
 
     def test_same_compiler_rejects_a_draft_submitted_under_the_predecessor_revision(self) -> None:
@@ -1367,7 +1398,7 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
             self.assertIn("retained actionRevision", run["stderr"])
             self.assertNotIn("breg", run["document"])
 
-    def test_v060_to_v061_applies_the_original_submission_and_edits_the_draft(self) -> None:
+    def test_v060_to_v061_refuses_the_original_submission_and_edits_the_draft(self) -> None:
         with self.mocked_breg_rehearsal(workspace_version="0.61.0", from_version="0.60.0",
                                         candidate_version="0.61.0-dev", audit_after=37) as run:
             self.assertEqual(run["status"], 0, run["stderr"])
@@ -1376,12 +1407,14 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
             self.assertEqual(run["models"]["from"], run["models"]["to"])
             self.assertEqual(breg["modelChanges"], 1)
             self.assertEqual(breg["openProposalsRetained"], 2)
-            self.assertEqual(breg["proposalsAppliedAfterUpgrade"], 1)
+            self.assertEqual(breg["retiredProposalsRefused"], 1)
+            self.assertEqual(breg["retiredProposalsCancelled"], 1)
             self.assertEqual(breg["draftProposalsSubmittedAfterUpgrade"], 1)
             self.assertNotIn("openProposalsBlocked", breg)
-            self.assertEqual(len(run["proposal_calls"]), 12)
+            self.assertNotIn("proposalsAppliedAfterUpgrade", breg)
+            self.assertEqual(len(run["proposal_calls"]), 13)
             self.assertEqual([path for method, path in run["proposal_calls"] if method == "POST"],
-                             ["submitted/apply", "draft/edit", "draft/submit"])
+                             ["submitted/apply", "submitted/cancel", "draft/edit", "draft/submit"])
 
     def test_same_compiler_carries_the_draft_and_cancels_only_the_blocked_submission(self) -> None:
         versions = {"from_version": "0.61.0", "candidate_version": "0.61.0-dev", "workspace_version": "0.61.0"}

@@ -309,6 +309,8 @@ If a client or test expects 400 `request.invalid` when a direct write needs a Pr
    Pass the successor **package digest** from `bregctl package` as `--expected-digest` to both commands.
    Look for **Open submitted Proposals by Action** in `bregctl plan`. The command omits this section when nothing is affected, even if submitted Proposals remain on an unchanged Action.
    Only `bregctl apply` checks live targets, so it can find more blocks.
+   If `apply` fails with `apply.migration.failed`, fix the cause and run the same `apply` again. Do this even when `bregctl migration reconcile` answers `unresolvable` and suggests another reconcile.
+   If you cannot fix the cause, [restore the backup](../../breg-changes/#recover-a-failed-activation).
 2. Switch the package path and digest, run `bregctl verify --runtime-config FILE` and restart BReg.
    Confirm the active digest with `bregctl status --runtime-config FILE` and read a retained Record.
    Before reopening statistics, call `GET /v1/statistics/<dataset>/releases:definitions` for each dataset. Add `?accessProfile=<profile>` if several profiles qualify.
@@ -322,6 +324,7 @@ If a client or test expects 400 `request.invalid` when a direct write needs a Pr
 {/* Evidence: crates/registry-breg/src/consent.rs, crates/registry-breg/src/access.rs,
     crates/registry-breg/src/api/{acting_for,proposals}.rs, crates/registry-breg/src/compiler.rs, boundary_field_sets,
     crates/registry-breg/src/{compiler,postgres,api}/statistics.rs, crates/registry-bregctl/src/lib.rs, push_open_proposals,
+    crates/registry-breg/src/migration_reconcile.rs, UNRESOLVABLE_CATALOG_UNMATCHED,
     crates/registry-breg/src/migration_plan/open_work.rs, crates/registry-breg/src/{open_work_report,proposal_retention}.rs,
     crates/registry-breg/src/proposal_retention.rs, ProposalRetentionListItem,
     crates/registry-breg/src/proposal_workflow.rs, evaluable,
