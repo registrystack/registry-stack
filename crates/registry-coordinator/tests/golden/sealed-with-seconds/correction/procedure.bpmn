@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:di="http://www.omg.org/spec/DD/20100524/DI" xmlns:dc="http://www.omg.org/spec/DD/20100524/DC" xmlns:rs="https://id.registrystack.org/formats/coordinator/procedure/v1" targetNamespace="https://id.registrystack.org/formats/coordinator/procedure/v1">
+  <bpmn:message id="request-review.result" name="Review result for this revision"/>
+  <bpmn:message id="read-application.revision" name="Corrected application"/>
+  <bpmn:process id="ReviseApplication" isExecutable="true">
+    <bpmn:startEvent id="Start"><bpmn:outgoing>Begin</bpmn:outgoing></bpmn:startEvent>
+    <bpmn:serviceTask id="read-application" name="Read the submitted application" rs:responsible="Application register" rs:confirms="The register identifies the application and its current revision." rs:requires="After a correction request, wait for the applicant to submit a new revision."><bpmn:incoming>Begin</bpmn:incoming><bpmn:incoming>ReadAgain</bpmn:incoming><bpmn:outgoing>Submit</bpmn:outgoing></bpmn:serviceTask>
+    <bpmn:serviceTask id="request-review" name="Decide on the application" rs:responsible="Permits officer" rs:subject="Submitted application and revision" rs:disclosure="Activity and site for the officer to assess" rs:confirms="Casework records the decision on this revision."><bpmn:incoming>Submit</bpmn:incoming><bpmn:outgoing>Await</bpmn:outgoing></bpmn:serviceTask>
+    <bpmn:subProcess id="await-review" name="Receive the decision"><bpmn:incoming>Await</bpmn:incoming><bpmn:outgoing>Route</bpmn:outgoing>
+      <bpmn:startEvent id="Requested"><bpmn:outgoing>Receive</bpmn:outgoing></bpmn:startEvent>
+      <bpmn:intermediateCatchEvent id="Decision"><bpmn:incoming>Receive</bpmn:incoming><bpmn:outgoing>Return</bpmn:outgoing><bpmn:messageEventDefinition messageRef="request-review.result"/></bpmn:intermediateCatchEvent>
+      <bpmn:endEvent id="Received"><bpmn:incoming>Return</bpmn:incoming></bpmn:endEvent>
+      <bpmn:sequenceFlow id="Receive" sourceRef="Requested" targetRef="Decision"/>
+      <bpmn:sequenceFlow id="Return" sourceRef="Decision" targetRef="Received"/>
+    </bpmn:subProcess>
+    <bpmn:boundaryEvent id="Overdue" attachedToRef="await-review" cancelActivity="true"><bpmn:outgoing>Limit</bpmn:outgoing>
+      <bpmn:timerEventDefinition><bpmn:timeDuration>P14D</bpmn:timeDuration></bpmn:timerEventDefinition>
+    </bpmn:boundaryEvent>
+    <bpmn:boundaryEvent id="Notice" attachedToRef="await-review" cancelActivity="false"><bpmn:outgoing>Look</bpmn:outgoing>
+      <bpmn:timerEventDefinition><bpmn:timeDuration>P7D</bpmn:timeDuration></bpmn:timerEventDefinition>
+    </bpmn:boundaryEvent>
+    <bpmn:exclusiveGateway id="check" name="Review still pending?"><bpmn:incoming>Look</bpmn:incoming><bpmn:outgoing>Pending</bpmn:outgoing><bpmn:outgoing>Settled</bpmn:outgoing></bpmn:exclusiveGateway>
+    <bpmn:serviceTask id="remind" name="Ask the office to check the review"><bpmn:incoming>Pending</bpmn:incoming><bpmn:outgoing>Reminded</bpmn:outgoing></bpmn:serviceTask>
+    <bpmn:endEvent id="notice-done"><bpmn:incoming>Settled</bpmn:incoming><bpmn:incoming>Reminded</bpmn:incoming></bpmn:endEvent>
+    <bpmn:sequenceFlow id="Look" sourceRef="Notice" targetRef="check"/>
+    <bpmn:sequenceFlow id="Pending" sourceRef="check" targetRef="remind"><bpmn:conditionExpression>pending</bpmn:conditionExpression></bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Settled" sourceRef="check" targetRef="notice-done"><bpmn:conditionExpression>settled</bpmn:conditionExpression></bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Reminded" sourceRef="remind" targetRef="notice-done"/>
+    <bpmn:subProcess id="await-revision" name="Wait for a newer submitted application">
+      <bpmn:incoming>Revise</bpmn:incoming><bpmn:outgoing>ReadAgain</bpmn:outgoing>
+      <bpmn:startEvent id="RequestedChanges"><bpmn:outgoing>Observe</bpmn:outgoing></bpmn:startEvent>
+      <bpmn:intermediateCatchEvent id="Submitted"><bpmn:incoming>Observe</bpmn:incoming><bpmn:outgoing>Proceed</bpmn:outgoing><bpmn:messageEventDefinition messageRef="read-application.revision"/></bpmn:intermediateCatchEvent>
+      <bpmn:endEvent id="Revised"><bpmn:incoming>Proceed</bpmn:incoming></bpmn:endEvent>
+      <bpmn:sequenceFlow id="Observe" sourceRef="RequestedChanges" targetRef="Submitted"/>
+      <bpmn:sequenceFlow id="Proceed" sourceRef="Submitted" targetRef="Revised"/>
+    </bpmn:subProcess>
+    <bpmn:boundaryEvent id="CorrectionLimit" attachedToRef="await-revision" cancelActivity="true">
+      <bpmn:outgoing>Expired</bpmn:outgoing>
+      <bpmn:timerEventDefinition><bpmn:timeDuration>P14D</bpmn:timeDuration></bpmn:timerEventDefinition>
+    </bpmn:boundaryEvent>
+    <bpmn:endEvent id="correction-overdue" name="Check the overdue correction"><bpmn:incoming>Expired</bpmn:incoming></bpmn:endEvent>
+    <bpmn:exclusiveGateway id="decide" name="Follow the recorded decision" rs:policy="Permit review with corrections" rs:choices="approved rejected changes-requested"><bpmn:incoming>Route</bpmn:incoming><bpmn:outgoing>Approve</bpmn:outgoing><bpmn:outgoing>Revise</bpmn:outgoing><bpmn:outgoing>Reject</bpmn:outgoing><bpmn:outgoing>Answer</bpmn:outgoing><bpmn:outgoing>Cancel</bpmn:outgoing><bpmn:outgoing>Supersede</bpmn:outgoing></bpmn:exclusiveGateway>
+    <bpmn:serviceTask id="notify" name="Send the decision on this revision to the permits office" rs:responsible="Messaging service" rs:confirms="Messaging accepted a notice identifying the approved revision."><bpmn:incoming>Approve</bpmn:incoming><bpmn:outgoing>Sent</bpmn:outgoing></bpmn:serviceTask>
+    <bpmn:endEvent id="approved" name="Approved and notice accepted"><bpmn:incoming>Sent</bpmn:incoming></bpmn:endEvent>
+    <bpmn:endEvent id="not-approved" name="Closed without approval"><bpmn:incoming>Reject</bpmn:incoming><bpmn:incoming>Answer</bpmn:incoming><bpmn:incoming>Cancel</bpmn:incoming><bpmn:incoming>Supersede</bpmn:incoming></bpmn:endEvent>
+    <bpmn:endEvent id="review-timed-out" name="Stopped waiting for a decision"><bpmn:incoming>Limit</bpmn:incoming></bpmn:endEvent>
+    <bpmn:sequenceFlow id="Begin" sourceRef="Start" targetRef="read-application"/>
+    <bpmn:sequenceFlow id="Submit" sourceRef="read-application" targetRef="request-review"/>
+    <bpmn:sequenceFlow id="Await" sourceRef="request-review" targetRef="await-review"/>
+    <bpmn:sequenceFlow id="Route" sourceRef="await-review" targetRef="decide"/>
+    <bpmn:sequenceFlow id="Limit" sourceRef="Overdue" targetRef="review-timed-out"/>
+    <bpmn:sequenceFlow id="Approve" name="approved" sourceRef="decide" targetRef="notify"><bpmn:conditionExpression>approved</bpmn:conditionExpression></bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Revise" name="changes-requested" sourceRef="decide" targetRef="await-revision" rs:correction="true"><bpmn:conditionExpression>changes-requested</bpmn:conditionExpression></bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="ReadAgain" sourceRef="await-revision" targetRef="read-application"/>
+    <bpmn:sequenceFlow id="Expired" sourceRef="CorrectionLimit" targetRef="correction-overdue"/>
+    <bpmn:sequenceFlow id="Reject" name="rejected" sourceRef="decide" targetRef="not-approved"><bpmn:conditionExpression>rejected</bpmn:conditionExpression></bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Answer" name="answered" sourceRef="decide" targetRef="not-approved"><bpmn:conditionExpression>answered</bpmn:conditionExpression></bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Cancel" name="cancelled" sourceRef="decide" targetRef="not-approved"><bpmn:conditionExpression>cancelled</bpmn:conditionExpression></bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Supersede" name="superseded" sourceRef="decide" targetRef="not-approved"><bpmn:conditionExpression>superseded</bpmn:conditionExpression></bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Sent" sourceRef="notify" targetRef="approved"/>
+  </bpmn:process>
+</bpmn:definitions>

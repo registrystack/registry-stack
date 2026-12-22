@@ -1,0 +1,36 @@
+apiVersion: id.registrystack.org/formats/coordinator/project/v1
+kind: CoordinatorProject
+project:
+  id: service-deadline
+  version: "1"
+workflow:
+  input:
+    type: object
+    additionalProperties: false
+    required: [at]
+    properties:
+      at:
+        type: string
+        format: date-time
+  deadlineSeconds: 3600
+  serviceDeadlineSeconds: 60
+  onDeadline: escalate
+  start: wait
+  steps:
+    wait:
+      type: wait-until
+      waitUntil:
+        type: input
+        path: /at
+      next: done
+    done:
+      type: finish
+      outcome: done
+    escalate:
+      type: finish
+      outcome: late
+  outcomes:
+    done:
+      type: "null"
+    late:
+      type: "null"
