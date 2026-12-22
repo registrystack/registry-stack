@@ -1,0 +1,133 @@
+apiVersion: id.registrystack.org/formats/coordinator/fixture/v1
+kind: CoordinatorFixture
+id: overdue-correction-asks-the-office
+admittedAt: '2026-12-01T09:00:00Z'
+input:
+  applicationId: 00000000-0000-4000-8000-000000000001
+replies:
+  read-application:
+  - type: success
+    value:
+      '@context': https://id.registrystack.org/contexts/registry-record/v1
+      data:
+        recordId: 00000000-0000-4000-8000-000000000001
+        revisionId: '1'
+        domainData:
+          status: submitted
+          digest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+      meta:
+        registryId: permit-register
+        datasetId: applications
+        recordTypeId: permit-application
+  - type: success
+    at: '2026-12-18T09:00:00Z'
+    value:
+      '@context': https://id.registrystack.org/contexts/registry-record/v1
+      data:
+        recordId: 00000000-0000-4000-8000-000000000001
+        revisionId: '2'
+        domainData:
+          status: submitted
+          digest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+      meta:
+        registryId: permit-register
+        datasetId: applications
+        recordTypeId: permit-application
+  request-review:
+  - type: success
+    value:
+      requestId: 00000000-0000-4000-8000-000000000019
+      subject:
+        source: permits
+        type: permit-application
+        id: 00000000-0000-4000-8000-000000000001
+        version: '1'
+        digest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+      policy:
+        id: permit-review
+        version: '1'
+        digest: sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+      submissionDigest: sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+  ask-office:
+  - type: success
+    value:
+      requestId: 00000000-0000-4000-8000-00000000001a
+      subject:
+        source: permits
+        type: permit-application
+        id: 00000000-0000-4000-8000-000000000001
+        version: '1'
+        digest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+      policy:
+        id: overdue-correction
+        version: '1'
+        digest: sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+      submissionDigest: sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+waits:
+  await-site:
+    type: observations
+    responses:
+    - status: 200
+      body:
+        revision: '1'
+        state: clear
+  await-review:
+    type: events
+    values:
+    - resultId: 00000000-0000-4000-8000-00000000001b
+      requestId: 00000000-0000-4000-8000-000000000019
+      subject:
+        source: permits
+        type: permit-application
+        id: 00000000-0000-4000-8000-000000000001
+        version: '1'
+        digest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+      policy:
+        id: permit-review
+        version: '1'
+        digest: sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+      submissionDigest: sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+      status: changes-requested
+      completedAt: '2026-12-04T09:00:00Z'
+      availableUntil: '2027-06-01T09:00:00Z'
+      outcome: clarify-site
+  await-office:
+    type: event
+    value:
+      resultId: 00000000-0000-4000-8000-00000000001c
+      requestId: 00000000-0000-4000-8000-00000000001a
+      subject:
+        source: permits
+        type: permit-application
+        id: 00000000-0000-4000-8000-000000000001
+        version: '1'
+        digest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+      policy:
+        id: overdue-correction
+        version: '1'
+        digest: sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+      submissionDigest: sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+      status: answered
+      completedAt: '2026-12-18T09:00:00Z'
+      availableUntil: '2027-06-01T09:00:00Z'
+      outcome: close-case
+expect:
+  path:
+  - read-application
+  - check-site
+  - await-site
+  - report-state
+  - site-finding
+  - request-review
+  - await-review
+  - decide
+  - read-application
+  - ask-office
+  - await-office
+  - office-answered
+  state: completed
+  outcome:
+    type: named
+    value: office-answered
+  workflowElapsedSeconds: 1468800
+  followUpAbsent: true

@@ -1,0 +1,28 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/coordinator/fixture/fixture.v1.schema.json
+apiVersion: id.registrystack.org/formats/coordinator/fixture/v1
+kind: CoordinatorFixture
+id: cancel-while-pending
+admittedAt: '2026-10-14T00:00:00Z'
+input:
+  jobId: job-001
+replies: {}
+waits:
+  await-terminal:
+    type: cancel
+    responses:
+    - status: 200
+      body:
+        jobId: job-001
+        state: queued
+    - status: 200
+      body:
+        jobId: job-001
+        state: running
+expect:
+  path:
+  - read
+  - await-terminal
+  state: cancelled
+  outcome:
+    type: none
+  workflowElapsedSeconds: 30

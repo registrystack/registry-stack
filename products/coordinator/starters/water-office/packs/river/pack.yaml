@@ -1,0 +1,9 @@
+apiVersion: id.registrystack.org/formats/coordinator/pack/v1
+kind: CoordinatorPack
+releaseKind: service
+publisher: watershed-office
+id: sampling-desk
+version: 1.0.0
+entry: sampling.yaml
+members:
+  sampling.yaml: sha256:af7ab5d8f6860a3dcf5ec7970b95a78ec1a75b7d56c69e00e7a35d5cb4fbfb33

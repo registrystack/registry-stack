@@ -1,0 +1,149 @@
+apiVersion: id.registrystack.org/formats/coordinator/service/v1
+kind: CoordinatorService
+types:
+  transfer-key:
+    type: object
+    additionalProperties: false
+    required: [agency, transfer]
+    properties:
+      agency: {type: string, minLength: 1, maxLength: 64}
+      transfer: {type: string, minLength: 1, maxLength: 64}
+  packet-reference:
+    type: object
+    additionalProperties: false
+    required: [lot, issue]
+    properties:
+      lot: {type: string, minLength: 1, maxLength: 64}
+      issue: {type: string, minLength: 1, maxLength: 16}
+
+starts:
+  offered:
+    label: An agency offers records
+    source: records
+    eventType: transfer-offered-v1
+    dataSchema: urn:example:archives:transfer-offered:v1
+    event:
+      type: object
+      required: [subject, data]
+      properties:
+        subject:
+          type: object
+          additionalProperties: false
+          required: [proposalReference, proposalRevision]
+          properties:
+            proposalReference: {type: string, minLength: 1, maxLength: 64}
+            proposalRevision: {type: integer, minimum: 1}
+        data:
+          type: object
+          required: [agency]
+          properties:
+            agency: {type: string, minLength: 1, maxLength: 64}
+    input:
+      type: fields
+      fields:
+        transfer: {type: input, path: /subject/proposalReference}
+        agency: {type: input, path: /data/agency}
+    produces: transfer-key
+
+operations:
+  current-transfer:
+    uses: external.get/v1
+    connection: records
+    path: transfers/current
+    responseSchema:
+      type: object
+      additionalProperties: false
+      required: [status, body]
+      properties:
+        status: {type: integer, const: 200}
+        body:
+          type: object
+          additionalProperties: false
+          required: [transferRef, status]
+          if: {properties: {status: {const: lodged}}}
+          then: {required: [packet]}
+          properties:
+            transferRef: {type: string, minLength: 1, maxLength: 64}
+            status: {type: string, enum: [lodged, withdrawn]}
+            packet:
+              type: object
+              additionalProperties: false
+              required: [lot, issue]
+              properties:
+                lot: {type: string, minLength: 1, maxLength: 64}
+                issue: {type: string, minLength: 1, maxLength: 16}
+  current-appraisal:
+    uses: external.get/v1
+    connection: appraisal
+    path: appraisals/current
+    responseSchema:
+      type: object
+      additionalProperties: false
+      required: [status, body]
+      properties:
+        status: {type: integer, const: 200}
+        body:
+          type: object
+          additionalProperties: false
+          required: [lot, issue, verdict]
+          properties:
+            lot: {type: string, minLength: 1, maxLength: 64}
+            issue: {type: string, minLength: 1, maxLength: 16}
+            verdict: {type: string, enum: [queued, accepted, return]}
+    completions:
+      assessment-ready:
+        type: bounded-poll
+        intervalSeconds: 900
+        pendingResult: queued
+  catalogue-entry:
+    uses: external.get/v1
+    connection: catalogue
+    path: catalogue/entry
+    responseSchema:
+      type: object
+      additionalProperties: false
+      required: [status, body]
+      properties:
+        status: {type: integer, const: 200}
+        body:
+          type: object
+          additionalProperties: false
+          required: [agency, lot, issue, entry]
+          properties:
+            agency: {type: string, minLength: 1, maxLength: 64}
+            lot: {type: string, minLength: 1, maxLength: 64}
+            issue: {type: string, minLength: 1, maxLength: 16}
+            entry: {type: string, enum: [listed, missing]}
+
+offers:
+  transfer:
+    label: Find the offered records
+    kind: action
+    operation: current-transfer
+    inputs: {offer: transfer-key}
+    query:
+      transferRef: {slot: offer, field: transfer}
+    decision: /body/status
+    expose:
+      onExit: lodged
+      path: /body/packet
+      produces: packet-reference
+  appraisal:
+    label: Check the appraisal of the records
+    kind: check-report
+    operation: current-appraisal
+    inputs: {packet: packet-reference}
+    query:
+      lot: {slot: packet, field: lot}
+      issue: {slot: packet, field: issue}
+    decision: /body/verdict
+  entry:
+    label: Look up the catalogue entry
+    kind: action
+    operation: catalogue-entry
+    inputs: {offer: transfer-key, packet: packet-reference}
+    query:
+      agency: {slot: offer, field: agency}
+      lot: {slot: packet, field: lot}
+      issue: {slot: packet, field: issue}
+    decision: /body/entry

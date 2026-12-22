@@ -124,7 +124,9 @@ that generates disposable key material), `afterWrite` (commands run in
 order in the work directory after each mutation write and before the check,
 each program taken from the binary directory, such as a lock that re-pins
 the project from the artifact a mutation just rewrote), `digests` (a
-SHA256SUMS file in the project copy to refresh), `removedKeys`,
+SHA256SUMS file in the project copy to refresh), `digestChain` (ordered
+`file` and `pointer` pairs in the project copy, each pinning the preceding
+file's exact bytes, starting with the mutated example), `removedKeys`,
 `retiredApiVersions`, `postureWarningArtifacts` (a map from development
 warning code to the kind of an auxiliary document the check reads), and `init`
 ({command, file}: the command that starts a project in `{directory}`, and the
@@ -1819,7 +1821,8 @@ def load_registry(path: Path) -> list[Format]:
 
 
 HARNESS_KEYS = {
-    "project", "copies", "set", "write", "values", "prepare", "afterWrite", "digests", "removedKeys", "retiredApiVersions", "postureWarningArtifacts", "init"
+    "project", "copies", "set", "write", "values", "prepare", "afterWrite", "digests",
+    "digestChain", "removedKeys", "retiredApiVersions", "postureWarningArtifacts", "init",
 }
 
 
@@ -1839,6 +1842,14 @@ def load_harness(path: Path) -> dict[str, dict[str, Any]]:
         after_write = harness.get("afterWrite", [])
         if not isinstance(after_write, list) or not all(isinstance(command, str) for command in after_write):
             raise HarnessError(f"{path.name}: {format_id}: `afterWrite` is not a list of commands")
+        chain = harness.get("digestChain", [])
+        if not isinstance(chain, list) or not all(
+            isinstance(pin, dict) and set(pin) == {"file", "pointer"}
+            and all(isinstance(value, str) and value for value in pin.values())
+            and pin["pointer"].startswith("/")
+            for pin in chain
+        ):
+            raise HarnessError(f"{path.name}: {format_id}: invalid digest chain")
         warning_artifacts = harness.get("postureWarningArtifacts", {})
         if not isinstance(warning_artifacts, dict) or not all(
             isinstance(code, str) and CODE.fullmatch(code) and code.partition(".")[2].startswith("posture.")
@@ -1932,6 +1943,24 @@ def stage(root: Path, fmt: Format) -> Staged:
                 raise HarnessError(f"{fmt.id}: copy {name} is a directory; `set` needs a file")
             path.write_text(set_members(path.read_text(encoding="utf-8"), spec["set"], values, fmt), encoding="utf-8")
     return Staged(work, target, project, values)
+
+
+def refresh_pins(staged: Staged, fmt: Format) -> None:
+    """Update only enclosing files. A mutated example may not even parse."""
+    source = staged.target
+    seen = {source}
+    for pin in fmt.harness.get("digestChain", []):
+        path = staged.project / pin["file"]
+        if (
+            not path.is_relative_to(staged.project) or path.resolve() != path
+            or path in seen or not path.is_file()
+        ):
+            raise HarnessError(f"{fmt.id}: invalid digest chain file")
+        digest = "sha256:" + hashlib.sha256(source.read_bytes()).hexdigest()
+        text = set_members(path.read_text(encoding="utf-8"), {pin["pointer"]: digest}, {}, fmt)
+        path.write_text(text, encoding="utf-8")
+        seen.add(path)
+        source = path
 
 
 def refresh_digests(staged: Staged, digests: str) -> None:
@@ -2310,6 +2339,8 @@ def run_cell(root: Path, fmt: Format, case: Case, bin_dir: Path) -> list[str]:
             staged.target.write_bytes(encode(written, case.encoding))
             if fmt.harness.get("digests"):
                 refresh_digests(staged, fmt.harness["digests"])
+            if fmt.harness.get("digestChain"):
+                refresh_pins(staged, fmt)
             for command in fmt.harness.get("afterWrite") or []:
                 prefix = f"{AFTERWRITE}{command}`: "
                 post_argv, post_missing = command_argv(command, fmt, staged.values, bin_dir)

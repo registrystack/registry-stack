@@ -24,5 +24,6 @@ expect:
   path:
   - issue
   state: refused
+  followUp: invitations
   outcome:
     type: none

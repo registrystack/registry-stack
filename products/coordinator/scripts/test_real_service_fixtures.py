@@ -178,7 +178,8 @@ class NativeFixtureContracts(unittest.TestCase):
 
                 issuer_dir = journey.root / "dev-issuer"
                 coordinator = issuer_dir / "coordinator"
-                self.assertEqual((coordinator / "workflow.yaml").read_bytes(), workflow.read_bytes())
+                for name in ("workflow.yaml", "procedure.bpmn"):
+                    self.assertEqual((coordinator / name).read_bytes(), (project / name).read_bytes())
                 runtime = json.loads((coordinator / "runtime.yaml").read_text())
                 workflow_entry = runtime["deployment"]["workflows"]["reviewed-notice"]
                 self.assertEqual(workflow_entry["startingProfiles"], ["coordinator-producer"])
@@ -401,14 +402,105 @@ class NativeFixtureContracts(unittest.TestCase):
     def test_real_policy_binding_changes_only_the_owned_request_binding(self):
         source = (native.REPO / "products/coordinator/examples/reviewed-notice/functions.rhai").read_text()
         binding = {"id": "application-review", "version": "1", "digest": "sha256:" + "a" * 64}
+        example = native.REPO / "products/coordinator/examples/reviewed-notice"
         with tempfile.TemporaryDirectory() as directory:
-            project = Path(directory)
-            (project / "functions.rhai").write_text(source)
+            project = Path(directory) / "project"
+            shutil.copytree(example, project)
             native.bind_review_policy(project, binding)
             bound = (project / "functions.rhai").read_text()
+            fixtures = {path.name: path.read_text() for path in (project / "fixtures").glob("*.yaml")}
         self.assertIn(binding["digest"], bound)
         self.assertEqual(source, bound.replace(binding["digest"], "sha256:" + "b" * 64))
         self.assertEqual((native.REPO / "products/coordinator/examples/reviewed-notice/functions.rhai").read_text(), source)
+        # A fixture whose receipt names another policy cannot be packaged.
+        placeholder = "sha256:" + "b" * 64
+        for path in (example / "fixtures").glob("*.yaml"):
+            self.assertEqual(fixtures[path.name],
+                             path.read_text().replace(placeholder, binding["digest"]), path.name)
+            self.assertNotIn(placeholder, fixtures[path.name])
+
+    def test_short_review_copy_changes_only_its_id_timer_and_times(self):
+        source = native.REPO / "products/coordinator/examples/reviewed-notice"
+        original = {path.relative_to(source): path.read_bytes()
+                    for path in source.rglob("*") if path.is_file()}
+        with tempfile.TemporaryDirectory() as directory:
+            project = Path(directory) / "short"
+            native.short_review_project(source, project, 2)
+            copied = {name: (project / name).read_bytes() for name in original}
+        self.assertEqual(
+            copied[Path("workflow.yaml")],
+            original[Path("workflow.yaml")].replace(
+                b"\n  id: reviewed-notice\n", b"\n  id: reviewed-notice-short-timeout\n"))
+        self.assertEqual(
+            copied[Path("procedure.bpmn")],
+            original[Path("procedure.bpmn")].replace(
+                b"<bpmn:timeDuration>P14D</bpmn:timeDuration>",
+                b"<bpmn:timeDuration>PT2S</bpmn:timeDuration>"))
+        for name in ("workflow.yaml", "procedure.bpmn"):
+            self.assertNotEqual(copied[Path(name)], original[Path(name)])
+        for name in original:
+            if name.parent != Path("fixtures"):
+                if name.name not in ("workflow.yaml", "procedure.bpmn"):
+                    self.assertEqual(copied[name], original[name])
+                continue
+            before, after = original[name].splitlines(), copied[name].splitlines()
+            self.assertEqual(len(before), len(after))
+            for old, new in zip(before, after):
+                if old != new:
+                    self.assertRegex(old.strip(), rb"^(completedAt: |workflowElapsedSeconds: 1209600$)")
+        self.assertEqual(original, {path.relative_to(source): path.read_bytes()
+                                    for path in source.rglob("*") if path.is_file()})
+
+    def test_short_review_copy_keeps_each_decision_on_its_side_of_the_limit(self):
+        source = native.REPO / "products/coordinator/examples/reviewed-notice"
+        decided = {
+            "approved-unchanged-and-notice-accepted": "2026-10-12T09:00:01Z",
+            "approved-before-limit-read-late": "2026-10-12T09:00:01Z",
+            "approved-at-limit-read-late": "2026-10-12T09:00:02Z",
+            "approved-after-limit-read-late": "2026-10-12T09:00:03Z",
+            "decided-just-before-timeout-withdrawal": "2026-10-12T09:00:03Z",
+        }
+        elapsed = {
+            "no-decision-within-fourteen-days": 2,
+            "decided-just-before-timeout-withdrawal": 2,
+            # The read stays a day after the original limit, and the run
+            # deadline does not move.
+            "approved-after-limit-read-late": 1296000,
+            "run-deadline-leaves-review-open": 2592000,
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            project = Path(directory) / "short"
+            native.short_review_project(source, project, 2)
+            fixtures = {path.stem: yaml.safe_load(path.read_text())
+                        for path in (project / "fixtures").glob("*.yaml")}
+
+        def completions(value):
+            if isinstance(value, dict):
+                for key, item in value.items():
+                    yield from [item] if key == "completedAt" else completions(item)
+            elif isinstance(value, list):
+                for item in value:
+                    yield from completions(item)
+
+        for name, instant in decided.items():
+            with self.subTest(fixture=name):
+                self.assertEqual(set(completions(fixtures[name])), {instant})
+        for name, seconds in elapsed.items():
+            with self.subTest(fixture=name):
+                self.assertEqual(fixtures[name]["expect"]["workflowElapsedSeconds"], seconds)
+
+    def test_maintained_late_approval_never_reaches_the_notice(self):
+        fixtures = native.REPO / "products/coordinator/examples/reviewed-notice/fixtures"
+        for name in ("approved-after-limit-read-late", "decided-just-before-timeout-withdrawal"):
+            with self.subTest(fixture=name):
+                fixture = yaml.safe_load((fixtures / f"{name}.yaml").read_text())
+                receipt = fixture["replies"]["withdraw-timeout"][0]["value"]
+                self.assertEqual((receipt["outcome"], receipt["result"]["status"]),
+                                 ("already-terminal", "approved"))
+                self.assertEqual(receipt["result"]["completedAt"], "2026-10-26T09:00:01Z")
+                self.assertEqual(fixture["expect"]["outcome"]["value"], "decided-late")
+                self.assertNotIn("notify", fixture["expect"]["path"])
+                self.assertNotIn("notify", fixture["replies"])
 
     def test_breg_source_uses_standalone_proposals_without_service_recovery(self):
         with tempfile.TemporaryDirectory() as directory:

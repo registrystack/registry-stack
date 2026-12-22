@@ -1,0 +1,23 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/coordinator/fixture/fixture.v1.schema.json
+apiVersion: id.registrystack.org/formats/coordinator/fixture/v1
+kind: CoordinatorFixture
+id: still-pending
+admittedAt: "2026-10-14T00:00:00Z"
+input: {jobId: job-17}
+replies:
+  request:
+    - type: response
+      value: {status: 200, body: {jobId: job-17}}
+waits:
+  await-job:
+    type: observations
+    finalReadAt: "2026-10-14T02:00:00Z"
+    responses:
+      - {status: 200, body: {jobId: job-17, state: pending}}
+      - {status: 200, body: {jobId: job-17, state: pending}}
+expect:
+  path: [request, read, await-job, outstanding]
+  state: completed
+  outcome: {type: named, value: outstanding}
+  followUp: intake
+  workflowElapsedSeconds: 7200

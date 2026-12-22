@@ -94,10 +94,9 @@ async fn serve(
     for (_, package) in workflows.iter() {
         store.definitions().seed(package.definition.clone())?;
     }
-    if cli.recovery_only {
-        deployment::check(&store, &runtime, workflows.digest()).await?;
-    } else {
-        deployment::check_serving(&store, &runtime, workflows.digest()).await?;
+    deployment::check_startup(&store, &runtime, workflows.digest()).await?;
+    if !cli.recovery_only {
+        store.check_runtime_bindings(&runtime).await?;
     }
     let adapters: Arc<dyn AdapterSet> =
         Arc::new(HttpAdapters::with_event_keys(&runtime, event_keys)?);

@@ -1,0 +1,174 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/coordinator/project/project.v1.schema.json
+apiVersion: id.registrystack.org/formats/coordinator/project/v1
+kind: CoordinatorProject
+project: {id: document-suggestions, version: "1"}
+
+types:
+  job:
+    type: object
+    additionalProperties: false
+    required: [jobId]
+    properties:
+      jobId: {type: string, minLength: 1, maxLength: 64, pattern: "^[a-zA-Z0-9_-]+$"}
+  acknowledgement:
+    type: object
+    additionalProperties: false
+    required: [status, body]
+    properties:
+      status: {type: integer, const: 200}
+      body: {typeRef: job}
+  receipt:
+    oneOf:
+      - type: object
+        additionalProperties: false
+        required: [state, result]
+        properties:
+          state: {type: string, const: accepted}
+          result: {typeRef: job}
+      - type: object
+        additionalProperties: false
+        required: [state]
+        properties:
+          state: {type: string, const: uncertain}
+  status-response:
+    type: object
+    additionalProperties: false
+    required: [status, body]
+    properties:
+      status: {type: integer, const: 200}
+      body:
+        type: object
+        additionalProperties: false
+        required: [jobId, state]
+        properties:
+          jobId: {type: string, minLength: 1, maxLength: 64, pattern: "^[a-zA-Z0-9_-]+$"}
+          state: {type: string, enum: [pending, ready, unreadable, purged, replaced, withheld]}
+  observation:
+    oneOf:
+      - type: object
+        additionalProperties: false
+        required: [state]
+        properties:
+          state: {type: string, const: pending}
+      - type: object
+        additionalProperties: false
+        required: [state, result]
+        properties:
+          state: {type: string, const: complete}
+          result:
+            type: object
+            additionalProperties: false
+            required: [finding]
+            properties:
+              finding: {type: string, enum: [ready, unreadable, purged, replaced]}
+      - type: object
+        additionalProperties: false
+        required: [state, code]
+        properties:
+          state: {type: string, const: refused}
+          code: {type: string, enum: [withheld]}
+
+transforms:
+  identify-job:
+    runtime: rhai
+    source: functions.rhai
+    entrypoint: identify_job
+    inputs:
+      job: {typeRef: job}
+    output: {operationInput: request-suggestions}
+  accept-job:
+    runtime: rhai
+    source: functions.rhai
+    entrypoint: accept_job
+    inputs:
+      command: {operationInput: request-suggestions}
+      response: {operationOutput: request-suggestions}
+    output: {typeRef: receipt}
+  check-status:
+    runtime: rhai
+    source: functions.rhai
+    entrypoint: check_status
+    inputs:
+      command: {operationInput: read-status}
+      response: {operationOutput: read-status}
+    output: {typeRef: observation}
+
+operations:
+  request-suggestions:
+    uses: external.command/v1
+    connection: documents
+    responseSchema: {typeRef: acknowledgement}
+    interpret: accept-job
+  read-status:
+    uses: external.get/v1
+    connection: documents
+    responseSchema: {typeRef: status-response}
+    completions:
+      status: {type: bounded-poll, interpret: check-status, intervalSeconds: 300}
+
+workflow:
+  input: {typeRef: job}
+  deadlineSeconds: 86400
+  procedure: procedure.bpmn
+  processId: DocumentSuggestions
+  workLists:
+    intake: {label: Intake office}
+  deadlineFollowUp:
+    office: intake
+    work: Check the outstanding job without sending the file again.
+  activities:
+    request-suggestions:
+      kind: action
+      elements: [request]
+    check-suggestions:
+      kind: check-report
+      label: Check whether suggestions are available for this draft
+      elements: [read, await-job, release, finding]
+  bindings:
+    request:
+      type: call
+      operation: request-suggestions
+      input:
+        type: transform
+        transform: identify-job
+        inputs:
+          job: {type: input}
+    read:
+      type: call
+      operation: read-status
+      input:
+        type: fields
+        fields:
+          path: {type: literal, value: jobs/status}
+          query:
+            type: fields
+            fields:
+              id: {type: step, step: request, path: /jobId}
+    await-job:
+      type: wait-for
+      completion: {step: read, name: status}
+    release:
+      type: choose
+      choose: {type: step, step: await-job, path: /state}
+      expected: complete
+    finding:
+      type: choose
+      choose: {type: step, step: await-job, path: /result/finding}
+    compare: {type: finish, outcome: ready-to-compare}
+    unreadable: {type: finish, outcome: unreadable}
+    withheld: {type: finish, outcome: withheld}
+    purged: {type: finish, outcome: purged}
+    replaced: {type: finish, outcome: replaced}
+    outstanding:
+      type: finish
+      outcome: outstanding
+      followUp:
+        office: intake
+        work: Check the original job. Staff can enter the details manually.
+  outcomes:
+    ready-to-compare: {type: "null"}
+    unreadable: {type: "null"}
+    withheld: {type: "null"}
+    purged: {type: "null"}
+    replaced: {type: "null"}
+    outstanding: {type: "null"}

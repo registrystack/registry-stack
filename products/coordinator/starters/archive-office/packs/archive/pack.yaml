@@ -1,0 +1,9 @@
+apiVersion: id.registrystack.org/formats/coordinator/pack/v1
+kind: CoordinatorPack
+releaseKind: service
+publisher: city-archives
+id: transfer-desk
+version: 1.0.0
+entry: service.yaml
+members:
+  service.yaml: sha256:e534d8f22ed839aad48c99361f9862b4e950599d4caf46fd360b2ed12007e3eb

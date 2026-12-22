@@ -191,14 +191,14 @@ async fn run(superuser_url: String, ca_pem: Vec<u8>, owner_password: String, nam
     d["databaseId"] = json!("provision-test");
     d["runtimeRole"] = json!(names.runtime);
     d.as_object_mut().unwrap().remove("packages");
-    d["operatorProfiles"] = json!([]);
-    d["recoveryProfiles"] = json!([]);
+    d["operatorProfiles"] = json!(["operator"]);
+    d["recoveryProfiles"] = json!(["operator"]);
     d["workflows"] = json!({
         DELAYED: {
             "package": {"root": package_path, "expectedDigest": digest},
             "startingProfiles": ["producer"],
-            "operatorProfiles": [],
-            "recoveryProfiles": [],
+            "operatorProfiles": ["operator"],
+            "recoveryProfiles": ["operator"],
         }
     });
     d["listener"] = json!({"bind":"127.0.0.1:0","tlsTermination":"loopback-plaintext"});
@@ -206,7 +206,7 @@ async fn run(superuser_url: String, ca_pem: Vec<u8>, owner_password: String, nam
     d["stateKeys"] = json!({"1":{"keyRef":"secret:file/state-key"}});
     d["admissionKeyRef"] = json!("secret:file/admission-key");
     d["auditKeyRef"] = json!("secret:file/audit-key");
-    d["authentication"] = json!({"issuers":{"main":{"issuer":issuer.issuer(),"audience":"urn:coordinator:test","scopeClaim":"scope","jwksSource":{"type":"uri","uri":issuer.jwks_uri()},"allowedClients":"from-access-profiles"}},"accessProfiles":{"producer":{"actsAs":"requester","requesterClients":["producer"],"subjects":["owner-a"],"requiredScopes":["coordinator:start"]}}});
+    d["authentication"] = json!({"issuers":{"main":{"issuer":issuer.issuer(),"audience":"urn:coordinator:test","scopeClaim":"scope","jwksSource":{"type":"uri","uri":issuer.jwks_uri()},"allowedClients":"from-access-profiles"}},"accessProfiles":{"producer":{"actsAs":"requester","requesterClients":["producer"],"subjects":["owner-a"],"requiredScopes":["coordinator:start"]},"operator":{"actsAs":"operator","requesterClients":["operator"],"subjects":["operator"],"requiredScopes":["coordinator:operate"]}}});
     let path = root_path.join("runtime.yaml");
     fs::write(&path, serde_norway::to_string(&doc).unwrap()).unwrap();
 

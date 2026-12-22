@@ -5,6 +5,8 @@ use std::{io::Write as _, path::Path};
 
 const WORKFLOW: &str =
     include_str!("../../../products/coordinator/examples/delayed-follow-up/workflow.yaml");
+const PROCEDURE: &str =
+    include_str!("../../../products/coordinator/examples/delayed-follow-up/procedure.bpmn");
 const FUNCTIONS: &str =
     include_str!("../../../products/coordinator/examples/delayed-follow-up/functions.rhai");
 const RUNTIME: &str =
@@ -89,11 +91,28 @@ pub fn init(path: &Path, id: Option<&str>) -> Result<Vec<&'static str>> {
     let secrets = secrets
         .to_str()
         .ok_or_else(|| failure(path, "choose a project path that is UTF-8 text"))?;
-    let workflow = WORKFLOW.replacen(
-        "\n  id: delayed-follow-up\n",
-        &format!("\n  id: {}\n", yaml_scalar(project_id.as_str())),
-        1,
-    );
+    let workflow = WORKFLOW
+        .replacen(
+            "\n  id: delayed-follow-up\n",
+            &format!("\n  id: {}\n", yaml_scalar(project_id.as_str())),
+            1,
+        )
+        .replacen(
+            "\n  processId: delayed-follow-up\n",
+            &format!("\n  processId: {}\n", yaml_scalar(project_id.as_str())),
+            1,
+        );
+    let procedure = PROCEDURE
+        .replacen(
+            "id=\"delayed-follow-up\"",
+            &format!("id=\"{}\"", project_id.as_str()),
+            1,
+        )
+        .replacen(
+            "bpmnElement=\"delayed-follow-up\"",
+            &format!("bpmnElement=\"{}\"", project_id.as_str()),
+            1,
+        );
     let runtime = RUNTIME
         .replacen(
             "root: /run/registry-coordinator/secrets\n",
@@ -140,6 +159,7 @@ pub fn init(path: &Path, id: Option<&str>) -> Result<Vec<&'static str>> {
         ),
         ("dev-journeys.yaml", dev_journey.as_str()),
         ("workflow.yaml", workflow.as_str()),
+        ("procedure.bpmn", procedure.as_str()),
         ("functions.rhai", FUNCTIONS),
         ("runtime.yaml", runtime.as_str()),
         (".gitignore", ".coordinator/\n"),

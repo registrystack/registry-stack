@@ -2228,6 +2228,101 @@
       "type": "object"
     }
   },
+  "evidence.request-and-verify/v1": {
+    "host": {
+      "authority": "current-bound-connection-authority",
+      "completionObservation": null,
+      "connectionInterface": "evidence",
+      "identity": {
+        "effect": "evaluation",
+        "id": "evidence.request-and-verify/v1",
+        "keyRequirement": "none",
+        "product": "evidence",
+        "readReceipt": false,
+        "recovery": "hold-after-dispatch",
+        "requiresPreparation": true,
+        "version": 1
+      },
+      "limits": {
+        "attemptTimeoutSeconds": 10,
+        "http": {
+          "attemptTimeoutMilliseconds": 2000,
+          "connectTimeoutMilliseconds": 1000,
+          "maximumMutationRetries": 0,
+          "maximumResponseBytes": 65536
+        },
+        "maximumCallAttempts": 10,
+        "maximumCallRetryDelaySeconds": 300,
+        "maximumConcurrentAttemptsPerRun": 1,
+        "maximumPreparationBytes": 65536,
+        "maximumRunDurationSeconds": 31536000,
+        "value": {
+          "maximumArrayItems": 256,
+          "maximumBytes": 131072,
+          "maximumDepth": 32,
+          "maximumNodes": 4096,
+          "maximumObjectMembers": 256,
+          "maximumStringBytes": 16384
+        }
+      }
+    },
+    "input": {
+      "$defs": {
+        "ExternalId": {
+          "description": "An identifier another system issues, written exactly as its issuer gives it.",
+          "maxLength": 512,
+          "minLength": 1,
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]+$",
+          "type": "string"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "application": {
+          "$ref": "#/$defs/ExternalId"
+        },
+        "revision": {
+          "$ref": "#/$defs/ExternalId"
+        }
+      },
+      "required": [
+        "application",
+        "revision"
+      ],
+      "title": "evidence.request-and-verify/v1 input",
+      "type": "object"
+    },
+    "output": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "finding": {
+          "type": "boolean"
+        },
+        "reference": {
+          "format": "uuid",
+          "type": "string"
+        },
+        "usableUntil": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "verifiedAt": {
+          "format": "date-time",
+          "type": "string"
+        }
+      },
+      "required": [
+        "finding",
+        "reference",
+        "verifiedAt",
+        "usableUntil"
+      ],
+      "title": "evidence.request-and-verify/v1 output",
+      "type": "object"
+    }
+  },
   "external.command/v1": {
     "declaredRefusal": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",

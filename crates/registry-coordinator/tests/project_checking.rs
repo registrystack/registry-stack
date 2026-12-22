@@ -5,6 +5,8 @@ use std::{fs, path::Path, process::Command};
 
 const WORKFLOW: &str =
     include_str!("../../../products/coordinator/examples/delayed-follow-up/workflow.yaml");
+const PROCEDURE: &str =
+    include_str!("../../../products/coordinator/examples/delayed-follow-up/procedure.bpmn");
 const FUNCTIONS: &str =
     include_str!("../../../products/coordinator/examples/delayed-follow-up/functions.rhai");
 const RUNTIME: &str =
@@ -15,6 +17,7 @@ const FIXTURE: &str = include_str!(
 
 fn project(path: &Path) {
     fs::write(path.join("workflow.yaml"), WORKFLOW).unwrap();
+    fs::write(path.join("procedure.bpmn"), PROCEDURE).unwrap();
     fs::write(path.join("functions.rhai"), FUNCTIONS).unwrap();
 }
 
@@ -78,19 +81,15 @@ fn project_check_reports_duplicate_display_text_and_deny_warnings_refuses_it() {
     let temporary = tempfile::tempdir().unwrap();
     let root = temporary.path().canonicalize().unwrap();
     project(&root);
-    let path = root.join("workflow.yaml");
+    let path = root.join("procedure.bpmn");
     let authored = fs::read_to_string(&path)
         .unwrap()
         .replacen(
-            "    due:\n      type:",
-            "    due:\n      label: Review request\n      type:",
+            "name=\"Wait until send time\"",
+            "name=\"Review request\"",
             1,
         )
-        .replacen(
-            "    read-application:\n      type:",
-            "    read-application:\n      label: review request\n      type:",
-            1,
-        );
+        .replacen("name=\"Read application\"", "name=\"review request\"", 1);
     fs::write(&path, authored).unwrap();
 
     let (exit, report) = check(&root, &[]);
@@ -101,7 +100,7 @@ fn project_check_reports_duplicate_display_text_and_deny_warnings_refuses_it() {
         .iter()
         .find(|item| item["code"] == "coordinator.project.duplicate-step-label")
         .expect("the product check reports the duplicate title");
-    assert_eq!(warning["path"], "/workflow/steps/read-application/label");
+    assert_eq!(warning["path"], "/workflow/bindings/read-application");
 
     let (exit, denied) = check(&root, &["--deny-warnings"]);
     assert_eq!(exit, 1, "{denied}");
@@ -353,6 +352,11 @@ fn missing_appointment_task_authority_is_located_in_the_runtime_binding() {
     )
     .unwrap();
     fs::write(
+        root.join("procedure.bpmn"),
+        include_str!("../../../products/coordinator/examples/deferred-appointment/procedure.bpmn"),
+    )
+    .unwrap();
+    fs::write(
         root.join("functions.rhai"),
         include_str!("../../../products/coordinator/examples/deferred-appointment/functions.rhai"),
     )
@@ -407,6 +411,11 @@ fn missing_external_binding_names_its_runtime_container_and_repair() {
     fs::write(
         root.join("workflow.yaml"),
         include_str!("../../../products/coordinator/examples/external-directory/workflow.yaml"),
+    )
+    .unwrap();
+    fs::write(
+        root.join("procedure.bpmn"),
+        include_str!("../../../products/coordinator/examples/external-directory/procedure.bpmn"),
     )
     .unwrap();
     fs::write(
@@ -526,6 +535,7 @@ fn declared_contract_and_code_directories_are_checked_without_hiding_other_compa
     )
     .unwrap();
     fs::write(root.join("code/functions.rhai"), FUNCTIONS).unwrap();
+    fs::write(root.join("procedure.bpmn"), PROCEDURE).unwrap();
     fs::write(
         root.join("workflow.yaml"),
         format!(

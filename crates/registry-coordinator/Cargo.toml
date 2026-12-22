@@ -46,6 +46,10 @@ name = "project-schema"
 required-features = ["schema"]
 
 [[example]]
+name = "authoring-schemas"
+required-features = ["schema"]
+
+[[example]]
 name = "fixture-schema"
 required-features = ["schema"]
 
@@ -91,6 +95,11 @@ required-features = ["postgres-test"]
 [[test]]
 name = "review_wait_postgres"
 path = "tests/review_wait_postgres.rs"
+required-features = ["postgres-test"]
+
+[[test]]
+name = "office_answer_native"
+path = "tests/office_answer_native.rs"
 required-features = ["postgres-test"]
 
 [[test]]
@@ -142,6 +151,7 @@ hex.workspace = true
 jsonschema.workspace = true
 registry-breg-client.workspace = true
 registry-casework-client.workspace = true
+registry-evidence-client.workspace = true
 registry-messaging-client.workspace = true
 registry-messaging-core.workspace = true
 registry-payment-client.workspace = true
@@ -172,6 +182,7 @@ reqwest.workspace = true
 rustix.workspace = true
 rustls.workspace = true
 rhai.workspace = true
+roxmltree = "0.21.1"
 schemars = { workspace = true, optional = true, features = ["chrono04", "uuid1"] }
 serde.workspace = true
 serde_json.workspace = true

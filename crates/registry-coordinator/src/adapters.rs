@@ -68,6 +68,7 @@ enum Connection {
     /// One bound service function, reached only by `service.invoke-function/v1`.
     ServiceFunction(Box<crate::external_http::ExternalHttpConnection>),
     Decision(Box<crate::decision::DecisionConnection>),
+    Evidence(crate::evidence::EvidenceConnection),
 }
 
 struct SchedulingConnection {
@@ -210,6 +211,7 @@ impl HttpAdapters {
         event_keys: crate::event_trigger::EventKeys,
     ) -> Result<Self> {
         config.validate()?;
+        config.validate_evidence_targets()?;
         let peer_policy = peer_policy(config.posture());
         let secrets = Arc::new(
             config
@@ -278,6 +280,15 @@ impl HttpAdapters {
                     name.clone(),
                     Connection::ServiceFunction(Box::new(connection)),
                 );
+                continue;
+            }
+            if let ConnectionConfig::Evidence(binding) = configured {
+                let connection = crate::evidence::EvidenceConnection::new(
+                    binding,
+                    Arc::clone(&secrets),
+                    peer_policy,
+                )?;
+                connections.insert(name.clone(), Connection::Evidence(connection));
                 continue;
             }
             if let Some(binding) = configured.decision() {
@@ -1113,6 +1124,66 @@ pub(crate) fn read_failure(error: BaseRegistryClientError, call_as: CallAs) -> C
 
 #[async_trait]
 impl AdapterSet for HttpAdapters {
+    async fn reviewed_action_receipt(
+        &self,
+        request: &CallRequest,
+        prepared: &[u8],
+    ) -> ReconciliationOutcome {
+        let Some(Connection::Breg {
+            client, profile, ..
+        }) = self.connections.get(&request.connection)
+        else {
+            return unresolved("operation-unbound");
+        };
+        crate::breg_action::receipt(client, profile, request, prepared)
+            .await
+            .map_or_else(
+                || unresolved("receipt-unresolved"),
+                ReconciliationOutcome::Confirmed,
+            )
+    }
+
+    fn late_decision_grant(
+        &self,
+        workflow: &str,
+        policy: &str,
+        profile: &str,
+        revision: &str,
+    ) -> Option<String> {
+        self.config
+            .late_decision_grant(workflow, policy, profile, revision)
+    }
+
+    async fn prepare_reviewed_action(
+        &self,
+        request: &CallRequest,
+        target: &str,
+        record_type: &str,
+    ) -> std::result::Result<Option<Vec<u8>>, CallOutcome> {
+        let Some(Connection::Breg {
+            client, profile, ..
+        }) = self.connections.get(&request.connection)
+        else {
+            return Err(refused("operation-unbound"));
+        };
+        crate::breg_action::prepare_action(
+            client,
+            profile,
+            request,
+            None,
+            Some((target, record_type)),
+        )
+        .await
+        .map(Some)
+    }
+
+    fn evidence(&self, name: &str) -> Option<&crate::evidence::EvidenceConnection> {
+        match self.connections.get(name) {
+            Some(Connection::Evidence(connection)) => Some(connection),
+            _ => None,
+        }
+    }
+
     async fn collection_checkout(
         &self,
         connection: &str,
@@ -1471,6 +1542,20 @@ impl AdapterSet for HttpAdapters {
             }
             _ => refused("operation-unbound"),
         }
+    }
+
+    async fn read_function_receipt(
+        &self,
+        request: &CallRequest,
+        attempt: &crate::protocol::FunctionAttempt<'_>,
+        receipt: &[(&str, &str)],
+    ) -> CallOutcome {
+        let (Some(Connection::ServiceFunction(connection)), Operation::InvokeServiceFunction) =
+            (self.connections.get(&request.connection), request.operation)
+        else {
+            return refused("operation-unbound");
+        };
+        connection.function_receipt(receipt, attempt).await
     }
 
     async fn call_function_attempt(

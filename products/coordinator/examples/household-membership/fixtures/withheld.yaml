@@ -1,0 +1,14 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/coordinator/fixture/fixture.v1.schema.json
+apiVersion: id.registrystack.org/formats/coordinator/fixture/v1
+kind: CoordinatorFixture
+id: withheld
+admittedAt: "2026-10-14T00:00:00Z"
+input: {application: submission-17, revision: "2"}
+replies:
+  check:
+    - type: uncertain
+      code: evidence-not-established
+expect:
+  path: [check]
+  state: uncertain
+  outcome: {type: none}

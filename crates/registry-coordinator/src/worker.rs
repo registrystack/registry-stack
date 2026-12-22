@@ -102,9 +102,11 @@ fn advance(next: String, output: Option<Value>) -> Detail {
         uncertain: false,
         recovery_hold: false,
         observation_pause_seconds: None,
+        opening_interval: None,
         receipt_expired: false,
         completed_without_effect: false,
         draft_accepted: false,
+        revision_read: None,
         recheck_seconds: None,
         follow: None,
         hold_detail: None,
@@ -195,6 +197,9 @@ fn call_result_with_failure(
             outcome: SendOutcome::Transient { retry_after },
             detail: Detail::failure(safe_code(&code, "remote-uncertain"), true),
         },
+        CallOutcome::Refused { code } if code == "evidence-unavailable" => {
+            held("evidence-unavailable")
+        }
         // Two records in force on one date is a fault in the register, not in
         // the run. Retrying cannot clear it and failing the run would hide it,
         // so the run is held for a person to correct the register.
@@ -347,6 +352,35 @@ fn awaits_automatic_application(read: &CompletionObservation) -> bool {
     )
 }
 
+/// Casework has correlated the result to the accepted request. A late
+/// decision leaves this wait without a qualifying result. Let the usual
+/// timeout handling select the pinned route, including a service deadline.
+fn apply_completion_cutoff(
+    contract: &CompletionContract,
+    read: CompletionObservation,
+    timeout_at: chrono::DateTime<chrono::Utc>,
+) -> CompletionObservation {
+    let invalid = || CompletionObservation::Hold {
+        code: "invalid-response".into(),
+    };
+    match &read {
+        CompletionObservation::Settled(value) => {
+            let Ok(completed_at) = crate::definition::parse_timestamp(&value["completedAt"]) else {
+                return invalid();
+            };
+            if completed_at > timeout_at {
+                if contract.check(value).is_err() {
+                    return invalid();
+                }
+                return CompletionObservation::Pending { retry_after: None };
+            }
+        }
+        CompletionObservation::Followed { .. } => return invalid(),
+        _ => {}
+    }
+    read
+}
+
 /// One authenticated observation. Business refusal is a typed terminal result;
 /// unavailable or invalid evidence can never enter a success/refusal edge.
 fn wait_result(
@@ -437,7 +471,7 @@ fn attempt_caller<'a>(
 ) -> Option<AttemptCaller<'a>> {
     match (call_as, snapshot) {
         (CallAs::Service, _) => Some(AttemptCaller::Service),
-        (CallAs::Party, RunSnapshot::Unpaired(_)) => None,
+        (CallAs::Party, RunSnapshot::Unpaired(_) | RunSnapshot::Continuation { .. }) => None,
         (CallAs::Party, RunSnapshot::Paired(_, pair)) => Some(AttemptCaller::Party {
             party: pair.party,
             subject: &pair.subject,
@@ -454,7 +488,7 @@ impl Worker {
         &self,
         job: &LeasedJob<Job>,
     ) -> std::result::Result<Sent<Detail>, DispatchError> {
-        let payload = match self.store.payload(job.key.id(), job.key.part(), &job.job) {
+        let mut payload = match self.store.payload(job.key.id(), job.key.part(), &job.job) {
             Ok(value) => value,
             Err(_) => return Ok(failed("protected-state-invalid", job.job.uncertain)),
         };
@@ -479,6 +513,48 @@ impl Worker {
         let Some(step) = definition.workflow.steps.get(job.key.part()) else {
             return Ok(failed("step-invalid", job.job.uncertain));
         };
+        // Recheck a committed Evidence receipt under the original run and
+        // step at its sole point of use, including after lease recovery.
+        if let Step::Choose { .. } = step {
+            for (source, producer) in &definition.workflow.steps {
+                let Step::Call { call, next, .. } = producer else {
+                    continue;
+                };
+                if next != job.key.part()
+                    || call.operation != crate::protocol::Operation::RequestEvidence
+                {
+                    continue;
+                }
+                let Some(command) = self
+                    .store
+                    .accepted_command(job, source)
+                    .await
+                    .map_err(|_| DispatchError::Unavailable)?
+                else {
+                    return Ok(held("evidence-unavailable"));
+                };
+                let (Some(question), Some(connection), Some(bytes), Some(output)) = (
+                    definition.workflow.operation(call).evidence.as_ref(),
+                    self.adapters.evidence(&call.connection),
+                    command.preparation(),
+                    payload.outputs.get(source),
+                ) else {
+                    return Ok(held("evidence-unavailable"));
+                };
+                let visit = crate::evidence::Visit {
+                    run_id: job.key.id(),
+                    step: source,
+                    question,
+                };
+                if !command.matches_call(&definition, call)
+                    || !connection
+                        .current(&command.request().input, visit, bytes, output)
+                        .await
+                {
+                    return Ok(held("evidence-unavailable"));
+                }
+            }
+        }
         let evaluate = || definition.evaluate(job.key.part(), &payload.input, &payload.outputs);
         let deadline_target = definition
             .workflow
@@ -558,39 +634,87 @@ impl Worker {
                 let read_floor = self
                     .adapters
                     .minimum_observation_interval(&call.connection, completion);
+                let require_final_read =
+                    crate::store::requires_final_read(&definition, job.key.part());
                 let permit = self
                     .store
-                    .begin_observation(job, read_floor)
+                    .begin_observation(
+                        job,
+                        read_floor,
+                        require_final_read,
+                        matches!(completion.kind, CompletionKind::BoundedPoll { .. }),
+                    )
                     .await
                     .map_err(|_| DispatchError::Unavailable)?;
-                let (timed_out, service_deadline) = match permit {
-                    Some(crate::store::ObservationPermit::Observe {
-                        timed_out,
-                        service_deadline,
-                    }) => (timed_out, service_deadline),
-                    Some(crate::store::ObservationPermit::Pause { seconds }) => {
-                        return Ok(accepted(Detail {
-                            recheck_seconds: Some(seconds),
-                            failure_code: None,
-                            ..Detail::failure("observation-pending", false)
-                        }));
-                    }
-                    Some(crate::store::ObservationPermit::TimedOut { service_deadline }) => {
-                        return Ok(wait_result(
-                            completion_contract,
-                            None,
-                            next,
-                            on_timeout.as_deref(),
-                            deadline_target.filter(|_| service_deadline),
-                            true,
-                            recheck_seconds,
-                        ));
-                    }
-                    Some(crate::store::ObservationPermit::Exhausted) => {
-                        return Ok(held("observation-budget-exhausted"))
-                    }
-                    None => return Ok(held("protected-state-invalid")),
-                };
+                let (timeout_at, timed_out, service_deadline, started_at, observed_at) =
+                    match permit {
+                        Some(crate::store::ObservationPermit::Opening {
+                            interval,
+                            at_service_deadline,
+                        }) => {
+                            if request.operation != crate::protocol::Operation::ExternalGet
+                                || !matches!(caller, AttemptCaller::Service)
+                            {
+                                return Ok(held("operation-unbound"));
+                            }
+                            // The instant the reply was recorded decides whether it
+                            // crossed the service deadline. Restart time does not.
+                            let first = crate::completion::interpret_poll(
+                                &definition,
+                                request,
+                                wait_for,
+                                accepted_value.clone(),
+                                false,
+                                &payload.outputs,
+                            );
+                            let mut result = wait_result(
+                                completion_contract,
+                                Some(first),
+                                next,
+                                on_timeout.as_deref(),
+                                deadline_target.filter(|_| at_service_deadline),
+                                at_service_deadline,
+                                recheck_seconds,
+                            );
+                            result.detail.opening_interval = Some(interval);
+                            return Ok(result);
+                        }
+                        Some(crate::store::ObservationPermit::Observe {
+                            timeout_at,
+                            timed_out,
+                            service_deadline,
+                            started_at,
+                            observed_at,
+                        }) => (
+                            timeout_at,
+                            timed_out,
+                            service_deadline,
+                            started_at,
+                            observed_at,
+                        ),
+                        Some(crate::store::ObservationPermit::Pause { seconds }) => {
+                            return Ok(accepted(Detail {
+                                recheck_seconds: Some(seconds),
+                                failure_code: None,
+                                ..Detail::failure("observation-pending", false)
+                            }));
+                        }
+                        Some(crate::store::ObservationPermit::TimedOut { service_deadline }) => {
+                            return Ok(wait_result(
+                                completion_contract,
+                                None,
+                                next,
+                                on_timeout.as_deref(),
+                                deadline_target.filter(|_| service_deadline),
+                                true,
+                                recheck_seconds,
+                            ));
+                        }
+                        Some(crate::store::ObservationPermit::Exhausted) => {
+                            return Ok(held("observation-budget-exhausted"))
+                        }
+                        None => return Ok(held("protected-state-invalid")),
+                    };
                 let on_service_deadline = deadline_target.filter(|_| service_deadline);
                 let Some(budget) = job.remaining_budget(std::time::SystemTime::now()) else {
                     return Ok(wait_result(
@@ -599,7 +723,7 @@ impl Worker {
                         next,
                         on_timeout.as_deref(),
                         on_service_deadline,
-                        timed_out,
+                        timed_out && !require_final_read,
                         recheck_seconds,
                     ));
                 };
@@ -621,6 +745,7 @@ impl Worker {
                                 wait_for,
                                 response,
                                 false,
+                                &payload.outputs,
                             ),
                             outcome => CompletionObservation::from_failure(outcome),
                         }
@@ -632,6 +757,94 @@ impl Worker {
                 })
                 .await
                 .ok();
+                if let Some(CompletionObservation::Settled(value)) = &read {
+                    if !definition.workflow.review_follows_submission(
+                        job.key.part(),
+                        value,
+                        &payload.outputs,
+                    ) || !definition.workflow.record_review_identity(
+                        job.key.part(),
+                        value,
+                        &mut payload.review_ids,
+                    ) {
+                        return Ok(held("invalid-response"));
+                    }
+                }
+                if let (Some(reminder), Some(CompletionObservation::Pending { .. })) =
+                    (definition.workflow.reminders.get(job.key.part()), &read)
+                {
+                    if observed_at
+                        >= started_at + chrono::Duration::seconds(reminder.after_seconds.into())
+                        && !timed_out
+                    {
+                        let visit = payload
+                            .review_ids
+                            .used
+                            .get(&wait_for.step)
+                            .map_or(1, |ids| ids.len() as i32);
+                        let request = definition
+                            .evaluate_reminder(
+                                job.key.part(),
+                                &payload.input,
+                                &payload.outputs,
+                                false,
+                            )
+                            .ok()
+                            .map(|input| CallRequest {
+                                connection: reminder.call.connection.clone(),
+                                operation: reminder.call.operation,
+                                operation_contract: None,
+                                idempotency_key: Some(self.store.command_key(
+                                    &job.job.start_identity,
+                                    &format!("{}/reminder/{visit}", job.key.part()),
+                                )),
+                                input,
+                            });
+                        if self
+                            .store
+                            .reserve_reminder(job, visit, reminder.after_seconds, request.as_ref())
+                            .await?
+                        {
+                            let outcome = match (request, job.remaining_budget(SystemTime::now())) {
+                                (Some(request), Some(budget)) => {
+                                    tokio::time::timeout(budget, self.adapters.call(&request))
+                                        .await
+                                        .ok()
+                                }
+                                _ => Some(CallOutcome::Refused {
+                                    code: "invalid-command".into(),
+                                }),
+                            };
+                            let (state, receipt) = match &outcome {
+                                Some(CallOutcome::Success(value))
+                                    if definition.operation_contract(&reminder.call).is_ok_and(
+                                        |contract| contract.check_output(value).is_ok(),
+                                    ) =>
+                                {
+                                    ("accepted", Some(value))
+                                }
+                                Some(
+                                    CallOutcome::Refused { .. } | CallOutcome::Retryable { .. },
+                                ) => ("rejected", None),
+                                _ => ("unknown", None),
+                            };
+                            self.store
+                                .settle_reminder(job, visit, receipt, state)
+                                .await?;
+                        }
+                    }
+                }
+                let read = if definition
+                    .workflow
+                    .completion_cutoffs
+                    .contains(job.key.part())
+                {
+                    read.map(|observation| {
+                        apply_completion_cutoff(completion_contract, observation, timeout_at)
+                    })
+                } else {
+                    read
+                };
                 let recheck_seconds = if matches!(completion.kind, CompletionKind::BregProposal {})
                     && read.as_ref().is_some_and(awaits_automatic_application)
                 {
@@ -639,13 +852,29 @@ impl Worker {
                 } else {
                     recheck_seconds
                 };
+                // A failed observation proves nothing about the state at
+                // cutoff. The original floor, read budget and run limit still apply.
+                let final_read = !require_final_read
+                    || !matches!(read, None | Some(CompletionObservation::Retryable { .. }));
+                let recheck_seconds = definition
+                    .workflow
+                    .reminders
+                    .get(job.key.part())
+                    .and_then(|reminder| {
+                        let remaining = started_at
+                            + chrono::Duration::seconds(reminder.after_seconds.into())
+                            - observed_at;
+                        (remaining > chrono::Duration::zero())
+                            .then(|| (remaining.num_milliseconds() as u64).div_ceil(1000) as u32)
+                    })
+                    .map_or(recheck_seconds, |seconds| seconds.min(recheck_seconds));
                 Ok(wait_result(
                     completion_contract,
                     read,
                     next,
                     on_timeout.as_deref(),
                     on_service_deadline,
-                    timed_out,
+                    timed_out && final_read,
                     recheck_seconds,
                 ))
             }
@@ -681,9 +910,11 @@ impl Worker {
                     uncertain: false,
                     recovery_hold: false,
                     observation_pause_seconds: None,
+                    opening_interval: None,
                     receipt_expired: false,
                     completed_without_effect: false,
                     draft_accepted: false,
+                    revision_read: None,
                     recheck_seconds: None,
                     follow: None,
                     hold_detail: None,
@@ -698,7 +929,10 @@ impl Worker {
             } => {
                 // A recovery race or stale queue state cannot turn unknown
                 // non-repeatable work into a second remote effect.
-                if job.job.uncertain && !call.operation.can_retry_after_unknown() {
+                if job.job.uncertain
+                    && (!call.operation.can_retry_after_unknown()
+                        || payload.snapshot.receipt_only(call.operation))
+                {
                     let code = if call.operation.is_evaluation() {
                         "evaluation-uncertain"
                     } else {
@@ -711,6 +945,48 @@ impl Worker {
                 let Some(caller) = attempt_caller(call.call_as, &payload.snapshot, job.fence())
                 else {
                     return Ok(failed("protected-state-invalid", job.job.uncertain));
+                };
+                let continuation =
+                    if let RunSnapshot::Continuation { authority, .. } = &payload.snapshot {
+                        if !authority.allowed(self.adapters.as_ref(), &definition) {
+                            return Ok(failed("operation-unbound", job.job.uncertain));
+                        }
+                        let Some(record) = payload.outputs.get(&definition.workflow.start) else {
+                            return Ok(held("protected-state-invalid"));
+                        };
+                        Some((authority, record))
+                    } else {
+                        None
+                    };
+                let flow = &definition.workflow;
+                let guarded = if let Some(read) = flow.unchanged_records.get(job.key.part()) {
+                    let (Some(target), Some(record)) = (
+                        flow.guarded_target(job.key.part(), read),
+                        payload.outputs.get(read),
+                    ) else {
+                        return Ok(held("protected-state-invalid"));
+                    };
+                    Some((read, target, record))
+                } else {
+                    None
+                };
+                let evidence = if call.operation == crate::protocol::Operation::RequestEvidence {
+                    let (Some(question), Some(connection)) = (
+                        definition.workflow.operation(call).evidence.as_ref(),
+                        self.adapters.evidence(&call.connection),
+                    ) else {
+                        return Ok(held("evidence-unavailable"));
+                    };
+                    Some((
+                        connection,
+                        crate::evidence::Visit {
+                            run_id: job.key.id(),
+                            step: job.key.part(),
+                            question,
+                        },
+                    ))
+                } else {
+                    None
                 };
                 let command = if let Some(command) = &payload.command {
                     command.clone()
@@ -732,15 +1008,32 @@ impl Worker {
                             Some(violation.declared_path(&contract.input, &value));
                         return Ok(sent);
                     }
+                    if let Some(refusal) = definition.workflow.question_refusal(
+                        job.key.part(),
+                        &value,
+                        &payload.outputs,
+                    ) {
+                        return Ok(failed(refusal.code, job.job.uncertain));
+                    }
+                    if !definition
+                        .workflow
+                        .review_capacity(job.key.part(), &payload.review_ids)
+                    {
+                        return Ok(held("review-history-full"));
+                    }
                     let request = CallRequest {
                         connection: call.connection.clone(),
                         operation: call.operation,
                         operation_contract: operation.action.clone(),
-                        input: value,
                         idempotency_key: call.operation.requires_key().then(|| {
-                            self.store
-                                .command_key(&job.job.start_identity, job.key.part())
+                            self.store.command_key(
+                                &job.job.start_identity,
+                                &definition
+                                    .workflow
+                                    .command_name(job.key.part(), &payload.outputs),
+                            )
                         }),
+                        input: value,
                     };
                     let preparation = if request.operation.requires_preparation() {
                         // Preparation may read current metadata and target conditions,
@@ -759,7 +1052,55 @@ impl Worker {
                         else {
                             return Ok(failed("attempt-timeout", job.job.uncertain));
                         };
-                        let preparation = self.adapters.prepare_as(&request, caller);
+                        let preparation = async {
+                            if let Some((connection, visit)) = evidence {
+                                connection
+                                    .prepare(&request.input, visit)
+                                    .await
+                                    .map(Some)
+                                    .ok_or_else(|| crate::adapters::refused("evidence-unavailable"))
+                            } else if let Some((read, target, record)) = guarded {
+                                let Some(record_type) = record["meta"]["recordTypeId"].as_str()
+                                else {
+                                    return Err(crate::adapters::refused("invalid-response"));
+                                };
+                                if request.input["input"][target] != record["data"]["recordId"] {
+                                    return Err(crate::adapters::refused("invalid-command"));
+                                }
+                                let prepared = self
+                                    .adapters
+                                    .prepare_reviewed_action(&request, target, record_type)
+                                    .await?;
+                                // BReg binds the condition to the revision at preparation.
+                                // Verify the earlier read only after acquiring that condition.
+                                // A later edit then invalidates the write at commit. A retry
+                                // reuses the frozen command, even if the first reply was lost.
+                                if continuation.is_none() {
+                                    let Some(Step::Call { call: source, .. }) =
+                                        flow.steps.get(read)
+                                    else {
+                                        return Err(crate::adapters::refused("invalid-command"));
+                                    };
+                                    let original = CallRequest {
+                                        connection: source.connection.clone(),
+                                        operation: source.operation,
+                                        input: definition
+                                            .evaluate(read, &payload.input, &payload.outputs)
+                                            .map_err(|_| {
+                                                crate::adapters::refused("invalid-command")
+                                            })?,
+                                        operation_contract: None,
+                                        idempotency_key: None,
+                                    };
+                                    original
+                                        .verify_record(self.adapters.as_ref(), record)
+                                        .await?;
+                                }
+                                Ok(prepared)
+                            } else {
+                                self.adapters.prepare_as(&request, caller).await
+                            }
+                        };
                         let value = match tokio::time::timeout(budget, preparation).await {
                             Ok(Ok(Some(value))) => Some(value),
                             Ok(Ok(None)) => {
@@ -767,6 +1108,11 @@ impl Worker {
                             }
                             Ok(Err(CallOutcome::Success(_))) => {
                                 return Ok(failed("preparation-invalid", job.job.uncertain));
+                            }
+                            Ok(Err(CallOutcome::Refused { code }))
+                                if guarded.is_some() && code == "target-conditions-mismatch" =>
+                            {
+                                return Ok(held("target-conditions-mismatch"));
                             }
                             Ok(Err(outcome)) => {
                                 return Ok(preparation_failure(
@@ -807,6 +1153,108 @@ impl Worker {
                 if !command.matches_call(&definition, call) {
                     return Ok(failed("protected-state-invalid", job.job.uncertain));
                 }
+                // Acquire the register's condition first, then verify that
+                // we are still on the exact reviewed revision. Any later
+                // edit invalidates that condition at commit. Never refresh
+                // a frozen condition to retry an ambiguous invocation.
+                if let Some((authority, record)) = continuation {
+                    if request.operation == crate::protocol::Operation::InvokeBregAction
+                        && guarded.is_none_or(|(_, target, _)| {
+                            request.input["input"][target] != record["data"]["recordId"]
+                        })
+                    {
+                        return Ok(held("invalid-command"));
+                    }
+                    let Some(budget) = job.remaining_budget(std::time::SystemTime::now()) else {
+                        return Ok(held("deadline-reached"));
+                    };
+                    if !matches!(
+                        tokio::time::timeout(
+                            budget,
+                            authority.current(self.adapters.as_ref(), record)
+                        )
+                        .await,
+                        Ok(true)
+                    ) {
+                        return Ok(held("target-conditions-mismatch"));
+                    }
+                }
+                // Only a changes-requested edge creates a revision wait.
+                // Reserve each observation before I/O, including after a
+                // process restart or a lease that expired mid-read.
+                let mut revision_wait = None;
+                if let Some([_, submit, wait, _]) =
+                    definition.workflow.corrections().find(|route| {
+                        route[0] == job.key.part() && payload.outputs.contains_key(route[1])
+                    })
+                {
+                    let Step::WaitFor { wait_for, .. } = &definition.workflow.steps[wait] else {
+                        return Ok(held("protected-state-invalid"));
+                    };
+                    let Ok(completion) = definition.completion(wait_for) else {
+                        return Ok(held("protected-state-invalid"));
+                    };
+                    let floor = self
+                        .adapters
+                        .minimum_observation_interval(&call.connection, completion);
+                    let permit = self
+                        .store
+                        .begin_observation(
+                            job,
+                            floor,
+                            definition
+                                .workflow
+                                .correction_windows
+                                .contains_key(job.key.part()),
+                            false,
+                        )
+                        .await
+                        .map_err(|_| DispatchError::Unavailable)?;
+                    use crate::store::ObservationPermit;
+                    match permit {
+                        Some(ObservationPermit::Observe {
+                            timed_out,
+                            timeout_at,
+                            started_at,
+                            observed_at,
+                            ..
+                        }) if !timed_out
+                            || definition
+                                .workflow
+                                .correction_windows
+                                .contains_key(job.key.part()) =>
+                        {
+                            revision_wait = Some((
+                                started_at,
+                                timeout_at,
+                                observed_at,
+                                &payload.outputs[submit]["subject"],
+                                self.adapters
+                                    .observation_interval(&call.connection, completion),
+                            ));
+                        }
+                        Some(ObservationPermit::Pause { seconds }) => {
+                            return Ok(recheck_revision(seconds))
+                        }
+                        Some(
+                            ObservationPermit::Observe {
+                                service_deadline, ..
+                            }
+                            | ObservationPermit::TimedOut { service_deadline },
+                        ) => {
+                            return Ok(match deadline_target.filter(|_| service_deadline) {
+                                Some(target) => accepted(deadline_route(target)),
+                                None => failed("deadline-reached", false),
+                            });
+                        }
+                        Some(ObservationPermit::Exhausted) => {
+                            return Ok(held("observation-budget-exhausted"))
+                        }
+                        Some(ObservationPermit::Opening { .. }) | None => {
+                            return Ok(held("protected-state-invalid"))
+                        }
+                    }
+                }
                 if !self
                     .store
                     .before_io(job, request.operation.has_dispatch_risk())
@@ -829,7 +1277,13 @@ impl Worker {
                         && on_failure.is_some());
                 let deadline = tokio::time::Instant::now() + budget;
                 let result = tokio::time::timeout_at(deadline, async {
-                    if request.operation == crate::protocol::Operation::InvokeServiceFunction {
+                    if let Some((connection, visit)) = evidence {
+                        match command.preparation() {
+                            Some(bytes) => connection.dispatch(&request.input, visit, bytes).await,
+                            None => crate::adapters::refused("evidence-unavailable"),
+                        }
+                    } else if request.operation == crate::protocol::Operation::InvokeServiceFunction
+                    {
                         let attempt = crate::protocol::FunctionAttempt {
                             run_id: job.key.id(),
                             step: job.key.part(),
@@ -879,7 +1333,18 @@ impl Worker {
                     .operation_contract(call)
                     .map_err(|_| DispatchError::Unavailable)?;
                 let valid = match &result {
-                    CallOutcome::Success(value) => contract.check_output(value).is_ok(),
+                    CallOutcome::Success(value) => {
+                        contract.check_output(value).is_ok()
+                            && guarded.is_none_or(|(_, _, record)| {
+                                flow.target_receipt_matches(call, record, value)
+                            })
+                            && definition.workflow.review_acceptance_matches(
+                                job.key.part(),
+                                &request.input,
+                                value,
+                                &mut payload.review_ids,
+                            )
+                    }
                     CallOutcome::DeclaredRefusal(refusal)
                     | CallOutcome::SubmitFailed(SubmitFailure::DeclaredRefusal(refusal)) => {
                         serde_json::to_value(refusal)
@@ -887,11 +1352,87 @@ impl Worker {
                     }
                     _ => true,
                 };
+                // The opening read of a bounded poll is an observation like its
+                // later checks: an answer the run cannot accept holds it for
+                // another read instead of failing it.
+                let opens_poll = matches!(
+                    definition.workflow.steps.get(next),
+                    Some(Step::WaitFor { wait_for, .. })
+                        if wait_for.step == job.key.part()
+                            && definition.completion(wait_for).is_ok_and(|completion| {
+                                matches!(completion.kind, CompletionKind::BoundedPoll { .. })
+                            })
+                );
+                if opens_poll {
+                    if let CallOutcome::Refused { code } = &result {
+                        return Ok(held(safe_code(code, "completion-unavailable")));
+                    }
+                    if !valid {
+                        return Ok(held("completion-invalid-response"));
+                    }
+                }
                 if !valid {
                     return Ok(failed(
                         "invalid-response",
                         request.operation.has_dispatch_risk() || job.job.uncertain,
                     ));
+                }
+                let mut revision_read = None;
+                if let CallOutcome::Success(value) = &result {
+                    if !definition.workflow.record_read_matches(
+                        job.key.part(),
+                        request,
+                        value,
+                        &payload.outputs,
+                    ) {
+                        return Ok(held("invalid-response"));
+                    }
+                    if let Some((started, cutoff, read_started, previous, interval)) = revision_wait
+                    {
+                        if let Some(window) =
+                            definition.workflow.correction_windows.get(job.key.part())
+                        {
+                            use crate::definition::RevisionObservation;
+                            let read_finished = self
+                                .store
+                                .revision_read_finished_at()
+                                .await
+                                .map_err(|_| DispatchError::Unavailable)?;
+                            // The case follows its own clock either way. Only
+                            // the operator can correct the binding or register.
+                            let finding = window.finding(previous, value, started);
+                            revision_read = Some(finding);
+                            if finding == Some("revision-unrecognized") {
+                                tracing::warn!(
+                                    run = %job.key.id(),
+                                    step = job.key.part(),
+                                    "the register's newer revision has a status or submission time the correction binding cannot read"
+                                );
+                            }
+                            match window.observe(
+                                previous,
+                                value,
+                                started,
+                                cutoff,
+                                read_started,
+                                read_finished,
+                            ) {
+                                RevisionObservation::Submitted => (),
+                                RevisionObservation::Pending => {
+                                    let mut sent = recheck_revision(interval);
+                                    sent.detail.revision_read = revision_read;
+                                    return Ok(sent);
+                                }
+                                RevisionObservation::Expired => {
+                                    let mut sent = accepted(advance(window.expired.clone(), None));
+                                    sent.detail.revision_read = revision_read;
+                                    return Ok(sent);
+                                }
+                            }
+                        } else if previous["version"] == value["data"]["revisionId"] {
+                            return Ok(recheck_revision(interval));
+                        }
+                    }
                 }
                 // The automatic retries are exhausted at the attempt limit,
                 // and also when the run deadline leaves no room for the next
@@ -913,7 +1454,7 @@ impl Worker {
                 {
                     return Ok(sent);
                 }
-                Ok(call_result_with_failure(
+                let mut sent = call_result_with_failure(
                     result,
                     call.call_as,
                     next,
@@ -921,10 +1462,33 @@ impl Worker {
                     on_declared_refusal.as_deref(),
                     job.job.uncertain,
                     exhausted,
-                ))
+                );
+                sent.detail.revision_read = revision_read;
+                Ok(sent)
             }
         }
     }
+}
+
+fn recheck_revision(seconds: u32) -> Sent<Detail> {
+    accepted(Detail {
+        recheck_seconds: Some(seconds),
+        failure_code: None,
+        ..Detail::failure("observation-pending", false)
+    })
+}
+
+/// A stop or a hold says why this attempt ended. It never proves that an
+/// earlier attempt of the step had no effect, so only an accepted answer
+/// clears that uncertainty here.
+fn keep_uncertain(mut sent: Sent<Detail>, uncertain: bool) -> Sent<Detail> {
+    if uncertain && !matches!(sent.outcome, SendOutcome::Accepted { .. }) {
+        sent.detail.uncertain = true;
+        if matches!(sent.outcome, SendOutcome::Permanent { .. }) {
+            sent.outcome = SendOutcome::MaybeSent;
+        }
+    }
+    sent
 }
 
 /// What an attempt came to, by its closed class alone. A review read that
@@ -949,7 +1513,10 @@ impl DispatchTransport for Worker {
     type Job = Job;
     type Detail = Detail;
     async fn send(&self, job: &LeasedJob<Job>) -> std::result::Result<Sent<Detail>, DispatchError> {
-        let result = self.attempt(job).await;
+        let result = self
+            .attempt(job)
+            .await
+            .map(|sent| keep_uncertain(sent, job.job.uncertain));
         self.store
             .metrics()
             .record_step_attempt(attempt_class(&result));
@@ -964,8 +1531,9 @@ mod leased_wait_deadline_tests;
 #[cfg(test)]
 mod tests {
     use super::{
-        attempt_class, call_result, call_result_with_failure, preparation_failure,
-        read_proposal_blocked_hold, retry_fits, safe_code, wait_result,
+        accepted, advance, attempt_class, call_result, call_result_with_failure, failed, held,
+        keep_uncertain, preparation_failure, read_proposal_blocked_hold, recheck_revision,
+        retry_fits, safe_code, wait_result,
     };
     use crate::{
         contracts::CompletionContract,
@@ -1066,6 +1634,28 @@ mod tests {
     }
 
     #[test]
+    fn missing_or_invalid_decision_time_holds_even_at_timeout() {
+        let cutoff = crate::definition::parse_timestamp(&json!("2026-10-11T10:00:00Z")).unwrap();
+        for time in [None, Some(json!("invalid"))] {
+            let mut value = result("approved");
+            if let Some(time) = time {
+                value["completedAt"] = time;
+            } else {
+                value.as_object_mut().unwrap().remove("completedAt");
+            }
+            let observation = super::apply_completion_cutoff(
+                review(),
+                CompletionObservation::Settled(value),
+                cutoff,
+            );
+            let sent = wait(Some(observation), Some("withdraw"), true);
+            assert!(sent.detail.recovery_hold);
+            assert!(sent.detail.next.is_none());
+            assert!(sent.detail.output.is_none());
+        }
+    }
+
+    #[test]
     fn settled_result_at_the_service_deadline_wins() {
         let settled = wait_result(
             review(),
@@ -1096,6 +1686,64 @@ mod tests {
         matches!(sent.outcome, SendOutcome::Permanent { .. })
             .then_some(sent.detail.failure_code)
             .flatten()
+    }
+
+    #[test]
+    fn only_an_accepted_answer_clears_an_earlier_uncertain_attempt() {
+        for code in [
+            "completion-invalid-response",
+            "completion-unavailable",
+            "completion-unusable-retry-after",
+            "deadline-reached",
+            "evidence-unavailable",
+            crate::read_in_force::IN_FORCE_AMBIGUOUS,
+            "invalid-command",
+            "invalid-response",
+            "observation-budget-exhausted",
+            "operation-unbound",
+            "protected-state-invalid",
+            "review-history-full",
+            "snapshot-incompatible",
+            "target-conditions-mismatch",
+        ] {
+            // Nothing was sent before: the hold stays as it is.
+            let first = keep_uncertain(held(code), false);
+            assert_eq!(permanent(&first), Some(code));
+            assert!(first.detail.recovery_hold && !first.detail.uncertain);
+
+            let later = keep_uncertain(held(code), true);
+            assert_eq!(later.outcome, SendOutcome::MaybeSent, "{code}");
+            assert_eq!(later.detail.failure_code, Some(code));
+            assert!(later.detail.recovery_hold && later.detail.uncertain);
+
+            let stopped = keep_uncertain(failed(code, false), true);
+            assert_eq!(stopped.outcome, SendOutcome::MaybeSent, "{code}");
+            assert!(!stopped.detail.recovery_hold && stopped.detail.uncertain);
+        }
+
+        // A retry that is already scheduled stays scheduled.
+        let retried = keep_uncertain(
+            call_result(
+                CallOutcome::UncertainRetryable {
+                    code: "rate-limited".into(),
+                    retry_after: None,
+                },
+                "next",
+                None,
+                true,
+            ),
+            true,
+        );
+        assert!(matches!(retried.outcome, SendOutcome::Transient { .. }));
+        assert!(retried.detail.uncertain);
+
+        // An accepted answer settles the step, and a read that looks again
+        // later is an answer too.
+        for answer in [accepted(advance("next".into(), None)), recheck_revision(60)] {
+            let settled = keep_uncertain(answer, true);
+            assert!(matches!(settled.outcome, SendOutcome::Accepted { .. }));
+            assert!(!settled.detail.uncertain);
+        }
     }
 
     #[test]

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The maintained external-job project over real HTTP and durable PostgreSQL.
+//! The maintained external-job and document-suggestions projects over HTTP and PostgreSQL.
 //! No BReg, Casework, or other Registry Stack service participates.
 #![cfg(feature = "postgres-test")]
 
@@ -7,9 +7,10 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use registry_coordinator::{
+    adapters::HttpAdapters,
     definition::{CompletionDefinition, Definition},
-    external_http::{ExternalHttpConfig, ExternalHttpConnection},
-    protocol::{AdapterSet, CallOutcome, CallRequest, CompletionObservation, Operation},
+    protocol::{AdapterSet, CallOutcome, CallRequest},
+    runtime::{ConnectionConfig, RuntimeConfig},
     store::{Actor, Store},
     worker::Worker,
 };
@@ -22,75 +23,42 @@ use wiremock::{
 
 const JOB: &str = "synthetic-job-private-correlation";
 
-struct ExternalAdapter(ExternalHttpConnection);
-
-#[async_trait]
-impl AdapterSet for ExternalAdapter {
-    fn binding_digest(&self) -> &str {
-        "external-fixture-binding"
-    }
-
-    async fn call(&self, request: &CallRequest) -> CallOutcome {
-        assert_eq!(request.operation, Operation::ExternalGet);
-        assert_eq!(request.connection, "jobs");
-        self.0.get(&request.input, false).await
-    }
-
-    async fn observe_completion(
-        &self,
-        request: &CallRequest,
-        _: &Value,
-        _: &CompletionDefinition,
-    ) -> CompletionObservation {
-        match self.call(request).await {
-            CallOutcome::Success(value) => CompletionObservation::Settled(value),
-            CallOutcome::Retryable { code, retry_after } => {
-                CompletionObservation::Retryable { code, retry_after }
-            }
-            CallOutcome::Refused { code } | CallOutcome::Uncertain { code } => {
-                CompletionObservation::Hold { code }
-            }
-            _ => panic!("a read has no business-refusal channel"),
-        }
-    }
-}
-
 struct Harness {
-    _project: tempfile::TempDir,
     definition: Definition,
     server: MockServer,
     url: String,
     namespace: String,
     store: Arc<Store>,
-    adapters: Arc<ExternalAdapter>,
+    adapters: Arc<HttpAdapters>,
 }
 
 impl Harness {
     async fn new() -> Self {
-        let project = tempfile::tempdir().unwrap();
+        Self::from_project("external-job", "jobs").await
+    }
+
+    async fn from_project(project: &str, connection: &str) -> Self {
         let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../products/coordinator/examples/external-job");
-        for name in ["workflow.yaml", "functions.rhai"] {
-            std::fs::copy(source.join(name), project.path().join(name)).unwrap();
-        }
-        let definition =
-            Definition::load(project.path()).expect("maintained external-job compiles");
+            .join("../../products/coordinator/examples")
+            .join(project)
+            .canonicalize()
+            .unwrap();
+        let definition = Definition::load(&source).unwrap();
         let server = MockServer::start().await;
-        let config: ExternalHttpConfig = serde_json::from_value(json!({
-            "baseUrl":server.uri(), "paths":["jobs/status"], "queryParameters":["id"],
-            "responseSchema":{"type":"object"}
-        }))
-        .unwrap();
-        let adapters = Arc::new(ExternalAdapter(
-            ExternalHttpConnection::new(&config, None).unwrap(),
-        ));
+        let mut runtime = RuntimeConfig::load(&source.join("runtime.yaml")).unwrap();
+        let ConnectionConfig::ExternalHttp(config) =
+            runtime.connections.get_mut(connection).unwrap()
+        else {
+            panic!("expected an external HTTP connection");
+        };
+        config.base_url = server.uri().parse().unwrap();
+        let adapters = Arc::new(HttpAdapters::new(&runtime).unwrap());
         let url = std::env::var("COORDINATOR_TEST_DATABASE_URL")
             .expect("disposable PostgreSQL is required");
         let namespace = format!("coordinator_{}", Uuid::new_v4().simple());
         let store = Arc::new(Store::connect(&url, &namespace).await.unwrap());
         store.migrate().await.unwrap();
         Self {
-            _project: project,
             definition,
             server,
             url,
@@ -169,9 +137,51 @@ impl Harness {
             .await
             .unwrap();
         assert_eq!(inspection.run.step, "await-terminal");
+        assert_eq!(
+            inspection.run.state, "running",
+            "{:?}",
+            inspection.run.failure_code
+        );
         assert_eq!(inspection.waits.len(), 1);
         assert_eq!(inspection.waits[0].observations, 1);
+        assert_eq!(self.server.received_requests().await.unwrap().len(), 1);
         run
+    }
+}
+
+#[tokio::test]
+async fn a_saved_opening_read_is_interpreted_before_any_later_reply() {
+    for id in [JOB, "unrelated-job"] {
+        let h = Harness::new().await;
+        h.reply(ResponseTemplate::new(200).set_body_json(json!({"jobId":id, "state":"succeeded"})))
+            .await;
+        let run = h.start().await;
+        assert!(h.worker().tick().await.unwrap());
+        assert_eq!(h.server.received_requests().await.unwrap().len(), 1);
+        assert_eq!(h.store.status(run).await.unwrap().step, "await-terminal");
+
+        // A later publication cannot repair a wrong identity or change a settled result.
+        h.state("failed").await;
+        let restarted = Arc::new(Store::connect(&h.url, &h.namespace).await.unwrap());
+        h.drain(&Worker::new(restarted.clone(), h.adapters.clone()))
+            .await;
+        assert!(h.server.received_requests().await.unwrap().is_empty());
+        let inspected = restarted
+            .inspect(run, h.adapters.binding_digest())
+            .await
+            .unwrap();
+        if id == JOB {
+            assert_eq!(inspected.run.state, "finished");
+            assert_eq!(
+                inspected.run.output,
+                Some(json!({"state":"complete","result":{"jobId":JOB}}))
+            );
+            assert!(inspected.waits.is_empty());
+        } else {
+            assert_eq!(inspected.run.state, "attention");
+            assert_eq!(inspected.waits[0].observations, 1);
+            assert!(inspected.run.output.is_none());
+        }
     }
 }
 
@@ -346,14 +356,252 @@ async fn outage_honors_retry_after_and_observation_budget_survives_retry() {
 }
 
 #[tokio::test]
+async fn a_pending_read_crossing_the_cutoff_schedules_the_final_read_at_its_reserved_floor() {
+    struct CrossingRead(Arc<Harness>);
+
+    #[async_trait]
+    impl AdapterSet for CrossingRead {
+        fn binding_digest(&self) -> &str {
+            self.0.adapters.binding_digest()
+        }
+
+        fn observation_interval(&self, _: &str, _: &CompletionDefinition) -> u32 {
+            180
+        }
+
+        fn minimum_observation_interval(&self, _: &str, _: &CompletionDefinition) -> u32 {
+            90
+        }
+
+        async fn call(&self, request: &CallRequest) -> CallOutcome {
+            // Move the cutoff inside the reserved read, before the reply arrives.
+            self.0
+                .sql(
+                    "UPDATE {schema}.completion_waits SET timeout_at=transaction_timestamp(),
+                     started_at=transaction_timestamp()-interval '600 seconds'
+                     WHERE read_at<transaction_timestamp() AND timeout_at>transaction_timestamp()
+                     AND not_before=read_at+interval '90 seconds'",
+                )
+                .await;
+            self.0.adapters.call(request).await
+        }
+    }
+
+    let mut h = Harness::new().await;
+    let mut snapshot: Value = serde_json::from_str(&h.definition.snapshot().unwrap()).unwrap();
+    snapshot["workflow"]["observationChecks"] = json!({"read":[]});
+    h.definition = Definition::from_snapshot(&snapshot.to_string()).unwrap();
+    let h = Arc::new(h);
+    let run = h.begin_wait().await;
+    h.advance().await;
+    let worker = Worker::new(h.store.clone(), Arc::new(CrossingRead(h.clone())));
+    assert!(worker.tick().await.unwrap());
+    let inspection = h
+        .store
+        .inspect(run, h.adapters.binding_digest())
+        .await
+        .unwrap();
+    let wait = &inspection.waits[0];
+    assert_eq!(wait.observations, 2);
+    assert_eq!(wait.minimum_interval_seconds, 90);
+    assert!(wait.timeout_at < wait.not_before);
+    assert_eq!(wait.next_observation_at, Some(wait.not_before));
+    assert!(!worker.tick().await.unwrap());
+
+    h.state("succeeded").await;
+    h.advance().await;
+    h.drain(&h.worker()).await;
+    assert_eq!(
+        h.store.status(run).await.unwrap().outcome.as_deref(),
+        Some("job-result")
+    );
+    assert_eq!(h.server.received_requests().await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn final_observation_waits_for_the_floor_and_a_failed_read_proves_nothing() {
+    for (state, outcome) in [("succeeded", "job-result"), ("running", "job-wait-expired")] {
+        let mut h = Harness::new().await;
+        // An unpinned report requires a final read and uses the job's own
+        // correlation check. Only a pinned report has private selectors.
+        let mut snapshot: Value = serde_json::from_str(&h.definition.snapshot().unwrap()).unwrap();
+        snapshot["workflow"]["observationChecks"] = json!({"read":[]});
+        h.definition = Definition::from_snapshot(&snapshot.to_string()).unwrap();
+        let run = h.begin_wait().await;
+        h.sql("UPDATE {schema}.completion_waits SET timeout_at=clock_timestamp()-interval '1 second',started_at=clock_timestamp()-interval '601 seconds'; UPDATE {schema}.jobs SET next_attempt_at=clock_timestamp() WHERE state='pending'").await;
+        h.reply(ResponseTemplate::new(503).insert_header("retry-after", "60"))
+            .await;
+        h.drain(&h.worker()).await;
+        assert!(h.server.received_requests().await.unwrap().is_empty());
+        h.advance().await;
+        h.drain(&h.worker()).await;
+        let before = h
+            .store
+            .inspect(run, h.adapters.binding_digest())
+            .await
+            .unwrap();
+        assert_eq!(before.run.state, "running");
+        assert_eq!(before.waits[0].observations, 2);
+        let wait = &before.waits[0];
+        assert_eq!(wait.next_observation_at, Some(wait.not_before));
+        // Compare the two durable instants, independent of test execution time.
+        h.sql(
+            "DO $$ BEGIN IF NOT EXISTS (
+            SELECT 1 FROM {schema}.completion_waits
+            WHERE not_before >= read_at + interval '60 seconds'
+        ) THEN RAISE EXCEPTION 'Retry-After was shortened'; END IF; END $$",
+        )
+        .await;
+        h.state(state).await;
+        h.advance().await;
+        let restarted = Arc::new(Store::connect(&h.url, &h.namespace).await.unwrap());
+        h.drain(&Worker::new(restarted.clone(), h.adapters.clone()))
+            .await;
+        assert_eq!(
+            restarted.status(run).await.unwrap().outcome.as_deref(),
+            Some(outcome)
+        );
+        assert_eq!(h.server.received_requests().await.unwrap().len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn an_unavailable_final_read_cannot_assign_a_pending_document_to_intake() {
+    let h = Harness::from_project("document-suggestions", "documents").await;
+    h.state("pending").await;
+    Mock::given(method("POST"))
+        .and(path("/jobs"))
+        .and(wiremock::matchers::body_json(json!({"jobId": JOB})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"jobId": JOB})))
+        .expect(1)
+        .mount(&h.server)
+        .await;
+    let run = h.start().await;
+    h.drain(&h.worker()).await;
+    let binding = h.adapters.binding_digest();
+    let opening = h.store.inspect(run, binding).await.unwrap();
+    assert_eq!(opening.run.step, "await-job");
+    assert_eq!(opening.waits[0].observations, 1);
+    assert_eq!(opening.waits[0].minimum_interval_seconds, 300);
+    h.server.verify().await;
+    h.sql(
+        "DO $$ BEGIN IF NOT EXISTS (
+        SELECT 1 FROM {schema}.completion_waits
+        WHERE timeout_at = started_at + interval '2 hours'
+    ) THEN RAISE EXCEPTION 'wrong document wait'; END IF; END $$;
+    UPDATE {schema}.completion_waits SET timeout_at=clock_timestamp()-interval '1 second',
+        started_at=clock_timestamp()-interval '7201 seconds'",
+    )
+    .await;
+
+    h.reply(ResponseTemplate::new(503).insert_header("retry-after", "60"))
+        .await;
+    h.advance().await;
+    h.drain(&h.worker()).await;
+    let unavailable = h.store.inspect(run, binding).await.unwrap();
+    assert_eq!(unavailable.waits[0].observations, 2);
+    assert_eq!(unavailable.run.state, "running");
+    assert!(unavailable.run.outcome.is_none());
+    assert!(unavailable.follow_up.is_none());
+    assert_eq!(h.server.received_requests().await.unwrap().len(), 1);
+
+    // Only a new answer for this job can establish that it is still pending.
+    h.state("pending").await;
+    h.advance().await;
+    let restored = Arc::new(Store::connect(&h.url, &h.namespace).await.unwrap());
+    h.drain(&Worker::new(restored.clone(), h.adapters.clone()))
+        .await;
+    let pending = restored.inspect(run, binding).await.unwrap();
+    assert_eq!(pending.run.outcome.as_deref(), Some("outstanding"));
+    assert_eq!(pending.follow_up.unwrap().office, "intake");
+    assert_eq!(h.server.received_requests().await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_pending_opener_at_the_service_cutoff_does_not_need_an_impossible_extra_read() {
+    for (initial, outcome) in [("running", "job-wait-expired"), ("succeeded", "job-result")] {
+        let mut h = Harness::new().await;
+        let mut snapshot: Value = serde_json::from_str(&h.definition.snapshot().unwrap()).unwrap();
+        snapshot["workflow"]["observationChecks"] = json!({"read":[]});
+        snapshot["workflow"]["serviceDeadline"] = json!({"seconds":30,"next":"deadline"});
+        snapshot["workflow"]["steps"]["deadline"] =
+            snapshot["workflow"]["steps"]["stopped-waiting"].clone();
+        h.definition = Definition::from_snapshot(&snapshot.to_string()).unwrap();
+        h.state(initial).await;
+        let run = h.start().await;
+        h.sql("UPDATE {schema}.runs SET service_deadline_at=clock_timestamp()")
+            .await;
+        h.drain(&h.worker()).await;
+        let result = h.store.status(run).await.unwrap();
+        assert_eq!(
+            result.outcome.as_deref(),
+            Some(outcome),
+            "{initial} at the service cutoff"
+        );
+        assert_eq!(
+            result.step,
+            if initial == "running" {
+                "deadline"
+            } else {
+                "report-terminal"
+            }
+        );
+        assert_eq!(h.server.received_requests().await.unwrap().len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn losing_the_wait_lease_cannot_lose_an_accepted_terminal_reply() {
+    let h = Harness::new().await;
+    h.state("succeeded").await;
+    let run = h.start().await;
+    assert!(h.worker().tick().await.unwrap());
+    assert_eq!(h.store.status(run).await.unwrap().step, "await-terminal");
+    h.sql("UPDATE {schema}.jobs SET state='leased',attempt=1,next_attempt_at=NULL,attempt_started_at=clock_timestamp()-interval '60 seconds',lease_expires_at=clock_timestamp()-interval '1 second',lease_token=gen_random_uuid() WHERE state='pending' AND step='await-terminal'").await;
+    h.state("failed").await;
+    let worker = h.worker();
+    worker.tick().await.unwrap();
+    let held = h.store.status(run).await.unwrap();
+    assert_eq!(held.failure_code.as_deref(), Some("lease-lapsed"));
+    assert_eq!(held.state, "attention");
+    h.store
+        .retry_same(run, h.adapters.binding_digest())
+        .await
+        .unwrap();
+    h.drain(&worker).await;
+    assert_eq!(
+        h.store.status(run).await.unwrap().output,
+        Some(json!({"state":"complete","result":{"jobId":JOB}}))
+    );
+    assert!(h.server.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn an_ordinary_timeout_does_not_start_an_overdue_provider_read() {
+    let h = Harness::new().await;
+    let run = h.begin_wait().await;
+    h.sql("UPDATE {schema}.completion_waits SET started_at=clock_timestamp()-interval '601 seconds',timeout_at=clock_timestamp()-interval '1 second'").await;
+    h.advance().await;
+    h.state("succeeded").await;
+    h.drain(&h.worker()).await;
+    assert!(h.server.received_requests().await.unwrap().is_empty());
+    assert_eq!(
+        h.store.status(run).await.unwrap().outcome.as_deref(),
+        Some("job-wait-expired")
+    );
+}
+
+#[tokio::test]
 async fn timeout_cancellation_and_deadline_stop_polling_without_claiming_job_failure() {
-    for stop in ["timeout", "cancel", "deadline"] {
+    for stop in ["cancel", "deadline"] {
         let h = Harness::new().await;
         let run = h.begin_wait().await;
         h.state("succeeded").await;
         match stop {
-            "timeout" => h.sql("UPDATE {schema}.completion_waits SET timeout_at=clock_timestamp()-interval '1 second'; UPDATE {schema}.jobs SET next_attempt_at=clock_timestamp() WHERE state='pending'").await,
-            "deadline" => h.sql("UPDATE {schema}.runs SET deadline_at=clock_timestamp()-interval '1 second'").await,
+            "deadline" => {
+                h.sql("UPDATE {schema}.runs SET deadline_at=clock_timestamp()-interval '1 second'")
+                    .await
+            }
             _ => {
                 h.store
                     .cancel_owned(
@@ -386,10 +634,6 @@ async fn timeout_cancellation_and_deadline_stop_polling_without_claiming_job_fai
             .unwrap();
         assert!(status.waits.is_empty());
         match stop {
-            "timeout" => {
-                assert_eq!(status.run.state, "finished");
-                assert_eq!(status.run.outcome.as_deref(), Some("job-wait-expired"));
-            }
             "deadline" => assert_eq!(status.run.state, "expired"),
             _ => assert_eq!(status.run.state, "cancelled"),
         }
@@ -398,4 +642,58 @@ async fn timeout_cancellation_and_deadline_stop_polling_without_claiming_job_fai
             "stopping a wait is not a final job read"
         );
     }
+}
+
+// The connection admits a status without `state` and the operation does not.
+#[tokio::test]
+async fn an_opening_read_the_operation_cannot_accept_is_held_and_read_again() {
+    let h = Harness::from_project("document-suggestions", "documents").await;
+    h.reply(ResponseTemplate::new(200).set_body_json(json!({"jobId":JOB})))
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/jobs"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"jobId": JOB})))
+        .mount(&h.server)
+        .await;
+    let run = h.start().await;
+    h.drain(&h.worker()).await;
+    let binding = h.adapters.binding_digest();
+    let methods = || async {
+        h.server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .map(|request| request.method.to_string())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(methods().await, ["POST", "GET"]);
+
+    // The same answer again keeps the run held, and only the read is repeated.
+    for reads in [0, 1] {
+        if reads == 1 {
+            h.reply(ResponseTemplate::new(200).set_body_json(json!({"jobId":JOB})))
+                .await;
+            h.store.retry_same(run, binding).await.unwrap();
+            h.drain(&h.worker()).await;
+            assert_eq!(methods().await, ["GET"]);
+        }
+        let held = h.store.inspect(run, binding).await.unwrap().run;
+        assert_eq!(held.state, "attention");
+        assert_eq!(held.step, "read");
+        assert_eq!(
+            held.failure_code.as_deref(),
+            Some("completion-invalid-response")
+        );
+        assert!(held.outcome.is_none());
+    }
+
+    h.state("pending").await;
+    h.store.retry_same(run, binding).await.unwrap();
+    h.drain(&h.worker()).await;
+    assert_eq!(methods().await, ["GET"]);
+    let waiting = h.store.inspect(run, binding).await.unwrap();
+    assert_eq!(waiting.run.step, "await-job");
+    assert_eq!(waiting.run.state, "running");
+    assert_eq!(waiting.waits[0].observations, 1);
 }

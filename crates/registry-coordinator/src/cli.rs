@@ -26,10 +26,14 @@ pub const CTL_REPORT_API_VERSION: &str =
     "id.registrystack.org/formats/coordinator/ctl-report/v1alpha1";
 pub const CTL_REPORT_KIND: &str = "CoordinatorCtlReport";
 const RETAIN_PREVIEW_NOTICE: &str = "Preview only. Nothing was erased. Pass --apply to erase.";
-const RETAIN_PREVIEW_UNSUPPORTED_MESSAGE: &str =
-    "the Coordinator service refused the retention preview request";
-const RETAIN_PREVIEW_UNSUPPORTED_ADVICE: &str =
-    "This Coordinator does not support a retention preview. Nothing was erased. Upgrade the server, or pass --apply to erase.";
+const RETAIN_SERVICE_ADVICE: &str =
+    "Check that --url names a matching Coordinator service and run coordinatorctl doctor before repeating the command.";
+const RECONCILE_REMINDER_REFUSED_ADVICE: &str =
+    "Run coordinatorctl inspect. Use the --step and --visit of a reminder still listed as unknown.";
+const RECONCILE_REMINDER_UNCONFIRMED_ADVICE: &str =
+    "This lookup could not confirm that Messaging accepted the reminder. Run coordinatorctl inspect for the run again. Do not send another reminder.";
+const RECONCILE_REMINDER_UNAVAILABLE_ADVICE: &str =
+    "This lookup could not confirm receipt. Check that Messaging is available, then run coordinatorctl inspect for the run again.";
 #[derive(Parser)]
 #[command(
     name = "coordinatorctl",
@@ -119,7 +123,10 @@ enum ExplainTopic {
     /// List the helpers a pure Transform may call, with the interpreter ABI and limits.
     Transforms,
 }
+mod author_output;
 mod identity_facts;
+mod project_command;
+use project_command::ProjectCommand;
 
 #[derive(Subcommand)]
 enum GenerateTopic {
@@ -162,6 +169,50 @@ enum Command {
         /// Project id written into workflow.yaml; defaults to the directory name.
         id: Option<String>,
     },
+    /// Describe installed event starts and the inputs available along one proposed route offline.
+    #[command(group = clap::ArgGroup::new("shown").args(author_output::STEPS))]
+    Author {
+        /// Project directory. No workflow or diagram is required.
+        #[arg(value_name = "PROJECT")]
+        project: PathBuf,
+        /// A locally installed event, for example district.submitted.
+        #[arg(long, value_name = "ALIAS.START")]
+        start: Option<String>,
+        /// Follow an activity result in order. Repeat to inspect a later point on this route.
+        #[arg(long, requires = "start", value_name = "ALIAS.OFFER=EXIT")]
+        after: Vec<String>,
+        /// Inspect an unfinished procedure, starting empty if no draft exists.
+        #[arg(long,conflicts_with_all=["start","plan"])]
+        draft: bool,
+        /// Preview the native draft files for choices.json. Add --output to write them.
+        #[arg(long, conflicts_with = "start")]
+        plan: bool,
+        /// Try a saved draft with a synthetic fixture.yaml. No live calls or writes.
+        #[arg(long, conflicts_with_all = ["start", "draft", "plan"])]
+        rehearse: bool,
+        /// Try synthetic fields and predictions in example.json against a saved draft.
+        #[arg(long, conflicts_with_all = ["start", "draft", "plan", "rehearse"])]
+        example: bool,
+        /// Preview checked source after examples.json covers every ending and finding combination.
+        #[arg(long, conflicts_with_all = ["start", "draft", "plan", "rehearse", "example"])]
+        promote: bool,
+        /// Preview a portable activity from the checked placements selected in export.json.
+        #[arg(long, conflicts_with_all = ["start", "draft", "plan", "rehearse", "example", "promote"])]
+        export_activity: bool,
+        /// Preview a local copy of the installed activity selected in place.json.
+        #[arg(long, conflicts_with_all = ["start", "draft", "plan", "rehearse", "example", "promote", "export_activity"])]
+        place_activity: bool,
+        /// Refuse warnings in the installed contracts and any rehearsal.
+        #[arg(long)]
+        deny_warnings: bool,
+        #[command(flatten)]
+        output: author_output::AuthorOutput,
+    },
+    /// Maintain a guided project whose service releases are pinned by digest.
+    Project {
+        #[command(subcommand)]
+        command: ProjectCommand,
+    },
     /// Generate an artifact from the runtime configuration.
     Generate {
         #[command(subcommand)]
@@ -177,6 +228,10 @@ enum Command {
         #[arg(long, requires = "project")]
         /// Include reviewed call semantics, recovery and execution bounds.
         explain: bool,
+        #[arg(long, value_name = "SHA256_DIGEST")]
+        /// Require the approved workflow binding digest from a paired JSON check with --explain.
+        /// Requires PROJECT and --runtime-config. Live recipients and grants stay unverified.
+        expected_binding_digest: Option<String>,
         #[arg(long)]
         /// Refuse warnings, including checks deferred until environment values are supplied.
         /// Development posture listings do not count.
@@ -301,13 +356,19 @@ enum Command {
         #[arg(long)]
         /// True returns attention or failed runs; false excludes both.
         attention: Option<bool>,
+        #[arg(long, value_parser = workflow_name)]
+        /// Return only runs with an open handover for this office, including closed runs. Requires workflow inspection access.
+        office: Option<String>,
+        #[arg(long)]
+        /// Find runs with an unconfirmed reminder submission, including closed runs. Requires workflow inspection access.
+        unknown_reminders: bool,
         #[arg(long)]
         /// Return only runs waiting on this Base Registry Engine (BReg) Proposal.
         proposal: Option<Uuid>,
         #[arg(long, value_enum)]
         /// Return only runs whose Proposal wait last read this turn.
         turn: Option<ListTurn>,
-        #[arg(long, value_parser = list_outcome)]
+        #[arg(long, value_parser = workflow_name)]
         /// Return only runs that finished with this workflow outcome, matched exactly.
         outcome: Option<String>,
         #[command(flatten)]
@@ -360,6 +421,73 @@ enum Command {
         #[arg(long)]
         /// External change or incident identifier, such as INC-1482; required with --reason-code other.
         operator_reference: Option<OperatorReference>,
+        #[command(flatten)]
+        service: Service,
+    },
+    /// Check one unconfirmed reminder against its original Messaging receipt without sending it again.
+    ReconcileReminder {
+        #[arg(long)]
+        /// Durable run UUID returned by admission.
+        run: Uuid,
+        #[arg(long, value_parser = workflow_name)]
+        /// Name of the waiting step whose reminder is unconfirmed, as inspect lists it under reminders.
+        step: String,
+        #[arg(long, value_parser = clap::value_parser!(u32).range(1..=256))]
+        /// One-based visit of that reminder, from 1 through 256, as inspect lists it under reminders.
+        visit: u32,
+        #[arg(long, value_enum)]
+        /// Closed operator reason code recorded in the audit journal in clear.
+        reason_code: CoordinatorReasonCode,
+        #[arg(long)]
+        /// External change or incident identifier, such as INC-1482; required with --reason-code other.
+        operator_reference: Option<OperatorReference>,
+        #[command(flatten)]
+        service: Service,
+    },
+    /// Record the reference of the office's completed work on an open handover, as a recovery operator. It never changes the register, decides the case or restarts the run.
+    ResolveFollowUp {
+        #[arg(long)]
+        /// Durable run UUID of the finished or expired run that holds the handover.
+        run: Uuid,
+        #[arg(long)]
+        /// Non-personal ticket identifier of the office's work, such as TKT-1482. Recorded in the audit journal in clear with the reason code settled-out-of-band.
+        operator_reference: OperatorReference,
+        #[command(flatten)]
+        service: Service,
+    },
+    /// Close a source-confirmed handover only if the service that issued its receipt now confirms the work, as a recovery operator. It sends one read, takes no reference and never repeats the issuing call.
+    ConfirmFollowUp {
+        #[arg(long)]
+        /// Durable run UUID of the finished or expired run that holds the handover.
+        run: Uuid,
+        #[arg(long, value_enum)]
+        /// Closed operator reason code recorded in the audit journal in clear. The code other is refused because this command takes no reference.
+        reason_code: CoordinatorReasonCode,
+        #[command(flatten)]
+        service: Service,
+    },
+    /// Authorize one linked run to act on the original Casework decision, as the officer the late decision policy names. The report carries the linked run, not --run.
+    AcceptLateDecision {
+        #[arg(long)]
+        /// Durable run UUID of the original run whose review timed out.
+        run: Uuid,
+        #[arg(long)]
+        /// Non-personal identifier of the office's disposition ticket, such as DISP-1482. Recorded in the audit journal in clear with the reason code other.
+        operator_reference: OperatorReference,
+        #[command(flatten)]
+        service: Service,
+    },
+    /// Record the office's outcome and its notice to the applicant on the original run, as the officer the late decision policy names. Coordinator cannot verify either reference.
+    ResolveLateDecision {
+        #[arg(long)]
+        /// Durable run UUID of the original run, not of its linked run.
+        run: Uuid,
+        #[arg(long)]
+        /// Non-personal identifier of the office's disposition ticket, such as DISP-1482.
+        outcome_reference: OperatorReference,
+        #[arg(long)]
+        /// Non-personal identifier of the notice to the applicant, such as NOTE-1482. It must differ from --outcome-reference.
+        notice_reference: OperatorReference,
         #[command(flatten)]
         service: Service,
     },
@@ -458,6 +586,10 @@ impl Command {
             Self::RstackDev(_) => "rstack-dev",
             Self::Serve { .. } => "serve",
             Self::Init { .. } => "init",
+            Self::Author { .. } => "author",
+            Self::Project {
+                command: ProjectCommand::Lock { .. },
+            } => "project lock",
             Self::Check { .. } => "check",
             Self::Generate { .. } => "generate identity-facts",
             Self::Explain { .. } => "explain",
@@ -477,6 +609,11 @@ impl Command {
             Self::RetrySame { .. } => "retry-same",
             Self::Cancel { .. } => "cancel",
             Self::Reconcile { .. } => "reconcile",
+            Self::ReconcileReminder { .. } => "reconcile-reminder",
+            Self::ResolveFollowUp { .. } => "resolve-follow-up",
+            Self::ConfirmFollowUp { .. } => "confirm-follow-up",
+            Self::AcceptLateDecision { .. } => "accept-late-decision",
+            Self::ResolveLateDecision { .. } => "resolve-late-decision",
             Self::CheckNow { .. } => "check-now",
             Self::Doctor { .. } => "doctor",
             Self::RestoreHold { .. } => "restore-hold",
@@ -491,7 +628,7 @@ impl Command {
 fn check(
     project: Option<&Path>,
     runtime: Option<&Path>,
-    explain: bool,
+    cli: &Cli,
     deny_warnings: bool,
     environment: bool,
     declared: DeclaredPosture,
@@ -506,8 +643,31 @@ fn check(
         .suggest("Supply PROJECT, --runtime-config FILE, or both.")
         .with_exit(2));
     }
+    let expected = match &cli.command {
+        Command::Check {
+            expected_binding_digest,
+            ..
+        } => expected_binding_digest.as_deref(),
+        _ => None,
+    };
+    if expected.is_some_and(|digest| {
+        project.is_none() || runtime.is_none() || !registry_platform_config::is_sha256_label(digest)
+    }) {
+        return Err(CoordinatorError::new(
+            "coordinator.command.usage",
+            "--expected-binding-digest needs a project, a runtime file and a valid digest",
+        )
+        .suggest("Supply PROJECT, --runtime-config FILE and the approved target.bindingDigest (sha256: followed by 64 lowercase hex digits).")
+        .with_exit(2));
+    }
+    let explain_check = matches!(cli.command, Command::Check { explain: true, .. });
+    let explain_json = explain_check && matches!(cli.format, Format::Json);
+    let mut binding_digest = None;
     let mut report = Report::default();
     let mut exit_code = 1;
+    let read = project
+        .map(|path| crate::project_read::ProjectRead::start(path, false))
+        .transpose()?;
     let loaded = project.and_then(|path| match Definition::load_for_check(path) {
         Ok(loaded) => {
             report.extend(loaded.1.warnings());
@@ -520,18 +680,21 @@ fn check(
         }
     });
     if let Some(path) = runtime {
-        let (findings, runtime_exit, settings) = crate::project_check::check_runtime(
+        let checked = crate::project_check::check_runtime(
             path,
             loaded.as_ref().map(|(definition, _)| definition),
             environment,
             declared,
+            explain_json || expected.is_some(),
         );
-        *explicit_settings = settings;
-        report.extend(findings);
-        exit_code = exit_code.max(runtime_exit);
+        binding_digest = checked.binding_digest;
+        *explicit_settings = checked.settings;
+        report.extend(checked.findings);
+        exit_code = exit_code.max(checked.exit_code);
     }
+    let mut details = crate::project_check::ProjectDetails::default();
     if let Some(path) = project {
-        let (findings, project_exit) = crate::project_check::check_directory(
+        let (findings, project_exit, checked) = crate::project_check::check_directory(
             path,
             loaded
                 .as_ref()
@@ -540,22 +703,68 @@ fn check(
             environment,
             declared,
         );
+        details = checked;
         report.extend(findings);
         exit_code = exit_code.max(project_exit);
         registry_platform_config::apply_check_acceptances(path, &mut report);
+    }
+    if let (Some(read), Some((_, document))) = (read, loaded.as_ref()) {
+        if document.root().pointer("/authoring").is_some() {
+            read.finish()?;
+        }
+    }
+    if let Some(approved) = expected.filter(|_| !report.has_errors()) {
+        use registry_platform_yaml::Diagnostic;
+        match binding_digest.as_deref() {
+            None => report.push(Diagnostic::error(
+                "coordinator.target.unresolved",
+                "",
+                "deferred runtime settings prevent comparison with the approved bindings",
+                "Supply the runtime values and repeat the paired check with --environment.",
+            )),
+            Some(actual) if actual != approved => report.push(Diagnostic::error(
+                "coordinator.target.binding-mismatch",
+                "",
+                "the configured workflow bindings differ from the approved digest",
+                "Check the selected runtime file. Review its paired --format json check --explain report before approving any changes.",
+            )),
+            Some(_) => {}
+        }
     }
     if report.has_errors()
         || (deny_warnings && registry_platform_config::has_denied_warnings(report.diagnostics()))
     {
         return Err(CoordinatorError::from_report(report).with_exit(exit_code));
     }
-    let mut result = match loaded.map(|(definition, _)| definition) {
-        Some(definition) if explain => definition.explain()?,
-        Some(definition) => {
+    let mut result = match loaded {
+        Some((definition, workflow_doc))
+            if explain_check || matches!(cli.command, Command::Explain { .. }) =>
+        {
+            let mut explained = definition.explain()?;
+            details.attach_explain_offices(&mut explained, &workflow_doc);
+            explained
+        }
+        Some((definition, _)) => {
             json!({"workflow":definition.workflow.id,"workflowVersion":definition.workflow.version,"workflowRevision":definition.digest,"steps":definition.workflow.steps.len()})
         }
         None => json!({}),
     };
+    if explain_json {
+        if runtime.is_some() {
+            result["target"] = json!({
+                "state": if binding_digest.is_some() { "configured" } else { "unresolved" },
+                "posture": declared.posture.as_str(),
+                "recipient": "unverified",
+                "grants": "unverified",
+            });
+            if let Some(digest) = binding_digest {
+                result["target"]["bindingDigest"] = json!(digest);
+            }
+        }
+        if let Some(summary) = crate::project_check::procedure_cases(details.cases) {
+            result["procedureCases"] = summary;
+        }
+    }
     result["diagnostics"] = report.to_json_value();
     result["status"] = if report
         .diagnostics()
@@ -571,6 +780,7 @@ fn check(
 /// Run every fixture case offline. Each case reports `passed` or `failed`,
 /// and the findings are those `check` reports for the same fixtures.
 fn test(project: &Path, fixtures: Option<&Path>) -> Result<Value> {
+    let read = crate::project_read::ProjectRead::start(project, false)?;
     let (definition, workflow) = Definition::load_project(project)?;
     let loaded = match fixtures {
         Some(path) => scenarios::load_fixtures(path)?,
@@ -582,6 +792,10 @@ fn test(project: &Path, fixtures: Option<&Path>) -> Result<Value> {
             scenarios::load_fixtures_directory(&path)?
         }
     };
+    if workflow.root().pointer("/authoring").is_some() {
+        crate::authoring::planner::installation_check::verify_companions(project)?;
+        read.finish()?;
+    }
     let (cases, diagnostics) = scenarios::run_fixtures(&definition, &workflow, &loaded);
     let failed = cases
         .iter()
@@ -899,31 +1113,91 @@ async fn remote(
     Ok(value)
 }
 
+/// One POST, sent once, whose refusal takes the command's own advice.
+async fn post_once(
+    command: &Command,
+    service: &Service,
+    path: &str,
+    body: Value,
+    peer_policy: PeerPolicy,
+) -> Result<Value> {
+    let (status, value) = remote_http(
+        service,
+        reqwest::Method::POST,
+        path,
+        Some(body),
+        None,
+        peer_policy,
+    )
+    .await?;
+    if status.is_success() {
+        return Ok(value);
+    }
+    let refusal = remote_refusal(status, &value);
+    let problem = value["code"].as_str().and_then(ProblemCode::from_code);
+    let advice = problem.and_then(|problem| duty_advice(command, problem));
+    Err(match advice {
+        Some(advice) => refusal.suggest(advice),
+        None => refusal,
+    })
+}
+
+/// A handover is closed only when inspection of the selected run shows it
+/// resolved with no notice still due.
+fn resolved(run: &Uuid, expected: &str, value: Value) -> Result<Value> {
+    let follow_up = &value["followUp"];
+    if value["run"]["runId"] == run.to_string()
+        && follow_up["resolution"] == expected
+        && follow_up["resolvedAt"]
+            .as_str()
+            .is_some_and(|time| chrono::DateTime::parse_from_rfc3339(time).is_ok())
+        && follow_up
+            .get("noticeRequired")
+            .is_none_or(|due| due == false)
+    {
+        return Ok(value);
+    }
+    Err(CoordinatorError::new(
+        "resolution-unconfirmed",
+        "the service answered without showing this handover as resolved",
+    )
+    .suggest("Do not treat the handover as closed. Run coordinatorctl inspect for the run and read followUp."))
+}
+
+fn service_refusal(
+    status: reqwest::StatusCode,
+    value: &Value,
+    detail: String,
+    fallback: &'static str,
+) -> CoordinatorError {
+    let problem = value["code"].as_str().and_then(ProblemCode::from_code);
+    let message = with_reference(detail, problem, value["traceId"].as_str());
+    let error = if status.is_server_error() {
+        CoordinatorError::new("service-unavailable", message)
+    } else {
+        CoordinatorError::new("service-refused", message)
+    };
+    error.suggest(problem.and_then(refusal_advice).unwrap_or(fallback))
+}
+
 fn remote_refusal(status: reqwest::StatusCode, value: &Value) -> CoordinatorError {
-    let (code, message, action) = if status.is_server_error() {
+    let (message, action) = if status.is_server_error() {
         (
-            "service-unavailable",
             "the service could not complete the operation",
             "restore service availability and inspect the original run before attempting same-command recovery",
         )
     } else {
         (
-            "service-refused",
             "the authenticated service refused the operation",
             "inspect caller policy and current run status before repeating the operation",
         )
     };
-    let problem = value["code"].as_str().and_then(ProblemCode::from_code);
     let detail = value["detail"]
         .as_str()
         .map(escape_controls)
         .filter(|text| text.len() <= 256)
         .unwrap_or_else(|| message.to_owned());
-    CoordinatorError::new(
-        code,
-        with_reference(detail, problem, value["traceId"].as_str()),
-    )
-    .suggest(problem.and_then(refusal_advice).unwrap_or(action))
+    service_refusal(status, value, detail, action)
 }
 
 async fn retain(
@@ -948,24 +1222,20 @@ async fn retain(
     )
     .await?;
     if !status.is_success() {
-        if !apply
-            && status == reqwest::StatusCode::BAD_REQUEST
-            && value["code"].as_str().and_then(ProblemCode::from_code)
-                == Some(ProblemCode::RequestInvalid)
-        {
-            return Err(CoordinatorError::new(
-                "service-refused",
-                with_reference(
-                    RETAIN_PREVIEW_UNSUPPORTED_MESSAGE.to_owned(),
-                    Some(ProblemCode::RequestInvalid),
-                    value["traceId"].as_str(),
-                ),
-            )
-            .suggest(RETAIN_PREVIEW_UNSUPPORTED_ADVICE));
-        }
-        return Err(remote_refusal(status, &value));
+        return Err(retain_refusal(status, &value, apply));
     }
     validate_retain_response(value, apply)
+}
+
+/// A retention refusal shows only fixed text, the problem code and the trace.
+fn retain_refusal(status: reqwest::StatusCode, value: &Value, apply: bool) -> CoordinatorError {
+    let message = match (status.is_server_error(), apply) {
+        (true, true) => "the service could not complete the retention request",
+        (true, false) => "the service could not complete the retention preview",
+        (false, true) => "the service refused the retention request",
+        (false, false) => "the service refused the retention preview",
+    };
+    service_refusal(status, value, message.to_owned(), RETAIN_SERVICE_ADVICE)
 }
 
 fn validate_retain_response(value: Value, apply: bool) -> Result<Value> {
@@ -992,9 +1262,7 @@ fn malformed_retain_response(apply: bool) -> CoordinatorError {
     } else {
         "the service returned an unexpected retention preview response; retention outcome could not be confirmed"
     };
-    CoordinatorError::new("service-unavailable", message).suggest(
-        "Check that --url names a matching Coordinator service and run coordinatorctl doctor before repeating the command.",
-    )
+    CoordinatorError::new("service-unavailable", message).suggest(RETAIN_SERVICE_ADVICE)
 }
 /// Name the problem code and trace identifier a refusal carries, so an
 /// operator can look the code up and find the request in the service's logs.
@@ -1048,7 +1316,8 @@ fn refusal_advice(problem: ProblemCode) -> Option<&'static str> {
         ProblemCode::RestoreLeaseIncompatible => "Held work no longer matches its protected definition or prepared command; restore the run snapshots and prepared commands exactly as backed up, with the state keys and Coordinator version that wrote them, then run complete-execution-recovery again while execution hold remains.",
         ProblemCode::RestoreReviewRequired => "Pass --execution-history-complete and --prior-deployment-fenced only once both are established and recorded.",
         ProblemCode::RetryRefused => "Inspect the run: retry-same applies only to held work before its original deadline; cancel the run when no further execution is appropriate.",
-        ProblemCode::RunDefinitionIncompatible => "This service's Coordinator version cannot interpret the run's pinned definition, so it holds the run and refuses to retry, reconcile or cancel it; only a Coordinator release that accepts that definition can.",
+        ProblemCode::RunCancelRefused => "Inspect the run. Keep it waiting, or withdraw the open request in the service that holds it so the run can read the result.",
+        ProblemCode::RunDefinitionIncompatible => crate::definition::HELD_RUN_ADVICE,
         ProblemCode::ReceiptExpired => "Consult the receiving product's own records for the original command rather than inferring it was not sent, and cancel the run when no further execution is appropriate.",
         ProblemCode::EventInvalid => "Correct the producer event contract or the reviewed trigger's event schema and input mapping before retrying delivery.",
         ProblemCode::EventTooLarge => "Project fewer or smaller fields into the producer's event so it fits the 131072-byte event value profile, then redeliver it.",
@@ -1081,6 +1350,36 @@ fn refusal_advice(problem: ProblemCode) -> Option<&'static str> {
         | ProblemCode::RuntimeFailure => return None,
     })
 }
+/// Advice for a refusal whose shared text describes another command's duty.
+/// A reminder or handover is never cancelled, retried or sent again, and a
+/// recovery operator and a late decision officer never act for each other.
+fn duty_advice(command: &Command, problem: ProblemCode) -> Option<&'static str> {
+    use Command as C;
+    use ProblemCode as P;
+    const OFFICER: &str = "Use the office profile named in lateDecisionPolicies. It needs inspection access and must be separate from recoveryProfiles.";
+    const SERVING: &str =
+        "This instance runs in recovery-only mode. Send this command to the serving deployment.";
+    const REFERENCE: &str =
+        "Pass a non-personal ticket ID such as TKT-1482 in --operator-reference.";
+    Some(match (command, problem) {
+        (C::ReconcileReminder { .. }, P::ReconcileRefused) => RECONCILE_REMINDER_REFUSED_ADVICE,
+        (C::ReconcileReminder { .. }, P::MutationUncertain) => RECONCILE_REMINDER_UNCONFIRMED_ADVICE,
+        (C::ReconcileReminder { .. }, P::ServiceUnavailable) => RECONCILE_REMINDER_UNAVAILABLE_ADVICE,
+        (C::ReconcileReminder { .. }, P::ReconcileRaced) => "The run changed during this lookup. Run coordinatorctl inspect for the run again to read the reminder's current state.",
+        (C::ResolveFollowUp { .. }, P::ReconcileRefused) => "Run coordinatorctl inspect and read followUp. Check for recorded-reference and resolve any uncertain effects first.",
+        (C::ResolveFollowUp { .. }, P::OperationNotAuthorized) => "Use an operator listed in the workflow's recoveryProfiles.",
+        (C::ConfirmFollowUp { .. }, P::ReconcileRefused) => "Keep the handover open. Run coordinatorctl inspect, then check the work with the owning service and the responsible office.",
+        (C::ConfirmFollowUp { .. }, P::ServiceUnavailable) => "The handover stays open. Check that the issuing service is available, then run this command again.",
+        (C::ConfirmFollowUp { .. }, P::OperationNotAuthorized) => "Use an operator listed in the workflow's recoveryProfiles.",
+        (C::AcceptLateDecision { .. }, P::ReconcileRefused) => "Run coordinatorctl inspect and read followUp. Check the Casework decision, office policy and current application.",
+        (C::ResolveLateDecision { .. }, P::ReconcileRefused) => "Run coordinatorctl inspect and check followUp.continuation. Keep the handover open while any register action is unconfirmed.",
+        (C::ResolveLateDecision { .. }, P::RequestInvalid | P::RequestReasonInvalid) => "Use distinct non-personal ticket IDs for --outcome-reference and --notice-reference.",
+        (C::AcceptLateDecision { .. } | C::ResolveLateDecision { .. }, P::OperationNotAuthorized) => OFFICER,
+        (C::AcceptLateDecision { .. } | C::ResolveLateDecision { .. }, P::AdmissionRecoveryOnly) => SERVING,
+        (C::ResolveFollowUp { .. } | C::AcceptLateDecision { .. }, P::RequestReasonInvalid) => REFERENCE,
+        _ => return None,
+    })
+}
 async fn execute(
     cli: &Cli,
     declared: DeclaredPosture,
@@ -1099,6 +1398,58 @@ async fn execute(
         Command::Provision(_) => {
             unreachable!("provision writes its own report before report dispatch")
         }
+        Command::Author {
+            project,
+            start,
+            after,
+            draft,
+            plan,
+            rehearse,
+            example,
+            promote,
+            export_activity,
+            place_activity,
+            deny_warnings,
+            output,
+        } => {
+            use crate::authoring::planner::{self, Mode};
+            if cli.runtime_config.is_some() {
+                return Err(CoordinatorError::new(
+                    "coordinator.command.usage",
+                    "Authoring uses local service contracts only.",
+                )
+                .suggest("Omit --runtime-config.")
+                .with_exit(2));
+            }
+            let mode = if *export_activity {
+                Mode::ExportActivity
+            } else if *place_activity {
+                Mode::PlaceActivity
+            } else if *promote {
+                Mode::Promote
+            } else if *example {
+                Mode::Example
+            } else if *rehearse {
+                Mode::Rehearse
+            } else if *plan {
+                Mode::Plan
+            } else if *draft {
+                Mode::Draft
+            } else {
+                Mode::Discover
+            };
+            let titled = matches!(cli.format, Format::Json);
+            let report = planner::describe(
+                project,
+                start.as_deref(),
+                after,
+                *deny_warnings,
+                mode,
+                titled,
+            )?;
+            output.save(project, report)
+        }
+        Command::Project { command } => command.run(),
         Command::Init { directory, id } => {
             let created = project::init(directory, id.as_deref())?;
             Ok(json!({"status":"initialized","project":directory,"created":created}))
@@ -1136,14 +1487,13 @@ async fn execute(
         }
         Command::Check {
             project,
-            explain,
             deny_warnings,
             environment,
             ..
         } => check(
             project.as_deref(),
             runtime_config(cli)?.as_deref(),
-            *explain,
+            cli,
             *deny_warnings,
             *environment,
             declared,
@@ -1156,7 +1506,7 @@ async fn execute(
         Command::Explain { project, .. } => check(
             project.as_deref(),
             runtime_config(cli)?.as_deref(),
-            true,
+            cli,
             false,
             false,
             declared,
@@ -1290,6 +1640,8 @@ async fn execute(
             cursor,
             state,
             attention,
+            office,
+            unknown_reminders,
             proposal,
             turn,
             outcome,
@@ -1307,6 +1659,13 @@ async fn execute(
             if let Some(attention) = attention {
                 query.push_str("&attention=");
                 query.push_str(if *attention { "true" } else { "false" });
+            }
+            if let Some(office) = office {
+                query.push_str("&office=");
+                query.push_str(office);
+            }
+            if *unknown_reminders {
+                query.push_str("&reminder=unknown");
             }
             if let Some(proposal) = proposal {
                 query.push_str(&format!("&proposal={proposal}"));
@@ -1372,6 +1731,123 @@ async fn execute(
                 peer,
             )
             .await
+        }
+        Command::ReconcileReminder {
+            run,
+            step,
+            visit,
+            reason_code,
+            operator_reference,
+            service,
+        } => {
+            let reason = CoordinatorReason {
+                reason_code: *reason_code,
+                operator_reference: operator_reference.clone(),
+            };
+            validate_reason(&reason, false)?;
+            let mut body = serde_json::to_value(&reason).map_err(|_| {
+                CoordinatorError::new("output-unavailable", "cannot encode operator reason")
+            })?;
+            body["step"] = json!(step);
+            body["visit"] = json!(visit);
+            let path = format!("/v1/runs/{run}/reconcile-reminder");
+            let value = post_once(&cli.command, service, &path, body, peer).await?;
+            // Success confirms the reminder only when inspection of this run
+            // shows that exact step and visit accepted.
+            let accepted = value["reminders"].as_array().is_some_and(|reminders| {
+                let mut matching = reminders.iter().filter(|reminder| {
+                    reminder["step"] == step.as_str() && reminder["visit"] == *visit
+                });
+                matching.next().is_some_and(|r| r["state"] == "accepted")
+                    && matching.next().is_none()
+            });
+            if value["run"]["runId"] != run.to_string() || !accepted {
+                return Err(CoordinatorError::new(
+                    "reminder-unconfirmed",
+                    "the service answered without showing this reminder as accepted",
+                )
+                .suggest("Do not treat the reminder as confirmed. Run coordinatorctl inspect for the run again to read its current state."));
+            }
+            Ok(value)
+        }
+        Command::ResolveFollowUp {
+            run,
+            operator_reference,
+            service,
+        } => {
+            let body = json!({
+                "reasonCode": CoordinatorReasonCode::SettledOutOfBand,
+                "operatorReference": operator_reference,
+            });
+            let path = format!("/v1/runs/{run}/resolve-follow-up");
+            resolved(
+                run,
+                "recorded-reference",
+                post_once(&cli.command, service, &path, body, peer).await?,
+            )
+        }
+        Command::ConfirmFollowUp {
+            run,
+            reason_code,
+            service,
+        } => {
+            let body = json!({"reasonCode": reason_code});
+            let path = format!("/v1/runs/{run}/confirm-follow-up");
+            resolved(
+                run,
+                "source-confirmation-required",
+                post_once(&cli.command, service, &path, body, peer).await?,
+            )
+        }
+        Command::AcceptLateDecision {
+            run,
+            operator_reference,
+            service,
+        } => {
+            let body = json!({
+                "reasonCode": CoordinatorReasonCode::Other,
+                "operatorReference": operator_reference,
+            });
+            let path = format!("/v1/runs/{run}/accept-late-decision");
+            let linked = post_once(&cli.command, service, &path, body, peer).await?;
+            // A continuation is a new run, so an answer that names none, or
+            // names the original, gives the office nothing to follow.
+            let child = linked["runId"]
+                .as_str()
+                .and_then(|id| Uuid::parse_str(id).ok());
+            if child.is_none_or(|id| id.is_nil() || id == *run) {
+                return Err(CoordinatorError::new(
+                    "continuation-unconfirmed",
+                    "the service answered without a linked run",
+                )
+                .suggest("Run coordinatorctl inspect for the original run and read followUp.continuation before acting further."));
+            }
+            Ok(linked)
+        }
+        Command::ResolveLateDecision {
+            run,
+            outcome_reference,
+            notice_reference,
+            service,
+        } => {
+            if outcome_reference.as_str() == notice_reference.as_str() {
+                return Err(CoordinatorError::new(
+                    "coordinator.command.usage",
+                    "--outcome-reference and --notice-reference must differ",
+                )
+                .suggest("Pass the office's disposition ticket and the applicant notice as two different references.")
+                .with_exit(2));
+            }
+            let body = json!({
+                "outcomeReference": outcome_reference,
+                "noticeReference": notice_reference,
+            });
+            let path = format!("/v1/runs/{run}/resolve-late-decision");
+            resolved(
+                run,
+                "source-confirmation-required",
+                post_once(&cli.command, service, &path, body, peer).await?,
+            )
         }
         Command::CheckNow { run, step, service } => {
             remote(
@@ -1505,12 +1981,9 @@ fn bounded_list_cursor(value: &str) -> std::result::Result<String, String> {
     }
     Ok(value.to_owned())
 }
-fn list_outcome(value: &str) -> std::result::Result<String, String> {
+fn workflow_name(value: &str) -> std::result::Result<String, String> {
     if !crate::definition::valid_name(value) {
-        return Err(
-            "outcome must be a workflow outcome name: 1 to 64 letters, digits, hyphens or underscores"
-                .into(),
-        );
+        return Err("use 1 to 64 letters, digits, hyphens or underscores".into());
     }
     Ok(value.to_owned())
 }
@@ -1796,7 +2269,10 @@ pub async fn run() -> std::process::ExitCode {
     match execute(&cli, declared, &mut explicit_settings).await {
         Ok(value) => {
             let value = match cli.command {
-                Command::Start { .. } | Command::Status { .. } | Command::Cancel { .. } => {
+                Command::Start { .. }
+                | Command::Status { .. }
+                | Command::Cancel { .. }
+                | Command::AcceptLateDecision { .. } => {
                     json!({"run": value})
                 }
                 _ => value,
@@ -1844,7 +2320,23 @@ pub async fn run() -> std::process::ExitCode {
         Err(e) => {
             let written = match cli.format {
                 Format::Human => {
-                    eprint!("{}", e.report().render_human());
+                    let mut report = e.report();
+                    if matches!(cli.command, Command::Author { example: true, .. }) {
+                        // The JSON report keeps its paths for the tools that
+                        // read them. A person needs the field in the file.
+                        for finding in report.diagnostics_mut() {
+                            let owned =
+                                |s: &registry_platform_yaml::Source| s.file == "example.json";
+                            if finding.source.as_ref().is_some_and(owned) {
+                                if let Some(path) =
+                                    crate::authoring::planner::owner_pointer(&finding.path)
+                                {
+                                    finding.path = path.to_owned();
+                                }
+                            }
+                        }
+                    }
+                    eprint!("{}", report.render_human());
                     print_explicit_settings(explicit_settings.as_deref().unwrap_or_default());
                     Ok(())
                 }
@@ -1952,6 +2444,76 @@ fn replace_with_service(mut command: std::process::Command, name: &str) -> std::
 /// the full report, and the OpenAPI document stays JSON in both formats.
 fn render_human(cli: &Cli, value: &Value) -> String {
     match &cli.command {
+        Command::Author { .. } => {
+            if value["capability"] == "procedure-activity/v1" {
+                return format!("Activity preview {} {}\nReview the files and synthetic examples with --format json before sharing. {}", text(&value["pin"]["id"]), text(&value["pin"]["version"]), author_output::changed(value));
+            }
+            if value["capability"] == "procedure-checked/v1" {
+                return format!("Checked procedure preview with {} examples.\nUse --format json to review the proposed files. {}", value["examples"], author_output::changed(value));
+            }
+            if let Some(case) = value.get("case") {
+                let mut out = format!(
+                    "Offline example {} {}.\nSimulated state {}.\n{}\n",
+                    text(&case["name"]),
+                    text(&case["status"]),
+                    text(&case["state"]),
+                    listed(&case["path"])
+                );
+                if let Some(outcome) = case["outcome"].as_str() {
+                    out.push_str(&format!("Outcome {outcome}.\n"));
+                }
+                if let Some(office) = case.get("followUp") {
+                    out.push_str(&format!("Follow-up office {}.\n", text(office)));
+                }
+                out.push_str("No live call, office work or package was created.\n");
+                return out;
+            }
+            if let Some(placements) = value["choices"]["placements"].as_array() {
+                let mut out = format!("Unfinished procedure, {} activities.\n", placements.len());
+                for p in placements {
+                    out.push_str(&format!(
+                        "  {} via {} → {} ({})\n",
+                        text(&p["from"]),
+                        text(&p["exit"]),
+                        text(&p["offer"]),
+                        text(&p["id"])
+                    ));
+                }
+                out.push_str("Use --format json for the proposed files and missing inputs. ");
+                out.push_str(&author_output::changed(value));
+                return out;
+            }
+            let mut out = String::from("Event starts\n");
+            for start in value["starts"].as_array().into_iter().flatten() {
+                out.push_str(&format!(
+                    "  {} ({}) supplies {}\n",
+                    text(&start["label"]),
+                    text(&start["id"]),
+                    text(&start["produces"])
+                ));
+            }
+            out.push_str("Activities\n");
+            for offer in value["activities"].as_array().into_iter().flatten() {
+                let missing = listed(&offer["missing"]);
+                let ambiguous = listed(&offer["ambiguous"]);
+                let state = match (missing.is_empty(), ambiguous.is_empty()) {
+                    (true, true) => "inputs available".to_string(),
+                    (false, true) => format!("requires {missing}"),
+                    (true, false) => format!("choose a source for {ambiguous}"),
+                    (false, false) => {
+                        format!("requires {missing}, choose a source for {ambiguous}")
+                    }
+                };
+                out.push_str(&format!(
+                    "  {} ({}) · {state}\n",
+                    text(&offer["label"]),
+                    text(&offer["id"])
+                ));
+            }
+            out.push_str("No live access checked. No files changed.\n");
+            out
+        }
+        Command::Project { .. } => project_command::render(value),
         Command::Init { .. } => {
             let project = text(&value["project"]);
             let mut out = format!("created: {project}\n");
@@ -2011,17 +2573,91 @@ fn render_human(cli: &Cli, value: &Value) -> String {
     }
 }
 
-/// One line per step in graph order, the triggers, then execution bounds.
-fn render_explain(value: &Value) -> String {
-    let listed = |values: &Value| {
-        values
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(text)
-            .collect::<Vec<_>>()
-            .join(", ")
+fn listed(values: &Value) -> String {
+    values
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(text)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Show an activity at its single entry, keeping every executable step visible.
+fn render_activity(out: &mut String, group: &Value) {
+    let Some(id) = group["id"].as_str() else {
+        return;
     };
+    if let Some(stage) = group["stage"].as_str() {
+        out.push_str(&format!("Stage: {stage}\n"));
+    }
+    let name = match group["label"].as_str() {
+        Some(label) => format!("{label} ({id}, {})", text(&group["kind"])),
+        None => format!("{id} ({})", text(&group["kind"])),
+    };
+    out.push_str(&format!(
+        "Activity: {name}\n  Steps: {}\n",
+        listed(&group["elements"])
+    ));
+    if let Some(office) = group["office"]["id"].as_str() {
+        let target = match group["office"]["label"].as_str() {
+            Some(label) => format!("{label} ({office})"),
+            None => office.to_owned(),
+        };
+        out.push_str(&format!("  Office: {target}\n"));
+    }
+    if group["kind"] == "check-report" {
+        out.push_str("  Expiry requires a final pending observation.\n");
+    }
+    let pack = &group["pack"];
+    if let Some(id) = pack["id"].as_str() {
+        out.push_str(&format!(
+            "  Pack: {}/{id}@{} {}\n  Check the local interpretation against the release examples.\n",
+            text(&pack["publisher"]), text(&pack["version"]), text(&pack["digest"])
+        ));
+    }
+    if let Some(step) = group["subject"]["step"].as_str() {
+        out.push_str(&format!(
+            "  Subject: {} from {step}\n",
+            text(&group["subject"]["output"])
+        ));
+    }
+    for required in group["requires"].as_array().into_iter().flatten() {
+        out.push_str(&format!(
+            "  Requires: {} from {}\n",
+            text(&required["output"]),
+            text(&required["activity"])
+        ));
+    }
+    for (name, output) in group["outputs"].as_object().into_iter().flatten() {
+        out.push_str(&format!(
+            "  Output: {name} on {}\n",
+            text(&output["onExit"])
+        ));
+    }
+}
+
+fn render_responsibility(out: &mut String, procedure: &Value) {
+    for (key, heading) in [
+        ("responsible", "Responsible"),
+        ("subject", "Subject"),
+        ("requires", "Requires"),
+        ("confirms", "Confirms"),
+        ("disclosure", "Disclosure"),
+        ("guidance", "Guidance"),
+        ("policy", "Policy"),
+    ] {
+        if let Some(line) = procedure[key].as_str() {
+            out.push_str(&format!("    {heading}: {line}\n"));
+        }
+    }
+    if procedure["choices"].is_array() {
+        out.push_str(&format!("    Choices: {}\n", listed(&procedure["choices"])));
+    }
+}
+
+/// Steps in graph order with their procedure wording, then triggers and execution bounds.
+fn render_explain(value: &Value) -> String {
     let mut out = format!(
         "Workflow {} version {}\nDefinition: {}\nDeadline: {} seconds; outcomes: {}\n",
         text(&value["workflow"]),
@@ -2036,8 +2672,29 @@ fn render_explain(value: &Value) -> String {
             value["serviceDeadlineSeconds"]
         ));
     }
+    let deadline = &value["deadlineFollowUp"];
+    if let Some(office) = deadline["office"].as_str() {
+        let list = match deadline["officeLabel"].as_str() {
+            Some(label) => format!("{label} ({office})"),
+            None => office.to_owned(),
+        };
+        out.push_str(&format!(
+            "Deadline work list: {list}\n  Outstanding: {}\n",
+            text(&deadline["work"])
+        ));
+    }
     out.push_str("Steps from start:\n");
     for step in value["steps"].as_array().into_iter().flatten() {
+        let id = text(&step["id"]);
+        let presentation = &value["presentation"]["steps"][&id];
+        let procedure = &presentation["procedure"];
+        render_activity(&mut out, &procedure["group"]);
+        if let Some(label) = presentation["label"]
+            .as_str()
+            .filter(|_| procedure.is_object())
+        {
+            out.push_str(&format!("  {label}\n"));
+        }
         let next = listed(&step["next"]);
         let line = match step["kind"].as_str().unwrap_or_default() {
             "wait-until" => format!("wait until {}, then {next}", mapping(&step["mapping"])),
@@ -2083,11 +2740,31 @@ fn render_explain(value: &Value) -> String {
             ),
             _ => format!("finish {}", text(&step["outcome"])),
         };
-        out.push_str(&format!("  {}: {line}", text(&step["id"])));
+        out.push_str(&format!("  {id}: {line}"));
         if let Some(target) = step["onFailure"].as_str() {
             out.push_str(&format!(", on exhausted availability failure {target}"));
         }
         out.push('\n');
+        render_responsibility(&mut out, procedure);
+        let reminder = &procedure["reminder"];
+        if let Some(label) = reminder["label"].as_str() {
+            out.push_str(&format!(
+                "    Reminder after {} seconds: {label}\n",
+                value["reminders"][&id]["afterSeconds"]
+            ));
+            render_responsibility(&mut out, reminder);
+        }
+        let work = &value["followUp"][&id];
+        if let Some(office) = work["office"].as_str() {
+            let list = match procedure["handoverOwner"].as_str() {
+                Some(label) => format!("{label} ({office})"),
+                None => office.to_owned(),
+            };
+            out.push_str(&format!(
+                "    Work list: {list}\n    Outstanding: {}\n",
+                text(&work["work"])
+            ));
+        }
     }
     for (id, trigger) in value["calendarTriggers"].as_object().into_iter().flatten() {
         out.push_str(&format!(
@@ -2161,29 +2838,40 @@ fn render_transforms(value: &Value) -> String {
     out
 }
 
-/// A step mapping as one phrase: `f(input, step a /b)`, `{m: input /n}` or
-/// one reference.
+/// Keep named inputs and nested members attached to the references they read.
 fn mapping(value: &Value) -> String {
-    if let Some(function) = value["transform"].as_str() {
-        let arguments = value["arguments"]
-            .as_array()
+    let members = |object: &Value| {
+        object
+            .as_object()
             .into_iter()
             .flatten()
-            .map(reference)
-            .collect::<Vec<_>>();
-        return format!("{function}({})", arguments.join(", "));
+            .map(|(member, source)| format!("{member}: {}", mapping(source)))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    if let Some(function) = value["transform"].as_str() {
+        return format!("{function}({})", members(&value["inputs"]));
     }
-    if let Some(fields) = value["fields"].as_object() {
-        let members = fields
-            .iter()
-            .map(|(member, source)| format!("{member}: {}", reference(source)))
-            .collect::<Vec<_>>();
-        return format!("{{{}}}", members.join(", "));
+    if value["fields"].is_object() {
+        return format!("{{{}}}", members(&value["fields"]));
     }
-    reference(value)
-}
-
-fn reference(value: &Value) -> String {
+    for mode in ["all", "any"] {
+        if let Some(conditions) = value["compare"][mode].as_array() {
+            let tests = conditions
+                .iter()
+                .map(|condition| {
+                    let source = mapping(&condition["value"]);
+                    for test in ["equals", "oneOf", "less", "greater", "present"] {
+                        if let Some(operand) = condition.get(test) {
+                            return format!("{source} {test} {operand}");
+                        }
+                    }
+                    format!("{source} (unknown test)")
+                })
+                .collect::<Vec<_>>();
+            return format!("{mode}({})", tests.join(", "));
+        }
+    }
     let path = value["path"]
         .as_str()
         .map(|path| format!(" {path}"))
@@ -2191,7 +2879,8 @@ fn reference(value: &Value) -> String {
     match value["type"].as_str() {
         Some("input") => format!("input{path}"),
         Some("step") => format!("step {}{path}", text(&value["step"])),
-        _ => value["value"].to_string(),
+        Some("literal") => value["value"].to_string(),
+        _ => "(unknown mapping)".to_owned(),
     }
 }
 
@@ -2270,6 +2959,58 @@ pub fn command() -> clap::Command {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn explain_groups_steps_at_the_activity_entry_without_replacing_them() {
+        let report = render_explain(&json!({
+            "deadlineFollowUp": {"office": "intake", "officeLabel": "Applications desk", "work": "Review the unfinished case."},
+            "presentation": {"steps": {"read": {"procedure": {"group": {
+                "id": "inspection", "kind": "check-report", "label": "Inspect site",
+                "stage": "Assessment", "elements": ["read", "wait"],
+                "office": {"id": "central", "label": "Central permits"},
+                "pack": {"publisher": "district", "id": "inspection-pack", "version": "1.0.0", "digest": "sha256:example", "source": "private-path"}
+            }}}}},
+            "steps": [
+                {"id": "read", "kind": "wait-until", "mapping": {"type": "input"}, "next": ["wait"]},
+                {"id": "wait", "kind": "finish", "outcome": "done"}
+            ]
+        }));
+        assert!(report.contains("Deadline work list: Applications desk (intake)\n"));
+        assert!(report.contains("Stage: Assessment"));
+        assert!(report.contains("Activity: Inspect site (inspection, check-report)"));
+        assert!(report.contains("Steps: read, wait"));
+        assert!(report.contains("  Office: Central permits (central)\n"));
+        assert!(report.contains("Pack: district/inspection-pack@1.0.0 sha256:example"));
+        assert!(!report.contains("private-path"));
+        assert!(report.contains("read: wait until input, then wait"));
+        assert!(report.contains("wait: finish done"));
+    }
+
+    #[test]
+    fn explain_renders_deadline_office_id_alone_when_label_is_absent() {
+        let report = render_explain(&json!({
+            "deadlineFollowUp": {"office": "intake", "work": "Review the unfinished case."},
+            "steps": []
+        }));
+        assert!(report.contains("Deadline work list: intake\n"));
+        assert!(!report.contains("  Office: "));
+    }
+
+    #[test]
+    fn mapping_shows_nested_fields_and_compare_conditions() {
+        let nested = json!({"fields": {"a": {"type": "fields", "fields": {
+            "b": {"type": "fields", "fields": {"c": {"type": "input", "path": "/c"}}}
+        }}}});
+        assert_eq!(mapping(&nested), "{a: {b: {c: input /c}}}");
+        let decision = json!({"compare": {"all": [
+            {"value": {"type": "step", "step": "read", "path": "/status"}, "equals": "passed"},
+            {"value": {"type": "input", "path": "/date"}, "present": true}
+        ]}});
+        assert_eq!(
+            mapping(&decision),
+            r#"all(step read /status equals "passed", input /date present true)"#
+        );
+    }
 
     #[test]
     fn missing_context_advice_points_to_party_selection_on_a_page() {

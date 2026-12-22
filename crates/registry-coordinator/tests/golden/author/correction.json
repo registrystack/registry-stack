@@ -1,0 +1,1424 @@
+{
+  "activities": [
+    {
+      "connection": "review",
+      "exitLabels": {
+        "approved": "Copy approved",
+        "cancelled": "Cancelled",
+        "changes-requested": "Corrections requested",
+        "correction-overdue": "No correction in time",
+        "pending-at-limit": "No answer in time",
+        "rejected": "Copy refused",
+        "superseded": "Replaced by a newer request"
+      },
+      "exits": [
+        "approved",
+        "rejected",
+        "changes-requested",
+        "cancelled",
+        "superseded",
+        "pending-at-limit"
+      ],
+      "id": "copies.decision",
+      "inputs": [
+        {
+          "fields": [
+            "contentDigest",
+            "internalNote",
+            "proposedCopy",
+            "recipient",
+            "requestId",
+            "version"
+          ],
+          "role": "copy-request"
+        }
+      ],
+      "kind": "ask-for-decision",
+      "label": "Decide on the proposed copy request",
+      "review": {
+        "alsoSent": [
+          {
+            "field": "requestId",
+            "label": "Copy request reference",
+            "name": "requesterReference",
+            "role": "copy-request"
+          },
+          {
+            "name": "subject.source",
+            "value": "copies"
+          },
+          {
+            "name": "subject.type",
+            "value": "copy-request"
+          },
+          {
+            "field": "requestId",
+            "label": "Copy request reference",
+            "name": "subject.id",
+            "role": "copy-request"
+          },
+          {
+            "field": "version",
+            "label": "Revision",
+            "name": "subject.version",
+            "role": "copy-request"
+          },
+          {
+            "field": "contentDigest",
+            "label": "Content digest",
+            "name": "subject.digest",
+            "role": "copy-request"
+          }
+        ],
+        "closedExits": [
+          "cancelled",
+          "superseded"
+        ],
+        "decisions": [
+          {
+            "exit": "approved",
+            "label": "Copy approved"
+          },
+          {
+            "exit": "rejected",
+            "label": "Copy refused"
+          },
+          {
+            "exit": "changes-requested",
+            "label": "Corrections requested"
+          }
+        ],
+        "noDecision": {
+          "followUpRequired": true,
+          "taskStaysOpen": true
+        },
+        "offices": [
+          {
+            "office": "central",
+            "policy": {
+              "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+              "id": "central-copy-decision",
+              "version": "1"
+            }
+          },
+          {
+            "office": "intake",
+            "policy": {
+              "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+              "id": "intake-copy-decision",
+              "version": "1"
+            }
+          }
+        ],
+        "policiesVerified": false,
+        "purpose": "approval",
+        "show": [
+          {
+            "field": "proposedCopy",
+            "label": "Proposed copy",
+            "name": "proposedCopy",
+            "role": "copy-request"
+          },
+          {
+            "field": "recipient",
+            "label": "Recipient",
+            "name": "recipient",
+            "role": "copy-request"
+          }
+        ],
+        "text": "Decide whether to approve this proposed copy for the named recipient."
+      },
+      "wait": {
+        "minimumSeconds": 1,
+        "pendingExit": "pending-at-limit"
+      }
+    },
+    {
+      "connection": "review",
+      "exitLabels": {
+        "closed-without-answer": "Closed without an answer",
+        "not-valid": "not-valid",
+        "pending-at-limit": "No answer in time",
+        "valid": "valid"
+      },
+      "exits": [
+        "not-valid",
+        "valid",
+        "closed-without-answer",
+        "pending-at-limit"
+      ],
+      "id": "copies.late-reason",
+      "inputs": [
+        {
+          "fields": [
+            "contentDigest",
+            "internalNote",
+            "proposedCopy",
+            "recipient",
+            "requestId",
+            "version"
+          ],
+          "role": "copy-request"
+        }
+      ],
+      "kind": "ask-for-answer",
+      "label": "Was there a valid reason for the delay?",
+      "question": {
+        "alsoSent": [
+          {
+            "field": "requestId",
+            "label": "Copy request reference",
+            "name": "requesterReference",
+            "role": "copy-request"
+          },
+          {
+            "name": "subject.source",
+            "value": "copies"
+          },
+          {
+            "name": "subject.type",
+            "value": "copy-request"
+          },
+          {
+            "field": "requestId",
+            "label": "Copy request reference",
+            "name": "subject.id",
+            "role": "copy-request"
+          },
+          {
+            "field": "version",
+            "label": "Revision",
+            "name": "subject.version",
+            "role": "copy-request"
+          },
+          {
+            "field": "contentDigest",
+            "label": "Content digest",
+            "name": "subject.digest",
+            "role": "copy-request"
+          }
+        ],
+        "answers": [
+          {
+            "exit": "not-valid",
+            "label": "not-valid"
+          },
+          {
+            "exit": "valid",
+            "label": "valid"
+          }
+        ],
+        "closedExit": "closed-without-answer",
+        "noAnswer": {
+          "followUpRequired": true,
+          "taskStaysOpen": true
+        },
+        "offices": [
+          {
+            "office": "intake",
+            "policy": {
+              "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+              "id": "late-reason",
+              "version": "1"
+            }
+          }
+        ],
+        "purpose": "answer",
+        "show": [
+          {
+            "field": "proposedCopy",
+            "label": "Proposed copy",
+            "name": "proposedCopy",
+            "role": "copy-request"
+          }
+        ],
+        "text": "Was there a valid reason for the delay?"
+      },
+      "wait": {
+        "minimumSeconds": 1,
+        "pendingExit": "pending-at-limit"
+      }
+    },
+    {
+      "connection": "copies",
+      "exitLabels": {
+        "next": "Done"
+      },
+      "exits": [
+        "next"
+      ],
+      "id": "copies.read-request",
+      "inputs": [
+        {
+          "fields": [
+            "requestId"
+          ],
+          "role": "copy-request-reference"
+        }
+      ],
+      "kind": "action",
+      "label": "Read the proposed copy request",
+      "request": {
+        "collection": "copy-requests",
+        "query": [
+          {
+            "field": "requestId",
+            "parameter": "recordId",
+            "role": "copy-request-reference"
+          }
+        ],
+        "revision": {
+          "statusField": "status",
+          "statuses": {
+            "draft": "draft",
+            "submitted": "submitted",
+            "withdrawn": "withdrawn"
+          },
+          "submittedAtField": "submittedAt"
+        },
+        "supplies": {
+          "fields": [
+            {
+              "label": "Content digest",
+              "name": "contentDigest",
+              "path": "/data/domainData/fingerprint"
+            },
+            {
+              "label": "Internal note",
+              "name": "internalNote",
+              "path": "/data/domainData/internalNote"
+            },
+            {
+              "label": "Proposed copy",
+              "name": "proposedCopy",
+              "path": "/data/domainData/proposedCopy"
+            },
+            {
+              "label": "Recipient",
+              "name": "recipient",
+              "path": "/data/domainData/recipient"
+            },
+            {
+              "label": "Copy request reference",
+              "name": "requestId",
+              "path": "/data/recordId"
+            },
+            {
+              "label": "Revision",
+              "name": "version",
+              "path": "/data/revisionId"
+            }
+          ],
+          "label": "Proposed copy request",
+          "role": "copy-request"
+        }
+      },
+      "wait": null
+    },
+    {
+      "connection": "copies",
+      "disposition": {
+        "action": "record-copy-approval",
+        "actionRevision": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+        "contract": "copies",
+        "decision": "copies.decision",
+        "fields": [
+          {
+            "literal": "approved",
+            "parameter": "disposition"
+          },
+          {
+            "field": "proposedCopy",
+            "parameter": "proposedCopy",
+            "role": "copy-request"
+          },
+          {
+            "field": "recipient",
+            "parameter": "recipient",
+            "role": "copy-request"
+          }
+        ],
+        "onDecision": "approved",
+        "receiptProves": "disposition-only",
+        "recordType": "copy-request",
+        "target": {
+          "field": "requestId",
+          "parameter": "requestId",
+          "role": "copy-request"
+        }
+      },
+      "exitLabels": {
+        "next": "Done"
+      },
+      "exits": [
+        "next"
+      ],
+      "id": "copies.record-approval",
+      "inputs": [
+        {
+          "fields": [
+            "contentDigest",
+            "internalNote",
+            "proposedCopy",
+            "recipient",
+            "requestId",
+            "version"
+          ],
+          "role": "copy-request"
+        }
+      ],
+      "kind": "action",
+      "label": "Record approved disposition",
+      "wait": null
+    },
+    {
+      "connection": "review",
+      "exitLabels": {
+        "acceptable": "acceptable",
+        "closed-without-answer": "Closed without an answer",
+        "not-acceptable": "not-acceptable",
+        "pending-at-limit": "No answer in time"
+      },
+      "exits": [
+        "acceptable",
+        "not-acceptable",
+        "closed-without-answer",
+        "pending-at-limit"
+      ],
+      "id": "copies.site-question",
+      "inputs": [
+        {
+          "fields": [
+            "contentDigest",
+            "internalNote",
+            "proposedCopy",
+            "recipient",
+            "requestId",
+            "version"
+          ],
+          "role": "copy-request"
+        }
+      ],
+      "kind": "ask-for-answer",
+      "label": "Is the site plan acceptable?",
+      "question": {
+        "alsoSent": [
+          {
+            "field": "requestId",
+            "label": "Copy request reference",
+            "name": "requesterReference",
+            "role": "copy-request"
+          },
+          {
+            "name": "subject.source",
+            "value": "copies"
+          },
+          {
+            "name": "subject.type",
+            "value": "copy-request"
+          },
+          {
+            "field": "requestId",
+            "label": "Copy request reference",
+            "name": "subject.id",
+            "role": "copy-request"
+          },
+          {
+            "field": "version",
+            "label": "Revision",
+            "name": "subject.version",
+            "role": "copy-request"
+          },
+          {
+            "field": "contentDigest",
+            "label": "Content digest",
+            "name": "subject.digest",
+            "role": "copy-request"
+          }
+        ],
+        "answers": [
+          {
+            "exit": "acceptable",
+            "label": "acceptable"
+          },
+          {
+            "exit": "not-acceptable",
+            "label": "not-acceptable"
+          }
+        ],
+        "closedExit": "closed-without-answer",
+        "noAnswer": {
+          "followUpRequired": true,
+          "taskStaysOpen": true
+        },
+        "offices": [
+          {
+            "office": "intake",
+            "policy": {
+              "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+              "id": "site-question",
+              "version": "1"
+            }
+          }
+        ],
+        "purpose": "answer",
+        "show": [
+          {
+            "field": "proposedCopy",
+            "label": "Proposed copy",
+            "name": "proposedCopy",
+            "role": "copy-request"
+          }
+        ],
+        "text": "Is the site plan acceptable?"
+      },
+      "wait": {
+        "minimumSeconds": 1,
+        "pendingExit": "pending-at-limit"
+      }
+    },
+    {
+      "connection": "sites",
+      "exitLabels": {
+        "clear": "Clear",
+        "pending-at-limit": "No answer in time",
+        "unclear": "Unclear"
+      },
+      "exits": [
+        "pending-at-limit",
+        "clear",
+        "unclear"
+      ],
+      "id": "copies.site-report",
+      "inputs": [
+        {
+          "fields": [
+            "contentDigest",
+            "internalNote",
+            "proposedCopy",
+            "recipient",
+            "requestId",
+            "version"
+          ],
+          "role": "copy-request"
+        }
+      ],
+      "kind": "check-report",
+      "label": "Check the site",
+      "request": {
+        "path": "reports/site",
+        "query": [
+          {
+            "field": "requestId",
+            "parameter": "requestId",
+            "role": "copy-request"
+          },
+          {
+            "field": "version",
+            "parameter": "version",
+            "role": "copy-request"
+          }
+        ]
+      },
+      "wait": {
+        "intervalSeconds": 86400,
+        "pendingExit": "pending-at-limit"
+      }
+    }
+  ],
+  "apiVersion": "id.registrystack.org/formats/coordinator/ctl-report/v1alpha1",
+  "capability": "procedure-draft/v1",
+  "choices": {
+    "deadlineFollowUp": {
+      "office": "intake",
+      "work": "Review the unfinished copy request."
+    },
+    "endings": [
+      {
+        "exit": "next",
+        "followUp": {
+          "office": "intake",
+          "work": "Follow up the copy request."
+        },
+        "from": "work-5",
+        "id": "end-1",
+        "label": "Disposition recorded"
+      },
+      {
+        "exit": "rejected",
+        "followUp": {
+          "office": "intake",
+          "work": "Follow up the copy request."
+        },
+        "from": "work-4",
+        "id": "end-2",
+        "label": "Copy refused"
+      },
+      {
+        "exit": "correction-overdue",
+        "followUp": {
+          "office": "intake",
+          "work": "Follow up the copy request."
+        },
+        "from": "work-4",
+        "id": "end-3",
+        "label": "Correction overdue"
+      },
+      {
+        "exit": "cancelled",
+        "followUp": {
+          "office": "intake",
+          "work": "Follow up the copy request."
+        },
+        "from": "work-4",
+        "id": "end-4",
+        "label": "Request cancelled"
+      },
+      {
+        "exit": "superseded",
+        "followUp": {
+          "office": "intake",
+          "work": "Follow up the copy request."
+        },
+        "from": "work-4",
+        "id": "end-5",
+        "label": "Newer version submitted"
+      },
+      {
+        "exit": "pending-at-limit",
+        "followUp": {
+          "office": "intake",
+          "work": "Follow up the copy request."
+        },
+        "from": "work-4",
+        "id": "end-6",
+        "label": "No decision in time"
+      },
+      {
+        "exit": "pending-at-limit",
+        "followUp": {
+          "office": "intake",
+          "work": "Follow up the copy request."
+        },
+        "from": "work-2",
+        "id": "end-7",
+        "label": "No site report in time"
+      },
+      {
+        "exit": "not-acceptable",
+        "followUp": {
+          "office": "intake",
+          "work": "Follow up the copy request."
+        },
+        "from": "work-3",
+        "id": "end-8",
+        "label": "Site plan refused"
+      },
+      {
+        "exit": "closed-without-answer",
+        "followUp": {
+          "office": "intake",
+          "work": "Follow up the copy request."
+        },
+        "from": "work-3",
+        "id": "end-9",
+        "label": "Site question closed"
+      },
+      {
+        "exit": "pending-at-limit",
+        "followUp": {
+          "office": "intake",
+          "work": "Follow up the copy request."
+        },
+        "from": "work-3",
+        "id": "end-10",
+        "label": "No answer about the site"
+      }
+    ],
+    "joins": [
+      {
+        "exit": "acceptable",
+        "from": "work-3",
+        "to": "work-4"
+      }
+    ],
+    "limitSeconds": 5184000,
+    "placements": [
+      {
+        "exit": "next",
+        "from": "start",
+        "id": "work-1",
+        "offer": "copies.read-request"
+      },
+      {
+        "exit": "next",
+        "from": "work-1",
+        "id": "work-2",
+        "offer": "copies.site-report",
+        "waitSeconds": 259200
+      },
+      {
+        "exit": "unclear",
+        "from": "work-2",
+        "id": "work-3",
+        "offer": "copies.site-question",
+        "office": "intake",
+        "waitSeconds": 432000
+      },
+      {
+        "correctionWaitSeconds": 1209600,
+        "exit": "clear",
+        "from": "work-2",
+        "id": "work-4",
+        "offer": "copies.decision",
+        "office": "central",
+        "waitSeconds": 1209600
+      },
+      {
+        "exit": "approved",
+        "from": "work-4",
+        "id": "work-5",
+        "offer": "copies.record-approval"
+      }
+    ],
+    "start": "copies.submitted"
+  },
+  "command": "author",
+  "diagnostics": [],
+  "exampleFields": {
+    "activities": [
+      {
+        "echo": false,
+        "id": "copies.decision",
+        "lostReply": true
+      },
+      {
+        "echo": false,
+        "id": "copies.read-request",
+        "output": {
+          "exit": "next",
+          "fields": [
+            "contentDigest",
+            "internalNote",
+            "proposedCopy",
+            "recipient",
+            "requestId",
+            "version"
+          ]
+        },
+        "revision": {
+          "statusField": "status",
+          "statuses": {
+            "draft": "draft",
+            "submitted": "submitted",
+            "withdrawn": "withdrawn"
+          },
+          "submittedAtField": "submittedAt"
+        }
+      },
+      {
+        "echo": false,
+        "id": "copies.record-approval",
+        "lostReply": true
+      },
+      {
+        "echo": false,
+        "id": "copies.site-question",
+        "lostReply": true
+      },
+      {
+        "echo": true,
+        "id": "copies.site-report"
+      }
+    ],
+    "event": {
+      "requestId": "/data/recordId"
+    },
+    "start": [
+      "requestId"
+    ]
+  },
+  "files": {
+    "procedure.bpmn": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<definitions xmlns=\"http://www.omg.org/spec/BPMN/20100524/MODEL\" xmlns:bpmndi=\"http://www.omg.org/spec/BPMN/20100524/DI\" xmlns:dc=\"http://www.omg.org/spec/DD/20100524/DC\" xmlns:di=\"http://www.omg.org/spec/DD/20100524/DI\" xmlns:rs=\"https://id.registrystack.org/formats/coordinator/procedure/v1\" targetNamespace=\"https://id.registrystack.org/formats/coordinator/procedure/v1\">\n  <message id=\"work-2.report\"/>\n  <message id=\"work-3.result\"/>\n  <message id=\"work-4.result\"/>\n  <message id=\"work-1.revision\"/>\n  <process id=\"procedure\" isExecutable=\"false\">\n    <startEvent id=\"start\"/>\n    <serviceTask id=\"work-1\" name=\"Read the proposed copy request\"/>\n    <serviceTask id=\"work-2\" name=\"Check the site\"/>\n    <exclusiveGateway id=\"result-work-2\"/>\n    <subProcess id=\"wait-work-2\" name=\"Wait for report\">\n      <startEvent id=\"listen-work-2\"/>\n      <intermediateCatchEvent id=\"observe-work-2\"><messageEventDefinition messageRef=\"work-2.report\"/></intermediateCatchEvent>\n      <endEvent id=\"received-work-2\"/>\n      <sequenceFlow id=\"catch-work-2\" sourceRef=\"listen-work-2\" targetRef=\"observe-work-2\"/>\n      <sequenceFlow id=\"resume-work-2\" sourceRef=\"observe-work-2\" targetRef=\"received-work-2\"/>\n    </subProcess>\n    <boundaryEvent id=\"limit-work-2\" attachedToRef=\"wait-work-2\" cancelActivity=\"true\">\n      <timerEventDefinition><timeDuration>P3D</timeDuration></timerEventDefinition>\n    </boundaryEvent>\n    <sequenceFlow id=\"to-wait-work-2\" sourceRef=\"work-2\" targetRef=\"wait-work-2\"/>\n    <sequenceFlow id=\"to-result-work-2\" sourceRef=\"wait-work-2\" targetRef=\"result-work-2\"/>\n    <serviceTask id=\"work-3\" name=\"Is the site plan acceptable?\"/>\n    <exclusiveGateway id=\"result-work-3\"/>\n    <subProcess id=\"wait-work-3\" name=\"Wait for the answer\">\n      <startEvent id=\"listen-work-3\"/>\n      <intermediateCatchEvent id=\"observe-work-3\"><messageEventDefinition messageRef=\"work-3.result\"/></intermediateCatchEvent>\n      <endEvent id=\"received-work-3\"/>\n      <sequenceFlow id=\"catch-work-3\" sourceRef=\"listen-work-3\" targetRef=\"observe-work-3\"/>\n      <sequenceFlow id=\"resume-work-3\" sourceRef=\"observe-work-3\" targetRef=\"received-work-3\"/>\n    </subProcess>\n    <boundaryEvent id=\"limit-work-3\" attachedToRef=\"wait-work-3\" cancelActivity=\"true\">\n      <timerEventDefinition><timeDuration>P5D</timeDuration></timerEventDefinition>\n    </boundaryEvent>\n    <sequenceFlow id=\"to-wait-work-3\" sourceRef=\"work-3\" targetRef=\"wait-work-3\"/>\n    <sequenceFlow id=\"to-result-work-3\" sourceRef=\"wait-work-3\" targetRef=\"result-work-3\"/>\n    <serviceTask id=\"work-4\" name=\"Decide on the proposed copy request\"/>\n    <exclusiveGateway id=\"result-work-4\"/>\n    <subProcess id=\"wait-work-4\" name=\"Wait for the decision\">\n      <startEvent id=\"listen-work-4\"/>\n      <intermediateCatchEvent id=\"observe-work-4\"><messageEventDefinition messageRef=\"work-4.result\"/></intermediateCatchEvent>\n      <endEvent id=\"received-work-4\"/>\n      <sequenceFlow id=\"catch-work-4\" sourceRef=\"listen-work-4\" targetRef=\"observe-work-4\"/>\n      <sequenceFlow id=\"resume-work-4\" sourceRef=\"observe-work-4\" targetRef=\"received-work-4\"/>\n    </subProcess>\n    <boundaryEvent id=\"limit-work-4\" attachedToRef=\"wait-work-4\" cancelActivity=\"true\">\n      <timerEventDefinition><timeDuration>P14D</timeDuration></timerEventDefinition>\n    </boundaryEvent>\n    <sequenceFlow id=\"to-wait-work-4\" sourceRef=\"work-4\" targetRef=\"wait-work-4\"/>\n    <sequenceFlow id=\"to-result-work-4\" sourceRef=\"wait-work-4\" targetRef=\"result-work-4\"/>\n    <subProcess id=\"revision-work-4\" name=\"Wait for a newer submitted record\">\n      <startEvent id=\"rev-listen-work-4\"/>\n      <intermediateCatchEvent id=\"rev-observe-work-4\"><messageEventDefinition messageRef=\"work-1.revision\"/></intermediateCatchEvent>\n      <endEvent id=\"rev-received-work-4\"/>\n      <sequenceFlow id=\"rev-catch-work-4\" sourceRef=\"rev-listen-work-4\" targetRef=\"rev-observe-work-4\"/>\n      <sequenceFlow id=\"rev-resume-work-4\" sourceRef=\"rev-observe-work-4\" targetRef=\"rev-received-work-4\"/>\n    </subProcess>\n    <boundaryEvent id=\"correction-limit-work-4\" attachedToRef=\"revision-work-4\" cancelActivity=\"true\">\n      <timerEventDefinition><timeDuration>P14D</timeDuration></timerEventDefinition>\n    </boundaryEvent>\n    <sequenceFlow id=\"to-revision-work-4\" sourceRef=\"result-work-4\" targetRef=\"revision-work-4\" name=\"changes-requested\" rs:correction=\"true\"><conditionExpression>changes-requested</conditionExpression></sequenceFlow>\n    <sequenceFlow id=\"return-work-4\" sourceRef=\"revision-work-4\" targetRef=\"work-1\"/>\n    <serviceTask id=\"work-5\" name=\"Record approved disposition\"/>\n    <endEvent id=\"end-1\" name=\"Disposition recorded\"/>\n    <endEvent id=\"end-2\" name=\"Copy refused\"/>\n    <endEvent id=\"end-3\" name=\"Correction overdue\"/>\n    <endEvent id=\"end-4\" name=\"Request cancelled\"/>\n    <endEvent id=\"end-5\" name=\"Newer version submitted\"/>\n    <endEvent id=\"end-6\" name=\"No decision in time\"/>\n    <endEvent id=\"end-7\" name=\"No site report in time\"/>\n    <endEvent id=\"end-8\" name=\"Site plan refused\"/>\n    <endEvent id=\"end-9\" name=\"Site question closed\"/>\n    <endEvent id=\"end-10\" name=\"No answer about the site\"/>\n    <sequenceFlow id=\"to-work-1\" sourceRef=\"start\" targetRef=\"work-1\"/>\n    <sequenceFlow id=\"to-work-2\" sourceRef=\"work-1\" targetRef=\"work-2\"/>\n    <sequenceFlow id=\"to-work-3\" sourceRef=\"result-work-2\" targetRef=\"work-3\" name=\"unclear\"><conditionExpression>unclear</conditionExpression></sequenceFlow>\n    <sequenceFlow id=\"to-work-4\" sourceRef=\"result-work-2\" targetRef=\"work-4\" name=\"clear\"><conditionExpression>clear</conditionExpression></sequenceFlow>\n    <sequenceFlow id=\"to-work-5\" sourceRef=\"result-work-4\" targetRef=\"work-5\" name=\"approved\"><conditionExpression>approved</conditionExpression></sequenceFlow>\n    <sequenceFlow id=\"to-end-1\" sourceRef=\"work-5\" targetRef=\"end-1\"/>\n    <sequenceFlow id=\"to-end-2\" sourceRef=\"result-work-4\" targetRef=\"end-2\" name=\"rejected\"><conditionExpression>rejected</conditionExpression></sequenceFlow>\n    <sequenceFlow id=\"to-end-3\" sourceRef=\"correction-limit-work-4\" targetRef=\"end-3\"/>\n    <sequenceFlow id=\"to-end-4\" sourceRef=\"result-work-4\" targetRef=\"end-4\" name=\"cancelled\"><conditionExpression>cancelled</conditionExpression></sequenceFlow>\n    <sequenceFlow id=\"to-end-5\" sourceRef=\"result-work-4\" targetRef=\"end-5\" name=\"superseded\"><conditionExpression>superseded</conditionExpression></sequenceFlow>\n    <sequenceFlow id=\"to-end-6\" sourceRef=\"limit-work-4\" targetRef=\"end-6\"/>\n    <sequenceFlow id=\"to-end-7\" sourceRef=\"limit-work-2\" targetRef=\"end-7\"/>\n    <sequenceFlow id=\"to-end-8\" sourceRef=\"result-work-3\" targetRef=\"end-8\" name=\"not-acceptable\"><conditionExpression>not-acceptable</conditionExpression></sequenceFlow>\n    <sequenceFlow id=\"to-end-9\" sourceRef=\"result-work-3\" targetRef=\"end-9\" name=\"closed-without-answer\"><conditionExpression>closed-without-answer</conditionExpression></sequenceFlow>\n    <sequenceFlow id=\"to-end-10\" sourceRef=\"limit-work-3\" targetRef=\"end-10\"/>\n    <sequenceFlow id=\"to-work-4-from-work-3-acceptable\" sourceRef=\"result-work-3\" targetRef=\"work-4\" name=\"acceptable\"><conditionExpression>acceptable</conditionExpression></sequenceFlow>\n  </process>\n  <bpmndi:BPMNDiagram id=\"diagram\">\n    <bpmndi:BPMNPlane id=\"plane\" bpmnElement=\"procedure\">\n      <bpmndi:BPMNShape id=\"start_di\" bpmnElement=\"start\"><dc:Bounds x=\"40\" y=\"72\" width=\"36\" height=\"36\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"work-1_di\" bpmnElement=\"work-1\"><dc:Bounds x=\"140\" y=\"50\" width=\"160\" height=\"80\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"work-2_di\" bpmnElement=\"work-2\"><dc:Bounds x=\"350\" y=\"50\" width=\"160\" height=\"80\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"wait-work-2_di\" bpmnElement=\"wait-work-2\"><dc:Bounds x=\"560\" y=\"50\" width=\"140\" height=\"80\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"limit-work-2_di\" bpmnElement=\"limit-work-2\"><dc:Bounds x=\"612\" y=\"112\" width=\"36\" height=\"36\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"result-work-2_di\" bpmnElement=\"result-work-2\"><dc:Bounds x=\"750\" y=\"65\" width=\"50\" height=\"50\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"work-3_di\" bpmnElement=\"work-3\"><dc:Bounds x=\"900\" y=\"50\" width=\"160\" height=\"80\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"wait-work-3_di\" bpmnElement=\"wait-work-3\"><dc:Bounds x=\"1110\" y=\"50\" width=\"140\" height=\"80\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"limit-work-3_di\" bpmnElement=\"limit-work-3\"><dc:Bounds x=\"1162\" y=\"112\" width=\"36\" height=\"36\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"result-work-3_di\" bpmnElement=\"result-work-3\"><dc:Bounds x=\"1300\" y=\"65\" width=\"50\" height=\"50\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"work-4_di\" bpmnElement=\"work-4\"><dc:Bounds x=\"900\" y=\"530\" width=\"160\" height=\"80\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"wait-work-4_di\" bpmnElement=\"wait-work-4\"><dc:Bounds x=\"1110\" y=\"530\" width=\"140\" height=\"80\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"limit-work-4_di\" bpmnElement=\"limit-work-4\"><dc:Bounds x=\"1162\" y=\"592\" width=\"36\" height=\"36\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"revision-work-4_di\" bpmnElement=\"revision-work-4\"><dc:Bounds x=\"360\" y=\"690\" width=\"140\" height=\"80\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"correction-limit-work-4_di\" bpmnElement=\"correction-limit-work-4\"><dc:Bounds x=\"482\" y=\"712\" width=\"36\" height=\"36\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"result-work-4_di\" bpmnElement=\"result-work-4\"><dc:Bounds x=\"1300\" y=\"545\" width=\"50\" height=\"50\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"work-5_di\" bpmnElement=\"work-5\"><dc:Bounds x=\"1450\" y=\"530\" width=\"160\" height=\"80\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"end-1_di\" bpmnElement=\"end-1\"><dc:Bounds x=\"1660\" y=\"552\" width=\"36\" height=\"36\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"end-2_di\" bpmnElement=\"end-2\"><dc:Bounds x=\"1450\" y=\"712\" width=\"36\" height=\"36\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"end-3_di\" bpmnElement=\"end-3\"><dc:Bounds x=\"1450\" y=\"872\" width=\"36\" height=\"36\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"end-4_di\" bpmnElement=\"end-4\"><dc:Bounds x=\"1450\" y=\"1032\" width=\"36\" height=\"36\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"end-5_di\" bpmnElement=\"end-5\"><dc:Bounds x=\"1450\" y=\"1192\" width=\"36\" height=\"36\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"end-6_di\" bpmnElement=\"end-6\"><dc:Bounds x=\"1450\" y=\"1352\" width=\"36\" height=\"36\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"end-7_di\" bpmnElement=\"end-7\"><dc:Bounds x=\"900\" y=\"1512\" width=\"36\" height=\"36\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"end-8_di\" bpmnElement=\"end-8\"><dc:Bounds x=\"1450\" y=\"72\" width=\"36\" height=\"36\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"end-9_di\" bpmnElement=\"end-9\"><dc:Bounds x=\"1450\" y=\"232\" width=\"36\" height=\"36\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"end-10_di\" bpmnElement=\"end-10\"><dc:Bounds x=\"1450\" y=\"392\" width=\"36\" height=\"36\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNEdge id=\"to-wait-work-2_di\" bpmnElement=\"to-wait-work-2\"><di:waypoint x=\"510\" y=\"90\"/><di:waypoint x=\"560\" y=\"90\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-result-work-2_di\" bpmnElement=\"to-result-work-2\"><di:waypoint x=\"700\" y=\"90\"/><di:waypoint x=\"750\" y=\"90\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-wait-work-3_di\" bpmnElement=\"to-wait-work-3\"><di:waypoint x=\"1060\" y=\"90\"/><di:waypoint x=\"1110\" y=\"90\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-result-work-3_di\" bpmnElement=\"to-result-work-3\"><di:waypoint x=\"1250\" y=\"90\"/><di:waypoint x=\"1300\" y=\"90\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-wait-work-4_di\" bpmnElement=\"to-wait-work-4\"><di:waypoint x=\"1060\" y=\"570\"/><di:waypoint x=\"1110\" y=\"570\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-result-work-4_di\" bpmnElement=\"to-result-work-4\"><di:waypoint x=\"1250\" y=\"570\"/><di:waypoint x=\"1300\" y=\"570\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-revision-work-4_di\" bpmnElement=\"to-revision-work-4\"><di:waypoint x=\"1325\" y=\"595\"/><di:waypoint x=\"1325\" y=\"730\"/><di:waypoint x=\"500\" y=\"730\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"return-work-4_di\" bpmnElement=\"return-work-4\"><di:waypoint x=\"360\" y=\"730\"/><di:waypoint x=\"220\" y=\"730\"/><di:waypoint x=\"220\" y=\"130\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-work-1_di\" bpmnElement=\"to-work-1\"><di:waypoint x=\"76\" y=\"90\"/><di:waypoint x=\"140\" y=\"90\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-work-2_di\" bpmnElement=\"to-work-2\"><di:waypoint x=\"300\" y=\"90\"/><di:waypoint x=\"350\" y=\"90\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-work-3_di\" bpmnElement=\"to-work-3\"><di:waypoint x=\"800\" y=\"90\"/><di:waypoint x=\"900\" y=\"90\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-work-4_di\" bpmnElement=\"to-work-4\"><di:waypoint x=\"775\" y=\"115\"/><di:waypoint x=\"775\" y=\"570\"/><di:waypoint x=\"900\" y=\"570\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-work-5_di\" bpmnElement=\"to-work-5\"><di:waypoint x=\"1350\" y=\"570\"/><di:waypoint x=\"1450\" y=\"570\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-end-1_di\" bpmnElement=\"to-end-1\"><di:waypoint x=\"1610\" y=\"570\"/><di:waypoint x=\"1660\" y=\"570\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-end-2_di\" bpmnElement=\"to-end-2\"><di:waypoint x=\"1325\" y=\"595\"/><di:waypoint x=\"1325\" y=\"730\"/><di:waypoint x=\"1450\" y=\"730\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-end-3_di\" bpmnElement=\"to-end-3\"><di:waypoint x=\"518\" y=\"730\"/><di:waypoint x=\"1408\" y=\"730\"/><di:waypoint x=\"1408\" y=\"890\"/><di:waypoint x=\"1450\" y=\"890\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-end-4_di\" bpmnElement=\"to-end-4\"><di:waypoint x=\"1325\" y=\"595\"/><di:waypoint x=\"1325\" y=\"1050\"/><di:waypoint x=\"1450\" y=\"1050\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-end-5_di\" bpmnElement=\"to-end-5\"><di:waypoint x=\"1325\" y=\"595\"/><di:waypoint x=\"1325\" y=\"1210\"/><di:waypoint x=\"1450\" y=\"1210\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-end-6_di\" bpmnElement=\"to-end-6\"><di:waypoint x=\"1180\" y=\"628\"/><di:waypoint x=\"1180\" y=\"644\"/><di:waypoint x=\"1408\" y=\"644\"/><di:waypoint x=\"1408\" y=\"1370\"/><di:waypoint x=\"1450\" y=\"1370\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-end-7_di\" bpmnElement=\"to-end-7\"><di:waypoint x=\"630\" y=\"148\"/><di:waypoint x=\"630\" y=\"164\"/><di:waypoint x=\"858\" y=\"164\"/><di:waypoint x=\"858\" y=\"1530\"/><di:waypoint x=\"900\" y=\"1530\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-end-8_di\" bpmnElement=\"to-end-8\"><di:waypoint x=\"1350\" y=\"90\"/><di:waypoint x=\"1450\" y=\"90\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-end-9_di\" bpmnElement=\"to-end-9\"><di:waypoint x=\"1325\" y=\"115\"/><di:waypoint x=\"1325\" y=\"250\"/><di:waypoint x=\"1450\" y=\"250\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-end-10_di\" bpmnElement=\"to-end-10\"><di:waypoint x=\"1180\" y=\"148\"/><di:waypoint x=\"1180\" y=\"164\"/><di:waypoint x=\"1408\" y=\"164\"/><di:waypoint x=\"1408\" y=\"410\"/><di:waypoint x=\"1450\" y=\"410\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-work-4-from-work-3-acceptable_di\" bpmnElement=\"to-work-4-from-work-3-acceptable\"><di:waypoint x=\"1325\" y=\"65\"/><di:waypoint x=\"1325\" y=\"30\"/><di:waypoint x=\"880\" y=\"30\"/><di:waypoint x=\"880\" y=\"570\"/><di:waypoint x=\"900\" y=\"570\"/></bpmndi:BPMNEdge>\n    </bpmndi:BPMNPlane>\n  </bpmndi:BPMNDiagram>\n</definitions>\n",
+    "workflow.yaml": "apiVersion: id.registrystack.org/formats/coordinator/draft/v1\ndraft:\n  base: empty\n  dependencies: sha256:244fcd95f969a4b3ddb3f1463e9b3cf3fc2df5303f843bdf10464d492886a86d\nkind: CoordinatorDraft\nworkflow:\n  bindings:\n    end-1:\n      followUp:\n        office: intake\n        work: Follow up the copy request.\n      outcome: end-1\n      type: finish\n    end-10:\n      followUp:\n        office: intake\n        work: Follow up the copy request.\n      outcome: end-10\n      type: finish\n    end-2:\n      followUp:\n        office: intake\n        work: Follow up the copy request.\n      outcome: end-2\n      type: finish\n    end-3:\n      followUp:\n        office: intake\n        work: Follow up the copy request.\n      outcome: end-3\n      type: finish\n    end-4:\n      followUp:\n        office: intake\n        work: Follow up the copy request.\n      outcome: end-4\n      type: finish\n    end-5:\n      followUp:\n        office: intake\n        work: Follow up the copy request.\n      outcome: end-5\n      type: finish\n    end-6:\n      followUp:\n        office: intake\n        work: Follow up the copy request.\n      outcome: end-6\n      type: finish\n    end-7:\n      followUp:\n        office: intake\n        work: Follow up the copy request.\n      outcome: end-7\n      type: finish\n    end-8:\n      followUp:\n        office: intake\n        work: Follow up the copy request.\n      outcome: end-8\n      type: finish\n    end-9:\n      followUp:\n        office: intake\n        work: Follow up the copy request.\n      outcome: end-9\n      type: finish\n    work-1:\n      input:\n        fields:\n          collection:\n            type: literal\n            value: copy-requests\n          recordId:\n            path: /requestId\n            type: input\n        type: fields\n      offer: copies.read-request\n      type: call\n    work-2:\n      input:\n        fields:\n          path:\n            type: literal\n            value: reports/site\n          query:\n            fields:\n              requestId:\n                path: /data/recordId\n                step: work-1\n                type: step\n              version:\n                path: /data/revisionId\n                step: work-1\n                type: step\n            type: fields\n        type: fields\n      offer: copies.site-report\n      type: call\n    work-3:\n      input:\n        fields:\n          context:\n            fields:\n              mode:\n                type: literal\n                value: submitted\n              snapshot:\n                fields:\n                  proposedCopy:\n                    path: /data/domainData/proposedCopy\n                    step: work-1\n                    type: step\n                type: fields\n            type: fields\n          policy:\n            type: literal\n            value:\n              digest: sha256:1111111111111111111111111111111111111111111111111111111111111111\n              id: site-question\n              version: '1'\n          requesterReference:\n            path: /data/recordId\n            step: work-1\n            type: step\n          subject:\n            fields:\n              digest:\n                path: /data/domainData/fingerprint\n                step: work-1\n                type: step\n              id:\n                path: /data/recordId\n                step: work-1\n                type: step\n              source:\n                type: literal\n                value: copies\n              type:\n                type: literal\n                value: copy-request\n              version:\n                path: /data/revisionId\n                step: work-1\n                type: step\n            type: fields\n          title:\n            type: literal\n            value: Is the site plan acceptable?\n        type: fields\n      offer: copies.site-question\n      office: intake\n      type: call\n    work-4:\n      input:\n        fields:\n          context:\n            fields:\n              mode:\n                type: literal\n                value: submitted\n              snapshot:\n                fields:\n                  proposedCopy:\n                    path: /data/domainData/proposedCopy\n                    step: work-1\n                    type: step\n                  recipient:\n                    path: /data/domainData/recipient\n                    step: work-1\n                    type: step\n                type: fields\n            type: fields\n          policy:\n            type: literal\n            value:\n              digest: sha256:1111111111111111111111111111111111111111111111111111111111111111\n              id: central-copy-decision\n              version: '1'\n          requesterReference:\n            path: /data/recordId\n            step: work-1\n            type: step\n          subject:\n            fields:\n              digest:\n                path: /data/domainData/fingerprint\n                step: work-1\n                type: step\n              id:\n                path: /data/recordId\n                step: work-1\n                type: step\n              source:\n                type: literal\n                value: copies\n              type:\n                type: literal\n                value: copy-request\n              version:\n                path: /data/revisionId\n                step: work-1\n                type: step\n            type: fields\n          title:\n            type: literal\n            value: Decide whether to approve this proposed copy for the named recipient.\n        type: fields\n      offer: copies.decision\n      office: central\n      type: call\n    work-5:\n      ifUnchanged: work-1\n      input:\n        fields:\n          input:\n            fields:\n              disposition:\n                type: literal\n                value: approved\n              proposedCopy:\n                path: /data/domainData/proposedCopy\n                step: work-1\n                type: step\n              recipient:\n                path: /data/domainData/recipient\n                step: work-1\n                type: step\n              requestId:\n                path: /data/recordId\n                step: work-1\n                type: step\n            type: fields\n        type: fields\n      offer: copies.record-approval\n      type: call\n  deadlineFollowUp:\n    office: intake\n    work: Review the unfinished copy request.\n  deadlineSeconds: 5184000\n  outcomes:\n    end-1:\n      type: 'null'\n    end-10:\n      type: 'null'\n    end-2:\n      type: 'null'\n    end-3:\n      type: 'null'\n    end-4:\n      type: 'null'\n    end-5:\n      type: 'null'\n    end-6:\n      type: 'null'\n    end-7:\n      type: 'null'\n    end-8:\n      type: 'null'\n    end-9:\n      type: 'null'\n  procedure: procedure.bpmn\n  processId: procedure\n  start: copies.submitted\n  workLists:\n    intake:\n      label: Records intake desk\n"
+  },
+  "kind": "CoordinatorCtlReport",
+  "maxPoints": 3004,
+  "offices": [
+    {
+      "id": "central",
+      "label": "Central records office"
+    },
+    {
+      "id": "intake",
+      "label": "Records intake desk"
+    }
+  ],
+  "ok": true,
+  "points": [
+    {
+      "available": [
+        {
+          "id": "copies.decision",
+          "missing": [
+            "copy-request"
+          ]
+        },
+        {
+          "id": "copies.late-reason",
+          "missing": [
+            "copy-request"
+          ]
+        },
+        {
+          "id": "copies.read-request",
+          "missing": []
+        },
+        {
+          "id": "copies.record-approval",
+          "missing": [
+            "copy-request",
+            "decision.approved"
+          ]
+        },
+        {
+          "id": "copies.site-question",
+          "missing": [
+            "copy-request"
+          ]
+        },
+        {
+          "id": "copies.site-report",
+          "missing": [
+            "copy-request"
+          ]
+        }
+      ],
+      "exit": "next",
+      "from": "start"
+    },
+    {
+      "available": [
+        {
+          "id": "copies.decision",
+          "missing": []
+        },
+        {
+          "id": "copies.late-reason",
+          "missing": []
+        },
+        {
+          "id": "copies.read-request",
+          "missing": []
+        },
+        {
+          "id": "copies.record-approval",
+          "missing": [
+            "decision.approved"
+          ]
+        },
+        {
+          "id": "copies.site-question",
+          "missing": []
+        },
+        {
+          "id": "copies.site-report",
+          "missing": []
+        }
+      ],
+      "exit": "next",
+      "from": "work-1"
+    },
+    {
+      "available": [
+        {
+          "id": "copies.decision",
+          "missing": []
+        },
+        {
+          "id": "copies.late-reason",
+          "missing": []
+        },
+        {
+          "id": "copies.read-request",
+          "missing": []
+        },
+        {
+          "id": "copies.record-approval",
+          "missing": [
+            "decision.approved"
+          ]
+        },
+        {
+          "id": "copies.site-question",
+          "missing": []
+        },
+        {
+          "id": "copies.site-report",
+          "missing": []
+        }
+      ],
+      "exit": "clear",
+      "from": "work-2"
+    },
+    {
+      "available": [
+        {
+          "id": "copies.decision",
+          "missing": []
+        },
+        {
+          "id": "copies.late-reason",
+          "missing": []
+        },
+        {
+          "id": "copies.read-request",
+          "missing": []
+        },
+        {
+          "id": "copies.record-approval",
+          "missing": [
+            "decision.approved"
+          ]
+        },
+        {
+          "id": "copies.site-question",
+          "missing": []
+        },
+        {
+          "id": "copies.site-report",
+          "missing": []
+        }
+      ],
+      "exit": "pending-at-limit",
+      "from": "work-2"
+    },
+    {
+      "available": [
+        {
+          "id": "copies.decision",
+          "missing": []
+        },
+        {
+          "id": "copies.late-reason",
+          "missing": []
+        },
+        {
+          "id": "copies.read-request",
+          "missing": []
+        },
+        {
+          "id": "copies.record-approval",
+          "missing": [
+            "decision.approved"
+          ]
+        },
+        {
+          "id": "copies.site-question",
+          "missing": []
+        },
+        {
+          "id": "copies.site-report",
+          "missing": []
+        }
+      ],
+      "exit": "unclear",
+      "from": "work-2"
+    },
+    {
+      "available": [
+        {
+          "id": "copies.decision",
+          "missing": []
+        },
+        {
+          "id": "copies.late-reason",
+          "missing": []
+        },
+        {
+          "id": "copies.read-request",
+          "missing": []
+        },
+        {
+          "id": "copies.record-approval",
+          "missing": [
+            "decision.approved"
+          ]
+        },
+        {
+          "id": "copies.site-question",
+          "missing": []
+        },
+        {
+          "id": "copies.site-report",
+          "missing": []
+        }
+      ],
+      "exit": "acceptable",
+      "from": "work-3"
+    },
+    {
+      "available": [
+        {
+          "id": "copies.decision",
+          "missing": []
+        },
+        {
+          "id": "copies.late-reason",
+          "missing": []
+        },
+        {
+          "id": "copies.read-request",
+          "missing": []
+        },
+        {
+          "id": "copies.record-approval",
+          "missing": [
+            "decision.approved"
+          ]
+        },
+        {
+          "id": "copies.site-question",
+          "missing": []
+        },
+        {
+          "id": "copies.site-report",
+          "missing": []
+        }
+      ],
+      "exit": "closed-without-answer",
+      "from": "work-3"
+    },
+    {
+      "available": [
+        {
+          "id": "copies.decision",
+          "missing": []
+        },
+        {
+          "id": "copies.late-reason",
+          "missing": []
+        },
+        {
+          "id": "copies.read-request",
+          "missing": []
+        },
+        {
+          "id": "copies.record-approval",
+          "missing": [
+            "decision.approved"
+          ]
+        },
+        {
+          "id": "copies.site-question",
+          "missing": []
+        },
+        {
+          "id": "copies.site-report",
+          "missing": []
+        }
+      ],
+      "exit": "not-acceptable",
+      "from": "work-3"
+    },
+    {
+      "available": [],
+      "endingOnly": true,
+      "exit": "pending-at-limit",
+      "from": "work-3"
+    },
+    {
+      "available": [
+        {
+          "id": "copies.decision",
+          "missing": []
+        },
+        {
+          "id": "copies.late-reason",
+          "missing": []
+        },
+        {
+          "id": "copies.read-request",
+          "missing": []
+        },
+        {
+          "id": "copies.record-approval",
+          "missing": []
+        },
+        {
+          "id": "copies.site-question",
+          "missing": []
+        },
+        {
+          "id": "copies.site-report",
+          "missing": []
+        }
+      ],
+      "exit": "approved",
+      "from": "work-4"
+    },
+    {
+      "available": [
+        {
+          "id": "copies.decision",
+          "missing": []
+        },
+        {
+          "id": "copies.late-reason",
+          "missing": []
+        },
+        {
+          "id": "copies.read-request",
+          "missing": []
+        },
+        {
+          "id": "copies.record-approval",
+          "missing": [
+            "decision.approved"
+          ]
+        },
+        {
+          "id": "copies.site-question",
+          "missing": []
+        },
+        {
+          "id": "copies.site-report",
+          "missing": []
+        }
+      ],
+      "exit": "cancelled",
+      "from": "work-4"
+    },
+    {
+      "available": [
+        {
+          "id": "copies.decision",
+          "missing": []
+        },
+        {
+          "id": "copies.late-reason",
+          "missing": []
+        },
+        {
+          "id": "copies.read-request",
+          "missing": []
+        },
+        {
+          "id": "copies.record-approval",
+          "missing": [
+            "decision.approved"
+          ]
+        },
+        {
+          "id": "copies.site-question",
+          "missing": []
+        },
+        {
+          "id": "copies.site-report",
+          "missing": []
+        }
+      ],
+      "correction": {
+        "expiredExit": "correction-overdue",
+        "read": "work-1",
+        "repeats": [
+          "work-2",
+          "work-3"
+        ],
+        "statusField": "status",
+        "statuses": {
+          "draft": "draft",
+          "submitted": "submitted",
+          "withdrawn": "withdrawn"
+        },
+        "submittedAtField": "submittedAt",
+        "waitSeconds": 1209600
+      },
+      "exit": "correction-overdue",
+      "from": "work-4"
+    },
+    {
+      "available": [],
+      "endingOnly": true,
+      "exit": "pending-at-limit",
+      "from": "work-4"
+    },
+    {
+      "available": [
+        {
+          "id": "copies.decision",
+          "missing": []
+        },
+        {
+          "id": "copies.late-reason",
+          "missing": []
+        },
+        {
+          "id": "copies.read-request",
+          "missing": []
+        },
+        {
+          "id": "copies.record-approval",
+          "missing": [
+            "decision.approved"
+          ]
+        },
+        {
+          "id": "copies.site-question",
+          "missing": []
+        },
+        {
+          "id": "copies.site-report",
+          "missing": []
+        }
+      ],
+      "exit": "rejected",
+      "from": "work-4"
+    },
+    {
+      "available": [
+        {
+          "id": "copies.decision",
+          "missing": []
+        },
+        {
+          "id": "copies.late-reason",
+          "missing": []
+        },
+        {
+          "id": "copies.read-request",
+          "missing": []
+        },
+        {
+          "id": "copies.record-approval",
+          "missing": [
+            "decision.approved"
+          ]
+        },
+        {
+          "id": "copies.site-question",
+          "missing": []
+        },
+        {
+          "id": "copies.site-report",
+          "missing": []
+        }
+      ],
+      "exit": "superseded",
+      "from": "work-4"
+    },
+    {
+      "available": [
+        {
+          "id": "copies.decision",
+          "missing": []
+        },
+        {
+          "id": "copies.late-reason",
+          "missing": []
+        },
+        {
+          "id": "copies.read-request",
+          "missing": []
+        },
+        {
+          "id": "copies.record-approval",
+          "missing": [
+            "decision.approved"
+          ]
+        },
+        {
+          "id": "copies.site-question",
+          "missing": []
+        },
+        {
+          "id": "copies.site-report",
+          "missing": []
+        }
+      ],
+      "exit": "next",
+      "from": "work-5"
+    }
+  ],
+  "posture": {
+    "source": "default",
+    "value": "production"
+  },
+  "problems": [],
+  "requiredCases": [
+    {
+      "coveredBy": [
+        "corrected-after-a-question"
+      ],
+      "kind": "result",
+      "result": "approved",
+      "step": "work-4"
+    },
+    {
+      "coveredBy": [
+        "rejected"
+      ],
+      "kind": "result",
+      "result": "rejected",
+      "step": "work-4"
+    },
+    {
+      "coveredBy": [
+        "corrected-after-a-question",
+        "asked-twice",
+        "overdue"
+      ],
+      "kind": "result",
+      "result": "changes-requested",
+      "step": "work-4"
+    },
+    {
+      "coveredBy": [
+        "cancelled"
+      ],
+      "kind": "result",
+      "result": "cancelled",
+      "step": "work-4"
+    },
+    {
+      "coveredBy": [
+        "superseded"
+      ],
+      "kind": "result",
+      "result": "superseded",
+      "step": "work-4"
+    },
+    {
+      "coveredBy": [
+        "pending-at-limit"
+      ],
+      "kind": "result",
+      "result": "pending-at-limit",
+      "step": "work-4"
+    },
+    {
+      "coveredBy": [
+        "corrected-after-a-question"
+      ],
+      "kind": "correction",
+      "label": "after a correction, with a second version",
+      "step": "work-4"
+    },
+    {
+      "coveredBy": [
+        "corrected-after-a-question"
+      ],
+      "kind": "ending",
+      "step": "end-1"
+    },
+    {
+      "coveredBy": [
+        "rejected"
+      ],
+      "kind": "ending",
+      "step": "end-2"
+    },
+    {
+      "coveredBy": [
+        "overdue"
+      ],
+      "kind": "ending",
+      "step": "end-3"
+    },
+    {
+      "coveredBy": [
+        "cancelled"
+      ],
+      "kind": "ending",
+      "step": "end-4"
+    },
+    {
+      "coveredBy": [
+        "superseded"
+      ],
+      "kind": "ending",
+      "step": "end-5"
+    },
+    {
+      "coveredBy": [
+        "pending-at-limit"
+      ],
+      "kind": "ending",
+      "step": "end-6"
+    },
+    {
+      "coveredBy": [
+        "no-report"
+      ],
+      "kind": "ending",
+      "step": "end-7"
+    },
+    {
+      "coveredBy": [
+        "asked-twice"
+      ],
+      "kind": "ending",
+      "step": "end-8"
+    },
+    {
+      "coveredBy": [
+        "question-closed"
+      ],
+      "kind": "ending",
+      "step": "end-9"
+    },
+    {
+      "coveredBy": [
+        "question-open"
+      ],
+      "kind": "ending",
+      "step": "end-10"
+    }
+  ],
+  "starts": [
+    {
+      "id": "copies.submitted",
+      "label": "Copy request submitted",
+      "produces": "copy-request-reference"
+    }
+  ],
+  "status": "complete",
+  "suppliers": [
+    {
+      "from": [
+        "start"
+      ],
+      "id": "work-1",
+      "role": "copy-request-reference"
+    },
+    {
+      "from": [
+        "work-1"
+      ],
+      "id": "work-2",
+      "role": "copy-request"
+    },
+    {
+      "from": [
+        "work-1"
+      ],
+      "id": "work-3",
+      "role": "copy-request"
+    },
+    {
+      "from": [
+        "work-1"
+      ],
+      "id": "work-4",
+      "role": "copy-request"
+    },
+    {
+      "from": [
+        "work-1"
+      ],
+      "id": "work-5",
+      "role": "copy-request"
+    }
+  ],
+  "version": "0.0.0"
+}

@@ -4,7 +4,7 @@ Use this synthetic example when a run must wait until a set time, read the
 current Base Registry Engine (BReg) record, and send one notice through Registry
 Messaging only when the record still permits it. It is the starter that
 `coordinatorctl init` writes `dev.yaml`, `dev-journeys.yaml`, `workflow.yaml`,
-`functions.rhai`, `runtime.yaml`, `.gitignore`, and the six `fixtures/*.yaml`
+`procedure.bpmn`, `functions.rhai`, `runtime.yaml`, `.gitignore`, and the six `fixtures/*.yaml`
 files. A supplied project ID sets the workflow identity and its associated paths. The workflow, pure
 functions, deterministic fixtures and runtime template form one complete project.
 

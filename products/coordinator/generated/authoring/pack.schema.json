@@ -1,0 +1,128 @@
+{
+  "$defs": {
+    "Digest": {
+      "description": "A SHA-256 digest: `sha256:` followed by 64 lowercase hex digits.",
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "type": "string"
+    },
+    "ExternalId": {
+      "description": "An identifier another system issues, written exactly as its issuer gives it.",
+      "maxLength": 512,
+      "minLength": 1,
+      "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]+$",
+      "type": "string"
+    },
+    "LocalId": {
+      "description": "A local identifier: a lowercase letter, then up to 63 lowercase letters, digits, `_`, or `-`.",
+      "pattern": "^[a-z][a-z0-9_-]{0,63}$",
+      "type": "string"
+    }
+  },
+  "$id": "https://id.registrystack.org/schemas/coordinator/pack/pack.v1.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "A local release and the files covered by its manifest.",
+  "if": {
+    "properties": {
+      "releaseKind": {
+        "const": "activity"
+      }
+    }
+  },
+  "properties": {
+    "apiVersion": {
+      "const": "id.registrystack.org/formats/coordinator/pack/v1",
+      "description": "The format and version this document is written in.",
+      "type": "string"
+    },
+    "entry": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/ExternalId"
+        }
+      ],
+      "description": "The service document or, for an activity, workflow.yaml.",
+      "not": {
+        "pattern": "^[pP][aA][cC][kK][.][yY][aA][mM][lL]$"
+      },
+      "pattern": "^[^/\\\\:]*[^/\\\\:. ]$"
+    },
+    "id": {
+      "$ref": "#/$defs/LocalId",
+      "description": "Pack ID assigned by the publisher."
+    },
+    "kind": {
+      "const": "CoordinatorPack",
+      "description": "The kind of document this is.",
+      "type": "string"
+    },
+    "members": {
+      "additionalProperties": {
+        "$ref": "#/$defs/Digest"
+      },
+      "description": "SHA-256 digest of each file beside pack.yaml, keyed by file name.",
+      "maxProperties": 64,
+      "minProperties": 1,
+      "propertyNames": {
+        "allOf": [
+          {
+            "$ref": "#/$defs/ExternalId"
+          }
+        ],
+        "not": {
+          "pattern": "^[pP][aA][cC][kK][.][yY][aA][mM][lL]$"
+        },
+        "pattern": "^[^/\\\\:]*[^/\\\\:. ]$"
+      },
+      "type": "object"
+    },
+    "publisher": {
+      "$ref": "#/$defs/LocalId",
+      "description": "Publisher ID of this release."
+    },
+    "releaseKind": {
+      "description": "The contract supplied by the entry document.",
+      "enum": [
+        "service",
+        "activity"
+      ],
+      "type": "string"
+    },
+    "version": {
+      "description": "Exact version of this release.",
+      "maxLength": 64,
+      "not": {
+        "pattern": "[.][.]"
+      },
+      "pattern": "^[0-9]([a-z0-9.+-]*[a-z0-9])?$",
+      "type": "string"
+    }
+  },
+  "required": [
+    "releaseKind",
+    "publisher",
+    "id",
+    "version",
+    "entry",
+    "members",
+    "apiVersion",
+    "kind"
+  ],
+  "then": {
+    "properties": {
+      "entry": {
+        "const": "workflow.yaml"
+      },
+      "members": {
+        "maxProperties": 3,
+        "required": [
+          "examples.yaml",
+          "procedure.bpmn",
+          "workflow.yaml"
+        ]
+      }
+    }
+  },
+  "title": "CoordinatorPack",
+  "type": "object"
+}

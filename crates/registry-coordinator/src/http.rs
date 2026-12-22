@@ -92,6 +92,20 @@ struct Reason {
     #[serde(default)]
     operator_reference: Option<String>,
 }
+/// A source confirmation takes no reference and no evidence from its caller.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SourceConfirmation {
+    reason_code: String,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ReminderLookup {
+    reason_code: String,
+    operator_reference: Option<String>,
+    step: String,
+    visit: i32,
+}
 #[derive(Deserialize)]
 #[serde(remote = "Self", rename_all = "camelCase", deny_unknown_fields)]
 struct RetrySame {
@@ -130,8 +144,16 @@ struct CheckNow {
     step: String,
 }
 #[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum ReminderFilter {
+    Unknown,
+}
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct List {
+    #[serde(default, deserialize_with = "outcome_name")]
+    office: Option<String>,
+    reminder: Option<ReminderFilter>,
     #[serde(default = "limit")]
     limit: u32,
     cursor: Option<String>,
@@ -183,6 +205,20 @@ pub fn router(state: HttpState) -> Router {
         .route("/v1/runs/{run}/retry-same", post(retry))
         .route("/v1/runs/{run}/cancel", post(cancel))
         .route("/v1/runs/{run}/reconcile", post(reconcile))
+        .route(
+            "/v1/runs/{run}/reconcile-reminder",
+            post(reconcile_reminder),
+        )
+        .route("/v1/runs/{run}/resolve-follow-up", post(resolve_follow_up))
+        .route("/v1/runs/{run}/confirm-follow-up", post(confirm_follow_up))
+        .route(
+            "/v1/runs/{run}/resolve-late-decision",
+            post(resolve_late_decision),
+        )
+        .route(
+            "/v1/runs/{run}/accept-late-decision",
+            post(accept_late_decision),
+        )
         .route("/v1/runs/{run}/check", post(check_now))
         .route("/v1/doctor", get(doctor))
         .route("/v1/restore-hold", post(hold))
@@ -381,6 +417,41 @@ pub(crate) fn problem(error: CoordinatorError) -> Response {
     }
     let check = refusal_check(&error, problem);
     let mut response = match error.code.as_str() {
+        "handover-refused" => problem_response_detail(
+            problem,
+            "Inspect the handover and check the required evidence with the responsible office. Resolve any unconfirmed effects first.",
+            None,
+        ),
+        "handover-closed" => problem_response_detail(
+            problem,
+            "This work is already closed. Inspect the run to see whether a service or a person closed it. Nothing was recorded for this request.",
+            None,
+        ),
+        "handover-call-uncertain" => problem_response_detail(
+            problem,
+            "A call of this run may have taken effect, so its work stays open. Inspect the run and find the step with uncertain set to true. Look up its receipt with reconcile. If its operation has no receipt lookup, check with the owning service.",
+            None,
+        ),
+        "handover-reminder-uncertain" => problem_response_detail(
+            problem,
+            "A reminder of this run may have been sent, so its work stays open. Inspect the run and find the reminder with state unknown. Look up its receipt with reconcile-reminder and do not send it again.",
+            None,
+        ),
+        "reminder-refused" => problem_response_detail(
+            problem,
+            "Inspect the run again. Choose the step and visit of a reminder that still has an unknown submission.",
+            None,
+        ),
+        "reminder-uncertain" => problem_response_detail(
+            problem,
+            "Messaging could not confirm the original reminder. Inspect the run and do not send the reminder again.",
+            None,
+        ),
+        "observation-unavailable" => problem_response_detail(
+            problem,
+            "The owning service's receipt lookup is unavailable. Check that service, then look up the original receipt again.",
+            None,
+        ),
         "reason-code-invalid" => problem_response_detail(
             problem,
             "reasonCode must be one of Coordinator's closed operator reason codes.",
@@ -1068,6 +1139,12 @@ mod problem_tests {
             ("workflow-absent", 404, "workflow.not-served"),
             ("start-conflict", 409, "idempotency.key-reused"),
             ("store-unavailable", 503, "service.unavailable"),
+            ("observation-unavailable", 503, "service.unavailable"),
+            ("reminder-uncertain", 409, "mutation.uncertain"),
+            ("reminder-refused", 409, "reconcile.refused"),
+            ("handover-closed", 409, "reconcile.refused"),
+            ("handover-call-uncertain", 409, "reconcile.refused"),
+            ("handover-reminder-uncertain", 409, "reconcile.refused"),
             (
                 "request.content-type-invalid",
                 415,
@@ -1096,6 +1173,29 @@ mod problem_tests {
             assert_eq!(body["code"], public, "{internal}");
             assert_eq!(body["status"], status, "{internal}");
             assert!(!body.to_string().contains("synthetic"), "{internal}");
+            if internal == "observation-unavailable" {
+                // Reminder lookups and source confirmations share this answer.
+                let detail = body["detail"].as_str().unwrap();
+                assert!(detail.contains("owning service") && detail.contains("original receipt"));
+                assert!(!detail.contains("Messaging") && !detail.contains("reminder"));
+            }
+            if internal == "reminder-uncertain" {
+                let detail = body["detail"].as_str().unwrap();
+                assert!(detail.contains("Messaging") && detail.contains("reminder"));
+                assert!(!detail.contains("cancel"));
+            }
+            for (code, named) in [
+                ("handover-call-uncertain", "uncertain set to true"),
+                ("handover-reminder-uncertain", "reconcile-reminder"),
+                ("handover-closed", "already closed"),
+            ] {
+                assert!(internal != code || body["detail"].as_str().unwrap().contains(named));
+            }
+            if internal == "reminder-refused" {
+                let detail = body["detail"].as_str().unwrap();
+                assert!(detail.contains("step") && detail.contains("visit"));
+                assert!(!detail.contains("held mutation"));
+            }
         }
     }
 
@@ -1377,7 +1477,37 @@ mod problem_tests {
     #[test]
     fn openapi_uses_explicit_path_identifier_names() {
         let document = openapi();
-        let operations: [(&str, &str, &str, &[&str]); 9] = [
+        let operations: [(&str, &str, &str, &[&str]); 14] = [
+            (
+                "/v1/runs/{runId}/resolve-late-decision",
+                "post",
+                "resolveLateDecision",
+                &["runId"],
+            ),
+            (
+                "/v1/runs/{runId}/accept-late-decision",
+                "post",
+                "acceptLateDecision",
+                &["runId"],
+            ),
+            (
+                "/v1/runs/{runId}/resolve-follow-up",
+                "post",
+                "resolveFollowUp",
+                &["runId"],
+            ),
+            (
+                "/v1/runs/{runId}/confirm-follow-up",
+                "post",
+                "confirmFollowUp",
+                &["runId"],
+            ),
+            (
+                "/v1/runs/{runId}/reconcile-reminder",
+                "post",
+                "reconcileReminder",
+                &["runId"],
+            ),
             (
                 "/v1/workflows/{workflowId}",
                 "get",
@@ -1438,6 +1568,42 @@ mod problem_tests {
             let summary = operation["summary"].as_str().unwrap_or_default();
             assert!(!summary.is_empty(), "{id} has no summary");
             assert!(seen.insert(summary.to_owned()), "{id} repeats {summary}");
+        }
+    }
+
+    #[test]
+    fn openapi_handover_and_reminder_include_the_execution_fences() {
+        let document = openapi();
+        for action in [
+            "resolve-follow-up",
+            "confirm-follow-up",
+            "reconcile-reminder",
+            "accept-late-decision",
+            "resolve-late-decision",
+        ] {
+            let path = format!("/v1/runs/{{runId}}/{action}");
+            let codes = document["paths"][path]["post"]["responses"]["409"]["content"]
+                ["application/problem+json"]["schema"]["allOf"][1]["properties"]["code"]["enum"]
+                .as_array()
+                .unwrap();
+            if action == "reconcile-reminder" {
+                assert!(codes
+                    .iter()
+                    .any(|code| code == ProblemCode::ReconcileRaced.code()));
+                assert!(codes
+                    .iter()
+                    .any(|code| code == ProblemCode::MutationUncertain.code()));
+            }
+            for problem in [
+                ProblemCode::ExecutionHeld,
+                ProblemCode::DeploymentActivationChanged,
+            ] {
+                assert!(
+                    codes.iter().any(|code| code == problem.code()),
+                    "{action} omits {}",
+                    problem.code()
+                );
+            }
         }
     }
 
@@ -1621,6 +1787,9 @@ mod problem_tests {
             restore_review_required: false,
             cancel_requested: false,
             authored_cancel_requested: false,
+            office: Some("permits".into()),
+            revision_finding: Some("revision-unrecognized".into()),
+            follow_up_resolved_by: Some(crate::store::ResolvedBy::Person),
         })
         .unwrap();
         let serialized: std::collections::BTreeSet<&String> =
@@ -1946,6 +2115,20 @@ mod list_query_tests {
         );
         assert_eq!(query.turn, Some(ProposalTurn::Nobody));
         let query = parse("/v1/runs?outcome=needs_review-2").unwrap();
+        assert_eq!(
+            parse("/v1/runs?office=permits").unwrap().office.as_deref(),
+            Some("permits")
+        );
+        assert!(parse("/v1/runs?office=").is_err());
+        assert!(parse("/v1/runs?reminder=unknown").is_ok());
+        assert!(parse("/v1/runs?office=permits&reminder=unknown").is_ok());
+        for query in [
+            "reminder=",
+            "reminder=accepted",
+            "reminder=unknown&reminder=unknown",
+        ] {
+            assert!(parse(&format!("/v1/runs?{query}")).is_err(), "{query}");
+        }
         assert_eq!(query.outcome.as_deref(), Some("needs_review-2"));
         assert_eq!(parse("/v1/runs").unwrap().outcome, None);
         let longest = format!("/v1/runs?outcome={}", "a".repeat(64));
@@ -2167,6 +2350,12 @@ async fn list(
             let Query(q) = query.map_err(|_| {
                 CoordinatorError::new("request.invalid", "supply the declared bounded list query")
             })?;
+            let unknown_reminders = matches!(q.reminder, Some(ReminderFilter::Unknown));
+            let workflows = if q.office.is_some() || unknown_reminders {
+                c.authorized_workflows(Action::Inspect)?
+            } else {
+                workflows
+            };
             if !(1..=100).contains(&q.limit) {
                 return Err(CoordinatorError::new(
                     "list-limit-invalid",
@@ -2179,6 +2368,8 @@ async fn list(
                         q.limit,
                         q.cursor.as_deref(),
                         RunListFilter {
+                            office: q.office,
+                            unknown_reminders,
                             state: q.state,
                             attention: q.attention,
                             proposal: q.proposal,
@@ -2379,6 +2570,166 @@ async fn reconcile(
         .await,
     )
 }
+async fn reconcile_reminder(
+    State(s): State<HttpState>,
+    headers: HeaderMap,
+    run: RunPath,
+    body: BoundedBody,
+) -> Response {
+    answer(
+        async {
+            let (c, run) = run_recovery_caller(&s, &headers, run, Action::Reconcile).await?;
+            let body: ReminderLookup = json_body(&headers, body).await?;
+            if !(1..=256).contains(&body.visit) || !crate::definition::valid_name(&body.step) {
+                return Err(CoordinatorError::new(
+                    "request.invalid",
+                    "supply the waiting step and visit from reminder inspection",
+                ));
+            }
+            let reason =
+                parse_wire_reason(&body.reason_code, body.operator_reference.as_deref(), false)?;
+            encode_inspection(
+                &c,
+                s.store
+                    .reconcile_reminder_owned(
+                        run.run_id,
+                        &body.step,
+                        body.visit,
+                        &c.actor,
+                        &reason,
+                        s.adapters.as_ref(),
+                    )
+                    .await?,
+            )
+        }
+        .await,
+    )
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct OfficeException {
+    outcome_reference: String,
+    notice_reference: String,
+}
+
+async fn resolve_late_decision(
+    State(s): State<HttpState>,
+    headers: HeaderMap,
+    run: RunPath,
+    body: BoundedBody,
+) -> Response {
+    answer(
+        async {
+            let (caller, run) = run_caller(&s, &headers, run, Action::Inspect).await?;
+            if s.recovery_only {
+                return Err(CoordinatorError::new(
+                    "recovery-only",
+                    "Use the serving deployment to record the office's resolution.",
+                ));
+            }
+            let body: OfficeException = json_body(&headers, body).await?;
+            let reason =
+                parse_wire_reason("settled-out-of-band", Some(&body.outcome_reference), true)?;
+            let notice =
+                crate::reason::OperatorReference::parse(&body.notice_reference).map_err(|_| {
+                    CoordinatorError::new(
+                        "request.invalid",
+                        "Supply a non-personal reference for the notice receipt.",
+                    )
+                })?;
+            deployment::check(&s.store, &s.runtime, s.workflows.digest()).await?;
+            encode_inspection(
+                &caller,
+                s.store
+                    .resolve_late_decision(
+                        run.run_id,
+                        &caller,
+                        &reason,
+                        &notice,
+                        s.adapters.as_ref(),
+                    )
+                    .await?,
+            )
+        }
+        .await,
+    )
+}
+
+async fn accept_late_decision(
+    State(s): State<HttpState>,
+    headers: HeaderMap,
+    run: RunPath,
+    body: BoundedBody,
+) -> Response {
+    answer(
+        async {
+            let (caller, run) = run_caller(&s, &headers, run, Action::Inspect).await?;
+            if s.recovery_only {
+                return Err(CoordinatorError::new(
+                    "recovery-only",
+                    "Use the serving deployment for a new disposition.",
+                ));
+            }
+            let body: Reason = json_body(&headers, body).await?;
+            let reason =
+                parse_wire_reason(&body.reason_code, body.operator_reference.as_deref(), true)?;
+            deployment::check(&s.store, &s.runtime, s.workflows.digest()).await?;
+            let child = s
+                .store
+                .accept_late_decision(run.run_id, &caller, &reason, s.adapters.as_ref())
+                .await?;
+            encode(s.store.status(child).await?)
+        }
+        .await,
+    )
+}
+
+async fn resolve_follow_up(
+    State(s): State<HttpState>,
+    headers: HeaderMap,
+    run: RunPath,
+    body: BoundedBody,
+) -> Response {
+    answer(
+        async {
+            let (c, run) = run_recovery_caller(&s, &headers, run, Action::Reconcile).await?;
+            let body: Reason = json_body(&headers, body).await?;
+            let reason =
+                parse_wire_reason(&body.reason_code, body.operator_reference.as_deref(), true)?;
+            encode_inspection(
+                &c,
+                s.store
+                    .resolve_follow_up_owned(run.run_id, &c.actor, &reason)
+                    .await?,
+            )
+        }
+        .await,
+    )
+}
+
+async fn confirm_follow_up(
+    State(s): State<HttpState>,
+    headers: HeaderMap,
+    run: RunPath,
+    body: BoundedBody,
+) -> Response {
+    answer(
+        async {
+            let (c, run) = run_recovery_caller(&s, &headers, run, Action::Reconcile).await?;
+            let body: SourceConfirmation = json_body(&headers, body).await?;
+            let reason = parse_wire_reason(&body.reason_code, None, false)?;
+            encode_inspection(
+                &c,
+                s.store
+                    .confirm_follow_up_owned(run.run_id, &c.actor, &reason, s.adapters.as_ref())
+                    .await?,
+            )
+        }
+        .await,
+    )
+}
+
 async fn doctor(State(s): State<HttpState>, headers: HeaderMap) -> Response {
     answer(
         async {
@@ -2640,6 +2991,15 @@ fn summary(operation_id: &str) -> &'static str {
         "retrySame" => "Retry a held step with the same command",
         "cancelRun" => "Cancel a run",
         "reconcileRun" => "Reconcile an uncertain step against its receipt",
+        "confirmFollowUp" => "Close a handover on the issuing service's own confirmation",
+        "reconcileReminder" => "Check a specific reminder against its original Messaging receipt",
+        "acceptLateDecision" => "Authorize one continuation using the original Casework decision",
+        "resolveLateDecision" => {
+            "Record the office outcome and notice after an exceptional decision"
+        }
+        "resolveFollowUp" => {
+            "Record the office's external resolution reference without advancing the run"
+        }
         "checkNow" => "Read a waiting step's product now",
         "doctor" => "Report deployment readiness and run state",
         "restoreHold" => "Place the restore hold",
@@ -2657,7 +3017,106 @@ pub fn openapi() -> Value {
     let run_state = json!({"type":"string","enum":["running","finished","failed","cancelled","cancelled-after-effect","expired","attention","cancel-requested"]});
     let run_param = json!({"name":"runId","in":"path","required":true,"schema":{"type":"string","format":"uuid"}});
     let mut paths = serde_json::Map::new();
-    let operations: [DocumentedOperation; 16] = [
+    let operations: [DocumentedOperation; 21] = [
+        (
+            "/v1/runs/{runId}/resolve-late-decision",
+            "post",
+            "resolveLateDecision",
+            Some("OfficeException"),
+            "RunInspection",
+            [
+                &BODY_PROBLEMS[..],
+                &RUN_PROBLEMS[..],
+                &[
+                    P::RequestReasonInvalid,
+                    P::ReconcileRefused,
+                    P::AdmissionRecoveryOnly,
+                    P::ExecutionHeld,
+                    P::DeploymentRefused,
+                    P::DeploymentActivationChanged,
+                ],
+            ]
+            .concat(),
+        ),
+        (
+            "/v1/runs/{runId}/accept-late-decision",
+            "post",
+            "acceptLateDecision",
+            Some("OfficeDisposition"),
+            "RunStatus",
+            [
+                &BODY_PROBLEMS[..],
+                &RUN_PROBLEMS[..],
+                &[
+                    P::RequestReasonInvalid,
+                    P::ReconcileRefused,
+                    P::AdmissionRecoveryOnly,
+                    P::AdmissionHeld,
+                    P::ExecutionHeld,
+                    P::DeploymentRefused,
+                    P::DeploymentActivationChanged,
+                ],
+            ]
+            .concat(),
+        ),
+        (
+            "/v1/runs/{runId}/reconcile-reminder",
+            "post",
+            "reconcileReminder",
+            Some("ReminderLookup"),
+            "RunInspection",
+            [
+                &BODY_PROBLEMS[..],
+                &RUN_PROBLEMS[..],
+                &[
+                    P::RequestReasonInvalid,
+                    P::MutationUncertain,
+                    P::ReconcileRaced,
+                    P::ReconcileRefused,
+                    P::BindingConflict,
+                    P::ExecutionHeld,
+                    P::DeploymentActivationChanged,
+                ],
+            ]
+            .concat(),
+        ),
+        (
+            "/v1/runs/{runId}/resolve-follow-up",
+            "post",
+            "resolveFollowUp",
+            Some("OfficeResolution"),
+            "RunInspection",
+            [
+                &BODY_PROBLEMS[..],
+                &RUN_PROBLEMS[..],
+                &[
+                    P::RequestReasonInvalid,
+                    P::ReconcileRefused,
+                    P::ExecutionHeld,
+                    P::DeploymentActivationChanged,
+                ],
+            ]
+            .concat(),
+        ),
+        (
+            "/v1/runs/{runId}/confirm-follow-up",
+            "post",
+            "confirmFollowUp",
+            Some("SourceConfirmation"),
+            "RunInspection",
+            [
+                &BODY_PROBLEMS[..],
+                &RUN_PROBLEMS[..],
+                &[
+                    P::RequestReasonInvalid,
+                    P::ReconcileRefused,
+                    P::BindingConflict,
+                    P::ExecutionHeld,
+                    P::DeploymentActivationChanged,
+                ],
+            ]
+            .concat(),
+        ),
         (
             "/v1/workflows/{workflowId}",
             "get",
@@ -2790,7 +3249,11 @@ pub fn openapi() -> Value {
             [
                 &BODY_PROBLEMS[..],
                 &RUN_PROBLEMS[..],
-                &[P::RequestReasonInvalid, P::RunDefinitionIncompatible],
+                &[
+                    P::RequestReasonInvalid,
+                    P::RunCancelRefused,
+                    P::RunDefinitionIncompatible,
+                ],
             ]
             .concat(),
         ),
@@ -2893,6 +3356,8 @@ pub fn openapi() -> Value {
                 {"name":"limit","in":"query","schema":{"type":"integer","minimum":1,"maximum":100,"default":20}},
                 {"name":"cursor","in":"query","description":"Opaque nextCursor from the previous page. Keep every filter unchanged; a cursor from an earlier version is refused. The current caller is authorized again on each page.","schema":{"type":"string","minLength":1,"maxLength":4096}},
                 {"name":"state","in":"query","schema":run_state},
+                {"name":"office","in":"query","description":"Work this office must act on in this workflow operator list: open handovers, including those of closed runs, and stopped runs that name it for the run deadline. Requires inspection access.","schema":{"type":"string","pattern":"^[A-Za-z0-9_-]{1,64}$"}},
+                {"name":"reminder","in":"query","description":"Select runs with an unconfirmed reminder submission, including closed runs without a handover. Requires workflow inspection access. Inspect the run for the step and visit.","schema":{"type":"string","enum":["unknown"]}},
                 {"name":"attention","in":"query","description":"True selects effective states attention and failed; false excludes both. Composes with state.","schema":{"type":"boolean"}},
                 {"name":"proposal","in":"query","description":"Selects runs waiting on this BReg Proposal, matched through the keyed wait commitment.","schema":{"type":"string","format":"uuid"}},
                 {"name":"turn","in":"query","description":"Selects runs whose Proposal wait last observed this turn.","schema":{"type":"string","enum":["party","official","nobody"]}},
@@ -2989,7 +3454,7 @@ pub fn openapi() -> Value {
     .map(|reason| serde_json::to_value(reason).expect("recovery reason serializes"))
     .collect::<Vec<_>>();
     recovery_block_reasons.push(Value::Null);
-    let status = json!({"type":"object","required":["runId","workflow","workflowRevision","bindingDigest","step","state","admittedAt","deadlineAt","uncertain","cancelRequested","authoredCancelRequested","restoreReviewRequired"],"properties":{"runId":{"type":"string","format":"uuid"},"workflow":{"type":"string"},"workflowRevision":{"type":"string"},"bindingDigest":{"type":"string"},"step":{"type":"string"},"stepLabel":{"type":["string","null"],"description":"The authored label of the current step, as packaged in the workflow definition this run was admitted on; a later package that relabels the step does not change it. Null when the step has no label or retention erased the run payload."},"state":run_state,"outcome":nullable_text,"output":{},"failureCode":nullable_text,"failurePath":nullable_text,"admittedAt":date,"deadlineAt":date,"nextDueAt":{"type":["string","null"],"format":"date-time"},"uncertain":{"type":"boolean"},"cancelRequested":{"type":"boolean","description":"Ordinary cancellation is irreversible and prevents later workflow effects; an uncertain evaluation may still have run at its provider."},"authoredCancelRequested":{"type":"boolean","description":"An authorized cancellation took an adjacent completion wait's authored onCancel path, or recorded deferred intent on the directly preceding call after dispatch intent was recorded. Settlement of that call and dispatch of the cleanup path remain runnable, including automatic uncertain-busy retries, supported reconcile, and authorized retry-same with the original key while unknown or after a refusal following an unknown outcome (subject to receiver receipt expiry). Repeated cancellation preserves this intent, and the Coordinator operate guide covers full recovery details."},"restoreReviewRequired":{"type":"boolean"}},"allOf":[
+    let status = json!({"type":"object","required":["runId","workflow","workflowRevision","bindingDigest","step","state","admittedAt","deadlineAt","uncertain","cancelRequested","authoredCancelRequested","restoreReviewRequired"],"properties":{"runId":{"type":"string","format":"uuid"},"workflow":{"type":"string"},"workflowRevision":{"type":"string"},"bindingDigest":{"type":"string"},"step":{"type":"string"},"stepLabel":{"type":["string","null"],"description":"The authored label of the current step, as packaged in the workflow definition this run was admitted on; a later package that relabels the step does not change it. Null when the step has no label or retention erased the run payload."},"state":run_state,"outcome":nullable_text,"output":{},"failureCode":nullable_text,"failurePath":nullable_text,"admittedAt":date,"deadlineAt":date,"nextDueAt":{"type":["string","null"],"format":"date-time"},"uncertain":{"type":"boolean"},"cancelRequested":{"type":"boolean","description":"Ordinary cancellation is irreversible and prevents later workflow effects; an uncertain evaluation may still have run at its provider."},"authoredCancelRequested":{"type":"boolean","description":"An authorized cancellation took an adjacent completion wait's authored onCancel path, or recorded deferred intent on the directly preceding call after dispatch intent was recorded. Settlement of that call and dispatch of the cleanup path remain runnable, including automatic uncertain-busy retries, supported reconcile, and authorized retry-same with the original key while unknown or after a refusal following an unknown outcome (subject to receiver receipt expiry). Repeated cancellation preserves this intent, and the Coordinator operate guide covers full recovery details."},"restoreReviewRequired":{"type":"boolean"},"office":{"type":["string","null"],"description":"For operators only: the office that must act on this run now. An open handover names it, or the run deadline's follow-up while the run is stopped in attention or failed. It does not settle an uncertain call or make one safe to repeat."},"revisionFinding":{"type":["string","null"],"enum":["revision-unrecognized","revision-before-request",null],"description":"Why the newer revision that a correction last read does not answer the request for changes: its status or submission time cannot be read, or it was submitted before the request. The run keeps waiting, and the code remains after the correction is overdue."},"followUpResolvedBy":{"type":["string","null"],"enum":["service","person",null],"description":"For operators only: who closed this run's follow-up work. With service, the owning service confirmed the outcome. With person, an authorized operator recorded a reference and no service confirmed it. Null while the work is open, when there is none, and after erasure."}},"allOf":[
         {"if":{"required":["state"],"properties":{"state":{"const":"finished"}}},"then":{"required":["outcome"],"properties":{"outcome":{"type":"string"}}}},
         {"if":{"required":["output"],"properties":{"output":{"not":{"type":"null"}}}},"then":{"required":["outcome"],"properties":{"outcome":{"type":"string"}}}},
         {"if":{"required":["outcome"],"properties":{"outcome":{"type":"string"}}},"then":{"anyOf":[
@@ -3023,6 +3488,19 @@ pub fn openapi() -> Value {
       "RetentionResult":{"oneOf":[{"$ref":"#/components/schemas/Erased","not":{"anyOf":[{"required":["dryRun"]},{"required":["eligible"]}]}},{"$ref":"#/components/schemas/RetentionPreview","not":{"required":["erased"]}}]},
       "Problem":{"type":"object","additionalProperties":false,"required":["type","title","status","detail","code","traceId"],"properties":{"type":{"type":"string","enum":problem_types},"title":{"type":"string"},"status":{"type":"integer"},"detail":{"type":"string"},"code":{"type":"string","enum":problem_codes},"traceId":{"type":"string"},"pointer":{"type":"string"},"failedCheck":{"type":"string","description":"The check that refused the request, included only in development."}}}
     });
+    schemas["OfficeResolution"] = json!({"type":"object","additionalProperties":false,"required":["reasonCode","operatorReference"],"properties":{"reasonCode":{"const":"settled-out-of-band"},"operatorReference":{"$ref":"#/components/schemas/OperatorReference"}}});
+    schemas["SourceConfirmation"] = json!({"type":"object","additionalProperties":false,"required":["reasonCode"],"properties":{"reasonCode":{"$ref":"#/components/schemas/ReasonCode","not":{"const":"other"}}}});
+    schemas["ReminderLookup"] = json!({"type":"object","additionalProperties":false,"required":["step","visit","reasonCode"],"properties":{"step":{"type":"string","pattern":"^[A-Za-z0-9_-]{1,64}$"},"visit":{"type":"integer","minimum":1,"maximum":256},"reasonCode":{"$ref":"#/components/schemas/ReasonCode"},"operatorReference":{"$ref":"#/components/schemas/OperatorReference"}},"allOf":[{"if":{"properties":{"reasonCode":{"const":"other"}}},"then":{"required":["operatorReference"]}}]});
+    schemas["RunInspection"]["properties"]["followUp"] = json!({"type":"object","required":["office","work","resolution","recordedAt","resolvedAt"],"properties":{"office":{"type":"string"},"work":{"type":"string"},"resolution":{"enum":["source-confirmation-required","recorded-reference"]},"recordedAt":date,"resolvedAt":{"type":["string","null"],"format":"date-time"},"resolvedBy":{"type":"string","enum":["service","person"],"description":"Who closed the work, once it is closed. With service, the owning service confirmed the outcome. With person, an authorized operator recorded a reference and no service confirmed it."}}});
+    schemas["RunInspection"]["properties"]["followUp"]["properties"]["requestLink"] = json!({"type":"string","format":"uri","description":"The original Casework request for this unresolved handover, when the pinned connection provides a staff link."});
+    schemas["RunInspection"]["properties"]["reminders"] = json!({"type":"array","items":{"type":"object","required":["step","visit","state","recordedAt"],"properties":{"step":{"type":"string"},"visit":{"type":"integer","minimum":1,"maximum":256},"state":{"enum":["unknown","accepted","rejected"]},"recordedAt":date}}});
+    schemas["RunInspection"]["properties"]["followUp"]["properties"]["continuation"] = json!({"type":"string","format":"uuid","description":"One linked continuation of the original review. The original run remains closed."});
+    schemas["OfficeDisposition"] = json!({"type":"object","additionalProperties":false,"required":["reasonCode","operatorReference"],"properties":{"reasonCode":{"const":"other"},"operatorReference":{"$ref":"#/components/schemas/OperatorReference"}}});
+    schemas["RunInspection"]["properties"]["followUp"]["properties"]["noticeRequired"] = json!({"type":"boolean","description":"The receipt arrived after the deadline. The office must record the outcome and notice."});
+    schemas["RunInspection"]["properties"]["recovery"]["properties"]["nextAction"] = json!({"const":"reconcile","description":"Check the original Action receipt without resending the command."});
+    schemas["OfficeException"] = json!({"type":"object","additionalProperties":false,"required":["outcomeReference","noticeReference"],"properties":{"outcomeReference":{"$ref":"#/components/schemas/OperatorReference"},"noticeReference":{"$ref":"#/components/schemas/OperatorReference"}}});
+    let count = json!({"type":"integer","minimum":0});
+    schemas["Doctor"]["properties"]["state"]["properties"]["revisions"] = json!({"type":"array","description":"Dependencies grouped by admitted revision. Counts overlap and dependentRuns counts each run once.","items":{"type":"object","properties":{"workflow":{"type":"string"},"workflowRevision":{"type":"string"},"dependentRuns":count,"waiting":count,"uncertain":count,"held":count,"outstanding":count,"oldestAdmission":date,"latestDeadline":date,"observedAt":date}}});
     schemas["ReasonCode"] = json!({"type":"string","enum":reason_codes,"description":"Closed operator reason code recorded in the audit journal in clear."});
     schemas["OperatorReference"] = json!({"type":"string","minLength":1,"maxLength":64,"pattern":OPERATOR_REFERENCE_PATTERN,"description":"The identifier of the operator's change or incident record in an external tracker: 1 to 64 ASCII letters, digits, and . _ : / # -, starting with a letter or a digit. Recorded in the audit journal in clear."});
     schemas["Reason"] = json!({"type":"object","additionalProperties":false,"required":["reasonCode"],"properties":{"reasonCode":{"$ref":"#/components/schemas/ReasonCode"},"operatorReference":{"$ref":"#/components/schemas/OperatorReference"}},"allOf":[{"if":{"required":["reasonCode"],"properties":{"reasonCode":{"const":"other"}}},"then":{"required":["operatorReference"]}}]});

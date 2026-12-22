@@ -4298,7 +4298,7 @@ formats:
       optionalText: none
       integer: /workflow/deadlineSeconds
       boolean: none
-      reference: /workflow/start
+      reference: /workflow/bindings/read-application/operation
       relativePath: /transforms/notice-route/source
     securityMembers: []
     restrictingMembers: []
@@ -4387,6 +4387,177 @@ formats:
       - pointer: /deployment/authentication/accessProfiles/*/requiredScopes
         whenOmitted: refused
     restrictingMembers: [/deployment/authentication/issuers/*/allowedClients, /deployment/authentication/issuers/*/assertionIssuers, /deployment/authentication/accessProfiles/*/requesterClients, /deployment/authentication/accessProfiles/*/subjects, /deployment/authentication/accessProfiles/*/requiredScopes]
+  - id: coordinator/dependencies
+    product: coordinator
+    title: Coordinator release dependencies
+    files: [dependencies.yaml]
+    syntax: yaml
+    audience: authored
+    stability: experimental
+    current:
+      apiVersion: id.registrystack.org/formats/coordinator/dependencies/v1
+      kind: CoordinatorDependencies
+      checkedBy:
+        file: crates/registry-coordinator/src/authoring/procedure/packs/installed.rs
+        symbol: DEPENDENCIES_VERSION
+    target:
+      apiVersion: id.registrystack.org/formats/coordinator/dependencies/v1
+      kind: CoordinatorDependencies
+    schema:
+      path: products/coordinator/generated/authoring/dependencies.schema.json
+      id: https://id.registrystack.org/schemas/coordinator/dependencies/dependencies.v1.schema.json
+      origin: generated
+      generator: cargo run --locked -p registry-coordinator --features schema --example authoring-schemas -- --output products/coordinator/generated/authoring
+      driftCheck: products/coordinator/scripts/check-schemas.sh
+    reader:
+      crate: registry-coordinator
+      file: crates/registry-coordinator/src/authoring/procedure/packs/installed.rs
+      function: installed_services
+      type: CoordinatorDependencies
+    check: coordinatorctl author {project}
+    example: products/coordinator/starters/journey-office/dependencies.yaml
+    conformance:
+      requiredText: /releases/district/id
+      optionalText: none
+      integer: none
+      boolean: none
+    securityMembers: []
+    restrictingMembers: []
+  - id: coordinator/pack
+    product: coordinator
+    title: Coordinator release manifest
+    files: [packs/*/pack.yaml]
+    syntax: yaml
+    audience: authored
+    stability: experimental
+    current:
+      apiVersion: id.registrystack.org/formats/coordinator/pack/v1
+      kind: CoordinatorPack
+      checkedBy:
+        file: crates/registry-coordinator/src/authoring/procedure/packs/installed.rs
+        symbol: PACK_VERSION
+    target:
+      apiVersion: id.registrystack.org/formats/coordinator/pack/v1
+      kind: CoordinatorPack
+    schema:
+      path: products/coordinator/generated/authoring/pack.schema.json
+      id: https://id.registrystack.org/schemas/coordinator/pack/pack.v1.schema.json
+      origin: generated
+      generator: cargo run --locked -p registry-coordinator --features schema --example authoring-schemas -- --output products/coordinator/generated/authoring
+      driftCheck: products/coordinator/scripts/check-schemas.sh
+    reader:
+      crate: registry-coordinator
+      file: crates/registry-coordinator/src/authoring/procedure/packs/installed.rs
+      function: install
+      type: CoordinatorPack
+    check: coordinatorctl author {project}
+    example: products/coordinator/starters/journey-office/packs/district/pack.yaml
+    conformance:
+      requiredText: /publisher
+      optionalText: none
+      integer: none
+      boolean: none
+      relativePath: /entry
+    securityMembers: []
+    restrictingMembers: []
+  - id: coordinator/service
+    product: coordinator
+    title: Coordinator service contract
+    files: [packs/*/service.yaml]
+    syntax: yaml
+    audience: authored
+    stability: experimental
+    current:
+      apiVersion: id.registrystack.org/formats/coordinator/service/v1
+      kind: CoordinatorService
+      checkedBy:
+        file: crates/registry-coordinator/src/authoring/planner.rs
+        symbol: SERVICE_VERSION
+    target:
+      apiVersion: id.registrystack.org/formats/coordinator/service/v1
+      kind: CoordinatorService
+    schema:
+      path: products/coordinator/generated/authoring/service.schema.json
+      id: https://id.registrystack.org/schemas/coordinator/service/service.v1.schema.json
+      origin: generated
+      generator: cargo run --locked -p registry-coordinator --features schema --example authoring-schemas -- --output products/coordinator/generated/authoring
+      driftCheck: products/coordinator/scripts/check-schemas.sh
+    reader:
+      crate: registry-coordinator
+      file: crates/registry-coordinator/src/authoring/planner.rs
+      function: describe
+      type: CoordinatorService
+    check: coordinatorctl author {project}
+    example: products/coordinator/starters/journey-office/packs/district/service.yaml
+    conformance:
+      requiredText: none
+      optionalText: none
+      integer: /operations/read-assessment/completions/report/intervalSeconds
+      boolean: none
+    securityMembers: []
+    restrictingMembers: []
+  - id: coordinator/draft
+    product: coordinator
+    title: Coordinator procedure draft
+    files: [draft/workflow.yaml, packs/*/workflow.yaml]
+    syntax: yaml
+    audience: generated
+    stability: unpromised
+    current:
+      apiVersion: id.registrystack.org/formats/coordinator/draft/v1
+      kind: CoordinatorDraft
+      checkedBy:
+        file: crates/registry-coordinator/src/authoring/planner/draft.rs
+        symbol: DRAFT_VERSION
+    target:
+      apiVersion: id.registrystack.org/formats/coordinator/draft/v1
+      kind: CoordinatorDraft
+    schema: none
+    reader:
+      crate: registry-coordinator
+      file: crates/registry-coordinator/src/authoring/planner/draft.rs
+      function: reopen
+      type: Draft
+    check: coordinatorctl author {project}
+    example: products/coordinator/starters/shared-journey/packs/pair/workflow.yaml
+    conformance:
+      requiredText: /draft/base
+      optionalText: none
+      integer: none
+      boolean: none
+    securityMembers: []
+    restrictingMembers: []
+  - id: coordinator/activity-reads
+    product: coordinator
+    title: Coordinator shared activity example reads
+    files: [packs/*/examples.yaml]
+    syntax: yaml
+    audience: generated
+    stability: unpromised
+    current:
+      apiVersion: id.registrystack.org/formats/coordinator/activity-reads/v1
+      kind: CoordinatorActivityReads
+      checkedBy:
+        file: crates/registry-coordinator/src/authoring/planner/draft/share.rs
+        symbol: READS_VERSION
+    target:
+      apiVersion: id.registrystack.org/formats/coordinator/activity-reads/v1
+      kind: CoordinatorActivityReads
+    schema: none
+    reader:
+      crate: registry-coordinator
+      file: crates/registry-coordinator/src/authoring/planner/draft/share.rs
+      function: samples
+      type: Samples
+    check: coordinatorctl author {project}
+    example: products/coordinator/starters/shared-journey/packs/pair/examples.yaml
+    conformance:
+      requiredText: /service/id
+      optionalText: none
+      integer: none
+      boolean: none
+    securityMembers: []
+    restrictingMembers: []
   - id: coordinator/fixture
     product: coordinator
     title: Coordinator fixture

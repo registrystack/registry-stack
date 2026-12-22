@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Root-level authored companions. Owned state and secrets are never traversed.
 use crate::{
-    authoring,
-    definition::{Definition, Step},
+    authoring::{self, planner::installation_check},
+    definition::Definition,
     runtime, scenarios,
 };
 use registry_platform_config::RuntimeFileCheck;
@@ -10,8 +10,9 @@ use registry_platform_yaml::{
     ApiVersion, Diagnostic, Document, EnvelopeRule, Expect, FormatSpec, NodeValue, Reader, Report,
     Severity, Source,
 };
+use serde_json::Value;
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs,
     io::Read as _,
     path::{Path, PathBuf},
@@ -38,16 +39,20 @@ const FORMATS: &[FormatSpec<'static>] = &[
     },
 ];
 
+pub(crate) struct RuntimeCheck {
+    pub findings: Report,
+    pub exit_code: u8,
+    pub settings: Option<Vec<registry_cli_report::ExplicitSettingLine>>,
+    pub binding_digest: Option<String>,
+}
+
 pub(crate) fn check_runtime(
     path: &Path,
     definition: Option<&Definition>,
     environment: bool,
     declared: registry_platform_config::DeclaredPosture,
-) -> (
-    Report,
-    u8,
-    Option<Vec<registry_cli_report::ExplicitSettingLine>>,
-) {
+    identify_bindings: bool,
+) -> RuntimeCheck {
     let (checked, diagnostics) = runtime::RuntimeConfig::collect_file_diagnostics(
         path,
         environment,
@@ -79,15 +84,28 @@ pub(crate) fn check_runtime(
             .map(|found| registry_cli_report::ExplicitSettingLine::from_found(found, path.to_str()))
             .collect()
     });
-    (
-        Report::new(
-            checked
-                .report_with(runtime::KIND, diagnostics)
-                .into_diagnostics(),
-        ),
-        if checked.unavailable { 3 } else { 1 },
+    let mut findings = Report::new(
+        checked
+            .report_with(runtime::KIND, diagnostics)
+            .into_diagnostics(),
+    );
+    // Use the same decoded runtime as the check. Never pin synthetic
+    // stand-ins for environment expressions as if they were configured.
+    let mut binding_digest = None;
+    if identify_bindings && !findings.has_errors() && !checked.defers_within("") {
+        if let (Some(loaded), Some(definition)) = (&checked.loaded, definition) {
+            match loaded.config.binding_digest_for(&definition.workflow) {
+                Ok(digest) => binding_digest = Some(digest),
+                Err(error) => findings.extend(error.report()),
+            }
+        }
+    }
+    RuntimeCheck {
+        findings,
+        exit_code: if checked.unavailable { 3 } else { 1 },
         settings,
-    )
+        binding_digest,
+    }
 }
 
 fn workflow_binding_diagnostics(
@@ -123,7 +141,7 @@ fn workflow_binding_diagnostics(
         if matches!(config.connections.get(target),
             Some(runtime::ConnectionConfig::Breg(binding)) if binding.authorization.task_authority.is_some())
         {
-            return vec![checked.error_at(
+            return vec![checked.error_at_key(
                 runtime::KIND,
                 "coordinator.acting-for.unsupported-operation",
                 &format!("/connections/{target}/authorization/taskAuthority"),
@@ -139,24 +157,11 @@ fn workflow_binding_diagnostics(
         return Vec::new();
     };
     let field = error.field.as_deref().unwrap_or("");
-    let pointer = field
-        .strip_prefix("steps.")
-        .and_then(|field| field.strip_suffix(".call"))
-        .and_then(|step| workflow.steps.get(step))
-        .and_then(|step| match step {
-            Step::Call { call, .. } => Some(format!(
-                "/connections/{}/authorization/taskAuthority",
-                call.connection
-            )),
-            _ => None,
-        })
-        .unwrap_or_else(|| {
-            if field.starts_with('/') {
-                field.to_owned()
-            } else {
-                format!("/{}", field.replace('.', "/"))
-            }
-        });
+    let pointer = if field.starts_with('/') {
+        field.to_owned()
+    } else {
+        format!("/{}", field.replace('.', "/"))
+    };
     // A related runtime location the refusal names keeps its position here.
     let related: Vec<(String, String)> = error
         .diagnostics
@@ -164,7 +169,7 @@ fn workflow_binding_diagnostics(
         .flat_map(|diagnostic| diagnostic.related.iter())
         .map(|related| (related.path.clone(), related.message.clone()))
         .collect();
-    let mut diagnostic = checked.error_at(
+    let mut diagnostic = checked.error_at_key(
         runtime::KIND,
         "coordinator.runtime.workflow-binding",
         &pointer,
@@ -204,6 +209,93 @@ fn workflow_binding_diagnostics(
     vec![diagnostic]
 }
 
+/// Project only the declared identifiers and observed route. Keep every
+/// checked example or omit the entire optional summary, including when a
+/// future test report grows extra fields that must stay private.
+pub(crate) fn procedure_cases(mut cases: Vec<Value>) -> Option<Value> {
+    const MAXIMUM_CASES_BYTES: usize = 64 * 1024;
+    if cases.is_empty() {
+        return None;
+    }
+    for case in &mut cases {
+        if case["status"] != "passed" {
+            return None;
+        }
+        case.as_object_mut()?.retain(|key, _| {
+            matches!(
+                key.as_str(),
+                "name" | "path" | "state" | "outcome" | "sourceTrigger"
+            )
+        });
+    }
+    (serde_json::to_vec(&cases).ok()?.len() <= MAXIMUM_CASES_BYTES).then_some(Value::Array(cases))
+}
+
+#[derive(Default)]
+pub(crate) struct ProjectDetails {
+    pub cases: Vec<Value>,
+    offices: BTreeMap<String, String>,
+}
+
+impl ProjectDetails {
+    /// The workflow names its deadline office. A receiving office, however,
+    /// is known only after checking the project's installed companions.
+    pub(crate) fn attach_explain_offices(&self, report: &mut Value, workflow: &Document) {
+        let root = workflow.root();
+        if let Some(deadline) = report.get_mut("deadlineFollowUp") {
+            let label = deadline
+                .get("office")
+                .and_then(Value::as_str)
+                .and_then(|id| {
+                    root.pointer("/workflow/workLists")?
+                        .get(id)?
+                        .value
+                        .pointer("/label")
+                });
+            if let Some(NodeValue::String(label)) = label.map(|node| &node.value) {
+                deadline["officeLabel"] = Value::String(label.text.clone());
+            }
+        }
+
+        let Some(placements) = root.pointer("/authoring/placements") else {
+            return;
+        };
+        let office = |group: &Value| {
+            if !matches!(
+                group.get("kind")?.as_str()?,
+                "ask-for-answer" | "ask-for-decision"
+            ) {
+                return None;
+            }
+            let placement = placements.get(group.get("id")?.as_str()?)?;
+            let NodeValue::String(id) = &placement.value.get("office")?.value.value else {
+                return None;
+            };
+            let label = self.offices.get(&id.text)?;
+            Some(serde_json::json!({"id": id.text, "label": label}))
+        };
+        let annotate = |presentation: &mut Value| {
+            if let Some(group) = presentation.pointer_mut("/procedure/group") {
+                if let Some(verified) = office(group) {
+                    group["office"] = verified;
+                }
+            }
+        };
+        if let Some(steps) = report
+            .pointer_mut("/presentation/steps")
+            .and_then(Value::as_object_mut)
+        {
+            steps.values_mut().for_each(annotate);
+        }
+        if let Some(steps) = report.get_mut("steps").and_then(Value::as_array_mut) {
+            steps
+                .iter_mut()
+                .filter_map(|step| step.get_mut("presentation"))
+                .for_each(annotate);
+        }
+    }
+}
+
 /// `project` is the loaded definition with the workflow document its
 /// scenario findings are placed in.
 pub(crate) fn check_directory(
@@ -212,7 +304,7 @@ pub(crate) fn check_directory(
     explicit_runtime: Option<&Path>,
     environment: bool,
     declared: registry_platform_config::DeclaredPosture,
-) -> (Report, u8) {
+) -> (Report, u8, ProjectDetails) {
     let definition = project.map(|(definition, _)| definition);
     let mut report = Report::default();
     if let Some((definition, document)) = project {
@@ -221,13 +313,14 @@ pub(crate) fn check_directory(
         }
     }
     let mut exit = 1;
+    let mut details = ProjectDetails::default();
     // Project selection accepts relative paths. Discovered operator files are
     // passed to their owning loader using the resolved absolute project root.
     let root = match root.canonicalize() {
         Ok(root) => root,
         Err(_) => {
             report.push(unreadable(root));
-            return (report, 3);
+            return (report, 3, details);
         }
     };
     let root = root.as_path();
@@ -246,14 +339,33 @@ pub(crate) fn check_directory(
                 "the project root exceeds 1024 entries",
                 "Keep at most 1024 entries in the project root.",
             ));
-            return (report, exit);
+            return (report, exit, details);
         }
         Err(_) => {
             report.push(unreadable(root));
-            return (report, 3);
+            return (report, 3, details);
         }
     };
     entries.sort_by_key(fs::DirEntry::file_name);
+    let mut checked_installation = false;
+    let has_packs = entries.iter().any(|entry| entry.file_name() == "packs");
+    let authored = project.is_some_and(|(_, doc)| doc.root().pointer("/authoring").is_some());
+    let has_dependencies = entries
+        .iter()
+        .any(|entry| entry.file_name() == "dependencies.yaml");
+    // Match test and package. A portable procedure may omit both companions.
+    if has_dependencies || (authored && has_packs) {
+        match installation_check::verify(root, has_packs, authored, &mut report) {
+            Ok(offices) => {
+                checked_installation = true;
+                details.offices = offices;
+            }
+            Err(error) => {
+                exit = exit.max(error.exit_code);
+                report.extend(error.report());
+            }
+        }
+    }
     let explicit = explicit_runtime.and_then(|path| path.canonicalize().ok());
     let assets = definition
         .map(|definition| {
@@ -272,6 +384,8 @@ pub(crate) fn check_directory(
         // Runtime custody belongs to deployment commands, never author checking.
         if name == ".coordinator"
             || name == "workflow.yaml"
+            || name == "dependencies.yaml"
+            || (checked_installation && name == "packs")
             || name == registry_platform_yaml::CHECK_ACCEPTANCES_FILE
         {
             continue;
@@ -284,9 +398,33 @@ pub(crate) fn check_directory(
                 continue;
             }
         };
+        if checked_installation && name == "draft" {
+            if !kind.is_dir() {
+                report.push(file_error(
+                    &path,
+                    "coordinator.project.not-a-directory",
+                    "The draft path must be a regular directory.",
+                    "Keep the working copy in a local draft directory without links.",
+                ));
+                continue;
+            }
+            // A generated project can have a separate working copy. Only the
+            // authoring command reads it, even if a draft save was interrupted.
+            if project.is_some_and(|(_, doc)| doc.root().pointer("/authoring").is_some())
+                || installation_check::empty_draft(root)
+            {
+                continue;
+            }
+        }
         if name == scenarios::FIXTURES_DIR {
             if kind.is_dir() {
-                check_fixtures_directory(&path, project, &mut report, &mut exit);
+                check_fixtures_directory(
+                    &path,
+                    project,
+                    &mut report,
+                    &mut exit,
+                    &mut details.cases,
+                );
             } else {
                 report.push(file_error(
                     &path,
@@ -299,7 +437,7 @@ pub(crate) fn check_directory(
         }
         if kind.is_dir() {
             let mut budget = MAXIMUM_ENTRIES;
-            if declared_asset_directory(&path, &assets, &mut budget) {
+            if declared_asset_directory(root, &path, &assets, &mut budget) {
                 continue;
             }
             let mut diagnostic = file_error(&path, "coordinator.project.unread-directory", "check reads only the project root and fixtures/; this child directory was not checked", "Move authored YAML companions into the project root (or fixtures/ for CoordinatorFixture files), or check the child as a separate project.");
@@ -322,10 +460,9 @@ pub(crate) fn check_directory(
         }
         match inspect_root_yaml(&path, kind.is_file()) {
             Ok(true) => {
-                let (findings, runtime_exit, _) =
-                    check_runtime(&path, definition, environment, declared);
-                report.extend(findings);
-                exit = exit.max(runtime_exit);
+                let checked = check_runtime(&path, definition, environment, declared, false);
+                report.extend(checked.findings);
+                exit = exit.max(checked.exit_code);
             }
             Ok(false) => {}
             Err(findings) => {
@@ -340,7 +477,7 @@ pub(crate) fn check_directory(
             }
         }
     }
-    (report, exit)
+    (report, exit, details)
 }
 
 /// Inspect one root YAML file. Returns whether it is the runtime file and
@@ -415,6 +552,7 @@ fn check_fixtures_directory(
     project: Option<(&Definition, &Document)>,
     report: &mut Report,
     exit: &mut u8,
+    cases: &mut Vec<Value>,
 ) {
     let entries = match fs::read_dir(fixtures_dir) {
         Ok(entries) => entries
@@ -521,16 +659,26 @@ fn check_fixtures_directory(
     }
     report.extend(Report::new(scenarios::fixture_id_diagnostics(&loaded)));
     if let Some((definition, workflow)) = project {
-        let (_, findings) = scenarios::run_fixtures(definition, workflow, &loaded);
+        let (checked, findings) = scenarios::run_fixtures(definition, workflow, &loaded);
+        *cases = checked;
         report.extend(Report::new(findings));
     }
 }
 
-/// Inspect names only along declared asset paths. The compiler already read
-/// these assets; unknown directories and authored companions stay unchecked.
-fn declared_asset_directory(path: &Path, assets: &BTreeSet<PathBuf>, budget: &mut usize) -> bool {
+/// The compiler read declared assets. Only a complete release next to an
+/// active one may be retained here without being part of the current workflow.
+fn declared_asset_directory(
+    root: &Path,
+    path: &Path,
+    assets: &BTreeSet<PathBuf>,
+    budget: &mut usize,
+) -> bool {
     if !assets.iter().any(|asset| asset.starts_with(path)) {
-        return false;
+        if *budget < 3 || !authoring::retained_release(root, path) {
+            return false;
+        }
+        *budget -= 3;
+        return true;
     }
     let Ok(entries) = fs::read_dir(path) else {
         return false;
@@ -548,7 +696,7 @@ fn declared_asset_directory(path: &Path, assets: &BTreeSet<PathBuf>, budget: &mu
         };
         let child = entry.path();
         if kind.is_dir() {
-            if !declared_asset_directory(&child, assets, budget) {
+            if !declared_asset_directory(root, &child, assets, budget) {
                 return false;
             }
         } else if !kind.is_file() || !assets.contains(&child) {
@@ -595,7 +743,7 @@ mod development_companion_tests {
         )
         .unwrap();
         let posture = registry_platform_config::declared_from(None, None).unwrap();
-        let (report, _) = check_directory(root.path(), None, None, false, posture);
+        let (report, ..) = check_directory(root.path(), None, None, false, posture);
         assert!(report.has_errors(), "runtime.yaml");
     }
 
@@ -630,7 +778,7 @@ mod development_companion_tests {
             )
             .unwrap();
             let posture = registry_platform_config::declared_from(None, None).unwrap();
-            let (report, _) = check_directory(root.path(), None, None, false, posture);
+            let (report, ..) = check_directory(root.path(), None, None, false, posture);
             assert_eq!(!report.has_errors(), accepted, "{kind} {version}");
         }
     }

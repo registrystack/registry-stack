@@ -478,12 +478,29 @@ fn a_lookup_on_a_connection_with_task_authority_is_refused_at_check() {
         include_str!("../../../products/coordinator/examples/record-lookup/workflow.yaml"),
     )
     .unwrap();
+    fs::write(
+        root.path().join("procedure.bpmn"),
+        include_str!("../../../products/coordinator/examples/record-lookup/procedure.bpmn"),
+    )
+    .unwrap();
     fs::write(root.path().join("runtime.yaml"), TASK_AUTHORITY_RUNTIME).unwrap();
     let (exit, report) = cli(root.path(), &["check"]);
     assert_eq!(exit, 1, "{report}");
     let finding = &report["diagnostics"][0];
     assert_eq!(finding["code"], "coordinator.runtime.workflow-binding");
-    assert_eq!(finding["path"], "/workflow/steps/lookup/operation");
+    assert_eq!(
+        finding["path"],
+        "/connections/register/authorization/taskAuthority"
+    );
+    assert_eq!(
+        Path::new(finding["source"]["file"].as_str().unwrap()),
+        root.path().join("runtime.yaml")
+    );
+    let line = TASK_AUTHORITY_RUNTIME
+        .lines()
+        .position(|line| line.trim() == "taskAuthority:")
+        .unwrap();
+    assert_eq!(finding["source"]["line"], line + 1);
     assert!(finding["suggestedAction"]
         .as_str()
         .unwrap()

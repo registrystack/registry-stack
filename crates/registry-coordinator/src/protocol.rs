@@ -113,7 +113,7 @@ impl Operation {
     /// non-repeatable after possible dispatch, but a definite pre-dispatch
     /// availability failure may exhaust its retries and take that edge.
     pub fn permits_failure_route(self) -> bool {
-        self.is_read() || self.is_evaluation()
+        self.is_read() || (self.is_evaluation() && self != Self::RequestEvidence)
     }
 
     /// These calls can complete remotely before a local result is committed.
@@ -218,6 +218,42 @@ pub struct CallRequest {
     pub idempotency_key: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub operation_contract: Option<crate::breg_action::ActionContract>,
+}
+
+impl CallRequest {
+    /// Compare the fresh authoritative read with the protected result, including
+    /// its revision. A change followed by a reversal must still fail the check.
+    pub(crate) async fn verify_record(
+        &self,
+        adapters: &dyn AdapterSet,
+        record: &Value,
+    ) -> Result<(), CallOutcome> {
+        if !self.matches_record(record) {
+            return Err(crate::adapters::refused("invalid-command"));
+        }
+        match adapters.call(self).await {
+            CallOutcome::Success(value)
+                if value["data"] == record["data"] && value["meta"] == record["meta"] =>
+            {
+                Ok(())
+            }
+            CallOutcome::Success(_) => Err(crate::adapters::refused("target-conditions-mismatch")),
+            other => Err(other),
+        }
+    }
+
+    /// The register's answer must identify the record from the frozen read.
+    /// Two identical replies alone cannot establish which record was requested.
+    pub(crate) fn matches_record(&self, value: &Value) -> bool {
+        let id = &self.input["recordId"];
+        id.as_str().is_some_and(|id| !id.is_empty())
+            && id == &value["data"]["recordId"]
+            && match self.operation {
+                Operation::ReadRecord => true,
+                Operation::ReadRecordV2 => id == &value["provenance"]["recordId"],
+                _ => false,
+            }
+    }
 }
 
 /// The pinned caller for one lease. Only a party call receives the admitted
@@ -438,6 +474,39 @@ impl CompletionObservation {
 
 #[async_trait]
 pub trait AdapterSet: Send + Sync {
+    /// Read the original immediate Action receipt using the sealed preparation.
+    /// Never invoke the action to discover whether it was applied.
+    async fn reviewed_action_receipt(
+        &self,
+        _request: &CallRequest,
+        _prepared: &[u8],
+    ) -> ReconciliationOutcome {
+        ReconciliationOutcome::Unresolved {
+            code: "reconciliation-unavailable".into(),
+        }
+    }
+
+    /// Recheck the office's current grant before a continuation dispatch.
+    fn late_decision_grant(
+        &self,
+        _workflow: &str,
+        _policy: &str,
+        _profile: &str,
+        _revision: &str,
+    ) -> Option<String> {
+        None
+    }
+
+    /// Prepare a conditional action with exactly one reviewed target.
+    async fn prepare_reviewed_action(
+        &self,
+        _request: &CallRequest,
+        _target: &str,
+        _record_type: &str,
+    ) -> Result<Option<Vec<u8>>, CallOutcome> {
+        Err(crate::adapters::refused("operation-unbound"))
+    }
+
     /// Ephemeral read by the owning service. This is deliberately outside
     /// the operation catalog, so no workflow step can retain the page URL.
     async fn collection_checkout(
@@ -451,6 +520,11 @@ pub trait AdapterSet: Send + Sync {
             "status-unavailable",
             "payment checkout is unavailable",
         ))
+    }
+
+    /// Only the native client can supply a verified Evidence result.
+    fn evidence(&self, _connection: &str) -> Option<&crate::evidence::EvidenceConnection> {
+        None
     }
 
     /// Covers semantic principal, destination, scopes and request interpretation.
@@ -513,6 +587,19 @@ pub trait AdapterSet: Send + Sync {
         match caller {
             AttemptCaller::Service => self.call_attempt(request, prepared, final_attempt).await,
             AttemptCaller::Party { .. } => crate::adapters::refused("operation-unbound"),
+        }
+    }
+
+    /// Read what the service now reports about one receipt it issued for an
+    /// accepted function call. This never sends the call again.
+    async fn read_function_receipt(
+        &self,
+        _request: &CallRequest,
+        _attempt: &FunctionAttempt<'_>,
+        _receipt: &[(&str, &str)],
+    ) -> CallOutcome {
+        CallOutcome::Refused {
+            code: "operation-unbound".into(),
         }
     }
 

@@ -1,0 +1,12 @@
+apiVersion: id.registrystack.org/formats/coordinator/dependencies/v1
+kind: CoordinatorDependencies
+workLists:
+  central: {label: Central permits}
+  coastal: {label: Coastal permits}
+  intake: {label: Applications desk}
+releases:
+  permits:
+    publisher: permits-office
+    id: permit-decisions
+    version: 1.0.0
+    digest: sha256:c460be1cb1a656dd2816f1e1c3db10b9137ea3dd9236472adf0d62115e1dca58

@@ -577,6 +577,51 @@
             "authorization"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "audience": {
+              "$ref": "#/$defs/ExternalId"
+            },
+            "baseUrl": {
+              "$ref": "#/$defs/Url"
+            },
+            "enrollmentsRef": {
+              "$ref": "#/$defs/SecretReference"
+            },
+            "issuedBy": {
+              "$ref": "#/$defs/ExternalId"
+            },
+            "providedBy": {
+              "$ref": "#/$defs/ExternalId"
+            },
+            "tokenRef": {
+              "$ref": "#/$defs/SecretReference"
+            },
+            "trustedJwksRef": {
+              "$ref": "#/$defs/SecretReference"
+            },
+            "trustedKeyId": {
+              "$ref": "#/$defs/ExternalId"
+            },
+            "type": {
+              "const": "evidence",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "baseUrl",
+            "issuedBy",
+            "providedBy",
+            "audience",
+            "trustedKeyId",
+            "trustedJwksRef",
+            "tokenRef",
+            "enrollmentsRef"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -1032,6 +1077,29 @@
         }
       ]
     },
+    "LateDecisionPolicy": {
+      "additionalProperties": false,
+      "properties": {
+        "notice": {
+          "$ref": "#/$defs/NoticeEvidence",
+          "description": "The office retains separate evidence of notice to the applicant."
+        },
+        "profile": {
+          "$ref": "#/$defs/LocalId",
+          "description": "The office profile authorised to continue a review or record an exception."
+        },
+        "workflowRevision": {
+          "$ref": "#/$defs/Digest",
+          "description": "The reviewed execution revision, including the disclosure and both Action paths."
+        }
+      },
+      "required": [
+        "profile",
+        "workflowRevision",
+        "notice"
+      ],
+      "type": "object"
+    },
     "ListenerBind": {
       "description": "Socket address the runtime listens on, written host:port with an IP address host ([addr]:port for IPv6).",
       "maxLength": 128,
@@ -1067,6 +1135,12 @@
         "bind"
       ],
       "type": "object"
+    },
+    "NoticeEvidence": {
+      "enum": [
+        "office-receipt"
+      ],
+      "type": "string"
     },
     "PackageConfig": {
       "additionalProperties": false,
@@ -1306,6 +1380,20 @@
       "additionalProperties": false,
       "description": "One served workflow's package pin and the access profiles allowed on it.",
       "properties": {
+        "lateDecisionPolicies": {
+          "additionalProperties": false,
+          "description": "Policy to office profile. Each profile must inspect this workflow and\nmust be independent of its technical recovery profiles.",
+          "maxProperties": 64,
+          "patternProperties": {
+            "^[a-z][a-z0-9_-]{0,63}$": {
+              "$ref": "#/$defs/LateDecisionPolicy"
+            }
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "object"
+        },
         "operatorProfiles": {
           "description": "Access profiles with `actsAs: operator` allowed to read, list, inspect, and\ncheck runs of this workflow. Write `[]` to grant nobody.",
           "items": {

@@ -167,18 +167,38 @@ fn declared_refusal_without_an_authored_edge_preserves_refused_behavior() {
         .unwrap()
         .unwrap()
         .to_json_value();
-    workflow["workflow"]["steps"]["request-information"]
-        .as_object_mut()
-        .unwrap()
-        .remove("onDeclaredRefusal");
-    workflow["workflow"]["steps"]
-        .as_object_mut()
-        .unwrap()
-        .remove("action-refused");
-    workflow["workflow"]["outcomes"]
-        .as_object_mut()
-        .unwrap()
-        .remove("information-request-refused");
+    for (section, name) in [
+        ("bindings", "action-refused"),
+        ("outcomes", "information-request-refused"),
+    ] {
+        workflow["workflow"][section]
+            .as_object_mut()
+            .unwrap()
+            .remove(name)
+            .unwrap();
+    }
+    let procedure = std::fs::read_to_string(source.join("procedure.bpmn")).unwrap();
+    let (process, _) = procedure.split_once("  <bpmndi:BPMNDiagram").unwrap();
+    let mut procedure = format!("{process}</bpmn:definitions>\n");
+    for refusal in [
+        r#"  <bpmn:error id="Refusal" name="Information request refused" errorCode="declared-refusal"/>
+"#,
+        r#"    <bpmn:boundaryEvent id="Refused" name="Request refused" attachedToRef="request-information" cancelActivity="true">
+      <bpmn:outgoing>Flow_6</bpmn:outgoing>
+      <bpmn:errorEventDefinition errorRef="Refusal"/>
+    </bpmn:boundaryEvent>
+"#,
+        r#"    <bpmn:endEvent id="action-refused" name="Information request refused">
+      <bpmn:incoming>Flow_6</bpmn:incoming>
+    </bpmn:endEvent>
+"#,
+        r#"    <bpmn:sequenceFlow id="Flow_6" sourceRef="Refused" targetRef="action-refused"/>
+"#,
+    ] {
+        assert!(procedure.contains(refusal), "missing {refusal}");
+        procedure = procedure.replacen(refusal, "", 1);
+    }
+    std::fs::write(root.path().join("procedure.bpmn"), procedure).unwrap();
     std::fs::write(
         root.path().join("workflow.yaml"),
         serde_json::to_vec(&workflow).unwrap(),
@@ -256,6 +276,15 @@ fn external_job_example_observes_one_saved_read_through_a_bounded_completion() {
         .unwrap();
     assert_eq!(timeout.outcome.as_deref(), Some("job-wait-expired"));
     assert_eq!(timeout.elapsed_seconds, 600);
+    let cancelled = reports
+        .iter()
+        .find(|r| r.name == "cancel-while-pending")
+        .unwrap();
+    assert_eq!(cancelled.path, ["read", "await-terminal"]);
+    assert_eq!(cancelled.state, "cancelled");
+    assert_eq!(cancelled.call_attempts["read"], 1);
+    assert_eq!(cancelled.elapsed_seconds, 30);
+    assert!(cancelled.outcome.is_none());
     assert!(reports.iter().all(|report| report.frozen_commands == 0));
 }
 

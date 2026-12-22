@@ -1,0 +1,172 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:di="http://www.omg.org/spec/DD/20100524/DI" xmlns:dc="http://www.omg.org/spec/DD/20100524/DC" xmlns:rs="https://id.registrystack.org/formats/coordinator/procedure/v1" targetNamespace="https://id.registrystack.org/formats/coordinator/procedure/v1">
+  <bpmn:message id="request-review.result" name="Review result for this revision"/>
+  <bpmn:message id="read-application.revision" name="Corrected application"/>
+  <bpmn:process id="ReviseApplication" isExecutable="true">
+    <bpmn:startEvent id="Start"><bpmn:outgoing>Begin</bpmn:outgoing></bpmn:startEvent>
+    <bpmn:serviceTask id="read-application" name="Read the submitted application" rs:responsible="Application register" rs:confirms="The register identifies the application and its current revision." rs:requires="After a correction request, wait for the applicant to submit a new revision."><bpmn:incoming>Begin</bpmn:incoming><bpmn:incoming>ReadAgain</bpmn:incoming><bpmn:outgoing>Submit</bpmn:outgoing></bpmn:serviceTask>
+    <bpmn:serviceTask id="request-review" name="Decide on the application" rs:responsible="Permits officer" rs:subject="Submitted application and revision" rs:disclosure="Activity and site for the officer to assess" rs:confirms="Casework records the decision on this revision."><bpmn:incoming>Submit</bpmn:incoming><bpmn:outgoing>Await</bpmn:outgoing></bpmn:serviceTask>
+    <bpmn:subProcess id="await-review" name="Receive the decision"><bpmn:incoming>Await</bpmn:incoming><bpmn:outgoing>Route</bpmn:outgoing>
+      <bpmn:startEvent id="Requested"><bpmn:outgoing>Receive</bpmn:outgoing></bpmn:startEvent>
+      <bpmn:intermediateCatchEvent id="Decision"><bpmn:incoming>Receive</bpmn:incoming><bpmn:outgoing>Return</bpmn:outgoing><bpmn:messageEventDefinition messageRef="request-review.result"/></bpmn:intermediateCatchEvent>
+      <bpmn:endEvent id="Received"><bpmn:incoming>Return</bpmn:incoming></bpmn:endEvent>
+      <bpmn:sequenceFlow id="Receive" sourceRef="Requested" targetRef="Decision"/>
+      <bpmn:sequenceFlow id="Return" sourceRef="Decision" targetRef="Received"/>
+    </bpmn:subProcess>
+    <bpmn:boundaryEvent id="Overdue" attachedToRef="await-review" cancelActivity="true"><bpmn:outgoing>Limit</bpmn:outgoing>
+      <bpmn:timerEventDefinition><bpmn:timeDuration>P14D</bpmn:timeDuration></bpmn:timerEventDefinition>
+    </bpmn:boundaryEvent>
+    <bpmn:subProcess id="await-revision" name="Wait for a newer submitted application">
+      <bpmn:incoming>Revise</bpmn:incoming><bpmn:outgoing>ReadAgain</bpmn:outgoing>
+      <bpmn:startEvent id="RequestedChanges"><bpmn:outgoing>Observe</bpmn:outgoing></bpmn:startEvent>
+      <bpmn:intermediateCatchEvent id="Submitted"><bpmn:incoming>Observe</bpmn:incoming><bpmn:outgoing>Proceed</bpmn:outgoing><bpmn:messageEventDefinition messageRef="read-application.revision"/></bpmn:intermediateCatchEvent>
+      <bpmn:endEvent id="Revised"><bpmn:incoming>Proceed</bpmn:incoming></bpmn:endEvent>
+      <bpmn:sequenceFlow id="Observe" sourceRef="RequestedChanges" targetRef="Submitted"/>
+      <bpmn:sequenceFlow id="Proceed" sourceRef="Submitted" targetRef="Revised"/>
+    </bpmn:subProcess>
+    <bpmn:boundaryEvent id="CorrectionLimit" attachedToRef="await-revision" cancelActivity="true">
+      <bpmn:outgoing>Expired</bpmn:outgoing>
+      <bpmn:timerEventDefinition><bpmn:timeDuration>P14D</bpmn:timeDuration></bpmn:timerEventDefinition>
+    </bpmn:boundaryEvent>
+    <bpmn:endEvent id="correction-overdue" name="Check the overdue correction"><bpmn:incoming>Expired</bpmn:incoming></bpmn:endEvent>
+    <bpmn:exclusiveGateway id="decide" name="Follow the recorded decision" rs:policy="Permit review with corrections" rs:choices="approved rejected changes-requested"><bpmn:incoming>Route</bpmn:incoming><bpmn:outgoing>Approve</bpmn:outgoing><bpmn:outgoing>Revise</bpmn:outgoing><bpmn:outgoing>Reject</bpmn:outgoing><bpmn:outgoing>Answer</bpmn:outgoing><bpmn:outgoing>Cancel</bpmn:outgoing><bpmn:outgoing>Supersede</bpmn:outgoing></bpmn:exclusiveGateway>
+    <bpmn:serviceTask id="notify" name="Send the decision on this revision to the permits office" rs:responsible="Messaging service" rs:confirms="Messaging accepted a notice identifying the approved revision."><bpmn:incoming>Approve</bpmn:incoming><bpmn:outgoing>Sent</bpmn:outgoing></bpmn:serviceTask>
+    <bpmn:endEvent id="approved" name="Approved and notice accepted"><bpmn:incoming>Sent</bpmn:incoming></bpmn:endEvent>
+    <bpmn:endEvent id="not-approved" name="Closed without approval"><bpmn:incoming>Reject</bpmn:incoming><bpmn:incoming>Answer</bpmn:incoming><bpmn:incoming>Cancel</bpmn:incoming><bpmn:incoming>Supersede</bpmn:incoming></bpmn:endEvent>
+    <bpmn:endEvent id="review-timed-out" name="Stopped waiting for a decision"><bpmn:incoming>Limit</bpmn:incoming></bpmn:endEvent>
+    <bpmn:sequenceFlow id="Begin" sourceRef="Start" targetRef="read-application"/>
+    <bpmn:sequenceFlow id="Submit" sourceRef="read-application" targetRef="request-review"/>
+    <bpmn:sequenceFlow id="Await" sourceRef="request-review" targetRef="await-review"/>
+    <bpmn:sequenceFlow id="Route" sourceRef="await-review" targetRef="decide"/>
+    <bpmn:sequenceFlow id="Limit" sourceRef="Overdue" targetRef="review-timed-out"/>
+    <bpmn:sequenceFlow id="Approve" name="approved" sourceRef="decide" targetRef="notify"><bpmn:conditionExpression>approved</bpmn:conditionExpression></bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Revise" name="changes-requested" sourceRef="decide" targetRef="await-revision" rs:correction="true"><bpmn:conditionExpression>changes-requested</bpmn:conditionExpression></bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="ReadAgain" sourceRef="await-revision" targetRef="read-application"/>
+    <bpmn:sequenceFlow id="Expired" sourceRef="CorrectionLimit" targetRef="correction-overdue"/>
+    <bpmn:sequenceFlow id="Reject" name="rejected" sourceRef="decide" targetRef="not-approved"><bpmn:conditionExpression>rejected</bpmn:conditionExpression></bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Answer" name="answered" sourceRef="decide" targetRef="not-approved"><bpmn:conditionExpression>answered</bpmn:conditionExpression></bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Cancel" name="cancelled" sourceRef="decide" targetRef="not-approved"><bpmn:conditionExpression>cancelled</bpmn:conditionExpression></bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Supersede" name="superseded" sourceRef="decide" targetRef="not-approved"><bpmn:conditionExpression>superseded</bpmn:conditionExpression></bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Sent" sourceRef="notify" targetRef="approved"/>
+  </bpmn:process>
+  <bpmndi:BPMNDiagram id="BPMNDiagram_ReviseApplication">
+    <bpmndi:BPMNPlane id="BPMNPlane_ReviseApplication" bpmnElement="ReviseApplication">
+      <bpmndi:BPMNShape id="Start_di" bpmnElement="Start">
+        <dc:Bounds x="57" y="52" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="read-application_di" bpmnElement="read-application">
+        <dc:Bounds x="175" y="30" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="request-review_di" bpmnElement="request-review">
+        <dc:Bounds x="325" y="30" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="await-review_di" bpmnElement="await-review">
+        <dc:Bounds x="475" y="30" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Overdue_di" bpmnElement="Overdue">
+        <dc:Bounds x="507" y="92" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="decide_di" bpmnElement="decide" isMarkerVisible="true">
+        <dc:Bounds x="650" y="45" width="50" height="50" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="notify_di" bpmnElement="notify">
+        <dc:Bounds x="775" y="30" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="approved_di" bpmnElement="approved">
+        <dc:Bounds x="957" y="52" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="review-timed-out_di" bpmnElement="review-timed-out">
+        <dc:Bounds x="657" y="192" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="not-approved_di" bpmnElement="not-approved">
+        <dc:Bounds x="1007" y="242" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="await-revision_di" bpmnElement="await-revision">
+        <dc:Bounds x="155" y="270" width="140" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="CorrectionLimit_di" bpmnElement="CorrectionLimit">
+        <dc:Bounds x="277" y="292" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="correction-overdue_di" bpmnElement="correction-overdue">
+        <dc:Bounds x="457" y="292" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="Begin_di" bpmnElement="Begin">
+        <di:waypoint x="93" y="70" />
+        <di:waypoint x="175" y="70" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Submit_di" bpmnElement="Submit">
+        <di:waypoint x="275" y="70" />
+        <di:waypoint x="325" y="70" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Await_di" bpmnElement="Await">
+        <di:waypoint x="425" y="70" />
+        <di:waypoint x="475" y="70" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Route_di" bpmnElement="Route">
+        <di:waypoint x="575" y="70" />
+        <di:waypoint x="650" y="70" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Limit_di" bpmnElement="Limit">
+        <di:waypoint x="525" y="128" />
+        <di:waypoint x="525" y="210" />
+        <di:waypoint x="657" y="210" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Approve_di" bpmnElement="Approve">
+        <di:waypoint x="700" y="70" />
+        <di:waypoint x="775" y="70" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Revise_di" bpmnElement="Revise">
+        <di:waypoint x="675" y="45" />
+        <di:waypoint x="675" y="10" />
+        <di:waypoint x="15" y="10" />
+        <di:waypoint x="15" y="310" />
+        <di:waypoint x="155" y="310" />
+        <bpmndi:BPMNLabel><dc:Bounds x="365" y="12" width="120" height="16" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="ReadAgain_di" bpmnElement="ReadAgain">
+        <di:waypoint x="225" y="270" />
+        <di:waypoint x="225" y="110" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Expired_di" bpmnElement="Expired">
+        <di:waypoint x="313" y="310" />
+        <di:waypoint x="457" y="310" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Reject_di" bpmnElement="Reject">
+        <di:waypoint x="691" y="79" />
+        <di:waypoint x="739" y="142" />
+        <di:waypoint x="739" y="185" />
+        <di:waypoint x="942" y="185" />
+        <di:waypoint x="1016" y="245" />
+        <bpmndi:BPMNLabel><dc:Bounds x="767" y="166" width="120" height="16" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Answer_di" bpmnElement="Answer">
+        <di:waypoint x="686" y="84" />
+        <di:waypoint x="724" y="156" />
+        <di:waypoint x="724" y="235" />
+        <di:waypoint x="942" y="235" />
+        <di:waypoint x="1008" y="254" />
+        <bpmndi:BPMNLabel><dc:Bounds x="767" y="216" width="120" height="16" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Cancel_di" bpmnElement="Cancel">
+        <di:waypoint x="681" y="89" />
+        <di:waypoint x="709" y="170" />
+        <di:waypoint x="709" y="285" />
+        <di:waypoint x="942" y="285" />
+        <di:waypoint x="1008" y="266" />
+        <bpmndi:BPMNLabel><dc:Bounds x="767" y="266" width="120" height="16" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Supersede_di" bpmnElement="Supersede">
+        <di:waypoint x="676" y="94" />
+        <di:waypoint x="694" y="184" />
+        <di:waypoint x="694" y="335" />
+        <di:waypoint x="942" y="335" />
+        <di:waypoint x="1016" y="275" />
+        <bpmndi:BPMNLabel><dc:Bounds x="767" y="316" width="120" height="16" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Sent_di" bpmnElement="Sent">
+        <di:waypoint x="875" y="70" />
+        <di:waypoint x="957" y="70" />
+      </bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+</bpmn:definitions>

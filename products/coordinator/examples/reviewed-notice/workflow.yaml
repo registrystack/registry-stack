@@ -96,8 +96,15 @@ workflow:
   input:
     typeRef: workflow-input
   deadlineSeconds: 2592000
-  start: read-for-review
-  steps:
+  procedure: procedure.bpmn
+  processId: reviewed-notice
+  workLists:
+    review:
+      label: Review office
+  deadlineFollowUp:
+    office: review
+    work: Check the review request in Casework and reconcile anything still outstanding.
+  bindings:
     read-for-review:
       type: call
       operation: applications-read-record
@@ -110,7 +117,6 @@ workflow:
           recordId:
             type: input
             path: /applicationId
-      next: verify-review-subject
     verify-review-subject:
       type: choose
       choose:
@@ -122,9 +128,6 @@ workflow:
           record:
             type: step
             step: read-for-review
-      cases:
-        current: submit-review
-        changed: changed-before-review
     submit-review:
       type: call
       operation: review-submit-review-request
@@ -137,13 +140,9 @@ workflow:
           record:
             type: step
             step: read-for-review
-      next: await-review
     await-review:
       type: wait-for
-      timeoutSeconds: 1209600
-      next: decide
-      onTimeout: withdraw-timeout
-      onCancel: withdraw-operator
+      cutoff: completedAt
       completion:
         step: submit-review
         name: result
@@ -153,13 +152,6 @@ workflow:
         type: step
         step: await-review
         path: /status
-      cases:
-        approved: read-for-notice
-        rejected: review-rejected
-        changes-requested: review-not-approved
-        answered: review-not-approved
-        cancelled: review-not-approved
-        superseded: review-not-approved
     read-for-notice:
       type: call
       operation: applications-read-record
@@ -172,7 +164,6 @@ workflow:
           recordId:
             type: input
             path: /applicationId
-      next: verify-notice
     verify-notice:
       type: choose
       choose:
@@ -184,10 +175,6 @@ workflow:
           record:
             type: step
             step: read-for-notice
-      cases:
-        send: notify
-        changed: changed-after-review
-        permission-gone: notice-permission-gone
     notify:
       type: call
       operation: notices-submit-message
@@ -203,7 +190,6 @@ workflow:
           record:
             type: step
             step: read-for-notice
-      next: notice-accepted
     notice-accepted:
       type: finish
       outcome: notice-accepted
@@ -259,16 +245,12 @@ workflow:
           reason:
             type: literal
             value: No decision within fourteen days.
-      next: confirm-timeout-withdrawal
     confirm-timeout-withdrawal:
       type: choose
       choose:
         type: step
         step: withdraw-timeout
         path: /outcome
-      cases:
-        cancelled: timeout-withdrawn
-        already-terminal: timeout-decided-late
     timeout-withdrawn:
       type: finish
       outcome: review-timeout-withdrawn
@@ -305,16 +287,12 @@ workflow:
           reason:
             type: literal
             value: The workflow operator cancelled the run.
-      next: confirm-operator-withdrawal
     confirm-operator-withdrawal:
       type: choose
       choose:
         type: step
         step: withdraw-operator
         path: /outcome
-      cases:
-        cancelled: operator-withdrawn
-        already-terminal: operator-decided-late
     operator-withdrawn:
       type: finish
       outcome: review-operator-withdrawn

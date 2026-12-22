@@ -46,6 +46,21 @@ fn document(path: &Path, value: Value) {
     crate::support::private_file(path, serde_norway::to_string(&value).unwrap().as_bytes());
 }
 
+/// One more client and the registry source it needs, for a single test.
+pub struct Extension {
+    pub client: &'static str,
+    pub extend: fn(&mut Value),
+}
+
+/// A maintained BReg project served unchanged, with one empty-list journey of
+/// its own for the schema test.
+pub struct Project {
+    pub registry: Value,
+    pub journeys: Value,
+    /// Every client its access profiles admit.
+    pub clients: &'static [&'static str],
+}
+
 pub struct Breg {
     pub root: PathBuf,
     pub base_url: String,
@@ -53,11 +68,12 @@ pub struct Breg {
     databases: [String; 2],
     roles: [String; 2],
     child: Option<Child>,
+    metrics: Option<std::net::SocketAddr>,
 }
 
 impl Breg {
     pub async fn start(issuer: &TestAuthorizationServer) -> Self {
-        Self::start_with(issuer, None, None).await
+        Self::start_with(issuer, None, None, None, None).await
     }
 
     pub async fn start_citizen(
@@ -70,18 +86,30 @@ impl Breg {
             issuer,
             Some((project, task_status, status_key.to_vec())),
             None,
+            None,
+            None,
         )
         .await
     }
 
+    pub async fn start_extended(issuer: &TestAuthorizationServer, extension: Extension) -> Self {
+        Self::start_with(issuer, None, None, Some(extension), None).await
+    }
+
     pub async fn start_events(issuer: &TestAuthorizationServer, origin: &str) -> Self {
-        Self::start_with(issuer, None, Some(origin)).await
+        Self::start_with(issuer, None, Some(origin), None, None).await
+    }
+
+    pub async fn start_project(issuer: &TestAuthorizationServer, project: Project) -> Self {
+        Self::start_with(issuer, None, None, None, Some(project)).await
     }
 
     async fn start_with(
         issuer: &TestAuthorizationServer,
         citizen_project: Option<(Value, Value, Vec<u8>)>,
         event_origin: Option<&str>,
+        extension: Option<Extension>,
+        provided: Option<Project>,
     ) -> Self {
         let citizen = citizen_project.is_some();
         let ctl = binary("COORDINATOR_BREGCTL_BIN");
@@ -106,6 +134,7 @@ impl Breg {
                 format!("coord_breg_runtime_{suffix}"),
             ],
             child: None,
+            metrics: None,
         };
         let password = uuid::Uuid::new_v4().simple().to_string();
         let (admin, connection) =
@@ -192,6 +221,20 @@ impl Breg {
                     "permissions":{"records":[{"recordType":"item", "operations":["get"], "readableFields":["owner","label"], "rowBoundaries":[{"field":"owner", "claim":"sub", "operator":"equals"}]}]}}
             }
         });
+        // The scripted update may return no effect. A fixed write guarantees
+        // a receipt for the record reviewed by a guarded workflow.
+        let fixed_patch = json!({"type":"fixed","effects":[{"id":"item","target":{"fromInput":"target"},"operation":"patch","set":{"label":{"fromInput":"label"}}}]});
+        registry["actions"]["set-label"] = json!({
+            "execution":{"mode":"immediate"},
+            "inputs":registry["actions"]["update-item"]["inputs"],
+            "plan":fixed_patch
+        });
+        let actions = registry["accessProfiles"]["writer"]["permissions"]["actions"]
+            .as_array_mut()
+            .unwrap();
+        let mut set_label = actions[0].clone();
+        set_label["action"] = json!("set-label");
+        actions.push(set_label);
         for (id, automatic) in [("propose-item", true), ("manual-item", false)] {
             let mut policy =
                 json!({"review":{"type":"none"},"retention":{"mode":"operator-erase"}});
@@ -203,7 +246,7 @@ impl Breg {
                 "inputs":[{"id":"target","apiName":"targetId","type":"reference","target":"item","required":true,"classification":"internal"},
                     {"id":"label","type":"string","required":true,"minimumLength":1,"maximumLength":80,"classification":"internal"}],
                 "commitGuards":{"targets":[{"input":"target","revision":"unchanged"}]},
-                "plan":{"type":"fixed","effects":[{"id":"item","target":{"fromInput":"target"},"operation":"patch","set":{"label":{"fromInput":"label"}}}]}
+                "plan":fixed_patch
             });
             registry["accessProfiles"]["writer"]["permissions"]["actions"].as_array_mut().unwrap().push(json!({
                 "action":id,"operations":["start"],"targets":[{"recordType":"item","rowBoundaries":[{"field":"owner","claim":"sub","operator":"equals"}]}]
@@ -224,6 +267,33 @@ impl Breg {
                 {"id":"notify-submitted","transitions":["submitted"],"handler":{"type":"url","destinationId":"coordinator"}}
             ]);
             crate::support::private_file(&service.root.join("event-key"), &[0x5a; 32]);
+            // The applicant edits a draft and submits it. Only the change that
+            // first records a submission time is announced.
+            registry["recordTypes"]["application"] = json!({
+                "primaryDataset":"synthetic-items","route":"applications","mutationMode":"mutable","classification":"internal",
+                "fields":[{"id":"owner","type":"string","required":true,"maximumLength":80,"classification":"internal"},
+                    {"id":"status","type":"string","required":true,"maximumLength":32,"classification":"internal"},
+                    {"id":"submitted-at","type":"timestamp","classification":"internal"}],
+                "hooks":[{"id":"application-submitted","phase":"after","trigger":"patched","projection":["status"],
+                    "when":{"before":{"field":"submitted-at","isNull":true},"after":{"field":"status","equals":"submitted"}},
+                    "handler":{"type":"url","destinationId":"application-start"}}]
+            });
+            registry["accessProfiles"]["writer"]["permissions"]["records"].as_array_mut().unwrap().push(json!({
+                "recordType":"application","operations":["create","patch","get"],
+                "readableFields":["owner","status","submitted-at"],"writableFields":["owner","status","submitted-at"],
+                "rowBoundaries":[{"field":"owner","claim":"sub","operator":"equals"}]
+            }));
+            registry["accessProfiles"]["reader"]["permissions"]["records"].as_array_mut().unwrap().push(json!({
+                "recordType":"application","operations":["get"],"readableFields":["owner","status"],
+                "rowBoundaries":[{"field":"owner","claim":"sub","operator":"equals"}]
+            }));
+            crate::support::private_file(&service.root.join("application-key"), &[0x5c; 32]);
+        }
+        if let Some(extension) = &extension {
+            (extension.extend)(&mut registry);
+        }
+        if let Some(provided) = &provided {
+            registry = provided.registry.clone();
         }
         document(&project.join("registry.yaml"), registry);
         operator(
@@ -237,28 +307,35 @@ impl Breg {
             ],
             &service.root.join("action-contracts.log"),
         );
-        document(
-            &project.join("tests/journeys.yaml"),
-            json!({
+        let journeys = match &provided {
+            Some(provided) => provided.journeys.clone(),
+            None => json!({
                 "apiVersion":"id.registrystack.org/formats/breg/journeys/v1", "kind":"BRegJourneys",
                 "journeys":[{"id":"fixture-empty", "steps":[{"id":"list", "recordType":if citizen {"person-address"} else {"item"}, "accessProfile":"writer",
                     "claims":{"principal":"coordinator-reader", "scopes":["applications:read"], "actorKind":"service", "requesterClient":"application-reader", "directClaims":if citizen {json!({})} else {json!({"sub":"coordinator-reader"})}},
                     "request":{"type":"list"}, "expect":{"outcome":"success", "status":200, "count":0}}]}]
             }),
-        );
+        };
+        let claims = &journeys["journeys"][0]["steps"][0]["claims"];
+        let claim = |name: &str| claims[name].as_str().unwrap().to_owned();
         let token = issuer.issue_access_token(
-            "application-reader",
-            "coordinator-reader",
+            &claim("requesterClient"),
+            &claim("principal"),
             "urn:example:applications",
-            "applications:read",
+            claims["scopes"][0].as_str().unwrap(),
             chrono::Utc::now().timestamp() + 300,
         );
+        let (journey, step) = (
+            journeys["journeys"][0]["id"].clone(),
+            journeys["journeys"][0]["steps"][0]["id"].clone(),
+        );
+        document(&project.join("tests/journeys.yaml"), journeys);
         crate::support::private_file(&service.root.join("fixture-token"), token.as_bytes());
         document(
             &service.root.join("credentials.yaml"),
             json!({
                 "apiVersion":"id.registrystack.org/formats/breg/schema-test-credentials/v1", "kind":"BRegSchemaTestCredentials",
-                "bindings":[{"journeyId":"fixture-empty", "stepId":"list", "credential":{"type":"bearer", "tokenRef":"secret:file/fixture-token"}}]
+                "bindings":[{"journeyId":journey, "stepId":step, "credential":{"type":"bearer", "tokenRef":"secret:file/fixture-token"}}]
             }),
         );
         let jwks = registry_platform_httputil::reqwest_client()
@@ -281,6 +358,9 @@ impl Breg {
         std::fs::create_dir(service.root.join("empty-package")).unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
+        let metrics_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let metrics = metrics_listener.local_addr().unwrap();
+        service.metrics = event_origin.map(|_| metrics);
         let runtime = |database: usize, package: &Path| {
             let mut config = json!({
                 "apiVersion":"id.registrystack.org/formats/breg/runtime/v1", "kind":"BRegRuntimeConfig",
@@ -305,16 +385,31 @@ impl Breg {
                 config["authentication"]["authorityClaims"]["trustedActors"] =
                     json!({"citizen-gateway":"6f1c2d8e-3b4a-4e59-9c7d-2a8b5e0f1d34"});
             }
+            if let Some(provided) = &provided {
+                config["authentication"]["oidc"]["issuers"]["primary"]["allowedClients"] =
+                    json!(provided.clients);
+            }
+            if let Some(extension) = &extension {
+                config["authentication"]["oidc"]["issuers"]["primary"]["allowedClients"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!(extension.client));
+            }
             if let Some(status) = &task_status {
                 config["taskGrantStatus"] = status.clone();
             }
             if let Some(origin) = event_origin {
+                config["metricsListener"] = json!({"bind":metrics.to_string()});
                 config["destinations"] = json!({"hooks":{"coordinator":{
                     "origin":format!("{origin}/"),"path":"/v1/events/proposal-event-proof/submitted",
                     "networkProfile":"loopback-http","dnsFamily":"dual-stack-strict",
                     "allowedPrivateCidrs":[],"hmacSha256KeyRef":"secret:file/event-key",
                     "classificationCeiling":"internal","deliveryCeilings":{"attemptTimeoutMilliseconds":1000,"maximumAttempts":3}
                 }}});
+                let mut start = config["destinations"]["hooks"]["coordinator"].clone();
+                start["path"] = json!("/v1/events/application-start-proof/submitted");
+                start["hmacSha256KeyRef"] = json!("secret:file/application-key");
+                config["destinations"]["hooks"]["application-start"] = start;
             }
             config
         };
@@ -351,7 +446,7 @@ impl Breg {
         let live = service.root.join("live.yaml");
         let package = build.join("package");
         document(&live, runtime(1, &package));
-        drop(listener);
+        drop((listener, metrics_listener));
         operator(
             &ctl,
             &[
@@ -416,14 +511,49 @@ impl Breg {
         service
     }
 
+    /// The event contract BReg publishes for one hook, as an adopter reads it.
+    pub fn hook_sample(&self, event: &str) -> Value {
+        let log = self.root.join("hook-sample.json");
+        operator(
+            &binary("COORDINATOR_BREGCTL_BIN"),
+            &[
+                "hook".as_ref(),
+                "sample".as_ref(),
+                self.root.join("project").as_os_str(),
+                "--event".as_ref(),
+                event.as_ref(),
+            ],
+            &log,
+        );
+        let mut report: Value = serde_json::from_slice(&std::fs::read(log).unwrap()).unwrap();
+        report["request"]["body"].take()
+    }
+
+    /// Stored hook deliveries by state, from the metrics an operator scrapes.
+    /// States without a delivery are left out.
+    pub async fn hook_deliveries(&self) -> Vec<(String, u64)> {
+        let metrics = registry_platform_httputil::reqwest_client()
+            .get(format!("http://{}/metrics", self.metrics.unwrap()))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        let counts: Vec<_> = metrics
+            .lines()
+            .filter_map(|line| line.strip_prefix("breg_hook_deliveries{state=\""))
+            .map(|sample| sample.split_once("\"} ").unwrap())
+            .map(|(state, count)| (state.to_owned(), count.parse().unwrap()))
+            .collect();
+        assert_eq!(counts.len(), 5, "BReg reports every delivery state");
+        counts.into_iter().filter(|(_, count)| *count > 0).collect()
+    }
+
     pub fn client(&self, issuer: &TestAuthorizationServer) -> BaseRegistryClient {
         self.client_at(issuer, &self.base_url)
     }
 
-    #[allow(
-        clippy::disallowed_methods,
-        reason = "Independent test observer authenticates directly; the gateway still exchanges each inbound token"
-    )]
     pub fn client_at(
         &self,
         issuer: &TestAuthorizationServer,
@@ -436,6 +566,14 @@ impl Breg {
             "applications:read",
             chrono::Utc::now().timestamp() + 300,
         );
+        Self::client_with(base_url, token)
+    }
+
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "Independent test observer authenticates directly; the gateway still exchanges each inbound token"
+    )]
+    pub fn client_with(base_url: &str, token: String) -> BaseRegistryClient {
         BaseRegistryClient::new(
             BaseRegistryClientConfig::new_without_peer_policy(base_url.parse().unwrap())
                 .with_token_provider(std::sync::Arc::new(StaticToken::new(token).unwrap()))
@@ -509,16 +647,32 @@ impl LostResponse {
             false,
         )
     }
-    pub fn start(origin: &str) -> Self {
+    pub fn start_action(origin: &str, action: &str) -> Self {
+        Self::start_action_for_profile(origin, action, "writer")
+    }
+
+    pub fn start_action_for_profile(origin: &str, action: &str, profile: &str) -> Self {
         Self::start_for(
             origin,
-            "/v1/actions/update-item?accessProfile=writer",
+            &format!("/v1/actions/{action}?accessProfile={profile}"),
             false,
         )
     }
 
     pub fn observe_action(origin: &str) -> Self {
-        Self::start_for(origin, "/v1/actions/update-item?accessProfile=writer", true)
+        Self::observe_action_for(origin, "update-item")
+    }
+
+    pub fn observe_action_for(origin: &str, action: &str) -> Self {
+        Self::observe_action_for_profile(origin, action, "writer")
+    }
+
+    pub fn observe_action_for_profile(origin: &str, action: &str, profile: &str) -> Self {
+        Self::start_for(
+            origin,
+            &format!("/v1/actions/{action}?accessProfile={profile}"),
+            true,
+        )
     }
 
     pub fn start_notice(origin: &str) -> Self {

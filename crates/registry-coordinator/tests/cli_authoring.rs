@@ -236,6 +236,7 @@ fn init_check_and_explain_work_without_database_or_signing_keys() {
             "dev.yaml",
             "dev-journeys.yaml",
             "workflow.yaml",
+            "procedure.bpmn",
             "functions.rhai",
             "runtime.yaml",
             ".gitignore",
@@ -247,7 +248,29 @@ fn init_check_and_explain_work_without_database_or_signing_keys() {
             "fixtures/same-command-after-response-loss.yaml"
         ])
     );
-    assert_eq!(fs::read_dir(&path).unwrap().count(), 8);
+    assert_eq!(fs::read_dir(&path).unwrap().count(), 9);
+    let workflow = fs::read_to_string(path.join("workflow.yaml")).unwrap();
+    assert!(
+        workflow.contains("\n  procedure: procedure.bpmn\n"),
+        "{workflow}"
+    );
+    assert!(
+        workflow.contains("\n  processId: first-workflow\n"),
+        "{workflow}"
+    );
+    assert!(workflow.contains("\n  bindings:\n"), "{workflow}");
+    assert!(!workflow.contains("\n  start:"), "{workflow}");
+    assert!(!workflow.contains("\n  steps:"), "{workflow}");
+    let procedure = fs::read_to_string(path.join("procedure.bpmn")).unwrap();
+    assert!(
+        procedure.contains("<bpmn:process id=\"first-workflow\""),
+        "{procedure}"
+    );
+    assert!(
+        procedure.contains("<bpmndi:BPMNPlane id=\"Plane\" bpmnElement=\"first-workflow\">"),
+        "{procedure}"
+    );
+    assert!(procedure.contains("<bpmndi:BPMNShape "), "{procedure}");
     assert_eq!(fs::read_dir(path.join("fixtures")).unwrap().count(), 6);
     // Local secrets and caches under `.coordinator/` stay out of version control.
     assert_eq!(
@@ -400,6 +423,19 @@ fn init_names_the_project_after_its_directory_and_writes_runtime_in_reading_orde
         workflow.contains("\n  id: claims-follow-up\n"),
         "{workflow}"
     );
+    assert!(
+        workflow.contains("\n  processId: claims-follow-up\n"),
+        "{workflow}"
+    );
+    let procedure = fs::read_to_string(path.join("procedure.bpmn")).unwrap();
+    assert!(
+        procedure.contains("<bpmn:process id=\"claims-follow-up\""),
+        "{procedure}"
+    );
+    assert!(
+        procedure.contains("bpmnElement=\"claims-follow-up\""),
+        "{procedure}"
+    );
     let runtime = fs::read_to_string(path.join("runtime.yaml")).unwrap();
     let keys: Vec<_> = runtime
         .lines()
@@ -457,6 +493,19 @@ fn init_names_the_project_after_its_directory_and_writes_runtime_in_reading_orde
         workflow.contains("\n  id: renewal-reminder\n"),
         "{workflow}"
     );
+    assert!(
+        workflow.contains("\n  processId: renewal-reminder\n"),
+        "{workflow}"
+    );
+    let procedure = fs::read_to_string(named.join("procedure.bpmn")).unwrap();
+    assert!(
+        procedure.contains("<bpmn:process id=\"renewal-reminder\""),
+        "{procedure}"
+    );
+    assert!(
+        procedure.contains("bpmnElement=\"renewal-reminder\""),
+        "{procedure}"
+    );
 }
 
 #[test]
@@ -498,7 +547,7 @@ fn init_fills_an_empty_directory_and_refuses_one_with_content_or_no_project_id()
         "{}",
         String::from_utf8_lossy(&initialized.stderr)
     );
-    assert_eq!(fs::read_dir(&empty).unwrap().count(), 8);
+    assert_eq!(fs::read_dir(&empty).unwrap().count(), 9);
 
     let occupied = root.path().join("occupied");
     fs::create_dir(&occupied).unwrap();
@@ -562,6 +611,7 @@ fn human_output_is_the_default_and_explain_reads_the_graph_from_start() {
     let created = String::from_utf8(initialized.stdout).unwrap();
     assert!(created.starts_with("created: "), "{created}");
     assert!(created.contains("  workflow.yaml\n"), "{created}");
+    assert!(created.contains("  procedure.bpmn\n"), "{created}");
     assert!(created.contains("  .gitignore\n"), "{created}");
     assert!(
         created.contains(&format!("next: coordinatorctl test {directory}\n")),
@@ -588,13 +638,27 @@ fn human_output_is_the_default_and_explain_reads_the_graph_from_start() {
         );
         let text = String::from_utf8(explained.stdout).unwrap();
         assert!(text.starts_with("Workflow "), "{text}");
-        assert!(text.lines().count() <= 12, "{text}");
-        let steps = text
-            .lines()
-            .filter_map(|line| line.strip_prefix("  "))
-            .map(|line| line.split(':').next().unwrap())
-            .collect::<Vec<_>>();
-        assert_eq!(steps, order, "{text}");
+        let labels = [
+            "Wait until send time",
+            "Read application",
+            "Notice permitted?",
+            "Send notice",
+            "No current permission",
+            "Message accepted",
+        ];
+        assert!(text.lines().count() <= 14 + labels.len(), "{text}");
+        assert!(
+            text.contains("Deadline work list: Applications office (applications)\n"),
+            "{text}"
+        );
+        let (_, listed) = text.split_once("\nSteps from start:\n").unwrap();
+        let mut lines = listed.lines().filter_map(|line| line.strip_prefix("  "));
+        for (label, id) in labels.into_iter().zip(order) {
+            assert_eq!(lines.next(), Some(label), "{text}");
+            let step = lines.next().unwrap().split_once(':').unwrap().0;
+            assert_eq!(step, id, "{text}");
+        }
+        assert_eq!(lines.next(), None, "{text}");
         assert!(text.contains("send -> notify"), "{text}");
         assert!(text.contains("notices notices-submit-message"), "{text}");
     }
@@ -745,6 +809,11 @@ fn only_commands_that_call_the_service_take_service_arguments() {
         "retry-same",
         "cancel",
         "reconcile",
+        "reconcile-reminder",
+        "resolve-follow-up",
+        "confirm-follow-up",
+        "accept-late-decision",
+        "resolve-late-decision",
         "check-now",
         "doctor",
         "restore-hold",
@@ -977,6 +1046,11 @@ fn coordinator_scenarios_kind_and_file_are_refused_and_fixtures_dir_is_checked()
     fs::write(
         project.join("workflow.yaml"),
         include_str!("../../../products/coordinator/examples/delayed-follow-up/workflow.yaml"),
+    )
+    .unwrap();
+    fs::write(
+        project.join("procedure.bpmn"),
+        include_str!("../../../products/coordinator/examples/delayed-follow-up/procedure.bpmn"),
     )
     .unwrap();
     fs::write(

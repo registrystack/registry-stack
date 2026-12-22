@@ -70,8 +70,14 @@ workflow:
   input:
     typeRef: workflow-input
   deadlineSeconds: 300
-  start: read-application
-  steps:
+  procedure: procedure.bpmn
+  processId: governed-action-follow-up
+  workLists:
+    applications: {label: Applications office}
+  deadlineFollowUp:
+    office: applications
+    work: Check the register action and the notice before taking further action.
+  bindings:
     read-application:
       type: call
       operation: applications-read-record
@@ -84,7 +90,6 @@ workflow:
           recordId:
             type: input
             path: /applicationId
-      next: needs-information
     needs-information:
       type: choose
       choose:
@@ -94,9 +99,6 @@ workflow:
           record:
             type: step
             step: read-application
-      cases:
-        request: request-information
-        skip: skipped
     request-information:
       type: call
       operation: applications-invoke-breg-action
@@ -109,8 +111,6 @@ workflow:
           record:
             type: step
             step: read-application
-      next: notify
-      onDeclaredRefusal: action-refused
     notify:
       type: call
       operation: notices-submit-message
@@ -124,7 +124,6 @@ workflow:
           action:
             type: step
             step: request-information
-      next: accepted
     accepted:
       type: finish
       outcome: action-and-notice-accepted

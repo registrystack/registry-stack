@@ -14003,6 +14003,550 @@
           "subcommands": []
         },
         {
+          "name": "author",
+          "invocation": "coordinatorctl author",
+          "about": "Describe installed event starts and the inputs available along one proposed route offline",
+          "long_about": null,
+          "usage": "coordinatorctl author [OPTIONS] <PROJECT>",
+          "arguments": [
+            {
+              "display": "<PROJECT>",
+              "description": "Project directory. No workflow or diagram is required",
+              "always_required": true,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            }
+          ],
+          "options": [
+            {
+              "display": "--start <ALIAS.START>",
+              "description": "A locally installed event, for example district.submitted",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--after <ALIAS.OFFER=EXIT>",
+              "description": "Follow an activity result in order. Repeat to inspect a later point on this route",
+              "always_required": false,
+              "repeatable": true,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--draft",
+              "description": "Inspect an unfinished procedure, starting empty if no draft exists",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--plan",
+              "description": "Preview the native draft files for choices.json. Add --output to write them",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--rehearse",
+              "description": "Try a saved draft with a synthetic fixture.yaml. No live calls or writes",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--example",
+              "description": "Try synthetic fields and predictions in example.json against a saved draft",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--promote",
+              "description": "Preview checked source after examples.json covers every ending and finding combination",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--export-activity",
+              "description": "Preview a portable activity from the checked placements selected in export.json",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--place-activity",
+              "description": "Preview a local copy of the installed activity selected in place.json",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--deny-warnings",
+              "description": "Refuse warnings in the installed contracts and any rehearsal",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--output <DIR>",
+              "description": "Write the files that this step shows to DIR. DIR is created if it is missing. A file with other content is refused, and an error leaves every file as it was. Without this option the step is a preview.",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--force",
+              "description": "Replace files in DIR that have other content",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--format <FORMAT>",
+              "description": "Output format for local reports and authenticated API responses: readable text, or one JSON report",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [
+                "human"
+              ],
+              "possible_values": [
+                "human",
+                "json"
+              ],
+              "environment": null
+            },
+            {
+              "display": "--runtime-config <FILE>",
+              "description": "Runtime configuration file",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--posture <POSTURE>",
+              "description": "Declared posture: development or production. Unset means production.",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "-h, --help",
+              "description": "Print help (see a summary with '-h')",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            }
+          ],
+          "constraints": [
+            {
+              "kind": "requires-all",
+              "when": "--after <ALIAS.OFFER=EXIT>",
+              "arguments": [
+                "--start <ALIAS.START>"
+              ]
+            },
+            {
+              "kind": "requires-all",
+              "when": "--output <DIR>",
+              "arguments": [
+                "<--draft|--plan|--promote|--export-activity|--place-activity>"
+              ]
+            },
+            {
+              "kind": "requires-all",
+              "when": "--force",
+              "arguments": [
+                "--output <DIR>",
+                "<--draft|--plan|--promote|--export-activity|--place-activity>"
+              ]
+            },
+            {
+              "kind": "mutually-exclusive",
+              "when": null,
+              "arguments": [
+                "--draft",
+                "--example"
+              ]
+            },
+            {
+              "kind": "mutually-exclusive",
+              "when": null,
+              "arguments": [
+                "--draft",
+                "--export-activity"
+              ]
+            },
+            {
+              "kind": "mutually-exclusive",
+              "when": null,
+              "arguments": [
+                "--draft",
+                "--place-activity"
+              ]
+            },
+            {
+              "kind": "mutually-exclusive",
+              "when": null,
+              "arguments": [
+                "--draft",
+                "--plan"
+              ]
+            },
+            {
+              "kind": "mutually-exclusive",
+              "when": null,
+              "arguments": [
+                "--draft",
+                "--promote"
+              ]
+            },
+            {
+              "kind": "mutually-exclusive",
+              "when": null,
+              "arguments": [
+                "--draft",
+                "--rehearse"
+              ]
+            },
+            {
+              "kind": "mutually-exclusive",
+              "when": null,
+              "arguments": [
+                "--draft",
+                "--start <ALIAS.START>"
+              ]
+            },
+            {
+              "kind": "mutually-exclusive",
+              "when": null,
+              "arguments": [
+                "--example",
+                "--export-activity"
+              ]
+            },
+            {
+              "kind": "mutually-exclusive",
+              "when": null,
+              "arguments": [
+                "--example",
+                "--place-activity"
+              ]
+            },
+            {
+              "kind": "mutually-exclusive",
+              "when": null,
+              "arguments": [
+                "--example",
+                "--plan"
+              ]
+            },
+            {
+              "kind": "mutually-exclusive",
+              "when": null,
+              "arguments": [
+                "--example",
+                "--promote"
+              ]
+            },
+            {
+              "kind": "mutually-exclusive",
+              "when": null,
+              "arguments": [
+                "--example",
+                "--rehearse"
+              ]
+            },
+            {
+              "kind": "mutually-exclusive",
+              "when": null,
+              "arguments": [
+                "--example",
+                "--start <ALIAS.START>"
+              ]
+            },
+            {
+              "kind": "mutually-exclusive",
+              "when": null,
+              "arguments": [
+                "--export-activity",
+                "--place-activity"
+              ]
+            },
+            {
+              "kind": "mutually-exclusive",
+              "when": null,
+              "arguments": [
+                "--export-activity",
+                "--plan"
+              ]
+            },
+            {
+              "kind": "mutually-exclusive",
+              "when": null,
+              "arguments": [
+                "--export-activity",
+                "--promote"
+              ]
+            },
+            {
+              "kind": "mutually-exclusive",
+              "when": null,
+              "arguments": [
+                "--export-activity",
+                "--rehearse"
+              ]
+            },
+            {
+              "kind": "mutually-exclusive",
+              "when": null,
+              "arguments": [
+                "--export-activity",
+                "--start <ALIAS.START>"
+              ]
+            },
+            {
+              "kind": "mutually-exclusive",
+              "when": null,
+              "arguments": [
+                "--place-activity",
+                "--plan"
+              ]
+            },
+            {
+              "kind": "mutually-exclusive",
+              "when": null,
+              "arguments": [
+                "--place-activity",
+                "--promote"
+              ]
+            },
+            {
+              "kind": "mutually-exclusive",
+              "when": null,
+              "arguments": [
+                "--place-activity",
+                "--rehearse"
+              ]
+            },
+            {
+              "kind": "mutually-exclusive",
+              "when": null,
+              "arguments": [
+                "--place-activity",
+                "--start <ALIAS.START>"
+              ]
+            },
+            {
+              "kind": "mutually-exclusive",
+              "when": null,
+              "arguments": [
+                "--plan",
+                "--promote"
+              ]
+            },
+            {
+              "kind": "mutually-exclusive",
+              "when": null,
+              "arguments": [
+                "--plan",
+                "--rehearse"
+              ]
+            },
+            {
+              "kind": "mutually-exclusive",
+              "when": null,
+              "arguments": [
+                "--plan",
+                "--start <ALIAS.START>"
+              ]
+            },
+            {
+              "kind": "mutually-exclusive",
+              "when": null,
+              "arguments": [
+                "--promote",
+                "--rehearse"
+              ]
+            },
+            {
+              "kind": "mutually-exclusive",
+              "when": null,
+              "arguments": [
+                "--promote",
+                "--start <ALIAS.START>"
+              ]
+            },
+            {
+              "kind": "mutually-exclusive",
+              "when": null,
+              "arguments": [
+                "--rehearse",
+                "--start <ALIAS.START>"
+              ]
+            }
+          ],
+          "subcommands": []
+        },
+        {
+          "name": "project",
+          "invocation": "coordinatorctl project",
+          "about": "Maintain a guided project whose service releases are pinned by digest",
+          "long_about": null,
+          "usage": "coordinatorctl project [OPTIONS] <COMMAND>",
+          "arguments": [],
+          "options": [
+            {
+              "display": "--format <FORMAT>",
+              "description": "Output format for local reports and authenticated API responses: readable text, or one JSON report",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [
+                "human"
+              ],
+              "possible_values": [
+                "human",
+                "json"
+              ],
+              "environment": null
+            },
+            {
+              "display": "--runtime-config <FILE>",
+              "description": "Runtime configuration file",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--posture <POSTURE>",
+              "description": "Declared posture: development or production. Unset means production.",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "-h, --help",
+              "description": "Print help",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            }
+          ],
+          "constraints": [],
+          "subcommands": [
+            {
+              "name": "lock",
+              "invocation": "coordinatorctl project lock",
+              "about": "Renew the digests in each pack.yaml and in dependencies.yaml after you review a change",
+              "long_about": "Renew the digests in each pack.yaml and in dependencies.yaml after you review a change. Names every changed file with its old and new digest. It does not check the content.",
+              "usage": "coordinatorctl project lock [OPTIONS] <PROJECT>",
+              "arguments": [
+                {
+                  "display": "<PROJECT>",
+                  "description": "Project directory containing dependencies.yaml and packs",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                }
+              ],
+              "options": [
+                {
+                  "display": "--check",
+                  "description": "Refuse when a recorded digest differs instead of renewing it",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--format <FORMAT>",
+                  "description": "Output format for local reports and authenticated API responses: readable text, or one JSON report",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [
+                    "human"
+                  ],
+                  "possible_values": [
+                    "human",
+                    "json"
+                  ],
+                  "environment": null
+                },
+                {
+                  "display": "--runtime-config <FILE>",
+                  "description": "Runtime configuration file",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--posture <POSTURE>",
+                  "description": "Declared posture: development or production. Unset means production.",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "-h, --help",
+                  "description": "Print help (see a summary with '-h')",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                }
+              ],
+              "constraints": [],
+              "subcommands": []
+            }
+          ]
+        },
+        {
           "name": "generate",
           "invocation": "coordinatorctl generate",
           "about": "Generate an artifact from the runtime configuration",
@@ -14148,6 +14692,15 @@
             {
               "display": "--explain",
               "description": "Include reviewed call semantics, recovery and execution bounds",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--expected-binding-digest <SHA256_DIGEST>",
+              "description": "Require the approved workflow binding digest from a paired JSON check with --explain. Requires PROJECT and --runtime-config. Live recipients and grants stay unverified",
               "always_required": false,
               "repeatable": false,
               "default_values": [],
@@ -15267,6 +15820,24 @@
               "environment": null
             },
             {
+              "display": "--office <OFFICE>",
+              "description": "Return only runs with an open handover for this office, including closed runs. Requires workflow inspection access",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--unknown-reminders",
+              "description": "Find runs with an unconfirmed reminder submission, including closed runs. Requires workflow inspection access",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
               "display": "--proposal <PROPOSAL>",
               "description": "Return only runs waiting on this Base Registry Engine (BReg) Proposal",
               "always_required": false,
@@ -15751,6 +16322,505 @@
             {
               "display": "-h, --help",
               "description": "Print help (see a summary with '-h')",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            }
+          ],
+          "constraints": [],
+          "subcommands": []
+        },
+        {
+          "name": "reconcile-reminder",
+          "invocation": "coordinatorctl reconcile-reminder",
+          "about": "Check one unconfirmed reminder against its original Messaging receipt without sending it again",
+          "long_about": null,
+          "usage": "coordinatorctl reconcile-reminder [OPTIONS] --run <RUN> --step <STEP> --visit <VISIT> --reason-code <REASON_CODE>",
+          "arguments": [],
+          "options": [
+            {
+              "display": "--run <RUN>",
+              "description": "Durable run UUID returned by admission",
+              "always_required": true,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--step <STEP>",
+              "description": "Name of the waiting step whose reminder is unconfirmed, as inspect lists it under reminders",
+              "always_required": true,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--visit <VISIT>",
+              "description": "One-based visit of that reminder, from 1 through 256, as inspect lists it under reminders",
+              "always_required": true,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--reason-code <REASON_CODE>",
+              "description": "Closed operator reason code recorded in the audit journal in clear",
+              "always_required": true,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [
+                "receiver-recovered",
+                "response-lost",
+                "settled-out-of-band",
+                "request-withdrawn",
+                "superseded",
+                "database-restore",
+                "incident",
+                "other"
+              ],
+              "environment": null
+            },
+            {
+              "display": "--operator-reference <OPERATOR_REFERENCE>",
+              "description": "External change or incident identifier, such as INC-1482; required with --reason-code other",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--url <URL>",
+              "description": "Authenticated Coordinator service origin, HTTPS or explicit loopback HTTP",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--token-file <FILE>",
+              "description": "Regular file containing a current access token; symlinks and special files are refused. A relative path is read from the current directory. Token values are never printed",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--format <FORMAT>",
+              "description": "Output format for local reports and authenticated API responses: readable text, or one JSON report",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [
+                "human"
+              ],
+              "possible_values": [
+                "human",
+                "json"
+              ],
+              "environment": null
+            },
+            {
+              "display": "--runtime-config <FILE>",
+              "description": "Runtime configuration file",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--posture <POSTURE>",
+              "description": "Declared posture: development or production. Unset means production.",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "-h, --help",
+              "description": "Print help (see a summary with '-h')",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            }
+          ],
+          "constraints": [],
+          "subcommands": []
+        },
+        {
+          "name": "resolve-follow-up",
+          "invocation": "coordinatorctl resolve-follow-up",
+          "about": "Record the reference of the office's completed work on an open handover, as a recovery operator. It never changes the register, decides the case or restarts the run",
+          "long_about": null,
+          "usage": "coordinatorctl resolve-follow-up [OPTIONS] --run <RUN> --operator-reference <OPERATOR_REFERENCE>",
+          "arguments": [],
+          "options": [
+            {
+              "display": "--run <RUN>",
+              "description": "Durable run UUID of the finished or expired run that holds the handover",
+              "always_required": true,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--operator-reference <OPERATOR_REFERENCE>",
+              "description": "Non-personal ticket identifier of the office's work, such as TKT-1482. Recorded in the audit journal in clear with the reason code settled-out-of-band",
+              "always_required": true,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--url <URL>",
+              "description": "Authenticated Coordinator service origin, HTTPS or explicit loopback HTTP",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--token-file <FILE>",
+              "description": "Regular file containing a current access token; symlinks and special files are refused. A relative path is read from the current directory. Token values are never printed",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--format <FORMAT>",
+              "description": "Output format for local reports and authenticated API responses: readable text, or one JSON report",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [
+                "human"
+              ],
+              "possible_values": [
+                "human",
+                "json"
+              ],
+              "environment": null
+            },
+            {
+              "display": "--runtime-config <FILE>",
+              "description": "Runtime configuration file",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--posture <POSTURE>",
+              "description": "Declared posture: development or production. Unset means production.",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "-h, --help",
+              "description": "Print help",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            }
+          ],
+          "constraints": [],
+          "subcommands": []
+        },
+        {
+          "name": "confirm-follow-up",
+          "invocation": "coordinatorctl confirm-follow-up",
+          "about": "Close a source-confirmed handover only if the service that issued its receipt now confirms the work, as a recovery operator. It sends one read, takes no reference and never repeats the issuing call",
+          "long_about": null,
+          "usage": "coordinatorctl confirm-follow-up [OPTIONS] --run <RUN> --reason-code <REASON_CODE>",
+          "arguments": [],
+          "options": [
+            {
+              "display": "--run <RUN>",
+              "description": "Durable run UUID of the finished or expired run that holds the handover",
+              "always_required": true,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--reason-code <REASON_CODE>",
+              "description": "Closed operator reason code recorded in the audit journal in clear. The code other is refused because this command takes no reference",
+              "always_required": true,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [
+                "receiver-recovered",
+                "response-lost",
+                "settled-out-of-band",
+                "request-withdrawn",
+                "superseded",
+                "database-restore",
+                "incident",
+                "other"
+              ],
+              "environment": null
+            },
+            {
+              "display": "--url <URL>",
+              "description": "Authenticated Coordinator service origin, HTTPS or explicit loopback HTTP",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--token-file <FILE>",
+              "description": "Regular file containing a current access token; symlinks and special files are refused. A relative path is read from the current directory. Token values are never printed",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--format <FORMAT>",
+              "description": "Output format for local reports and authenticated API responses: readable text, or one JSON report",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [
+                "human"
+              ],
+              "possible_values": [
+                "human",
+                "json"
+              ],
+              "environment": null
+            },
+            {
+              "display": "--runtime-config <FILE>",
+              "description": "Runtime configuration file",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--posture <POSTURE>",
+              "description": "Declared posture: development or production. Unset means production.",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "-h, --help",
+              "description": "Print help (see a summary with '-h')",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            }
+          ],
+          "constraints": [],
+          "subcommands": []
+        },
+        {
+          "name": "accept-late-decision",
+          "invocation": "coordinatorctl accept-late-decision",
+          "about": "Authorize one linked run to act on the original Casework decision, as the officer the late decision policy names. The report carries the linked run, not --run",
+          "long_about": null,
+          "usage": "coordinatorctl accept-late-decision [OPTIONS] --run <RUN> --operator-reference <OPERATOR_REFERENCE>",
+          "arguments": [],
+          "options": [
+            {
+              "display": "--run <RUN>",
+              "description": "Durable run UUID of the original run whose review timed out",
+              "always_required": true,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--operator-reference <OPERATOR_REFERENCE>",
+              "description": "Non-personal identifier of the office's disposition ticket, such as DISP-1482. Recorded in the audit journal in clear with the reason code other",
+              "always_required": true,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--url <URL>",
+              "description": "Authenticated Coordinator service origin, HTTPS or explicit loopback HTTP",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--token-file <FILE>",
+              "description": "Regular file containing a current access token; symlinks and special files are refused. A relative path is read from the current directory. Token values are never printed",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--format <FORMAT>",
+              "description": "Output format for local reports and authenticated API responses: readable text, or one JSON report",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [
+                "human"
+              ],
+              "possible_values": [
+                "human",
+                "json"
+              ],
+              "environment": null
+            },
+            {
+              "display": "--runtime-config <FILE>",
+              "description": "Runtime configuration file",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--posture <POSTURE>",
+              "description": "Declared posture: development or production. Unset means production.",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "-h, --help",
+              "description": "Print help",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            }
+          ],
+          "constraints": [],
+          "subcommands": []
+        },
+        {
+          "name": "resolve-late-decision",
+          "invocation": "coordinatorctl resolve-late-decision",
+          "about": "Record the office's outcome and its notice to the applicant on the original run, as the officer the late decision policy names. Coordinator cannot verify either reference",
+          "long_about": null,
+          "usage": "coordinatorctl resolve-late-decision [OPTIONS] --run <RUN> --outcome-reference <OUTCOME_REFERENCE> --notice-reference <NOTICE_REFERENCE>",
+          "arguments": [],
+          "options": [
+            {
+              "display": "--run <RUN>",
+              "description": "Durable run UUID of the original run, not of its linked run",
+              "always_required": true,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--outcome-reference <OUTCOME_REFERENCE>",
+              "description": "Non-personal identifier of the office's disposition ticket, such as DISP-1482",
+              "always_required": true,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--notice-reference <NOTICE_REFERENCE>",
+              "description": "Non-personal identifier of the notice to the applicant, such as NOTE-1482. It must differ from --outcome-reference",
+              "always_required": true,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--url <URL>",
+              "description": "Authenticated Coordinator service origin, HTTPS or explicit loopback HTTP",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--token-file <FILE>",
+              "description": "Regular file containing a current access token; symlinks and special files are refused. A relative path is read from the current directory. Token values are never printed",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--format <FORMAT>",
+              "description": "Output format for local reports and authenticated API responses: readable text, or one JSON report",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [
+                "human"
+              ],
+              "possible_values": [
+                "human",
+                "json"
+              ],
+              "environment": null
+            },
+            {
+              "display": "--runtime-config <FILE>",
+              "description": "Runtime configuration file",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--posture <POSTURE>",
+              "description": "Declared posture: development or production. Unset means production.",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "-h, --help",
+              "description": "Print help",
               "always_required": false,
               "repeatable": false,
               "default_values": [],

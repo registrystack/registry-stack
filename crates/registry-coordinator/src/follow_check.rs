@@ -30,14 +30,25 @@ pub(crate) fn warnings(workflow: &Workflow, document: &Document) -> Vec<Diagnost
         {
             continue;
         }
-        let pointer = format!("/workflow/steps/{}", escape_pointer_segment(name));
+        let base = crate::authoring::step_path(document);
+        let bpmn = base == "/workflow/bindings";
+        let pointer = format!("{base}/{}", escape_pointer_segment(name));
         if *timeout_seconds > LONG_FOLLOW_SECONDS {
+            let timer = if bpmn {
+                pointer.clone()
+            } else {
+                format!("{pointer}/timeoutSeconds")
+            };
             found.push(document.diagnostic_at_value(
                 Severity::Warning,
                 "coordinator.follow.long",
-                &format!("{pointer}/timeoutSeconds"),
+                &timer,
                 "This wait follows a request for more than 90 days. Long waits delay drain-based upgrades; shorten the time limit or route the timeout.",
-                "Set timeoutSeconds to 7776000 or less, or route the timeout to a step that handles the request.",
+                if bpmn {
+                    "In procedure.bpmn, shorten the boundary timer to P90D or less, or route it to a step that handles the request."
+                } else {
+                    "Set timeoutSeconds to 7776000 or less, or route the timeout to a step that handles the request."
+                },
             ));
         }
         if on_timeout.is_none() {
@@ -45,8 +56,16 @@ pub(crate) fn warnings(workflow: &Workflow, document: &Document) -> Vec<Diagnost
                 Severity::Warning,
                 "coordinator.follow.timeout-unrouted",
                 &pointer,
-                "This wait has no route for a request that gets no decision in time, so the run fails with wait-timed-out. Add onTimeout.",
-                "Add onTimeout naming the step that handles a request with no decision.",
+                if bpmn {
+                    "The boundary timer ends the run with wait-timed-out if no decision arrives."
+                } else {
+                    "This wait has no route for a request that gets no decision in time, so the run fails with wait-timed-out. Add onTimeout."
+                },
+                if bpmn {
+                    "In procedure.bpmn, route the boundary timer to the step that handles an overdue request."
+                } else {
+                    "Add onTimeout naming the step that handles a request with no decision."
+                },
             ));
         }
     }

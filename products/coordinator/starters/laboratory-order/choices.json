@@ -1,0 +1,57 @@
+{
+  "start": "laboratory.sampled",
+  "limitSeconds": 2592000,
+  "deadlineFollowUp": {
+    "office": "sampling",
+    "work": "Review the unfinished laboratory order."
+  },
+  "placements": [
+    {
+      "id": "work-1",
+      "offer": "laboratory.order",
+      "from": "start",
+      "exit": "next"
+    },
+    {
+      "id": "work-2",
+      "offer": "laboratory.report",
+      "from": "work-1",
+      "exit": "next",
+      "waitSeconds": 1209600
+    }
+  ],
+  "endings": [
+    {
+      "id": "end-1",
+      "from": "work-2",
+      "exit": "met",
+      "label": "Laboratory requirements met"
+    },
+    {
+      "id": "end-2",
+      "from": "work-2",
+      "exit": "not-met",
+      "label": "Laboratory requirements not met"
+    },
+    {
+      "id": "end-3",
+      "from": "work-2",
+      "exit": "pending-at-limit",
+      "label": "No report in time",
+      "followUp": {
+        "office": "sampling",
+        "work": "Ask the laboratory about the accepted order."
+      }
+    },
+    {
+      "id": "end-4",
+      "from": "work-1",
+      "exit": "refused",
+      "label": "Order refused",
+      "followUp": {
+        "office": "sampling",
+        "work": "Arrange another laboratory."
+      }
+    }
+  ]
+}

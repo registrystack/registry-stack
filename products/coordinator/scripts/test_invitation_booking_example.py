@@ -3,16 +3,33 @@
 
 from pathlib import Path
 import unittest
+import xml.etree.ElementTree as ET
 
 import yaml
 
 
 ROOT = Path(__file__).resolve().parents[3]
 EXAMPLE = ROOT / "products/coordinator/examples/invitation-booking"
+BPMN_NS = {"bpmn": "http://www.omg.org/spec/BPMN/20100524/MODEL"}
 
 
 def load_yaml(path: Path):
     return yaml.safe_load(path.read_text())
+
+
+def load_procedure_flows(path: Path):
+    root = ET.parse(path).getroot()
+    next_by_source = {}
+    cases_by_gateway = {}
+    for flow in root.findall(".//bpmn:process/bpmn:sequenceFlow", BPMN_NS):
+        source = flow.attrib["sourceRef"]
+        target = flow.attrib["targetRef"]
+        condition = flow.find("bpmn:conditionExpression", BPMN_NS)
+        if condition is not None and condition.text:
+            cases_by_gateway.setdefault(source, {})[condition.text.strip()] = target
+        else:
+            next_by_source[source] = target
+    return next_by_source, cases_by_gateway
 
 
 class InvitationBookingExample(unittest.TestCase):
@@ -65,11 +82,23 @@ class InvitationBookingExample(unittest.TestCase):
             "breg.invoke-action/v1",
         )
 
-        steps = project["workflow"]["steps"]
-        self.assertEqual(steps["claim"]["next"], "read-claimed-invitation")
-        self.assertEqual(steps["book"]["next"], "record-result")
-        self.assertEqual(steps["record-result"]["next"], "notify")
-        self.assertEqual(steps["capacity"]["cases"]["unavailable"], "record-no-capacity")
+        workflow = project["workflow"]
+        self.assertEqual(workflow["procedure"], "procedure.bpmn")
+        self.assertNotIn("steps", workflow)
+        self.assertTrue(
+            {"claim", "read-claimed-invitation", "book", "record-result", "notify", "capacity", "record-no-capacity"}.issubset(
+                workflow["bindings"]
+            )
+        )
+        next_by_source, cases_by_gateway = load_procedure_flows(
+            EXAMPLE / "accept-invitation/procedure.bpmn"
+        )
+        self.assertEqual(next_by_source["claim"], "read-claimed-invitation")
+        self.assertEqual(next_by_source["book"], "record-result")
+        self.assertEqual(next_by_source["record-result"], "notify")
+        self.assertEqual(
+            cases_by_gateway["capacity"]["unavailable"], "record-no-capacity"
+        )
 
         functions = (EXAMPLE / "accept-invitation/functions.rhai").read_text()
         self.assertIn("duplicateKey: invitation.acceptanceId", functions)

@@ -13,5 +13,6 @@ expect:
   path:
   - read
   state: refused
+  followUp: jobs
   outcome:
     type: none

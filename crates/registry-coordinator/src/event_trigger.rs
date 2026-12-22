@@ -31,7 +31,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    definition::{Definition, Mapping, Step, Workflow},
+    definition::{Definition, Mapping, Reference, Step, Workflow},
     http::HttpState,
     store::Actor,
     CoordinatorError, Result,
@@ -378,6 +378,105 @@ pub(crate) fn workflow_findings(workflow: &Workflow) -> Vec<CoordinatorError> {
     errors
 }
 
+pub(crate) const BREG_RECORD_EVENT: &str = "urn:breg:event-schema:";
+const BREG_PROPOSAL_EVENT: &str = "https://id.registrystack.org/contracts/breg/proposal-event/v1";
+
+/// What the subject of a BReg event holds and where the identifier is.
+pub(crate) struct BregSubject {
+    pub(crate) reference: &'static str,
+    pub(crate) revision: &'static str,
+    holds: &'static str,
+    identifier: &'static str,
+}
+
+/// The subject that BReg sends for this data schema, if it is one of BReg's.
+pub(crate) fn breg_subject(data_schema: &str) -> Option<BregSubject> {
+    if data_schema.starts_with(BREG_RECORD_EVENT) {
+        return Some(BregSubject {
+            reference: "recordReference",
+            revision: "recordRevision",
+            holds: "a keyed hash of the record",
+            identifier: "/data/recordId",
+        });
+    }
+    (data_schema == BREG_PROPOSAL_EVENT).then_some(BregSubject {
+        reference: "proposalReference",
+        revision: "proposalRevision",
+        holds: "the path of the proposal",
+        identifier: "/data/proposalId",
+    })
+}
+
+impl BregSubject {
+    pub(crate) fn pointer(&self) -> String {
+        format!("/subject/{}", self.reference)
+    }
+
+    /// The message and the repair for a start that takes it for an identifier.
+    pub(crate) fn misread(&self) -> (String, String) {
+        (
+            format!(
+                "BReg sends {} in {}, not its identifier.",
+                self.holds,
+                self.pointer()
+            ),
+            format!(
+                "Select {} and declare that field in the start's event.",
+                self.identifier
+            ),
+        )
+    }
+}
+
+/// Whether a call to the register reads this part of the workflow input.
+fn reaches_register(workflow: &Workflow, field: &str) -> bool {
+    let below = |a: &str, b: &str| {
+        a.strip_prefix(b)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    };
+    workflow.steps.values().any(|step| match step {
+        Step::Call { call, input, .. } if call.operation.product() == "breg" => input
+            .references()
+            .iter()
+            .any(|(_, reference)| match reference {
+                Reference::Input { path } => {
+                    let path = path.as_deref().unwrap_or_default();
+                    below(path, field) || below(field, path)
+                }
+                _ => false,
+            }),
+        _ => false,
+    })
+}
+
+/// A workflow may keep the subject to recognize a case. The register cannot
+/// use it to find a record.
+fn subject_findings(
+    name: &str,
+    trigger: &EventTrigger,
+    workflow: &Workflow,
+) -> Vec<CoordinatorError> {
+    let Some(subject) = breg_subject(trigger.data_schema.as_ref()) else {
+        return Vec::new();
+    };
+    let (message, action) = subject.misread();
+    let pointer = subject.pointer();
+    trigger
+        .input
+        .references()
+        .into_iter()
+        .filter(|(at, reference)| {
+            // The mapping writes `.fields.a.fields.b` for the input `/a/b`.
+            matches!(reference, Reference::Input { path: Some(path) } if *path == pointer)
+                && reaches_register(workflow, &at.replace(".fields.", "/"))
+        })
+        .map(|(at, _)| {
+            let field = format!("workflow.eventTriggers.{name}.input{at}.path");
+            workflow_configuration(&field, &format!("{message} {action}"))
+        })
+        .collect()
+}
+
 /// Stronger schema navigation checks apply to authored projects only. Restored
 /// Runs retain the mapping guarantees of the originally admitted snapshot.
 pub(crate) fn mapping_findings(workflow: &Workflow) -> Vec<CoordinatorError> {
@@ -400,6 +499,7 @@ pub(crate) fn mapping_findings(workflow: &Workflow) -> Vec<CoordinatorError> {
             crate::mapping_check::check(&mapping)
                 .into_iter()
                 .map(|error| mapping_location(error, &format!("workflow.eventTriggers.{name}")))
+                .chain(subject_findings(name, trigger, workflow))
                 .collect::<Vec<_>>()
         })
         .collect()

@@ -92,5 +92,6 @@ expect:
   - verify-notice
   - notify
   state: refused
+  followUp: review
   outcome:
     type: none

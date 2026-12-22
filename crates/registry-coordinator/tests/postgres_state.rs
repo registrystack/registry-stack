@@ -1070,16 +1070,41 @@ async fn external_directory_with_failure_edge(on_failure: bool) -> ExternalDirec
     let mut h = harness().await;
     let workflow =
         include_str!("../../../products/coordinator/examples/external-directory/workflow.yaml");
-    let workflow = if on_failure {
-        workflow.replacen(
-            "      next: result\n",
-            "      next: result\n      onFailure: unavailable\n",
+    let procedure =
+        include_str!("../../../products/coordinator/examples/external-directory/procedure.bpmn");
+    let procedure = if on_failure {
+        format!(
+            "{}</bpmn:definitions>\n",
+            procedure
+                .split("  <bpmndi:BPMNDiagram")
+                .next()
+                .expect("external-directory procedure.bpmn has a BPMNDiagram section")
+        )
+        .replacen(
+            "  <bpmn:process id=\"external-directory\"",
+            "  <bpmn:error id=\"Failure\" errorCode=\"failure\"/>\n  <bpmn:process id=\"external-directory\"",
+            1,
+        )
+        .replacen(
+            "    <bpmn:exclusiveGateway id=\"result\"",
+            "    <bpmn:boundaryEvent id=\"Failed\" attachedToRef=\"lookup\" cancelActivity=\"true\">\n      <bpmn:outgoing>Flow_failure</bpmn:outgoing>\n      <bpmn:errorEventDefinition errorRef=\"Failure\"/>\n    </bpmn:boundaryEvent>\n    <bpmn:exclusiveGateway id=\"result\"",
+            1,
+        )
+        .replacen(
+            "    <bpmn:endEvent id=\"unavailable\" name=\"Directory unavailable\">\n      <bpmn:incoming>Flow_5</bpmn:incoming>",
+            "    <bpmn:endEvent id=\"unavailable\" name=\"Directory unavailable\">\n      <bpmn:incoming>Flow_5</bpmn:incoming>\n      <bpmn:incoming>Flow_failure</bpmn:incoming>",
+            1,
+        )
+        .replacen(
+            "  </bpmn:process>",
+            "    <bpmn:sequenceFlow id=\"Flow_failure\" sourceRef=\"Failed\" targetRef=\"unavailable\"/>\n  </bpmn:process>",
             1,
         )
     } else {
-        workflow.to_owned()
+        procedure.to_owned()
     };
     std::fs::write(h.project.path().join("workflow.yaml"), workflow).unwrap();
+    std::fs::write(h.project.path().join("procedure.bpmn"), procedure).unwrap();
     std::fs::write(
         h.project.path().join("functions.rhai"),
         include_str!("../../../products/coordinator/examples/external-directory/functions.rhai"),
@@ -2657,7 +2682,7 @@ async fn inspection_refuses_recovery_after_deadline_receipt_expiry_and_unsupport
         "{advice}"
     );
     assert!(
-        advice.contains("Only a release that accepts that definition can end the run"),
+        advice.contains("original definition and bindings"),
         "{advice}"
     );
     assert_eq!(old.store.status(run).await.unwrap().state, "attention");

@@ -37,6 +37,7 @@ Each catalog operation has an input contract, the type its adapter decodes, and 
 | [`payments.read-disbursement/v1`](#payments.read-disbursement/v1) | 1 | `payments` | read | none | none | read-again | none | none |
 | [`payments.record-provider-confirmation/v1`](#payments.record-provider-confirmation/v1) | 1 | `payments` | mutation | required | none | same-command | none | none |
 | [`service.invoke-function/v1`](#service.invoke-function/v1) | 1 | `service-function` | mutation | required | none | same-command | none | [`onDeclaredRefusal`](service.invoke-function.v1.declared-refusal.schema.json) |
+| [`evidence.request-and-verify/v1`](#evidence.request-and-verify/v1) | 1 | `evidence` | evaluation | none | required | hold-after-dispatch | none | none |
 
 ## breg.read-record/v1
 
@@ -2421,6 +2422,70 @@ Declared-refusal output ([`service.invoke-function.v1.declared-refusal.schema.js
 | Member | Type | Required |
 |---|---|---|
 | `refusalCode` | string | yes |
+
+No other members are accepted.
+
+## evidence.request-and-verify/v1
+
+Host execution and completion contract:
+
+```json
+{
+  "authority": "current-bound-connection-authority",
+  "completionObservation": null,
+  "connectionInterface": "evidence",
+  "identity": {
+    "effect": "evaluation",
+    "id": "evidence.request-and-verify/v1",
+    "keyRequirement": "none",
+    "product": "evidence",
+    "readReceipt": false,
+    "recovery": "hold-after-dispatch",
+    "requiresPreparation": true,
+    "version": 1
+  },
+  "limits": {
+    "attemptTimeoutSeconds": 10,
+    "http": {
+      "attemptTimeoutMilliseconds": 2000,
+      "connectTimeoutMilliseconds": 1000,
+      "maximumMutationRetries": 0,
+      "maximumResponseBytes": 65536
+    },
+    "maximumCallAttempts": 10,
+    "maximumCallRetryDelaySeconds": 300,
+    "maximumConcurrentAttemptsPerRun": 1,
+    "maximumPreparationBytes": 65536,
+    "maximumRunDurationSeconds": 31536000,
+    "value": {
+      "maximumArrayItems": 256,
+      "maximumBytes": 131072,
+      "maximumDepth": 32,
+      "maximumNodes": 4096,
+      "maximumObjectMembers": 256,
+      "maximumStringBytes": 16384
+    }
+  }
+}
+```
+
+Input ([`evidence.request-and-verify.v1.input.schema.json`](evidence.request-and-verify.v1.input.schema.json)):
+
+| Member | Type | Required |
+|---|---|---|
+| `application` | `ExternalId` | yes |
+| `revision` | `ExternalId` | yes |
+
+No other members are accepted.
+
+Output ([`evidence.request-and-verify.v1.output.schema.json`](evidence.request-and-verify.v1.output.schema.json)):
+
+| Member | Type | Required |
+|---|---|---|
+| `finding` | boolean | yes |
+| `reference` | string (uuid) | yes |
+| `usableUntil` | string (date-time) | yes |
+| `verifiedAt` | string (date-time) | yes |
 
 No other members are accepted.
 

@@ -1,0 +1,18 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/coordinator/fixture/fixture.v1.schema.json
+apiVersion: id.registrystack.org/formats/coordinator/fixture/v1
+kind: CoordinatorFixture
+id: member
+admittedAt: "2026-10-14T00:00:00Z"
+input: {application: submission-17, revision: "2"}
+replies:
+  check:
+    - type: success
+      value:
+        finding: true
+        reference: 00000000-0000-4000-8000-000000000001
+        verifiedAt: "2026-10-14T00:00:01Z"
+        usableUntil: "2026-10-14T00:01:00Z"
+expect:
+  path: [check, membership, member]
+  state: completed
+  outcome: {type: named, value: member}

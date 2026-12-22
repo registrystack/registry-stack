@@ -1,0 +1,26 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/coordinator/fixture/fixture.v1.schema.json
+apiVersion: id.registrystack.org/formats/coordinator/fixture/v1
+kind: CoordinatorFixture
+id: unavailable
+admittedAt: "2026-10-14T00:00:00Z"
+input: {application: application-21}
+replies:
+  read-selection:
+    - type: success
+      value:
+        status: 200
+        body:
+          application: application-21
+          revision: "4"
+          state: selected
+          journey: {route: R9, stop: S2, planRevision: "7"}
+  read-assessment:
+    - {type: retryable, code: transport-unavailable}
+expect:
+  path:
+    - read-selection
+    - selection-state
+    - read-assessment
+  state: retryable
+  outcome: {type: none}
+  followUp: transport

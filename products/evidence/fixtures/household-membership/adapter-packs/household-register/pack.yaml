@@ -1,0 +1,49 @@
+apiVersion: id.registrystack.org/formats/adapter/pack/v1alpha1
+kind: AdapterPack
+id: household-register
+version: "1"
+testedVersions: []
+endpoints:
+  - id: register
+    component: http
+    authentication: {type: static-authorization}
+    attemptTimeoutMilliseconds: 2000
+    maximumResponseBytes: 16384
+scripts:
+  - path: scripts/roster.rhai
+    digest: sha256:e47aad39ef5f8d9008791c13c836f4a74211323fef2c00c81f131e7c95374777
+sourceRoutes:
+  - id: current-roster
+    evidence:
+      inputsSchema:
+        path: schemas/inputs.json
+        digest: sha256:20ee232ee61942c8cd65e73dd0f35faf42e72a39d15215e44f1bafd7a72fe049
+      factsSchema:
+        path: schemas/members.json
+        digest: sha256:2abbde911e59121b0b87a33ff5ad6ae2ba83fde23bc1cbe5777d29258adf6c41
+      acquisitionPosture: record-transformed
+    steps:
+      - setProperty:
+          name: selector
+          value: {jsonpath: $.recordId}
+      - to:
+          uri: http:register
+          parameters:
+            httpMethod: GET
+            path: /resolve/{{selector}}
+            pathParameters:
+              selector: {exchangeProperty: selector}
+      - setProperty:
+          name: resolved
+          value:
+            rhai: {file: scripts/roster.rhai, entrypoint: resolve}
+      - to:
+          uri: http:register
+          parameters:
+            httpMethod: GET
+            path: /roster/{{household}}
+            pathParameters:
+              household:
+                rhai: {file: scripts/roster.rhai, entrypoint: roster_key}
+      - setBody:
+          rhai: {file: scripts/roster.rhai, entrypoint: facts}

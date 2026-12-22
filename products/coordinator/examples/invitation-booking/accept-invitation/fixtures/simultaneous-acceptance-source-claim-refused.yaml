@@ -44,5 +44,6 @@ expect:
   - current-state
   - claim
   state: refused
+  followUp: invitations
   outcome:
     type: none

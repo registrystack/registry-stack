@@ -69,8 +69,14 @@ workflow:
   input:
     typeRef: workflow-input
   deadlineSeconds: 300
-  start: assess
-  steps:
+  procedure: procedure.bpmn
+  processId: decision-follow-up
+  workLists:
+    applications: {label: Applications office}
+  deadlineFollowUp:
+    office: applications
+    work: Check the decision and any outstanding register action before closing the case.
+  bindings:
     assess:
       type: call
       operation: assessor-evaluate-decision
@@ -80,7 +86,6 @@ workflow:
         inputs:
           input:
             type: input
-      next: route
     route:
       type: choose
       choose:
@@ -90,10 +95,6 @@ workflow:
           reply:
             type: step
             step: assess
-      cases:
-        request: request-information
-        skip: skipped
-        review: review
     request-information:
       type: call
       operation: applications-invoke-breg-action
@@ -103,7 +104,6 @@ workflow:
         inputs:
           input:
             type: input
-      next: accepted
     accepted:
       type: finish
       outcome: information-requested

@@ -1,0 +1,215 @@
+apiVersion: id.registrystack.org/formats/coordinator/fixture/v1
+kind: CoordinatorFixture
+id: corrected-after-two-questions
+admittedAt: '2026-12-01T09:00:00Z'
+input:
+  applicationId: 00000000-0000-4000-8000-000000000001
+replies:
+  read-application:
+  - type: success
+    value:
+      '@context': https://id.registrystack.org/contexts/registry-record/v1
+      data:
+        recordId: 00000000-0000-4000-8000-000000000001
+        revisionId: '1'
+        domainData:
+          status: submitted
+          digest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+      meta:
+        registryId: permit-register
+        datasetId: applications
+        recordTypeId: permit-application
+  - type: success
+    at: '2026-12-05T09:00:00Z'
+    value:
+      '@context': https://id.registrystack.org/contexts/registry-record/v1
+      data:
+        recordId: 00000000-0000-4000-8000-000000000001
+        revisionId: '2'
+        domainData:
+          status: submitted
+          digest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+          submittedAt: '2026-12-04T12:00:00Z'
+      meta:
+        registryId: permit-register
+        datasetId: applications
+        recordTypeId: permit-application
+  ask-site:
+  - type: success
+    value:
+      requestId: 00000000-0000-4000-8000-000000000011
+      subject:
+        source: permits
+        type: permit-application
+        id: 00000000-0000-4000-8000-000000000001
+        version: '1'
+        digest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+      policy:
+        id: site-question
+        version: '1'
+        digest: sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+      submissionDigest: sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+  - type: success
+    value:
+      requestId: 00000000-0000-4000-8000-000000000012
+      subject:
+        source: permits
+        type: permit-application
+        id: 00000000-0000-4000-8000-000000000001
+        version: '2'
+        digest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+      policy:
+        id: site-question
+        version: '1'
+        digest: sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+      submissionDigest: sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+  request-review:
+  - type: success
+    value:
+      requestId: 00000000-0000-4000-8000-000000000013
+      subject:
+        source: permits
+        type: permit-application
+        id: 00000000-0000-4000-8000-000000000001
+        version: '1'
+        digest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+      policy:
+        id: permit-review
+        version: '1'
+        digest: sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+      submissionDigest: sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+  - type: success
+    value:
+      requestId: 00000000-0000-4000-8000-000000000014
+      subject:
+        source: permits
+        type: permit-application
+        id: 00000000-0000-4000-8000-000000000001
+        version: '2'
+        digest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+      policy:
+        id: permit-review
+        version: '1'
+        digest: sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+      submissionDigest: sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+waits:
+  await-site:
+    type: observations
+    visits:
+    - - status: 200
+        body:
+          revision: '1'
+          state: pending
+      - status: 200
+        body:
+          revision: '1'
+          state: unclear
+    - - status: 200
+        body:
+          revision: '2'
+          state: unclear
+  await-answer:
+    type: events
+    values:
+    - resultId: 00000000-0000-4000-8000-000000000015
+      requestId: 00000000-0000-4000-8000-000000000011
+      subject:
+        source: permits
+        type: permit-application
+        id: 00000000-0000-4000-8000-000000000001
+        version: '1'
+        digest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+      policy:
+        id: site-question
+        version: '1'
+        digest: sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+      submissionDigest: sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+      status: answered
+      completedAt: '2026-12-01T09:01:00Z'
+      availableUntil: '2027-06-01T09:00:00Z'
+      outcome: noted
+    - resultId: 00000000-0000-4000-8000-000000000016
+      requestId: 00000000-0000-4000-8000-000000000012
+      subject:
+        source: permits
+        type: permit-application
+        id: 00000000-0000-4000-8000-000000000001
+        version: '2'
+        digest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+      policy:
+        id: site-question
+        version: '1'
+        digest: sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+      submissionDigest: sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+      status: answered
+      completedAt: '2026-12-05T09:00:00Z'
+      availableUntil: '2027-06-01T09:00:00Z'
+      outcome: noted
+  await-review:
+    type: events
+    values:
+    - resultId: 00000000-0000-4000-8000-000000000017
+      requestId: 00000000-0000-4000-8000-000000000013
+      subject:
+        source: permits
+        type: permit-application
+        id: 00000000-0000-4000-8000-000000000001
+        version: '1'
+        digest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+      policy:
+        id: permit-review
+        version: '1'
+        digest: sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+      submissionDigest: sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+      status: changes-requested
+      completedAt: '2026-12-04T09:00:00Z'
+      availableUntil: '2027-06-01T09:00:00Z'
+      outcome: clarify-site
+    - resultId: 00000000-0000-4000-8000-000000000018
+      requestId: 00000000-0000-4000-8000-000000000014
+      subject:
+        source: permits
+        type: permit-application
+        id: 00000000-0000-4000-8000-000000000001
+        version: '2'
+        digest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+      policy:
+        id: permit-review
+        version: '1'
+        digest: sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+      submissionDigest: sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+      status: approved
+      completedAt: '2026-12-06T09:00:00Z'
+      availableUntil: '2027-06-01T09:00:00Z'
+      outcome: approved
+expect:
+  path:
+  - read-application
+  - check-site
+  - await-site
+  - report-state
+  - site-finding
+  - ask-site
+  - await-answer
+  - site-answer
+  - request-review
+  - await-review
+  - decide
+  - read-application
+  - check-site
+  - await-site
+  - report-state
+  - site-finding
+  - ask-site
+  - await-answer
+  - site-answer
+  - request-review
+  - await-review
+  - decide
+  - approved
+  state: completed
+  outcome:
+    type: named
+    value: approved
+  workflowElapsedSeconds: 432000
+  followUpAbsent: true

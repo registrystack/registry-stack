@@ -5,6 +5,8 @@ pub mod failed_fixture;
 #[cfg(feature = "postgres-test")]
 pub mod messaging;
 #[cfg(feature = "postgres-test")]
+pub mod operator_http;
+#[cfg(feature = "postgres-test")]
 pub mod postgres_tool;
 #[cfg(feature = "postgres-test")]
 pub mod scheduling;

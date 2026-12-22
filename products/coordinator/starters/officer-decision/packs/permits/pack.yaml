@@ -1,0 +1,9 @@
+apiVersion: id.registrystack.org/formats/coordinator/pack/v1
+kind: CoordinatorPack
+releaseKind: service
+publisher: permits-office
+id: permit-decisions
+version: 1.0.0
+entry: service.yaml
+members:
+  service.yaml: sha256:43c568e9ac01a9b1a0a0b847b1f41878f3b7075536d21eed79f38c82f6377c14

@@ -36,6 +36,12 @@ roles:
     accessProfiles:
       breg: [intake]
       coordinator: [intake-starter]
+  # The institution's operations tool: sees the work a stopped run leaves for
+  # the review office and records how the office finished it.
+  operations:
+    actorKind: service
+    accessProfiles:
+      coordinator: [operations]
   # Coordinator's three connections, each its own machine client.
   application-reader:
     actorKind: service

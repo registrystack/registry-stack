@@ -442,17 +442,10 @@ impl ExternalHttpConnection {
             request = request.header(reqwest::header::ACCEPT_ENCODING, "identity");
         }
         if let Some(attempt) = attempt {
-            let millis = deadline
-                .saturating_duration_since(tokio::time::Instant::now())
-                .as_millis();
-            if millis == 0 {
-                return unavailable();
-            }
-            request = request
-                .header("registry-run-id", attempt.run_id.to_string())
-                .header("registry-run-step", attempt.step)
-                .header("registry-run-attempt", attempt.number.to_string())
-                .header("registry-run-timeout", millis.to_string());
+            request = match run_context(request, attempt, deadline) {
+                Some(request) => request,
+                None => return unavailable(),
+            };
         }
         match tokio::time::timeout_at(deadline, self.send_command(request, final_attempt)).await {
             Ok(outcome) => outcome,
@@ -553,6 +546,64 @@ impl ExternalHttpConnection {
             Some(reply) => CallOutcome::Success(reply),
             None => refused("external-invalid-response"),
         }
+    }
+
+    /// One read of a receipt on the bound function's own route, under the
+    /// same credential and in the context of the call that issued it. Only a
+    /// 200 with a strict JSON body is an answer. The query carries the receipt,
+    /// so no URL or response value is reported.
+    pub async fn function_receipt(
+        &self,
+        receipt: &[(&str, &str)],
+        attempt: &crate::protocol::FunctionAttempt<'_>,
+    ) -> CallOutcome {
+        let Some(route) = self
+            .config
+            .command_path
+            .as_ref()
+            .filter(|_| self.is_service_function)
+        else {
+            return refused("external-invalid-command");
+        };
+        let mut url = match self.base.join(route.as_str()) {
+            Ok(url) => url,
+            Err(_) => return refused("external-invalid-command"),
+        };
+        url.query_pairs_mut().extend_pairs(receipt);
+        let timeout = Duration::from_millis(self.config.attempt_timeout_milliseconds.get());
+        let deadline = attempt.deadline.min(tokio::time::Instant::now() + timeout);
+        let read = async {
+            let request = match self.request(url, reqwest::Method::GET, timeout).await {
+                Ok(request) => request.header(reqwest::header::ACCEPT_ENCODING, "identity"),
+                Err(outcome) => return outcome,
+            };
+            let Some(request) = run_context(request, attempt, deadline) else {
+                return unavailable();
+            };
+            let response = match request.send().await {
+                Ok(response) => response,
+                Err(_) => return unavailable(),
+            };
+            match response.status().as_u16() {
+                200 => {}
+                429 | 502..=504 => return unavailable(),
+                _ => return refused("external-receipt-refused"),
+            }
+            if response.headers().contains_key("registry-function-outcome") {
+                return refused("external-receipt-refused");
+            }
+            match read_bounded(response, self.config.maximum_response_bytes.get()).await {
+                Ok(bytes) => parse_json_strict(&bytes).map_or_else(
+                    |_| refused("external-invalid-response"),
+                    CallOutcome::Success,
+                ),
+                Err(BoundedReadError::Transport(_)) => unavailable(),
+                Err(_) => refused("external-invalid-response"),
+            }
+        };
+        tokio::time::timeout_at(deadline, read)
+            .await
+            .unwrap_or_else(|_| unavailable())
     }
 
     /// A request to the validated destination with its attempt credential.
@@ -715,6 +766,25 @@ pub fn interpret_command(
 }
 
 /// A busy answer that names a usable wait.
+/// The run context a function gateway requires of every Coordinator call.
+/// `None` when no time is left to send it.
+fn run_context(
+    request: reqwest::RequestBuilder,
+    attempt: &crate::protocol::FunctionAttempt<'_>,
+    deadline: tokio::time::Instant,
+) -> Option<reqwest::RequestBuilder> {
+    let millis = deadline
+        .saturating_duration_since(tokio::time::Instant::now())
+        .as_millis();
+    (millis > 0).then(|| {
+        request
+            .header("registry-run-id", attempt.run_id.to_string())
+            .header("registry-run-step", attempt.step)
+            .header("registry-run-attempt", attempt.number.to_string())
+            .header("registry-run-timeout", millis.to_string())
+    })
+}
+
 fn busy(code: &str, headers: &reqwest::header::HeaderMap) -> CallOutcome {
     CallOutcome::Retryable {
         code: code.into(),

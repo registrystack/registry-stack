@@ -3,7 +3,9 @@
 Use this example when an application in the Base Registry Engine (BReg) needs
 human approval in Registry Casework before Registry Messaging accepts a notice.
 The workflow checks the authoritative application both before review and after
-approval. It never accepts an email address in its input.
+approval. It never accepts an email address in its input. `procedure.bpmn`
+holds the routes and the fourteen-day limit. `workflow.yaml` binds each step to
+its operation and data.
 
 From the repository root, check the project and its deterministic fixtures:
 
@@ -70,7 +72,10 @@ The run has a thirty-day deadline and follows these checks:
    decision.
 3. await-review waits up to fourteen days. A Casework completion event wakes
    the run, but the Coordinator still reads the result through the producer
-   connection before continuing.
+   connection before continuing. With `cutoff: completedAt`, a decision counts
+   if Casework recorded it at or before the limit and Coordinator reads it
+   before taking the timeout route. An outage can delay that read without
+   making an on-time decision late.
 4. A rejection finishes review-rejected. Other terminal results that are not
    approval finish review-not-approved.
 5. After approval, read-for-notice reads BReg again. Revoked noticeAllowed
@@ -80,22 +85,39 @@ The run has a thirty-day deadline and follows these checks:
    notify. The recipient email comes from this second BReg read. A successful
    Messaging receipt finishes notice-accepted.
 
-The workflow therefore sends no notice for a rejection, an application change
-or revoked notice permission. Messaging can still refuse an otherwise eligible
+The workflow therefore sends no notice for a rejection, a decision after the
+limit, an application change or revoked notice permission. Messaging can still refuse an otherwise eligible
 notice under its own current policy; that product refusal stops the run without
 claiming an accepted notice.
 
 ## Withdrawal and late decisions
 
-When fourteen days pass without a result, withdraw-timeout cancels the review.
+When fourteen days pass without a decision, withdraw-timeout cancels the review.
+A decision recorded after the limit takes the same route, even if it is an
+approval that Coordinator first reads days later.
 An operator cancelling a run parked at the review wait takes the separate
 withdraw-operator route. Casework receives a distinct recorded reason and the
 run finishes review-timeout-withdrawn or review-operator-withdrawn.
 
-A reviewer may decide immediately before either cancellation reaches Casework.
-In that race the cancellation reports already-terminal; both routes finish
-decided-late with Casework's status and result identifier. They do not send a
-notice. Only a cancelled response proves that Casework closed the open review.
+A reviewer may decide before either cancellation reaches Casework. The
+cancellation then reports already-terminal, and both routes finish decided-late
+with Casework's status and result identifier. After a timeout, the decision
+missed the fourteen-day limit. After an operator cancellation, it came before the
+withdrawal and may be within the limit. Neither route sends a notice. Only a
+cancelled response proves that Casework closed the open review.
+
+If the thirty-day deadline ends the run first, the run has no outcome. The
+`Review office` handover asks for a check of the review request in Casework and
+stays open, because only Casework can confirm what happened to it.
+`Review office` is a synthetic name. Before you deploy, replace its label and
+work text under `workLists` and `deadlineFollowUp` with the office that checks
+unfinished reviews. The name assigns no person and grants no access.
+
+The fixtures `approved-before-limit-read-late` and `approved-at-limit-read-late`
+send the notice although the read comes a day after the limit.
+`approved-after-limit-read-late` and `decided-just-before-timeout-withdrawal`
+finish decided-late without one. `run-deadline-leaves-review-open` checks the
+handover.
 
 ## Deployment prerequisites
 

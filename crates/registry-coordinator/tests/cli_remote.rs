@@ -114,6 +114,44 @@ async fn list_reaches_the_configured_origin_in_a_proxy_environment() {
 }
 
 #[tokio::test]
+async fn list_can_select_runs_with_unknown_reminders_independently_of_run_state() {
+    let server = MockServer::start().await;
+    let root = tempfile::tempdir().unwrap();
+    let token = root.path().join("token");
+    fs::write(&token, TOKEN).unwrap();
+    Mock::given(method("GET"))
+        .and(path("/v1/runs"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"runs":[]})))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let origin = server.uri();
+    let output = tokio::task::spawn_blocking(move || {
+        Command::new(env!("CARGO_BIN_EXE_coordinatorctl"))
+            .args([
+                "--format",
+                "json",
+                "list",
+                "--unknown-reminders",
+                "--limit",
+                "5",
+                "--url",
+                &origin,
+                "--token-file",
+            ])
+            .arg(token)
+            .output()
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    assert!(output.status.success());
+    assert!(output.stderr.is_empty());
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests[0].url.query(), Some("limit=5&reminder=unknown"));
+}
+
+#[tokio::test]
 async fn list_forwards_the_opaque_cursor_and_state_and_attention_filters() {
     let server = MockServer::start().await;
     let root = tempfile::tempdir().unwrap();
@@ -804,6 +842,16 @@ async fn remote_json(
     command: &'static str,
     arguments: &[&str],
 ) -> std::process::Output {
+    remote(server, root, "json", command, arguments).await
+}
+
+async fn remote(
+    server: &MockServer,
+    root: &Path,
+    format: &'static str,
+    command: &'static str,
+    arguments: &[&str],
+) -> std::process::Output {
     let token = root.join("token");
     fs::write(&token, TOKEN).unwrap();
     let origin = server.uri();
@@ -814,7 +862,7 @@ async fn remote_json(
     tokio::task::spawn_blocking(move || {
         Command::new(env!("CARGO_BIN_EXE_coordinatorctl"))
             .env_remove("REGISTRY_STACK_POSTURE")
-            .args(["--format", "json", command])
+            .args(["--format", format, command])
             .args(arguments)
             .args(["--url", &origin, "--token-file"])
             .arg(token)
@@ -996,6 +1044,992 @@ async fn check_now_needs_a_run_and_a_step_and_calls_no_service_without_them() {
     .await;
     assert_eq!(output.status.code(), Some(2));
     assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+const REMINDER_STEP: &str = "await-review";
+
+async fn reconcile_reminder(
+    server: &MockServer,
+    root: &Path,
+    arguments: &[&str],
+) -> std::process::Output {
+    remote_json(server, root, "reconcile-reminder", arguments).await
+}
+
+/// One probe without credentials, then exactly one authenticated request.
+async fn assert_one_reminder_lookup(server: &MockServer) {
+    assert_one_run_request(server, "reconcile-reminder").await;
+}
+
+/// One probe without credentials, then exactly one authenticated request.
+async fn assert_one_run_request(server: &MockServer, action: &str) {
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 2, "{action} must be sent exactly once");
+    assert_eq!(requests[0].url.path(), "/v1/doctor");
+    assert!(!requests[0].headers.contains_key("authorization"));
+    assert_eq!(requests[1].url.path(), format!("/v1/runs/{RUN}/{action}"));
+}
+
+#[tokio::test]
+async fn reconcile_reminder_posts_one_lookup_with_the_step_visit_and_reason() {
+    let server = MockServer::start().await;
+    let root = tempfile::tempdir().unwrap();
+    let answer = json!({
+        "run": {"runId": RUN, "state": "finished"},
+        "steps": [],
+        "reminders": [{
+            "step": REMINDER_STEP,
+            "visit": 2,
+            "state": "accepted",
+            "recordedAt": "2026-10-30T10:00:00Z"
+        }]
+    });
+    for (reason, body) in [
+        (
+            vec!["--reason-code", "other", "--operator-reference", "INC-1"],
+            json!({
+                "reasonCode": "other",
+                "operatorReference": "INC-1",
+                "step": REMINDER_STEP,
+                "visit": 2
+            }),
+        ),
+        // Without a reference the member is absent, never null or empty.
+        (
+            vec!["--reason-code", "response-lost"],
+            json!({"reasonCode": "response-lost", "step": REMINDER_STEP, "visit": 2}),
+        ),
+    ] {
+        production_probe(&server).await;
+        Mock::given(method("POST"))
+            .and(path(format!("/v1/runs/{RUN}/reconcile-reminder")))
+            .and(header("authorization", format!("Bearer {TOKEN}")))
+            .and(body_json(&body))
+            .respond_with(ResponseTemplate::new(200).set_body_json(&answer))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let mut arguments = vec!["--run", RUN, "--step", REMINDER_STEP, "--visit", "2"];
+        arguments.extend(reason);
+        let output = reconcile_reminder(&server, root.path(), &arguments).await;
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        assert!(output.stderr.is_empty());
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["command"], "reconcile-reminder");
+        assert_eq!(report["ok"], true);
+        assert_eq!(report["reminders"], answer["reminders"]);
+        assert!(!report.to_string().contains(TOKEN));
+        assert_one_reminder_lookup(&server).await;
+        server.verify().await;
+        server.reset().await;
+    }
+}
+
+#[tokio::test]
+async fn reconcile_reminder_names_the_fix_for_a_refusal_and_never_repeats_the_lookup() {
+    let server = MockServer::start().await;
+    let root = tempfile::tempdir().unwrap();
+    for (status, code, wanted) in [
+        (409, "reconcile.refused", "--step and --visit"),
+        (
+            409,
+            "reconcile.raced",
+            "coordinatorctl inspect for the run again",
+        ),
+        (409, "binding.conflict", "original connection settings"),
+        (404, "run.not-visible", "--run"),
+        (403, "operation.not-authorized", "recoveryProfiles"),
+        (400, "request.reason-invalid", "--reason-code"),
+    ] {
+        production_probe(&server).await;
+        Mock::given(method("POST"))
+            .and(path(format!("/v1/runs/{RUN}/reconcile-reminder")))
+            .respond_with(ResponseTemplate::new(status).set_body_json(json!({
+                "detail": "the requested operation could not complete",
+                "code": code,
+                "suggestedAction": "service-supplied-advice-marker"
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let output = reconcile_reminder(
+            &server,
+            root.path(),
+            &[
+                "--run",
+                RUN,
+                "--step",
+                REMINDER_STEP,
+                "--visit",
+                "1",
+                "--reason-code",
+                "incident",
+            ],
+        )
+        .await;
+        assert_eq!(output.status.code(), Some(1), "{code}");
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["command"], "reconcile-reminder");
+        let finding = &report["diagnostics"][0];
+        assert_eq!(finding["code"], "coordinator.command.service-refused");
+        assert!(finding["message"].as_str().unwrap().contains(code));
+        let action = finding["suggestedAction"].as_str().unwrap();
+        assert!(action.contains(wanted), "{code}: {action}");
+        if code.starts_with("reconcile.") {
+            // The advice for a held mutation would send the operator to the wrong command.
+            assert!(action.contains("coordinatorctl inspect"), "{action}");
+            assert_names_no_other_action(action);
+        }
+        assert!(!report
+            .to_string()
+            .contains("service-supplied-advice-marker"));
+        assert_one_reminder_lookup(&server).await;
+        server.verify().await;
+        server.reset().await;
+    }
+}
+
+/// Advice after a refusal never sends the reader to repeat, stop or resend.
+fn assert_names_no_other_action(action: &str) {
+    let lowered = action.to_lowercase();
+    for refused in ["cancel", "retry", "resend", "send again", "same-command"] {
+        assert!(!lowered.contains(refused), "{action}");
+    }
+}
+
+/// One reminder as inspection reports it.
+fn reminder(step: &str, visit: Value, state: &str) -> Value {
+    json!({"step": step, "visit": visit, "state": state, "recordedAt": "2026-10-30T10:00:00Z"})
+}
+
+/// A success that does not show this run's reminder as accepted confirms
+/// nothing, so it is reported as a failure that sends the operator to inspect.
+#[tokio::test]
+async fn reconcile_reminder_refuses_a_success_that_does_not_show_the_reminder_accepted() {
+    let server = MockServer::start().await;
+    let root = tempfile::tempdir().unwrap();
+    let other_run = "0b1c2d3e-4f50-4a6b-8c7d-9e0f1a2b3c4d";
+    for (case, run, reminders) in [
+        (
+            "another run",
+            other_run,
+            Some(vec![reminder(REMINDER_STEP, json!(2), "accepted")]),
+        ),
+        ("no reminders", RUN, None),
+        (
+            "conflicting records for one visit",
+            RUN,
+            Some(vec![
+                reminder(REMINDER_STEP, json!(2), "accepted"),
+                reminder(REMINDER_STEP, json!(2), "unknown"),
+            ]),
+        ),
+        (
+            "still unknown",
+            RUN,
+            Some(vec![reminder(REMINDER_STEP, json!(2), "unknown")]),
+        ),
+        (
+            "rejected",
+            RUN,
+            Some(vec![reminder(REMINDER_STEP, json!(2), "rejected")]),
+        ),
+        (
+            "another visit",
+            RUN,
+            Some(vec![
+                reminder(REMINDER_STEP, json!(1), "accepted"),
+                reminder(REMINDER_STEP, json!(2), "unknown"),
+            ]),
+        ),
+        (
+            "another step",
+            RUN,
+            Some(vec![reminder("await-payment", json!(2), "accepted")]),
+        ),
+        (
+            "a visit that is not a number",
+            RUN,
+            Some(vec![reminder(REMINDER_STEP, json!("2"), "accepted")]),
+        ),
+    ] {
+        let mut answer = json!({"run": {"runId": run, "state": "finished"}, "steps": []});
+        if let Some(reminders) = reminders {
+            answer["reminders"] = Value::Array(reminders);
+        }
+        production_probe(&server).await;
+        Mock::given(method("POST"))
+            .and(path(format!("/v1/runs/{RUN}/reconcile-reminder")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(&answer))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let output = reconcile_reminder(
+            &server,
+            root.path(),
+            &[
+                "--run",
+                RUN,
+                "--step",
+                REMINDER_STEP,
+                "--visit",
+                "2",
+                "--reason-code",
+                "incident",
+            ],
+        )
+        .await;
+        assert_eq!(output.status.code(), Some(1), "{case}");
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["command"], "reconcile-reminder");
+        assert_eq!(report["ok"], false, "{case}");
+        assert!(report.get("reminders").is_none(), "{case}");
+        let finding = &report["diagnostics"][0];
+        assert_eq!(
+            finding["code"], "coordinator.command.reminder-unconfirmed",
+            "{case}"
+        );
+        let action = finding["suggestedAction"].as_str().unwrap();
+        assert!(
+            action.contains("coordinatorctl inspect for the run again"),
+            "{case}: {action}"
+        );
+        assert_names_no_other_action(action);
+        assert_one_reminder_lookup(&server).await;
+        server.verify().await;
+        server.reset().await;
+    }
+}
+
+/// One lookup proves only what it confirmed. A receipt can expire, a read can
+/// fail and a worker can settle the reminder meanwhile, so the advice states
+/// what this lookup could not confirm and sends the operator back to inspect.
+#[tokio::test]
+async fn reconcile_reminder_says_what_the_lookup_could_not_confirm_and_to_inspect_again() {
+    let server = MockServer::start().await;
+    let root = tempfile::tempdir().unwrap();
+    for (status, code, reported, wanted) in [
+        (
+            409,
+            "mutation.uncertain",
+            "service-refused",
+            "Messaging accepted the reminder",
+        ),
+        (
+            503,
+            "service.unavailable",
+            "service-unavailable",
+            "Messaging is available",
+        ),
+    ] {
+        production_probe(&server).await;
+        Mock::given(method("POST"))
+            .and(path(format!("/v1/runs/{RUN}/reconcile-reminder")))
+            .respond_with(ResponseTemplate::new(status).set_body_json(json!({
+                "detail": "the requested operation could not complete",
+                "code": code,
+                "suggestedAction": "service-supplied-advice-marker"
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let output = reconcile_reminder(
+            &server,
+            root.path(),
+            &[
+                "--run",
+                RUN,
+                "--step",
+                REMINDER_STEP,
+                "--visit",
+                "1",
+                "--reason-code",
+                "incident",
+            ],
+        )
+        .await;
+        // An outage exits 3, as every service-unavailable report does.
+        let exit = if status == 503 { 3 } else { 1 };
+        assert_eq!(output.status.code(), Some(exit), "{code}");
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["command"], "reconcile-reminder");
+        let finding = &report["diagnostics"][0];
+        assert_eq!(finding["code"], format!("coordinator.command.{reported}"));
+        assert!(finding["message"].as_str().unwrap().contains(code));
+        let action = finding["suggestedAction"].as_str().unwrap();
+        for phrase in [
+            "This lookup could not confirm",
+            wanted,
+            "coordinatorctl inspect for the run again",
+        ] {
+            assert!(action.contains(phrase), "{code}: {action}");
+        }
+        // Nothing here may be cancelled, retried or sent a second time, and
+        // one lookup cannot say what Messaging holds or what the state will be.
+        let lowered = action.to_lowercase();
+        for refused in [
+            "cancel",
+            "retry",
+            "resend",
+            "send again",
+            "same-command",
+            "stays unknown",
+            "holds no",
+            "no accepted receipt",
+        ] {
+            assert!(!lowered.contains(refused), "{code}: {action}");
+        }
+        assert!(!report
+            .to_string()
+            .contains("service-supplied-advice-marker"));
+        assert_one_reminder_lookup(&server).await;
+        server.verify().await;
+        server.reset().await;
+    }
+}
+
+#[tokio::test]
+async fn reconcile_reminder_checks_its_arguments_and_calls_no_service_without_them() {
+    let server = MockServer::start().await;
+    let root = tempfile::tempdir().unwrap();
+    let complete = [
+        ("--run", RUN),
+        ("--step", REMINDER_STEP),
+        ("--visit", "1"),
+        ("--reason-code", "incident"),
+    ];
+    for (missing, _) in complete {
+        let arguments = complete
+            .iter()
+            .filter(|(name, _)| *name != missing)
+            .flat_map(|(name, value)| [*name, *value])
+            .collect::<Vec<_>>();
+        let output = reconcile_reminder(&server, root.path(), &arguments).await;
+        assert_eq!(output.status.code(), Some(2), "without {missing}");
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let finding = &report["diagnostics"][0];
+        assert_eq!(finding["code"], "coordinator.cli.usage");
+        assert!(
+            finding["message"].as_str().unwrap().contains(missing),
+            "{finding}"
+        );
+    }
+    let long_step = "s".repeat(65);
+    for (refused, value) in [
+        ("--visit", "0"),
+        ("--visit", "257"),
+        ("--visit", "first"),
+        ("--step", ""),
+        ("--step", "await review"),
+        ("--step", "await.review"),
+        ("--step", long_step.as_str()),
+        ("--run", "not-a-uuid"),
+        ("--reason-code", "because"),
+    ] {
+        let arguments = complete
+            .iter()
+            .flat_map(|(name, kept)| [*name, if *name == refused { value } else { *kept }])
+            .collect::<Vec<_>>();
+        let output = reconcile_reminder(&server, root.path(), &arguments).await;
+        assert_eq!(output.status.code(), Some(2), "{refused} {value:?}");
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let finding = &report["diagnostics"][0];
+        assert_eq!(finding["code"], "coordinator.cli.usage");
+        assert_eq!(
+            finding["message"],
+            format!("invalid value for {refused}"),
+            "{value:?}"
+        );
+    }
+    // The closed reason rule is checked here, as for reconcile.
+    let output = reconcile_reminder(
+        &server,
+        root.path(),
+        &[
+            "--run",
+            RUN,
+            "--step",
+            REMINDER_STEP,
+            "--visit",
+            "256",
+            "--reason-code",
+            "other",
+        ],
+    )
+    .await;
+    assert!(!output.status.success());
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        report["diagnostics"][0]["code"],
+        "coordinator.command.reason-reference-required"
+    );
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn list_forwards_the_office_filter_beside_the_others_and_refuses_an_invalid_name() {
+    let server = MockServer::start().await;
+    let root = tempfile::tempdir().unwrap();
+    Mock::given(method("GET"))
+        .and(path("/v1/runs"))
+        .and(header("authorization", format!("Bearer {TOKEN}")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"runs":[]})))
+        .expect(2)
+        .mount(&server)
+        .await;
+    for (arguments, query) in [
+        (
+            vec!["--office", "permits_2-a"],
+            "limit=20&office=permits_2-a",
+        ),
+        (
+            vec![
+                "--limit",
+                "5",
+                "--cursor",
+                "opaque_cursor",
+                "--state",
+                "finished",
+                "--attention",
+                "false",
+                "--office",
+                "permits",
+                "--unknown-reminders",
+                "--outcome",
+                "refused",
+            ],
+            "limit=5&cursor=opaque_cursor&state=finished&attention=false&office=permits&reminder=unknown&outcome=refused",
+        ),
+    ] {
+        let output = remote_json(&server, root.path(), "list", &arguments).await;
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.last().unwrap().url.query(), Some(query));
+    }
+    let long_office = "o".repeat(65);
+    for value in ["", "per.mits", "permit office", long_office.as_str()] {
+        let output = remote_json(&server, root.path(), "list", &["--office", value]).await;
+        assert_eq!(output.status.code(), Some(2), "--office {value:?}");
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let finding = &report["diagnostics"][0];
+        assert_eq!(finding["code"], "coordinator.cli.usage");
+        assert_eq!(
+            finding["message"], "invalid value for --office",
+            "{value:?}"
+        );
+    }
+    assert_eq!(server.received_requests().await.unwrap().len(), 2);
+    server.verify().await;
+}
+
+const LINKED_RUN: &str = "0b1c2d3e-4f50-4a6b-8c7d-9e0f1a2b3c4d";
+
+/// Each office command with complete arguments and the one body it sends.
+fn office_commands() -> [(&'static str, Vec<&'static str>, Value); 3] {
+    [
+        (
+            "resolve-follow-up",
+            vec!["--run", RUN, "--operator-reference", "TKT-7"],
+            json!({"reasonCode": "settled-out-of-band", "operatorReference": "TKT-7"}),
+        ),
+        (
+            "accept-late-decision",
+            vec!["--run", RUN, "--operator-reference", "DISP-3"],
+            json!({"reasonCode": "other", "operatorReference": "DISP-3"}),
+        ),
+        (
+            "resolve-late-decision",
+            vec![
+                "--run",
+                RUN,
+                "--outcome-reference",
+                "DISP-3",
+                "--notice-reference",
+                "NOTE-4",
+            ],
+            json!({"outcomeReference": "DISP-3", "noticeReference": "NOTE-4"}),
+        ),
+    ]
+}
+
+#[tokio::test]
+async fn office_commands_post_one_request_with_the_fixed_reason_and_references() {
+    let server = MockServer::start().await;
+    let root = tempfile::tempdir().unwrap();
+    let handover = json!({
+        "run": {"runId": RUN, "state": "finished"},
+        "steps": [],
+        "followUp": {
+            "office": "permits",
+            "work": "decide-late",
+            "resolution": "recorded-reference",
+            "recordedAt": "2026-10-30T10:00:00Z",
+            "resolvedAt": "2026-10-31T10:00:00Z",
+            "resolvedBy": "person"
+        }
+    });
+    let linked = json!({"runId": LINKED_RUN, "state": "running", "step": "apply-decision"});
+    for (command, arguments, body) in office_commands() {
+        let accepts = command == "accept-late-decision";
+        let mut handover = handover.clone();
+        if command == "resolve-late-decision" {
+            handover["followUp"]["resolution"] = json!("source-confirmation-required");
+        }
+        production_probe(&server).await;
+        Mock::given(method("POST"))
+            .and(path(format!("/v1/runs/{RUN}/{command}")))
+            .and(header("authorization", format!("Bearer {TOKEN}")))
+            .and(body_json(&body))
+            .respond_with(ResponseTemplate::new(200).set_body_json(if accepts {
+                &linked
+            } else {
+                &handover
+            }))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let output = remote_json(&server, root.path(), command, &arguments).await;
+        assert!(
+            output.status.success(),
+            "{command}: {}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        assert!(output.stderr.is_empty(), "{command}");
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["command"], command);
+        assert_eq!(report["ok"], true, "{command}");
+        if accepts {
+            // The linked run sits under run, as a started run does, so its
+            // state never reads as the state of this command or of --run.
+            assert_eq!(report["run"], linked);
+            assert_ne!(report["run"]["runId"], RUN);
+            for key in linked.as_object().unwrap().keys() {
+                assert!(report.get(key).is_none(), "flat {key}");
+            }
+        } else {
+            assert_eq!(report["run"], handover["run"], "{command}");
+            assert_eq!(report["followUp"], handover["followUp"], "{command}");
+        }
+        assert!(!report.to_string().contains(TOKEN));
+        assert_one_run_request(&server, command).await;
+        server.verify().await;
+        server.reset().await;
+    }
+}
+
+/// The text form also tells a recorded reference from a service's confirmation.
+#[tokio::test]
+async fn a_closed_handover_shows_who_closed_it() {
+    let server = MockServer::start().await;
+    let root = tempfile::tempdir().unwrap();
+    for (command, option, by) in [
+        ("resolve-follow-up", "--operator-reference", "person"),
+        ("confirm-follow-up", "--reason-code", "service"),
+    ] {
+        let value = if by == "person" {
+            "TKT-7"
+        } else {
+            "settled-out-of-band"
+        };
+        let resolution = if by == "person" {
+            "recorded-reference"
+        } else {
+            "source-confirmation-required"
+        };
+        production_probe(&server).await;
+        Mock::given(method("POST"))
+            .and(path(format!("/v1/runs/{RUN}/{command}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "run": {"runId": RUN, "state": "finished"},
+                "steps": [],
+                "followUp": {
+                    "office": "permits",
+                    "work": "Check the case.",
+                    "resolution": resolution,
+                    "recordedAt": "2026-10-30T10:00:00Z",
+                    "resolvedAt": "2026-10-31T10:00:00Z",
+                    "resolvedBy": by
+                }
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let arguments = ["--run", RUN, option, value];
+        let output = remote(&server, root.path(), "human", command, &arguments).await;
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert!(output.status.success(), "{command}: {text}");
+        assert!(text.contains(&format!("resolvedBy: {by}")), "{text}");
+        server.verify().await;
+        server.reset().await;
+    }
+}
+
+/// A source confirmation sends its reason code alone, and reports success only
+/// when the answer shows the selected handover closed.
+#[tokio::test]
+async fn confirm_follow_up_sends_no_evidence_and_requires_a_closed_handover() {
+    let server = MockServer::start().await;
+    let root = tempfile::tempdir().unwrap();
+    let arguments = ["--run", RUN, "--reason-code", "settled-out-of-band"];
+    for (resolved_at, code) in [(json!("2026-10-31T10:00:00Z"), 0), (Value::Null, 1)] {
+        let answer = json!({"run": {"runId": RUN, "state": "finished"}, "steps": [],
+            "followUp": {"resolution": "source-confirmation-required", "resolvedAt": resolved_at}});
+        production_probe(&server).await;
+        Mock::given(method("POST"))
+            .and(path(format!("/v1/runs/{RUN}/confirm-follow-up")))
+            .and(body_json(json!({"reasonCode": "settled-out-of-band"})))
+            .respond_with(ResponseTemplate::new(200).set_body_json(&answer))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let output = remote_json(&server, root.path(), "confirm-follow-up", &arguments).await;
+        assert_eq!(output.status.code(), Some(code), "{answer}");
+        assert_one_run_request(&server, "confirm-follow-up").await;
+        server.verify().await;
+        server.reset().await;
+    }
+    let mut referenced = arguments.to_vec();
+    referenced.extend(["--operator-reference", "TKT-7"]);
+    let output = remote_json(&server, root.path(), "confirm-follow-up", &referenced).await;
+    assert_eq!(output.status.code(), Some(2));
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+/// A continuation is a new run. An answer that names none, or names the
+/// original run, gives the office nothing it can follow.
+#[tokio::test]
+async fn accept_late_decision_refuses_a_success_without_a_distinct_linked_run() {
+    let server = MockServer::start().await;
+    let root = tempfile::tempdir().unwrap();
+    for answer in [
+        json!({"runId": RUN, "state": "finished"}),
+        json!({"runId": "invalid", "state": "running"}),
+        json!({"runId": "00000000-0000-0000-0000-000000000000", "state": "running"}),
+        json!({"state": "running"}),
+        json!({"runId": null, "state": "running"}),
+        json!({"run": {"runId": LINKED_RUN}}),
+    ] {
+        production_probe(&server).await;
+        Mock::given(method("POST"))
+            .and(path(format!("/v1/runs/{RUN}/accept-late-decision")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(&answer))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let output = remote_json(
+            &server,
+            root.path(),
+            "accept-late-decision",
+            &["--run", RUN, "--operator-reference", "DISP-3"],
+        )
+        .await;
+        assert_eq!(output.status.code(), Some(1), "{answer}");
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["command"], "accept-late-decision");
+        assert_eq!(report["ok"], false, "{answer}");
+        assert!(report.get("run").is_none(), "{answer}");
+        let finding = &report["diagnostics"][0];
+        assert_eq!(
+            finding["code"], "coordinator.command.continuation-unconfirmed",
+            "{answer}"
+        );
+        let action = finding["suggestedAction"].as_str().unwrap();
+        for phrase in ["coordinatorctl inspect", "followUp.continuation"] {
+            assert!(action.contains(phrase), "{answer}: {action}");
+        }
+        assert_names_no_other_action(action);
+        assert_one_run_request(&server, "accept-late-decision").await;
+        server.verify().await;
+        server.reset().await;
+    }
+}
+
+/// A handover is closed only when inspection of the selected run shows it
+/// resolved with no notice still due.
+#[tokio::test]
+async fn resolutions_refuse_a_success_that_does_not_show_the_handover_closed() {
+    let server = MockServer::start().await;
+    let root = tempfile::tempdir().unwrap();
+    for (command, arguments, _) in office_commands() {
+        let (expected, wrong) = match command {
+            "resolve-follow-up" => ("recorded-reference", "source-confirmation-required"),
+            "resolve-late-decision" => ("source-confirmation-required", "recorded-reference"),
+            _ => continue,
+        };
+        let closed = json!({"office": "permits", "resolution": expected, "resolvedAt": "2026-10-31T10:00:00Z"});
+        let mut open = closed.clone();
+        open["resolvedAt"] = Value::Null;
+        let mut due = closed.clone();
+        due["noticeRequired"] = json!(true);
+        let missing_time = json!({"resolution":expected,"resolvedAt": ""});
+        let unclear_notice = json!({"resolution":expected,"resolvedAt":"2026-10-31T10:00:00Z","noticeRequired":"true"});
+        let wrong_duty = json!({"resolution":wrong,"resolvedAt":"2026-10-31T10:00:00Z"});
+        for (case, run, follow_up) in [
+            ("another run", LINKED_RUN, Some(&closed)),
+            ("no handover", RUN, None),
+            ("still open", RUN, Some(&open)),
+            ("notice still due", RUN, Some(&due)),
+            ("missing timestamp", RUN, Some(&missing_time)),
+            ("invalid notice status", RUN, Some(&unclear_notice)),
+            ("different duty", RUN, Some(&wrong_duty)),
+        ] {
+            let mut answer = json!({"run": {"runId": run, "state": "finished"}, "steps": []});
+            if let Some(follow_up) = follow_up {
+                answer["followUp"] = follow_up.clone();
+            }
+            production_probe(&server).await;
+            Mock::given(method("POST"))
+                .and(path(format!("/v1/runs/{RUN}/{command}")))
+                .respond_with(ResponseTemplate::new(200).set_body_json(&answer))
+                .expect(1)
+                .mount(&server)
+                .await;
+            let output = remote_json(&server, root.path(), command, &arguments).await;
+            assert_eq!(output.status.code(), Some(1), "{command} {case}");
+            let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(report["command"], command);
+            assert_eq!(report["ok"], false, "{command} {case}");
+            assert!(report.get("followUp").is_none(), "{command} {case}");
+            let finding = &report["diagnostics"][0];
+            assert_eq!(
+                finding["code"], "coordinator.command.resolution-unconfirmed",
+                "{command} {case}"
+            );
+            let action = finding["suggestedAction"].as_str().unwrap();
+            assert!(action.contains("coordinatorctl inspect"), "{action}");
+            assert_names_no_other_action(action);
+            assert_one_run_request(&server, command).await;
+            server.verify().await;
+            server.reset().await;
+        }
+    }
+}
+
+/// Each refusal is answered for the command that met it. A recovery operator
+/// records a reference and the officer a late decision policy names decides,
+/// so neither is sent to the other's command or to a run recovery action.
+#[tokio::test]
+async fn office_commands_name_their_own_fix_for_a_refusal_and_never_another_duty() {
+    let server = MockServer::start().await;
+    let root = tempfile::tempdir().unwrap();
+    for (command, arguments, _) in office_commands() {
+        let late = command != "resolve-follow-up";
+        let references = if command == "resolve-late-decision" {
+            vec!["--outcome-reference", "--notice-reference"]
+        } else {
+            vec!["--operator-reference"]
+        };
+        let mut cases = vec![
+            (
+                409,
+                "reconcile.refused",
+                vec!["coordinatorctl inspect", "followUp"],
+            ),
+            (
+                403,
+                "operation.not-authorized",
+                if late {
+                    vec!["lateDecisionPolicies"]
+                } else {
+                    vec!["recoveryProfiles"]
+                },
+            ),
+            (400, "request.reason-invalid", references.clone()),
+            // The shared advice still answers what is no office matter.
+            (404, "run.not-visible", vec!["--run"]),
+            (409, "execution.held", vec!["release-restore-hold"]),
+        ];
+        if late {
+            cases.push((409, "admission.recovery-only", vec!["serving deployment"]));
+        }
+        if command == "resolve-late-decision" {
+            cases.push((400, "request.invalid", references));
+        }
+        for (status, code, wanted) in cases {
+            production_probe(&server).await;
+            Mock::given(method("POST"))
+                .and(path(format!("/v1/runs/{RUN}/{command}")))
+                .respond_with(ResponseTemplate::new(status).set_body_json(json!({
+                    "detail": "the requested operation could not complete",
+                    "code": code,
+                    "suggestedAction": "service-supplied-advice-marker"
+                })))
+                .expect(1)
+                .mount(&server)
+                .await;
+            let output = remote_json(&server, root.path(), command, &arguments).await;
+            assert_eq!(output.status.code(), Some(1), "{command} {code}");
+            let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(report["command"], command);
+            let finding = &report["diagnostics"][0];
+            assert_eq!(finding["code"], "coordinator.command.service-refused");
+            assert!(finding["message"].as_str().unwrap().contains(code));
+            let action = finding["suggestedAction"].as_str().unwrap();
+            for phrase in wanted {
+                assert!(action.contains(phrase), "{command} {code}: {action}");
+            }
+            assert_names_no_other_action(action);
+            for wrong in match code {
+                "reconcile.refused" => vec!["held mutation", "prepared command"],
+                "operation.not-authorized" => vec!["startingProfiles", "requester"],
+                "admission.recovery-only" => vec!["starts"],
+                "request.reason-invalid" | "request.invalid" => vec!["--reason-code"],
+                _ => vec![],
+            } {
+                assert!(!action.contains(wrong), "{command} {code}: {action}");
+            }
+            assert!(!report
+                .to_string()
+                .contains("service-supplied-advice-marker"));
+            assert_one_run_request(&server, command).await;
+            server.verify().await;
+            server.reset().await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn office_commands_check_their_arguments_and_call_no_service_without_them() {
+    let server = MockServer::start().await;
+    let root = tempfile::tempdir().unwrap();
+    let long_reference = "r".repeat(65);
+    for (command, arguments, _) in office_commands() {
+        let complete = arguments
+            .chunks(2)
+            .map(|pair| (pair[0], pair[1]))
+            .collect::<Vec<_>>();
+        for (missing, _) in &complete {
+            let arguments = complete
+                .iter()
+                .filter(|(name, _)| name != missing)
+                .flat_map(|(name, value)| [*name, *value])
+                .collect::<Vec<_>>();
+            let output = remote_json(&server, root.path(), command, &arguments).await;
+            assert_eq!(output.status.code(), Some(2), "{command} without {missing}");
+            let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+            let finding = &report["diagnostics"][0];
+            assert_eq!(finding["code"], "coordinator.cli.usage");
+            assert!(
+                finding["message"].as_str().unwrap().contains(missing),
+                "{command}: {finding}"
+            );
+        }
+        for (refused, _) in &complete {
+            let values = if *refused == "--run" {
+                vec!["not-a-uuid"]
+            } else {
+                vec!["", "has space", "tkt?7", long_reference.as_str()]
+            };
+            for value in values {
+                let arguments = complete
+                    .iter()
+                    .flat_map(|(name, kept)| [*name, if name == refused { value } else { *kept }])
+                    .collect::<Vec<_>>();
+                let output = remote_json(&server, root.path(), command, &arguments).await;
+                assert_eq!(
+                    output.status.code(),
+                    Some(2),
+                    "{command} {refused} {value:?}"
+                );
+                let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+                let finding = &report["diagnostics"][0];
+                assert_eq!(finding["code"], "coordinator.cli.usage");
+                assert_eq!(
+                    finding["message"],
+                    format!("invalid value for {refused}"),
+                    "{command} {value:?}"
+                );
+            }
+        }
+        // The reason code is fixed for each office command, so none is taken.
+        let mut reasoned = arguments.clone();
+        reasoned.extend(["--reason-code", "incident"]);
+        let output = remote_json(&server, root.path(), command, &reasoned).await;
+        assert_eq!(output.status.code(), Some(2), "{command} --reason-code");
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let finding = &report["diagnostics"][0];
+        assert_eq!(finding["code"], "coordinator.cli.usage");
+        assert!(
+            finding["message"]
+                .as_str()
+                .unwrap()
+                .contains("--reason-code"),
+            "{command}: {finding}"
+        );
+    }
+    // One ticket cannot stand for both the outcome and the notice.
+    let output = remote_json(
+        &server,
+        root.path(),
+        "resolve-late-decision",
+        &[
+            "--run",
+            RUN,
+            "--outcome-reference",
+            "DISP-3",
+            "--notice-reference",
+            "DISP-3",
+        ],
+    )
+    .await;
+    assert_eq!(output.status.code(), Some(2));
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let finding = &report["diagnostics"][0];
+    assert_eq!(finding["code"], "coordinator.command.usage");
+    for flag in ["--outcome-reference", "--notice-reference"] {
+        assert!(
+            finding["message"].as_str().unwrap().contains(flag),
+            "{finding}"
+        );
+    }
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+#[test]
+fn office_command_help_states_each_duty_and_its_arguments() {
+    for (command, wanted) in [
+        ("list", vec!["--office"]),
+        (
+            "resolve-follow-up",
+            vec!["--run", "--operator-reference", "settled-out-of-band"],
+        ),
+        (
+            "accept-late-decision",
+            vec!["--run", "--operator-reference", "linked run"],
+        ),
+        (
+            "resolve-late-decision",
+            vec!["--run", "--outcome-reference", "--notice-reference"],
+        ),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_coordinatorctl"))
+            .args([command, "--help"])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(0), "{command}");
+        assert!(output.stderr.is_empty(), "{command}");
+        // Help wraps to the terminal, so phrases are matched on single spaces.
+        let help = String::from_utf8(output.stdout)
+            .unwrap()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        for phrase in wanted {
+            assert!(help.contains(phrase), "{command} help lacks {phrase:?}");
+        }
+        if command != "list" {
+            // The reason code is fixed, so help offers no flag for it.
+            assert!(!help.contains("--reason-code"), "{command}");
+        }
+    }
 }
 
 /// Every typed command reads through the declared posture, so a development
@@ -1212,8 +2246,6 @@ async fn a_development_mutation_answer_warns_the_request_may_already_be_applied(
 const RETAIN_BEFORE: &str = "2026-07-01T00:00:00Z";
 const RETAIN_APPLY_BODY: &[u8] = br#"{"before":"2026-07-01T00:00:00Z","limit":10}"#;
 const RETAIN_PREVIEW_NOTICE: &str = "Preview only. Nothing was erased. Pass --apply to erase.";
-const RETAIN_PREVIEW_UNSUPPORTED_ADVICE: &str =
-    "This Coordinator does not support a retention preview. Nothing was erased. Upgrade the server, or pass --apply to erase.";
 
 fn retain_request_body(apply: bool) -> Value {
     if apply {
@@ -1328,9 +2360,15 @@ fn assert_retain_failure(
     assert_eq!(output.status.code(), Some(check.expected_exit), "{context}");
     let stdout = String::from_utf8(output.stdout.clone()).expect(context);
     let stderr = String::from_utf8(output.stderr.clone()).expect(context);
-    for forbidden in [TOKEN, RETAIN_PREVIEW_NOTICE]
-        .into_iter()
-        .chain(check.forbidden.iter().copied())
+    // A failure never suggests erasing, nor says what was erased.
+    for forbidden in [
+        TOKEN,
+        RETAIN_PREVIEW_NOTICE,
+        "--apply",
+        "Nothing was erased",
+    ]
+    .into_iter()
+    .chain(check.forbidden.iter().copied())
     {
         assert!(
             !stdout.contains(forbidden),
@@ -1467,63 +2505,16 @@ async fn retain_human_format_prints_preview_notice_only_without_apply() {
 }
 
 #[tokio::test]
-async fn retain_preview_refusal_on_older_server_keeps_verbatim_advice_without_retry_or_raw_text() {
+async fn retain_refusals_give_fixed_advice_without_retry_or_service_text() {
     let server = MockServer::start().await;
     let root = tempfile::tempdir().unwrap();
-    let raw_title = "raw-older-server-title-marker";
-    let raw_detail = "raw-older-server-detail-marker";
-    let raw_action = "service-supplied-advice-marker";
-    let response_body = json!({
-        "title": raw_title,
-        "detail": raw_detail,
-        "code": "request.invalid",
-        "suggestedAction": raw_action
-    });
-    for json_format in [true, false] {
-        let context = format!("json={json_format}");
-        retain_receiver(
-            &server,
-            false,
-            ResponseTemplate::new(400).set_body_json(&response_body),
-        )
-        .await;
-        let output = retain_as(&server, root.path(), json_format, false).await;
-        let (_, stderr, finding) = assert_retain_failure(
-            &output,
-            &RetainFailureCheck {
-                json_format,
-                expected_exit: 1,
-                expected_status: "domain-refusal",
-                expected_code: "coordinator.command.service-refused",
-                forbidden: &[raw_title, raw_detail, raw_action],
-            },
-            &context,
-        );
-        if let Some(finding) = finding {
-            let message = finding["message"].as_str().unwrap_or_default();
-            let action = finding["suggestedAction"].as_str().unwrap_or_default();
-            assert!(
-                message == RETAIN_PREVIEW_UNSUPPORTED_ADVICE
-                    || action == RETAIN_PREVIEW_UNSUPPORTED_ADVICE,
-                "{context}: missing verbatim older-server advice"
-            );
-        } else {
-            assert!(
-                stderr.contains(RETAIN_PREVIEW_UNSUPPORTED_ADVICE),
-                "{context}: missing verbatim older-server advice on stderr"
-            );
-        }
-        assert_single_retention_after_probe(&server, false).await;
-        server.reset().await;
-    }
-}
-
-#[tokio::test]
-async fn retain_refusals_preserve_retention_invalid_hint_and_never_mix_refusal_with_preview() {
-    let server = MockServer::start().await;
-    let root = tempfile::tempdir().unwrap();
-    let raw_action = "service-supplied-advice-marker";
+    let service_text = [
+        "service-supplied-title-marker",
+        "service-supplied-detail-marker",
+        "service-supplied-advice-marker",
+    ];
     let retention_hint = "Choose a --before cutoff in the past.";
+    let service_hint = "Check that --url names a matching Coordinator service";
     for (apply, json_format, http_status, problem_code, expected_hint) in [
         (
             false,
@@ -1546,9 +2537,37 @@ async fn retain_refusals_preserve_retention_invalid_hint_and_never_mix_refusal_w
             Some("request.retention-invalid"),
             Some(retention_hint),
         ),
-        (true, true, 400, Some("request.invalid"), None),
-        (false, true, 409, Some("request.invalid"), None),
-        (false, true, 400, None, None),
+        (
+            false,
+            true,
+            400,
+            Some("request.invalid"),
+            Some(service_hint),
+        ),
+        (
+            false,
+            false,
+            400,
+            Some("request.invalid"),
+            Some(service_hint),
+        ),
+        (true, true, 400, Some("request.invalid"), Some(service_hint)),
+        (
+            true,
+            false,
+            400,
+            Some("request.invalid"),
+            Some(service_hint),
+        ),
+        (
+            false,
+            true,
+            409,
+            Some("request.invalid"),
+            Some(service_hint),
+        ),
+        (false, true, 400, None, Some(service_hint)),
+        (false, true, 502, None, Some(service_hint)),
         (
             false,
             true,
@@ -1578,8 +2597,9 @@ async fn retain_refusals_preserve_retention_invalid_hint_and_never_mix_refusal_w
             (1, "domain-refusal", "coordinator.command.service-refused")
         };
         let mut body = json!({
-            "detail": "the requested operation could not complete",
-            "suggestedAction": raw_action
+            "title": service_text[0],
+            "detail": service_text[1],
+            "suggestedAction": service_text[2]
         });
         if let Some(code) = problem_code {
             body["code"] = json!(code);
@@ -1598,7 +2618,7 @@ async fn retain_refusals_preserve_retention_invalid_hint_and_never_mix_refusal_w
                 expected_exit,
                 expected_status,
                 expected_code,
-                forbidden: &[raw_action, "does not support a retention preview"],
+                forbidden: &service_text,
             },
             &context,
         );
@@ -1745,11 +2765,7 @@ async fn retain_rejects_mismatched_or_malformed_success_responses_without_claimi
                 expected_exit: 3,
                 expected_status: "operational-failure",
                 expected_code: "coordinator.command.service-unavailable",
-                forbidden: &[
-                    "Nothing was erased",
-                    "raw-response-marker",
-                    "does not support a retention preview",
-                ],
+                forbidden: &["raw-response-marker"],
             },
             case,
         );
@@ -1784,7 +2800,7 @@ async fn retain_preview_refuses_development_peer_at_posture_probe_before_posting
             expected_exit: 1,
             expected_status: "domain-refusal",
             expected_code: "coordinator.command.development-peer",
-            forbidden: &["does not support a retention preview"],
+            forbidden: &[],
         },
         "retain-preview-development-peer",
     );

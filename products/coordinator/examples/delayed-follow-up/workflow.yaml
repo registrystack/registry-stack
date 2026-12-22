@@ -53,14 +53,19 @@ workflow:
   input:
     typeRef: workflow-input
   deadlineSeconds: 2592000
-  start: due
-  steps:
+  procedure: procedure.bpmn
+  processId: delayed-follow-up
+  workLists:
+    applications: {label: Applications office, resolution: recorded-reference}
+  deadlineFollowUp:
+    office: applications
+    work: Check the application and whether the message was accepted.
+  bindings:
     due:
       type: wait-until
       waitUntil:
         type: input
         path: /sendAfter
-      next: read-application
     read-application:
       type: call
       operation: applications-read-record
@@ -73,7 +78,6 @@ workflow:
           recordId:
             type: input
             path: /applicationId
-      next: permission
     permission:
       type: choose
       choose:
@@ -83,9 +87,6 @@ workflow:
           record:
             type: step
             step: read-application
-      cases:
-        send: notify
-        skip: skipped
     notify:
       type: call
       operation: notices-submit-message
@@ -98,7 +99,6 @@ workflow:
           record:
             type: step
             step: read-application
-      next: accepted
     accepted:
       type: finish
       outcome: message-accepted

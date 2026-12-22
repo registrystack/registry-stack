@@ -11,3 +11,8 @@ roles:
     actorKind: service
     accessProfiles:
       coordinator: [starter-reader]
+  # Recovers stopped runs and checks the office's outstanding work.
+  operations:
+    actorKind: human
+    accessProfiles:
+      coordinator: [operations]

@@ -53,6 +53,7 @@ expect:
   - capacity
   - book
   state: refused
+  followUp: appointments
   workflowElapsedSeconds: 960
   outcome:
     type: none

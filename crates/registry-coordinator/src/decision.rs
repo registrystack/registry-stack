@@ -141,8 +141,9 @@ pub(crate) struct Evaluation {
 
 /// Authored questions are distinct from each provider's external DTO spelling.
 #[derive(Deserialize)]
-#[serde(tag = "type", rename_all = "kebab-case", deny_unknown_fields)]
+#[serde(remote = "Self", rename_all = "kebab-case", deny_unknown_fields)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", schemars(!remote, tag = "type"))]
 pub(crate) enum Question {
     Predicate {
         instructions: String,
@@ -156,6 +157,8 @@ pub(crate) enum Question {
         criteria: Vec<String>,
     },
 }
+
+registry_platform_yaml::tagged_union!(Question);
 
 impl Evaluation {
     fn parse(input: &Value) -> std::result::Result<Self, CallOutcome> {

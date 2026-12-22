@@ -1,0 +1,331 @@
+// SPDX-License-Identifier: Apache-2.0
+//! A predicted request and the answer or decision an office gives in an
+//! example. The saved request supplies every value sent. Nothing here decides
+//! a route.
+use super::{
+    invalid, verify, worded, wrong, Placement, Prediction, Response, Timeout, Values,
+    DEADLINE_RESULT, PENDING_EXIT,
+};
+use crate::{
+    authoring::planner::draft::located::listed,
+    authoring::planner::{
+        question::{Ask, Purpose, CLOSED_EXIT},
+        InstalledOffer,
+    },
+    scenarios::ReminderStatus,
+    CoordinatorError, Result,
+};
+use chrono::{DateTime, Duration, SecondsFormat};
+use registry_platform_config::sha256_uri;
+use registry_platform_yaml::LocalId;
+use serde_json::{json, Value};
+
+/// Evaluate the saved request with the sample start and earlier answers.
+/// Its mapping holds only literals and references, never a calculation.
+pub(super) fn request(
+    input: &Value,
+    start: &Values,
+    earlier: &[Prediction],
+    supplied: &dyn Fn(&str, &str) -> Option<String>,
+) -> Result<Value> {
+    let text = |field: Option<String>, values: &Values| {
+        field
+            .and_then(|field| values.get(&field))
+            .map(|value| json!(value))
+            .ok_or_else(invalid)
+    };
+    match input["type"].as_str() {
+        Some("fields") => {
+            let fields = input["fields"].as_object().ok_or_else(invalid)?;
+            let mut object = json!({});
+            for (key, member) in fields {
+                object[key] = request(member, start, earlier, supplied)?;
+            }
+            Ok(object)
+        }
+        Some("literal") => Ok(input["value"].clone()),
+        Some("input") => {
+            let path = input["path"].as_str().ok_or_else(invalid)?;
+            text(path.strip_prefix('/').map(str::to_owned), start)
+        }
+        Some("step") => {
+            let step = input["step"].as_str().ok_or_else(invalid)?;
+            let visit = step.strip_prefix("wait-").unwrap_or(step);
+            let output = earlier
+                .iter()
+                .rfind(|read| read.id.as_str() == visit)
+                .and_then(|read| read.output.as_ref())
+                .ok_or_else(|| {
+                    wrong(
+                        "",
+                        format!("The request needs information from {visit}, which supplies none earlier in this example."),
+                        format!("Predict {visit} before this activity with a result that supplies it, or predict another route."),
+                    )
+                })?;
+            let path = input["path"].as_str().ok_or_else(invalid)?;
+            text(supplied(visit, path), output)
+        }
+        _ => Err(invalid()),
+    }
+}
+
+/// The displayed fields of one evaluated request.
+pub(super) fn shown(request: &Value) -> Result<Values> {
+    super::restore::values(&request["context"]["snapshot"])
+}
+
+pub(super) fn asked_at(elapsed: u64) -> Result<DateTime<chrono::FixedOffset>> {
+    DateTime::parse_from_rfc3339(crate::authoring::planner::event::SAMPLE_TIME)
+        .ok()
+        .zip(i64::try_from(elapsed).ok())
+        .and_then(|(start, seconds)| start.checked_add_signed(Duration::seconds(seconds)))
+        .ok_or_else(invalid)
+}
+
+// The sample supplies a Messaging outcome, never a dispatch or a delivery claim.
+// The simulator alone decides whether a pending observation consumes it.
+pub(super) fn reminder_reply(status: ReminderStatus, index: usize) -> Value {
+    match status {
+        ReminderStatus::Accepted => {
+            let id = format!("00000000-0002-4000-8000-{:012}", index + 1);
+            let links = registry_messaging_core::MessageLinks::for_message(&id);
+            json!({"type":"success","value":{"id":id,"status":"queued","links":links}})
+        }
+        ReminderStatus::Refused => json!({"type":"refused","code":"product-forbidden"}),
+        ReminderStatus::Retryable => json!({"type":"retryable","code":"credential-unavailable"}),
+        ReminderStatus::Uncertain => json!({"type":"uncertain","code":"transport-uncertain"}),
+    }
+}
+
+impl Prediction {
+    /// Whether an office can give this result to such a request.
+    pub(super) fn fits(&self, installed: &InstalledOffer, ask: &Ask) -> Result<()> {
+        let result = self.result.as_str();
+        let decides = ask.purpose == Purpose::Approval;
+        let mut results = installed
+            .exits
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>();
+        results.extend(decides.then_some(DEADLINE_RESULT));
+        self.one_of(&results, Some(installed))?;
+        if let Some(response) = &self.response {
+            if ask.purpose == Purpose::Answer {
+                return Err(wrong(
+                    "/response",
+                    "The sample answer to a question arrives at once.",
+                    "Remove its response, or predict pending-at-limit (No answer in time) without one.",
+                ));
+            }
+            // The owner predicts this status, or that the wait or the whole
+            // procedure ends first. The simulator alone decides which.
+            if !ask.records(response.status.as_str())
+                || (self.result != response.status
+                    && result != PENDING_EXIT
+                    && result != DEADLINE_RESULT)
+            {
+                return Err(wrong(
+                    "/response/status",
+                    "The sample decision does not go with the predicted result.",
+                    format!("Give the sample decision one of the recorded statuses: {}. Predict that status, pending-at-limit (No answer in time) or procedure-deadline (Procedure deadline reached).", listed(installed.exits.iter().filter(|exit| ask.records(exit)).map(|exit| worded(exit, Some(installed))))),
+                ));
+            }
+        }
+        self.only(if decides {
+            &["response", "reminder", "lostReply"]
+        } else {
+            &["response", "lostReply"]
+        })?;
+        let names = ask
+            .show
+            .keys()
+            .map(|name| name.0.as_str())
+            .collect::<Vec<_>>();
+        verify(&self.query, &names, "/query")?;
+        let expose = installed.work.expose.as_ref();
+        let names = expose
+            .filter(|output| output.on_exit == self.result)
+            .map(|output| {
+                super::fields(installed.service.role(&output.produces)?).ok_or_else(invalid)
+            })
+            .transpose()?;
+        self.supplies(names.as_deref())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn answer(
+        &self,
+        index: usize,
+        visit: usize,
+        placement: &Placement,
+        installed: &InstalledOffer,
+        ask: &Ask,
+        request: &Value,
+        elapsed: u64,
+    ) -> Result<(Value, Value)> {
+        let result = self.result.as_str();
+        self.fits(installed, ask)?;
+        let prepared = shown(request)?;
+        if prepared != self.query {
+            let what = match ask.purpose {
+                Purpose::Answer => "question",
+                Purpose::Approval => "request",
+            };
+            let fields = super::differing(&self.query, &prepared);
+            return Err(CoordinatorError::new(
+                "scenario.expectation",
+                format!("The prepared {what} differs from the expected {what} in {fields}."),
+            )
+            .at("example.json", format!("/expect/reads/{index}"))
+            .suggest(
+                "Check the fields shown to the office and the earlier results that supply them.",
+            ));
+        }
+        let number = self
+            .id
+            .strip_prefix("work-")
+            .and_then(|n| n.parse::<u64>().ok())
+            .ok_or_else(invalid)?;
+        let turn = visit.checked_sub(1).ok_or_else(invalid)?;
+        let accepted = json!({
+            "requestId":format!("{turn:08}-0001-4000-8000-{number:012}"),
+            "subject":request["subject"],"policy":request["policy"],
+            "submissionDigest":sha256_uri(request.to_string().as_bytes())
+        });
+        let reply = json!({"type":"success","value":accepted});
+        if result == PENDING_EXIT {
+            placement.wait_seconds.as_ref().ok_or_else(invalid)?;
+        }
+        let (result, after) = match &self.response {
+            Some(response) => (response.status.as_str(), response.after_seconds.get()),
+            None if result == PENDING_EXIT
+                || (ask.purpose == Purpose::Approval && result == DEADLINE_RESULT) =>
+            {
+                return Ok((reply, json!({"type":"timeout"})))
+            }
+            None => (result, 0),
+        };
+        let recorded = asked_at(elapsed + u64::from(after))?;
+        let time = |at: DateTime<_>| at.to_rfc3339_opts(SecondsFormat::Secs, true);
+        let mut value = accepted;
+        value["resultId"] = json!(format!("{turn:08}-0002-4000-8000-{number:012}"));
+        value["completedAt"] = json!(time(recorded));
+        value["availableUntil"] = json!(time(recorded + Duration::days(90)));
+        let closed = ask.closed().contains(&result);
+        value["status"] = json!(match (ask.purpose, closed) {
+            (Purpose::Approval, _) => result,
+            (Purpose::Answer, false) => "answered",
+            (Purpose::Answer, true) => "cancelled",
+        });
+        if !closed {
+            // An answer is an outcome. A decision's policy names its outcomes
+            // freely and nothing reads them, so the status stands in here.
+            value["outcome"] = json!(result);
+            if let Some(output) = &self.output {
+                value["result"] = json!(output);
+            }
+        }
+        Ok((reply, json!({"type":"event","value":value})))
+    }
+
+    /// Read a prediction back from the reply and answer kept in a fixture.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn answered(
+        id: LocalId,
+        visit: usize,
+        path_idx: usize,
+        fixture: &Value,
+        installed: &InstalledOffer,
+        request: &Value,
+        elapsed: u64,
+    ) -> Result<(Self, u64)> {
+        let decides = installed
+            .ask()
+            .is_some_and(|ask| ask.purpose == Purpose::Approval);
+        let wait_id = format!("wait-{id}");
+        let wait = &fixture["waits"][&wait_id];
+        let reminder = fixture["expect"]["reminders"]
+            .as_array()
+            .and_then(|items| {
+                items
+                    .iter()
+                    .find(|item| item["step"] == wait_id && item["visit"] == visit + 1)
+            })
+            .map(|item| serde_json::from_value(item["status"].clone()).map_err(|_| invalid()))
+            .transpose()?;
+        let answer = if wait["type"] == "events" {
+            wait["values"].get(visit).ok_or_else(invalid)?
+        } else {
+            &wait["value"]
+        };
+        let result = if wait["type"] == "timeout" {
+            PENDING_EXIT
+        } else if decides {
+            answer["status"].as_str().ok_or_else(invalid)?
+        } else if answer["status"] == "answered" {
+            answer["outcome"].as_str().ok_or_else(invalid)?
+        } else {
+            CLOSED_EXIT
+        };
+        // The expected path keeps the owner's prediction apart from the time
+        // of the decision. Reopening never compares that time with the limit.
+        let gateway = format!("result-{id}");
+        let path = fixture["expect"]["path"].as_array().ok_or_else(invalid)?;
+        let overtaken =
+            decides && path.get(path_idx + 2).and_then(Value::as_str) != Some(gateway.as_str());
+        let mut response = None;
+        let mut decision_elapsed = elapsed;
+        if decides && wait["type"] != "timeout" {
+            let recorded = answer["completedAt"]
+                .as_str()
+                .and_then(|at| DateTime::parse_from_rfc3339(at).ok())
+                .ok_or_else(invalid)?;
+            let after = (recorded - asked_at(elapsed)?).num_seconds();
+            let after_u64 = u64::try_from(after).map_err(|_| invalid())?;
+            decision_elapsed = elapsed + after_u64;
+            if after != 0 || overtaken {
+                response = Some(Response {
+                    status: LocalId::new(result).map_err(|_| invalid())?,
+                    after_seconds: u32::try_from(after)
+                        .ok()
+                        .and_then(|after| Timeout::new(after).ok())
+                        .ok_or_else(invalid)?,
+                });
+            }
+        }
+        let stopped = fixture["expect"]["state"] == "deadline-exceeded"
+            && path_idx + 2 == path.len()
+            && path.last().and_then(Value::as_str) == Some(wait_id.as_str());
+        let result = if decides && stopped {
+            DEADLINE_RESULT
+        } else if overtaken {
+            PENDING_EXIT
+        } else {
+            result
+        };
+        let supplied = installed
+            .work
+            .expose
+            .as_ref()
+            .is_some_and(|output| output.on_exit.as_str() == result);
+        Ok((
+            Self {
+                id,
+                query: shown(request)?,
+                result: LocalId::new(result).map_err(|_| invalid())?,
+                output: supplied
+                    .then(|| super::restore::values(&answer["result"]))
+                    .transpose()?,
+                refusal_code: None,
+                echo: None,
+                pending: None,
+                observations: None,
+                response,
+                reminder,
+                lost_reply: false,
+                revision: None,
+            },
+            decision_elapsed,
+        ))
+    }
+}

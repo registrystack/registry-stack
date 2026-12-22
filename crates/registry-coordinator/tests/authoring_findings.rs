@@ -9,6 +9,8 @@ use std::{fs, path::Path, process::Command};
 
 const WORKFLOW: &str =
     include_str!("../../../products/coordinator/examples/delayed-follow-up/workflow.yaml");
+const PROCEDURE: &str =
+    include_str!("../../../products/coordinator/examples/delayed-follow-up/procedure.bpmn");
 const FUNCTIONS: &str =
     include_str!("../../../products/coordinator/examples/delayed-follow-up/functions.rhai");
 const FIXTURES: [(&str, &str); 6] = [
@@ -57,6 +59,7 @@ const RECORD_ID: &str = "00000000-0000-4000-8000-000000000001";
 /// optionally one replacement in the first matching fixture file.
 fn project(root: &Path, functions: (&str, &str), fixture_edit: (&str, &str)) {
     fs::write(root.join("workflow.yaml"), WORKFLOW).unwrap();
+    fs::write(root.join("procedure.bpmn"), PROCEDURE).unwrap();
     assert!(functions.0.is_empty() || FUNCTIONS.contains(functions.0));
     fs::write(
         root.join("functions.rhai"),
@@ -175,7 +178,7 @@ fn a_function_returning_an_undeclared_label_is_reported_at_its_step_by_check_and
     assert_eq!(findings.len(), 1, "{check}");
     let finding = &findings[0];
     assert_eq!(finding["code"], "coordinator.transform.output");
-    assert_eq!(finding["path"], "/workflow/steps/permission/choose");
+    assert_eq!(finding["path"], "/workflow/bindings/permission/choose");
     assert!(finding["source"]["file"]
         .as_str()
         .unwrap()
@@ -218,7 +221,7 @@ fn a_rhai_failure_names_its_kind_and_position_offline() {
     assert_eq!(check["diagnostics"], test["diagnostics"], "{check}\n{test}");
     let finding = &check["diagnostics"][0];
     assert_eq!(finding["code"], "coordinator.transform.execution");
-    assert_eq!(finding["path"], "/workflow/steps/permission/choose");
+    assert_eq!(finding["path"], "/workflow/bindings/permission/choose");
     assert_eq!(finding["source"]["line"], workflow_line("choose:") + 1);
     let message = finding["message"].as_str().unwrap();
     // The kind of failure and its position in functions.rhai, never the
@@ -551,7 +554,7 @@ fn a_refused_step_value_is_named_by_its_class_and_rule_never_by_value() {
         let expected = match kind {
             "wait" => {
                 workflow["transforms"]["send-after"] = json!({"runtime":"rhai","source":"functions.rhai","entrypoint":"send_after","inputs":{"input":{"typeRef":"workflow-input"}},"output":{"type":"string"}});
-                workflow["workflow"]["steps"]["due"]["waitUntil"] = json!({"type":"transform","transform":"send-after","inputs":{"input":{"type":"input"}}});
+                workflow["workflow"]["bindings"]["due"]["waitUntil"] = json!({"type":"transform","transform":"send-after","inputs":{"input":{"type":"input"}}});
                 functions.push_str(&format!(
                     "\nfn send_after(args) {{ \"{MARKER}\" + args.input.applicationId }}"
                 ));
@@ -559,7 +562,7 @@ fn a_refused_step_value_is_named_by_its_class_and_rule_never_by_value() {
             }
             "finish" => {
                 workflow["transforms"]["accepted-output"] = json!({"runtime":"rhai","source":"functions.rhai","entrypoint":"accepted_output","inputs":{"input":{"typeRef":"workflow-input"}},"output":{"type":"object"}});
-                workflow["workflow"]["steps"]["accepted"]["output"] = json!({"type":"transform","transform":"accepted-output","inputs":{"input":{"type":"input"}}});
+                workflow["workflow"]["bindings"]["accepted"]["output"] = json!({"type":"transform","transform":"accepted-output","inputs":{"input":{"type":"input"}}});
                 functions.push_str(&format!("\nfn accepted_output(args) {{ #{{messageId: \"{MARKER}\" + args.input.applicationId}} }}"));
                 "Transform accepted-output returned a value of class object; the message-accepted outcome schema refuses it at /messageId by its rule /properties/messageId/format"
             }
@@ -609,7 +612,8 @@ fn a_passing_test_reports_each_case_and_the_tally() {
     assert_eq!(report["passed"], 6);
     assert_eq!(report["failed"], 0);
     // A case reports its name, status and the declared steps, state and
-    // outcome its run reached; the values it computed stay out.
+    // outcome its run reached; the values it computed stay out. A stopped
+    // case also reports the office that takes over.
     let names = report["fixtures"]
         .as_array()
         .unwrap()
@@ -617,11 +621,12 @@ fn a_passing_test_reports_each_case_and_the_tally() {
         .map(|case| {
             let mut members = case.as_object().unwrap().keys().collect::<Vec<_>>();
             members.sort();
-            assert_eq!(
-                members,
-                ["name", "outcome", "path", "state", "status"],
-                "{case}"
-            );
+            let mut expected = vec!["name", "outcome", "path", "state", "status"];
+            if case["state"] == "uncertain" {
+                assert_eq!(case["followUp"], "applications", "{case}");
+                expected.insert(0, "followUp");
+            }
+            assert_eq!(members, expected, "{case}");
             assert_eq!(case["status"], "passed");
             case["name"].as_str().unwrap()
         })
@@ -690,12 +695,12 @@ fn finding<'a>(findings: &'a [Value], path: &str, code: &str, expected: &[&str])
 #[test]
 fn an_unknown_operation_lists_the_declared_aliases() {
     let mut workflow = authored_value();
-    workflow["workflow"]["steps"]["read-application"]["operation"] = json!("read-recrod");
+    workflow["workflow"]["bindings"]["read-application"]["operation"] = json!("read-recrod");
     let findings = checked_value(workflow);
     assert_eq!(findings.len(), 1);
     finding(
         &findings,
-        "/workflow/steps/read-application/operation",
+        "/workflow/bindings/read-application/operation",
         "coordinator.definition.operation",
         &[
             "read-recrod",
@@ -708,12 +713,12 @@ fn an_unknown_operation_lists_the_declared_aliases() {
 #[test]
 fn a_call_to_another_product_must_fit_that_alias_input_schema() {
     let mut workflow = authored_value();
-    workflow["workflow"]["steps"]["read-application"]["operation"] =
+    workflow["workflow"]["bindings"]["read-application"]["operation"] =
         json!("notices-submit-message");
     let findings = checked_value(workflow);
     finding(
         &findings,
-        "/workflow/steps/read-application/input/fields/collection",
+        "/workflow/bindings/read-application/input/fields/collection",
         "coordinator.mapping.field",
         &["messaging.submit-message/v1", "collection"],
     );
@@ -738,12 +743,12 @@ fn a_connection_name_is_bound_at_deployment_and_changes_the_semantic_revision() 
 #[test]
 fn an_unknown_function_is_reported_at_its_step_with_the_declared_functions() {
     let mut workflow = authored_value();
-    workflow["workflow"]["steps"]["notify"]["input"]["transform"] = json!("notice-reqest");
+    workflow["workflow"]["bindings"]["notify"]["input"]["transform"] = json!("notice-reqest");
     let findings = checked_value(workflow);
     assert_eq!(findings.len(), 1);
     finding(
         &findings,
-        "/workflow/steps/notify/input/transform",
+        "/workflow/bindings/notify/input/transform",
         "coordinator.mapping.transform",
         &["notice-reqest", "notice-request", "notice-route"],
     );
@@ -752,7 +757,7 @@ fn an_unknown_function_is_reported_at_its_step_with_the_declared_functions() {
 #[test]
 fn a_function_called_with_the_wrong_inputs_is_reported_at_its_step() {
     let mut workflow = authored_value();
-    workflow["workflow"]["steps"]["notify"]["input"]["inputs"]
+    workflow["workflow"]["bindings"]["notify"]["input"]["inputs"]
         .as_object_mut()
         .unwrap()
         .remove("record");
@@ -760,7 +765,7 @@ fn a_function_called_with_the_wrong_inputs_is_reported_at_its_step() {
     assert_eq!(findings.len(), 1);
     finding(
         &findings,
-        "/workflow/steps/notify/input/inputs",
+        "/workflow/bindings/notify/input/inputs",
         "coordinator.mapping.transform",
         &["named Transform inputs", "signature"],
     );
@@ -768,13 +773,40 @@ fn a_function_called_with_the_wrong_inputs_is_reported_at_its_step() {
 
 #[test]
 fn a_cycle_names_its_members() {
-    let mut workflow = authored_value();
-    workflow["workflow"]["steps"]["permission"]["cases"]["again"] = json!("due");
-    let findings = checked_value(workflow);
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path().canonicalize().unwrap();
+    project(&root, ("", ""), ("", ""));
+    let cycle_bpmn = format!(
+        "{}</bpmn:definitions>\n",
+        PROCEDURE
+            .split("  <bpmndi:BPMNDiagram")
+            .next()
+            .expect("procedure.bpmn has a BPMNDiagram section")
+    )
+    .replacen(
+        "<bpmn:outgoing>Flow_skip</bpmn:outgoing>",
+        "<bpmn:outgoing>Flow_skip</bpmn:outgoing>\n      <bpmn:outgoing>Flow_again</bpmn:outgoing>",
+        1,
+    )
+    .replacen(
+        "<bpmn:incoming>Flow_1</bpmn:incoming>",
+        "<bpmn:incoming>Flow_1</bpmn:incoming>\n      <bpmn:incoming>Flow_again</bpmn:incoming>",
+        1,
+    )
+    .replacen(
+        "  </bpmn:process>",
+        "    <bpmn:sequenceFlow id=\"Flow_again\" sourceRef=\"permission\" targetRef=\"due\" name=\"again\"><bpmn:conditionExpression>again</bpmn:conditionExpression></bpmn:sequenceFlow>\n  </bpmn:process>",
+        1,
+    );
+    fs::write(root.join("procedure.bpmn"), cycle_bpmn).unwrap();
+    let output = cli(&["--format", "json", "check", root.to_str().unwrap()]);
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(output.status.code(), Some(1), "{report}");
+    let findings = report["diagnostics"].as_array().unwrap();
     assert_eq!(findings.len(), 1);
     finding(
-        &findings,
-        "/workflow/steps/permission/cases",
+        findings,
+        "/workflow/bindings/permission",
         "coordinator.definition.cycle",
         &["due -> read-application -> permission -> due"],
     );
@@ -791,7 +823,7 @@ fn a_finish_naming_an_undeclared_outcome_is_reported_at_its_step() {
     assert_eq!(findings.len(), 1);
     finding(
         &findings,
-        "/workflow/steps/skipped/outcome",
+        "/workflow/bindings/skipped/outcome",
         "coordinator.definition.outcome",
         &["no-current-permission", "message-accepted"],
     );
@@ -800,26 +832,44 @@ fn a_finish_naming_an_undeclared_outcome_is_reported_at_its_step() {
 #[test]
 fn authored_semantic_errors_and_warnings_share_one_file_budget() {
     for collision in [true, false] {
+        let root = tempfile::tempdir().unwrap();
         let mut workflow = authored_value();
-        let steps = workflow["workflow"]["steps"].as_object_mut().unwrap();
+        let bindings = workflow["workflow"]["bindings"].as_object_mut().unwrap();
+        let mut extra_events = String::new();
         for index in 0..121 {
             let id = if collision && index == 120 {
                 "step_000".to_owned()
             } else {
                 format!("step-{index:03}")
             };
-            steps.insert(
-                id,
+            bindings.insert(
+                id.clone(),
                 json!({
-                    "type": "finish", "outcome": "no-current-permission", "label": "Review"
+                    "type": "finish", "outcome": "no-current-permission"
                 }),
             );
+            extra_events.push_str(&format!(
+                "    <bpmn:endEvent id=\"{id}\" name=\"Review\"/>\n"
+            ));
         }
         if !collision {
-            workflow["workflow"]["steps"]["notify"]["operation"] = json!("missing-operation");
+            workflow["workflow"]["bindings"]["notify"]["operation"] = json!("missing-operation");
         }
+        let procedure = format!(
+            "{}</bpmn:definitions>\n",
+            PROCEDURE
+                .split("  <bpmndi:BPMNDiagram")
+                .next()
+                .expect("procedure.bpmn has a BPMNDiagram section")
+        )
+        .replacen(
+            "  </bpmn:process>",
+            &format!("{extra_events}  </bpmn:process>"),
+            1,
+        );
+        fs::write(root.path().join("procedure.bpmn"), procedure).unwrap();
         let Err(error) = registry_coordinator::authoring::parse_project(
-            Path::new("workflow.yaml"),
+            &root.path().join("workflow.yaml"),
             serde_json::to_vec_pretty(&workflow).unwrap(),
         ) else {
             panic!("the authored error must refuse the project: collision={collision}");
@@ -845,9 +895,9 @@ fn authored_semantic_errors_and_warnings_share_one_file_budget() {
 #[test]
 fn check_reports_every_independent_error_in_one_run() {
     let mut workflow = authored_value();
-    workflow["workflow"]["start"] = json!("begin");
-    workflow["workflow"]["steps"]["permission"]["choose"]["transform"] = json!("notice-rout");
-    workflow["workflow"]["steps"]["skipped"]["outcome"] = json!("no-permission");
+    workflow["workflow"]["bindings"]["notify"]["input"]["transform"] = json!("notice-reqest");
+    workflow["workflow"]["bindings"]["permission"]["choose"]["transform"] = json!("notice-rout");
+    workflow["workflow"]["bindings"]["skipped"]["outcome"] = json!("no-permission");
     let findings = checked_value(workflow);
     let mut paths = findings
         .iter()
@@ -857,10 +907,10 @@ fn check_reports_every_independent_error_in_one_run() {
     assert_eq!(
         paths,
         [
+            "/workflow/bindings/notify/input/transform",
+            "/workflow/bindings/permission/choose/transform",
+            "/workflow/bindings/skipped/outcome",
             "/workflow/outcomes/no-current-permission",
-            "/workflow/start",
-            "/workflow/steps/permission/choose/transform",
-            "/workflow/steps/skipped/outcome"
         ],
         "{findings:#?}"
     );

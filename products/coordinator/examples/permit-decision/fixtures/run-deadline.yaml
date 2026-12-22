@@ -1,0 +1,74 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/coordinator/fixture/fixture.v1.schema.json
+apiVersion: id.registrystack.org/formats/coordinator/fixture/v1
+kind: CoordinatorFixture
+id: run-deadline
+admittedAt: '2026-12-01T09:00:00Z'
+input:
+  applicationId: 00000000-0000-4000-8000-000000000001
+replies:
+  read-application:
+  - type: success
+    value:
+      '@context': https://id.registrystack.org/contexts/registry-record/v1
+      data:
+        recordId: 00000000-0000-4000-8000-000000000001
+        revisionId: '1'
+        domainData:
+          activity: Night resurfacing
+          site: North road
+          office: central
+          status: submitted
+      meta:
+        registryId: permit-register
+        datasetId: applications
+        recordTypeId: permit-application
+  digest:
+  - type: response
+    value:
+      status: 200
+      body:
+        digest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  request-review:
+  - type: success
+    value:
+      requestId: 00000000-0000-4000-8000-000000000010
+      subject:
+        source: permits
+        type: permit-application
+        id: 00000000-0000-4000-8000-000000000001
+        version: '1'
+        digest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+      policy:
+        id: permit-review
+        version: '1'
+        digest: sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+      submissionDigest: sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+waits:
+  await-review:
+    type: event
+    finalReadAt: 2026-12-31T09:00:00Z
+    value:
+      resultId: 00000000-0000-4000-8000-000000000011
+      requestId: 00000000-0000-4000-8000-000000000010
+      subject:
+        source: permits
+        type: permit-application
+        id: 00000000-0000-4000-8000-000000000001
+        version: '1'
+        digest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+      policy:
+        id: permit-review
+        version: '1'
+        digest: sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+      submissionDigest: sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+      status: approved
+      outcome: approved
+      completedAt: '2026-12-02T09:00:00Z'
+      availableUntil: '2027-01-02T09:00:00Z'
+expect:
+  path: [read-application, check-submitted, digest, request-review, await-review]
+  state: deadline-exceeded
+  outcome: {type: none}
+  workflowElapsedSeconds: 2592000
+  reminders: []
+  followUp: permits

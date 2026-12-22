@@ -1,0 +1,12 @@
+# Synthetic rehearsal-only service pack manifest.
+apiVersion: id.registrystack.org/formats/coordinator/pack/v1
+kind: CoordinatorPack
+releaseKind: service
+publisher: records
+id: copies
+version: 1.0.0
+entry: service.yaml
+members:
+  actions.contract.json: sha256:b452675d92839486a76eb582a5a0e016c1a78d08b484760d6b462c4e89fe93dd
+  service.yaml: sha256:67be5fb7cfaebe98bb97d9a30aa5f037ad05525cf8b32cc5ac50b5638711d5a8
+  submitted.schema.json: sha256:779c0b08bb09abc9a874109d05710b186ea22ee3012b03dd05333fd556ddaa84

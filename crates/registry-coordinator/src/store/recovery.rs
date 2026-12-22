@@ -17,6 +17,7 @@ use std::{collections::HashMap, future::Future};
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DoctorStatus {
+    pub revisions: Vec<RevisionStatus>,
     pub database_id: String,
     pub schema_version: i32,
     pub restore_hold: bool,
@@ -242,7 +243,7 @@ impl Store {
         }
         Ok(())
     }
-    fn operator(actor: &Actor) -> Result<()> {
+    pub(super) fn operator(actor: &Actor) -> Result<()> {
         if !actor.operator {
             return Err(refused(
                 "access.denied",
@@ -513,6 +514,13 @@ impl Store {
         .await
     }
 
+    /// Only operators see which office holds a run, as on the office lists.
+    fn visible_to(actor: &Actor, mut status: RunStatus) -> RunStatus {
+        status.office = status.office.filter(|_| actor.operator);
+        status.follow_up_resolved_by = status.follow_up_resolved_by.filter(|_| actor.operator);
+        status
+    }
+
     pub async fn status_owned(&self, run: Uuid, actor: &Actor) -> Result<RunStatus> {
         self.audited("status", actor, Some(run), None, async {
             let mut client = self.client().await.map_err(unavailable)?;
@@ -531,7 +539,7 @@ impl Store {
                 .await
                 .map_err(unavailable)?;
             tx.commit().await.map_err(unavailable)?;
-            self.status_from_row(&row)
+            Ok(Self::visible_to(actor, self.status_from_row(&row)?))
         })
         .await
     }
@@ -566,7 +574,7 @@ impl Store {
                 .map_err(unavailable)?;
             tx.commit().await.map_err(unavailable)?;
             let row = row.ok_or_else(|| refused("run-absent", "run was not found"))?;
-            self.status_from_row(&row)
+            Ok(Self::visible_to(actor, self.status_from_row(&row)?))
         })
         .await
     }
@@ -720,30 +728,101 @@ impl Store {
         actor: &Actor,
         allowed_flows: &[String],
     ) -> Result<RunListPage> {
-        self.audited("list",actor,None, None,async {
-            if !(1..=100).contains(&limit){return Err(refused("list-limit-invalid","choose a run list limit between 1 and 100"));}
-            let flows=Self::run_list_flows(allowed_flows)?;
-            let anchor=self.run_list_anchor(cursor,actor,&flows,&filter)?;
-            let after_admitted_at=anchor.as_ref().map(|(admitted_at,_)|admitted_at.to_owned());
-            let after_run_id=anchor.map(|(_,run_id)|run_id);
-            let state_value=filter.state.map(RunListState::as_str);
-            let proposal_key=filter.proposal.map(|id|self.proposal_wait_key(id));
-            let turn_value=filter.turn.map(ProposalTurn::as_str);
-            let mut client=self.client().await.map_err(unavailable)?;
-            let tx=client.build_transaction().read_only(true).start().await.map_err(unavailable)?;
+        self.audited("list", actor, None, None, async {
+            if !(1..=100).contains(&limit) {
+                return Err(refused(
+                    "list-limit-invalid",
+                    "choose a run list limit between 1 and 100",
+                ));
+            }
+            let flows = Self::run_list_flows(allowed_flows)?;
+            let anchor = self.run_list_anchor(cursor, actor, &flows, &filter)?;
+            let after_admitted_at = anchor
+                .as_ref()
+                .map(|(admitted_at, _)| admitted_at.to_owned());
+            let after_run_id = anchor.map(|(_, run_id)| run_id);
+            let state_value = filter.state.map(RunListState::as_str);
+            let proposal_key = filter.proposal.map(|id| self.proposal_wait_key(id));
+            let turn_value = filter.turn.map(ProposalTurn::as_str);
+            if filter.office.is_some() || filter.unknown_reminders {
+                Self::operator(actor)?;
+            }
+            let office = filter
+                .office
+                .as_deref()
+                .map(|office| self.office_key(office));
+            let mut client = self.client().await.map_err(unavailable)?;
+            let tx = client
+                .build_transaction()
+                .read_only(true)
+                .start()
+                .await
+                .map_err(unavailable)?;
             self.verify_transaction(&tx).await.map_err(unavailable)?;
-            let rows=tx.query(&format!("{} WHERE (r.owner_hash=$1 OR $2) AND r.workflow_id=ANY($3) AND ($4::text IS NULL OR {}=$4) AND ($5::boolean IS NULL OR ({} IN ('attention','failed'))=$5) AND ($6::timestamptz IS NULL OR (r.admitted_at,r.run_id)<($6,$7)) AND ($9::text IS NULL OR EXISTS(SELECT 1 FROM {3}.completion_waits w WHERE w.run_id=r.run_id AND w.follows_proposal AND w.wait_key=$9)) AND ($10::text IS NULL OR EXISTS(SELECT 1 FROM {3}.completion_waits w WHERE w.run_id=r.run_id AND w.last_observation->>'turn'=$10)) AND ($11::text IS NULL OR r.outcome=$11) ORDER BY r.admitted_at DESC,r.run_id DESC LIMIT $8",self.status_select(),Self::status_state(),Self::status_state(),self.namespace),&[&self.owner(actor)?,&actor.operator,&flows,&state_value,&filter.attention,&after_admitted_at,&after_run_id,&(i64::from(limit)+1),&proposal_key,&turn_value,&filter.outcome]).await.map_err(unavailable)?;
+            // Match visits before paging runs. Several unconfirmed reminders on
+            // one run must occupy just one place on the operator's list.
+            let query = format!(
+                "{} WHERE (r.owner_hash=$1 OR $2) AND r.workflow_id=ANY($3)
+                    AND ($4::text IS NULL OR {state}=$4)
+                    AND ($5::boolean IS NULL OR ({state} IN ('attention','failed'))=$5)
+                    AND ($6::timestamptz IS NULL OR (r.admitted_at,r.run_id)<($6,$7))
+                    AND ($9::text IS NULL OR EXISTS(SELECT 1 FROM {ns}.completion_waits w
+                        WHERE w.run_id=r.run_id AND w.follows_proposal AND w.wait_key=$9))
+                    AND ($10::text IS NULL OR EXISTS(SELECT 1 FROM {ns}.completion_waits w
+                        WHERE w.run_id=r.run_id AND w.last_observation->>'turn'=$10))
+                    AND ($11::text IS NULL OR r.outcome=$11)
+                    AND ($12::text IS NULL OR r.stop_office=$12 AND {stopped}
+                        OR EXISTS(SELECT 1 FROM {ns}.run_work w
+                        WHERE w.run_id=r.run_id AND w.office_key=$12 AND w.state='open'))
+                    AND (NOT $13::boolean OR EXISTS(SELECT 1 FROM {ns}.run_work w
+                        WHERE w.run_id=r.run_id AND w.visit>0 AND w.state='unknown'))
+                 ORDER BY r.admitted_at DESC,r.run_id DESC LIMIT $8",
+                self.status_select(),
+                state = Self::status_state(),
+                stopped = self.stopped_predicate(),
+                ns = self.namespace
+            );
+            let rows = tx
+                .query(
+                    &query,
+                    &[
+                        &self.owner(actor)?,
+                        &actor.operator,
+                        &flows,
+                        &state_value,
+                        &filter.attention,
+                        &after_admitted_at,
+                        &after_run_id,
+                        &(i64::from(limit) + 1),
+                        &proposal_key,
+                        &turn_value,
+                        &filter.outcome,
+                        &office,
+                        &filter.unknown_reminders,
+                    ],
+                )
+                .await
+                .map_err(unavailable)?;
             tx.commit().await.map_err(unavailable)?;
-            let mut runs=rows.iter().map(|r|self.status_from_row(r)).collect::<Result<Vec<_>>>()?;
-            let more=runs.len()>limit as usize;
+            let mut runs = rows
+                .iter()
+                .map(|r| Ok(Self::visible_to(actor, self.status_from_row(r)?)))
+                .collect::<Result<Vec<_>>>()?;
+            let more = runs.len() > limit as usize;
             runs.truncate(limit as usize);
-            let next_cursor=if more {
-                Some(self.run_list_cursor(runs.last().expect("a full nonempty page"),actor,&flows,&filter)?)
+            let next_cursor = if more {
+                Some(self.run_list_cursor(
+                    runs.last().expect("a full nonempty page"),
+                    actor,
+                    &flows,
+                    &filter,
+                )?)
             } else {
                 None
             };
-            Ok(RunListPage{runs,next_cursor})
-        }).await
+            Ok(RunListPage { runs, next_cursor })
+        })
+        .await
     }
     pub async fn inspect_owned(
         &self,
@@ -810,6 +889,24 @@ impl Store {
         })
         .await
     }
+    /// End a held step that its run has left, or that a stopped run still
+    /// holds. The worker commits an uncertain mark before it sends anything, so
+    /// a step without one had no effect.
+    pub(super) async fn settle_unsent(
+        &self,
+        tx: &Transaction<'_>,
+        run: Uuid,
+    ) -> std::result::Result<(), DispatchError> {
+        tx.execute(
+            &format!(
+                "UPDATE {}.jobs SET state='cancelled',updated_at=transaction_timestamp() WHERE run_id=$1 AND state='unknown' AND NOT uncertain",
+                self.namespace
+            ),
+            &[&run],
+        )
+        .await?;
+        Ok(())
+    }
     /// Stop further progression. An in-flight effect remains uncertain until an
     /// authoritative receipt is observed. Cancellation never undoes a product effect.
     pub async fn cancel_owned(
@@ -841,7 +938,8 @@ impl Store {
                                     WHERE w.run_id=j.run_id AND w.step=j.step
                                 ),
                                 r.workflow_id,
-                                r.cancel_requested
+                                r.cancel_requested,r.outputs,
+                                EXISTS(SELECT 1 FROM {0}.run_work w WHERE w.run_id=j.run_id AND w.visit=0)
                          FROM {0}.jobs j
                          JOIN {0}.runs r ON r.run_id=j.run_id AND r.step=j.step
                          WHERE j.run_id=$1
@@ -856,15 +954,27 @@ impl Store {
             let uncertain:bool=row.get(2);
             let run_state:String=row.get(3);
             let cancel_requested:bool=row.get(9);
-            let settled_failure=run_state=="failed" && state=="delivered" && !uncertain && !row.get::<_,bool>(4);
-            let live=!settled_failure && !matches!(run_state.as_str(),"finished"|"cancelled"|"cancelled-after-effect");
+            let settled_failure=run_state=="failed" && (state=="delivered" || row.get::<_,bool>(11)) && !uncertain && !row.get::<_,bool>(4);
+            // An expired run can retain a recoverable office handover. A
+            // cancellation must never replace its terminal state or reason.
+            let live=!settled_failure && !matches!(run_state.as_str(),"finished"|"cancelled"|"cancelled-after-effect"|"expired");
+            if !live {
+                // A lapse that read the run just before it was cancelled leaves
+                // its step held, so a repeated cancel settles it.
+                if !row.get::<_,bool>(4) {
+                    self.settle_unsent(&tx,run).await.map_err(unavailable)?;
+                }
+                tx.commit().await.map_err(unavailable)?;
+                drop(client);
+                return self.status(run).await;
+            }
             let waiting=row.get::<_,bool>(7);
             // A live run whose retained definition this version refuses is
             // held: cancel refuses it like retry and reconcile, so neither the
             // refused definition's cleanup nor any other cancel step runs.
             let snapshot:Option<Value>=row.get(5);
             let definition=match snapshot.as_ref() {
-                Some(sealed) if live || waiting => {
+                Some(sealed) => {
                     let snapshot=self.open_value::<RunSnapshot>(run,"snapshot","",sealed).map_err(unavailable)?;
                     Some(self.definition(&snapshot).map_err(|finding|Definition::run_refused(&finding,run,row.get(8)))?)
                 }
@@ -891,9 +1001,7 @@ impl Store {
             // directly preceding its cancellable wait defers to that wait's
             // onCancel route if the call is accepted, without stopping recovery
             // while the effect remains uncertain.
-            if live
-                && run_state != "expired"
-                && uncertain
+            if uncertain
                 && !cancel_requested
                 && definition
                     .as_deref()
@@ -916,26 +1024,55 @@ impl Store {
                 drop(client);
                 return self.status(run).await;
             }
+            // Stopping observation does not withdraw a review. Without a route
+            // that does, a cancel would drop the work the workflow assigns to
+            // an office at the run deadline.
+            if let Some(definition)=definition.as_deref() {
+                let StoredOutputs {outputs,review_ids,..}=self.open_value(run,"outputs","",&row.get::<_,Value>(10)).map_err(unavailable)?;
+                let in_flight=(uncertain||state=="leased").then_some(step.as_str());
+                if definition.workflow.cancel_leaves_review_open(in_flight,&outputs,&review_ids) {
+                    // Nothing else reaches held work once the run deadline has
+                    // passed, so cancel then makes that same handover.
+                    let overdue_hold=!matches!(state.as_str(),"pending"|"leased") && !row.get::<_,bool>(4)
+                        && tx.query_one(&format!("SELECT deadline_at<=clock_timestamp() FROM {}.runs WHERE run_id=$1",self.namespace),&[&run]).await.map_err(unavailable)?.get::<_,bool>(0);
+                    if !overdue_hold {
+                        return Err(refused("cancel-refused","a review may still be open and no onCancel route withdraws it"));
+                    }
+                    tx.execute(&format!("UPDATE {}.runs SET cancel_requested=true,state='expired',failure_code='deadline-reached',failure_path=NULL,completed_at=clock_timestamp() WHERE run_id=$1",self.namespace),&[&run]).await.map_err(unavailable)?;
+                    self.settle_unsent(&tx,run).await.map_err(unavailable)?;
+                    self.record_handover(&tx,run,&step,definition.workflow.deadline_follow_up.as_ref()).await.map_err(unavailable)?;
+                    self.end_waits(&tx,run,&step,false).await.map_err(unavailable)?;
+                    tx.commit().await.map_err(unavailable)?;
+                    drop(client);
+                    self.metrics.record_run_finished(RunOutcome::Expired);
+                    return self.status(run).await;
+                }
+            }
             let mut cancelled=None;
-            if live {
-                let next=if row.get::<_,bool>(2)||state=="leased"||row.get::<_,bool>(4) {
-                    "attention"
-                } else if state=="pending" {
-                    "cancel-requested"
-                } else {
-                    let outcome=match definition.as_deref() {
-                        Some(definition)=>self.cancellation_outcome(&tx,run,definition).await.map_err(unavailable)?,
-                        None=>RunOutcome::Cancelled,
-                    };
-                    cancelled=Some(outcome);
-                    outcome.as_str()
+            let next=if uncertain||state=="leased"||row.get::<_,bool>(4) {
+                "attention"
+            } else if state=="pending" {
+                "cancel-requested"
+            } else {
+                let outcome=match definition.as_deref() {
+                    Some(definition)=>self.cancellation_outcome(&tx,run,definition).await.map_err(unavailable)?,
+                    None=>RunOutcome::Cancelled,
                 };
-                tx.execute(&format!("UPDATE {}.runs SET cancel_requested=true,state=$2,completed_at=CASE WHEN $2 IN ('cancelled','cancelled-after-effect') THEN transaction_timestamp() ELSE completed_at END WHERE run_id=$1",self.namespace),&[&run,&next]).await.map_err(unavailable)?;
+                cancelled=Some(outcome);
+                outcome.as_str()
+            };
+            tx.execute(&format!("UPDATE {}.runs SET cancel_requested=true,state=$2,completed_at=CASE WHEN $2 IN ('cancelled','cancelled-after-effect') THEN transaction_timestamp() ELSE completed_at END WHERE run_id=$1",self.namespace),&[&run,&next]).await.map_err(unavailable)?;
+            if cancelled.is_some() {
+                self.settle_unsent(&tx,run).await.map_err(unavailable)?;
+            }
+            if let Some(sealed)=snapshot.as_ref().filter(|_|cancelled.is_some()) {
+                self.deadline_handover(&tx,run,&step,sealed).await.map_err(unavailable)?;
             }
             self.end_waits(&tx,run,&step,false).await.map_err(unavailable)?;
             tx.commit().await.map_err(unavailable)?;
             drop(client);
-            // A pending step is cancelled by Dispatch below, which counts it.
+            // A pending step is cancelled by Dispatch below, which counts it
+            // and records its handover.
             if let Some(outcome)=cancelled { self.metrics.record_run_finished(outcome); }
             if state=="pending" && !row.get::<_,bool>(4) { let _outcome=self.dispatcher()?.cancel(&JobKey::new(run,step).map_err(unavailable)?).await.map_err(unavailable)?; }
             self.status(run).await
@@ -964,19 +1101,36 @@ impl Store {
             let sealed:Option<Value>=row.get(2);
             let command:FrozenCommand=self.open_value(run,"command",&step,sealed.as_ref().ok_or_else(||refused("reconcile-refused","the run has no prepared product command"))?)?;
             if command.request().operation.is_read(){return Err(refused("reconcile-refused","use same-command retry for a read operation"));}
-            if !command.request().operation.supports_read_receipt(){return Err(refused("reconciliation-unavailable","this operation has no authoritative original-result lookup; inspect its declared recovery capability or cancel the held run"));}
+            // A linked disposition separately pins a conditional service action.
+            // Older, general Action snapshots retain their original contract.
+            let reviewed=snapshot.as_ref().is_some_and(|s|s.receipt_only(command.request().operation));
+            if !reviewed && !command.request().operation.supports_read_receipt(){return Err(refused("reconciliation-unavailable","this operation has no authoritative original-result lookup; inspect its declared recovery capability or cancel the held run"));}
             let (Some(snapshot),Some(definition))=(snapshot,definition) else{return Err(refused("payload-erased","only the spent-key tombstone is retained"));};
             let Some(Step::Call{call,next,..})=definition.workflow.steps.get(&step) else{return Err(refused("definition-invalid","pinned step is not a product call"));};
             if !command.matches_call(&definition,call){return Err(refused("reconcile-refused","the original command does not match its pinned operation; preserve the held run for investigation"));}
             let contract=definition.operation_contract(call)?;
-            let outputs:BTreeMap<String,Value>=self.open_value(run,"outputs","",&row.get::<_,Value>(5))?;
+            let StoredOutputs {outputs,review_ids,review_history}=self.open_value(run,"outputs","",&row.get::<_,Value>(5))?;
             tx.commit().await.map_err(unavailable)?;
             drop(client);
-            let observation=tokio::time::timeout(Duration::from_secs(10),adapters.reconcile(command.request(),outputs.get(&step))).await;
+            let observation=tokio::time::timeout(Duration::from_secs(10),async {
+                if reviewed {
+                    match command.preparation() {
+                        Some(bytes)=>adapters.reviewed_action_receipt(command.request(),bytes).await,
+                        None=>ReconciliationOutcome::Unresolved{code:"invalid-command".into()}
+                    }
+                } else {
+                    adapters.reconcile(command.request(),outputs.get(&step)).await
+                }
+            }).await;
             if let Ok(ReconciliationOutcome::Confirmed(value))=observation {
                 // Recovery settles the same pinned Operation as normal dispatch.
                 // Invalid evidence cannot clear uncertainty or release downstream work.
                 contract.check_output(&value).map_err(|_|refused("reconcile-refused","the original receipt does not match the pinned operation output; keep the run held and verify the owning product receipt"))?;
+                if let RunSnapshot::Continuation{authority,..}=&snapshot {
+                    if !outputs.get(&definition.workflow.start).is_some_and(|record|authority.matches_receipt(&definition.workflow,call,record,&value)) {
+                        return Err(refused("reconcile-refused","Check the receipt for the original reviewed record. The office handover stays open."));
+                    }
+                }
                 let mut client=self.client().await.map_err(unavailable)?;
                 let tx=client.transaction().await.map_err(unavailable)?;
                 self.authorize_run(&tx,run,actor).await?;
@@ -1008,8 +1162,8 @@ impl Store {
                 }
                 let input_row=tx.query_one(&format!("SELECT input FROM {}.runs WHERE run_id=$1",self.namespace),&[&run]).await.map_err(unavailable)?;
                 let input:Value=self.open_value(run,"input","",&input_row.get::<_,Value>(0))?;
-                let payload=Payload{snapshot,input,outputs,command:Some(command)};
-                let detail=Detail{next:Some(next.clone()),output:Some(value),outcome:None,failure_code:None,failure_path:None,routed_failure:false,service_deadline_routed:false,uncertain:false,recovery_hold:false,observation_pause_seconds:None,receipt_expired:false,completed_without_effect:false,draft_accepted:false,recheck_seconds:None,follow:None,hold_detail:None};
+                let payload=Payload{snapshot,input,outputs,review_ids,review_history,command:Some(command)};
+                let detail=Detail{next:Some(next.clone()),output:Some(value),outcome:None,failure_code:None,failure_path:None,routed_failure:false,service_deadline_routed:false,uncertain:false,recovery_hold:false,observation_pause_seconds:None,opening_interval:None,receipt_expired:false,completed_without_effect:false,draft_accepted:false,revision_read:None,recheck_seconds:None,follow:None,hold_detail:None};
                 let cancel = StepCancelIntent::for_step(
                     current.get(4),
                     current.get::<_, Option<String>>(6).as_deref(),
@@ -1029,10 +1183,19 @@ impl Store {
             self.inspect(run,binding).await
         }).await
     }
-    // Failed dead letters remain recoverable. Only a delivered current step
-    // identifies the settled workflow failure that has no command left to retry.
+    // Failed dead letters remain recoverable. A delivered current step or a
+    // recorded handover identifies the settled workflow failure that has no
+    // command left to retry.
+    fn settled_failure_predicate(&self) -> String {
+        format!("(EXISTS(SELECT 1 FROM {0}.jobs current_job WHERE current_job.run_id=r.run_id AND current_job.step=r.step AND current_job.state='delivered') OR EXISTS(SELECT 1 FROM {0}.run_work ended WHERE ended.run_id=r.run_id AND ended.visit=0))", self.namespace)
+    }
+
+    pub(super) fn settled_jobs_predicate(&self) -> String {
+        format!("(r.state IN ('finished','cancelled','cancelled-after-effect','expired') OR (r.state='failed' AND {1})) AND NOT EXISTS(SELECT 1 FROM {0}.jobs j WHERE j.run_id=r.run_id AND (j.uncertain OR j.state IN ('pending','leased','unknown')))", self.namespace, self.settled_failure_predicate())
+    }
+
     pub(super) fn terminal_retention_predicate(&self) -> String {
-        format!("(r.state IN ('finished','cancelled','cancelled-after-effect','expired') OR (r.state='failed' AND EXISTS(SELECT 1 FROM {0}.jobs current_job WHERE current_job.run_id=r.run_id AND current_job.step=r.step AND current_job.state='delivered'))) AND NOT EXISTS(SELECT 1 FROM {0}.jobs j WHERE j.run_id=r.run_id AND (j.uncertain OR j.state IN ('pending','leased','unknown')))", self.namespace)
+        format!("{} AND NOT EXISTS(SELECT 1 FROM {}.run_work w WHERE w.run_id=r.run_id AND w.state IN ('unknown','open'))", self.settled_jobs_predicate(), self.namespace)
     }
 
     // Boolean-equivalent negation of `terminal_retention_predicate` OR
@@ -1041,7 +1204,7 @@ impl Store {
     // keeping recoverable `failed` runs and runs with active/uncertain jobs in
     // scope.
     pub(super) fn live_runs_predicate(&self) -> String {
-        format!("r.restore_review_required OR r.state NOT IN ('finished','cancelled','cancelled-after-effect','expired','failed') OR (r.state='failed' AND NOT EXISTS(SELECT 1 FROM {0}.jobs current_job WHERE current_job.run_id=r.run_id AND current_job.step=r.step AND current_job.state='delivered')) OR EXISTS(SELECT 1 FROM {0}.jobs j WHERE j.run_id=r.run_id AND (j.uncertain OR j.state IN ('pending','leased','unknown')))", self.namespace)
+        format!("r.restore_review_required OR r.state NOT IN ('finished','cancelled','cancelled-after-effect','expired','failed') OR (r.state='failed' AND NOT {1}) OR EXISTS(SELECT 1 FROM {0}.jobs j WHERE j.run_id=r.run_id AND (j.uncertain OR j.state IN ('pending','leased','unknown'))) OR EXISTS(SELECT 1 FROM {0}.run_work w WHERE w.run_id=r.run_id AND w.state IN ('unknown','open'))", self.namespace, self.settled_failure_predicate())
     }
 
     /// Serialize service startup checks with activation and admission, then
@@ -1153,7 +1316,7 @@ impl Store {
         runtime: &crate::runtime::RuntimeConfig,
     ) -> Result<()> {
         self.lock_admissions(tx).await?;
-        let _ = self.scan_live_definitions(tx, Some(runtime), false).await?;
+        self.scan_live_definitions(tx, Some(runtime), false).await?;
         Ok(())
     }
 
@@ -1318,6 +1481,14 @@ impl Store {
                     }
                 };
                 let Some(runtime) = runtime else { continue };
+                if let Some((_, entry)) = runtime.deployment.as_ref().and_then(|deployment| {
+                    deployment
+                        .workflows
+                        .iter()
+                        .find(|(id, _)| id.as_str() == definition.workflow.id)
+                }) {
+                    crate::deployment::check_work_access(&definition, entry)?;
+                }
                 let advice = "a live run requires its original connections; restore those bindings before normal serving or apply, or start --recovery-only to investigate without admissions or dispatch";
                 let expected = expected_by_definition
                     .entry((
@@ -1350,7 +1521,10 @@ impl Store {
         let mut client = self.client().await.map_err(unavailable)?;
         let tx = client.transaction().await.map_err(unavailable)?;
         self.verify_transaction(&tx).await.map_err(unavailable)?;
-        let Some(row) = tx.query_opt(&format!("SELECT r.step FROM {}.runs r WHERE r.run_id=$1 AND r.payload_erased_at IS NULL AND r.failure_code IS DISTINCT FROM '{DEFINITION_REFUSED}' AND NOT ({}) FOR UPDATE OF r",self.namespace,self.terminal_retention_predicate()),&[&run]).await.map_err(unavailable)? else {
+        // A closed run may retain a handover or unknown reminder. Doctor
+        // reports it and recovery rechecks its definition. It has no pending
+        // dispatch to hold, so preserve its original terminal status and code.
+        let Some(row) = tx.query_opt(&format!("SELECT r.step FROM {}.runs r WHERE r.run_id=$1 AND r.payload_erased_at IS NULL AND r.failure_code IS DISTINCT FROM '{DEFINITION_REFUSED}' AND r.state NOT IN ('finished','expired','cancelled','cancelled-after-effect') AND NOT ({}) FOR UPDATE OF r",self.namespace,self.terminal_retention_predicate()),&[&run]).await.map_err(unavailable)? else {
             return Ok(());
         };
         let step: String = row.get(0);
@@ -1428,6 +1602,7 @@ impl Store {
             self.namespace), &[]).await.map_err(unavailable)?;
         let (held_run_count, held_runs) =
             self.definition_refused_runs(&tx, HELD_RUNS_LISTED).await?;
+        let revisions = self.revisions(&tx).await?;
         let restore_review_required = tx
             .query_one(
                 &format!(
@@ -1441,6 +1616,7 @@ impl Store {
             .get(0);
         tx.commit().await.map_err(unavailable)?;
         Ok(DoctorStatus {
+            revisions,
             database_id: row.get(0),
             schema_version: row.get(1),
             restore_hold: row.get(2),
@@ -1671,9 +1847,9 @@ impl Store {
                 if current.get::<_, String>(0) != step {
                     return Err(invalid());
                 }
-                let snapshot: Option<Value> = current.get(1);
+                let sealed_snapshot = current.get::<_, Option<Value>>(1).ok_or_else(invalid)?;
                 let snapshot: RunSnapshot = self
-                    .open_value(run, "snapshot", "", snapshot.as_ref().ok_or_else(invalid)?)
+                    .open_value(run, "snapshot", "", &sealed_snapshot)
                     .map_err(|_| invalid())?;
                 let definition = self.definition(&snapshot).map_err(|_| invalid())?;
                 let sealed: Option<Value> = row.get(5);
@@ -1744,6 +1920,11 @@ impl Store {
                     RunOutcome::Failed
                 };
                 tx.execute(&format!("UPDATE {}.runs SET state=$2,failure_code=$3,failure_path=NULL,completed_at=clock_timestamp() WHERE run_id=$1",self.namespace),&[&run,&state.as_str(),&failure_code]).await.map_err(unavailable)?;
+                if state == RunOutcome::Cancelled {
+                    self.deadline_handover(tx, run, &step, &sealed_snapshot)
+                        .await
+                        .map_err(unavailable)?;
+                }
                 self.end_waits(tx, run, &step, false)
                     .await
                     .map_err(unavailable)?;
@@ -1982,6 +2163,7 @@ impl Store {
             )
             .await
             .map_err(unavailable)?;
+            tx.execute(&format!("DELETE FROM {}.run_work WHERE run_id=ANY($1::uuid[])",self.namespace),&[&eligible]).await.map_err(unavailable)?;
             tx.commit().await.map_err(unavailable)?;
             Ok(erased)
         })

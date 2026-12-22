@@ -1,0 +1,52 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/coordinator/project/project.v1.schema.json
+apiVersion: id.registrystack.org/formats/coordinator/project/v1
+kind: CoordinatorProject
+project:
+  id: household-membership
+  version: "1"
+  label: Check household membership
+operations:
+  check-membership:
+    uses: evidence.request-and-verify/v1
+    connection: membership-authority
+    evidence:
+      requirement: urn:example:household-membership:v1
+      purpose: confirm-membership
+      evidenceType: urn:example:membership-assertion
+      configurationRevision: sha256:1111111111111111111111111111111111111111111111111111111111111111
+      maximumObservationAgeSeconds: 60
+      concept: urn:example:is-member
+      subjects:
+        - {role: household, profile: scoped-household, field: household-id}
+        - {role: candidate, profile: scoped-person, field: person-id}
+workflow:
+  input:
+    type: object
+    additionalProperties: false
+    required: [application, revision]
+    properties:
+      application: {type: string, minLength: 1, maxLength: 64}
+      revision: {type: string, minLength: 1, maxLength: 64}
+  deadlineSeconds: 3600
+  procedure: procedure.bpmn
+  processId: Membership
+  bindings:
+    check:
+      type: call
+      operation: check-membership
+      input:
+        type: fields
+        fields:
+          application: {type: input, path: /application}
+          revision: {type: input, path: /revision}
+    membership:
+      type: choose
+      choose:
+        type: compare
+        all:
+          - {value: {type: step, step: check, path: /finding}, equals: true}
+    member: {type: finish, outcome: member}
+    nonmember: {type: finish, outcome: nonmember}
+  outcomes:
+    member: {type: "null"}
+    nonmember: {type: "null"}

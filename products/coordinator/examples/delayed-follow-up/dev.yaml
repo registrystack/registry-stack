@@ -9,4 +9,8 @@ people:
     subject: starter-reader
     client: starter-reader
     roles: [starter-reader]
+  operator:
+    subject: operator
+    client: operations-console
+    roles: [operations]
 journeyFile: dev-journeys.yaml

@@ -55,12 +55,14 @@ replies:
         resultId: 00000000-0000-4000-8000-000000000002
         status: approved
         outcome: approved
-        completedAt: '2026-10-14T00:01:00Z'
+        completedAt: '2026-10-28T00:00:01Z'
         availableUntil: '2026-11-14T00:00:00Z'
 waits:
   await-result:
     type: timeout
 expect:
+  workflowElapsedSeconds: 1209600
+  followUpAbsent: true
   path:
   - submit
   - await-result
@@ -88,5 +90,5 @@ expect:
       resultId: 00000000-0000-4000-8000-000000000002
       status: approved
       outcome: approved
-      completedAt: '2026-10-14T00:01:00Z'
+      completedAt: '2026-10-28T00:00:01Z'
       availableUntil: '2026-11-14T00:00:00Z'

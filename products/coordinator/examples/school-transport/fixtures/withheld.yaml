@@ -1,0 +1,33 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/coordinator/fixture/fixture.v1.schema.json
+apiVersion: id.registrystack.org/formats/coordinator/fixture/v1
+kind: CoordinatorFixture
+id: withheld
+admittedAt: "2026-10-14T00:00:00Z"
+input: {application: application-21}
+replies:
+  read-selection:
+    - type: success
+      value:
+        status: 200
+        body:
+          application: application-21
+          revision: "4"
+          state: selected
+          journey: {route: R9, stop: S2, planRevision: "7"}
+waits:
+  await-assessment:
+    type: observations
+    responses:
+      - {status: 200, body: {route: R9, stop: S2, planRevision: "7", state: withheld}}
+expect:
+  path:
+    - read-selection
+    - selection-state
+    - read-assessment
+    - await-assessment
+    - release-state
+    - withheld
+  state: completed
+  outcome: {type: named, value: withheld}
+  followUp: transport
+  workflowElapsedSeconds: 0

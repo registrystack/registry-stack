@@ -11,7 +11,7 @@ use std::{
 use chrono::{DateTime, Duration, Utc};
 use jsonschema::{Draft, JSONSchema, SchemaResolver, SchemaResolverError};
 use registry_platform_config::sha256_uri;
-use registry_platform_yaml::{Document, LocalId, Severity};
+use registry_platform_yaml::{Document, ExternalId, LocalId, Severity};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -23,9 +23,19 @@ use crate::{
         MAXIMUM_FUNCTION_STRING_BYTES,
     },
     operations::OperationIdentity,
-    protocol::Operation,
+    protocol::{CallRequest, Operation},
     CoordinatorError, Result,
 };
+
+/// A private source assertion matched against an earlier, accepted observation.
+/// This comparison does not add any field to the outgoing request.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ObservationCheck {
+    pub producer: String,
+    pub output_path: String,
+    pub response_path: String,
+}
 
 /// The compiled snapshot format, carried by its workflow.
 pub(crate) const API_VERSION: &str =
@@ -36,7 +46,7 @@ pub const DEFINITION_REFUSED: &str = "definition-refused";
 
 /// Operator advice for a run held because its retained definition does not
 /// restore.
-pub const HELD_RUN_ADVICE: &str = "This run's retained definition no longer restores, so nothing will run for it. Only a release that accepts that definition can end the run. See https://docs.registrystack.org/operate/coordinator/#apply-and-start.";
+pub const HELD_RUN_ADVICE: &str = "Coordinator cannot restore this run's pinned definition, so nothing will run for it. Preserve the original definition and bindings. Retry, reconciliation and cancellation stay blocked until the definition can be restored. See https://docs.registrystack.org/operate/coordinator/#apply-and-start.";
 
 /// Operator advice for a pinned package this version does not restore.
 const PACKAGE_REFUSED_ADVICE: &str = "The service does not start on this package. Correct the workflow project until coordinatorctl check accepts it, then package and apply it. See https://docs.registrystack.org/operate/coordinator/#apply-and-start.";
@@ -83,6 +93,26 @@ pub struct Workflow {
     pub service_deadline: Option<ServiceDeadline>,
     pub start: String,
     pub steps: BTreeMap<String, Step>,
+    /// A BPMN correction gateway and the source read it returns to.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub correction_routes: BTreeMap<String, String>,
+    /// A checked revision observation keyed by its durable BReg read.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub correction_windows: BTreeMap<String, CorrectionWindow>,
+    /// Immediate Actions and the reads whose exact revisions they must preserve.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub unchanged_records: BTreeMap<String, String>,
+    /// Casework waits whose boundary tests the decision's completedAt.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub completion_cutoffs: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub reminders: BTreeMap<String, Reminder>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub follow_up: BTreeMap<String, FollowUp>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deadline_follow_up: Option<FollowUp>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub observation_checks: BTreeMap<String, Vec<ObservationCheck>>,
     pub outcomes: BTreeMap<String, Value>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub calendar_triggers: BTreeMap<String, crate::calendar_trigger::CalendarTrigger>,
@@ -123,6 +153,98 @@ impl CallAs {
 pub struct ServiceDeadline {
     pub seconds: u32,
     pub next: String,
+}
+
+/// A single conditional submission attached to a Casework result wait.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Reminder {
+    pub after_seconds: u32,
+    pub call: Call,
+    pub input: Mapping,
+}
+
+/// The workflow's operator list retains this handover after the run closes.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FollowUp {
+    pub office: String,
+    pub work: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub late_decision: Option<LateDecision>,
+    #[serde(default, skip_serializing_if = "WorkResolution::requires_source")]
+    pub resolution: WorkResolution,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirmation: Option<Confirmation>,
+}
+
+/// How an operator asks the service that issued a receipt whether the work is
+/// done. The handover closes only when that service reports `state` for the
+/// exact receipt, with the time it happened in the `at` member.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct Confirmation {
+    /// The service function call whose accepted result is the receipt.
+    pub receipt: String,
+    /// The state that closes the work.
+    pub state: String,
+    /// The response member that carries the time the state was reached.
+    pub at: String,
+}
+
+impl Confirmation {
+    /// The members every answer carries, beside the declared time.
+    pub(crate) const MEMBERS: [&'static str; 5] =
+        ["receiptId", "recordId", "revision", "state", "observedAt"];
+    /// The members of the accepted result that identify the receipt. The last
+    /// two repeat the record and revision of the request.
+    pub(crate) const RECEIPT: [&'static str; 3] = ["receiptId", "recordId", "revision"];
+
+    fn well_formed(&self, flow: &Workflow) -> bool {
+        matches!(flow.steps.get(&self.receipt), Some(Step::Call { call, .. })
+                if call.operation == Operation::InvokeServiceFunction)
+            && LocalId::new(self.state.as_str()).is_ok()
+            && !self.at.is_empty()
+            && self.at.len() <= 64
+            && self.at.bytes().all(|byte| byte.is_ascii_alphanumeric())
+            && !Self::MEMBERS.contains(&self.at.as_str())
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LateDecision {
+    pub from: String,
+    pub policy: String,
+    pub limit_seconds: u32,
+    /// Member of data.domainData that holds the register's status code.
+    pub status_field: String,
+    /// The one code that proves the reviewed revision was submitted.
+    pub submitted_status: ExternalId,
+}
+
+impl LateDecision {
+    pub(crate) fn submitted(&self, record: &Value) -> bool {
+        record["data"]["domainData"][&self.status_field].as_str() == Some(&*self.submitted_status)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum WorkResolution {
+    /// Keep the work open. An operator reference cannot confirm a product decision.
+    #[default]
+    SourceConfirmationRequired,
+    /// An authorized operator may attest that the office completed administrative work.
+    RecordedReference,
+}
+
+impl WorkResolution {
+    fn requires_source(&self) -> bool {
+        *self == Self::SourceConfirmationRequired
+    }
 }
 
 /// How a step computes its value: a pure Transform over references, an
@@ -200,6 +322,8 @@ pub(crate) const MAXIMUM_PATH_CHARS: usize = 256;
 pub(crate) const MAXIMUM_FIELDS: usize = 64;
 /// The deepest a fields mapping nests, counting the outermost mapping as 1.
 pub(crate) const MAXIMUM_FIELDS_DEPTH: usize = 4;
+pub(crate) const MAXIMUM_STEPS: usize = 64;
+pub(crate) const MAXIMUM_CASES: usize = 32;
 
 /// An RFC 6901 pointer below the root: `~` only as `~0` or `~1`.
 pub(crate) fn valid_pointer(text: &str) -> bool {
@@ -429,6 +553,9 @@ pub struct ResolvedOperation {
     /// runtime connection must bind the same function.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub service_function: Option<String>,
+    /// Exact reviewed Evidence question, without personal bindings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evidence: Option<crate::evidence::Question>,
     /// Exact imported specialization, when the owning product exports one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub action: Option<crate::breg_action::ActionContract>,
@@ -586,10 +713,15 @@ struct Snapshot {
 }
 
 /// The authored label of `step` in a sealed workflow snapshot, or `None` when
-/// the step has none. It reads only the presentation metadata and never
+/// the step has none, and the office that a stopped run belongs to: the one of
+/// the run limit, or of `ending` for a run that continues that ending. It reads only the presentation metadata and never
 /// compiles the snapshot, so status stays readable for a run whose definition
 /// this version refuses.
-pub(crate) fn snapshot_step_label(snapshot: &str, step: &str) -> Result<Option<String>> {
+pub(crate) fn snapshot_summary(
+    snapshot: &str,
+    step: &str,
+    ending: Option<&str>,
+) -> Result<(Option<String>, Option<String>)> {
     #[derive(Deserialize)]
     struct Frozen {
         workflow: FrozenWorkflow,
@@ -598,21 +730,35 @@ pub(crate) fn snapshot_step_label(snapshot: &str, step: &str) -> Result<Option<S
     struct FrozenWorkflow {
         #[serde(default)]
         presentation: FrozenPresentation,
+        #[serde(default, rename = "deadlineFollowUp")]
+        deadline_follow_up: Option<FrozenWork>,
+        #[serde(default, rename = "followUp")]
+        follow_up: BTreeMap<String, FrozenWork>,
+    }
+    #[derive(Deserialize)]
+    struct FrozenWork {
+        office: String,
     }
     #[derive(Default, Deserialize)]
     struct FrozenPresentation {
         #[serde(default)]
         steps: BTreeMap<String, Value>,
     }
-    let frozen: Frozen = serde_json::from_str(snapshot).map_err(|_| fail("definition.snapshot"))?;
-    Ok(frozen
+    let mut frozen: Frozen =
+        serde_json::from_str(snapshot).map_err(|_| fail("definition.snapshot"))?;
+    let label = frozen
         .workflow
         .presentation
         .steps
         .get(step)
         .and_then(|metadata| metadata.get("label"))
         .and_then(Value::as_str)
-        .map(str::to_owned))
+        .map(str::to_owned);
+    let work = match ending {
+        Some(ending) => frozen.workflow.follow_up.remove(ending),
+        None => frozen.workflow.deadline_follow_up,
+    };
+    Ok((label, work.map(|work| work.office)))
 }
 
 /// The first operation a snapshot names that the catalog no longer registers,
@@ -641,6 +787,12 @@ fn operation_identities(workflow: &Workflow) -> Vec<OperationIdentity> {
             _ => None,
         })
         .collect();
+    identities.extend(
+        workflow
+            .reminders
+            .values()
+            .map(|r| r.call.operation.identity()),
+    );
     identities.sort_by(|a, b| a.id.cmp(&b.id));
     identities.dedup();
     identities
@@ -724,6 +876,39 @@ impl DefinitionCache {
     }
 }
 
+impl Workflow {
+    /// Whether stopping a run now would drop a review that the workflow hands
+    /// to an office: a cutoff wait, or one that a correction repeats, whose
+    /// request may have been accepted and has no result yet. `in_flight` is a
+    /// step whose effect is not yet known.
+    ///
+    /// A correction keeps the outputs of the previous visit until the next one
+    /// replaces them, so there the latest request of each question decides.
+    pub(crate) fn cancel_leaves_review_open(
+        &self,
+        in_flight: Option<&str>,
+        outputs: &BTreeMap<String, Value>,
+        identities: &ReviewIdentities,
+    ) -> bool {
+        self.deadline_follow_up.is_some()
+            && self.steps.iter().any(|(wait, step)| {
+                let Step::WaitFor { wait_for, .. } = step else {
+                    return false;
+                };
+                let repeats = self.asks_review(&wait_for.step) && self.repeats(wait);
+                if !repeats && !self.completion_cutoffs.contains(wait) {
+                    return false;
+                }
+                in_flight == Some(wait_for.step.as_str())
+                    || if self.correction_routes.is_empty() {
+                        outputs.contains_key(&wait_for.step) && !outputs.contains_key(wait)
+                    } else {
+                        identities.open_request(&wait_for.step).is_some()
+                    }
+            })
+    }
+}
+
 impl Definition {
     pub fn load(project: &Path) -> Result<Self> {
         Self::load_project(project).map(|(definition, _)| definition)
@@ -732,7 +917,22 @@ impl Definition {
     /// Load an authored project with the workflow document its findings are
     /// placed in.
     pub(crate) fn load_project(project: &Path) -> Result<(Self, Document)> {
-        let (definition, document) = Self::load_for_check(project)?;
+        Self::require_starter(Self::load_for_check(project)?)
+    }
+
+    pub(crate) fn for_candidate(
+        bytes: &[u8],
+        candidate: crate::authoring::CandidateInputs<'_>,
+    ) -> Result<(Self, Document)> {
+        let (workflow, document) = crate::authoring::parse_candidate(bytes, candidate)?;
+        let mut sources = BTreeMap::new();
+        if let Some(source) = candidate.transforms {
+            sources.insert(crate::authoring::CANDIDATE_SOURCE.into(), source.to_owned());
+        }
+        Self::require_starter(Self::check_authored(workflow, document, sources)?)
+    }
+
+    fn require_starter((definition, document): (Self, Document)) -> Result<(Self, Document)> {
         definition
             .require_party_step()
             .map_err(|error| crate::authoring::positioned(&document, error))?;
@@ -745,9 +945,25 @@ impl Definition {
         let project = project
             .canonicalize()
             .map_err(|_| fail("definition.read").at(project, ""))?;
+        let read = crate::project_read::ProjectRead::start(&project, false)?;
         let path = project.join("workflow.yaml");
-        let bytes = read_bytes(&path, MAX_DOCUMENT_BYTES)?;
-        let (mut workflow, mut document) = crate::authoring::parse_project(&path, &bytes)?;
+        let bytes = read_bytes(&path, MAX_DOCUMENT_BYTES).map_err(|error| {
+            // A draft-only installation has no executable source. Identify it
+            // without reading through the working copy or falling back to it.
+            let draft = project.join("draft");
+            if path.symlink_metadata().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+                && draft.symlink_metadata().is_ok_and(|m| m.is_dir())
+                && draft.join("workflow.yaml").symlink_metadata().is_ok_and(|m| m.is_file())
+                && (draft.join("procedure.bpmn").symlink_metadata().is_ok_and(|m| m.is_file())
+                    || project.join("dependencies.yaml").symlink_metadata().is_ok_and(|m| m.is_file()))
+            {
+                CoordinatorError::new("procedure.draft", "This installation has a draft but no checked workflow.")
+                    .at(&path, "").suggest("Reopen the installation to continue editing. Only a checked workflow can be packaged.")
+            } else {
+                error
+            }
+        })?;
+        let (workflow, document) = crate::authoring::parse_project(&path, &bytes)?;
         let mut sources = BTreeMap::new();
         for (name, function) in &workflow.functions {
             if !sources.contains_key(&function.source) {
@@ -768,6 +984,17 @@ impl Definition {
                 sources.insert(function.source.clone(), source);
             }
         }
+        if document.root().pointer("/authoring").is_some() {
+            read.finish()?;
+        }
+        Self::check_authored(workflow, document, sources)
+    }
+
+    fn check_authored(
+        mut workflow: Workflow,
+        mut document: Document,
+        sources: BTreeMap<String, String>,
+    ) -> Result<(Self, Document)> {
         seal_revisions(&mut workflow, &sources)?;
         let definition = Self::restore_checked(Snapshot {
             operation_identities: operation_identities(&workflow),
@@ -782,6 +1009,9 @@ impl Definition {
         // snapshot is not, so an admitted run never fails on a stricter check.
         let mut findings = check_mappings(&definition.workflow);
         findings.extend(crate::event_trigger::mapping_findings(&definition.workflow));
+        findings.extend(crate::mapping_check::check_confirmations(
+            &definition.workflow,
+        ));
         if !findings.is_empty() {
             return Err(crate::authoring::placed(&document, findings));
         }
@@ -789,6 +1019,7 @@ impl Definition {
             document.push_warning(warning);
         }
         acting_for_warnings(&definition.workflow, &mut document);
+        unowned_stop_warning(&definition.workflow, &mut document);
         Ok((definition, document))
     }
 
@@ -896,16 +1127,15 @@ impl Definition {
         {
             return Err(vec![fail("definition.abi")]);
         }
-        let mut findings = workflow_findings(&frozen.workflow);
+        let functions = Transforms::compile(&frozen.sources, &frozen.workflow.functions);
+        let mut findings = workflow_findings(&frozen.workflow, functions.as_ref().ok());
         let mut resealed = frozen.workflow.clone();
         match seal_revisions(&mut resealed, &frozen.sources) {
             Ok(()) if resealed != frozen.workflow => findings.push(fail("definition.abi")),
             Err(error) => findings.push(error),
             _ => {}
         }
-        let functions = Transforms::compile(&frozen.sources, &frozen.workflow.functions)
-            .map_err(|refused| findings.extend(refused))
-            .ok();
+        let functions = functions.map_err(|refused| findings.extend(refused)).ok();
         let input_schema = compile_schema(&frozen.workflow.input)
             .map_err(|error| findings.push(error.at("workflow.yaml", "input")))
             .ok();
@@ -1163,6 +1393,23 @@ impl Definition {
             "limits":crate::functions::limits(),"valueLimits":crate::functions::value_limits(),"interpreterAbi":self.frozen.interpreter_abi,"schemaAbi":self.frozen.schema_abi,"adapterAbi":self.frozen.adapter_abi,
 
             "recovery":"A run restores this exact snapshot. retry-same preserves a frozen command and cannot adopt edited mappings or repeat an uncertain hold-after-dispatch evaluation."});
+        report["procedureProfile"] =
+            serde_json::json!("https://id.registrystack.org/formats/coordinator/procedure/v1");
+        if !self.workflow.correction_routes.is_empty() {
+            report["correctionRoutes"] = serde_json::json!(self.workflow.correction_routes);
+            report["maximumReviewsPerStep"] = serde_json::json!(MAXIMUM_REVIEWS_PER_STEP);
+        }
+        self.workflow.describe_continuity(&mut report);
+        // A stored reminder can contain a destination and message. Neither
+        // belongs in a design-time explanation of its timing and authority.
+        if let Some(reminders) = report.get_mut("reminders").and_then(Value::as_object_mut) {
+            for notice in reminders.values_mut().filter_map(Value::as_object_mut) {
+                notice.remove("input");
+            }
+        }
+        if !self.workflow.completion_cutoffs.is_empty() {
+            report["completionCutoffs"] = serde_json::json!(self.workflow.completion_cutoffs);
+        }
         if let Some(source) = &self.workflow.acting_for {
             report["actingFor"] = serde_json::json!(source);
         }
@@ -1293,6 +1540,32 @@ impl Definition {
     ) -> Result<Value> {
         self.check_integrity()?;
         self.map_value(mapping, input, &BTreeMap::new(), field, false)
+    }
+
+    pub(crate) fn evaluate_reminder(
+        &self,
+        wait: &str,
+        input: &Value,
+        outputs: &BTreeMap<String, Value>,
+        synthetic: bool,
+    ) -> Result<Value> {
+        self.check_integrity()?;
+        let reminder = self
+            .workflow
+            .reminders
+            .get(wait)
+            .ok_or_else(|| fail("mapping.unknown"))?;
+        let value = self.map_value(
+            &reminder.input,
+            input,
+            outputs,
+            &format!("steps.{wait}.reminder.input"),
+            synthetic,
+        )?;
+        self.operation_contract(&reminder.call)?
+            .check_input(&value)
+            .map_err(|_| fail("mapping.call-shape"))?;
+        Ok(value)
     }
 
     fn map_value(
@@ -1470,7 +1743,882 @@ impl Definition {
     }
 }
 
+/// The register's own codes for the state of a revision, compared exactly.
+/// Any other value proves no submission.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct RevisionStatuses {
+    /// Code of a submitted revision.
+    pub submitted: ExternalId,
+    /// Code of a revision still being prepared, if the register has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft: Option<ExternalId>,
+    /// Code of a withdrawn revision, if the register has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub withdrawn: Option<ExternalId>,
+}
+
+fn conventional(code: &str) -> ExternalId {
+    ExternalId::new(code).expect("a fixed code is valid")
+}
+
+pub(crate) fn conventional_submitted() -> ExternalId {
+    conventional("submitted")
+}
+
+/// The conventional codes, for a binding that names none.
+impl Default for RevisionStatuses {
+    fn default() -> Self {
+        Self {
+            submitted: conventional_submitted(),
+            draft: Some(conventional("draft")),
+            withdrawn: Some(conventional("withdrawn")),
+        }
+    }
+}
+
+impl RevisionStatuses {
+    pub(crate) fn distinct(&self) -> bool {
+        let submitted = Some(&self.submitted);
+        self.draft.as_ref() != submitted
+            && self.withdrawn.as_ref() != submitted
+            && (self.draft.is_none() || self.draft != self.withdrawn)
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CorrectionWindow {
+    pub step: String,
+    pub request: String,
+    pub status_field: String,
+    pub submitted_at_field: String,
+    pub statuses: RevisionStatuses,
+    pub timeout_seconds: u32,
+    pub expired: String,
+}
+
+pub(crate) enum RevisionObservation {
+    Submitted,
+    Pending,
+    Expired,
+}
+
+impl CorrectionWindow {
+    fn submitted_at(&self, record: &Value) -> Result<DateTime<Utc>> {
+        parse_timestamp(&record["data"]["domainData"][&self.submitted_at_field])
+    }
+
+    /// Why a revision newer than `previous` answers nothing: this binding
+    /// cannot read its status or time, or it was submitted before the request.
+    /// The code carries no register value.
+    pub(crate) fn finding(
+        &self,
+        previous: &Value,
+        record: &Value,
+        requested: DateTime<Utc>,
+    ) -> Option<&'static str> {
+        const UNRECOGNIZED: Option<&str> = Some("revision-unrecognized");
+        let data = &record["data"];
+        if previous["version"] == data["revisionId"] {
+            return None;
+        }
+        match data["domainData"][&self.status_field].as_str() {
+            None => UNRECOGNIZED,
+            Some(status) if status == &*self.statuses.submitted => {
+                match self.submitted_at(record) {
+                    Err(_) => UNRECOGNIZED,
+                    Ok(at) => (at < requested).then_some("revision-before-request"),
+                }
+            }
+            status => {
+                let known = [&self.statuses.draft, &self.statuses.withdrawn];
+                if known.iter().any(|code| code.as_deref() == status) {
+                    None
+                } else {
+                    UNRECOGNIZED
+                }
+            }
+        }
+    }
+
+    /// Only the register can establish that a newer revision was submitted in
+    /// answer to the request and on time. A revision that proves less, such as
+    /// one submitted before the request, leaves the correction outstanding: it
+    /// opens no review and does not delay the overdue route.
+    pub(crate) fn observe(
+        &self,
+        previous: &Value,
+        record: &Value,
+        requested: DateTime<Utc>,
+        cutoff: DateTime<Utc>,
+        read_started: DateTime<Utc>,
+        read_finished: DateTime<Utc>,
+    ) -> RevisionObservation {
+        let data = &record["data"];
+        if previous["version"] != data["revisionId"]
+            && data["domainData"][&self.status_field] == *self.statuses.submitted
+            && self
+                .submitted_at(record)
+                .is_ok_and(|at| requested <= at && at <= cutoff.min(read_finished))
+        {
+            return RevisionObservation::Submitted;
+        }
+        // An earlier read may return after cutoff with a snapshot that
+        // predates a timely submission. Only a final read can prove expiry.
+        if read_started >= cutoff {
+            RevisionObservation::Expired
+        } else {
+            RevisionObservation::Pending
+        }
+    }
+}
+
+/// A question that is refused before it is sent.
+pub(crate) struct QuestionRefusal {
+    /// The failure code of the run.
+    pub(crate) code: &'static str,
+    pub(crate) message: &'static str,
+    pub(crate) repair: &'static str,
+}
+
+const RECORD_MISMATCH: QuestionRefusal = QuestionRefusal {
+    code: "review-record-mismatch",
+    message: "A question that a correction repeats must be about the corrected record. Casework keeps one request for each subject version and policy, so a question about anything else would return the earlier request.",
+    repair: "Map subject.id and subject.version from the fresh BReg read, or place the question after the decision.",
+};
+
+const ALREADY_REQUESTED: QuestionRefusal = QuestionRefusal {
+    code: "review-already-requested",
+    message: "An earlier step already asked under this policy about this subject version. Casework would return that request and its answer.",
+    repair: "Use another review policy for this question, or ask about a newer version.",
+};
+
+/// The review identities of a single run whose workflow has a correction. A
+/// new visit replaces the available step outputs, never these.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+pub(crate) struct ReviewIdentities {
+    /// Every request and result each step used. None becomes available again.
+    #[serde(rename = "$reviewIds", skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) used: BTreeMap<String, BTreeSet<uuid::Uuid>>,
+    /// The latest request of each question, whichever visit asked it.
+    #[serde(rename = "$latestReviews", skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) latest: BTreeMap<String, LatestRequest>,
+}
+
+/// Casework closes an earlier request when a newer version is asked about, so
+/// only the latest request of a question can still be open.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct LatestRequest {
+    pub(crate) request_id: uuid::Uuid,
+    pub(crate) answered: bool,
+}
+
+impl ReviewIdentities {
+    /// The request of this question that has no result yet.
+    pub(crate) fn open_request(&self, step: &str) -> Option<uuid::Uuid> {
+        self.latest
+            .get(step)
+            .filter(|request| !request.answered)
+            .map(|request| request.request_id)
+    }
+}
+
+pub(crate) const MAXIMUM_REVIEWS_PER_STEP: usize = crate::functions::MAXIMUM_VALUE_ARRAY_ITEMS;
+
+/// How a review for approval can end.
+const DECISION_STATUSES: [&str; 5] = [
+    "approved",
+    "rejected",
+    "changes-requested",
+    "cancelled",
+    "superseded",
+];
+
+/// BReg exports closed objects for Action conditions and receipts.
+fn sole_required_property(schema: &Value) -> Option<&str> {
+    let [key] = schema["required"].as_array()?.as_slice() else {
+        return None;
+    };
+    let key = key.as_str()?;
+    let properties = schema["properties"].as_object()?;
+    (schema["additionalProperties"] == false
+        && properties.len() == 1
+        && properties.contains_key(key))
+    .then_some(key)
+}
+
+// BReg revisions are canonical positive 64-bit decimal strings.
+fn record_revision(value: &Value) -> Option<i64> {
+    let text = value.as_str()?;
+    text.parse::<i64>()
+        .ok()
+        .filter(|number| *number > 0 && number.to_string() == text)
+}
+
 impl Workflow {
+    fn edges(&self, name: &str) -> Vec<(&'static str, &str)> {
+        let mut edges = self.steps[name].edges();
+        // The revision wait opens at the gateway. Its expiry leaves with
+        // everything the last visit recorded, before a new read replaces it.
+        if let Some(window) = self
+            .correction_routes
+            .get(name)
+            .and_then(|read| self.correction_windows.get(read))
+        {
+            edges.push(("expired", &window.expired));
+        }
+        edges
+    }
+
+    /// The edges of a step without the marked return of a correction.
+    fn forward_edges<'a>(&'a self, name: &'a str) -> impl Iterator<Item = (&'static str, &'a str)> {
+        self.edges(name).into_iter().filter(move |(_, next)| {
+            self.correction_routes.get(name).map(String::as_str) != Some(*next)
+        })
+    }
+
+    fn forward_targets<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a str> {
+        self.forward_edges(name).map(|(_, target)| target)
+    }
+
+    // A function may stand between the recorded status and the route only when it
+    // reads nothing else and returns each status it admits unchanged. The list is
+    // closed, so trying every member proves that for any result it can receive.
+    pub(crate) fn routes_by_status(
+        &self,
+        wait: &str,
+        gateway: &str,
+        compiled: &Transforms,
+    ) -> bool {
+        let Step::Choose {
+            choose: Mapping::Function { function, inputs },
+            cases,
+        } = &self.steps[gateway]
+        else {
+            return false;
+        };
+        let mut inputs = inputs.iter();
+        let (Some((name, Reference::Step { step, path })), None) = (inputs.next(), inputs.next())
+        else {
+            return false;
+        };
+        if step != wait
+            || path.as_deref() != Some("/status")
+            || !self.completion_cutoffs.contains(wait)
+        {
+            return false;
+        }
+        let Some(definition) = self.functions.get(function) else {
+            return false;
+        };
+        let Some(statuses) = definition
+            .inputs
+            .get(name)
+            .and_then(|s| s["enum"].as_array())
+        else {
+            return false;
+        };
+        if !cases.contains_key("approved")
+            || cases.len() != statuses.len()
+            || !cases.keys().all(|case| {
+                DECISION_STATUSES.contains(&case.as_str())
+                    && statuses.iter().any(|status| status == case)
+            })
+        {
+            return false;
+        }
+        statuses.iter().all(|status| {
+            compiled
+                .evaluate(function, &serde_json::json!({ name: status }), false)
+                .is_ok_and(|route| &route == status)
+        })
+    }
+
+    /// The steps between a correction's fresh read and its gateway, both
+    /// included. A correction runs each of them again.
+    fn correction_steps<'a>(&'a self, gateway: &'a str, read: &'a str) -> BTreeSet<&'a str> {
+        let mut sources = BTreeMap::<&str, Vec<&str>>::new();
+        let mut seen = BTreeSet::from([read]);
+        let mut frontier = vec![read];
+        while let Some(name) = frontier.pop() {
+            if name == gateway || !self.steps.contains_key(name) {
+                continue;
+            }
+            for next in self.forward_targets(name) {
+                sources.entry(next).or_default().push(name);
+                if seen.insert(next) {
+                    frontier.push(next);
+                }
+            }
+        }
+        let mut steps = BTreeSet::from([gateway]);
+        frontier.push(gateway);
+        while let Some(name) = frontier.pop() {
+            for source in sources.get(name).into_iter().flatten() {
+                if steps.insert(source) {
+                    frontier.push(source);
+                }
+            }
+        }
+        steps
+    }
+
+    /// What this step does that may not run again for a corrected record. A
+    /// repeated question keeps its own request and result identities.
+    fn unrepeatable(&self, step: &Step, steps: &BTreeSet<&str>) -> Option<&'static str> {
+        match step {
+            Step::Call { call, .. } => (!matches!(
+                call.operation,
+                Operation::ReadRecord
+                    | Operation::ReadRecordV2
+                    | Operation::LookupRecord
+                    | Operation::ReadInForce
+                    | Operation::ExternalGet
+                    | Operation::SubmitReviewRequest
+            ))
+            .then_some(call.operation.as_str()),
+            // A wait repeats with its call, which is checked by itself.
+            Step::WaitFor { wait_for, .. } => {
+                (!steps.contains(wait_for.step.as_str())).then_some("a wait for earlier work")
+            }
+            Step::Choose { .. } => None,
+            Step::WaitUntil { .. } => Some("a timer"),
+            Step::Finish { .. } => Some("an ending"),
+        }
+    }
+
+    /// A correction has a single entry at the authorized source read. Every
+    /// step from there to the gateway runs again, so an earlier review,
+    /// record or check cannot stand in for the current one. Nothing on this
+    /// route may change a record, send a message or start other work.
+    fn correction_finding(
+        &self,
+        gateway: &str,
+        read: &str,
+        incoming: &Incoming<'_>,
+        functions: Option<&Transforms>,
+    ) -> Option<CoordinatorError> {
+        let refused = || {
+            authored(
+                "definition.correction",
+                &format!("steps.{gateway}.cases"),
+                "A correction must return from the current review's changes-requested result to a fresh BReg record read.",
+                "Connect the review of that record directly to its result wait and the status gateway. Return only on changes-requested. For a revision wait, name that request, keep its timer below the run limit and send expiry to a step outside the correction.",
+            )
+        };
+        let Some([_, submit, wait, _]) = self.correction(gateway, read) else {
+            return Some(refused());
+        };
+        let steps = self.correction_steps(gateway, read);
+        for name in &steps {
+            let step = &self.steps[*name];
+            if let Some(kind) = self.unrepeatable(step, &steps) {
+                return Some(authored(
+                    "definition.correction",
+                    &format!("steps.{name}"),
+                    &format!("A correction would run step {name} again, and {kind} may not repeat."),
+                    &format!("Place {name} after the decision. Before it, use only record reads and lookups, report checks and questions."),
+                ));
+            }
+            if self.asks_about_a_fixed_version(name, &steps) {
+                return Some(authored(
+                    "definition.correction",
+                    &format!("steps.{name}.input"),
+                    &format!("A correction would ask {name} again about the same subject version. Casework would return the earlier request."),
+                    &format!("Map subject.id and subject.version from {read}, or place {name} after the decision."),
+                ));
+            }
+            // A cancellation withdraws work. It must not re-enter the checks.
+            let cancels_into = matches!(step, Step::WaitFor { on_cancel: Some(target), .. }
+                if steps.contains(target.as_str()));
+            let entered = *name != read
+                && (self.start == **name
+                    || self
+                        .service_deadline
+                        .as_ref()
+                        .is_some_and(|deadline| deadline.next == **name)
+                    || incoming[name].iter().any(|(source, member)| {
+                        !steps.contains(source) || (*source == read && *member != "next")
+                    }));
+            if entered || cancels_into {
+                return Some(authored(
+                    "definition.correction",
+                    &format!("steps.{name}"),
+                    &format!("A route reaches step {name} without the fresh read {read}."),
+                    &format!("Enter the steps that a correction repeats only through {read}."),
+                ));
+            }
+        }
+        let nested = self.correction_routes.iter().any(|(other, target)| {
+            other != gateway && (steps.contains(other.as_str()) || steps.contains(target.as_str()))
+        });
+        (nested
+            || !steps.contains(submit)
+            || !self.review_is_current(&[read, submit, wait, gateway], incoming, functions)
+            || self
+                .correction_windows
+                .get(read)
+                .is_some_and(|window| !self.window_valid(window, &[read, submit, wait], &steps)))
+        .then(refused)
+    }
+
+    fn window_valid(
+        &self,
+        window: &CorrectionWindow,
+        [read, submit, wait]: &[&str; 3],
+        steps: &BTreeSet<&str>,
+    ) -> bool {
+        window.request == *submit
+            && self.completion_cutoffs.contains(*wait)
+            && self.deadline_follow_up.is_some()
+            && valid_name(&window.step)
+            && !self.steps.contains_key(&window.step)
+            && (1..=MAXIMUM_WAIT_SECONDS).contains(&window.timeout_seconds)
+            && parse_duration(&self.deadline)
+                .is_ok_and(|limit| limit.num_seconds() > i64::from(window.timeout_seconds))
+            && !steps.contains(window.expired.as_str())
+            && match self.steps.get(&window.expired) {
+                Some(Step::Finish { .. }) => self.follow_up.contains_key(&window.expired),
+                Some(_) => true,
+                None => false,
+            }
+            && matches!(
+                self.steps.get(*read),
+                Some(Step::Call {
+                    on_failure: None,
+                    on_declared_refusal: None,
+                    ..
+                })
+            )
+    }
+
+    fn review_is_current(
+        &self,
+        [read, submit, wait, gateway]: &[&str; 4],
+        incoming: &Incoming<'_>,
+        functions: Option<&Transforms>,
+    ) -> bool {
+        let Some(Step::Call { call, .. }) = self.steps.get(*read) else {
+            return false;
+        };
+        if !matches!(
+            call.operation,
+            Operation::ReadRecord | Operation::ReadRecordV2
+        ) {
+            return false;
+        }
+        let Some(Step::Call {
+            call, next, input, ..
+        }) = self.steps.get(*submit)
+        else {
+            return false;
+        };
+        if call.operation != Operation::SubmitReviewRequest
+            || next != wait
+            || !input.references().iter().any(
+                |(_, reference)| matches!(reference, Reference::Step { step, .. } if step == read),
+            )
+            || incoming[*wait].as_slice() != [(*submit, "next")]
+            || incoming[*gateway].as_slice() != [(*wait, "next")]
+        {
+            return false;
+        }
+        let Some(Step::Choose { choose, cases }) = self.steps.get(*gateway) else {
+            return false;
+        };
+        let status = |reference: &Reference| matches!(reference, Reference::Step { step, path: Some(path) } if step == wait && path == "/status");
+        let label = match choose {
+            Mapping::Reference(reference) if status(reference) => "changes-requested",
+            Mapping::Function { .. }
+                if functions
+                    .is_some_and(|compiled| self.routes_by_status(wait, gateway, compiled)) =>
+            {
+                "changes-requested"
+            }
+            Mapping::Compare { compare } => {
+                let Some([condition]) = compare.all.as_deref().or(compare.any.as_deref()) else {
+                    return false;
+                };
+                if !status(&condition.value)
+                    || condition.equals.as_ref().and_then(Value::as_str)
+                        != Some("changes-requested")
+                {
+                    return false;
+                }
+                crate::compare::MATCHED
+            }
+            _ => return false,
+        };
+        cases.len() > 1
+            && cases.get(label).is_some_and(|target| target == read)
+            && cases.values().filter(|target| target == read).count() == 1
+    }
+
+    /// The read, review, wait and gateway of one correction route. The review
+    /// is the one whose result the gateway follows.
+    fn correction<'a>(&'a self, gateway: &'a str, read: &'a str) -> Option<[&'a str; 4]> {
+        self.steps.iter().find_map(|(wait, step)| match step {
+            Step::WaitFor { wait_for, next, .. }
+                if next == gateway && wait_for.name == "result" =>
+            {
+                Some([read, wait_for.step.as_str(), wait.as_str(), gateway])
+            }
+            _ => None,
+        })
+    }
+
+    /// The read, review, wait and gateway of each checked correction route.
+    pub(crate) fn corrections(&self) -> impl Iterator<Item = [&str; 4]> {
+        self.correction_routes
+            .iter()
+            .filter_map(|(gateway, read)| self.correction(gateway, read))
+    }
+    /// A reviewed write takes its sole target directly from a read on the
+    /// same service connection. The pinned Action contract names the input.
+    pub(crate) fn guarded_target(&self, step: &str, read: &str) -> Option<&str> {
+        let Step::Call { call, input, .. } = self.steps.get(step)? else {
+            return None;
+        };
+        let Step::Call { call: source, .. } = self.steps.get(read)? else {
+            return None;
+        };
+        if call.operation != Operation::InvokeBregAction
+            || !matches!(
+                source.operation,
+                Operation::ReadRecord | Operation::ReadRecordV2
+            )
+            || call.connection != source.connection
+            || call.call_as != CallAs::Service
+            || source.call_as != CallAs::Service
+        {
+            return None;
+        }
+        let operation = self.operations.get(&call.alias)?;
+        let target = sole_required_property(&operation.input["properties"]["preconditions"])?;
+        // A valid reply must identify a single result. Discovering an optional
+        // or ambiguous receipt after committing would strand a successful write.
+        if !operation.output["required"]
+            .as_array()?
+            .iter()
+            .any(|key| key == "results")
+        {
+            return None;
+        }
+        sole_required_property(&operation.output["properties"]["results"])?;
+        let field = format!(".fields.input.fields.{target}");
+        input
+            .references()
+            .iter()
+            .any(|(name, value)| {
+                *name == field
+                    && matches!(value, Reference::Step { step, path: Some(path) }
+                if step == read && path == "/data/recordId")
+            })
+            .then_some(target)
+    }
+
+    /// One guarded write must return the Action's receipt for the exact next
+    /// revision of that same record.
+    pub(crate) fn target_receipt_matches(
+        &self,
+        call: &Call,
+        record: &Value,
+        value: &Value,
+    ) -> bool {
+        let Some(results) = value["results"].as_object() else {
+            return false;
+        };
+        let Some(result) = results.values().next() else {
+            return false;
+        };
+        results.len() == 1
+            && record["data"]["recordId"]
+                .as_str()
+                .is_some_and(|id| !id.is_empty() && result["recordId"].as_str() == Some(id))
+            && record["meta"]["recordTypeId"]
+                .as_str()
+                .is_some_and(|record_type| {
+                    !record_type.is_empty() && result["recordType"].as_str() == Some(record_type)
+                })
+            && self
+                .operation(call)
+                .action
+                .as_ref()
+                .is_some_and(|contract| {
+                    value["action"].as_str() == Some(contract.action_id.as_str())
+                })
+            && record_revision(&record["data"]["revisionId"])
+                .and_then(|prior| prior.checked_add(1))
+                .is_some_and(|expected| result["revision"].as_i64() == Some(expected))
+    }
+
+    /// Check the read before replacing the stored record. A stale response
+    /// must leave recovery on the read, where a fresh answer can resolve it.
+    pub(crate) fn record_read_matches(
+        &self,
+        step: &str,
+        request: &CallRequest,
+        value: &Value,
+        outputs: &BTreeMap<String, Value>,
+    ) -> bool {
+        if !matches!(
+            request.operation,
+            Operation::ReadRecord | Operation::ReadRecordV2
+        ) {
+            return true;
+        }
+        if !request.matches_record(value) {
+            return false;
+        }
+        let Some([_, submit, ..]) = self.corrections().find(|route| route[0] == step) else {
+            return true;
+        };
+        let record = &value["data"];
+        let Some(current) = record_revision(&record["revisionId"]) else {
+            return false;
+        };
+        outputs.get(submit).is_none_or(|previous| {
+            previous["subject"]["id"] == record["recordId"]
+                && record_revision(&previous["subject"]["version"])
+                    .is_some_and(|prior| prior <= current)
+        })
+    }
+
+    /// Why a question may not be sent, decided before anything is prepared.
+    ///
+    /// Casework keeps one request for each policy and version of a subject. A
+    /// question that a correction repeats is therefore about the corrected
+    /// record. About anything else, the next visit would get the first request
+    /// back. The review must also name a revision after the one it last named.
+    /// No other step may ask under the same policy about the same version. It
+    /// would read the earlier answer, and nobody would be asked.
+    pub(crate) fn question_refusal(
+        &self,
+        step: &str,
+        request: &Value,
+        outputs: &BTreeMap<String, Value>,
+    ) -> Option<&'static QuestionRefusal> {
+        if !self.asks_review(step) || self.correction_routes.is_empty() {
+            return None;
+        }
+        let binding = |question: &Value| {
+            let subject = &question["subject"];
+            ["source", "type", "id", "version"]
+                .map(|field| subject[field].clone())
+                .into_iter()
+                .chain([question["policy"]["id"].clone()])
+                .collect::<Vec<_>>()
+        };
+        let requested = binding(request);
+        if outputs.iter().any(|(other, accepted)| {
+            other != step && self.asks_review(other) && binding(accepted) == requested
+        }) {
+            return Some(&ALREADY_REQUESTED);
+        }
+        let [read, submit, ..] = self.correction_of(step)?;
+        let record = &outputs.get(read).unwrap_or(&Value::Null)["data"];
+        let subject = &request["subject"];
+        let current = record_revision(&subject["version"]);
+        let matches = current.is_some()
+            && subject["id"].is_string()
+            && subject["id"] == record["recordId"]
+            && subject["version"] == record["revisionId"]
+            && (step != submit
+                || outputs.get(step).is_none_or(|previous| {
+                    ["source", "type", "id"]
+                        .iter()
+                        .all(|key| previous["subject"][*key] == subject[*key])
+                        && record_revision(&previous["subject"]["version"]) < current
+                }));
+        (!matches).then_some(&RECORD_MISMATCH)
+    }
+
+    /// Whether the mapping alone proves that a question names the same subject
+    /// version on every visit, against [`Self::question_refusal`].
+    fn asks_about_a_fixed_version(&self, step: &str, steps: &BTreeSet<&str>) -> bool {
+        let Some(Step::Call { input, .. }) = self.steps.get(step) else {
+            return false;
+        };
+        let references = input.references();
+        let version = ".fields.subject.fields.version";
+        let named = references.iter().any(|(path, _)| path == version);
+        self.asks_review(step)
+            && references
+                .iter()
+                .filter(|(path, _)| !named || path == version)
+                .all(|(_, reference)| {
+                    !matches!(reference, Reference::Step { step, .. } if steps.contains(step.as_str()))
+                })
+    }
+
+    /// A repeated review must concern a revision already submitted when
+    /// Casework made the decision. The observation may arrive much later.
+    pub(crate) fn review_follows_submission(
+        &self,
+        wait: &str,
+        result: &Value,
+        outputs: &BTreeMap<String, Value>,
+    ) -> bool {
+        let Some([read, ..]) = self.corrections().find(|[read, _, step, _]| {
+            *step == wait && self.correction_windows.contains_key(*read)
+        }) else {
+            return true;
+        };
+        // Only a correction has a required register submission timestamp.
+        if !outputs.contains_key(wait) {
+            return true;
+        }
+        let Some(record) = outputs.get(read) else {
+            return false;
+        };
+        matches!(
+            (
+                self.correction_windows[read].submitted_at(record),
+                parse_timestamp(&result["completedAt"]),
+            ),
+            (Ok(submitted), Ok(completed)) if submitted <= completed
+        )
+    }
+
+    /// Reserve room for both identities before allowing another submission.
+    /// A full history must never be pruned to make room for another effect.
+    pub(crate) fn review_capacity(&self, step: &str, identities: &ReviewIdentities) -> bool {
+        let room = |key: &str| {
+            identities
+                .used
+                .get(key)
+                .is_none_or(|ids| ids.len() < MAXIMUM_REVIEWS_PER_STEP)
+        };
+        !self.asks_review(step)
+            || (room(step)
+                && self.steps.iter().all(|(wait, other)| {
+                    !matches!(other, Step::WaitFor { wait_for, .. } if wait_for.step == step)
+                        || room(wait)
+                }))
+    }
+
+    fn asks_review(&self, step: &str) -> bool {
+        matches!(
+            self.steps.get(step),
+            Some(Step::Call { call, .. }) if call.operation == Operation::SubmitReviewRequest
+        )
+    }
+
+    /// The correction route that runs this step again, if one does.
+    fn correction_of(&self, step: &str) -> Option<[&str; 4]> {
+        self.corrections()
+            .find(|[read, _, _, gateway]| self.correction_steps(gateway, read).contains(step))
+    }
+
+    /// Whether a correction runs this step again for the corrected record.
+    pub(crate) fn repeats(&self, step: &str) -> bool {
+        self.correction_of(step).is_some()
+    }
+
+    /// Advancing from a correction's read starts a new visit. The read, review
+    /// and result keep their previous outputs, which prove that this record
+    /// is newer. No step may use any other earlier check for this record.
+    pub(crate) fn start_visit(
+        &self,
+        step: &str,
+        next: &str,
+        outputs: &mut BTreeMap<String, Value>,
+    ) {
+        let Some([read, submit, wait, gateway]) = self.corrections().find(|route| route[0] == step)
+        else {
+            return;
+        };
+        let steps = self.correction_steps(gateway, read);
+        if steps.contains(next) {
+            outputs.retain(|name, _| {
+                [read, submit, wait].contains(&name.as_str()) || !steps.contains(name.as_str())
+            });
+        }
+    }
+
+    /// The name that a step's command key is derived from. A step that runs
+    /// again names the corrected revision, independently of replies and
+    /// leases, so recovery repeats a command and a new visit never does.
+    pub(crate) fn command_name(&self, step: &str, outputs: &BTreeMap<String, Value>) -> String {
+        match self.correction_of(step) {
+            Some([read, _, wait, _]) if outputs.contains_key(wait) => {
+                let revision = outputs[read]["data"]["revisionId"]
+                    .as_str()
+                    .expect("checked canonical record revision");
+                format!("{step}/revision/{revision}")
+            }
+            _ => step.to_owned(),
+        }
+    }
+
+    pub(crate) fn review_acceptance_matches(
+        &self,
+        step: &str,
+        request: &Value,
+        accepted: &Value,
+        identities: &mut ReviewIdentities,
+    ) -> bool {
+        !self.asks_review(step)
+            || self.correction_routes.is_empty()
+            || (accepted["subject"] == request["subject"]
+                && self.record_review_identity(step, accepted, identities))
+    }
+
+    /// In a workflow with a correction, every question and result has an
+    /// identity that no step used before.
+    /// Compare parsed UUIDs so alternate spellings cannot bypass the check.
+    pub(crate) fn record_review_identity(
+        &self,
+        step: &str,
+        value: &Value,
+        identities: &mut ReviewIdentities,
+    ) -> bool {
+        let field = |step: &str| match self.steps.get(step) {
+            Some(Step::Call { .. }) if self.asks_review(step) => Some("requestId"),
+            Some(Step::WaitFor { wait_for, .. }) if self.asks_review(&wait_for.step) => {
+                Some("resultId")
+            }
+            _ => None,
+        };
+        let kind = field(step);
+        let Some(member) = kind.filter(|_| !self.correction_routes.is_empty()) else {
+            return true;
+        };
+        let Some(id) = value[member]
+            .as_str()
+            .and_then(|text| uuid::Uuid::parse_str(text).ok())
+        else {
+            return false;
+        };
+        let used = identities
+            .used
+            .iter()
+            .any(|(other, ids)| field(other) == kind && ids.contains(&id));
+        let ids = identities.used.entry(step.to_owned()).or_default();
+        if used || id.is_nil() || ids.len() >= MAXIMUM_REVIEWS_PER_STEP {
+            return false;
+        }
+        ids.insert(id);
+        match self.steps.get(step) {
+            Some(Step::WaitFor { wait_for, .. }) => {
+                if let Some(request) = identities.latest.get_mut(&wait_for.step) {
+                    request.answered = true;
+                }
+            }
+            _ => {
+                let request = LatestRequest {
+                    request_id: id,
+                    answered: false,
+                };
+                identities.latest.insert(step.to_owned(), request);
+            }
+        }
+        true
+    }
+
     pub(crate) fn party_targets(&self) -> impl Iterator<Item = &str> {
         self.steps.values().filter_map(|step| match step {
             Step::Call { call, .. } if call.call_as == CallAs::Party => {
@@ -1535,6 +2683,9 @@ fn seal_revisions(workflow: &mut Workflow, sources: &BTreeMap<String, String>) -
         }
         if let Some(function) = &operation.service_function {
             identity["serviceFunction"] = serde_json::json!(function);
+        }
+        if let Some(question) = &operation.evidence {
+            identity["evidence"] = serde_json::json!(question);
         }
         operation.revision = semantic_hash(&identity)?;
     }
@@ -1618,10 +2769,39 @@ pub(crate) fn semantic_schema(schema: &Value) -> Value {
     Value::Object(semantic)
 }
 
+impl Workflow {
+    fn describe_continuity(&self, target: &mut Value) {
+        if !self.unchanged_records.is_empty() {
+            target["unchangedRecords"] = serde_json::json!(self.unchanged_records);
+        }
+        if !self.correction_windows.is_empty() {
+            target["correctionWindows"] = serde_json::json!(self.correction_windows);
+        }
+        if !self.observation_checks.is_empty() {
+            target["observationChecks"] = serde_json::json!(self.observation_checks);
+        }
+        if !self.reminders.is_empty() {
+            target["reminders"] = serde_json::json!(self.reminders);
+        }
+        if !self.follow_up.is_empty() {
+            target["followUp"] = serde_json::json!(self.follow_up);
+        }
+        if let Some(work) = &self.deadline_follow_up {
+            target["deadlineFollowUp"] = serde_json::json!(work);
+        }
+    }
+}
+
 fn semantic_revision(snapshot: &Snapshot) -> Result<String> {
     let flow = &snapshot.workflow;
     let mut used_operations = BTreeSet::new();
     let mut used_functions = BTreeSet::new();
+    for reminder in flow.reminders.values() {
+        used_operations.insert(reminder.call.alias.as_str());
+        if let Mapping::Function { function, .. } = &reminder.input {
+            used_functions.insert(function.as_str());
+        }
+    }
     for step in flow.steps.values() {
         if let Step::Call { call, .. } = step {
             used_operations.insert(call.alias.as_str());
@@ -1662,6 +2842,13 @@ fn semantic_revision(snapshot: &Snapshot) -> Result<String> {
         "adapterAbi":snapshot.adapter_abi,"interpreterAbi":snapshot.interpreter_abi,"schemaAbi":snapshot.schema_abi,"valueLimits":crate::functions::value_limits()});
     if let Some(source) = &flow.acting_for {
         semantic["actingFor"] = serde_json::json!(source);
+    }
+    if !flow.correction_routes.is_empty() {
+        semantic["correctionRoutes"] = serde_json::json!(flow.correction_routes);
+    }
+    flow.describe_continuity(&mut semantic);
+    if !flow.completion_cutoffs.is_empty() {
+        semantic["completionCutoffs"] = serde_json::json!(flow.completion_cutoffs);
     }
     if !flow.event_triggers.is_empty() {
         semantic["eventTriggers"] =
@@ -1804,8 +2991,21 @@ pub(crate) fn offered(product: &str) -> String {
 /// Every independent refusal of a workflow's shape, names and graph. The
 /// graph is walked only once start and every transition name a declared
 /// step, since reachability and cycles mean nothing across a broken edge.
-fn workflow_findings(flow: &Workflow) -> Vec<CoordinatorError> {
+fn workflow_findings(flow: &Workflow, functions: Option<&Transforms>) -> Vec<CoordinatorError> {
     let mut findings = crate::event_trigger::workflow_findings(flow);
+    findings.extend(crate::evidence::workflow_findings(flow));
+    for name in &flow.completion_cutoffs {
+        if !matches!(flow.steps.get(name), Some(Step::WaitFor {wait_for,..})
+            if wait_for.name=="result" && matches!(flow.completion(wait_for),
+                Some(CompletionDefinition {kind: CompletionKind::CaseworkResult {}, ..})))
+        {
+            findings.push(authored(
+                "definition.cutoff", &format!("steps.{name}.completion"),
+                "Only a Casework review result supplies an authoritative decision time.",
+                "Apply the completedAt cutoff to a wait for the result of a Casework review request.",
+            ));
+        }
+    }
     if flow.calendar_triggers.len() > 1 {
         findings.push(authored(
             "definition.calendar-trigger",
@@ -1825,7 +3025,7 @@ fn workflow_findings(flow: &Workflow) -> Vec<CoordinatorError> {
         }
     }
     for (field, size, minimum, maximum) in [
-        ("steps", flow.steps.len(), 1, 64),
+        ("steps", flow.steps.len(), 1, MAXIMUM_STEPS),
         ("connections", flow.connections.len(), 0, 16),
         ("outcomes", flow.outcomes.len(), 1, 64),
         ("operations", flow.operations.len(), 0, 64),
@@ -1937,7 +3137,8 @@ fn workflow_findings(flow: &Workflow) -> Vec<CoordinatorError> {
                     interval_seconds,
                 } => {
                     operation.uses == Operation::ExternalGet
-                        && (1..=86_400).contains(interval_seconds)
+                        && (crate::operations::MINIMUM_OBSERVATION_INTERVAL_SECONDS..=86_400)
+                            .contains(interval_seconds)
                         && flow.functions.get(interpret).is_some_and(|function| {
                             function.inputs.len() == 2
                                 && function.inputs.get("command") == Some(&operation.input)
@@ -2000,6 +3201,69 @@ fn workflow_findings(flow: &Workflow) -> Vec<CoordinatorError> {
         }
     }
     let mut resolved_connections = BTreeMap::new();
+    for (target, work) in flow
+        .follow_up
+        .iter()
+        .map(|(name, work)| (Some(name), work))
+        .chain(flow.deadline_follow_up.iter().map(|work| (None, work)))
+    {
+        if let Some(policy) = &work.late_decision {
+            if target.and_then(|end| policy.plan(flow, end)).is_none() {
+                findings.push(authored("definition.follow-up-evidence", &target.map_or_else(|| "deadlineFollowUp".into(), |name| format!("steps.{name}.followUp.lateDecision")),
+                    "A late decision needs a direct review expiry and bounded approval and refusal paths for the same record.",
+                    "Use a single record read and review. Assess approval before a conditional action. Route refusal straight to its own action."));
+            }
+        }
+        if work.confirmation.as_ref().is_some_and(|confirmation| {
+            !confirmation.well_formed(flow)
+                || work.late_decision.is_some()
+                || work.resolution != WorkResolution::SourceConfirmationRequired
+        }) {
+            findings.push(authored("definition.follow-up-evidence", &target.map_or_else(|| "deadlineFollowUp.confirmation".into(), |name| format!("steps.{name}.followUp.confirmation")),
+                "Source confirmation must name a service function call, a closing state and the member that carries its time.",
+                "Name the call that returns the receipt as receipt. Keep the default resolution and omit lateDecision."));
+        }
+        // A person may always close the duty of a stopped case, so only an
+        // ending can wrongly promise that a reference confirms the source.
+        if target.is_some()
+            && work.resolution == WorkResolution::RecordedReference
+            && flow.steps.values().any(
+                |step| matches!(step, Step::Call { call, .. } if call.operation.writes_records()),
+            )
+        {
+            findings.push(authored("definition.follow-up-evidence", &format!("workLists.{}.resolution",work.office),
+                "This procedure can change a record. An operator reference cannot confirm the source outcome.",
+                "Remove recorded-reference and keep the handover open for source confirmation."));
+        }
+        if target.is_some_and(|name| !matches!(flow.steps.get(name), Some(Step::Finish { .. })))
+            || LocalId::new(work.office.as_str()).is_err()
+            || work.work.trim().is_empty()
+            || work.work.len() > 512
+            || work.work.chars().any(char::is_control)
+        {
+            findings.push(authored("definition.follow-up", &target.map_or_else(|| "deadlineFollowUp".into(), |name| format!("steps.{name}.followUp")),
+                "A handover must identify an office and its work at a finish or run deadline.",
+                "Name a local office and describe the outstanding work in up to 512 bytes on one line."));
+        }
+    }
+    for (wait, reminder) in &flow.reminders {
+        let call = &reminder.call;
+        if !flow.completion_cutoffs.contains(wait)
+            || !matches!(flow.steps.get(wait), Some(Step::WaitFor {timeout_seconds,..})
+                if reminder.after_seconds > 0 && reminder.after_seconds < *timeout_seconds)
+            || call.operation != Operation::SubmitMessage
+            || call.call_as != CallAs::Service
+            || !flow
+                .operations
+                .get(&call.alias)
+                .is_some_and(|op| op.connection == call.connection && op.uses == call.operation)
+        {
+            findings.push(authored("definition.reminder",&format!("steps.{wait}.reminder"),
+                "A reminder requires a service Messaging call strictly before a completedAt decision cutoff.",
+                "Use a positive offset shorter than the wait and a messaging.submit-message/v1 operation."));
+        }
+        resolved_connections.insert(call.connection.clone(), call.operation.product().to_owned());
+    }
     for (name, step) in &flow.steps {
         let Step::Call { call, .. } = step else {
             continue;
@@ -2035,7 +3299,7 @@ fn workflow_findings(flow: &Workflow) -> Vec<CoordinatorError> {
             findings.push(fail("definition.step"));
             continue;
         }
-        for (member, target) in step.edges() {
+        for (member, target) in flow.edges(name) {
             match incoming.get_mut(target) {
                 Some(sources) => sources.push((name, member)),
                 None => {
@@ -2174,7 +3438,9 @@ fn workflow_findings(flow: &Workflow) -> Vec<CoordinatorError> {
                 }
             }
             Step::Choose { cases, .. }
-                if cases.is_empty() || cases.len() > 32 || !cases.keys().all(|k| valid_name(k)) =>
+                if cases.is_empty()
+                    || cases.len() > MAXIMUM_CASES
+                    || !cases.keys().all(|k| valid_name(k)) =>
             {
                 findings.push(
                     fail("definition.cases").at("workflow.yaml", format!("steps.{name}.cases")),
@@ -2212,7 +3478,7 @@ fn workflow_findings(flow: &Workflow) -> Vec<CoordinatorError> {
         }
     }
     if !broken {
-        findings.extend(graph_findings(flow, &incoming));
+        findings.extend(graph_findings(flow, &incoming, functions));
     }
     findings
 }
@@ -2243,6 +3509,17 @@ fn wait_findings(
         findings.push(authored("definition.wait", &format!("steps.{name}.completion"),
             "the completion must name a call step and one completion declared by that call's Operation",
             "Name an earlier accepted call under completion.step and one of its completion names."));
+    } else if matches!(
+        flow.completion(completion).map(|c| &c.kind),
+        Some(CompletionKind::BoundedPoll { .. })
+    ) && !matches!(flow.steps.get(&completion.step), Some(Step::Call { next, .. }) if next == name)
+    {
+        findings.push(authored(
+            "definition.wait",
+            &format!("steps.{name}.completion"),
+            "the opening observation must belong to exactly one bounded wait",
+            "Place the wait directly after its read. For another check, add another read.",
+        ));
     }
     let deadline = parse_duration(&flow.deadline)
         .ok()
@@ -2254,7 +3531,11 @@ fn wait_findings(
             "definition.wait",
             &format!("steps.{name}.timeoutSeconds"),
             "expected a wait from 1 to 31536000 seconds shorter than the workflow deadline",
-            "Set timeoutSeconds below workflow.deadlineSeconds.",
+            if flow.references.contains_key("/workflow/procedure") {
+                "In procedure.bpmn, shorten the boundary timer's timeDuration to fit within workflow.deadlineSeconds."
+            } else {
+                "Set timeoutSeconds below workflow.deadlineSeconds."
+            },
         ));
     }
     findings
@@ -2264,7 +3545,7 @@ fn wait_findings(
 /// transitions all name declared steps.
 /// Steps in the order a reader follows them from start: each step after
 /// every step that leads to it, and a choice's branches in case order. A
-/// checked workflow reaches every step without a cycle; any other step
+/// checked workflow reaches every step on its first pass. Any other step
 /// follows in name order.
 fn graph_order(flow: &Workflow) -> Vec<&str> {
     let mut pending = flow
@@ -2272,7 +3553,11 @@ fn graph_order(flow: &Workflow) -> Vec<&str> {
         .keys()
         .map(|name| (name.as_str(), 0_usize))
         .collect::<BTreeMap<_, _>>();
-    for next in flow.steps.values().flat_map(Step::targets) {
+    for next in flow
+        .steps
+        .keys()
+        .flat_map(|name| flow.forward_targets(name))
+    {
         if let Some(count) = pending.get_mut(next) {
             *count += 1;
         }
@@ -2284,7 +3569,7 @@ fn graph_order(flow: &Workflow) -> Vec<&str> {
     }
     while let Some(name) = ready.pop_front() {
         order.push(name);
-        for next in flow.steps[name].targets() {
+        for next in flow.forward_targets(name) {
             if let Some(count) = pending.get_mut(next) {
                 *count -= 1;
                 if *count == 0 {
@@ -2352,10 +3637,38 @@ fn check_mappings(flow: &Workflow) -> Vec<CoordinatorError> {
     crate::mapping_check::check(&checked)
 }
 
+/// A call that changes something, or a wait on another service, can stop with
+/// work outstanding. A stopped read leaves nothing to take over. An open review
+/// already requires an office, so only other work reaches this warning.
+fn unowned_stop_warning(flow: &Workflow, document: &mut Document) {
+    let can_stop = |step: &Step| match step {
+        Step::Call { call, .. } => call.operation.is_mutating(),
+        Step::WaitFor { .. } => true,
+        _ => false,
+    };
+    if flow.deadline_follow_up.is_some() || !flow.steps.values().any(can_stop) {
+        return;
+    }
+    let suggestion = if crate::authoring::step_path(document) == "/workflow/bindings" {
+        "Set deadlineFollowUp (the office and its work for a case that stops or reaches the run deadline)."
+    } else {
+        "Move the routes to procedure.bpmn, then set deadlineFollowUp (the office and its work for a case that stops or reaches the run deadline)."
+    };
+    let warning = document.diagnostic_at_value(
+        Severity::Warning,
+        "coordinator.follow-up.stopped-unowned",
+        "/workflow",
+        "This procedure can stop with work outstanding, and no office is named to take over the case.",
+        suggestion,
+    );
+    document.push_warning(warning);
+}
+
 fn acting_for_warnings(flow: &Workflow, document: &mut Document) {
     if flow.acting_for.is_none() {
         return;
     }
+    let base = crate::authoring::step_path(document);
     // At a join, even one path without a party call warrants a warning.
     // The deadline path can only be taken from a wait.
     let mut unchecked = BTreeSet::new();
@@ -2392,15 +3705,19 @@ fn acting_for_warnings(flow: &Workflow, document: &mut Document) {
             document.diagnostic_at_value(
                 Severity::Warning,
                 "coordinator.acting-for.not-held-unrouted",
-                &format!("/workflow/steps/{name}/as"),
+                &format!("{base}/{name}/as"),
                 "If the actor lacks a mandate for this party, the run fails with mandate-not-held.",
-                "Add onDeclaredRefusal naming the step that handles a missing mandate.",
+                if base == "/workflow/bindings" {
+                    "In procedure.bpmn, route a declared-refusal boundary error to the step that handles a missing mandate."
+                } else {
+                    "Add onDeclaredRefusal naming the step that handles a missing mandate."
+                },
             )
         } else if call.operation.is_mutating() && unchecked.contains(name.as_str()) {
             document.diagnostic_at_value(
                 Severity::Warning,
                 "coordinator.acting-for.effect-before-check",
-                &format!("/workflow/steps/{name}/operation"),
+                &format!("{base}/{name}/operation"),
                 "This step can change product state before BReg checks the mandate.",
                 "Place a BReg read with as: party before this step on every route to it.",
             )
@@ -2423,7 +3740,7 @@ fn reachable_from<'a>(flow: &'a Workflow, start: &'a str) -> BTreeSet<&'a str> {
     let mut reachable = BTreeSet::from([start]);
     let mut frontier = vec![start];
     while let Some(name) = frontier.pop() {
-        for next in flow.steps[name].targets() {
+        for (_, next) in flow.edges(name) {
             if reachable.insert(next) {
                 frontier.push(next);
             }
@@ -2450,7 +3767,10 @@ fn propagated_outputs<'a>(
         incoming[name]
             .iter()
             .copied()
-            .filter(|(source, _)| reachable.contains(source))
+            .filter(|(source, _)| {
+                reachable.contains(source)
+                    && flow.correction_routes.get(*source).map(String::as_str) != Some(name)
+            })
             .collect::<Vec<_>>()
     };
     let mut pending = reachable
@@ -2481,7 +3801,7 @@ fn propagated_outputs<'a>(
             })
             .unwrap_or_default();
         available.insert(name, outputs);
-        for next in flow.steps[name].targets() {
+        for next in flow.forward_targets(name) {
             if let Some(count) = pending.get_mut(next) {
                 *count -= 1;
                 if *count == 0 {
@@ -2502,8 +3822,8 @@ pub(crate) fn output_routes(flow: &Workflow) -> BTreeMap<String, AvailableOutput
         .keys()
         .map(|name| (name.as_str(), vec![]))
         .collect();
-    for (name, step) in &flow.steps {
-        for (member, target) in step.edges() {
+    for name in flow.steps.keys() {
+        for (member, target) in flow.edges(name) {
             if let Some(sources) = incoming.get_mut(target) {
                 sources.push((name, member));
             }
@@ -2516,8 +3836,39 @@ pub(crate) fn output_routes(flow: &Workflow) -> BTreeMap<String, AvailableOutput
         .collect()
 }
 
-fn graph_findings<'a>(flow: &'a Workflow, incoming: &Incoming<'a>) -> Vec<CoordinatorError> {
+fn graph_findings<'a>(
+    flow: &'a Workflow,
+    incoming: &Incoming<'a>,
+    functions: Option<&Transforms>,
+) -> Vec<CoordinatorError> {
     let mut findings = Vec::new();
+    for (step, read) in &flow.unchanged_records {
+        if flow.guarded_target(step, read).is_none() {
+            return vec![authored(
+                "procedure.binding",
+                &format!("/workflow/bindings/{step}/ifUnchanged"),
+                "This Action needs one conditional target from the named BReg read and one required result.",
+                "Choose an Action that returns one record. Use the same service connection for both calls and supply the target from the read's /data/recordId.",
+            )];
+        }
+    }
+    let mut windows = BTreeSet::new();
+    for (read, window) in &flow.correction_windows {
+        if !flow.correction_routes.values().any(|target| target == read)
+            || !valid_field_name(&window.status_field)
+            || !valid_field_name(&window.submitted_at_field)
+            || window.status_field == window.submitted_at_field
+            || !window.statuses.distinct()
+            || !windows.insert(&window.step)
+        {
+            return vec![fail("definition.correction")];
+        }
+    }
+    for (gateway, read) in &flow.correction_routes {
+        if let Some(finding) = flow.correction_finding(gateway, read, incoming, functions) {
+            return vec![finding];
+        }
+    }
     if let Some(deadline) = &flow.service_deadline {
         let ordinary = reachable_from(flow, &flow.start);
         let late = reachable_from(flow, &deadline.next);
@@ -2546,6 +3897,22 @@ fn graph_findings<'a>(flow: &'a Workflow, incoming: &Incoming<'a>) -> Vec<Coordi
     }
     let available = propagated_outputs(flow, incoming, &reachable);
     for (name, outputs) in &available {
+        if let Some(reminder) = flow.reminders.get(*name) {
+            if let Err(error) = validate_mapping(flow, name, &reminder.input, outputs) {
+                findings.push(error);
+            } else if flow.operations.contains_key(&reminder.call.alias) {
+                let call = Step::Call {
+                    call: reminder.call.clone(),
+                    input: reminder.input.clone(),
+                    next: String::new(),
+                    on_failure: None,
+                    on_declared_refusal: None,
+                };
+                if let Err(error) = crate::mapping_check::check_step(flow, name, &call, outputs) {
+                    findings.push(error);
+                }
+            }
+        }
         if let Some(mapping) = flow.steps[*name].mapping() {
             if let Err(error) = validate_mapping(flow, name, mapping, outputs) {
                 findings.push(error);
@@ -2603,7 +3970,7 @@ fn graph_findings<'a>(flow: &'a Workflow, incoming: &Incoming<'a>) -> Vec<Coordi
 fn cycle(flow: &Workflow) -> CoordinatorError {
     let mut route = vec![flow.start.as_str()];
     let mut finished = BTreeSet::new();
-    let mut branches = vec![flow.steps[&flow.start].edges().into_iter()];
+    let mut branches = vec![flow.forward_edges(&flow.start)];
     while let Some(edges) = branches.last_mut() {
         let Some((member, next)) = edges.next() else {
             if let Some(done) = route.pop() {
@@ -2625,7 +3992,7 @@ fn cycle(flow: &Workflow) -> CoordinatorError {
         }
         if !finished.contains(next) {
             route.push(next);
-            branches.push(flow.steps[next].edges().into_iter());
+            branches.push(flow.forward_edges(next));
         }
     }
     fail("definition.cycle").at("workflow.yaml", "steps")
@@ -2929,6 +4296,743 @@ pub(crate) fn authored(
     CoordinatorError::new(code, message)
         .at("workflow.yaml", field)
         .suggest(action)
+}
+
+#[cfg(test)]
+mod draft_projection;
+
+#[cfg(test)]
+mod correction_tests {
+    use super::*;
+
+    #[test]
+    fn a_reviewed_action_needs_one_guaranteed_result_before_dispatch() {
+        let source = Definition::load(
+            &Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../products/coordinator/examples/permit-decision"),
+        )
+        .unwrap();
+        assert!(workflow_findings(&source.workflow, None).is_empty());
+        for change in ["optional", "extra", "open", "missing-results"] {
+            let mut flow = source.workflow.clone();
+            let output = &mut flow
+                .operations
+                .get_mut("approve-application")
+                .unwrap()
+                .output;
+            let results = &mut output["properties"]["results"];
+            match change {
+                "optional" => results["required"] = serde_json::json!([]),
+                "extra" => {
+                    results["properties"]["another"] =
+                        results["properties"]["decided-application"].clone()
+                }
+                "open" => results["additionalProperties"] = Value::Bool(true),
+                "missing-results" => {
+                    output["required"] = serde_json::json!(["action", "applicationId"])
+                }
+                _ => unreachable!(),
+            }
+            assert!(
+                workflow_findings(&flow, None)
+                    .iter()
+                    .any(|finding| finding.code == "procedure.binding"),
+                "accepted {change} result contract for a reviewed write"
+            );
+        }
+    }
+
+    #[test]
+    fn register_changes_never_settle_by_reference_alone() {
+        let source = Definition::load(
+            &Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../products/coordinator/examples/permit-decision"),
+        )
+        .unwrap();
+        let mut selected: Value = serde_json::from_str(&source.snapshot().unwrap()).unwrap();
+        selected["workflow"]["followUp"]["review-timed-out"]["resolution"] =
+            serde_json::json!("recorded-reference");
+        assert!(
+            matches!(Definition::from_snapshot(&selected.to_string()), Err(error) if error.code=="definition.follow-up-evidence")
+        );
+        // A person may close the duty of a stopped case in any procedure.
+        let mut stopped: Value = serde_json::from_str(&source.snapshot().unwrap()).unwrap();
+        stopped["workflow"]["deadlineFollowUp"]["resolution"] =
+            serde_json::json!("recorded-reference");
+        assert!(Definition::from_snapshot(&stopped.to_string()).is_ok());
+    }
+
+    #[test]
+    fn only_a_bounded_message_can_remind_a_pinned_review() {
+        let source = Definition::load(
+            &Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../products/coordinator/examples/revise-application"),
+        )
+        .unwrap();
+        let mut selected: Value = serde_json::from_str(&source.snapshot().unwrap()).unwrap();
+        selected["workflow"]["completionCutoffs"] = serde_json::json!(["await-review"]);
+        selected["workflow"]["reminders"] = serde_json::json!({"await-review":{
+            "afterSeconds":60,
+            "call":selected["workflow"]["steps"]["notify"]["call"],
+            "input":{"type":"literal","value":{
+                "senderProfile":"transactional","to":{"email":"permits@example.invalid"},
+                "template":{"id":"pending-review","version":"1"},"locale":"en","data":{}
+            }}
+        }});
+        let valid = Definition::from_snapshot(&selected.to_string()).unwrap();
+        assert_ne!(source.digest, valid.digest);
+        let mut changed = selected.clone();
+        changed["workflow"]["followUp"]["review-timed-out"] =
+            serde_json::json!({"office":"permits","work":"Check the original review"});
+        let with_work = Definition::from_snapshot(&changed.to_string()).unwrap();
+        assert_ne!(valid.digest, with_work.digest);
+        assert_eq!(
+            with_work.explain().unwrap()["followUp"],
+            changed["workflow"]["followUp"]
+        );
+        for offset in [
+            0,
+            selected["workflow"]["steps"]["await-review"]["timeoutSeconds"]
+                .as_u64()
+                .unwrap(),
+        ] {
+            let mut bad = selected.clone();
+            bad["workflow"]["reminders"]["await-review"]["afterSeconds"] =
+                serde_json::json!(offset);
+            assert!(Definition::from_snapshot(&bad.to_string()).is_err());
+        }
+        let mut bad = selected.clone();
+        bad["workflow"]["reminders"]["await-review"]["input"] =
+            selected["workflow"]["steps"]["notify"]["input"].clone();
+        assert!(
+            Definition::from_snapshot(&bad.to_string()).is_err(),
+            "a reminder cannot read the future decision"
+        );
+        selected["workflow"]["completionCutoffs"] = serde_json::json!([]);
+        assert!(Definition::from_snapshot(&selected.to_string()).is_err());
+    }
+
+    #[test]
+    fn review_identity_capacity_never_evicts_an_earlier_identity() {
+        let definition = Definition::load(
+            &Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../products/coordinator/examples/revise-application"),
+        )
+        .unwrap();
+        let flow = &definition.workflow;
+        let mut identities = ReviewIdentities::default();
+        assert_eq!(definition.explain().unwrap()["maximumReviewsPerStep"], 256);
+        for index in 1..=256 {
+            assert!(flow.review_capacity("request-review", &identities));
+            let id = uuid::Uuid::from_u128(index);
+            assert!(flow.record_review_identity(
+                "request-review",
+                &serde_json::json!({"requestId":id}),
+                &mut identities
+            ));
+            assert!(flow.record_review_identity(
+                "await-review",
+                &serde_json::json!({"resultId":id}),
+                &mut identities
+            ));
+        }
+        assert!(!flow.review_capacity("request-review", &identities));
+        assert!(flow.review_capacity("notify", &identities));
+        assert!(identities.used["request-review"].contains(&uuid::Uuid::from_u128(1)));
+        assert!(!flow.record_review_identity(
+            "request-review",
+            &serde_json::json!({"requestId":uuid::Uuid::from_u128(257)}),
+            &mut identities
+        ));
+        assert_eq!(identities.used["request-review"].len(), 256);
+    }
+
+    #[test]
+    fn completion_cutoffs_are_opt_in_pinned_and_casework_only() {
+        let source = Definition::load(
+            &Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../products/coordinator/examples/standalone-review"),
+        )
+        .unwrap();
+        let mut selected: Value = serde_json::from_str(&source.snapshot().unwrap()).unwrap();
+        assert_eq!(
+            selected["workflow"]
+                .as_object_mut()
+                .unwrap()
+                .remove("completionCutoffs"),
+            Some(serde_json::json!(["await-result"]))
+        );
+        let source = Definition::from_snapshot(&selected.to_string()).unwrap();
+        assert!(!source.snapshot().unwrap().contains("completionCutoffs"));
+        assert!(source.explain().unwrap().get("completionCutoffs").is_none());
+        selected["workflow"]["completionCutoffs"] = serde_json::json!(["await-result"]);
+        let definition = Definition::from_snapshot(&selected.to_string()).unwrap();
+        assert_ne!(definition.digest, source.digest);
+        assert_eq!(
+            definition.explain().unwrap()["completionCutoffs"],
+            serde_json::json!(["await-result"])
+        );
+        selected["workflow"]["completionCutoffs"] = serde_json::json!(["submit"]);
+        assert!(Definition::from_snapshot(&selected.to_string()).is_err());
+        let external = Definition::load(
+            &Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../products/coordinator/examples/external-job"),
+        )
+        .unwrap();
+        let mut selected: Value = serde_json::from_str(&external.snapshot().unwrap()).unwrap();
+        let (name, _) = external
+            .workflow
+            .steps
+            .iter()
+            .find(|(_, step)| matches!(step, Step::WaitFor { .. }))
+            .unwrap();
+        selected["workflow"]["completionCutoffs"] = serde_json::json!([name]);
+        assert!(Definition::from_snapshot(&selected.to_string()).is_err());
+    }
+
+    #[test]
+    fn a_correction_uses_only_the_register_fields_its_binding_names() {
+        let window: CorrectionWindow = serde_json::from_value(serde_json::json!({
+            "step":"revision", "request":"request", "timeoutSeconds":60, "expired":"overdue",
+            "statusField":"state", "submittedAtField":"receivedOn",
+            "statuses":{"submitted":"LODGED","draft":"IN PREPARATION"}
+        }))
+        .unwrap();
+        let requested = DateTime::from_timestamp(0, 0).unwrap();
+        let cutoff = requested + chrono::Duration::seconds(60);
+        let old = serde_json::json!({"version":"1"});
+        let mut newer = serde_json::json!({"data":{"revisionId":"2","domainData":{
+            "status":"submitted", "submittedAt":requested, "state":"IN PREPARATION"
+        }}});
+        let observe =
+            |record: &Value| window.observe(&old, record, requested, cutoff, requested, cutoff);
+        let pending = |record: &Value, finding: Option<&str>| {
+            matches!(observe(record), RevisionObservation::Pending)
+                && window.finding(&old, record, requested) == finding
+        };
+        let unrecognized = Some("revision-unrecognized");
+        assert!(pending(&newer, None));
+        newer["data"]["domainData"]["state"] = serde_json::json!("LODGED");
+        assert!(pending(&newer, unrecognized));
+        for (at, finding) in [
+            (serde_json::json!("last Tuesday"), unrecognized),
+            (
+                serde_json::json!(requested - chrono::Duration::microseconds(1)),
+                Some("revision-before-request"),
+            ),
+            (
+                serde_json::json!(cutoff + chrono::Duration::microseconds(1)),
+                None,
+            ),
+        ] {
+            newer["data"]["domainData"]["receivedOn"] = at;
+            assert!(pending(&newer, finding));
+        }
+        for at in [requested, cutoff] {
+            newer["data"]["domainData"]["receivedOn"] = serde_json::json!(at);
+            assert!(matches!(observe(&newer), RevisionObservation::Submitted));
+            assert_eq!(window.finding(&old, &newer, requested), None);
+        }
+        // A conventional name, another spelling, a code the binding leaves out
+        // and a withheld status prove no submission.
+        for unproven in ["submitted", "draft", "withdrawn", "lodged", "PULLED"] {
+            newer["data"]["domainData"]["state"] = serde_json::json!(unproven);
+            assert!(pending(&newer, unrecognized), "{unproven}");
+        }
+        for withheld in [
+            Value::Null,
+            serde_json::json!(1),
+            serde_json::json!(["LODGED"]),
+        ] {
+            newer["data"]["domainData"]["state"] = withheld;
+            assert!(pending(&newer, unrecognized));
+        }
+        newer["data"]["domainData"]
+            .as_object_mut()
+            .unwrap()
+            .remove("state");
+        assert!(pending(&newer, unrecognized));
+        // The reviewed revision itself is only waiting to be replaced.
+        newer["data"]["revisionId"] = serde_json::json!("1");
+        assert!(pending(&newer, None));
+    }
+
+    #[test]
+    fn a_read_started_before_the_cutoff_cannot_prove_expiry_when_it_returns() {
+        let window = CorrectionWindow {
+            step: "revision".into(),
+            request: "request".into(),
+            status_field: "status".into(),
+            submitted_at_field: "submittedAt".into(),
+            statuses: RevisionStatuses::default(),
+            timeout_seconds: 60,
+            expired: "overdue".into(),
+        };
+        let old = serde_json::json!({"version":"1"});
+        let unchanged = serde_json::json!({"data":{"revisionId":"1"}});
+        let requested = DateTime::from_timestamp(0, 0).unwrap();
+        let cutoff = requested + chrono::Duration::seconds(60);
+        let before = cutoff - chrono::Duration::microseconds(1);
+        let after = cutoff + chrono::Duration::microseconds(1);
+        assert!(matches!(
+            window.observe(&old, &unchanged, requested, cutoff, before, after),
+            RevisionObservation::Pending
+        ));
+        assert!(matches!(
+            window.observe(&old, &unchanged, requested, cutoff, cutoff, after),
+            RevisionObservation::Expired
+        ));
+    }
+
+    fn repeated_checks() -> Workflow {
+        Definition::load(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/repeat-checks"),
+        )
+        .unwrap()
+        .workflow
+    }
+
+    #[test]
+    fn a_correction_repeats_only_reads_report_checks_and_questions() {
+        use serde_json::json;
+        let source = repeated_checks();
+        assert!(workflow_findings(&source, None).is_empty());
+        let [route] = source.corrections().collect::<Vec<_>>()[..] else {
+            panic!("one correction")
+        };
+        assert_eq!(
+            source.correction_steps(route[3], route[0]),
+            BTreeSet::from([
+                "read-application",
+                "check-site",
+                "await-site",
+                "report-state",
+                "site-finding",
+                "ask-site",
+                "await-answer",
+                "site-answer",
+                "request-review",
+                "await-review",
+                "decide",
+            ])
+        );
+        let refusal = |flow: &Workflow, step: &str| {
+            let findings = workflow_findings(flow, None);
+            let finding = findings
+                .into_iter()
+                .find(|finding| finding.code == "definition.correction")
+                .unwrap_or_else(|| panic!("a correction may not repeat {step}"));
+            assert!(finding.message.contains(step), "{finding:?}");
+            assert!(
+                finding
+                    .suggested_action
+                    .as_deref()
+                    .is_some_and(|action| action.contains("after the decision")),
+                "{finding:?}"
+            );
+            finding.message
+        };
+        let repeatable = [
+            "breg.read-record",
+            "breg.lookup-record",
+            "breg.read-in-force",
+            "external.get",
+            "casework.submit-review-request",
+        ];
+        for descriptor in crate::operations::descriptors() {
+            let operation = Operation::parse(descriptor.id).unwrap();
+            if repeatable.contains(&operation.as_str().split('/').next().unwrap()) {
+                continue;
+            }
+            let mut flow = source.clone();
+            let Some(Step::Call { call, .. }) = flow.steps.get_mut("check-site") else {
+                unreachable!()
+            };
+            call.operation = operation;
+            assert!(refusal(&flow, "check-site").contains(operation.as_str()));
+        }
+        let mut timer = source.clone();
+        timer.steps.insert(
+            "pause".into(),
+            serde_json::from_value(json!({"type":"wait-until",
+                "waitUntil":{"type":"literal","value":"2026-12-02T09:00:00Z"},
+                "next":"request-review"}))
+            .unwrap(),
+        );
+        let Some(Step::Choose { cases, .. }) = timer.steps.get_mut("site-answer") else {
+            unreachable!()
+        };
+        cases.insert("answered".into(), "pause".into());
+        refusal(&timer, "pause");
+
+        // A wait may not outlive the request that it answers.
+        let mut earlier = source.clone();
+        earlier.start = "ask-first".into();
+        let mut asked = earlier.steps["ask-office"].clone();
+        let Step::Call { next, .. } = &mut asked else {
+            unreachable!()
+        };
+        *next = "read-application".into();
+        earlier.steps.insert("ask-first".into(), asked);
+        let Some(Step::WaitFor { wait_for, .. }) = earlier.steps.get_mut("await-answer") else {
+            unreachable!()
+        };
+        wait_for.step = "ask-first".into();
+        refusal(&earlier, "await-answer");
+    }
+
+    #[test]
+    fn a_repeated_question_may_not_name_a_fixed_subject_version() {
+        use serde_json::json;
+        let source = repeated_checks();
+        let version = |version: Value| {
+            json!({"fields":{
+                "policy":{"type":"literal","value":{"id":"site-question"}},
+                "subject":{"type":"fields","fields":{
+                    "source":{"type":"literal","value":"permits"},
+                    "type":{"type":"literal","value":"permit-application"},
+                    "id":{"type":"step","step":"read-application","path":"/data/recordId"},
+                    "version":version}}}})
+        };
+        let from = |step: &str, path: &str| json!({"type":"step","step":step,"path":path});
+        for (input, fixed) in [
+            (version(json!({"type":"literal","value":"4"})), true),
+            (
+                version(json!({"type":"input","path":"/applicationId"})),
+                true,
+            ),
+            (
+                json!({"function":"site-question","inputs":{"record":{"type":"input","path":""}}}),
+                true,
+            ),
+            (version(from("read-application", "/data/revisionId")), false),
+            // Another repeated check may repeat the corrected revision.
+            (version(from("await-site", "/result/revision")), false),
+        ] {
+            let mut flow = source.clone();
+            let Some(Step::Call { input: mapping, .. }) = flow.steps.get_mut("ask-site") else {
+                unreachable!()
+            };
+            *mapping = serde_json::from_value(input.clone()).unwrap();
+            let finding = workflow_findings(&flow, None).into_iter().find(|finding| {
+                finding.code == "definition.correction" && finding.message.contains("ask-site")
+            });
+            assert_eq!(finding.is_some(), fixed, "{input}: {finding:?}");
+            if let Some(finding) = finding {
+                let repair = finding.suggested_action.unwrap();
+                assert!(repair.contains("read-application"), "{repair}");
+                assert!(repair.contains("after the decision"), "{repair}");
+            }
+        }
+    }
+
+    #[test]
+    fn repeated_steps_are_entered_only_through_the_fresh_read() {
+        use serde_json::json;
+        let source = repeated_checks();
+        let refused = |flow: &Workflow| {
+            workflow_findings(flow, None).iter().any(|finding| {
+                finding.code == "definition.correction"
+                    && finding.message.contains("without the fresh read")
+            })
+        };
+        // A step before the read skips it.
+        let mut bypass = source.clone();
+        bypass.start = "first".into();
+        bypass.steps.insert(
+            "first".into(),
+            serde_json::from_value(json!({"type":"choose",
+                "choose":{"type":"input","path":"/applicationId"},
+                "cases":{"read":"read-application","skip":"site-finding"}}))
+            .unwrap(),
+        );
+        assert!(refused(&bypass));
+        // The read fails, or a question is withdrawn, into a repeated step.
+        let mut failure = source.clone();
+        let Some(Step::Call { on_failure, .. }) = failure.steps.get_mut("read-application") else {
+            unreachable!()
+        };
+        *on_failure = Some("check-site".into());
+        assert!(refused(&failure));
+        let mut withdrawn = source.clone();
+        let Some(Step::WaitFor { on_cancel, .. }) = withdrawn.steps.get_mut("await-answer") else {
+            unreachable!()
+        };
+        *on_cancel = Some("request-review".into());
+        assert!(refused(&withdrawn));
+        // An expired correction may not resume the checks.
+        for (target, valid) in [
+            ("read-application", false),
+            ("request-review", false),
+            ("not-approved", false),
+            ("unanswered", true),
+            ("ask-office", true),
+        ] {
+            let mut flow = source.clone();
+            flow.correction_windows
+                .get_mut("read-application")
+                .unwrap()
+                .expired = target.into();
+            // Without its route the office question is unreachable.
+            if target != "ask-office" {
+                for step in ["ask-office", "await-office", "office-answered"] {
+                    flow.steps.remove(step);
+                    flow.completion_cutoffs.remove(step);
+                }
+                flow.outcomes.remove("office-answered");
+            }
+            let findings = workflow_findings(&flow, None);
+            assert_eq!(findings.is_empty(), valid, "{target}: {findings:?}");
+        }
+    }
+
+    #[test]
+    fn a_new_visit_forgets_the_earlier_checks() {
+        use serde_json::json;
+        let flow = repeated_checks();
+        let record = |revision: &str| json!({"data":{"recordId":"r","revisionId":revision}});
+        let mut outputs = BTreeMap::from([("read-application".to_owned(), record("1"))]);
+        for step in ["check-site", "ask-site", "request-review"] {
+            assert_eq!(flow.command_name(step, &outputs), step);
+        }
+        for step in [
+            "check-site",
+            "await-site",
+            "ask-site",
+            "await-answer",
+            "request-review",
+            "await-review",
+        ] {
+            outputs.insert(step.into(), json!({}));
+        }
+        // An expired correction keeps what the officer decided on.
+        let mut expired = outputs.clone();
+        flow.start_visit("read-application", "ask-office", &mut expired);
+        assert_eq!(expired, outputs);
+        let routes = output_routes(&flow);
+        for step in ["read-application", "await-site", "await-review"] {
+            assert!(routes["ask-office"].contains_key(step), "{step}");
+        }
+
+        outputs.insert("read-application".into(), record("2"));
+        flow.start_visit("read-application", "check-site", &mut outputs);
+        assert_eq!(
+            outputs.keys().map(String::as_str).collect::<Vec<_>>(),
+            ["await-review", "read-application", "request-review"]
+        );
+        assert_eq!(
+            flow.command_name("ask-site", &outputs),
+            "ask-site/revision/2"
+        );
+        assert_eq!(flow.command_name("ask-office", &outputs), "ask-office");
+        let routes = output_routes(&flow);
+        assert!(!routes["check-site"].contains_key("await-review"));
+        assert!(!routes["ask-site"].contains_key("request-review"));
+    }
+
+    #[test]
+    fn correction_requires_the_current_result_and_a_fresh_record_read() {
+        let mut flow = Definition::load(
+            &Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../products/coordinator/examples/reviewed-notice"),
+        )
+        .unwrap()
+        .workflow;
+        flow.steps.remove("verify-review-subject");
+        flow.steps.remove("changed-before-review");
+        let Step::Call { next, .. } = flow.steps.get_mut("read-for-review").unwrap() else {
+            unreachable!()
+        };
+        *next = "submit-review".into();
+        let Step::Choose { cases, .. } = flow.steps.get_mut("decide").unwrap() else {
+            unreachable!()
+        };
+        cases.insert("changes-requested".into(), "read-for-review".into());
+        assert!(workflow_findings(&flow, None)
+            .iter()
+            .any(|error| error.code == "definition.cycle"));
+        flow.correction_routes
+            .insert("decide".into(), "read-for-review".into());
+        let errors = workflow_findings(&flow, None);
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(graph_order(&flow).len(), flow.steps.len());
+        let routes = output_routes(&flow);
+        assert!(routes["read-for-review"].is_empty());
+        assert_eq!(routes["notify"]["await-review"], OutputRoute::Completion);
+        use serde_json::json;
+        let mut outputs = BTreeMap::from([(
+            "read-for-review".to_owned(),
+            json!({"data":{"recordId":"r","revisionId":"2"}}),
+        )]);
+        let request = json!({"subject":{"id":"r","version":"2","source":"s","type":"t"}});
+        assert!(flow
+            .question_refusal("submit-review", &request, &outputs)
+            .is_none());
+        outputs.insert("submit-review".into(), request.clone());
+        assert!(flow
+            .question_refusal("submit-review", &request, &outputs)
+            .is_some());
+        outputs.get_mut("submit-review").unwrap()["subject"]["version"] = json!("3");
+        assert!(flow
+            .question_refusal("submit-review", &request, &outputs)
+            .is_some());
+        outputs.insert(
+            "submit-review".into(),
+            json!({"subject":{"id":"r","version":"1","source":"s","type":"t"}}),
+        );
+        assert!(flow
+            .question_refusal("submit-review", &request, &outputs)
+            .is_none());
+        assert!(flow
+            .question_refusal(
+                "submit-review",
+                &json!({"subject":{"id":"r","version":"1"}}),
+                &outputs
+            )
+            .is_some());
+        assert!(flow
+            .question_refusal(
+                "submit-review",
+                &json!({"subject":{"id":"other","version":"2"}}),
+                &outputs
+            )
+            .is_some());
+        let mut payment = flow.clone();
+        let Step::Call { call, .. } = payment.steps.get_mut("read-for-review").unwrap() else {
+            unreachable!()
+        };
+        call.operation = Operation::RequestDisbursement;
+        assert!(workflow_findings(&payment, None)
+            .iter()
+            .any(|error| error.code == "definition.correction"));
+        let Step::Choose { cases, .. } = flow.steps.get_mut("decide").unwrap() else {
+            unreachable!()
+        };
+        cases.insert("approved".into(), "read-for-review".into());
+        assert!(workflow_findings(&flow, None)
+            .iter()
+            .any(|error| error.code == "definition.correction"));
+    }
+
+    #[test]
+    fn guarded_target_receipt_requires_exact_next_revision() {
+        let project = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../products/coordinator/examples/permit-decision");
+        let definition = Definition::load(&project).unwrap();
+        let Step::Call { call, .. } = &definition.workflow.steps["approve"] else {
+            panic!("expected approve call step");
+        };
+        let id = serde_json::json!("00000000-0000-4000-8000-000000000001");
+        let kind = serde_json::json!("permit-application");
+        let act = serde_json::json!("approve-application");
+        let record = |id: &Value, kind: &Value, rev: Value| serde_json::json!({"data": {"recordId": id, "revisionId": rev}, "meta": {"recordTypeId": kind}});
+        let receipt = |act: &Value, id: &Value, kind: &Value, rev: Value| {
+            serde_json::json!({
+                "action": act,
+                "applicationId": "00000000-0000-4000-8000-000000000002",
+                "results": {"decided-application": {"recordType": kind, "recordId": id, "revision": rev}}
+            })
+        };
+        let matches = |r: &Value, v: &Value| definition.workflow.target_receipt_matches(call, r, v);
+
+        // Exact +1 successors match, including i64::MAX - 1 -> i64::MAX.
+        for (prior, next) in [
+            ("1".to_owned(), 2),
+            ("3".to_owned(), 4),
+            ((i64::MAX - 1).to_string(), i64::MAX),
+        ] {
+            assert!(matches(
+                &record(&id, &kind, prior.into()),
+                &receipt(&act, &id, &kind, next.into()),
+            ));
+        }
+
+        // Skipped, equal, lower, non-positive, invalid, missing, and overflow revisions fail.
+        let r3 = record(&id, &kind, "3".into());
+        for bad in [
+            serde_json::json!(5),
+            serde_json::json!(i64::MAX),
+            serde_json::json!(3),
+            serde_json::json!(2),
+            serde_json::json!(0),
+            serde_json::json!(-1),
+            serde_json::json!("4"),
+            serde_json::json!(4.0),
+            serde_json::json!(true),
+            serde_json::json!(u64::MAX),
+            Value::Null,
+        ] {
+            assert!(!matches(&r3, &receipt(&act, &id, &kind, bad)));
+        }
+        let mut no_rev = receipt(&act, &id, &kind, 4.into());
+        no_rev["results"]["decided-application"]
+            .as_object_mut()
+            .unwrap()
+            .remove("revision");
+        assert!(!matches(&r3, &no_rev));
+
+        let r_max = record(&id, &kind, i64::MAX.to_string().into());
+        for cand in [
+            serde_json::json!(i64::MAX),
+            serde_json::json!(0),
+            serde_json::json!(i64::MIN),
+            serde_json::json!(u64::MAX),
+        ] {
+            assert!(!matches(&r_max, &receipt(&act, &id, &kind, cand)));
+        }
+
+        for bad_prior in [
+            Value::Null,
+            serde_json::json!(""),
+            serde_json::json!("0"),
+            serde_json::json!("-1"),
+            serde_json::json!("01"),
+            serde_json::json!(" 1"),
+            serde_json::json!("9223372036854775808"),
+            serde_json::json!(1),
+        ] {
+            assert!(!matches(
+                &record(&id, &kind, bad_prior),
+                &receipt(&act, &id, &kind, 2.into()),
+            ));
+        }
+
+        // Missing/null/empty/mismatched identity, action, or extra result entries fail.
+        for (bad_id, bad_kind, bad_act) in [
+            (Value::Null, kind.clone(), act.clone()),
+            (id.clone(), Value::Null, act.clone()),
+            (serde_json::json!(""), kind.clone(), act.clone()),
+            (id.clone(), serde_json::json!(""), act.clone()),
+            (
+                id.clone(),
+                kind.clone(),
+                serde_json::json!("refuse-application"),
+            ),
+        ] {
+            assert!(!matches(
+                &record(&bad_id, &bad_kind, "1".into()),
+                &receipt(&bad_act, &bad_id, &bad_kind, 2.into()),
+            ));
+        }
+        let mut two = receipt(&act, &id, &kind, 2.into());
+        two["results"]["extra"] = two["results"]["decided-application"].clone();
+        assert!(!matches(&record(&id, &kind, "1".into()), &two));
+
+        // Ordinary record reads with non-unit revision jumps remain allowed.
+        let read_req = CallRequest {
+            connection: "permits".into(),
+            operation: Operation::ReadRecord,
+            operation_contract: None,
+            input: serde_json::json!({"collection": "applications", "recordId": id}),
+            idempotency_key: None,
+        };
+        assert!(definition.workflow.record_read_matches(
+            "read-application",
+            &read_req,
+            &record(&id, &kind, "5".into()),
+            &BTreeMap::new(),
+        ));
+    }
 }
 
 #[cfg(test)]

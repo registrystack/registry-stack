@@ -1,0 +1,96 @@
+{
+  "apiVersion": "id.registrystack.org/formats/breg/action-contracts/v1",
+  "kind": "BRegActionContracts",
+  "actions": [
+    {
+      "id": "record-copy-approval",
+      "mode": "immediate",
+      "revision": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+      "display": {},
+      "input": {
+        "$id": "urn:breg:action:record-copy-approval:invoke-input",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["input", "preconditions"],
+        "properties": {
+          "input": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["requestId"],
+            "properties": {
+              "requestId": {
+                "type": "string",
+                "format": "uuid"
+              }
+            }
+          },
+          "preconditions": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["requestId"],
+            "properties": {
+              "requestId": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["ifMatch"],
+                "properties": {
+                  "ifMatch": {
+                    "type": "string",
+                    "minLength": 3,
+                    "maxLength": 256,
+                    "pattern": "^\"[\\x21\\x23-\\x7E]+\"$"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "x-registry-action": "record-copy-approval",
+        "x-registry-requiredConditionKeys": ["requestId"]
+      },
+      "output": {
+        "$id": "urn:breg:action:record-copy-approval:invoke-response",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["action", "applicationId", "results"],
+        "properties": {
+          "action": {
+            "const": "record-copy-approval"
+          },
+          "applicationId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "results": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["copyRequest"],
+            "properties": {
+              "copyRequest": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["recordType", "recordId", "revision"],
+                "properties": {
+                  "recordType": {
+                    "const": "copy-request"
+                  },
+                  "recordId": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "revision": {
+                    "type": "integer",
+                    "format": "int64",
+                    "minimum": 1
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

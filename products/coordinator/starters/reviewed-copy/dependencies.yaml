@@ -1,0 +1,12 @@
+# Synthetic rehearsal-only installation dependencies.
+apiVersion: id.registrystack.org/formats/coordinator/dependencies/v1
+kind: CoordinatorDependencies
+workLists:
+  central: {label: Central records office}
+  intake: {label: Records intake desk}
+releases:
+  copies:
+    publisher: records
+    id: copies
+    version: 1.0.0
+    digest: sha256:99e111cb037b019e60c5bd118cf1358eead9323c8955a23f87b6823f7857b7df

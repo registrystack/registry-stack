@@ -1,0 +1,17 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/coordinator/fixture/fixture.v1.schema.json
+apiVersion: id.registrystack.org/formats/coordinator/fixture/v1
+kind: CoordinatorFixture
+id: cannot-check
+admittedAt: "2026-10-14T00:00:00Z"
+input: {jobId: job-17}
+replies:
+  request:
+    - type: response
+      value: {status: 200, body: {jobId: job-17}}
+  read:
+    - {type: refused, code: credential-refused}
+expect:
+  path: [request, read]
+  state: refused
+  followUp: intake
+  outcome: {type: none}

@@ -66,12 +66,11 @@ struct Harness {
 impl Harness {
     async fn new() -> Self {
         let root = tempfile::tempdir().unwrap();
-        std::fs::copy(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../products/coordinator/examples/standalone-review/workflow.yaml"),
-            root.path().join("workflow.yaml"),
-        )
-        .unwrap();
+        let project = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../products/coordinator/examples/standalone-review");
+        for file in ["workflow.yaml", "procedure.bpmn"] {
+            std::fs::copy(project.join(file), root.path().join(file)).unwrap();
+        }
         let definition = Definition::load(root.path()).unwrap();
         let token = MockServer::start().await;
         let casework = MockServer::start().await;
@@ -179,6 +178,11 @@ impl Harness {
             .batch_execute(&sql.replace("{schema}", &self.namespace))
             .await
             .unwrap();
+    }
+    // Move the whole observation window so the final read is due and the
+    // existing opening read still fits the original fourteen-day budget.
+    async fn elapse_review_period(&self) {
+        self.sql("UPDATE {schema}.completion_waits SET started_at=clock_timestamp()-interval '14 days 1 hour',timeout_at=clock_timestamp()-interval '1 hour',not_before=clock_timestamp()-interval '1 hour'; UPDATE {schema}.jobs SET next_attempt_at=clock_timestamp() WHERE state='pending'").await;
     }
     async fn drain(&self, worker: &Worker) {
         for _ in 0..8 {
@@ -480,7 +484,7 @@ async fn withdrawal_reports_already_terminal_races_under_its_own_current_authori
         let run = h.start().await;
         h.drain(&h.worker()).await;
         if stop == "timeout" {
-            h.sql("UPDATE {schema}.completion_waits SET timeout_at=clock_timestamp()-interval '1 second'; UPDATE {schema}.jobs SET next_attempt_at=clock_timestamp() WHERE state='pending'").await;
+            h.elapse_review_period().await;
         } else {
             h.store
                 .cancel_owned(
@@ -518,6 +522,10 @@ async fn withdrawal_reports_already_terminal_races_under_its_own_current_authori
         );
         assert_eq!(finished.output, Some(cancellation));
         let requests = h.casework.received_requests().await.unwrap();
+        assert_eq!(
+            requests.iter().filter(|r| r.method == "GET").count(),
+            if stop == "timeout" { 2 } else { 1 }
+        );
         assert!(requests
             .iter()
             .all(|r| r.url.path().starts_with("/v1/review-requests")));
@@ -529,6 +537,78 @@ async fn withdrawal_reports_already_terminal_races_under_its_own_current_authori
             1
         );
     }
+}
+
+#[tokio::test]
+async fn a_late_read_counts_only_a_decision_recorded_by_the_limit() {
+    for (offset, on_time) in [(-1, true), (0, true), (1, false)] {
+        let h = Harness::new().await;
+        h.submit_response(accepted()).await;
+        h.observation(ResponseTemplate::new(202).insert_header("traceparent", support::TRACE))
+            .await;
+        let run = h.start().await;
+        h.drain(&h.worker()).await;
+        // The limit passed an hour ago and no worker has read the result since.
+        h.elapse_review_period().await;
+        let limit = h.store.inspect(run, &h.binding()).await.unwrap().waits[0].timeout_at;
+        let mut decision = result("approved");
+        decision["completedAt"] = json!(limit + chrono::Duration::microseconds(offset));
+        decision["availableUntil"] = json!(limit + chrono::Duration::days(30));
+        h.casework.reset().await;
+        h.observation(answer(200, decision.clone())).await;
+        Mock::given(method("POST"))
+            .and(path(format!("/v1/review-requests/{REQUEST}/cancel")))
+            .and(query_param("accessProfile", "coordinator-producer"))
+            .and(header("authorization", "Bearer fixture-token"))
+            .respond_with(answer(
+                200,
+                json!({"outcome":"already-terminal","result":decision}),
+            ))
+            .expect(u64::from(!on_time))
+            .mount(&h.casework)
+            .await;
+        let restarted = Arc::new(Store::connect(&h.url, &h.namespace).await.unwrap());
+        h.drain(&Worker::new(restarted.clone(), h.adapters.clone()))
+            .await;
+        let finished = restarted.inspect(run, &h.binding()).await.unwrap();
+        assert_eq!(finished.run.state, "finished");
+        assert!(finished.follow_up.is_none());
+        let output = finished.run.output.unwrap();
+        if on_time {
+            assert_eq!(finished.run.outcome.as_deref(), Some("review-result"));
+            assert_eq!(output["resultId"], RESULT);
+        } else {
+            assert_eq!(
+                finished.run.outcome.as_deref(),
+                Some("timeout-withdrawal-result")
+            );
+            assert_eq!(output["outcome"], "already-terminal");
+            assert_eq!(output["result"]["resultId"], RESULT);
+        }
+        h.casework.verify().await;
+    }
+}
+
+#[tokio::test]
+async fn the_run_deadline_hands_an_unread_decision_to_the_review_office() {
+    let h = Harness::new().await;
+    h.submit_response(accepted()).await;
+    h.observation(ResponseTemplate::new(202).insert_header("traceparent", support::TRACE))
+        .await;
+    let run = h.start().await;
+    h.drain(&h.worker()).await;
+    // Casework holds an approval, but the run ends before anyone reads it.
+    h.casework.reset().await;
+    h.observation(answer(200, result("approved"))).await;
+    h.sql("UPDATE {schema}.completion_waits SET not_before=clock_timestamp()-interval '1 second'; UPDATE {schema}.jobs SET next_attempt_at=clock_timestamp() WHERE state='pending'; UPDATE {schema}.runs SET deadline_at=clock_timestamp()-interval '1 second'").await;
+    h.drain(&h.worker()).await;
+    let expired = h.store.inspect(run, &h.binding()).await.unwrap();
+    assert_eq!(expired.run.state, "expired");
+    assert!(expired.run.outcome.is_none());
+    let handover = expired.follow_up.unwrap();
+    assert_eq!(handover.office, "review");
+    assert!(handover.resolved_at.is_none());
+    assert!(h.casework.received_requests().await.unwrap().is_empty());
 }
 
 #[tokio::test]

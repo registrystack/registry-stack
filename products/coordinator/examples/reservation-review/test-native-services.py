@@ -17,7 +17,6 @@ import importlib.util
 import json
 import os
 from pathlib import Path
-import re
 import secrets
 import shutil
 import socket
@@ -329,23 +328,6 @@ def casework_request(
         ) from None
     assert response.status in (200, 201)
     return json.load(response)
-
-
-def bind_review_policy(project: Path, binding: dict[str, object]) -> None:
-    assert binding["id"] == "reservation-review" and binding["version"] == "1"
-    digest = binding["digest"]
-    assert isinstance(digest, str) and re.fullmatch(r"sha256:[0-9a-f]{64}", digest)
-    path = project / "functions.rhai"
-    source = path.read_text()
-    pattern = r'policy:\s*#\{id:\s*"reservation-review",\s*version:\s*"1",\s*digest:\s*"sha256:[0-9a-f]{64}"\}'
-    replacement = (
-        'policy: #{id: "reservation-review", version: "1", digest: '
-        + json.dumps(digest)
-        + "}"
-    )
-    source, changed = re.subn(pattern, lambda _: replacement, source)
-    assert changed == 1, "the task-owned project must bind one review policy"
-    native.private(path, source)
 
 
 original_write_messaging = native.write_messaging
@@ -702,7 +684,7 @@ class ReservationJourney(native.Journey):
         }
         project = self.root / "bound-reservation-request-only"
         shutil.copytree(EXAMPLE / "request-only", project)
-        bind_review_policy(project, binding)
+        native.bind_review_policy(project, binding, "reservation-review")
         return self.coordinator_service(
             owner,
             "reservation-review-request-only",

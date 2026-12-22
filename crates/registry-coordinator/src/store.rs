@@ -4,7 +4,8 @@
 use crate::{
     calendar_trigger::{CalendarSchedule, CalendarTriggerError},
     definition::{
-        CompletionKind, Definition, DefinitionCache, Step, DEFINITION_REFUSED, HELD_RUN_ADVICE,
+        CompletionKind, Definition, DefinitionCache, ReviewIdentities, Step, DEFINITION_REFUSED,
+        HELD_RUN_ADVICE,
     },
     metrics::{DispatchDepth, Metrics, RunHolds, RunOutcome},
     protected_state::StateKeys,
@@ -40,6 +41,10 @@ use tokio_postgres::{NoTls, Row, Transaction};
 use uuid::Uuid;
 
 mod check_now;
+mod confirmation;
+mod continuity;
+mod late;
+pub use continuity::{FollowUpStatus, ReminderStatus, ResolvedBy, RevisionStatus};
 mod readiness;
 mod recovery;
 pub use check_now::CheckNowAnswer;
@@ -73,10 +78,9 @@ impl StepCancelIntent {
     }
 }
 
-/// The protected state schema version. It is written once, when apply creates
-/// the namespace, to `control.schema_version` and to the activation migration
-/// ledger, and every state transaction fences on it.
-pub(crate) const SCHEMA_VERSION: i32 = 8;
+/// The control row and ledger identify one complete layout. Every worker
+/// transaction requires the same version that created the namespace.
+pub(crate) const SCHEMA_VERSION: i32 = 10;
 
 /// Identifies a namespace whose tables this runtime created and owns.
 const NAMESPACE_MARKER: &str = "registry-coordinator protected-state";
@@ -85,17 +89,12 @@ const NAMESPACE_MARKER: &str = "registry-coordinator protected-state";
 /// `operatorReference` on recovery requests).
 pub const AUDIT_SCHEMA: &str = "registry-coordinator/audit/v2";
 
-/// Historical Coordinator audit journal schema (keyed `reasonRef`). Existing
-/// v1 entries remain readable beside v2 entries. Tamper evidence for both
-/// schemas comes from the deployment's append-only journal shipping.
-pub const AUDIT_SCHEMA_V1: &str = "registry-coordinator/audit/v1";
-
-/// Decode one Coordinator audit journal line, accepting both
-/// `registry-coordinator/audit/v1` and `registry-coordinator/audit/v2` entries.
+/// Decode a Coordinator audit journal line. Tamper evidence comes from the
+/// deployment's append-only journal shipping.
 pub fn parse_audit_entry(line: &[u8]) -> Result<registry_platform_audit::StoredAuditEntry> {
     let entry = registry_platform_audit::AuditSegments::parse_line(line)
         .map_err(|_| refused("audit-unavailable", "audit journal line is invalid"))?;
-    if entry.schema != AUDIT_SCHEMA && entry.schema != AUDIT_SCHEMA_V1 {
+    if entry.schema != AUDIT_SCHEMA {
         return Err(refused(
             "audit-unavailable",
             "audit journal entry schema is unsupported",
@@ -185,9 +184,24 @@ pub(crate) struct ActingForPair {
 pub(crate) enum RunSnapshot {
     Unpaired(String),
     Paired(String, ActingForPair),
+    Continuation {
+        definition: String,
+        authority: Box<late::Disposition>,
+    },
 }
 
 impl RunSnapshot {
+    pub(crate) fn receipt_only(&self, operation: crate::protocol::Operation) -> bool {
+        matches!(self, Self::Continuation { .. })
+            && operation == crate::protocol::Operation::InvokeBregAction
+    }
+    /// The ending of the original run that a linked run continues.
+    fn ending(&self) -> Option<&str> {
+        match self {
+            Self::Continuation { authority, .. } => Some(&authority.ending),
+            _ => None,
+        }
+    }
     fn new(snapshot: String, pair: Option<&ActingForPair>) -> Self {
         match pair {
             None => Self::Unpaired(snapshot),
@@ -203,6 +217,7 @@ impl std::ops::Deref for RunSnapshot {
     fn deref(&self) -> &str {
         match self {
             Self::Unpaired(snapshot) | Self::Paired(snapshot, _) => snapshot,
+            Self::Continuation { definition, .. } => definition,
         }
     }
 }
@@ -268,6 +283,18 @@ pub struct RunStatus {
     /// `onCancel` path. This does not stop settlement of the in-flight call or
     /// dispatch of that cleanup path.
     pub authored_cancel_requested: bool,
+    /// The office that must act on this run now: the one its open handover
+    /// names, or the run deadline's while the run is stopped. Operators only.
+    /// It says nothing about whether an earlier effect happened.
+    pub office: Option<String>,
+    /// What the last read of a revision wait found when a newer revision does
+    /// not answer the correction: `revision-unrecognized` or
+    /// `revision-before-request`. The run keeps waiting, and the code stays
+    /// after an overdue ending. It names no register value.
+    pub revision_finding: Option<String>,
+    /// Who closed this run's follow-up work, while its payload is kept. `None`
+    /// while the work is open or when the run left none. Operators only.
+    pub follow_up_resolved_by: Option<ResolvedBy>,
 }
 
 /// The closed progress states accepted by the run-list filter.
@@ -322,6 +349,10 @@ impl ProposalTurn {
 /// the filters that produced it.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct RunListFilter {
+    /// An operator's open follow-up list for this office.
+    pub office: Option<String>,
+    /// Runs with an unconfirmed reminder, even after the run closes.
+    pub unknown_reminders: bool,
     pub state: Option<RunListState>,
     pub attention: Option<bool>,
     /// Runs waiting on this BReg Proposal.
@@ -346,6 +377,10 @@ const MAX_RUN_LIST_CURSOR_BYTES: usize = 4096;
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct RunListCursor {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    office: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    unknown_reminders: bool,
     version: u8,
     admitted_at: DateTime<Utc>,
     run_id: Uuid,
@@ -406,6 +441,10 @@ pub enum RetryBlockReason {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RecoveryStatus {
+    /// The specific action for an uncertain conditional write, where the
+    /// linked disposition restricts the generic operation's recovery.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_action: Option<&'static str>,
     pub retry_allowed: bool,
     /// Only an authenticated HTTP caller has a resolved workflow grant.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -426,6 +465,10 @@ pub(crate) struct ExpectedRetry {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RunInspection {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub follow_up: Option<FollowUpStatus>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub reminders: Vec<ReminderStatus>,
     pub run: RunStatus,
     pub steps: Vec<StepStatus>,
     pub effects: Vec<EffectStatus>,
@@ -485,8 +528,21 @@ pub struct LastObservation {
 }
 
 fn observation_limit(started: DateTime<Utc>, timeout: DateTime<Utc>, interval: u32) -> u32 {
-    let duration = (timeout - started).num_seconds().max(0) as u64;
+    // Admission and the first successful read are separate instants. A
+    // fractional last interval still needs room for the authoritative check.
+    let elapsed = (timeout - started).to_std().unwrap_or_default();
+    let duration = elapsed.as_secs() + u64::from(elapsed.subsec_nanos() != 0);
     (1 + duration.div_ceil(u64::from(interval.max(WAIT_READ_SPACING_SECONDS)))) as u32
+}
+
+/// The permit and the next wake use the same pinned policy. Report checks
+/// opt in on the originating read, decisions on the wait itself.
+pub(crate) fn requires_final_read(definition: &Definition, step: &str) -> bool {
+    let workflow = &definition.workflow;
+    workflow.completion_cutoffs.contains(step)
+        || workflow.correction_windows.contains_key(step)
+        || matches!(workflow.steps.get(step), Some(Step::WaitFor { wait_for, .. })
+            if workflow.observation_checks.contains_key(&wait_for.step))
 }
 
 #[derive(Clone)]
@@ -516,7 +572,48 @@ pub(crate) struct Payload {
     pub snapshot: RunSnapshot,
     pub input: Value,
     pub outputs: BTreeMap<String, Value>,
+    pub review_ids: ReviewIdentities,
+    review_history: BTreeMap<String, Vec<Value>>,
     pub command: Option<FrozenCommand>,
+}
+
+/// Persist the review identities in the same protected checkpoint as the
+/// outputs. `$` cannot occur in a step name. Keep this field out of mappings,
+/// and keep the original output representation when there are no corrections.
+#[derive(Default, Deserialize, Serialize)]
+#[serde(try_from = "BTreeMap<String, Value>")]
+struct StoredOutputs {
+    #[serde(flatten)]
+    review_ids: ReviewIdentities,
+    #[serde(rename = "$reviewHistory", skip_serializing_if = "BTreeMap::is_empty")]
+    review_history: BTreeMap<String, Vec<Value>>,
+    #[serde(flatten)]
+    outputs: BTreeMap<String, Value>,
+}
+
+// Decode step outputs directly, avoiding a second copy of all retained
+// business data in the generic serde flatten buffer on every worker tick.
+impl TryFrom<BTreeMap<String, Value>> for StoredOutputs {
+    type Error = serde_json::Error;
+
+    fn try_from(mut outputs: BTreeMap<String, Value>) -> std::result::Result<Self, Self::Error> {
+        fn take<T: Default + serde::de::DeserializeOwned>(
+            outputs: &mut BTreeMap<String, Value>,
+            name: &str,
+        ) -> serde_json::Result<T> {
+            outputs
+                .remove(name)
+                .map_or_else(|| Ok(T::default()), serde_json::from_value)
+        }
+        Ok(Self {
+            review_ids: ReviewIdentities {
+                used: take(&mut outputs, "$reviewIds")?,
+                latest: take(&mut outputs, "$latestReviews")?,
+            },
+            review_history: take(&mut outputs, "$reviewHistory")?,
+            outputs,
+        })
+    }
 }
 
 /// The exact request a step dispatches on every attempt, frozen before the
@@ -580,7 +677,15 @@ impl FrozenCommand {
 }
 
 pub(crate) enum ObservationPermit {
+    /// Interpret the durable response before reserving an additional provider read.
+    Opening {
+        interval: i32,
+        at_service_deadline: bool,
+    },
     Observe {
+        timeout_at: DateTime<Utc>,
+        observed_at: DateTime<Utc>,
+        started_at: DateTime<Utc>,
         timed_out: bool,
         service_deadline: bool,
     },
@@ -611,12 +716,17 @@ pub struct Detail {
     pub recovery_hold: bool,
     /// Product or transport pause that even an authenticated signal must honor.
     pub observation_pause_seconds: Option<u32>,
+    /// Persist the opening observation and its read floor with its interpretation.
+    pub(crate) opening_interval: Option<i32>,
     pub receipt_expired: bool,
     /// A delivered mutating call whose typed result proves no product effect
     /// occurred. This matters only when cancellation raced with completion.
     pub completed_without_effect: bool,
     /// BReg accepted the draft before a definite submit failure.
     pub draft_accepted: bool,
+    /// Set by a completed revision read: the code of a newer revision that
+    /// does not answer the correction, or none.
+    pub(crate) revision_read: Option<Option<&'static str>>,
     /// Seconds until a waiting step reads its result again; set only while
     /// the wait goes on.
     pub recheck_seconds: Option<u32>,
@@ -638,9 +748,11 @@ impl Detail {
             uncertain,
             recovery_hold: false,
             observation_pause_seconds: None,
+            opening_interval: None,
             receipt_expired: false,
             completed_without_effect: false,
             draft_accepted: false,
+            revision_read: None,
             recheck_seconds: None,
             follow: None,
             hold_detail: None,
@@ -653,10 +765,8 @@ fn job_table(namespace: &str) -> Result<JobTable> {
     JobTable::new(namespace, "jobs", "run_id", "step").map_err(unavailable)
 }
 
-/// Every DDL statement that creates the protected state schema at
-/// [`SCHEMA_VERSION`] in `namespace`, in the order apply runs them. It is a
-/// pure function of the namespace, so a test pins the exact text each schema
-/// version creates.
+/// All statements for a new namespace, in creation order. The schema pin
+/// covers this exact text, including office work and activation history.
 pub(crate) fn schema_statements(namespace: &str) -> Result<Vec<String>> {
     let mut statements = vec![
         format!(
@@ -665,13 +775,15 @@ pub(crate) fn schema_statements(namespace: &str) -> Result<Vec<String>> {
         ),
         format!("CREATE TABLE {0}.control (
             id boolean PRIMARY KEY CHECK(id), database_id text NOT NULL, schema_version integer NOT NULL CHECK(schema_version={1}),
-            restore_hold boolean NOT NULL DEFAULT false, admissions_hold boolean NOT NULL DEFAULT false, active_flows_digest text, active_flows jsonb NOT NULL DEFAULT '{{}}', admission_key_commitment text NOT NULL, state_key_commitments jsonb NOT NULL);
+            restore_hold boolean NOT NULL DEFAULT false, admissions_hold boolean NOT NULL DEFAULT false,
+            active_flows_digest text, active_flows jsonb NOT NULL DEFAULT '{{}}', activation_digest text,
+            admission_key_commitment text NOT NULL, state_key_commitments jsonb NOT NULL);
             CREATE TABLE {0}.runs (
             run_id uuid PRIMARY KEY, start_identity text UNIQUE NOT NULL, input_digest text NOT NULL, owner_hash text NOT NULL,
             workflow_id text NOT NULL, workflow_version text NOT NULL, definition_digest text NOT NULL,
             snapshot jsonb, input jsonb, outputs jsonb, event_binding text,
             binding_digest text NOT NULL, step text NOT NULL, state text NOT NULL DEFAULT 'running',
-            outcome text, terminal_output jsonb, failure_code text, failure_path text, admitted_at timestamptz NOT NULL, deadline_at timestamptz NOT NULL, service_deadline_at timestamptz,
+            outcome text, terminal_output jsonb, failure_code text, failure_path text, admitted_at timestamptz NOT NULL, deadline_at timestamptz NOT NULL, service_deadline_at timestamptz, stop_office text, revision_finding text,
             cancel_requested boolean NOT NULL DEFAULT false, authored_cancel_requested boolean NOT NULL DEFAULT false,
             authored_cancel_pending_step text CHECK(authored_cancel_pending_step IS NULL OR authored_cancel_requested),
             restore_review_required boolean NOT NULL DEFAULT false, completed_at timestamptz, payload_erased_at timestamptz);
@@ -732,6 +844,8 @@ pub(crate) fn schema_statements(namespace: &str) -> Result<Vec<String>> {
             CREATE INDEX completion_waits_key_idx ON {0}.completion_waits (wait_key)",
         namespace
     ));
+    statements.push(continuity::office_work_schema(namespace));
+    statements.push(crate::deployment::activation_ledger_statements(namespace));
     Ok(statements)
 }
 
@@ -1117,9 +1231,9 @@ impl Store {
         Ok(client
             .query_one(
                 &format!(
-                    "SELECT count(*) FROM {}.runs r WHERE r.workflow_id=$1 AND r.payload_erased_at IS NULL AND (NOT ({}) OR r.restore_review_required)",
+                    "SELECT count(*) FROM {}.runs r WHERE r.workflow_id=$1 AND r.payload_erased_at IS NULL AND ({})",
                     self.namespace,
-                    self.terminal_retention_predicate()
+                    self.live_runs_predicate()
                 ),
                 &[&flow],
             )
@@ -1142,11 +1256,35 @@ impl Store {
     pub async fn migrate(&self) -> Result<()> {
         let mut client = self.client().await.map_err(unavailable)?;
         let tx = client.transaction().await.map_err(unavailable)?;
-        self.migrate_in(&tx).await?;
+        self.initialize_in(&tx).await?;
         tx.commit().await.map_err(unavailable)
     }
 
-    pub(crate) async fn migrate_in(&self, tx: &Transaction<'_>) -> Result<()> {
+    /// Only an absent namespace is available for installation.
+    pub(crate) async fn namespace_exists(
+        &self,
+        client: &impl tokio_postgres::GenericClient,
+    ) -> Result<bool> {
+        let marker = client
+            .query_opt(
+                "SELECT obj_description(oid,'pg_namespace') FROM pg_namespace WHERE nspname=$1",
+                &[&self.namespace],
+            )
+            .await
+            .map_err(unavailable)?;
+        match marker {
+            Some(row) if row.get::<_, Option<String>>(0).as_deref() == Some(NAMESPACE_MARKER) => {
+                Ok(true)
+            }
+            Some(_) => Err(refused(
+                "namespace-occupied",
+                "choose an unused Coordinator namespace; existing data was not changed",
+            )),
+            None => Ok(false),
+        }
+    }
+
+    pub(crate) async fn initialize_in(&self, tx: &Transaction<'_>) -> Result<()> {
         tx.execute(
             "SELECT pg_advisory_xact_lock(hashtext($1))",
             &[&self.namespace],
@@ -1156,22 +1294,8 @@ impl Store {
         tx.batch_execute(registry_platform_postgres::migration_lock_timeout_sql())
             .await
             .map_err(unavailable)?;
-        let marker = tx
-            .query_opt(
-                "SELECT obj_description(oid,'pg_namespace') FROM pg_namespace WHERE nspname=$1",
-                &[&self.namespace],
-            )
-            .await
-            .map_err(unavailable)?;
-        match marker {
-            Some(row) if row.get::<_, Option<String>>(0).as_deref() == Some(NAMESPACE_MARKER) => {}
-            Some(_) => {
-                return Err(refused(
-                    "namespace-occupied",
-                    "choose an unused Coordinator namespace; existing data was not changed",
-                ))
-            }
-            None => self.create_schema(tx).await?,
+        if !self.namespace_exists(tx).await? {
+            self.create_schema(tx).await?;
         }
         // Activation, admission and replay all take this guard before control.
         tx.query_one(
@@ -1191,10 +1315,8 @@ impl Store {
             true,
         )?;
         if custody.get::<_, i32>(3) != SCHEMA_VERSION {
-            return Err(refused(
-                "schema-version",
-                "apply with the Coordinator version that supports this schema version",
-            ));
+            return Err(refused("schema-version", "this layout is unsupported")
+                .suggest(crate::deployment::UNSUPPORTED_LAYOUT));
         }
         tx.execute(
             &format!(
@@ -1212,9 +1334,7 @@ impl Store {
         Ok(())
     }
 
-    /// Create the whole protected state schema at [`SCHEMA_VERSION`] in the
-    /// transaction that claims the namespace. An existing namespace is never
-    /// altered.
+    /// Create all protected tables before recording the custody of this installation.
     async fn create_schema(&self, tx: &Transaction<'_>) -> Result<()> {
         for sql in schema_statements(&self.namespace)? {
             tx.batch_execute(&sql).await.map_err(unavailable)?;
@@ -1248,10 +1368,17 @@ impl Store {
         )
     }
     pub(crate) fn payload(&self, run: Uuid, step: &str, job: &Job) -> Result<Payload> {
+        let StoredOutputs {
+            outputs,
+            review_ids,
+            review_history,
+        } = self.open_value(run, "outputs", "", &job.outputs)?;
         Ok(Payload {
             snapshot: self.open_value(run, "snapshot", "", &job.snapshot)?,
             input: self.open_value(run, "input", "", &job.input)?,
-            outputs: self.open_value(run, "outputs", "", &job.outputs)?,
+            outputs,
+            review_ids,
+            review_history,
             command: job
                 .command
                 .as_ref()
@@ -1651,8 +1778,13 @@ impl Store {
         };
         let sealed_snapshot = self.seal(run, "snapshot", "", &RunSnapshot::new(snapshot, pair))?;
         let sealed_input = self.seal(run, "input", "", &input)?;
-        let sealed_outputs = self.seal(run, "outputs", "", &BTreeMap::<String, Value>::new())?;
-        tx.execute(&format!("INSERT INTO {}.runs (run_id,start_identity,input_digest,workflow_id,workflow_version,definition_digest,snapshot,input,binding_digest,step,admitted_at,deadline_at,service_deadline_at,outputs,owner_hash,event_binding) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)", self.namespace), &[&run, &identity, &input_digest, &definition.workflow.id, &definition.workflow.version, &definition.digest, &sealed_snapshot, &sealed_input, &binding_digest, &definition.workflow.start, &now, &deadline, &service_deadline, &sealed_outputs, &producer,&event_binding]).await.map_err(unavailable)?;
+        let sealed_outputs = self.seal(run, "outputs", "", &StoredOutputs::default())?;
+        let stop_office = definition
+            .workflow
+            .deadline_follow_up
+            .as_ref()
+            .map(|work| self.office_key(&work.office));
+        tx.execute(&format!("INSERT INTO {}.runs (run_id,start_identity,input_digest,workflow_id,workflow_version,definition_digest,snapshot,input,binding_digest,step,admitted_at,deadline_at,service_deadline_at,outputs,owner_hash,event_binding,stop_office) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)", self.namespace), &[&run, &identity, &input_digest, &definition.workflow.id, &definition.workflow.version, &definition.digest, &sealed_snapshot, &sealed_input, &binding_digest, &definition.workflow.start, &now, &deadline, &service_deadline, &sealed_outputs, &producer,&event_binding,&stop_office]).await.map_err(unavailable)?;
         enqueue(
             tx,
             &self.table,
@@ -2171,8 +2303,8 @@ impl Store {
 
     fn status_select(&self) -> String {
         format!(
-            "SELECT r.workflow_id,r.workflow_version,r.definition_digest,r.binding_digest,r.step,{},r.outcome,r.failure_code,r.admitted_at,r.deadline_at,j.next_attempt_at,j.uncertain,r.terminal_output,r.run_id,r.restore_review_required,r.cancel_requested,r.failure_path,r.authored_cancel_requested,r.snapshot FROM {}.runs r JOIN {}.jobs j ON j.run_id=r.run_id AND j.step=r.step",
-            Self::status_state(), self.namespace, self.namespace
+            "SELECT r.workflow_id,r.workflow_version,r.definition_digest,r.binding_digest,r.step,{},r.outcome,r.failure_code,r.admitted_at,r.deadline_at,j.next_attempt_at,j.uncertain,r.terminal_output,r.run_id,r.restore_review_required,r.cancel_requested,r.failure_path,r.authored_cancel_requested,r.snapshot,r.stop_office IS NOT NULL AND {},(SELECT jsonb_build_object('step',w.step,'body',w.body) FROM {ns}.run_work w WHERE w.run_id=r.run_id AND w.visit=0 AND w.state='open'),r.revision_finding,(SELECT w.resolved_by FROM {ns}.run_work w WHERE w.run_id=r.run_id AND w.visit=0) FROM {ns}.runs r JOIN {ns}.jobs j ON j.run_id=r.run_id AND j.step=r.step",
+            Self::status_state(), self.stopped_predicate(), ns = self.namespace
         )
     }
 
@@ -2271,6 +2403,8 @@ impl Store {
             || decoded.proposal != filter.proposal.map(|id| self.proposal_wait_key(id))
             || decoded.turn != filter.turn
             || decoded.outcome != filter.outcome
+            || decoded.office != filter.office
+            || decoded.unknown_reminders != filter.unknown_reminders
         {
             return Err(invalid());
         }
@@ -2296,6 +2430,8 @@ impl Store {
             proposal: filter.proposal.map(|id| self.proposal_wait_key(id)),
             turn: filter.turn,
             outcome: filter.outcome.clone(),
+            office: filter.office.clone(),
+            unknown_reminders: filter.unknown_reminders,
         })
         .map_err(|_| unavailable("cannot encode the run-list cursor"))?;
         let cursor = URL_SAFE_NO_PAD.encode(document);
@@ -2407,23 +2543,27 @@ impl Store {
             }
         };
         let snapshot: Option<Value> = row.get(0);
-        let definition = snapshot
+        let restored = snapshot.as_ref().and_then(|value| {
+            self.open_value::<RunSnapshot>(run, "snapshot", "", value)
+                .ok()
+        });
+        let definition = restored
             .as_ref()
-            .and_then(|value| {
-                self.open_value::<RunSnapshot>(run, "snapshot", "", value)
-                    .ok()
-            })
-            .and_then(|snapshot| self.definition(&snapshot).ok());
+            .and_then(|snapshot| self.definition(snapshot).ok());
+        let receipt_only = restored.as_ref().zip(definition.as_ref()).is_some_and(|(snapshot,definition)|
+            matches!(definition.workflow.steps.get(&status.step), Some(Step::Call {call,..}) if snapshot.receipt_only(call.operation)));
         let operation = definition.as_ref().and_then(|definition| {
             match definition.workflow.steps.get(&status.step) {
                 Some(Step::Call { call, .. }) => Some(call.operation.identity()),
                 _ => None,
             }
         });
-        let outputs = row
+        let (outputs, review_ids) = row
             .get::<_, Option<Value>>(9)
-            .map(|sealed| self.open_value::<BTreeMap<String, Value>>(run, "outputs", "", &sealed))
-            .transpose()?;
+            .map(|sealed| self.open_value::<StoredOutputs>(run, "outputs", "", &sealed))
+            .transpose()?
+            .map(|stored| (stored.outputs, stored.review_ids))
+            .unzip();
         let mut effects = Vec::new();
         let mut waits = Vec::new();
         if let Some(definition) = &definition {
@@ -2444,9 +2584,14 @@ impl Store {
                                 .operation_contract(call)
                                 .is_ok_and(|contract| contract.check_output(value).is_ok())
                         });
+                // A later visit that skips an open question has no output for it.
+                let open = review_ids
+                    .as_ref()
+                    .is_some_and(|ids| ids.open_request(&step.step).is_some());
                 let state = if step.uncertain {
                     Some(EffectState::Unknown)
                 } else if delivered
+                    || open
                     || (call.operation == crate::protocol::Operation::SubmitProposal
                         && step.command_prepared
                         && self
@@ -2476,6 +2621,36 @@ impl Store {
             }
             for row in rows {
                 let step: String = row.get(0);
+                if definition
+                    .workflow
+                    .correction_routes
+                    .values()
+                    .any(|read| read == &step)
+                {
+                    let Step::Call { call, .. } = &definition.workflow.steps[&step] else {
+                        return Err(refused(
+                            "run-state-invalid",
+                            "a correction has no source read",
+                        ));
+                    };
+                    let timeout_at = row.get(1);
+                    let interval = row.get::<_, i32>(4) as u32;
+                    waits.push(WaitStatus {
+                        accepted_step: step.clone(),
+                        step,
+                        completion: "revision".into(),
+                        completion_revision: definition.workflow.operation(call).revision.clone(),
+                        timeout_at,
+                        next_observation_at: row.get(2),
+                        not_before: row.get(3),
+                        minimum_interval_seconds: interval,
+                        observations: row.get::<_, i32>(5) as u32,
+                        observation_limit: observation_limit(row.get(6), timeout_at, interval),
+                        last_observation: None,
+                        request_link: None,
+                    });
+                    continue;
+                }
                 let Some(Step::WaitFor { wait_for, .. }) = definition.workflow.steps.get(&step)
                 else {
                     return Err(refused(
@@ -2567,6 +2742,8 @@ impl Store {
             Some(RetryBlockReason::RestoreHold)
         } else if definition.is_none() {
             Some(RetryBlockReason::SnapshotIncompatible)
+        } else if status.uncertain && receipt_only {
+            Some(RetryBlockReason::MutationUncertain)
         } else if status.uncertain
             && operation.as_ref().is_some_and(|operation| {
                 operation.recovery == crate::protocol::RecoverySemantics::HoldAfterDispatch
@@ -2599,13 +2776,73 @@ impl Store {
         } else {
             None
         };
+        let (mut follow_up, reminders) = self.inspect_work(&tx, run).await?;
+        if let (Some(work), Some(definition), InspectionBinding::RecordedOrRuntime(runtime)) =
+            (&mut follow_up, &definition, binding)
+        {
+            // A closed wait has no correlation row. Only link an unambiguous
+            // original Casework request under its unchanged service identity.
+            // A run stops at the wait, or at the request when it was cancelled
+            // before the acceptance arrived. A new visit keeps the acceptance
+            // of the answered request, which nobody has to close.
+            if work.resolved_at.is_none()
+                && !settled
+                && status.binding_digest == current_binding_digest
+            {
+                let mut requests = definition.workflow.steps.iter().filter_map(|(name, step)| {
+                    let Step::WaitFor {
+                        wait_for,
+                        on_timeout,
+                        ..
+                    } = step
+                    else {
+                        return None;
+                    };
+                    if !(status.state != "finished"
+                        && [name, &wait_for.step].contains(&&status.step)
+                        || on_timeout.as_ref() == Some(&status.step) && status.state == "finished")
+                        || !matches!(
+                            definition.completion(wait_for).ok()?.kind,
+                            CompletionKind::CaseworkResult {}
+                        )
+                    {
+                        return None;
+                    }
+                    let Step::Call { call, .. } = definition.workflow.steps.get(&wait_for.step)?
+                    else {
+                        return None;
+                    };
+                    let accepted = registry_review_protocol::ReviewRequestAccepted::deserialize(
+                        outputs.as_ref()?.get(&wait_for.step)?,
+                    )
+                    .ok()?;
+                    if !definition.workflow.correction_routes.is_empty()
+                        && review_ids.as_ref()?.open_request(&wait_for.step)
+                            != Some(accepted.request_id)
+                    {
+                        return None;
+                    }
+                    Some((&call.connection, accepted.request_id))
+                });
+                if let (Some((connection, id)), None) = (requests.next(), requests.next()) {
+                    work.request_link = runtime
+                        .connections
+                        .get(connection)
+                        .and_then(|c| c.casework_link(id));
+                }
+            }
+        }
         tx.commit().await.map_err(unavailable)?;
+        let next_action = (status.uncertain && receipt_only).then_some("reconcile");
         Ok(RunInspection {
+            follow_up,
+            reminders,
             run: status,
             steps,
             effects,
             waits,
             recovery: RecoveryStatus {
+                next_action,
                 retry_allowed: reason.is_none(),
                 retry_authorized: None,
                 reason,
@@ -2680,6 +2917,9 @@ impl Store {
             .map_err(|finding| Definition::run_refused(&finding, run, &status.workflow))?;
         if row.get::<_, bool>(3) {
             if let Some(Step::Call { call, .. }) = definition.workflow.steps.get(&status.step) {
+                if snapshot.receipt_only(call.operation) {
+                    return Err(refused("mutation-uncertain","Check the original register receipt for this decision. Do not send another action."));
+                }
                 if let Some(refusal) = unknown_retry_refusal(call.operation) {
                     return Err(refusal);
                 }
@@ -2898,10 +3138,11 @@ impl Store {
         // the claim's captured deadline, before enqueueing even pure successors.
         // Actual accepted calls retain their receipt finalization semantics.
         if !cancelled
-            && matches!(
+            && (matches!(
                 definition.workflow.steps.get(step),
                 Some(Step::WaitUntil { .. } | Step::WaitFor { .. })
-            )
+            ) || definition.workflow.correction_routes.values().any(|read|read == step)
+                || definition.workflow.deadline_follow_up.is_some() && matches!(definition.workflow.steps.get(step),Some(Step::Finish{..}|Step::Choose{..})))
             && tx
                 .execute(
                     &format!(
@@ -2913,13 +3154,73 @@ impl Store {
                 .await?
                 > 0
         {
+            if !matches!(payload.snapshot, RunSnapshot::Continuation{..}){
+                self.record_handover(tx, id, step, definition.workflow.deadline_follow_up.as_ref()).await?;
+            }
             return Ok("expired");
         }
         let dispatch_risk = matches!(definition.workflow.steps.get(step),Some(Step::Call{call,..}) if call.operation.has_dispatch_risk());
+        if let (
+            RunSnapshot::Continuation { authority, .. },
+            Some(value),
+            Some(Step::Call { call, .. }),
+        ) = (
+            &payload.snapshot,
+            &detail.output,
+            definition.workflow.steps.get(step),
+        ) {
+            if call.operation == crate::protocol::Operation::InvokeBregAction {
+                let record = payload
+                    .outputs
+                    .get(&definition.workflow.start)
+                    .ok_or(DispatchError::Unavailable)?;
+                if !authority.matches_receipt(&definition.workflow, call, record, value) {
+                    return Err(DispatchError::Unavailable);
+                }
+                self.close_disposition(tx, id, authority, value).await?;
+            }
+        }
         let service_deadline_routed = detail.service_deadline_routed && !cancelled;
         let mut outputs = payload.outputs;
+        let mut review_ids = payload.review_ids;
+        let mut review_history = payload.review_history;
         if let Some(value) = &detail.output {
+            // Repeat the worker's check against the fenced checkpoint.
+            // A failed attempt never spends a request or result identity.
+            if !definition
+                .workflow
+                .record_review_identity(step, value, &mut review_ids)
+            {
+                return Err(DispatchError::Unavailable);
+            }
+            // A later visit replaces the current mapping outputs. Retain the
+            // correlated receipt and verdict privately, without officer text or
+            // a second copy of the application. The identity limit bounds this.
+            if definition.workflow.corrections().any(|[read, _, wait, _]| {
+                wait == step && definition.workflow.correction_windows.contains_key(read)
+            }) {
+                let receipt = [
+                    "requestId",
+                    "resultId",
+                    "subject",
+                    "policy",
+                    "submissionDigest",
+                    "status",
+                    "outcome",
+                    "completedAt",
+                ]
+                .into_iter()
+                .filter_map(|field| value.get(field).map(|v| (field.to_owned(), v.clone())))
+                .collect::<serde_json::Map<_, _>>();
+                review_history
+                    .entry(step.to_owned())
+                    .or_default()
+                    .push(Value::Object(receipt));
+            }
             outputs.insert(step.to_owned(), value.clone());
+        }
+        if let Some(next) = detail.next.as_deref() {
+            definition.workflow.start_visit(step, next, &mut outputs);
         }
         // A known successful step must commit even when the authored mapping
         // for its following wait is invalid, or its review request cannot be
@@ -3020,8 +3321,34 @@ impl Store {
         } else {
             None
         };
+        let correction_start = if detail.next.as_ref().is_some_and(|next| {
+            definition.workflow.correction_routes.get(step) == Some(next)
+                && definition.workflow.correction_windows.contains_key(next)
+        }) {
+            let [_, _, decision, _] = definition
+                .workflow
+                .corrections()
+                .find(|route| route[3] == step)
+                .ok_or(DispatchError::Unavailable)?;
+            let result = outputs.get(decision).ok_or(DispatchError::Unavailable)?;
+            Some(
+                crate::definition::parse_timestamp(&result["completedAt"])
+                    .map_err(|_| DispatchError::Unavailable)?,
+            )
+        } else {
+            None
+        };
         let sealed_outputs = self
-            .seal(id, "outputs", "", &outputs)
+            .seal(
+                id,
+                "outputs",
+                "",
+                &StoredOutputs {
+                    outputs,
+                    review_ids,
+                    review_history,
+                },
+            )
             .map_err(|_| DispatchError::Unavailable)?;
         let outcome = if cancelled {
             None
@@ -3064,24 +3391,63 @@ impl Store {
         if advanced != 1 {
             return Err(DispatchError::Unavailable);
         }
+        if state == "finished" {
+            self.record_handover(tx, id, step, definition.workflow.follow_up.get(step))
+                .await?;
+        } else if state != "running"
+            && !matches!(payload.snapshot, RunSnapshot::Continuation { .. })
+        {
+            // A failure or a cancel ends the run after its accepted call.
+            self.record_handover(
+                tx,
+                id,
+                step,
+                definition.workflow.deadline_follow_up.as_ref(),
+            )
+            .await?;
+        }
         if !cancelled && failure.is_none() {
             if let Some(next) = &detail.next {
-                enqueue(
-                    tx,
-                    &self.table,
-                    &JobKey::new(id, next).map_err(|_| DispatchError::Unavailable)?,
-                    due,
-                )
-                .await?;
+                // Only a checked correction route may revisit a delivered
+                // step. A fresh generation fences old leases. Unknown work
+                // and prepared commands awaiting recovery stay untouched.
+                let repeating = definition.workflow.repeats(next);
+                let rearmed = repeating && tx.execute(&format!(
+                    "UPDATE {}.jobs SET generation=generation+1,state='pending',attempt=0,
+                     next_attempt_at=transaction_timestamp(),delivered_at=NULL,command=NULL,
+                     failure_code=NULL,failure_path=NULL,hold_detail=NULL,updated_at=transaction_timestamp()
+                     WHERE run_id=$1 AND step=$2 AND state='delivered' AND NOT uncertain AND NOT receipt_expired",
+                    self.namespace), &[&id,next]).await? == 1;
+                if !rearmed {
+                    enqueue(
+                        tx,
+                        &self.table,
+                        &JobKey::new(id, next).map_err(|_| DispatchError::Unavailable)?,
+                        due,
+                    )
+                    .await?;
+                }
+                let mut started_at = None;
+                if definition.workflow.correction_routes.get(step) == Some(next) {
+                    // Persist the decision instant even if the result was read
+                    // late. A restart or a pending read never opens a new window.
+                    let mut seconds = crate::definition::MAXIMUM_WAIT_SECONDS;
+                    if let Some(window) = definition.workflow.correction_windows.get(next) {
+                        started_at = correction_start;
+                        seconds = window.timeout_seconds;
+                    }
+                    wait = Some(("revision".into(), seconds, false));
+                }
                 if let Some((key, timeout_seconds, follows)) = &wait {
                     let timeout_seconds =
                         i32::try_from(*timeout_seconds).map_err(|_| DispatchError::Unavailable)?;
                     tx.execute(
                         &format!(
-                            "INSERT INTO {0}.completion_waits(run_id,step,wait_key,timeout_at,follows_proposal) SELECT $1,$2,$3,LEAST(r.deadline_at,r.service_deadline_at,transaction_timestamp()+$4::integer*interval '1 second'),$5 FROM {0}.runs r WHERE r.run_id=$1",
+                            "INSERT INTO {0}.completion_waits(run_id,step,wait_key,timeout_at,follows_proposal,started_at)
+                             SELECT $1,$2,$3,LEAST(r.deadline_at,r.service_deadline_at,COALESCE($6::timestamptz,transaction_timestamp())+$4::integer*interval '1 second'),$5,COALESCE($6::timestamptz,transaction_timestamp()) FROM {0}.runs r WHERE r.run_id=$1",
                             self.namespace
                         ),
-                        &[&id, next, key, &timeout_seconds, follows],
+                        &[&id, next, key, &timeout_seconds, follows, &started_at],
                     )
                     .await?;
                 }
@@ -3152,6 +3518,7 @@ impl Store {
             )
             .await?;
         }
+        self.settle_unsent(tx, run).await?;
         enqueue(
             tx,
             &self.table,
@@ -3284,6 +3651,18 @@ impl Store {
             .transpose()
     }
 
+    /// Use the same database clock as the reservation to bound a
+    /// submission committed while the register read was in flight.
+    pub(crate) async fn revision_read_finished_at(&self) -> Result<DateTime<Utc>> {
+        self.client()
+            .await
+            .map_err(unavailable)?
+            .query_one("SELECT clock_timestamp()", &[])
+            .await
+            .map(|row| row.get(0))
+            .map_err(unavailable)
+    }
+
     /// Reserve one observation before network I/O. The persisted spacing and
     /// count survive worker death and lease recovery; a signal cannot bypass
     /// either. The ceiling is derived from duration and the effective interval,
@@ -3292,6 +3671,8 @@ impl Store {
         &self,
         job: &LeasedJob<Job>,
         interval: u32,
+        require_final_read: bool,
+        has_opening_read: bool,
     ) -> Result<Option<ObservationPermit>> {
         let interval = i32::try_from(interval.clamp(
             WAIT_READ_SPACING_SECONDS,
@@ -3325,7 +3706,7 @@ impl Store {
         let Some(row) = tx
             .query_opt(
                 &format!(
-                    "SELECT w.timeout_at,clock_timestamp(),w.not_before,w.observations,w.started_at,GREATEST(w.interval_seconds,$3),COALESCE(w.timeout_at=r.service_deadline_at,false) FROM {0}.completion_waits w JOIN {0}.runs r ON r.run_id=w.run_id WHERE w.run_id=$1 AND w.step=$2 FOR UPDATE OF w",
+                    "SELECT w.timeout_at,clock_timestamp(),w.not_before,w.observations,w.started_at,GREATEST(w.interval_seconds,$3),COALESCE(w.timeout_at=r.service_deadline_at,false),w.wait_key='revision' FROM {0}.completion_waits w JOIN {0}.runs r ON r.run_id=w.run_id WHERE w.run_id=$1 AND w.step=$2 FOR UPDATE OF w",
                     self.namespace
                 ),
                 &[&fence.id, &fence.part, &interval],
@@ -3342,23 +3723,44 @@ impl Store {
         let observations: i32 = row.get(3);
         let started: DateTime<Utc> = row.get(4);
         let interval: i32 = row.get(5);
+        // The accepted GET is already sealed with the run. Reserving it like a
+        // new read here would lose that answer if the worker died before commit.
+        if has_opening_read && observations == 0 {
+            tx.commit().await.map_err(unavailable)?;
+            return Ok(Some(ObservationPermit::Opening {
+                interval,
+                at_service_deadline: started >= timeout && row.get::<_, bool>(6),
+            }));
+        }
         let timed_out = now >= timeout;
         let service_deadline = timed_out && row.get::<_, bool>(6);
+        // Ordinary polling stops at the activity limit even after downtime.
+        // Only a report with a mandatory final read may start one at expiry.
+        if (has_opening_read && timed_out && !require_final_read)
+            || (service_deadline && row.get::<_, bool>(7))
+        {
+            tx.commit().await.map_err(unavailable)?;
+            return Ok(Some(ObservationPermit::TimedOut { service_deadline }));
+        }
         let ceiling = observation_limit(started, timeout, interval as u32);
         if now < not_before {
             tx.commit().await.map_err(unavailable)?;
-            return Ok(Some(if timed_out {
+            return Ok(Some(if timed_out && !require_final_read {
                 ObservationPermit::TimedOut { service_deadline }
             } else {
+                let next = if require_final_read {
+                    not_before
+                } else {
+                    not_before.min(timeout)
+                };
                 ObservationPermit::Pause {
-                    seconds: ((not_before.min(timeout) - now).num_milliseconds().max(1) as u64)
-                        .div_ceil(1000) as u32,
+                    seconds: ((next - now).num_milliseconds().max(1) as u64).div_ceil(1000) as u32,
                 }
             }));
         }
         if observations as u32 >= ceiling {
             tx.commit().await.map_err(unavailable)?;
-            return Ok(Some(if timed_out {
+            return Ok(Some(if timed_out && !require_final_read {
                 ObservationPermit::TimedOut { service_deadline }
             } else {
                 ObservationPermit::Exhausted
@@ -3375,6 +3777,9 @@ impl Store {
         .map_err(unavailable)?;
         tx.commit().await.map_err(unavailable)?;
         Ok(Some(ObservationPermit::Observe {
+            timeout_at: timeout,
+            observed_at: now,
+            started_at: started,
             timed_out,
             service_deadline,
         }))
@@ -3475,6 +3880,9 @@ fn admitted_run_status(
         restore_review_required: false,
         cancel_requested: false,
         authored_cancel_requested: false,
+        office: None,
+        revision_finding: None,
+        follow_up_resolved_by: None,
     }
 }
 
@@ -3485,24 +3893,35 @@ impl Store {
         // The label is presentation only. Status stays the recovery view of a
         // run whose snapshot cannot be opened, so that failure is logged and the
         // label is omitted; the paths that act on the snapshot still refuse it.
-        let step_label = match row
+        let (step_label, limit_office) = match row
             .get::<_, Option<Value>>(18)
             .as_ref()
             .map(|sealed| {
                 let snapshot: RunSnapshot = self.open_value(run_id, "snapshot", "", sealed)?;
-                crate::definition::snapshot_step_label(&snapshot, &step)
+                crate::definition::snapshot_summary(&snapshot, &step, snapshot.ending())
             })
             .transpose()
         {
-            Ok(label) => label.flatten(),
+            Ok(summary) => summary.unwrap_or_default(),
             Err(error) => {
                 tracing::warn!(
                     run = %run_id,
                     code = %error.code,
-                    "the run's workflow snapshot could not be read, so its status carries no step label"
+                    "the run's workflow snapshot could not be read, so its status carries no step label or stopped-work office"
                 );
-                None
+                (None, None)
             }
+        };
+        let office = match row.get::<_, Option<Value>>(20) {
+            Some(open) => {
+                let (work, _, _) = self.handover(
+                    run_id,
+                    open["step"].as_str().unwrap_or_default(),
+                    &open["body"],
+                )?;
+                Some(work.office)
+            }
+            None => limit_office.filter(|_| row.get(19)),
         };
         Ok(RunStatus {
             run_id,
@@ -3522,6 +3941,12 @@ impl Store {
             restore_review_required: row.get(14),
             cancel_requested: row.get(15),
             authored_cancel_requested: row.get(17),
+            office,
+            revision_finding: row.get(21),
+            follow_up_resolved_by: row
+                .get::<_, Option<&str>>(22)
+                .map(ResolvedBy::parse)
+                .transpose()?,
             output: row
                 .get::<_, Option<Value>>(12)
                 .as_ref()
@@ -3695,10 +4120,17 @@ impl DispatchStore for Store {
             }
             _ => UncertainOutcome::Hold,
         };
-        Ok(Decoded {
-            policy: policy(&job, on_uncertain),
-            job,
-        })
+        let mut policy = policy(&job, on_uncertain);
+        // No dispatch intent was recorded, so nothing was sent, and a cancelled
+        // step sends nothing later. End the step instead of holding or
+        // repeating it, or it would keep the run's work open for good.
+        let cancelled = job.cancel_requested
+            || job.authored_cancel_pending_step.as_deref() == Some(step.as_str());
+        if cancelled && !job.uncertain {
+            policy.on_uncertain = UncertainOutcome::Retry;
+            policy.maximum_attempts = 1;
+        }
+        Ok(Decoded { policy, job })
     }
     fn decode_expired(&self, row: &Row, first: usize) -> std::result::Result<Job, DispatchError> {
         decode(row, first)
@@ -3738,7 +4170,7 @@ impl DispatchStore for Store {
             let definition = self
                 .definition(&payload.snapshot)
                 .map_err(|_| DispatchError::Unavailable)?;
-            if matches!(definition.workflow.steps.get(key.part()), Some(Step::Call {call, ..}) if !call.operation.can_retry_after_unknown())
+            if matches!(definition.workflow.steps.get(key.part()), Some(Step::Call {call, ..}) if !call.operation.can_retry_after_unknown() || payload.snapshot.receipt_only(call.operation))
             {
                 return Ok(None);
             }
@@ -3905,15 +4337,47 @@ impl DispatchStore for Store {
                 return Ok(());
             }
         }
-        // A read that leaves the wait open schedules the next one: no sooner
-        // than thirty seconds, and thirty seconds out when a completion event
-        // arrived while this read was in flight, but never later than the
-        // timeout, so the last read happens at the timeout.
-        let recheck = match (disposition, detail.recheck_seconds) {
-            (Disposition::Delivered, Some(seconds)) => {
-                Some(i32::try_from(seconds).map_err(|_| DispatchError::Unavailable)?)
+        let delivered = if disposition == Disposition::Delivered {
+            Some(
+                self.payload(id, step, &job.job)
+                    .map_err(|_| DispatchError::Unavailable)?,
+            )
+        } else {
+            None
+        };
+        if let Some(interval) = detail.opening_interval {
+            // Count the saved reply exactly once, including a mismatched reply
+            // that needs attention. A retry of that hold must obey the floor.
+            let changed = tx
+                .execute(
+                    &format!(
+                        "UPDATE {}.completion_waits SET observations=1, read_at=started_at,
+                     not_before=started_at+$3::integer*interval '1 second', interval_seconds=$3
+                     WHERE run_id=$1 AND step=$2 AND observations=0",
+                        self.namespace
+                    ),
+                    &[&id, &step, &interval],
+                )
+                .await?;
+            if changed != 1 && !cancelled {
+                return Err(DispatchError::Unavailable);
             }
-            _ => None,
+        }
+        // Keep the timeout wake even when the read crossed the cutoff.
+        // A mandatory final observation is then due as soon as the
+        // reservation and any transport pause allow. The usual poll
+        // interval must not restart when the response is committed.
+        let (recheck, final_read) = match (&delivered, detail.recheck_seconds) {
+            (Some(payload), Some(seconds)) => {
+                let definition = self
+                    .definition(&payload.snapshot)
+                    .map_err(|_| DispatchError::Unavailable)?;
+                (
+                    Some(i32::try_from(seconds).map_err(|_| DispatchError::Unavailable)?),
+                    requires_final_read(&definition, step),
+                )
+            }
+            _ => (None, false),
         };
         let pause = detail
             .observation_pause_seconds
@@ -3939,18 +4403,17 @@ impl DispatchStore for Store {
                         AND w.last_observation->>'turn' IS NOT DISTINCT FROM $5::jsonb->>'turn'
                     THEN w.state_since ELSE transaction_timestamp() END,
                 not_before=CASE WHEN $4::integer IS NULL THEN w.not_before ELSE GREATEST(w.not_before,transaction_timestamp()+$4::integer*interval '1 second') END,
-                recheck_at=CASE WHEN $3::integer IS NULL THEN NULL ELSE LEAST(w.timeout_at,GREATEST(w.not_before,
+                recheck_at=CASE WHEN $3::integer IS NULL THEN NULL ELSE LEAST(CASE WHEN NOT $6::boolean OR w.timeout_at>transaction_timestamp() THEN w.timeout_at END,GREATEST(w.not_before,
                     transaction_timestamp()+COALESCE($4::integer,0)*interval '1 second',
-                    CASE WHEN w.woken_at>=j.attempt_started_at THEN transaction_timestamp() ELSE transaction_timestamp()+$3::integer*interval '1 second' END)) END
+                    CASE WHEN w.timeout_at<=transaction_timestamp() OR w.woken_at>=j.attempt_started_at THEN transaction_timestamp()
+                         WHEN $7::boolean THEN w.started_at+$3::integer*interval '1 second'
+                         ELSE transaction_timestamp()+$3::integer*interval '1 second' END)) END
              FROM {0}.jobs j WHERE w.run_id=$1 AND w.step=$2 AND j.run_id=w.run_id AND j.step=w.step",self.namespace),
-            &[&id,&step,&recheck,&pause,&observation]).await?;
+            &[&id,&step,&recheck,&pause,&observation,&final_read,&detail.opening_interval.is_some()]).await?;
         if recheck.is_some() && !cancelled && changed != 1 {
             return Err(DispatchError::Unavailable);
         }
-        let written = if disposition == Disposition::Delivered {
-            let payload = self
-                .payload(id, step, &job.job)
-                .map_err(|_| DispatchError::Unavailable)?;
+        let written = if let Some(payload) = delivered {
             self.apply_success(tx, id, step, payload, detail, cancel)
                 .await?
         } else {
@@ -3988,6 +4451,24 @@ impl DispatchStore for Store {
             .await?;
             state
         };
+        if let Some(finding) = detail.revision_read {
+            tx.execute(
+                &format!(
+                    "UPDATE {}.runs SET revision_finding=$2 WHERE run_id=$1",
+                    self.namespace
+                ),
+                &[&id, &finding],
+            )
+            .await?;
+        }
+        // A wait that ended without a route cannot read again. Any other
+        // undelivered failure stays recoverable, so its run is held instead.
+        let ended = matches!(written, "expired" | "cancelled" | "cancelled-after-effect")
+            || written == "failed" && detail.failure_code == Some("wait-timed-out");
+        if ended && disposition != Disposition::Delivered {
+            self.deadline_handover(tx, id, step, &job.job.snapshot)
+                .await?;
+        }
         let step_ended = !detail.recovery_hold
             && ((disposition == Disposition::Delivered && detail.recheck_seconds.is_none())
                 || detail.failure_code == Some("wait-timed-out"));
@@ -4007,6 +4488,19 @@ impl DispatchStore for Store {
     ) -> std::result::Result<(), DispatchError> {
         let (run, step) = (job.key.id(), job.key.part());
         if disposition == Disposition::RetryPending {
+            // A failed correction read still spends an attempt. Delay its
+            // retry to the durable observation floor, otherwise a premature
+            // claim would look like a successful poll and reset the budget.
+            tx.execute(
+                &format!(
+                    "UPDATE {0}.jobs j SET next_attempt_at=GREATEST(j.next_attempt_at,w.not_before)
+                 FROM {0}.completion_waits w WHERE j.run_id=$1 AND j.step=$2 AND j.state='pending'
+                 AND w.run_id=j.run_id AND w.step=j.step AND w.wait_key='revision'",
+                    self.namespace
+                ),
+                &[&run, &step],
+            )
+            .await?;
             tx.execute(
                 &format!(
                     "UPDATE {0}.jobs j
@@ -4137,6 +4631,10 @@ impl DispatchStore for Store {
             &[&audit.key.id(), &state, &code, &convert_to_ordinary_cancel],
         )
         .await?;
+        if matches!(state, "expired" | "cancelled" | "cancelled-after-effect") {
+            self.deadline_handover(tx, audit.key.id(), audit.key.part(), &audit.record.snapshot)
+                .await?;
+        }
         self.end_waits(tx, audit.key.id(), audit.key.part(), false)
             .await?;
         self.settle_later(
@@ -4322,6 +4820,52 @@ mod tests {
     use super::*;
     use registry_platform_testing::MIGRATION_PIN_RULE;
     use sha2::{Digest, Sha256};
+
+    #[test]
+    fn the_final_read_budget_includes_partial_service_intervals() {
+        let start = Utc::now();
+        for (milliseconds, expected) in [(0, 1), (1, 2), (30_000, 2), (30_500, 3), (60_000, 3)] {
+            let cutoff = start + chrono::Duration::milliseconds(milliseconds);
+            assert_eq!(observation_limit(start, cutoff, 30), expected);
+        }
+    }
+
+    #[test]
+    fn protected_review_identities_stay_out_of_workflow_outputs() {
+        let original = br#"{"read":{"$reviewIds":"application data","revisionId":"1"}}"#;
+        let mut stored: StoredOutputs = serde_json::from_slice(original).unwrap();
+        assert!(stored.review_ids.used.is_empty() && stored.review_ids.latest.is_empty());
+        assert_eq!(serde_json::to_vec(&stored).unwrap(), original);
+        assert!(!crate::definition::valid_name("$reviewIds"));
+        let id = Uuid::new_v4();
+        stored
+            .review_ids
+            .used
+            .entry("request-review".to_owned())
+            .or_default()
+            .insert(id);
+        stored.review_ids.latest.insert(
+            "request-review".to_owned(),
+            crate::definition::LatestRequest {
+                request_id: id,
+                answered: false,
+            },
+        );
+        let keys = StateKeys::new(1, BTreeMap::from([(1, [1; 32])]), [3; 32]).unwrap();
+        stored
+            .review_history
+            .insert("await".into(), vec![serde_json::json!({"requestId":id})]);
+        let sealed = keys.seal("db", "run", "outputs", "", &stored).unwrap();
+        assert!(!sealed.to_string().contains(&id.to_string()));
+        let restored: StoredOutputs = keys.open("db", "run", "outputs", "", &sealed).unwrap();
+        assert!(restored.review_ids.used["request-review"].contains(&id));
+        assert_eq!(restored.review_ids.open_request("request-review"), Some(id));
+        assert_eq!(
+            restored.review_history["await"][0]["requestId"],
+            serde_json::json!(id)
+        );
+        assert_eq!(serde_json::to_vec(&restored.outputs).unwrap(), original);
+    }
 
     #[test]
     fn a_draft_mark_preserves_the_original_prepared_command_for_replay() {
@@ -4512,35 +5056,31 @@ mod tests {
         assert!(unknown_retry_refusal(Operation::RecordProviderConfirmation).is_none());
     }
 
-    /// The protected state schema a version creates is fixed once a release
-    /// ships it: existing databases are never altered, so an edit would give
-    /// fresh installs a different shape at the same version. The digest covers
-    /// every statement that creates the schema, including the shared dispatch
-    /// job table, its product widening, and the activation ledger.
+    /// Pin every statement that initializes the protected state, including the
+    /// shared dispatch table, office work, and the activation ledger.
     #[test]
-    fn schema_version_8_is_pinned() {
-        let mut ddl = schema_statements("coordinator_pin").expect("a valid namespace");
-        ddl.push(crate::deployment::activation_ledger_statements());
+    fn protected_state_schema_is_pinned() {
+        let ddl = schema_statements("coordinator_pin").expect("a valid namespace");
         let digest = hex::encode(Sha256::digest(ddl.join("\n")));
         assert_eq!(
             (SCHEMA_VERSION, digest.as_str()),
             (
-                8,
-                "b1549f9325a317f62771361c43c0556da9ccc9f4f4fec7091637a0964d0676a3"
+                10,
+                "3c628025a37db4fcadc1afb90d82a44cd420deaf062467a941fdee503433c00f"
             ),
-            "the protected state schema DDL changed at this SCHEMA_VERSION; {MIGRATION_PIN_RULE}"
+            "{MIGRATION_PIN_RULE}"
         );
     }
 
     #[tokio::test]
-    async fn audit_v2_journal_keeps_existing_v1_entries_readable_and_verifiable() {
+    async fn the_journal_reader_accepts_only_the_current_recovery_record() {
         use crate::reason::{CoordinatorReason, CoordinatorReasonCode, OperatorReference};
         use registry_platform_audit::{AuditDestination, AuditEntry, AuditPhase, FileDestination};
 
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("audit.jsonl");
         let v1_line = serde_json::json!({
-            "schema": AUDIT_SCHEMA_V1,
+            "schema": "registry-coordinator/audit/v1",
             "eventId": "00000000-0000-4000-8000-000000000001",
             "time": "2026-12-01T00:00:00Z",
             "phase": "request",
@@ -4584,10 +5124,9 @@ mod tests {
         let lines: Vec<&str> = content.lines().collect();
         assert_eq!(lines.len(), 2);
 
-        let first = parse_audit_entry(lines[0].as_bytes()).unwrap();
-        assert_eq!(first.schema, AUDIT_SCHEMA_V1);
-        assert_eq!(first.phase, AuditPhase::Request);
-        assert_eq!(first.record["reasonRef"], "legacy-reason-hash");
+        assert!(parse_audit_entry(lines[0].as_bytes())
+            .is_err_and(|error| error.code == "audit-unavailable"));
+        assert_eq!(lines[0], v1_line.to_string());
 
         let second = parse_audit_entry(lines[1].as_bytes()).unwrap();
         assert_eq!(second.schema, AUDIT_SCHEMA);
@@ -4729,7 +5268,9 @@ workflow:
         assert_eq!(status.step, "complete");
         assert_eq!(
             status.step_label,
-            crate::definition::snapshot_step_label(&snapshot, "complete").unwrap()
+            crate::definition::snapshot_summary(&snapshot, "complete", None)
+                .unwrap()
+                .0
         );
         assert_eq!(status.step_label.as_deref(), Some("Complete immediately"));
         assert_eq!(status.state, "running");

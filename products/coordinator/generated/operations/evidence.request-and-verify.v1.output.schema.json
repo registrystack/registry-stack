@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "finding": {
+      "type": "boolean"
+    },
+    "reference": {
+      "format": "uuid",
+      "type": "string"
+    },
+    "usableUntil": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "verifiedAt": {
+      "format": "date-time",
+      "type": "string"
+    }
+  },
+  "required": [
+    "finding",
+    "reference",
+    "verifiedAt",
+    "usableUntil"
+  ],
+  "title": "evidence.request-and-verify/v1 output",
+  "type": "object"
+}

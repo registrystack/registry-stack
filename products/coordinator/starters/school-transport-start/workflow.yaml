@@ -1,0 +1,146 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/coordinator/project/project.v1.schema.json
+apiVersion: id.registrystack.org/formats/coordinator/project/v1
+kind: CoordinatorProject
+project:
+  id: school-transport
+  version: "1"
+  label: Find the next step for a school journey
+
+types:
+  application-reference:
+    type: object
+    additionalProperties: false
+    required: [application]
+    properties:
+      application: {type: string, minLength: 1, maxLength: 64}
+  selection-response:
+    type: object
+    additionalProperties: false
+    required: [status, body]
+    properties:
+      status: {type: integer, const: 200}
+      body:
+        type: object
+        additionalProperties: false
+        required: [application, revision, state]
+        properties:
+          application: {type: string, minLength: 1, maxLength: 64}
+          revision: {type: string, pattern: '^[1-9][0-9]{0,8}$'}
+          state: {type: string, enum: [selected, incomplete]}
+          journey:
+            type: object
+            additionalProperties: false
+            required: [route, stop, planRevision]
+            properties:
+              route: {type: string, pattern: '^R[0-9]{1,6}$'}
+              stop: {type: string, pattern: '^S[0-9]{1,6}$'}
+              planRevision: {type: string, pattern: '^[1-9][0-9]{0,8}$'}
+  assessment-response:
+    type: object
+    additionalProperties: false
+    required: [status, body]
+    properties:
+      status: {type: integer, const: 200}
+      body:
+        type: object
+        additionalProperties: false
+        required: [route, stop, planRevision, state]
+        properties:
+          route: {type: string, pattern: '^R[0-9]{1,6}$'}
+          stop: {type: string, pattern: '^S[0-9]{1,6}$'}
+          planRevision: {type: string, pattern: '^[1-9][0-9]{0,8}$'}
+          state: {type: string, enum: [pending, withheld, served, conditional, unserved]}
+  assessment-observation:
+    oneOf:
+      - type: object
+        additionalProperties: false
+        required: [state]
+        properties:
+          state: {type: string, const: pending}
+      - type: object
+        additionalProperties: false
+        required: [state, result]
+        properties:
+          state: {type: string, const: complete}
+          result:
+            type: object
+            additionalProperties: false
+            required: [finding]
+            properties:
+              finding: {type: string, enum: [served, conditional, unserved]}
+      - type: object
+        additionalProperties: false
+        required: [state, code]
+        properties:
+          state: {type: string, const: refused}
+          code: {type: string, enum: [withheld]}
+
+transforms:
+  selection-state:
+    runtime: rhai
+    source: functions.rhai
+    entrypoint: selection_state
+    inputs:
+      request: {typeRef: application-reference}
+      selection: {operationOutput: read-selection}
+    output: {type: string, enum: [selected, incomplete]}
+  observe-assessment:
+    runtime: rhai
+    source: functions.rhai
+    entrypoint: observe_assessment
+    inputs:
+      command: {operationInput: read-assessment}
+      response: {operationOutput: read-assessment}
+    output: {typeRef: assessment-observation}
+
+operations:
+  read-selection:
+    uses: external.get/v1
+    connection: district
+    responseSchema: {typeRef: selection-response}
+  read-assessment:
+    uses: external.get/v1
+    connection: authority
+    responseSchema: {typeRef: assessment-response}
+    completions:
+      report:
+        type: bounded-poll
+        interpret: observe-assessment
+        intervalSeconds: 21600
+
+workflow:
+  input: {typeRef: application-reference}
+  eventTriggers:
+    submitted:
+      label: Application submitted
+      source: district
+      eventType: application-submitted-v1
+      dataSchema: urn:example:district:application-submitted:v1
+      event:
+        type: object
+        required: [subject, data]
+        properties:
+          subject:
+            type: object
+            additionalProperties: false
+            required: [recordReference, recordRevision]
+            properties:
+              recordReference: {type: string, minLength: 1, maxLength: 64}
+              recordRevision: {type: integer, minimum: 1}
+          data: {type: object, additionalProperties: false}
+      input:
+        type: fields
+        fields:
+          application: {type: input, path: /subject/recordReference}
+  deadlineSeconds: 432000
+  procedure: procedure.bpmn
+  processId: school-transport
+  workLists:
+    placements: {label: Placements}
+    accessibility: {label: Accessibility}
+    transport: {label: Transport}
+  deadlineFollowUp: {office: transport, work: Check the outstanding journey assessment.}
+  bindings:
+    ready: {type: finish, outcome: ready}
+  outcomes:
+    ready: {type: "null"}

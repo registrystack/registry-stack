@@ -87,6 +87,7 @@ pub const RESTORE_LEASE_INCOMPATIBLE_PROBLEM: &str = "restore.lease-incompatible
 pub const RESTORE_REVIEW_REQUIRED_PROBLEM: &str = "restore.review-required";
 pub const RESTORE_UNRESOLVED_PROBLEM: &str = "restore.unresolved";
 pub const RETRY_REFUSED_PROBLEM: &str = "retry.refused";
+pub const RUN_CANCEL_REFUSED_PROBLEM: &str = "run.cancel-refused";
 pub const RUN_DEFINITION_INCOMPATIBLE_PROBLEM: &str = "run.definition-incompatible";
 pub const RUN_NOT_VISIBLE_PROBLEM: &str = "run.not-visible";
 pub const RUN_PAYLOAD_ERASED_PROBLEM: &str = "run.payload-erased";
@@ -138,6 +139,7 @@ pub enum ProblemCode {
     RestoreReviewRequired,
     RestoreUnresolved,
     RetryRefused,
+    RunCancelRefused,
     RunDefinitionIncompatible,
     RunNotVisible,
     RunPayloadErased,
@@ -192,6 +194,7 @@ impl ProblemCode {
         Self::RestoreReviewRequired,
         Self::RestoreUnresolved,
         Self::RetryRefused,
+        Self::RunCancelRefused,
         Self::RunDefinitionIncompatible,
         Self::RunNotVisible,
         Self::RunPayloadErased,
@@ -248,6 +251,7 @@ impl ProblemCode {
             Self::RestoreReviewRequired => RESTORE_REVIEW_REQUIRED_PROBLEM,
             Self::RestoreUnresolved => RESTORE_UNRESOLVED_PROBLEM,
             Self::RetryRefused => RETRY_REFUSED_PROBLEM,
+            Self::RunCancelRefused => RUN_CANCEL_REFUSED_PROBLEM,
             Self::RunDefinitionIncompatible => RUN_DEFINITION_INCOMPATIBLE_PROBLEM,
             Self::RunNotVisible => RUN_NOT_VISIBLE_PROBLEM,
             Self::RunPayloadErased => RUN_PAYLOAD_ERASED_PROBLEM,
@@ -307,6 +311,7 @@ impl ProblemCode {
             | Self::RestoreReviewRequired
             | Self::RestoreUnresolved
             | Self::RetryRefused
+            | Self::RunCancelRefused
             | Self::RunDefinitionIncompatible
             | Self::RunPayloadErased => 409,
             Self::EventTooLarge | Self::RequestBodyTooLarge => 413,
@@ -366,6 +371,7 @@ impl ProblemCode {
             Self::RestoreReviewRequired => "Recovery review incomplete",
             Self::RestoreUnresolved => "Held work unresolved",
             Self::RetryRefused => "Retry refused",
+            Self::RunCancelRefused => "Cancel refused",
             Self::RunDefinitionIncompatible => "Run definition unsupported",
             Self::RunNotVisible => "Run not visible",
             Self::RunPayloadErased => "Run payloads erased",
@@ -486,6 +492,9 @@ impl ProblemCode {
             Self::RetryRefused => {
                 "Inspect the run again. Retry-same requires held work before its deadline and any confirmed step and generation must still match."
             }
+            Self::RunCancelRefused => {
+                "A review may still be open and this workflow has no onCancel route. Keep the run waiting, or withdraw the request in the service that holds it."
+            }
             Self::RunDefinitionIncompatible => {
                 "This service's Coordinator version cannot interpret the run's pinned definition."
             }
@@ -517,6 +526,7 @@ pub(crate) fn for_error(code: &str) -> Option<ProblemCode> {
         "access.unauthenticated" => ProblemCode::AuthenticationRefused,
         "access.denied" => ProblemCode::OperationNotAuthorized,
         "access.unavailable"
+        | "observation-unavailable"
         | "store-unavailable"
         | "protected-state-unavailable"
         | "audit-unavailable" => ProblemCode::ServiceUnavailable,
@@ -551,14 +561,21 @@ pub(crate) fn for_error(code: &str) -> Option<ProblemCode> {
         "restore-review-required" => ProblemCode::RestoreReviewRequired,
         "restore-unresolved" => ProblemCode::RestoreUnresolved,
         "retry-refused" => ProblemCode::RetryRefused,
+        "cancel-refused" => ProblemCode::RunCancelRefused,
         "definition-refused" => ProblemCode::RunDefinitionIncompatible,
         "receipt-expired" => ProblemCode::ReceiptExpired,
         "evaluation-uncertain" => ProblemCode::EvaluationUncertain,
-        "mutation-uncertain" => ProblemCode::MutationUncertain,
+        "mutation-uncertain" | "reminder-uncertain" => ProblemCode::MutationUncertain,
         "payload-erased" => ProblemCode::RunPayloadErased,
         "binding-conflict" | "workflow-binding" => ProblemCode::BindingConflict,
         "live-binding-conflict" => ProblemCode::BindingLiveConflict,
-        "reconcile-refused" | "definition-invalid" => ProblemCode::ReconcileRefused,
+        "reconcile-refused"
+        | "reminder-refused"
+        | "handover-refused"
+        | "handover-closed"
+        | "handover-call-uncertain"
+        | "handover-reminder-uncertain"
+        | "definition-invalid" => ProblemCode::ReconcileRefused,
         "reconciliation-unavailable" => ProblemCode::ReconcileUnsupported,
         "reconcile-raced" => ProblemCode::ReconcileRaced,
         "check-not-waiting" => ProblemCode::CheckNotWaiting,
@@ -603,11 +620,21 @@ mod tests {
         "coordinator.decision.configuration",
         "coordinator.external-http.configuration",
         "coordinator.event.configuration",
+        "coordinator.evidence.unavailable",
         "coordinator.operation.contract-invalid",
         "coordinator.operation.proposal-action",
+        "coordinator.output.changed",
+        "coordinator.output.draft",
+        "coordinator.output.exists",
+        "coordinator.output.interrupted",
+        "coordinator.output.project",
+        "coordinator.output.unused",
+        "coordinator.output.write",
+        "coordinator.project.lock-dependencies",
         "coordinator.workflow.package-mismatch",
         "calendar-invalid",
         "calendar-overflow",
+        "continuation-unconfirmed",
         "database-identity-invalid",
         "database-invalid",
         "database-tls-required",
@@ -624,12 +651,34 @@ mod tests {
         "namespace-occupied",
         "output-unavailable",
         "package.refused",
+        "pack.cases",
+        "pack.contract",
+        "pack.digest",
+        "pack.inventory",
+        "pack.model",
+        "pack.pin",
+        "pack.read",
+        "pack.size",
+        "procedure.activity",
+        "procedure.binding",
+        "procedure.cutoff",
+        "procedure.draft",
+        "procedure.handover",
+        "procedure.join",
+        "procedure.reminder",
+        "procedure.work-list",
+        "procedure.read",
+        "procedure.size",
+        "procedure.source",
         "project.init",
+        "reminder-unconfirmed",
+        "resolution-unconfirmed",
         "runtime-config-required",
         "runtime-config-unresolved",
         "scenario.bound",
         "scenario.branch",
         "scenario.call-input",
+        "scenario.cancel-refused",
         "scenario.command",
         "scenario.expectation",
         "scenario.missing",
@@ -639,11 +688,14 @@ mod tests {
         "scenario.reply",
         "scenario.reply-output",
         "scenario.reply-step",
+        "scenario.source-event",
+        "scenario.source-input",
         "scenario.step",
         "scenario.wait",
         "scenario.wait-event",
         "scenario.wait-observation",
         "scenario.wait-step",
+        "scenarios.unknown-reference",
         "schema-version",
         "service-invalid",
         "service-refused",
@@ -831,7 +883,7 @@ mod tests {
 
     #[test]
     fn the_vocabulary_is_complete_and_closed() {
-        assert_eq!(ProblemCode::ALL.len(), 49);
+        assert_eq!(ProblemCode::ALL.len(), 50);
         for code in ProblemCode::ALL {
             assert_eq!(ProblemCode::from_code(code.code()), Some(*code));
         }

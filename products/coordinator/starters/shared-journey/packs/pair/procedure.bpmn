@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:dc="http://www.omg.org/spec/DD/20100524/DC" xmlns:di="http://www.omg.org/spec/DD/20100524/DI" targetNamespace="https://id.registrystack.org/formats/coordinator/procedure/v1">
+  <message id="work-2.report"/>
+  <process id="procedure" isExecutable="false">
+    <startEvent id="start"/>
+    <serviceTask id="work-1" name="Find the selected journey"/>
+    <exclusiveGateway id="result-work-1"/>
+    <sequenceFlow id="to-result-work-1" sourceRef="work-1" targetRef="result-work-1"/>
+    <serviceTask id="work-2" name="Check whether the stop is served"/>
+    <exclusiveGateway id="result-work-2"/>
+    <subProcess id="wait-work-2" name="Wait for report">
+      <startEvent id="listen-work-2"/>
+      <intermediateCatchEvent id="observe-work-2"><messageEventDefinition messageRef="work-2.report"/></intermediateCatchEvent>
+      <endEvent id="received-work-2"/>
+      <sequenceFlow id="catch-work-2" sourceRef="listen-work-2" targetRef="observe-work-2"/>
+      <sequenceFlow id="resume-work-2" sourceRef="observe-work-2" targetRef="received-work-2"/>
+    </subProcess>
+    <boundaryEvent id="limit-work-2" attachedToRef="wait-work-2" cancelActivity="true">
+      <timerEventDefinition><timeDuration>P1D</timeDuration></timerEventDefinition>
+    </boundaryEvent>
+    <sequenceFlow id="to-wait-work-2" sourceRef="work-2" targetRef="wait-work-2"/>
+    <sequenceFlow id="to-result-work-2" sourceRef="wait-work-2" targetRef="result-work-2"/>
+    <endEvent id="exit-1" name="work-1 · incomplete"/>
+    <endEvent id="exit-2" name="work-2 · conditional"/>
+    <endEvent id="exit-3" name="work-2 · pending-at-limit"/>
+    <endEvent id="exit-4" name="work-2 · served"/>
+    <endEvent id="exit-5" name="work-2 · unserved"/>
+    <endEvent id="exit-6" name="work-2 · withheld"/>
+    <sequenceFlow id="to-work-1" sourceRef="start" targetRef="work-1"/>
+    <sequenceFlow id="to-work-2" sourceRef="result-work-1" targetRef="work-2" name="selected"><conditionExpression>selected</conditionExpression></sequenceFlow>
+    <sequenceFlow id="to-exit-1" sourceRef="result-work-1" targetRef="exit-1" name="incomplete"><conditionExpression>incomplete</conditionExpression></sequenceFlow>
+    <sequenceFlow id="to-exit-2" sourceRef="result-work-2" targetRef="exit-2" name="conditional"><conditionExpression>conditional</conditionExpression></sequenceFlow>
+    <sequenceFlow id="to-exit-3" sourceRef="limit-work-2" targetRef="exit-3"/>
+    <sequenceFlow id="to-exit-4" sourceRef="result-work-2" targetRef="exit-4" name="served"><conditionExpression>served</conditionExpression></sequenceFlow>
+    <sequenceFlow id="to-exit-5" sourceRef="result-work-2" targetRef="exit-5" name="unserved"><conditionExpression>unserved</conditionExpression></sequenceFlow>
+    <sequenceFlow id="to-exit-6" sourceRef="result-work-2" targetRef="exit-6" name="withheld"><conditionExpression>withheld</conditionExpression></sequenceFlow>
+  </process>
+  <bpmndi:BPMNDiagram id="diagram">
+    <bpmndi:BPMNPlane id="plane" bpmnElement="procedure">
+      <bpmndi:BPMNShape id="start_di" bpmnElement="start"><dc:Bounds x="40" y="72" width="36" height="36"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="work-1_di" bpmnElement="work-1"><dc:Bounds x="140" y="50" width="160" height="80"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="result-work-1_di" bpmnElement="result-work-1"><dc:Bounds x="350" y="65" width="50" height="50"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="work-2_di" bpmnElement="work-2"><dc:Bounds x="500" y="50" width="160" height="80"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="wait-work-2_di" bpmnElement="wait-work-2"><dc:Bounds x="710" y="50" width="140" height="80"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="limit-work-2_di" bpmnElement="limit-work-2"><dc:Bounds x="762" y="112" width="36" height="36"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="result-work-2_di" bpmnElement="result-work-2"><dc:Bounds x="900" y="65" width="50" height="50"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="exit-1_di" bpmnElement="exit-1"><dc:Bounds x="500" y="872" width="36" height="36"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="exit-2_di" bpmnElement="exit-2"><dc:Bounds x="1050" y="72" width="36" height="36"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="exit-3_di" bpmnElement="exit-3"><dc:Bounds x="1050" y="232" width="36" height="36"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="exit-4_di" bpmnElement="exit-4"><dc:Bounds x="1050" y="392" width="36" height="36"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="exit-5_di" bpmnElement="exit-5"><dc:Bounds x="1050" y="552" width="36" height="36"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="exit-6_di" bpmnElement="exit-6"><dc:Bounds x="1050" y="712" width="36" height="36"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="to-result-work-1_di" bpmnElement="to-result-work-1"><di:waypoint x="300" y="90"/><di:waypoint x="350" y="90"/></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="to-wait-work-2_di" bpmnElement="to-wait-work-2"><di:waypoint x="660" y="90"/><di:waypoint x="710" y="90"/></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="to-result-work-2_di" bpmnElement="to-result-work-2"><di:waypoint x="850" y="90"/><di:waypoint x="900" y="90"/></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="to-work-1_di" bpmnElement="to-work-1"><di:waypoint x="76" y="90"/><di:waypoint x="140" y="90"/></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="to-work-2_di" bpmnElement="to-work-2"><di:waypoint x="400" y="90"/><di:waypoint x="500" y="90"/></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="to-exit-1_di" bpmnElement="to-exit-1"><di:waypoint x="375" y="115"/><di:waypoint x="375" y="890"/><di:waypoint x="500" y="890"/></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="to-exit-2_di" bpmnElement="to-exit-2"><di:waypoint x="950" y="90"/><di:waypoint x="1050" y="90"/></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="to-exit-3_di" bpmnElement="to-exit-3"><di:waypoint x="780" y="148"/><di:waypoint x="780" y="164"/><di:waypoint x="1008" y="164"/><di:waypoint x="1008" y="250"/><di:waypoint x="1050" y="250"/></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="to-exit-4_di" bpmnElement="to-exit-4"><di:waypoint x="925" y="115"/><di:waypoint x="925" y="410"/><di:waypoint x="1050" y="410"/></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="to-exit-5_di" bpmnElement="to-exit-5"><di:waypoint x="925" y="115"/><di:waypoint x="925" y="570"/><di:waypoint x="1050" y="570"/></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="to-exit-6_di" bpmnElement="to-exit-6"><di:waypoint x="925" y="115"/><di:waypoint x="925" y="730"/><di:waypoint x="1050" y="730"/></bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+</definitions>

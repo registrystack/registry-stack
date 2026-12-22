@@ -576,6 +576,30 @@
       "description": "Registry Coordinator deterministic fixture authoring JSON Schema."
     },
     {
+      "glob": "products/coordinator/generated/authoring/dependencies.schema.json",
+      "sourcePath": "crates/registry-coordinator/src/authoring/procedure/packs/installed.rs",
+      "owner": "coordinator",
+      "status": "active",
+      "compatibilityLine": "v1",
+      "description": "Registry Coordinator installed release dependencies JSON Schema."
+    },
+    {
+      "glob": "products/coordinator/generated/authoring/pack.schema.json",
+      "sourcePath": "crates/registry-coordinator/src/authoring/procedure/packs/installed.rs",
+      "owner": "coordinator",
+      "status": "active",
+      "compatibilityLine": "v1",
+      "description": "Registry Coordinator release manifest JSON Schema."
+    },
+    {
+      "glob": "products/coordinator/generated/authoring/service.schema.json",
+      "sourcePath": "crates/registry-coordinator/src/authoring/planner.rs",
+      "owner": "coordinator",
+      "status": "active",
+      "compatibilityLine": "v1",
+      "description": "Registry Coordinator service contract JSON Schema."
+    },
+    {
       "glob": "products/identifiers/contracts/*.schema.json",
       "owner": "identifiers",
       "status": "active",
@@ -1086,6 +1110,16 @@
       "title": "Registry Record vocabulary",
       "description": "Vocabulary base for Registry Record v1 response-profile terms.",
       "sourcePath": "products/registry-record/context/registry-record-v1.jsonld"
+    },
+    {
+      "uri": "https://id.registrystack.org/formats/coordinator/procedure/v1",
+      "kind": "namespace",
+      "status": "active",
+      "compatibilityLine": "v1",
+      "owner": "coordinator",
+      "title": "Registry Coordinator procedure v1 namespace",
+      "description": "XML namespace for Registry Coordinator extensions in BPMN 2.0 procedures.",
+      "sourcePath": "crates/registry-coordinator/src/authoring/procedure/xml.rs"
     },
     {
       "uri": "https://id.registrystack.org/ns/registry-manifest/v1#",

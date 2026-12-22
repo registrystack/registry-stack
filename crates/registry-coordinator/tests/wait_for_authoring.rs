@@ -941,6 +941,49 @@ fn refused<'a>(
 }
 
 #[test]
+fn matching_review_receipt_and_result_cannot_replace_the_submission() {
+    let (id, body) = scenarios().remove(0);
+    for (from, to, field) in [
+        ("version: '3'", "version: 'private-revision'", "subject"),
+        ("application-review", "private-office", "policy"),
+        (
+            "version: '1'",
+            "version: 'private-policy-version'",
+            "policy",
+        ),
+    ] {
+        // The receipt and the result agree with one another. The request
+        // computed from the start still names the original subject and policy.
+        assert_eq!(body.matches(from).count(), 2);
+        let (code, report, printed) = tested(&[], &[(id.clone(), body.replace(from, to))]);
+        assert_eq!(code, Some(1));
+        refused(
+            &report,
+            &printed,
+            &format!("/replies/submit-review/0/value/{field}"),
+            "coordinator.scenario.reply",
+            &["private-"],
+        );
+    }
+}
+
+#[test]
+fn a_review_timeout_still_requires_a_valid_request_in_bytes() {
+    let (id, body) = scenarios().remove(2);
+    let version = "ก".repeat(43);
+    let body = body.replace("'3'", &format!("'{version}'"));
+    let (code, report, printed) = tested(&[], &[(id, body)]);
+    assert_eq!(code, Some(1));
+    refused(
+        &report,
+        &printed,
+        "/replies/submit-review",
+        "coordinator.scenario.call-input",
+        &[&version],
+    );
+}
+
+#[test]
 fn a_stated_event_outside_the_review_result_contract_is_refused_without_its_value() {
     let approved = result("approved", ", outcome: approved");
     for (event, path, hidden) in [

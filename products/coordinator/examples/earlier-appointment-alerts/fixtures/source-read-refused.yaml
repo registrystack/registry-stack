@@ -16,5 +16,6 @@ expect:
   path:
   - read-subscription
   state: refused
+  followUp: appointments
   outcome:
     type: none

@@ -1,0 +1,235 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/coordinator/project/project.v1.schema.json
+apiVersion: id.registrystack.org/formats/coordinator/project/v1
+kind: CoordinatorProject
+project:
+  id: school-transport
+  version: "1"
+  label: Find the next step for a school journey
+
+types:
+  application-reference:
+    type: object
+    additionalProperties: false
+    required: [application]
+    properties:
+      application: {type: string, minLength: 1, maxLength: 64}
+  selection-response:
+    type: object
+    additionalProperties: false
+    required: [status, body]
+    properties:
+      status: {type: integer, const: 200}
+      body:
+        type: object
+        additionalProperties: false
+        required: [application, revision, state]
+        properties:
+          application: {type: string, minLength: 1, maxLength: 64}
+          revision: {type: string, pattern: '^[1-9][0-9]{0,8}$'}
+          state: {type: string, enum: [selected, incomplete]}
+          journey:
+            type: object
+            additionalProperties: false
+            required: [route, stop, planRevision]
+            properties:
+              route: {type: string, pattern: '^R[0-9]{1,6}$'}
+              stop: {type: string, pattern: '^S[0-9]{1,6}$'}
+              planRevision: {type: string, pattern: '^[1-9][0-9]{0,8}$'}
+  assessment-response:
+    type: object
+    additionalProperties: false
+    required: [status, body]
+    properties:
+      status: {type: integer, const: 200}
+      body:
+        type: object
+        additionalProperties: false
+        required: [route, stop, planRevision, state]
+        properties:
+          route: {type: string, pattern: '^R[0-9]{1,6}$'}
+          stop: {type: string, pattern: '^S[0-9]{1,6}$'}
+          planRevision: {type: string, pattern: '^[1-9][0-9]{0,8}$'}
+          state: {type: string, enum: [pending, withheld, served, conditional, unserved]}
+  assessment-observation:
+    oneOf:
+      - type: object
+        additionalProperties: false
+        required: [state]
+        properties:
+          state: {type: string, const: pending}
+      - type: object
+        additionalProperties: false
+        required: [state, result]
+        properties:
+          state: {type: string, const: complete}
+          result:
+            type: object
+            additionalProperties: false
+            required: [finding]
+            properties:
+              finding: {type: string, enum: [served, conditional, unserved]}
+      - type: object
+        additionalProperties: false
+        required: [state, code]
+        properties:
+          state: {type: string, const: refused}
+          code: {type: string, enum: [withheld]}
+
+transforms:
+  selection-state:
+    runtime: rhai
+    source: functions.rhai
+    entrypoint: selection_state
+    inputs:
+      request: {typeRef: application-reference}
+      selection: {operationOutput: read-selection}
+    output: {type: string, enum: [selected, incomplete]}
+  observe-assessment:
+    runtime: rhai
+    source: functions.rhai
+    entrypoint: observe_assessment
+    inputs:
+      command: {operationInput: read-assessment}
+      response: {operationOutput: read-assessment}
+    output: {typeRef: assessment-observation}
+
+operations:
+  read-selection:
+    uses: external.get/v1
+    connection: district
+    responseSchema: {typeRef: selection-response}
+  read-assessment:
+    uses: external.get/v1
+    connection: authority
+    responseSchema: {typeRef: assessment-response}
+    completions:
+      report:
+        type: bounded-poll
+        interpret: observe-assessment
+        intervalSeconds: 21600
+
+workflow:
+  input: {typeRef: application-reference}
+  eventTriggers:
+    submitted:
+      label: Application submitted
+      source: district
+      eventType: application-submitted-v1
+      dataSchema: urn:example:district:application-submitted:v1
+      event:
+        type: object
+        required: [subject, data]
+        properties:
+          subject:
+            type: object
+            additionalProperties: false
+            required: [recordReference, recordRevision]
+            properties:
+              recordReference: {type: string, minLength: 1, maxLength: 64}
+              recordRevision: {type: integer, minimum: 1}
+          data: {type: object, additionalProperties: false}
+      input:
+        type: fields
+        fields:
+          application: {type: input, path: /subject/recordReference}
+  deadlineSeconds: 432000
+  procedure: procedure.bpmn
+  processId: school-transport
+  workLists:
+    placements: {label: Placements}
+    accessibility: {label: Accessibility}
+    transport: {label: Transport}
+  deadlineFollowUp: {office: transport, work: Check the outstanding journey assessment.}
+  activities:
+    selection:
+      kind: action
+      label: Read the selected journey
+      elements: [read-selection, selection-state]
+      outputs:
+        journey: {onExit: selected}
+    assessment:
+      kind: check-report
+      label: Check the published stop assessment
+      elements: [read-assessment, await-assessment, release-state, finding]
+      subject: {step: read-selection, output: journey}
+    seat-review: {kind: finish, elements: [seat-review]}
+    access-review: {kind: finish, elements: [access-review]}
+    unserved: {kind: finish, elements: [unserved]}
+    selection-incomplete: {kind: finish, elements: [selection-incomplete]}
+    withheld: {kind: finish, elements: [withheld]}
+    outstanding: {kind: finish, elements: [outstanding]}
+  bindings:
+    read-selection:
+      type: call
+      operation: read-selection
+      input:
+        type: fields
+        fields:
+          path: {type: literal, value: applications/selection}
+          query:
+            type: fields
+            fields:
+              application: {type: input, path: /application}
+    selection-state:
+      type: choose
+      choose:
+        type: transform
+        transform: selection-state
+        inputs:
+          request: {type: input}
+          selection: {type: step, step: read-selection}
+    read-assessment:
+      type: call
+      operation: read-assessment
+      input:
+        type: fields
+        fields:
+          path: {type: literal, value: stops/assessment}
+          query:
+            type: fields
+            fields:
+              route: {type: step, step: read-selection, path: /body/journey/route}
+              stop: {type: step, step: read-selection, path: /body/journey/stop}
+              planRevision: {type: step, step: read-selection, path: /body/journey/planRevision}
+    await-assessment:
+      type: wait-for
+      completion: {step: read-assessment, name: report}
+    release-state:
+      type: choose
+      choose: {type: step, step: await-assessment, path: /state}
+      expected: complete
+    finding:
+      type: choose
+      choose: {type: step, step: await-assessment, path: /result/finding}
+
+    seat-review:
+      type: finish
+      outcome: seat-review
+      followUp: {office: placements, work: Review seat availability. No seat has been allocated.}
+    access-review:
+      type: finish
+      outcome: access-review
+      followUp: {office: accessibility, work: Check the conditions for this route and stop before seat review.}
+    unserved:
+      type: finish
+      outcome: unserved
+      followUp: {office: transport, work: Arrange a new journey selection with the family.}
+    selection-incomplete:
+      type: finish
+      outcome: selection-incomplete
+      followUp: {office: transport, work: Ask the family to complete the journey selection.}
+    withheld:
+      type: finish
+      outcome: withheld
+      followUp: {office: transport, work: Check publication with the source owner.}
+    outstanding:
+      type: finish
+      outcome: outstanding
+      followUp: {office: transport, work: Check the outstanding assessment with the transport authority.}
+  outcomes:
+    seat-review: {type: "null"}
+    access-review: {type: "null"}
+    unserved: {type: "null"}
+    selection-incomplete: {type: "null"}
+    withheld: {type: "null"}
+    outstanding: {type: "null"}
