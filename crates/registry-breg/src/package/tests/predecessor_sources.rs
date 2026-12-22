@@ -2410,6 +2410,10 @@ fn predates_hook_retention_function_stops_at_v0600() {
         !v060.predates_hook_retention_function(),
         "a v0.60.0 seal must keep the strict catalog even when read by a later patch"
     );
+    assert!(
+        v060.predates_prepared_indexes(),
+        "a v0.60.0 database has no prepared-indexes ledger"
+    );
 
     v060.manifest.compiler.release = None;
     assert!(
@@ -2422,6 +2426,11 @@ fn predates_hook_retention_function_stops_at_v0600() {
         assert!(
             !v060.predates_hook_retention_function(),
             "v{release} must not select the v0.59 predecessor catalog"
+        );
+        assert_eq!(
+            v060.predates_prepared_indexes(),
+            release == "0.60.1",
+            "v{release}"
         );
     }
 }

@@ -749,6 +749,8 @@ impl ExpectedManagedCatalog {
                 MembershipLocks::Current => compiled.clone(),
             };
             (historical.v059_predecessor(), Some(compiled))
+        } else if archive.predates_prepared_indexes() {
+            (compiled.clone().v060_predecessor(), Some(compiled))
         } else {
             (compiled, None)
         }
@@ -771,18 +773,27 @@ impl ExpectedManagedCatalog {
         self
     }
 
-    /// The v0.59 engine inventory paired with the same archived Registry
-    /// model: omits the hook-retention function and restores runtime `DELETE`
-    /// on the three delivery tables.
-    pub(crate) fn v059_predecessor(mut self) -> Self {
+    /// The v0.60 engine inventory paired with the same archived Registry
+    /// model: omits the prepared-indexes ledger.
+    pub(crate) fn v060_predecessor(mut self) -> Self {
         self.objects.retain(|object| {
+            !(object.kind == ManagedObjectKind::Table
+                && object.name == super::prepared_indexes::PREPARED_INDEXES_TABLE)
+        });
+        self
+    }
+
+    /// The v0.59 engine inventory paired with the same archived Registry
+    /// model: omits the hook-retention function as well as what v0.60 omits,
+    /// and restores runtime `DELETE` on the three delivery tables.
+    pub(crate) fn v059_predecessor(self) -> Self {
+        let mut predecessor = self.v060_predecessor();
+        predecessor.objects.retain(|object| {
             !(object.kind == ManagedObjectKind::Function
-                && object.name == super::hook_retention::HOOK_RETENTION_FUNCTION
-                || object.kind == ManagedObjectKind::Table
-                    && object.name == super::prepared_indexes::PREPARED_INDEXES_TABLE)
+                && object.name == super::hook_retention::HOOK_RETENTION_FUNCTION)
         });
         for (name, _) in DELIVERY_TABLE_PRIVILEGES {
-            let Some(existing) = self
+            let Some(existing) = predecessor
                 .objects
                 .iter()
                 .find(|object| object.kind == ManagedObjectKind::Table && object.name == *name)
@@ -790,14 +801,14 @@ impl ExpectedManagedCatalog {
             else {
                 continue;
             };
-            let mut object = self
+            let mut object = predecessor
                 .objects
                 .take(&existing)
                 .expect("delivery table object from exact catalog is removable");
             object.runtime_privileges.insert("DELETE".to_owned());
-            self.objects.insert(object);
+            predecessor.objects.insert(object);
         }
-        self
+        predecessor
     }
 
     fn base(membership_locks: MembershipLocks) -> Self {
@@ -2980,6 +2991,23 @@ mod tests {
         assert_eq!(table_privileges(&historical, "reserve"), empty);
         assert_eq!(table_privileges(&current, "membership"), select_only);
         assert_eq!(table_privileges(&current, "reserve"), select_only);
+    }
+
+    #[test]
+    fn v060_predecessor_inventory_differs_only_by_the_prepared_indexes_ledger() {
+        let compiled = ExpectedManagedCatalog::compiled(&minimal_compiled_registry());
+        let predecessor = compiled.clone().v060_predecessor();
+        assert_eq!(
+            compiled
+                .objects
+                .difference(&predecessor.objects)
+                .map(|object| object.name.as_str())
+                .collect::<Vec<_>>(),
+            [crate::postgres::prepared_indexes::PREPARED_INDEXES_TABLE]
+        );
+        assert!(predecessor.objects.is_subset(&compiled.objects));
+        assert_eq!(predecessor.column_privileges, compiled.column_privileges);
+        assert_eq!(predecessor.policies, compiled.policies);
     }
 
     #[test]
