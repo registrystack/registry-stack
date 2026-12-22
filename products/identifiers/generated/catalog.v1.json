@@ -6951,11 +6951,11 @@
       "description": "Base Registry Engine bregctl explain output JSON Schemas, written by hand and held to bregctl's output by its contract test.",
       "source": {
         "path": "products/breg/contracts/explain/AccessExplanation.schema.json",
-        "sha256": "048fc971dbeb55072787ae8a910cc4c9bef9fb62b57c5d28121130d0ead3ec70"
+        "sha256": "e7b9ba0c8b47b9b16ab2e4c4028345a69e617c5ce469480b666ea42d611e871e"
       },
       "artifact": {
         "path": "products/breg/contracts/explain/AccessExplanation.schema.json",
-        "sha256": "048fc971dbeb55072787ae8a910cc4c9bef9fb62b57c5d28121130d0ead3ec70",
+        "sha256": "e7b9ba0c8b47b9b16ab2e4c4028345a69e617c5ce469480b666ea42d611e871e",
         "mediaType": "application/schema+json"
       }
     },
