@@ -10,6 +10,16 @@
   caller-filtered package and action summary with `registryMetadata()`.
   The helper is also available on a function's declared BReg caller client.
 
+- `rstack dev check` lists the declared rules for which no journey step expects
+  a refusal: access profiles, Actions with guards, row boundaries or a required
+  review, unique constraints, and Casework stages that exclude a person. The
+  JSON report has them in `rulesWithoutRefusalStep`. The list is information.
+  It changes no exit status, and a rule missing from it is not proven tested.
+- A step in the `journeyFile` may name an access profile its person does not
+  hold when every status it accepts is a refusal, so a journey can show that
+  the person is turned away. The profile must be one the product declares.
+  Messages about a step's person and profile now name both and say which of
+  profile, scopes or purpose differs.
 - `rstack dev start` on kept development data runs a Base Registry Engine
   (BReg) project's tests again when the tests, the compiled project, `dev.yaml`
   or `service.yaml` changed since they last passed. Before, an edit to
@@ -22,7 +32,6 @@
   that `--clean` deletes the development data.
 - `rstack dev` names the claim when a function's service role holds a BReg
   access profile that reads a claim the function's identity cannot carry.
-
 - `registry-platform-postgres` adds `set_runtime_session_defaults` (30-second
   `statement_timeout` and `idle_in_transaction_session_timeout` startup options
   prepended before caller URL options) and `migration_lock_timeout_sql`

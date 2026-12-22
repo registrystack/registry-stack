@@ -34,6 +34,7 @@ mod preview;
 mod preview_export;
 mod products;
 mod recovery;
+mod refusal_steps;
 mod reload;
 mod retained_proof;
 mod roles;
@@ -1472,6 +1473,9 @@ fn write_check_report(
         if let Some(access) = &service.access_report {
             payload["functionAccess"] = json!(access.functions());
         }
+        if let Some(rules) = &service.rules_without_refusal_step {
+            payload["rulesWithoutRefusalStep"] = json!(rules);
+        }
         write_check_json(stdout, payload)
             .map_err(io::Error::other)
             .and_then(|()| writeln!(stdout))
@@ -1497,7 +1501,11 @@ fn write_check_report(
                     writeln!(stdout, "  {}", function.summary())?;
                 }
             }
-            write!(stdout, "{}", report.render_human())
+            write!(stdout, "{}", report.render_human())?;
+            if let Some(rules) = &service.rules_without_refusal_step {
+                refusal_steps::write_human(rules, stdout)?;
+            }
+            Ok(())
         })()
     } else {
         write!(stderr, "{}", report.render_human())
@@ -1654,6 +1662,8 @@ fn start(
             .verify_preview_projects(&preview.plan)?;
     }
     let inspection = inspection?;
+    plan::check_step_profiles(&plan, &loaded.scenarios, &inspection)
+        .with_context(|| format!("{} is not valid", plan.journey_file.display()))?;
     if let Some(preview) = &preview {
         preview
             .plan
