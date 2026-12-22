@@ -3492,7 +3492,7 @@ impl PostgresStore {
 
         let request_id = Uuid::new_v4();
         touched_requests.push(request_id);
-        let first_submitted_at = first_submission(None, now)?;
+        let first_submitted_at = first_submission(request.first_submitted_at, now)?;
         let policy_json = serde_json::to_value(&policy)?;
         let (context_strategy, context) = match &request.context {
             registry_casework_core::ReviewContext::Submitted { snapshot } => {
