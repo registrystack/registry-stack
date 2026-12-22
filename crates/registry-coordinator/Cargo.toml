@@ -249,6 +249,8 @@ uuid = { workspace = true, features = ["serde"] }
 zeroize.workspace = true
 
 [dev-dependencies]
+# The PostgreSQL tests read their inspections with the published client.
+registry-coordinator-client.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 registry-platform-provision = { workspace = true, features = ["test-support"] }
 registry-platform-testing = { workspace = true, features = ["test-utils", "test-authorization-server", "migration-pins", "token-fixtures"] }
